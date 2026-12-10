@@ -451,13 +451,15 @@ export function createChatSendWorkAdmission(params: {
       if (!terminal) {
         throw new Error("Failed input notice requires its original admission target");
       }
+      const source = admittedSource;
       const expectedLifecycleRevision = lifecycleRevision;
       const target = {
         agentId: terminal.target.agentId,
         storePath: terminal.target.storePath,
         sessionKey: terminal.target.storeKey,
         sessionId: getRpcSourceIdentity(terminal.sourceRef).sessionId,
-        expectedOwner: { lifecycleRevision: expectedLifecycleRevision },
+        expectedLifecycleRevision,
+        ...(source ? {} : { expectedOwner: { lifecycleRevision: expectedLifecycleRevision } }),
       };
       const assertCommitAllowed = () => {
         if (references === 0 || !terminal.isActive()) {
@@ -474,9 +476,9 @@ export function createChatSendWorkAdmission(params: {
               ...failure,
               target,
               assertCommitAllowed,
-              sessionEntryCurrent: admittedSource
+              sessionEntryCurrent: source
                 ? {
-                    source: { ...admittedSource, sessionKey: target.sessionKey },
+                    source: { ...source, sessionKey: target.sessionKey },
                     assertCurrent(facts) {
                       assertCommitAllowed();
                       if (

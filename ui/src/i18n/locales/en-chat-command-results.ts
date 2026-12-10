@@ -52,6 +52,7 @@ const enChatCommandResults = {
       },
       fast: {
         options: "on, off, auto ({seconds} sec), default, status",
+        unavailable: "Fast mode is unavailable for the selected model.",
         getFailed: "Couldn’t load fast mode. Try again.\n\n{error}",
         reset: "Fast mode reset to default.",
         resetFailed: "Couldn’t reset fast mode. Try again.\n\n{error}",

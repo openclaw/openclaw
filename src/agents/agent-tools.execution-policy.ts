@@ -1,8 +1,9 @@
 import { createRuntimeConfigReader, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
-import type { ExecApprovalsFile } from "../infra/exec-approvals-core.js";
+import { resolveExecModePolicy, type ExecApprovalsFile } from "../infra/exec-approvals-core.js";
 import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
 import { loadExecApprovals } from "../infra/exec-approvals.js";
+import { intersectExecPolicyCeilings } from "../infra/exec-policy.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
@@ -25,7 +26,7 @@ export function projectAgentToolsExecPolicy(params: {
   model: { provider?: string; id?: string };
 }) {
   const { options } = params;
-  const policy = projectEffectiveExecPolicy({
+  const projected = projectEffectiveExecPolicy({
     base: params.execConfig,
     overrides: options?.exec,
     permissionPolicy: options?.sessionPermissionPolicy,
@@ -38,15 +39,46 @@ export function projectAgentToolsExecPolicy(params: {
       modelId: params.model.id,
     }),
   });
-  const sessionFullAccessConsent =
-    policy.security === "full" &&
-    policy.ask === "off" &&
-    resolveSessionFullAccessConsent({
-      sessionId: options?.sessionId,
-      permissionMode: options?.sessionPermissionPolicy?.mode,
-      fullAccessConsentSessionId: options?.sessionPermissionPolicy?.fullAccessConsentSessionId,
-    }) !== undefined;
-  return { ...policy, sessionFullAccessConsent };
+  if (!options?.isolatedLocalRunner) {
+    const sessionFullAccessConsent =
+      projected.security === "full" &&
+      projected.ask === "off" &&
+      resolveSessionFullAccessConsent({
+        sessionId: options?.sessionId,
+        permissionMode: options?.sessionPermissionPolicy?.mode,
+        fullAccessConsentSessionId: options?.sessionPermissionPolicy?.fullAccessConsentSessionId,
+      }) !== undefined;
+    return { ...projected, sessionFullAccessConsent };
+  }
+  // Antigravity modes select an isolated tool surface, not authority to bypass
+  // operator config or the Gateway host approval owner.
+  const configured = resolveExecModePolicy({
+    mode: params.execConfig.mode,
+    security: params.execConfig.security ?? "full",
+    ask: params.execConfig.ask ?? "off",
+  });
+  const restricted = intersectExecPolicyCeilings(configured, {
+    security: projected.security ?? "full",
+    ask: options.isolatedLocalRunner.profile === "full" ? (projected.ask ?? "off") : "always",
+    ...(projected.participationDenyMisses ? { denyMisses: true } : {}),
+    ...(options.isolatedLocalRunner.profile !== "full" &&
+    projected.security === "allowlist" &&
+    projected.ask === "off"
+      ? { denyMisses: true }
+      : {}),
+  })!;
+  return {
+    ...projected,
+    mode:
+      restricted.security === projected.security && restricted.ask === projected.ask
+        ? projected.mode
+        : undefined,
+    security: restricted.security,
+    ask: restricted.ask,
+    participationDenyMisses: restricted.denyMisses === true,
+    bypassHostApprovalFloors: false,
+    sessionFullAccessConsent: false,
+  };
 }
 
 type BrowserLoopbackParams = {

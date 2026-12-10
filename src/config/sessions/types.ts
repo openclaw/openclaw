@@ -676,6 +676,8 @@ export type SessionScheduledMemoryParent = {
 };
 
 export type InternalSessionEntryCore = SessionEntryCore & {
+  /** Explicit admin Full Access receipt for the Antigravity model and tool placement. */
+  antigravityFullAccessModel?: string;
   /** A failed naming attempt released the transcript fallback; retries must not hide it. */
   titleFallbackReady?: true;
   /** Last human tool definition, bound to this incarnation and carrying no authoring grant. */
@@ -717,6 +719,8 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   activeWriterRunId?: string;
   /** Admitted native shell calls whose terminal transcript write has not been acknowledged. */
   pendingShellCalls?: import("./session-restart-resume-scope.js").PendingSessionShellCalls;
+  /** Internal receipt for an admitted native turn whose tool effects cannot be replayed blindly. */
+  nativeRestartRecovery?: { runId: string; state: "running" | "held" | "releasing" };
   /** Canonical remote repository awaiting preparation by this exact session generation. */
   pendingProjectGitUrl?: string;
   /** Authorized worktree intent awaiting preparation by an admitted turn. */

@@ -1,3 +1,4 @@
+import { supportsSessionCompanionModel } from "../../../../packages/gateway-protocol/src/session-companion-contract.ts";
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import { normalizeChatFastModeInput } from "../../lib/chat/model-select-state.ts";
 import type {
@@ -26,11 +27,13 @@ export function createSideChatModelControlProps(params: {
   const { state, companion } = params;
   const selection = companion.modelSelection ?? {};
   const sessionKey = `side-chat:${state.sessionKey}`;
-  // Side chat always answers on the OpenClaw runtime, so runtime variants are not choices.
+  // Side chat chooses its direct or CLI route independently of the foreground runtime.
   const sourceCatalog = state.chatModelCatalog;
   let catalog = sideChatCatalogs.get(sourceCatalog);
   if (!catalog) {
-    catalog = sourceCatalog.map(({ runtimeChoices: _runtimeChoices, ...entry }) => entry);
+    catalog = sourceCatalog
+      .filter(({ provider }) => supportsSessionCompanionModel(provider))
+      .map(({ runtimeChoices: _runtimeChoices, ...entry }) => entry);
     sideChatCatalogs.set(sourceCatalog, catalog);
   }
   const modelRef = selection.model || companion.defaultModel || "";

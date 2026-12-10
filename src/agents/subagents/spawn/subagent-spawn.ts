@@ -186,6 +186,12 @@ export async function spawnSubagentDirect(
       resolvedModelMetadata,
       acceptedModelFields,
     } = childPlan.resolved;
+    // Antigravity Full Access approval belongs to an individual chat and route.
+    const childPermissionPolicy =
+      acceptedModelFields.resolvedRuntime === "antigravity" &&
+      ctx.sessionPermissionPolicy?.mode === "full"
+        ? { ...ctx.sessionPermissionPolicy, mode: "guarded" as const }
+        : ctx.sessionPermissionPolicy;
     let { childSessionOrigin } = childPlan.resolved;
     const sessionError = (error: string): SpawnSubagentResult => ({
       status: "error",
@@ -244,7 +250,7 @@ export async function spawnSubagentDirect(
         completionOwnerSessionKey: ownership.completionRequesterSessionKey,
         spawnedWorkspaceDir,
         spawnedCwd,
-        sessionPermissionPolicy: ctx.sessionPermissionPolicy,
+        sessionPermissionPolicy: childPermissionPolicy,
         operatorAuthority,
         worktree: params.worktree ? params : undefined,
         admissionPatch: admission.childSessionPatch,

@@ -302,6 +302,10 @@ export const validateWizardNextParams = createProtocolValidator(
   S.WizardNextParamsSchema,
   Checks.isWizardNextParams,
 );
+export const validateWizardPrivateSetupViewerParams = createProtocolValidator(
+  S.WizardPrivateSetupViewerParamsSchema,
+  Checks.isWizardPrivateSetupViewerParams,
+);
 export const validateWizardCancelParams = createProtocolValidator(
   S.WizardCancelParamsSchema,
   Checks.isWizardCancelParams,

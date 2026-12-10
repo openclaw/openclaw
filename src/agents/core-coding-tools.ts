@@ -42,6 +42,7 @@ import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
 import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
+import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import { buildSandboxFsMounts } from "./sandbox/fs-paths.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -198,11 +199,17 @@ type CoreCodingToolsOptions = {
 };
 
 /** Materialize only the core file and shell families selected by the runtime owner. */
-export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgentTool[] {
+export function createCoreCodingTools(
+  options: CoreCodingToolsOptions & {
+    isolatedFileWorkspace?: { root: string; bridge: SandboxFsBridge };
+  },
+): AnyAgentTool[] {
   const spillOwner = options.spillOwner;
   const sandbox = options.sandbox;
-  const sandboxRoot = sandbox?.workspaceDir;
-  const sandboxFsBridge = sandbox?.fsBridge;
+  const isolatedFiles = options.isolatedFileWorkspace;
+  const sandboxRoot = isolatedFiles?.root ?? sandbox?.workspaceDir;
+  const sandboxFsBridge = isolatedFiles?.bridge ?? sandbox?.fsBridge;
+  const fileWorkdir = isolatedFiles?.root ?? sandbox?.containerWorkdir;
   const allowWorkspaceWrites = sandbox?.workspaceAccess !== "ro";
   if (
     sandboxRoot &&
@@ -212,9 +219,10 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     throw new Error("Sandbox filesystem bridge is unavailable.");
   }
 
-  const skills = options.strictWorkspaceRoot
-    ? undefined
-    : (options.skillReadResources?.skills ?? options.skillsSnapshot?.resolvedSkills);
+  const skills =
+    options.strictWorkspaceRoot || isolatedFiles
+      ? undefined
+      : (options.skillReadResources?.skills ?? options.skillsSnapshot?.resolvedSkills);
   const skillReadRoots =
     sandboxRoot || options.strictWorkspaceRoot
       ? undefined
@@ -246,17 +254,16 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
   // Older external SDK bridges predate pathMappings. Only absence selects
   // their reconstructed admission; a supplied empty table is authoritative.
   const sandboxFileMounts =
-    sandbox &&
+    sandboxRoot &&
     ((options.includeBaseCodingTools && options.workspaceOnly) ||
       (options.shellTools !== "disabled" &&
         options.applyPatchEnabled &&
         options.applyPatchWorkspaceOnly))
-      ? (sandboxFsBridge?.pathMappings ?? buildSandboxFsMounts(sandbox))
+      ? (sandboxFsBridge?.pathMappings ?? (sandbox ? buildSandboxFsMounts(sandbox) : []))
       : [];
-  const sandboxWorkspaceMounts = sandbox
+  const sandboxWorkspaceMounts = fileWorkdir
     ? sandboxFileMounts.filter(
-        (mount) =>
-          relativePathInsideSandboxRoot(sandbox.containerWorkdir, mount.containerRoot) !== null,
+        (mount) => relativePathInsideSandboxRoot(fileWorkdir, mount.containerRoot) !== null,
       )
     : [];
   // Declared mount read exceptions do not grant writes or enumeration outside
@@ -280,7 +287,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           sandboxRoot
             ? {
                 containerMounts: sandboxWorkspaceMounts,
-                containerWorkdir: sandbox.containerWorkdir,
+                containerWorkdir: fileWorkdir,
                 bridge: sandboxFsBridge,
                 normalizeGuardedPathParams: true,
               }
@@ -299,9 +306,9 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     const listingOperations: LsOperations | undefined = readDirectory
       ? {
           readDirectory: (filePath, signal) =>
-            readDirectory({ filePath, cwd: sandbox?.containerWorkdir, signal }),
+            readDirectory({ filePath, cwd: fileWorkdir, signal }),
         }
-      : options.workspaceOnly && !sandbox
+      : options.workspaceOnly && !sandboxRoot
         ? {
             readDirectory: async (filePath) => {
               const root = await fsRoot(options.containmentRoot);
@@ -313,7 +320,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             },
           }
         : undefined;
-    if (!sandbox || readDirectory) {
+    if (!sandboxRoot || readDirectory) {
       const ls = createLsTool(options.codingRoot, {
         operations: listingOperations,
         modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
@@ -358,7 +365,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           sandboxRoot
             ? {
                 containerMounts: sandboxReadMounts,
-                containerWorkdir: sandbox.containerWorkdir,
+                containerWorkdir: fileWorkdir,
                 bridge: sandboxFsBridge,
                 readPathValidation: "bridge",
               }
@@ -395,7 +402,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             modelContextWindowTokens: options.modelContextWindowTokens,
             imageSanitization: options.imageSanitization,
             cwd: options.codingRoot,
-            containerWorkdir: sandbox?.containerWorkdir,
+            containerWorkdir: fileWorkdir,
             instructionPaths: options.skillInstructionPaths,
             instructionDeliveryCache: options.skillInstructionDeliveryCache,
           },
@@ -428,6 +435,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
   const shell: AnyAgentTool[] = [];
   if (
     options.shellTools !== "disabled" &&
+    (!options.execDefaults.isolatedLocalRunner || isolatedFiles) &&
     options.applyPatchEnabled &&
     (!sandboxRoot || allowWorkspaceWrites)
   ) {
@@ -447,7 +455,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         strictWorkspaceRoot: options.strictWorkspaceRoot,
         containmentSource: options.applyPatchContainmentSource,
         memoryWriteProvenance: options.memoryWriteProvenance,
-        prepareHostFileMutation: options.prepareHostFileMutation,
+        prepareHostFileMutation: isolatedFiles ? undefined : options.prepareHostFileMutation,
         abortSignal: options.abortSignal,
       }),
     );
@@ -464,11 +472,15 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           ? createBashSandboxConfig(sandbox, readOnlyWorkspaceSkillMounts)
           : undefined,
       }),
-      createLazyProcessTool({
-        ...options.processDefaults,
-        ...(sandbox ? { sandboxContainerName: sandbox.containerName } : {}),
-      }),
     );
+    if (!options.execDefaults.isolatedLocalRunner) {
+      shell.push(
+        createLazyProcessTool({
+          ...options.processDefaults,
+          ...(sandbox ? { sandboxContainerName: sandbox.containerName } : {}),
+        }),
+      );
+    }
   }
   options.recordToolPrepStage?.("shell-tools");
 

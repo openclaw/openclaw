@@ -3,7 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { decodeQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { projectSessionEntryNumericSnapshot } from "./session-entry-numeric-snapshot.js";
 import { projectCanonicalSessionEntryShape } from "./store-entry-shape.js";
-import type { SessionEntry } from "./types.js";
+import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export function hasValidSessionEntryIdentity(entry: {
   sessionId?: unknown;

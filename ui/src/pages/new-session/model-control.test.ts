@@ -62,6 +62,43 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("includes the enrolled runtime when a new chat explicitly requests Full access", async () => {
+  const runtime = { id: "antigravity", source: "model" as const };
+  const model = "antigravity/audit-alternate";
+  const agent = { id: "main", model: { primary: "antigravity/audit-default" } };
+  const { context } = contextWith(
+    [
+      { id: "audit-default", name: "Default", provider: runtime.id, agentRuntime: runtime },
+      { id: "audit-alternate", name: "Alternate", provider: runtime.id, agentRuntime: runtime },
+    ],
+    "openclaw",
+  );
+  const { state } = createRepositoryFixture();
+  const control = state.modelControl;
+  try {
+    control.load(context, "main", true, { agent });
+    await vi.waitFor(() => expect(control.resolveAgentRuntime()?.id).toBe(runtime.id));
+    control.selectModel(model);
+    const draft = { message: "permission probe", visibility: "normal" as const };
+    expect(
+      buildSelectedSessionCreateParams(state, { ...draft, permissionMode: "full" }),
+    ).toMatchObject({
+      model,
+      agentRuntime: runtime.id,
+      permissionMode: "full",
+    });
+    expect(
+      buildSelectedSessionCreateParams(state, { ...draft, permissionMode: "guarded" }),
+    ).not.toHaveProperty("agentRuntime");
+    control.selectModel("");
+    expect(
+      buildSelectedSessionCreateParams(state, { ...draft, permissionMode: "full" }),
+    ).not.toHaveProperty("agentRuntime");
+  } finally {
+    control.reset();
+  }
+});
+
 it("submits the literal namespaced model ID chosen in the picker", async () => {
   const agent = { id: "main", model: { primary: "acme/other/bar-1" } };
   const { control, context, draw } = setup(

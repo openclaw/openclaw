@@ -38,7 +38,7 @@ import {
   retainServiceChildNativeCustody,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
-import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
+import type { AwaitedStdoutConsumer, ProcessAdapterStartup, ProcessTreeScope } from "./types.js";
 
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
@@ -717,6 +717,11 @@ export async function createServiceChildRelayAdapter(
 
   const adapter: ServiceChildRelayAdapter = {
     memoryRootPid: child.pid,
+    get treeScope(): ProcessTreeScope | undefined {
+      return !useWindowsJobAnchor && anchorPid && child.pid
+        ? { kind: "posix-group", groupPid: anchorPid, supervisorPid: child.pid }
+        : undefined;
+    },
     // The durable worker receipt binds the group owner, which survives application loss.
     get pid() {
       return params.ownedWorker ? anchorPid : commandPid;

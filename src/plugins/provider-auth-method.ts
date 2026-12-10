@@ -33,9 +33,16 @@ export async function runProviderPluginAuthMethodUnpersisted(
   const result = await params.method.run({
     config: params.config,
     existingProfiles: params.existingProfiles,
+    ...(params.openNativeSetupViewer
+      ? { openNativeSetupViewer: params.openNativeSetupViewer }
+      : {}),
     credentialOnly: params.credentialOnly,
     assertCurrent,
     env: params.env,
+    ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(params.stageNativeEnrollment
+      ? { stageNativeEnrollment: params.stageNativeEnrollment }
+      : {}),
     agentDir: params.agentDir,
     workspaceDir: params.workspaceDir,
     prompter: params.prompter,

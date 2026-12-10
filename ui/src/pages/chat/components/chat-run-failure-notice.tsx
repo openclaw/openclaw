@@ -2,6 +2,7 @@ import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
+  INPUT_CHANGE_REQUIRED_CODE,
   type RunFailureCause,
 } from "../../../../../src/shared/run-failure-notice.js";
 import { formatWebUiIconErrorText } from "../../../components/error-presentation.ts";
@@ -185,7 +186,7 @@ export function ChatRunFailureNotice(props: {
               {t("chat.recovery.startNewSession")}
             </button>
           </Match>
-          <Match when={props.onRetry}>
+          <Match when={props.cause?.code !== INPUT_CHANGE_REQUIRED_CODE && props.onRetry}>
             <button
               type="button"
               class="btn primary btn--sm chat-run-failure__retry"

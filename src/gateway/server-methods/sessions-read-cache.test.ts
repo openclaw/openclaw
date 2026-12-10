@@ -256,6 +256,25 @@ it("omits unchanged sidebar rows without reusing membership or revoked access", 
     expect(keys(revoked)).not.toContain(mainKey);
   }));
 
+it("publishes and clears the exact native recovery run in sidebar rows", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { list } = await listFixture({ agentId: "main", rowMode: "sidebar", limit: 50 });
+    await list();
+    const initial = await list();
+
+    const runId = "interrupted-native-run";
+    await patchEntry(mainScope, { nativeRestartRecovery: { runId, state: "held" } });
+    const held = await list({ ifRowsRevision: initial.rowsRevision });
+    expect(held.rowsRevision).not.toBe(initial.rowsRevision);
+    expect(mainRow(held)?.nativeRecoveryHeldRunId).toBe(runId);
+
+    await patchEntry(mainScope, { nativeRestartRecovery: undefined });
+    const released = await list({ ifRowsRevision: held.rowsRevision });
+    expect(released.rowsRevision).not.toBe(held.rowsRevision);
+    expect(mainRow(released)).toBeDefined();
+    expect(mainRow(released)?.nativeRecoveryHeldRunId).toBeUndefined();
+  }));
+
 it("refreshes reply activity including previously rejected candidates", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { list } = await listFixture({ agentId: "main", search: "live", limit: 50 });

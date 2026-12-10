@@ -183,8 +183,19 @@ workspace-only, and unsupported session-permission contexts before native
 preparation and invocation. The harness does not implement a second sandbox
 policy or silently reinterpret a working directory as confinement.
 
-The Control UI may offer an administrator an explicit per-chat recovery action
-for optional sandboxing. The Gateway owns that mutation and revalidates the
+A host-only `AgentHarnessV2` may also declare `hostToolAuthority: "exclusive"`
+alongside `conversationToolPolicySupport: "exact"` to support **Ask me**
+(Guarded) sessions. Every model-initiated tool action must go through the
+attempt's already-authorized host tools. Block any native or ambient tool
+paths before effects, including when resuming a native session. If the runtime
+cannot enforce that boundary, refuse the attempt. The marker alone is not a
+tool grant and does not enable a sandbox, workspace-only placement or remote
+execution. Its sessions keep their current permission mode and do not use or
+offer native-permission consent.
+
+For host-only harnesses that use their own native permissions, the Control UI
+may offer an administrator an explicit per-chat recovery action for optional
+sandboxing. The Gateway owns that mutation and revalidates the
 original session and permission state; the capability declaration never grants
 permission to remove a required sandbox or other configured restrictions.
 
@@ -257,15 +268,45 @@ native session's model and connection.
 ### Native setup verification
 
 For profileless Models activation, a harness with `authBootstrap: "harness"`
-can implement `verifySetup(ctx): Promise<void>`. The context provides `config`,
-`provider`, `modelId`, `workspaceDir`, `signal`, and `assertCurrent()`.
+can implement `verifySetup(ctx): Promise<void>`. The context provides the
+exact configured `agentId` and its `agentDir` along with `config`, `provider`,
+`modelId`, `workspaceDir`, `signal`, and `assertCurrent()`.
 Import its type from `openclaw/plugin-sdk/agent-harness`.
 
 Confirm live access to the selected model without a turn; cached or bundled
 catalogs are insufficient. Recheck `assertCurrent()` before native I/O and
 after awaits, and close connections in `finally`. Core rechecks the hook and
-plugin artifacts before commit. Credential-backed routes and harnesses without
-the hook retain the normal inference probe.
+plugin artifacts before commit. A harness that owns per-agent enrollment can
+call `bindEnrollmentGeneration(generation)` once after verifying the native
+account. Use an opaque nonsecret identifier, not a profile path or credential.
+Setup refuses a changed identity or generation before activation. The binding
+reports what was verified; it does not create or activate an enrollment.
+If the user separately authorized a successful, tool-free inference test during
+this pending sign-in, bind `bindEnrollmentGeneration(generation, { verification: "inference" })`
+only when the receipt matches the pending agent, generation, and selected model.
+Revalidation reads that evidence; it never runs or repeats the test. The
+Gateway applies the normal session permission defaults to new chats on the
+verified model.
+Credential-backed routes and harnesses without the hook retain the normal
+inference probe.
+
+A manual, authenticated Gateway setup can accept an inactive enrollment through
+the sign-in callback's `stageNativeEnrollment`, when supplied. Only the same
+plugin and selected runtime may verify and activate it. The platform owner
+stages vendor state without making it visible to catalog or turn lookup. Pass
+only an opaque generation and a release operation, never credentials, OAuth
+callback data, or paths. The harness verifies `pendingEnrollmentGeneration` and
+binds that exact value. Setup calls `activateSetupEnrollment` only after a fresh
+check of the agent, generation, and runtime artifact, even if config is unchanged.
+Await a definite mutation receipt for settlement and rollback. Setup calls the
+release operation with `discard` only if activation never wrote or rollback
+completed. With `retain`, close staging resources but leave the native profile
+intact. Release can run after plugin reload: it must not borrow the original
+provider registration or its scoped store.
+
+These callbacks do not authorize launching a browser, running a privileged
+process, or trusting a local socket. Do not offer protected sign-in without a
+qualified platform owner and operator-only viewer.
 
 ### Bound native session ownership
 

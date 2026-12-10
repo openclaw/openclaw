@@ -8,6 +8,19 @@ import {
   setupAcceptedSubagentGatewayMock,
 } from "./subagent-spawn.test-helpers.js";
 
+vi.mock("./subagent-spawn-billing-route.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./subagent-spawn-billing-route.js")>();
+  return {
+    ...actual,
+    resolveSpawnBillingRoute: (
+      params: Parameters<typeof actual.resolveSpawnBillingRoute>[0],
+    ): ReturnType<typeof actual.resolveSpawnBillingRoute> =>
+      params.provider === "antigravity"
+        ? Promise.resolve({ resolvedRuntime: "antigravity", resolvedAuth: "native" })
+        : actual.resolveSpawnBillingRoute(params),
+  };
+});
+
 const gateway = vi.fn();
 const loadStore = vi.fn();
 const updateStore = vi.fn();
@@ -166,6 +179,35 @@ it("keeps explicit cwd separate from the target agent workspace and Gateway para
   });
   expect(request("agent")?.params).not.toHaveProperty("workspaceDir");
   expect(request("agent")?.params).not.toHaveProperty("cwd");
+});
+
+it.each([
+  { model: "antigravity/fixture", parentMode: "full", childMode: "guarded" },
+  { model: "antigravity/fixture", parentMode: "read-only", childMode: "read-only" },
+  { model: "openai/gpt-5.4", parentMode: "full", childMode: "full" },
+] as const)("persists $childMode for $model from a $parentMode parent", async (scenario) => {
+  config = createSubagentSpawnTestConfig("/tmp/workspace-main", {
+    agents: {
+      entries: {
+        main: { subagents: { allowAgents: ["ops"] } },
+        ops: { workspace: "/tmp/workspace-ops", model: scenario.model },
+      },
+    },
+  });
+  const result = await spawn(
+    { agentId: "ops" },
+    {
+      ...context,
+      sessionPermissionPolicy: { mode: scenario.parentMode, root: "/tmp/requester-workspace" },
+    },
+  );
+  expect(result.status).toBe("accepted");
+  expect(store[result.childSessionKey!]).toMatchObject({
+    permissionMode: scenario.childMode,
+    sessionRoot: "/tmp/workspace-ops",
+  });
+  expect(store[result.childSessionKey!]).not.toHaveProperty("antigravityFullAccessModel");
+  expect(request("agent")?.params.sessionKey).toBe(result.childSessionKey);
 });
 
 it.each([false, true])("inherits sender tools/root (sandboxed=%s)", async (sandboxed) => {

@@ -470,6 +470,14 @@ async function confirmProvisionalSubagentKill(
       }
       const next: SubagentRunRecord = {
         ...current,
+        // Record the session disposition before clearing the claim that distinguishes
+        // an explicit child kill from cancellation of a turn on a persistent child.
+        execution:
+          current.spawnMode === "session" &&
+          current.execution.suppressSessionEffects !== true &&
+          current.killReconciliation?.taskCancellationAccepted !== true
+            ? { ...current.execution, preserveSessionOnCancellation: true }
+            : current.execution,
         // The requester hears of a confirmed kill once, through its cohort or this row's own
         // completion, unless it already knows: it stopped or reset itself, or its own turn still
         // held the row when the kill landed (a transferred row no longer names that turn).

@@ -28,6 +28,7 @@ export type WindowsJobExtinction =
   | { status: "uncertain"; reason: "job-observation-failed"; cause: Error };
 
 export type ManagedWindowsJob = {
+  readonly name: string;
   inspect: () => number[];
   beginStop: () => void;
   stop: () => void;
@@ -102,6 +103,7 @@ export function spawnWindowsJobChild(
   let extinctionSettled = false;
   let observationTimer: NodeJS.Timeout | undefined;
   const job: ManagedWindowsJob = {
+    name,
     admission: admission.promise,
     ready: ready.promise,
     get commandPid() {

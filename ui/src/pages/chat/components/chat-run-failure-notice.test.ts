@@ -106,6 +106,30 @@ it("replaces the canonical failed run row with one line-icon notice and explicit
   }
 });
 
+it("explains when the input needs to change and offers no continuation", () => {
+  const summary = "Antigravity can’t use attached images. Send your message without the image.";
+  const item = projectChatSystemNotice({
+    kind: "message",
+    key: "image-failure",
+    message: {
+      role: "custom",
+      timestamp: 1,
+      openclawRunError: {
+        runId: "run-a",
+        summary,
+        summaryAsTitle: true,
+        cause: { provider: "antigravity", code: "input_change_required" },
+      },
+    },
+  })[0];
+  if (item?.kind !== "notice") {
+    throw new Error("Expected failure notice");
+  }
+  drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: vi.fn() });
+  expect(part("title")?.textContent).toBe(summary);
+  expect(part("retry")).toBeNull();
+});
+
 it("updates text and callbacks without closing the open details", async () => {
   const onRetry = vi.fn();
   const item = failure("First failure\nFirst details");

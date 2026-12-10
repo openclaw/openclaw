@@ -8,11 +8,14 @@ export const SESSION_REFRESH_GUIDANCE =
 /** Run failure code: the harness runtime must be updated; clients may offer a new session elsewhere. */
 export const HARNESS_UPDATE_REQUIRED_CODE = "harness_update_required";
 
+/** The requested input needs to change before another turn can help. */
+export const INPUT_CHANGE_REQUIRED_CODE = "input_change_required";
+
 /** The provider fact that ended a run, as the run's error observation classified it. */
 export type RunFailureCause = {
   provider: string;
   failoverReason?: string;
-  code?: typeof HARNESS_UPDATE_REQUIRED_CODE;
+  code?: typeof HARNESS_UPDATE_REQUIRED_CODE | typeof INPUT_CHANGE_REQUIRED_CODE;
 };
 
 /** A diagnostic-only display row owned by the settled run, not a model attempt. */
@@ -29,20 +32,20 @@ const readCauseField = (value: unknown) =>
 
 /**
  * Keeps only a bounded provider id and failover reason from an error observation, plus the
- * host-authored update code (observation `providerErrorCode`, recorded cause `code`).
+ * recognized recovery codes (observation `providerErrorCode`, recorded cause `code`).
  */
 export function readRunFailureCause(value: unknown): RunFailureCause | undefined {
   const source = asOptionalRecord(value);
   const provider = readCauseField(source?.provider);
   const failoverReason = readCauseField(source?.failoverReason);
-  const updateRequired = [source?.code, source?.providerErrorCode].includes(
-    HARNESS_UPDATE_REQUIRED_CODE,
+  const code = ([HARNESS_UPDATE_REQUIRED_CODE, INPUT_CHANGE_REQUIRED_CODE] as const).find(
+    (candidate) => candidate === source?.code || candidate === source?.providerErrorCode,
   );
   return provider
     ? {
         provider,
         ...(failoverReason && { failoverReason }),
-        ...(updateRequired && { code: HARNESS_UPDATE_REQUIRED_CODE }),
+        ...(code && { code }),
       }
     : undefined;
 }

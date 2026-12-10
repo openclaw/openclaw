@@ -40,6 +40,11 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
   const defaultMode = createMemo(() => props.picker.defaultMode);
   const participant = createMemo(() => props.picker.participant);
   const canSelectFull = createMemo(() => props.picker.canSelectFull);
+  const fullUnavailableReason = createMemo(() =>
+    canSelectFull()
+      ? props.picker.fullUnavailableReason
+      : t("chat.permissionControls.fullRequiresAdmin"),
+  );
   const items = createMemo<MenuItem[]>(
     () => [
       {
@@ -57,12 +62,13 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
       ).map((mode, index): MenuItem => {
         const value = mode ?? DEFAULT_PERMISSION_VALUE;
         const selected = selectedMode() === mode;
-        const locked = mode === "full" && !canSelectFull();
+        const unavailableReason = mode === "full" ? fullUnavailableReason() : undefined;
+        const locked = Boolean(unavailableReason);
         const label = mode ? modeLabel(mode) : agentDefaultLabel(defaultMode());
         const fullAccess = mode === "full" || (mode === null && defaultMode() === "full");
         return {
           id: value,
-          label: locked ? `${label}. ${t("chat.permissionControls.fullRequiresAdmin")}` : label,
+          label: unavailableReason ? `${label}. ${unavailableReason}` : label,
           type: "radio",
           checked: selected,
           disabled: disabled() || locked,
@@ -79,7 +85,7 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
             "data-chat-permission-option": value,
             "data-chat-permission-shortcut": String(index + 1),
             "data-shortcut": String(index + 1),
-            title: locked ? t("chat.permissionControls.fullRequiresAdmin") : undefined,
+            title: unavailableReason,
           },
           icon: (
             <span class="chat-controls__permission-option-icon" aria-hidden="true">
@@ -98,7 +104,9 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
               </span>
               <span class="chat-controls__permission-option-description">
                 {locked
-                  ? t("chat.permissionControls.requiresAdmin")
+                  ? canSelectFull()
+                    ? unavailableReason
+                    : t("chat.permissionControls.requiresAdmin")
                   : mode
                     ? t(`chat.permissionControls.modes.${mode}.description`)
                     : t("chat.permissionControls.defaultDescription")}
@@ -136,7 +144,7 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
     }
     if (
       !disabled() &&
-      (mode !== "full" || props.picker.canSelectFull) &&
+      (mode !== "full" || !fullUnavailableReason()) &&
       mode !== (props.picker.mode ?? null)
     ) {
       // The owner reports failures; keep its pending choice visible until settlement.

@@ -299,7 +299,10 @@ it.each(admissionCases)(
       );
       expect(finalizeSettledTurn).toHaveBeenCalledTimes(restricted ? 0 : 1);
     } else if (restricted && !exact) {
-      await expect(execute()).rejects.toThrow(unsupported);
+      await expect(execute()).rejects.toMatchObject({
+        message: expect.stringContaining(unsupported),
+        userMessage: expect.stringContaining(unsupported),
+      });
       expect(runAttempt).not.toHaveBeenCalled();
     } else {
       expect((await execute()).assistantTexts).toEqual(["done"]);

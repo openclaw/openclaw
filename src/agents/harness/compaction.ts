@@ -65,7 +65,11 @@ type InternalAgentHarnessCompactionOptions = {
   preparedModelRuntime: PreparedModelRuntimeSnapshot;
   sourceAuthority: AgentHarnessCompactionSourceAuthority;
   nativeCompactionRequest?: AgentHarnessNativeCompactionRequest;
-  onNativeCompactionCapabilityUsed?: () => void;
+  compactTranscript?: (
+    params: CompactEmbeddedAgentSessionParams,
+    assertActive: () => void,
+    summarize: import("./transcript-checkpoint.js").SummarizeHarnessCheckpoint,
+  ) => Promise<EmbeddedAgentCompactResult>;
 };
 type HarnessCompactionResolvedAuth = { apiKey?: string };
 
@@ -639,6 +643,18 @@ async function maybeCompactAgentHarnessSessionInGeneration(
         version: host.capabilities.version,
         assertActive: host.capabilities.assertActive,
         retainSourceAuthority,
+        ...(options.compactTranscript && resolveAgentHarnessOwnerPluginId(harness) === "antigravity"
+          ? {
+              compactTranscript: (
+                summarize: import("./transcript-checkpoint.js").SummarizeHarnessCheckpoint,
+              ) =>
+                options.compactTranscript!(
+                  { ...compactParams, runtimeModel: resolved.runtimeModel ?? params.runtimeModel },
+                  host.capabilities.assertActive,
+                  summarize,
+                ),
+            }
+          : {}),
       }),
     };
     if (sourceAuthority.prepareDispatch) {
@@ -648,9 +664,6 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     assertProviderAuthAuthority(dispatchParams.runtimeModel);
     if (options.nativeCompactionRequest) {
       if (nativeCompaction) {
-        // Registry ownership, not a public harness property or result, grants
-        // the Codex-only fallback authority recorded at this dispatch boundary.
-        options.onNativeCompactionCapabilityUsed?.();
         return await nativeCompaction({
           ...dispatchParams,
           nativeCompactionRequest: options.nativeCompactionRequest,

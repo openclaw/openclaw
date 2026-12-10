@@ -54,6 +54,7 @@ export { prepareSecretInputStdio, type SpawnStdioEntry } from "../process/spawn-
 export {
   createOwnedStdioProcess,
   closeOwnedStdioProcess,
+  isOwnedStdioTreeRetired,
   OwnedStdioCleanupError,
   type OwnedStdioProcess,
   type OwnedStdioProcessOptions,

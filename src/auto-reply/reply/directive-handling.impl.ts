@@ -7,6 +7,7 @@ import {
   formatFastModeCurrentStatus,
   formatFastModeValue,
   resolveFastModeState,
+  resolveFastModeUnavailableMessage,
 } from "../../agents/fast-mode.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../../agents/operator-access-program.js";
@@ -187,6 +188,12 @@ export async function handleDirectiveOnly(
   // Thinking and fast mode are capabilities of a model; the other session settings apply without one.
   if (!resolvedModel && (directives.hasThinkDirective || directives.hasFastDirective)) {
     return rejectModelTransaction(NO_MODEL_CONFIGURED_MESSAGE);
+  }
+  if (directives.hasFastDirective && resolvedModel) {
+    const unavailable = resolveFastModeUnavailableMessage(resolvedProvider);
+    if (unavailable) {
+      return rejectModelTransaction(unavailable);
+    }
   }
   const preparedModel = modelSelection
     ? await prepareModelSelectionRuntime({

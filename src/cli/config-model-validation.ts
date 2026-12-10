@@ -371,6 +371,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
         config,
         workspaceDir,
         loadRuntimePlugins: true,
+        skipNativeCatalogDiscovery: true,
       },
       {
         deriveRuntimePluginSelections: ({ config: admittedConfig, metadataSnapshot }) => {
@@ -387,6 +388,40 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
       return `Unknown model: ${ref.value}`;
     }
     const { provider, model } = resolvedRef;
+    if (
+      lease.pluginGeneration.pluginRegistry?.agentHarnesses.some(
+        ({ harness }) => typeof harness.hasSavedCatalogModel === "function",
+      )
+    ) {
+      const [{ resolveAgentHarnessSelectionDecision }, { withPluginRuntimeGenerationScope }] =
+        await Promise.all([
+          import("../agents/harness/selection-decision.js"),
+          import("../plugins/runtime/generation-scope.js"),
+        ]);
+      const savedNativeModel = await lease.run(() =>
+        withPluginRuntimeGenerationScope(lease.snapshot, () => {
+          const { harness } = resolveAgentHarnessSelectionDecision({
+            provider,
+            modelId: model,
+            config,
+            agentId: targetAgentId,
+          });
+          return harness?.hasSavedCatalogModel?.({
+            config,
+            agentId: targetAgentId,
+            agentDir,
+            workspaceDir,
+            provider,
+            modelId: model,
+          });
+        }),
+      );
+      if (savedNativeModel !== undefined) {
+        return savedNativeModel && !ref.authProfileId
+          ? undefined
+          : `Unknown model: ${provider}/${model}`;
+      }
+    }
     const stores = lease.snapshot.createStores();
     const resolution = await lease.run(() =>
       modelRuntime.resolveModelAsync(provider, model, agentDir, config, {

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  listAgentIds,
   resolveAmbientOwnerAgentId,
   resolveNativeModelPrimary,
 } from "../agents/agent-scope-config.js";
@@ -18,7 +19,6 @@ import {
   OPENAI_API_DEFAULT_MODEL_REF,
 } from "../commands/onboard-inference.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
-import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import { applyMergePatch, createMergePatch } from "../config/merge-patch.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
@@ -28,9 +28,10 @@ import { stripPendingPluginInstallRecords } from "../plugins/install-record-comm
 import { createPluginCache } from "../plugins/plugin-cache.js";
 import type { PluginCache } from "../plugins/plugin-cache.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { isValidAgentId, normalizeAgentId } from "../routing/session-key.js";
 import { resolveUserPath } from "../utils.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
-import { appendSystemAgentAuditEntry } from "./audit.js";
+import { recordSetupInferenceVerification } from "./audit.js";
 import {
   projectInferenceRoute,
   resolveSystemAgentConfiguredRouteFromConfig,
@@ -56,6 +57,7 @@ import {
   SetupInferenceActivationUnavailableError,
   SetupInferenceCancelledError,
   SetupInferenceOwnerDriftError,
+  startSetupVerificationProgress,
   throwIfSetupInferenceCancelled,
   validateSetupInferenceEvidence,
   validateSetupModelTarget,
@@ -70,6 +72,10 @@ import {
   stageSavedAuthCandidate,
 } from "./setup-inference-credentials.js";
 import {
+  createSetupNativeEnrollment,
+  promoteSetupNativeEnrollment,
+} from "./setup-inference-enrollment.js";
+import {
   prepareSetupNativeRuntimeConsent,
   prepareSetupVerificationGeneration,
   verifySetupHarness,
@@ -77,9 +83,8 @@ import {
 } from "./setup-inference-harness.js";
 import {
   commitSetupInferenceActivation,
-  captureSetupInferenceFileUndo,
+  createSetupInferenceConfigTarget,
   setupConfigPatchConflicts,
-  type SetupInferenceConfigTarget,
 } from "./setup-inference-transition.js";
 import {
   revalidateStableSetupInferenceOwner,
@@ -286,15 +291,30 @@ async function activateCandidate(
     throw new Error(invalidSetupConfigError(snapshot));
   }
   const cfg = snapshot.runtimeConfig ?? snapshot.config;
-  const routeAgentId = resolveAmbientOwnerAgentId(cfg, params.agentId);
+  const requested = params.agentId;
+  if (
+    requested !== undefined &&
+    (!isValidAgentId(requested) || !listAgentIds(cfg).includes(normalizeAgentId(requested)))
+  ) {
+    throw new SetupInferenceActivationUnavailableError("Select a configured agent for setup.");
+  }
+  const routeAgentId = resolveAmbientOwnerAgentId(cfg, requested);
   // Use the same baseline as the commit guard, even if setup started after a config change.
   if (params.requireUnconfiguredPrimary && resolveNativeModelPrimary(cfg, routeAgentId)) {
     throw new SetupInferenceOwnerDriftError(
       "The agent already has a default model. Open Models to choose a different one.",
     );
   }
+  await using nativeEnrollment =
+    params.surface === "gateway" &&
+    !params.automaticSetup &&
+    callerParams.assertCurrent &&
+    params.onActivationCompletion
+      ? createSetupNativeEnrollment(callerParams)
+      : undefined;
   const ctx: StageContext = {
     params,
+    nativeEnrollment,
     snapshot,
     cfg,
     routeAgentId,
@@ -348,6 +368,7 @@ async function verifyAndActivateCandidate(
   runtimeCredential?: SetupRuntimeCredential,
 ): Promise<ActivateSetupInferenceResult> {
   const { params, snapshot, cfg, routeAgentId } = ctx;
+  const enrollment = ctx.nativeEnrollment?.stage;
   const source = snapshot.sourceConfig;
   const { readConfigFileSnapshot: readSnapshot } = await import("../config/config.js");
   const catalogPreference = params.automaticSetup
@@ -453,31 +474,24 @@ async function verifyAndActivateCandidate(
   );
   params.onPreparationComplete?.();
   throwIfSetupInferenceCancelled(params);
-  const progress = params.prompter?.progress("Testing your AI connection…");
-  // A silent spinner reads as a hang once a provider is slow; show the wait and the way out.
-  const checkStarted = Date.now();
-  const elapsed = progress
-    ? setInterval(() => {
-        const seconds = Math.round((Date.now() - checkStarted) / 1000);
-        if (seconds >= 3) {
-          progress.update(
-            `Testing your AI connection… ${seconds}s. You can cancel; nothing changes until the check passes.`,
-          );
-        }
-      }, 1000)
-    : undefined;
-  elapsed?.unref?.();
+  const endProgress = startSetupVerificationProgress(params.prompter, Boolean(enrollment));
   const verification = await withGeneration(async () => {
     try {
       const native = await verifySetupHarness({
         route,
         cache,
         generation,
+        enrollment,
         signal: params.signal,
         assertCurrent: () => throwIfSetupInferenceCancelled(params),
       });
       if (native) {
         return native;
+      }
+      if (enrollment) {
+        throw new SetupInferenceOwnerDriftError(
+          "The staged native sign-in cannot be verified by its runtime.",
+        );
       }
       return await runSetupInferenceTurn({
         route,
@@ -488,10 +502,7 @@ async function verifyAndActivateCandidate(
     } catch (error) {
       return { ok: false as const, ...describeSetupInferenceError(error, route) };
     }
-  }).finally(() => {
-    clearInterval(elapsed);
-    progress?.stop();
-  });
+  }).finally(endProgress);
   throwIfSetupInferenceCancelled(params);
   if (!verification.ok) {
     if (params.kind === "claude-cli" && verification.status === "auth") {
@@ -544,6 +555,7 @@ async function verifyAndActivateCandidate(
             route: candidateRoute,
             cache,
             generation,
+            enrollment,
             signal: params.signal,
             assertCurrent: () => throwIfSetupInferenceCancelled(params),
           }),
@@ -569,12 +581,20 @@ async function verifyAndActivateCandidate(
       }),
     );
   };
-  const revalidate = async (currentSnapshot: ConfigFileSnapshot) => {
+  const resolveVerifiedRoute = async (
+    currentSnapshot: ConfigFileSnapshot,
+    beforeConfigWrite: boolean,
+  ) => {
     const config = currentSnapshot.runtimeConfig ?? currentSnapshot.config;
     const sourceConfig = currentSnapshot.sourceConfig;
+    const expected = beforeConfigWrite ? source : sourceCandidate;
     if (
-      !isDeepStrictEqual(await project(config, sourceConfig), baselineRoute) ||
-      setupConfigPatchConflicts(source, sourceConfig, createMergePatch(source, sourceCandidate))
+      setupConfigPatchConflicts(
+        expected,
+        sourceConfig,
+        createMergePatch(source, sourceCandidate),
+      ) ||
+      (beforeConfigWrite && !isDeepStrictEqual(await project(config, sourceConfig), baselineRoute))
     ) {
       throw new SetupInferenceOwnerDriftError(
         "Connection settings changed during verification. Choose the saved sign-in to test the current connection.",
@@ -600,9 +620,21 @@ async function verifyAndActivateCandidate(
         "The selected inference route is no longer available.",
       );
     }
-    await revalidateOwner(nextRoute);
+    return nextRoute;
   };
+  const revalidate = async (latest: ConfigFileSnapshot) =>
+    revalidateOwner(await resolveVerifiedRoute(latest, true));
   const activateCredential = async (assertCurrent: () => void) => {
+    if (enrollment && "binding" in verification) {
+      return promoteSetupNativeEnrollment({
+        ctx,
+        enrollment,
+        binding: verification.binding,
+        assertCurrent,
+        writeConfig,
+        resolveCurrent: (latest) => resolveVerifiedRoute(latest, !writeConfig),
+      });
+    }
     if (!staged.authProfileId || !savedCredential?.setup) {
       return undefined;
     }
@@ -630,48 +662,22 @@ async function verifyAndActivateCandidate(
       assertCurrent,
     );
   };
-  if (!isDeepStrictEqual(sourceCandidate, source) || savedCredential?.setup) {
-    const configTarget: SetupInferenceConfigTarget = {
-      read: async () => ({
-        config: (await readSnapshot()).sourceConfig,
-        write: configTarget.write,
-      }),
-      write: async (_candidate, { writeOptions, captureUndo }) => {
-        const { transformConfigWithPendingPluginInstalls: transform } =
-          await import("../plugins/install-record-commit.js");
-        const captureFileUndo = (base: ConfigFileSnapshot, written: OpenClawConfig) =>
-          captureUndo(
-            captureSetupInferenceFileUndo(
-              {
-                ...base,
-                sourceConfig: stripPendingPluginInstallRecords(base.sourceConfig),
-              },
-              stripPendingPluginInstallRecords(written),
-            ),
-          );
-        const committed = await transform({
-          base: "source",
-          writeOptions,
-          transform: async (current, context) => {
-            await ctx.beforePersistentEffect();
-            await revalidate(context.snapshot);
-            throwIfSetupInferenceCancelled(params);
-            params.onCommitStarted?.(current);
-            const nextConfig = buildCandidate(current);
-            // Covers a write that fails after persisting; success replaces it below.
-            captureFileUndo(context.snapshot, nextConfig);
-            return { nextConfig };
-          },
-        });
-        // Undo what reached disk: the write pipeline adds metadata the candidate lacks.
-        captureFileUndo(
-          committed.snapshot,
-          committed.persistedSourceConfig ?? committed.nextConfig,
-        );
-        ctx.effects.configPersisted = true;
-        return committed.nextConfig;
+  const writeConfig =
+    !isDeepStrictEqual(sourceCandidate, source) || Boolean(savedCredential?.setup);
+  if (writeConfig || enrollment) {
+    const configTarget = createSetupInferenceConfigTarget({
+      readSnapshot,
+      buildCandidate,
+      beforeCommit: async (current, latest) => {
+        await ctx.beforePersistentEffect();
+        await revalidate(latest);
+        throwIfSetupInferenceCancelled(params);
+        params.onCommitStarted?.(current);
       },
-    };
+      onWritten: () => {
+        ctx.effects.configPersisted = true;
+      },
+    });
     await commitSetupInferenceActivation({
       // Access-only setup leaves the primary route intact and may reload its new runtime plugin.
       preserveWorkingConnection: Boolean(
@@ -679,39 +685,32 @@ async function verifyAndActivateCandidate(
         (params.selectModel !== false &&
           (baselineRoute.route || resolveAgentEffectiveModelPrimary(cfg, routeAgentId))),
       ),
-      requireApplied: params.automaticSetup,
+      requireApplied: enrollment ? true : params.automaticSetup,
       assertCurrent: () => throwIfSetupInferenceCancelled(params),
       activate: activateCredential,
-      deferCompletion: params.onActivationCompletion,
+      deferCompletion:
+        enrollment && ctx.nativeEnrollment && params.onActivationCompletion
+          ? ctx.nativeEnrollment.defer.bind(ctx.nativeEnrollment, params.onActivationCompletion)
+          : params.onActivationCompletion,
       configTarget,
+      configChanged: writeConfig,
       config: sourceCandidate,
     });
   } else {
     await revalidate(await readSnapshot());
   }
-  const lines = [
-    `${staged.modelTarget === "utility" ? "Utility inference" : "Inference"} verified: ${staged.modelRef}`,
-  ];
-  if (params.surface === "gateway" && params.recordSetupAudit !== false) {
-    const after = await readSnapshot().catch(() => null);
-    try {
-      await appendSystemAgentAuditEntry({
-        operation: "openclaw.setup",
-        summary: "Verified an AI access candidate through OpenClaw setup",
-        configPath: after?.path ?? snapshot.path,
-        configHashBefore: hashConfigRaw(snapshot.raw),
-        configHashAfter: after ? hashConfigRaw(after.raw) : null,
-        details: {
-          modelRef: staged.modelRef,
-          inferenceKind: params.kind,
-          ...(params.automaticSetup ? { source: "automatic-setup" } : {}),
-        },
-      });
-    } catch (error) {
-      const warning = `Inference was verified, but OpenClaw could not record its audit entry: ${formatErrorMessage(error)}`;
-      params.runtime.error?.(warning);
-      lines.push(warning);
-    }
+  const catalogOnly = Boolean(
+    enrollment && !("binding" in verification && verification.binding.verification === "inference"),
+  );
+  const scope = catalogOnly
+    ? "Model catalog"
+    : staged.modelTarget === "utility"
+      ? "Utility inference"
+      : "Inference";
+  const lines = [`${scope} verified: ${staged.modelRef}`];
+  const warning = await recordSetupInferenceVerification(params, snapshot, staged.modelRef);
+  if (warning) {
+    lines.push(warning);
   }
   const modelName = findModelInCatalog(
     loadManifestModelCatalog({ config: candidate, metadataSnapshot: metadata }),
@@ -724,6 +723,7 @@ async function verifyAndActivateCandidate(
     ...(modelName ? { modelName } : {}),
     ...(staged.modelTarget ? { modelTarget: staged.modelTarget } : {}),
     latencyMs: verification.latencyMs,
+    ...(catalogOnly ? { verification: "catalog" as const } : {}),
     lines: evidence.warning && !params.prompter ? [...lines, evidence.warning] : lines,
   };
 }

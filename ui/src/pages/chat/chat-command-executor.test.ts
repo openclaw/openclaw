@@ -659,6 +659,23 @@ describe("executeSlashCommand directives", () => {
       );
     },
   );
+
+  it.each(["on", "status"])(
+    "reports /fast %s as unavailable when the active runtime rules it out",
+    async (args) => {
+      const model = { id: "fixture-high", provider: "antigravity", supportsFastMode: false };
+      const request = mockSession({ model: model.id, modelProvider: model.provider });
+      const result = await executeSlashCommand(
+        createTestGatewayClient(request),
+        "agent:main:main",
+        "fast",
+        args,
+        { chatModelCatalog: [{ name: "Fixture", ...model }] },
+      );
+      expect(result.content).toBe(resultText("fast.unavailable"));
+      expectNoRequestCall(request, "sessions.patch");
+    },
+  );
 });
 
 describe("executeSlashCommand /steer (soft inject)", () => {

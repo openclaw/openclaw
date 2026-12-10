@@ -8,7 +8,7 @@ import { getSubagentRunRuntimeKey } from "../../agents/subagents/registry/subage
 import { isSwarmRunWaitingForCapacity } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { isAgentRunWaitingForCapacity } from "../../infra/agent-run-capacity-wait.js";
 import {
-  resolveProjectedAgentRunProgressState,
+  resolveProjectedAgentRunProgress,
   buildProjectedAgentRunIndex,
   type ProjectedAgentRunIndex,
 } from "../../infra/agent-run-registry.js";
@@ -28,6 +28,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import {
   findSessionControllerEntries,
+  getOperationBackendRunIds,
   type SessionControllerEntry,
 } from "../../sessions/session-controller.state.js";
 import { chatRunBelongsToAgent, resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
@@ -223,13 +224,14 @@ export function resolveVisibleActiveSessionRunState(
         directSubagent.schedulerSlotId ?? directSubagent.runId,
         getSubagentRunRuntimeKey(directSubagent),
       ));
-  const projectedRunState = resolveProjectedAgentRunProgressState({
+  const projectedRun = resolveProjectedAgentRunProgress({
     sessionKeys: [requestedKey, canonicalKey],
     sessionId: sessionId || undefined,
     agentId: resolvedAgentId || undefined,
     defaultAgentId: defaultAgentId || undefined,
     index: params.projectedAgentRunIndex,
   });
+  const projectedRunState = projectedRun?.status;
   // The chat's own active turn, including native attempts without RPC metadata.
   const localOperations = owners.flatMap((entry) =>
     entry.active &&
@@ -268,11 +270,22 @@ export function resolveVisibleActiveSessionRunState(
     projectedRunState === "queued";
   // Terminal persistence is history visibility, not operational run identity.
   // Omit the exact set until the persisted terminal projection releases it.
+  // Match projections to an already visible run. An independent or unidentified
+  // operation still prevents a complete set from being published.
+  const projectedRunId = projectedRun?.soleRunId;
+  const hasUnidentifiedProjection =
+    (projectedRunState === "running" || projectedRunState === "queued") &&
+    (projectedRunId === undefined || !runIds.includes(projectedRunId));
+  const [localOperation] = localOperations;
+  const localRunIds =
+    embeddedRunState !== undefined && localOperation && localOperations.length === 1
+      ? getOperationBackendRunIds(localOperation)
+      : undefined;
+  const hasUnidentifiedLocalRun =
+    embeddedRunState !== undefined &&
+    (localRunIds?.size !== 1 || !runIds.some((id) => localRunIds.has(id)));
   const identitiesComplete =
-    projectedRunState !== "running" &&
-    projectedRunState !== "queued" &&
-    embeddedRunState === undefined &&
-    !hasTerminalPersistence;
+    !hasUnidentifiedProjection && !hasUnidentifiedLocalRun && !hasTerminalPersistence;
   return {
     active,
     ...(identitiesComplete ? { runIds: runIds.toSorted() } : {}),

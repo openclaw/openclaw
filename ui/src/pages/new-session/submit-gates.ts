@@ -2,12 +2,14 @@
 // can be blocked. canSubmit, the Start tooltip, and blocked-Enter notices all
 // derive from this walk, so a gate cannot block silently.
 import { t } from "../../i18n/index.ts";
+import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import {
   readSessionMethodAccess,
   type SessionMethodAccess,
 } from "../../lib/session-method-access.ts";
+import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
 import { sessionPlacementDispatchParams } from "../../lib/sessions/session-placement-startup.ts";
 import type { ChatAttachmentReadLifecycle } from "../chat/components/chat-attachment-reads.ts";
@@ -25,6 +27,7 @@ import type {
 } from "./session-placement-recovery-state.ts";
 import { readNewSessionTerminalStartAccess } from "./terminal-start.ts";
 
+registerModelControlsEnglish();
 registerNewSessionSetupEnglish();
 
 // Silent gates are the only submit blocks allowed to omit a visible reason:
@@ -168,6 +171,7 @@ type SubmitGateDraft = {
   readonly submissionOutcomeUnknown: SubmissionOutcomeReason | null;
   readonly mentions: readonly HumanMention[];
   readonly visibility: NewSessionVisibility;
+  readonly permissionMode?: SessionCreateParams["permissionMode"];
   readonly attachmentDraft: {
     readonly reads: Pick<ChatAttachmentReadLifecycle, "pendingReads" | "videoPreparationStatus">;
     readonly attachments: readonly ChatAttachment[];
@@ -319,6 +323,13 @@ export function resolveNewSessionSubmitBlock(
     return retryReady
       ? emptyDraftBlock(draft, kind, pendingPlacementActive)
       : { gate: "placement-recovery", reason: t("newSession.placementNotReady") };
+  }
+  if (
+    kind === "session" &&
+    draft.permissionMode === "full" &&
+    place.modelControl.fullAccessRequiresExplicitModel()
+  ) {
+    return { gate: "access", reason: t("chat.permissionControls.fullRequiresAntigravityModel") };
   }
   if (place.folderSubmissionBlocked()) {
     const checkoutReason = place.currentCheckoutUnavailableReason;

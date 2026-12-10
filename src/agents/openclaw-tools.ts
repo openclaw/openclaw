@@ -137,7 +137,9 @@ export async function createOpenClawToolsWithPreparation(
   options: ListedFactoryOptions,
   shared: PreparedToolConstruction,
 ): Promise<AnyAgentTool[]> {
-  const prepared = await prepareOpenClawTools(options, shared);
+  const prepared = options.sessionDelegationOnly
+    ? { captured: { ...options, config: shared.config }, personalInstructionsEnabled: false }
+    : await prepareOpenClawTools(options, shared);
   shared.assertCurrent();
   prepared.captured.assertInvocationCurrent?.();
   const steps = createOpenClawToolsSteps(prepared);
@@ -226,6 +228,77 @@ function* createOpenClawToolsSteps(
   const workspaceDir = resolveWorkspaceRoot(options?.workspaceDir ?? inferredWorkspaceDir);
   const spawnWorkspaceDir = resolveWorkspaceRoot(options?.spawnWorkspaceDir ?? workspaceDir);
   options?.recordToolPrepStage?.("openclaw-tools:session-workspace");
+  const embedded = isEmbeddedMode();
+  const gatewayCallerAccountId = options?.gatewayCallerAccountId ?? options?.agentAccountId;
+  const trimmedRunSessionKey = options?.runSessionKey?.trim();
+  const requesterSessionKey = trimmedRunSessionKey || options?.agentSessionKey;
+  // A scheduled run's execution context names the session its board belongs to.
+  const scheduledTargets = options?.scheduledToolTargets;
+  // sessions_create runs through the visible-spawn owner, so both tools share one trusted context.
+  const sessionsSpawnToolOptions = {
+    ...options,
+    assertActive: options?.assertInvocationCurrent,
+    // Only a keyed parent has a stored incarnation for spawn to check.
+    expectedParentSessionId:
+      (options?.runSessionKey ?? options?.agentSessionKey) ? options?.sessionId : undefined,
+    agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+    requesterTurnRunId: options?.runId,
+    telegramPostingRestrictions: scheduledTargets?.telegramPostingRestrictions,
+    // A scheduled owner run carries no sender bit; its children record the owner
+    // bit the occurrence was admitted with, as the run's own memory audience does.
+    senderIsOwner: scheduledTargets?.spawnSenderIsOwner ?? options?.senderIsOwner,
+    completionOwnerKey: options?.runSessionKey,
+    currentMessagingTarget: options?.currentMessagingTarget ?? options?.currentChannelId,
+    currentChannelId: options?.nativeChannelId ?? options?.currentChannelId,
+    config: sessionConfig,
+    requesterAgentIdOverride: sessionAgentId,
+    requesterRunId: options?.runId,
+    workspaceDir: spawnWorkspaceDir,
+    isolatedRequester: options.sessionDelegationOnly,
+    // Full access is tied to the exact approved conversation.
+    ...(options.sessionDelegationOnly && options.sessionPermissionPolicy?.mode === "full"
+      ? {
+          sessionPermissionPolicy: {
+            mode: "guarded" as const,
+            root: options.sessionPermissionPolicy.root,
+          },
+        }
+      : {}),
+  };
+  const sessionDelegationTools = [
+    !embedded || options?.allowGatewaySubagentBinding === true
+      ? createSessionsSpawnTool(sessionsSpawnToolOptions)
+      : null,
+    ...swarmToolGroups.agentsWait,
+    createSessionsYieldTool({
+      ...options,
+      claimYield: createRequesterYieldCallback({
+        ...options,
+        requesterSessionKey,
+        requesterAgentId: sessionAgentId,
+        requesterTurnRunId: options?.runId,
+      }),
+    }),
+    createSubagentsTool({
+      // Match the durable controller key the spawn tool registers runs under, so split-key
+      // callers (e.g. Telegram DM with a policy key distinct from the durable run key) still
+      // see their spawned runs in the active/recent list. Mirrors createSessionsSpawnTool above.
+      agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+      agentId: sessionAgentId,
+      config: sessionConfig,
+    }),
+  ];
+  if (options.sessionDelegationOnly) {
+    return finalizeOpenClawTools({
+      tools: [...sessionDelegationTools, ...swarmToolGroups.structuredOutput].filter(
+        (tool): tool is AnyAgentTool => tool !== null,
+      ),
+      options,
+      config: resolvedConfig,
+      hookAgentId: options.requesterAgentIdOverride ?? sessionAgentId,
+      gatewayCallerAccountId,
+    });
+  }
   const widgetDeliveryContext = normalizeDeliveryContext({
     channel: options?.agentChannel,
     to: options?.agentTo ?? options?.currentMessagingTarget ?? options?.currentChannelId,
@@ -256,7 +329,6 @@ function* createOpenClawToolsSteps(
   const inlineWidgetClientAvailable = widgetClientCaps?.includes("inline-widgets") === true;
   const sessionKey = normalizeOptionalString(options?.runSessionKey ?? options?.agentSessionKey);
   const projectRouting = { config: availabilityConfig ?? {}, agentId: sessionAgentId };
-  const gatewayCallerAccountId = options?.gatewayCallerAccountId ?? options?.agentAccountId;
   const deliveryContext = {
     channel: options?.agentChannel,
     to: options?.currentChannelId ?? options?.agentTo,
@@ -283,10 +355,6 @@ function* createOpenClawToolsSteps(
       toolDenylist: options?.pluginToolDenylist,
       preparedModelRuntime: options?.preparedModelRuntime,
     });
-  const trimmedRunSessionKey = options?.runSessionKey?.trim();
-  const requesterSessionKey = trimmedRunSessionKey || options?.agentSessionKey;
-  // A scheduled run's execution context names the session its board belongs to.
-  const scheduledTargets = options?.scheduledToolTargets;
   const mediaGenerationAgentSessionKey =
     trimmedRunSessionKey && isCronRunSessionKey(trimmedRunSessionKey)
       ? trimmedRunSessionKey
@@ -418,7 +486,6 @@ function* createOpenClawToolsSteps(
     workspaceDir,
   });
   options?.recordToolPrepStage?.("openclaw-tools:nodes-tool");
-  const embedded = isEmbeddedMode();
   const { includeMessageTool, scheduledWidgetExplicitlyAllowed } =
     resolveOptionalToolRegistrationPolicy(options, embedded);
   const widgetBoardSessionKey = scheduledTargets?.boardSessionKey ?? sessionKey;
@@ -471,27 +538,6 @@ function* createOpenClawToolsSteps(
     : null;
   const transcriptsTool = resolveTranscriptsTool(resolvedConfig, sessionAgentId, options);
   const githubSettingsOffered = options?.listingClientCaps?.includes("ui-agent-github-settings");
-  // sessions_create runs through the visible-spawn owner, so both tools share one trusted context.
-  const sessionsSpawnToolOptions = {
-    ...options,
-    assertActive: options?.assertInvocationCurrent,
-    // Only a keyed parent has a stored incarnation for spawn to check.
-    expectedParentSessionId:
-      (options?.runSessionKey ?? options?.agentSessionKey) ? options?.sessionId : undefined,
-    agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-    requesterTurnRunId: options?.runId,
-    telegramPostingRestrictions: scheduledTargets?.telegramPostingRestrictions,
-    // A scheduled owner run carries no sender bit; its children record the owner
-    // bit the occurrence was admitted with, as the run's own memory audience does.
-    senderIsOwner: scheduledTargets?.spawnSenderIsOwner ?? options?.senderIsOwner,
-    completionOwnerKey: options?.runSessionKey,
-    currentMessagingTarget: options?.currentMessagingTarget ?? options?.currentChannelId,
-    currentChannelId: options?.nativeChannelId ?? options?.currentChannelId,
-    config: sessionConfig,
-    requesterAgentIdOverride: sessionAgentId,
-    requesterRunId: options?.runId,
-    workspaceDir: spawnWorkspaceDir,
-  };
   const tools: AnyAgentTool[] = [
     ...createInstalledSkillTools(options?.installedSkills ?? [], {
       modelContextWindowTokens: options?.modelContextWindowTokens,
@@ -699,27 +745,7 @@ function* createOpenClawToolsSteps(
       sessionReadAgentOnly,
     }),
     ...(embedded ? [] : createHostedConversationTools(options, sessionAgentId, sessionConfig)),
-    !embedded || options?.allowGatewaySubagentBinding === true
-      ? createSessionsSpawnTool(sessionsSpawnToolOptions)
-      : null,
-    ...swarmToolGroups.agentsWait,
-    createSessionsYieldTool({
-      ...options,
-      claimYield: createRequesterYieldCallback({
-        ...options,
-        requesterSessionKey,
-        requesterAgentId: sessionAgentId,
-        requesterTurnRunId: options?.runId,
-      }),
-    }),
-    createSubagentsTool({
-      // Match the durable controller key the spawn tool registers runs under, so split-key
-      // callers (e.g. Telegram DM with a policy key distinct from the durable run key) still
-      // see their spawned runs in the active/recent list. Mirrors createSessionsSpawnTool above.
-      agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-      agentId: sessionAgentId,
-      config: sessionConfig,
-    }),
+    ...sessionDelegationTools,
     createSessionStatusTool({
       ...options,
       requesterAgentIdOverride: sessionAgentId,

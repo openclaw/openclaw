@@ -59,6 +59,8 @@ export type ChatFastModeSelectState = {
   /** Value the toggle commits when clicked. */
   nextValue: ChatFastModeSelectValue;
   supported: boolean;
+  /** Explicit catalog support, when known for this exact model and runtime. */
+  declaredSupport?: boolean;
   /** True: offered; false: model-restricted; undefined: capability not confirmed. */
   ultrafastSupported?: boolean;
 };
@@ -587,6 +589,7 @@ export function resolveChatFastModeSelectState(input: {
       : undefined,
     nextValue,
     supported,
+    declaredSupport: selectedSupport,
     ultrafastSupported: ultrafastUnavailable ? false : ultrafastOffered || undefined,
   };
 }

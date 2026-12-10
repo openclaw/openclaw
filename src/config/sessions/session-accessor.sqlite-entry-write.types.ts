@@ -15,6 +15,8 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SessionEntryWriteOptions = {
   archiveUndo?: SessionArchiveUndoIntent;
+  /** Canonical model selected by the attended Gateway settings request, never stored as write intent. */
+  antigravityFullAccessOptIn?: string;
   allowStoredAliases?: boolean;
   /** Only the personal involvement owner may replace this logical-node state. */
   profileInvolvement?: SessionEntry["profileInvolvement"];

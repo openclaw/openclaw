@@ -7,13 +7,21 @@ import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth
 import type { AgentHarness } from "../agents/harness/types.js";
 import * as runtimePluginInstall from "../commands/runtime-plugin-install.js";
 import { clearConfigCache } from "../config/config.js";
+import { registerRuntimeConfigWriteListener } from "../config/runtime-snapshot.js";
+import {
+  getRuntimeConfigWriteApplication,
+  type RuntimeConfigWriteApplicationClaim,
+} from "../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ProviderNativeEnrollmentStage } from "../plugins/provider-authentication.types.js";
+import { createNonExitingRuntime } from "../runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { activateSetupInference } from "./setup-inference-activate.js";
 import {
   fixture,
   modelRef,
@@ -105,6 +113,136 @@ describe("native setup authority", () => {
     tempDirs.cleanup();
     clearConfigCache();
     vi.unstubAllEnvs();
+  });
+
+  it.each([
+    "committed",
+    "writes-config",
+    "changed-generation",
+    "cancelled",
+    "wrong-plugin",
+    "rolls-back",
+  ])("settles a profileless native enrollment: %s", async (outcome) => {
+    const setup = await fixture({ codex: true });
+    const model = "meta/muse-spark-1.3";
+    const { agents, plugins } = setup.config;
+    assert(agents?.entries && plugins?.entries);
+    plugins.entries.meta = { enabled: true };
+    plugins.entries.muse = { enabled: true };
+    agents.entries.main = { models: { [model]: { agentRuntime: { id: "muse" } } } };
+    const writesConfig = outcome === "writes-config";
+    const succeeds = outcome === "committed" || writesConfig;
+    const original = JSON.stringify(setup.config);
+    await fs.writeFile(setup.configPath, original);
+    clearConfigCache();
+    vi.spyOn(runtimePluginInstall, "ensureModelSelectionRuntimePlugins").mockImplementation(
+      async ({ cfg }) => ({ ok: true, cfg, codexInstalled: false }),
+    );
+    const release = vi.fn(async () => {});
+    const cancel = new AbortController();
+    let current = "previous";
+    let pendingGeneration = "selected";
+    let complete: (() => Promise<boolean>) | undefined;
+    let retainedStage: ((value: ProviderNativeEnrollmentStage) => void) | undefined;
+    const promote = vi.fn<NonNullable<AgentHarness["activateSetupEnrollment"]>>(async (context) => {
+      context.assertCurrent();
+      expect(context).toMatchObject({
+        agentId: "main",
+        agentDir: setup.agentDir,
+        enrollmentGeneration: "selected",
+      });
+      current = context.enrollmentGeneration;
+      return {
+        assertCurrent: () => {
+          if (outcome === "rolls-back") {
+            throw new Error("activation owner changed");
+          }
+        },
+        rollback: async () => {
+          current = "previous";
+        },
+      };
+    });
+    setupMuseProvider(setup, model, {
+      ownerPluginId: outcome === "wrong-plugin" ? "muse" : "meta",
+      async run(ctx) {
+        assert(ctx.stageNativeEnrollment);
+        retainedStage = ctx.stageNativeEnrollment;
+        retainedStage({ runtimeId: "muse", generation: "selected", release });
+        return { profiles: [], defaultModel: model, agentRuntimeId: "muse" };
+      },
+      async verifySetup(ctx) {
+        expect(ctx.pendingEnrollmentGeneration).toBe("selected");
+        ctx.bindEnrollmentGeneration(pendingGeneration);
+      },
+      activateSetupEnrollment: promote,
+    });
+    let configApplication: RuntimeConfigWriteApplicationClaim | null | undefined;
+    const detach = registerRuntimeConfigWriteListener((event) => {
+      configApplication = getRuntimeConfigWriteApplication(event)?.claim();
+    });
+    const result = await setup
+      .runWithMetadata(() =>
+        activateSetupInference({
+          kind: "provider-auth",
+          surface: "gateway",
+          authChoice: "muse-code",
+          agentId: "main",
+          modelRef: model,
+          selectModel: writesConfig,
+          runtime: createNonExitingRuntime(),
+          prompter: setup.prompter,
+          signal: cancel.signal,
+          assertCurrent: () => {},
+          nativeSessionCatalogsEnabled: false,
+          recordSetupAudit: false,
+          onActivationCompletion: (fn) => {
+            complete = fn;
+          },
+        }),
+      )
+      .finally(detach);
+    const stageAfterClose = retainedStage;
+    assert(stageAfterClose);
+    expect(() => stageAfterClose({ runtimeId: "muse", generation: "late", release })).toThrow(
+      "closed",
+    );
+    expect(current).toBe("previous");
+    if (outcome === "wrong-plugin") {
+      expect(result).toMatchObject({ ok: false });
+      expect(complete).toBeUndefined();
+    } else {
+      expect(result).toMatchObject({ ok: true });
+      assert(complete);
+      expect(release).not.toHaveBeenCalled();
+      if (outcome === "changed-generation") {
+        pendingGeneration = "replaced";
+      } else if (outcome === "cancelled") {
+        cancel.abort();
+      }
+      if (writesConfig) {
+        const claim = configApplication;
+        assert(claim?.prepare);
+        const prepare = claim.prepare;
+        await setup.runWithMetadata(() => prepare(() => {}));
+        claim.settle("applied");
+      }
+      if (succeeds) {
+        expect(await complete()).toBe(false);
+      } else {
+        await expect(complete()).rejects.toThrow();
+      }
+    }
+    expect(current).toBe(succeeds ? "selected" : "previous");
+    expect(promote).toHaveBeenCalledTimes(succeeds || outcome === "rolls-back" ? 1 : 0);
+    expect(release).toHaveBeenCalledExactlyOnceWith(succeeds ? "retain" : "discard");
+    expect(setup.run).not.toHaveBeenCalled();
+    const persisted = await fs.readFile(setup.configPath, "utf8");
+    if (writesConfig) {
+      expect(JSON.parse(persisted).agents.entries.main.model).toBe(model);
+    } else {
+      expect(persisted).toBe(original);
+    }
   });
 
   it("rejects a Meta proxy before native setup verification or config commit", async () => {

@@ -25,12 +25,22 @@ export function ModelSetupSuccessDialog(
   const providerIconId = () =>
     providerId() && hasProviderBrandIcon(providerId()!) ? providerId() : null;
   const utility = () => props.activation.modelTarget === "utility";
-  const title = () => t(utility() ? "modelSetup.utility.ready" : "modelSetup.success.title");
+  const catalogOnly = () => props.activation.verification === "catalog";
+  const title = () =>
+    t(
+      catalogOnly()
+        ? "modelSetup.wizard.connected"
+        : utility()
+          ? "modelSetup.utility.ready"
+          : "modelSetup.success.title",
+    );
   const description = () =>
-    props.activation.warning ??
-    t(utility() ? "modelSetup.utility.verified" : "modelSetup.success.body", {
-      modelRef: props.activation.modelRef,
-    });
+    catalogOnly()
+      ? t("modelSetup.catalogOnlyDescription")
+      : (props.activation.warning ??
+        t(utility() ? "modelSetup.utility.verified" : "modelSetup.success.body", {
+          modelRef: props.activation.modelRef,
+        }));
   const actionLabel = () =>
     utility()
       ? t("modelSetup.utility.openAssistant")
@@ -65,7 +75,7 @@ export function ModelSetupSuccessDialog(
               tooltip={false}
               onClick={() => props.onSuccessClose()}
             />
-            <Show when={!props.activation.warning}>
+            <Show when={catalogOnly() || !props.activation.warning}>
               <div class="oc-dialog__description">
                 <p>{description()}</p>
               </div>
@@ -89,7 +99,7 @@ export function ModelSetupSuccessDialog(
                   {props.activation.modelRef}
                 </span>
               </div>
-              <Show when={props.activation.latencyMs !== undefined}>
+              <Show when={!catalogOnly() && props.activation.latencyMs !== undefined}>
                 <span class="oc-dialog__row-note">
                   {t("modelSetup.success.latency", {
                     latencyMs: String(props.activation.latencyMs),

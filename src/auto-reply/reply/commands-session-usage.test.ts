@@ -239,6 +239,24 @@ describe("handleFastCommand", () => {
     });
   });
 
+  it.each(["/fast on", "/fast status"])(
+    "reports %s as unavailable for Antigravity",
+    async (command) => {
+      const target = entry();
+      const params = fastParams(command, {
+        provider: "antigravity",
+        model: "fixture-high",
+        sessionEntry: target,
+      });
+      setTarget(params, target);
+      expect(await handleFastCommand(params, true)).toMatchObject({
+        shouldContinue: false,
+        reply: { text: "Fast mode is unavailable for the selected model." },
+      });
+      expect(target.fastMode).toBeUndefined();
+    },
+  );
+
   it.each(["/fast ultrafast", "/fast ultra", "/fast ULTRA"])(
     "keeps the %s reply without a target entry",
     async (command) => {

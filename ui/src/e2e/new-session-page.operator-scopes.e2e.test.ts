@@ -6,6 +6,7 @@ import {
   type MockGatewayControls,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
+import { revealChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import {
   createControlUiE2eContextOptions,
   tooltipTitleText,
@@ -383,6 +384,68 @@ suite.define(() => {
         await expect.poll(() => page.url()).toContain("/chat/");
         expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
       }
+    });
+  });
+
+  it("explains inherited Antigravity Full access and sends the chosen model and runtime", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const agentRuntime = { id: "antigravity", source: "model" as const };
+      const defaultModel = "antigravity/audit-default";
+      const model = "antigravity/audit-alternate";
+      const reason = "Choose a specific Antigravity model to turn on Full access.";
+      const gateway = await installMockGateway(page, {
+        operatorScopes: adminScopes,
+        agentModel: defaultModel,
+        models: [
+          { id: "audit-default", name: "Audit default", provider: agentRuntime.id, agentRuntime },
+          {
+            id: "audit-alternate",
+            name: "Audit alternate",
+            provider: agentRuntime.id,
+            agentRuntime,
+          },
+        ],
+        methodResponses: {
+          "sessions.create": { key: "agent:main:antigravity-full-proof", runStarted: true },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}new`);
+      await page.locator(".new-session-page__message").fill("permission probe");
+      await pollLocatorText(page.locator("[data-chat-model-select]")).toContain("Audit default");
+      const permission = page.locator('[data-chat-permission-select="true"]');
+      await permission.click();
+      const full = page.locator('[data-chat-permission-option="full"]');
+      await pollDisabled(full).toBe(true);
+      await pollLocatorText(full).toContain(reason);
+      await captureUiProof(suite, page, "antigravity-full-inherited.png");
+      await page.keyboard.press("Escape");
+
+      const modelPicker = page.locator("[data-chat-model-select]");
+      await modelPicker.click();
+      await (await revealChatModelOption(page, model)).click();
+      await selectFullAccess(page);
+      await modelPicker.click();
+      await (await revealChatModelOption(page, defaultModel, { default: true })).click();
+      const start = page.getByRole("button", { name: "Start session" });
+      await pollDisabled(start).toBe(true);
+      await page.locator(".new-session-page__message").press("Enter");
+      await pollLocatorText(
+        page.locator('.new-session-page__blocked-submit[role="status"]'),
+      ).toContain(reason);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+
+      await modelPicker.click();
+      await (await revealChatModelOption(page, model)).click();
+      await pollAttribute(permission, "data-chat-select-value").toBe("full");
+      await captureUiProof(suite, page, "antigravity-full-explicit.png");
+      await start.click();
+      await expectCreated(gateway, {
+        message: "permission probe",
+        model,
+        agentRuntime: agentRuntime.id,
+        permissionMode: "full",
+      });
+      await expect.poll(() => page.url()).toContain("/chat/");
     });
   });
 

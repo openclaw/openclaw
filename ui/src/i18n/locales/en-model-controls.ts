@@ -108,6 +108,7 @@ const enModelControls = {
       default: "Default",
       defaultWithMode: "Default ({mode})",
       changePermissionDenied: "You don’t have permission to change this session’s permissions.",
+      fullRequiresAntigravityModel: "Choose a specific Antigravity model to turn on Full access.",
       updateFailed:
         "Couldn’t confirm the permissions change. Check the selection before trying again.",
       refreshFailed:

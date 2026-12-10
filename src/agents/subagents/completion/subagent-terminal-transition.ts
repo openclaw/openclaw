@@ -619,6 +619,7 @@ function planCleanupBookkeeping(
       (!isCronRunSessionKey(entry.requesterSessionKey) ||
         (entry.delivery?.status === "discarded" && entry.delivery.discardReason === "expired"))) ||
       (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
+        entry.execution.preserveSessionOnCancellation !== true &&
         entry.suppressAnnounceReason !== "killed"));
   const retireImmediately =
     retireAfterSettle &&

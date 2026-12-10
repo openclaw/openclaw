@@ -9,6 +9,11 @@ export type ProcessRelease = { status: "released"; survivors: ReleasedProcess[] 
 
 export type ProcessExtinctionResult = void | WindowsJobExtinction | ProcessRelease;
 
+/** Identifies the OS scope that owns every process launched for a command. */
+export type ProcessTreeScope =
+  | { kind: "posix-group"; groupPid: number; supervisorPid: number }
+  | { kind: "windows-job"; name: string; launcherPid: number };
+
 export type TerminationReason =
   | "manual-cancel"
   | "overall-timeout"
@@ -104,6 +109,7 @@ export type SpawnProcessAdapter<WaitSignal = NodeJS.Signals | number | null> = {
   pid?: number;
   /** Retained tree root, including descendants adopted after the command exits. */
   memoryRootPid?: number;
+  readonly treeScope?: ProcessTreeScope;
   stdin?: ManagedRunStdin;
   oomScoreWrapperSelected?: boolean;
   /** Both output subscriptions observe bytes separately from decoded text. */

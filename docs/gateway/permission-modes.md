@@ -65,6 +65,19 @@ The New Session picker displays this caller-specific mode in its **Default** lab
 leaving Default selected lets the Gateway apply it with current authorization.
 Existing sessions keep their tool-policy-based Default label and clearing behavior.
 
+New managed Antigravity chats default to **Ask me** (`guarded`). A configured
+`read-only` default stays in effect, including when the chat inherits Antigravity
+as the agent's model. The Gateway applies its standard session permissions to the
+OpenClaw tools available to Antigravity.
+
+To select **Full access**, an administrator chooses a specific Antigravity model
+and runtime for the chat. The approval covers that chat and route and survives a
+Gateway restart. A fork or a route change needs its own approval. Earlier
+approvals for the offline Linux worker covered that worker. If a chat still shows
+the earlier mode, select **Ask me** before choosing **Full access**. This mode can
+use the filesystem and network available to the Gateway account, subject to
+the effective tool policy.
+
 Creating a worktree pins the working directory without selecting a permission mode. Explicit modes and modes already saved on existing sessions remain unchanged.
 
 When a session uses **Agent default**, the Control UI permission picker shows the agent's resolved posture when it matches a session mode, for example **Ask me** for `tools.exec.mode: "ask"` without a stricter host approval policy, and marks that mode's menu row **Default**. Resolution includes global settings, agent overrides, and host approval floors. **Default (Full Access)** also requires unrestricted Gateway-host execution to be available under effective tool policy and filesystem boundaries. Settings for a disabled tool grant no authority: `tools.exec.mode: "full"` cannot establish Full Access when `exec` is denied. Allowlist-only policy and non-equivalent `security`/`ask` pairs, including `ask: "always"`, keep the plain **Default** label. Agents whose sandbox configuration could apply to their sessions also keep plain **Default**, because effective policy cannot be stated at agent scope. The label is display metadata; execution checks the current run's authority. Selecting **Agent default** clears the session override; it does not save the displayed mode into the session.

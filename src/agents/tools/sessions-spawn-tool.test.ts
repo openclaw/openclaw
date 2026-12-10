@@ -135,6 +135,24 @@ describe("sessions_spawn tool", () => {
   const makeTool = (options: SpawnOptions = {}) =>
     createTool({ agentSessionKey: "agent:main:main", ...options });
 
+  it.each([
+    { cwd: "/outside-workspace" },
+    { worktree: true },
+    { visible: true, projectId: "other" },
+    { visible: true, projectGitUrl: "https://github.com/example/other" },
+    { visible: true, runtime: "acp" },
+  ])("keeps isolated delegation inside the admitted workspace for %j", async (override) => {
+    const callGateway = mockGateway();
+    const tool = makeTool({ isolatedRequester: true, workspaceDir: process.cwd(), callGateway });
+    expect(
+      (await tool.execute("isolated-placement", { task: "test", ...override })).details,
+    ).toMatchObject({ status: "forbidden" });
+    expect(callGateway).not.toHaveBeenCalled();
+    expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
+    expect(hoisted.spawnAcpDirectMock).not.toHaveBeenCalled();
+    expect(hoisted.registerSubagentRunMock).not.toHaveBeenCalled();
+  });
+
   function createTool(options: SpawnOptions = {}) {
     const config = withSpawnTestModel(options.config);
     setRuntimeConfigSnapshot(config);

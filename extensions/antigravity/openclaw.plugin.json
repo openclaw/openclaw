@@ -1,0 +1,49 @@
+{
+  "id": "antigravity",
+  "name": "Google Antigravity native agent runtime",
+  "description": "Runs selected turns through the Google Antigravity CLI.",
+  "categories": [
+    "agent-runtimes"
+  ],
+  "activation": {
+    "onStartup": false,
+    "onAgentHarnesses": [
+      "antigravity"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "providers": [
+    "antigravity"
+  ],
+  "providerRequest": {
+    "providers": {
+      "antigravity": { "transcriptCompaction": "native-only" }
+    }
+  },
+  "setup": {
+    "providers": [
+      {
+        "id": "antigravity",
+        "authMethods": [
+          "oauth-personal"
+        ]
+      }
+    ]
+  },
+  "providerAuthChoices": [
+    {
+      "provider": "antigravity",
+      "method": "oauth-personal",
+      "choiceId": "antigravity-personal",
+      "appGuidedAuth": "oauth",
+      "choiceLabel": "Google Antigravity (personal)",
+      "choiceHint": "Sign in to a dedicated Google Antigravity account for this agent",
+      "groupId": "antigravity",
+      "groupLabel": "Google Antigravity"
+    }
+  ]
+}

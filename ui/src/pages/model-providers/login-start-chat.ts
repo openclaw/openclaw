@@ -57,10 +57,11 @@ export function createModelProviderStartChat(options: {
     ): Promise<void> {
       try {
         const agentRuntime = selectableRuntimeId(selectedModel.agentRuntime);
+        const modelRef = `${selectedModel.provider}/${selectedModel.id}`;
         const key = await context.sessions.create(
           {
             agentId: selectedAgentId,
-            model: `${selectedModel.provider}/${selectedModel.id}`,
+            model: modelRef,
             ...(agentRuntime ? { agentRuntime } : {}),
           },
           { signal: request.signal },

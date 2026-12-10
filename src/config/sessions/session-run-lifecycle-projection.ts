@@ -435,7 +435,7 @@ export function projectSessionLifecyclePatch(
     return { patch: null };
   }
   const patch: Partial<PersistedLifecycleSessionShape> &
-    Pick<SessionEntry, "providerReview" | "goal" | "resumeAfterRestart"> =
+    Pick<SessionEntry, "providerReview" | "goal" | "resumeAfterRestart" | "nativeRestartRecovery"> =
     derivePersistedSessionLifecyclePatch({
       entry,
       event: params.event,
@@ -444,6 +444,19 @@ export function projectSessionLifecyclePatch(
     });
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
+  }
+  const stopped =
+    patch.status === "killed" &&
+    (terminal?.reason === "aborted" ||
+      (terminal?.reason === "cancelled" && terminal.stopReason !== "restart"));
+  // Retire the exact native receipt with a successful terminal or a settled
+  // Stop. Restart cancellation keeps the receipt for recovery on the next boot.
+  if (
+    (patch.status === "done" || (stopped && terminal?.stopReason !== "restart")) &&
+    entry.nativeRestartRecovery?.state === "running" &&
+    entry.nativeRestartRecovery.runId === eventRunId
+  ) {
+    patch.nativeRestartRecovery = undefined;
   }
   const endedAt = patch.endedAt ?? params.event.ts;
   if (terminal && (params.visibleActivityAt ?? 0) > (entry.lastActivityAt ?? 0)) {
@@ -496,10 +509,6 @@ export function projectSessionLifecyclePatch(
       operatorSource: params.restartOperatorSource,
     });
   }
-  const stopped =
-    patch.status === "killed" &&
-    (terminal?.reason === "aborted" ||
-      (terminal?.reason === "cancelled" && terminal.stopReason !== "restart"));
   if (
     (patch.status === "failed" || patch.status === "timeout" || stopped) &&
     entry.goal?.status === "active" &&

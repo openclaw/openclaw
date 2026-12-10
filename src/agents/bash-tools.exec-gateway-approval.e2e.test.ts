@@ -282,6 +282,187 @@ describe("gateway-hosted exec approvals", () => {
     EXEC_APPROVAL_E2E_TIMEOUT_MS,
   );
 
+  it.skipIf(process.platform !== "linux")(
+    "runs isolated foreground exec under the selected placement's Gateway approval policy",
+    async () => {
+      const ambientKey = "OPENCLAW_ISOLATED_EXEC_TEST_MARKER";
+      const { operator, workspaceDir } = await startApprovalGateway(() => ({}), {
+        extraEnvKeys: [ambientKey],
+      });
+      setTestEnvValue(ambientKey, "synthetic Gateway-only environment");
+      await fs.writeFile(path.join(workspaceDir, "proof.txt"), "fixture");
+      const executable = path.join(workspaceDir, "runner-fixture");
+      const receipt = path.join(workspaceDir, "runner-receipt");
+      await fs.writeFile(
+        executable,
+        [
+          "#!/bin/sh",
+          'test "$#" = 3 && test "$1" = -- && test "$PWD" = / || exit 70',
+          'test -z "$OPENCLAW_ISOLATED_EXEC_TEST_MARKER" || exit 71',
+          'cd -- "$2" || exit 72',
+          'printf "%s\\n" "$3" >> runner-receipt',
+          'exec /bin/sh -c "$3"',
+          "",
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+      // This stub proves the exact local process ABI, not its OS identity. The
+      // packaged three-principal qualification exercises the deployment runner.
+      const runnerPlacement = { isolatedLocalRunner: { executable } };
+      const runId = "isolated-foreground-guarded-run";
+      const tool = createExecTool({
+        cwd: workspaceDir,
+        mode: "ask",
+        host: "gateway",
+        agentId: "main",
+        runId,
+        ...runnerPlacement,
+      });
+      const command = "test -e *.txt && /usr/bin/printf 'approved literal\\n'";
+      await expect(tool.execute("isolated-pty", { command, pty: true })).rejects.toThrow(
+        "only supports approved foreground commands",
+      );
+      const listApprovals = () =>
+        operator.request<
+          Array<{
+            id: string;
+            request: { command?: string; runId?: string; ask?: string; cwd?: string };
+          }>
+        >("exec.approval.list", {});
+      const waitForApproval = (expectedCommand: string, expectedRunId: string) =>
+        vi.waitFor(
+          async () => {
+            const request = expectDefined(
+              (await listApprovals()).find((entry) => entry.request.command === expectedCommand),
+              "isolated command approval",
+            );
+            expect(request.request).toMatchObject({
+              runId: expectedRunId,
+              ask: "always",
+              cwd: workspaceDir,
+            });
+            return request.id;
+          },
+          { timeout: 15_000, interval: 100 },
+        );
+      expect(await listApprovals()).toEqual([]);
+
+      for (const decision of ["deny", "allow-once"] as const) {
+        const pending = tool.execute("isolated-" + decision, { command, timeoutSeconds: 10 });
+        const approvalId = await waitForApproval(command, runId);
+        expect(existsSync(receipt)).toBe(false);
+        await operator.request("exec.approval.resolve", { id: approvalId, decision });
+        if (decision === "deny") {
+          expect((await pending).details).toMatchObject({ status: "failed" });
+          expect(existsSync(receipt)).toBe(false);
+        } else {
+          expect((await pending).details).toMatchObject({
+            status: "completed",
+            exitCode: 0,
+            aggregated: "approved literal\n",
+          });
+          // The reviewer sees the submitted text. Execution uses the pinned operands.
+          expect(await fs.readFile(receipt, "utf8")).toBe(
+            "'/usr/bin/test' -e *.txt && '/usr/bin/printf' 'approved literal\\n'\n",
+          );
+        }
+      }
+
+      const fullDefaults = {
+        cwd: workspaceDir,
+        host: "gateway",
+        security: "full",
+        ask: "off",
+        agentId: "main",
+        runId: "isolated-foreground-full-run",
+        approvalFollowupMode: "direct",
+        isolatedLocalRunner: { executable, profile: "full" },
+      } as const;
+      const full = createExecTool({ ...fullDefaults, safeBins: [], nonInteractiveApproval: true });
+      await expect(
+        full.execute("isolated-full-policy", { command: "/usr/bin/printf 'full policy\\n'" }),
+      ).resolves.toMatchObject({
+        details: { status: "completed", exitCode: 0, aggregated: "full policy\n" },
+      });
+      expect(await fs.readFile(receipt, "utf8")).toContain("/usr/bin/printf 'full policy\\n'");
+
+      // The approval owner matches the executable’s real path (including usrmerge and coreutils shims).
+      const printfPath = await fs.realpath("/usr/bin/printf");
+      const setPolicy = async (security: "deny" | "allowlist" | "full", ask: "off" | "always") => {
+        const { hash } = await operator.request<{ hash: string }>("exec.approvals.get", {});
+        await operator.request("exec.approvals.set", {
+          baseHash: hash,
+          file: {
+            version: 1,
+            defaults: { security, ask, askFallback: "full" },
+            agents: { main: { allowlist: [{ pattern: printfPath }] } },
+          },
+        });
+      };
+      const blocked = "/usr/bin/touch should-not-start";
+      await setPolicy("allowlist", "off");
+      const guardedHeadless = createExecTool({
+        ...fullDefaults,
+        mode: "ask",
+        isolatedLocalRunner: { executable },
+        safeBins: [],
+        nonInteractiveApproval: true,
+      });
+      await expect(
+        guardedHeadless.execute("isolated-guarded-strict-miss", { command: blocked }),
+      ).rejects.toThrow("allowlist miss");
+      expect(await listApprovals()).toEqual([]);
+      await expect(
+        full.execute("isolated-full-allowlist", { command: "/usr/bin/printf 'allowlisted'" }),
+      ).resolves.toMatchObject({ details: { status: "completed", aggregated: "allowlisted" } });
+      await expect(full.execute("isolated-full-miss", { command: blocked })).rejects.toThrow(
+        "allowlist miss",
+      );
+      await expect(
+        createExecTool({ ...fullDefaults, safeBins: [], ask: "always" }).execute(
+          "isolated-full-allowlist-with-mandatory-ask",
+          { command: blocked },
+        ),
+      ).rejects.toThrow("allowlist miss");
+      await setPolicy("deny", "off");
+      await expect(full.execute("isolated-full-deny", { command: blocked })).rejects.toThrow(
+        "security=deny",
+      );
+      await setPolicy("full", "always");
+      await expect(
+        full.execute("isolated-full-headless", { command: blocked }),
+      ).resolves.toMatchObject({
+        details: { status: "failed" },
+      });
+      expect(await listApprovals()).toEqual([]);
+      const manualCommand = "/usr/bin/printf 'reviewed full'";
+      const pending = createExecTool({ ...fullDefaults, safeBins: [] }).execute(
+        "isolated-full-mandatory-ask",
+        { command: manualCommand, ask: "off" },
+      );
+      const approvalId = await waitForApproval(manualCommand, fullDefaults.runId);
+      expect(await fs.readFile(receipt, "utf8")).not.toContain("reviewed full");
+      await operator.request("exec.approval.resolve", { id: approvalId, decision: "allow-once" });
+      expect((await pending).details).toMatchObject({
+        status: "completed",
+        aggregated: "reviewed full",
+      });
+      expect(await fs.readFile(receipt, "utf8")).toContain("reviewed full");
+
+      await setPolicy("full", "off");
+      await expect(
+        full.execute("isolated-full-remote", { host: "node", command: blocked }),
+      ).rejects.toThrow("only supports approved foreground commands");
+      await fs.unlink(executable);
+      await expect(
+        full.execute("isolated-full-missing-runner", { command: blocked }),
+      ).rejects.toThrow("ENOENT");
+      expect(existsSync(path.join(workspaceDir, "should-not-start"))).toBe(false);
+      expect(await listApprovals()).toEqual([]);
+    },
+    EXEC_APPROVAL_E2E_TIMEOUT_MS,
+  );
+
   it(
     "keeps a scheduled approval floor in a reused full-permission session",
     async () => {

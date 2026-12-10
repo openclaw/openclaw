@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
@@ -22,6 +23,7 @@ import {
 } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -196,6 +198,64 @@ it("restores participation and literal commands from durable restart custody", a
   await fixture.finishDispatch();
   expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
   expect(JSON.stringify(fixture.readTranscript())).not.toContain("participationCeiling");
+});
+
+it("keeps the next native restart input durable until the prior chat reply settles", async () => {
+  await using fixture = (await createFixture()).fixture;
+  expectStarted(await fixture.send(undefined, {}, { ...fixture.params, message: "FIRST_REPLAY" }));
+  expectStarted(
+    await fixture.send(
+      undefined,
+      {},
+      {
+        ...fixture.params,
+        message: "SECOND_REPLAY",
+        idempotencyKey: "second-native-restart-input",
+      },
+    ),
+  );
+  const retained = await retireOriginalInputs(fixture);
+  const firstEntered = createDeferredCore();
+  const finishFirst = createDeferredCore();
+  const observed: string[] = [];
+  dispatchInboundMessageMock.mockImplementation(async (input) => {
+    const body = input.ctx.RawBody ?? input.ctx.Body ?? "";
+    const first = body.includes("FIRST_REPLAY");
+    observed.push(first ? "first" : "second");
+    await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+    if (first) {
+      firstEntered.resolve();
+      await finishFirst.promise;
+    }
+    input.dispatcher.sendFinalReply({ text: first ? "FIRST_REPLY" : "SECOND_REPLY" });
+    return { queuedFinal: true, counts: input.dispatcher.getQueuedCounts() };
+  });
+  const replay = continueSessionQueuedInputs(fixture.context, retained.target, {
+    ...retained,
+    joinTurns: true,
+  });
+  try {
+    await Promise.race([
+      firstEntered.promise,
+      replay.then(() => {
+        throw new Error("Restart replay stopped before dispatching the first input");
+      }),
+    ]);
+    await sleep(300);
+    expect(observed).toEqual(["first"]);
+    expect((await readSessionQueuedInputPage(retained.target)).rows).toMatchObject([
+      { run_id: "second-native-restart-input", state: "queued" },
+    ]);
+  } finally {
+    finishFirst.resolve();
+    await replay;
+    await fixture.finishDispatch();
+  }
+  expect(observed).toEqual(["first", "second"]);
+  const transcript = JSON.stringify(fixture.readTranscript());
+  expect(transcript).toContain("FIRST_REPLY");
+  expect(transcript.indexOf("SECOND_REPLAY")).toBeGreaterThan(transcript.indexOf("FIRST_REPLY"));
+  expect(transcript.indexOf("SECOND_REPLY")).toBeGreaterThan(transcript.indexOf("SECOND_REPLAY"));
 });
 
 it("retains each accepted input's scope ceiling when the same person sends through another source", async () => {

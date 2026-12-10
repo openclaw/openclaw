@@ -451,6 +451,7 @@ async function buildSnapshotBatch(
         preparedCatalogs.set(
           input,
           await prepareFullCatalogFacts(agentFacts, pluginGeneration, catalogMode, catalogSource, {
+            includeNative: !input.skipNativeCatalogDiscovery,
             assertCurrent: () =>
               assertPreparedModelRuntimeInputCurrent(input, candidate.isBuildCurrent),
           }),

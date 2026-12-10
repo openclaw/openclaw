@@ -9,7 +9,11 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { formatFastModeCurrentStatus, resolveFastModeState } from "../../agents/fast-mode.js";
+import {
+  formatFastModeCurrentStatus,
+  resolveFastModeState,
+  resolveFastModeUnavailableMessage,
+} from "../../agents/fast-mode.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
   setChannelConversationBindingIdleTimeoutBySessionKeyAsync,
@@ -254,6 +258,10 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
 export const handleFastCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/fast", match: (body) => matchCommandPrefix(body, "/fast") },
   async (params, rawArgs) => {
+    const unavailable = params.model && resolveFastModeUnavailableMessage(params.provider);
+    if (unavailable) {
+      return sessionCommandReply(unavailable);
+    }
     const rawMode = normalizeLowercaseStringOrEmpty(rawArgs);
     if (!rawMode || rawMode === "status") {
       if (!params.model) {

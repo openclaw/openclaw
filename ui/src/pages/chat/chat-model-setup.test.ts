@@ -21,6 +21,34 @@ it.each([
   expect(requiresChatModelSetup({ ...loaded, ...overrides })).toBe(required);
 });
 
+it.each([
+  ["a user selection", "user", false],
+  ["an inherited selection", "inherited", false],
+  ["a projected default", null, true],
+  ["an automatic fallback", "auto", true],
+] as const)("handles %s without an agent default", (_name, source, setupRequired) => {
+  const sessionKey = "agent:main:dashboard:configured";
+  const result = resolveChatModelSetup({
+    ...loaded,
+    modelOverrides: {},
+    sessionKey,
+    sessionsResult: null,
+    onSetup: () => undefined,
+    onOpenModels: () => undefined,
+    chatModelCatalog: [{ id: "model", name: "Native model", provider: "example", available: true }],
+    activeSession: {
+      key: sessionKey,
+      kind: "direct",
+      updatedAt: 1,
+      model: "model",
+      modelProvider: "example",
+      modelOverrideSource: source,
+    },
+  });
+  expect(result.modelSetupRequired).toBe(setupRequired);
+  expect(Boolean(result.requiredReason)).toBe(setupRequired);
+});
+
 const active = createActiveSessionPlacement({
   environmentId: "worker:test",
   workspaceBaseManifestRef: "workspace-base",

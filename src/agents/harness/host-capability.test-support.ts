@@ -20,9 +20,11 @@ export const harnessHostAdmissionsForTest = new WeakMap<
 export async function createAdmittedHostCapabilityTestFixture(
   attempt: Omit<HostAttempt, "admittedRunContext">,
   options: {
+    pluginId?: string;
     nativeModelPolicySupport?: "exact";
     toolCalls?: "deny";
     gatewayContext?: true;
+    antigravityFullAccess?: boolean;
     operatorAuthority?: AdmittedRunOperatorAuthority;
   } = {},
 ) {
@@ -65,7 +67,8 @@ export async function createAdmittedHostCapabilityTestFixture(
   const host = runWithGatewayScope(() =>
     createAgentHarnessHostCapabilities({
       attempt: hostAttempt,
-      pluginId: "codex",
+      pluginId: options.pluginId ?? "codex",
+      antigravityFullAccess: options.antigravityFullAccess,
       nativeModelPolicySupport: options.nativeModelPolicySupport,
       toolCalls: options.toolCalls,
     }),

@@ -22,6 +22,7 @@ import {
   publishTranscriptUpdate,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AssistantMessage } from "../../llm/types.js";
@@ -166,6 +167,7 @@ async function runMediaTurn(
   expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
   const lifecycle = createEmbeddedAttemptTranscriptLifecycle({ runId, sessionId });
   let finalizationStatements = 0;
+  let assistantGeneration: string | undefined;
   const placements =
     final.changeAfterPreparation === "placement" ? createWorkerSessionPlacementStore() : undefined;
   if (final.retargetBeforeNormalization || final.changeAfterPreparation) {
@@ -267,6 +269,9 @@ async function runMediaTurn(
           assert(message, "Expected a commentary message");
           const appended = appendTranscriptMessageSync(scope, { eventId: "progress", message });
           expect(appended).toMatchObject({ ok: true });
+          if (appended.ok) {
+            assistantGeneration = appended.value?.anchor?.generation;
+          }
           await publishTranscriptUpdate(scope, { message, messageId: "progress", runId });
         },
       );
@@ -339,11 +344,37 @@ async function runMediaTurn(
     message: readMessage(),
     messageAtFinal,
     finalizationStatements,
+    assistantGeneration,
+    transcriptScope,
     retargetedEntry: logicalStore
       ? (await loadSessionEntryAsync(sessionKey, { agentId: "main" })).entry
       : undefined,
   };
 }
+
+it("keeps the admitted transcript generation when finalizing a downloadable file", () =>
+  withOpenClawTestState({ label: "agent-run-final-file" }, async (state) => {
+    const file = path.join(state.workspaceDir, "report.txt");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(file, "Audit fixture");
+    const authored = assistantText(`Completed\nMEDIA:${file}`);
+    const turn = await runMediaTurn(state, authored, {
+      payloads: [{ text: "Completed", mediaUrls: [file] }],
+    });
+    expectSuccess(turn);
+    expectDisplay(
+      turn.messageAtFinal,
+      displayedText("Completed"),
+      expect.objectContaining({ type: "attachment" }),
+    );
+    expect(turn.message?.content).toEqual(authored.content);
+    expect(turn.assistantGeneration).toEqual(expect.any(String));
+    const anchor = await readActiveTranscriptEntryAnchorAsync({
+      ...turn.transcriptScope,
+      entryId: "progress",
+    });
+    expect(anchor?.generation).toBe(turn.assistantGeneration);
+  }));
 
 it("preserves agent-run commentary attachments after their source files are removed", () =>
   withImage(async (state, { imagePath, png }) => {
@@ -436,6 +467,13 @@ it.each(["structured attachment", "store alias"] as const)(
       }
       expect(finalizationStatements).toBe(0);
       expectDisplay(messageAtFinal, displayedText("Completed"), managedImage());
+      expect(turn.assistantGeneration).toEqual(expect.any(String));
+      const anchor = await readActiveTranscriptEntryAnchorAsync({
+        ...turn.transcriptScope,
+        entryId: "progress",
+      });
+      expect(anchor?.generation).toEqual(expect.any(String));
+      expect(anchor?.generation).not.toBe(turn.assistantGeneration);
       await storedImage(sessionKey);
     }),
 );

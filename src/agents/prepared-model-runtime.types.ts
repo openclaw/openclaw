@@ -176,6 +176,8 @@ export type PreparedModelRuntimeInput = {
   readOnly?: boolean;
   /** Load the exact runtime plugin generation for an isolated executable probe. */
   loadRuntimePlugins?: boolean;
+  /** Exact config validation probes keep provider discovery and skip native account discovery. */
+  skipNativeCatalogDiscovery?: true;
   /** Prompt-only inference selects providers/harnesses without agent capabilities. */
   runtimePluginPurpose?: RuntimePluginLoadPurpose;
   skipCredentials?: boolean;

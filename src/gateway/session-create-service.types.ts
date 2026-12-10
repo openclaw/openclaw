@@ -168,6 +168,8 @@ export type CreateGatewaySessionParams = {
   applyAgentPermissionDefault?: boolean;
   /** Authenticated operator explicitly selected this requested mode; never a wire field. */
   recordFullAccessConsent?: boolean;
+  /** Attested explicit Full selection for the pinned managed Antigravity model. */
+  attendedFullAccessOptIn?: boolean;
   toolOverrides?: SessionToolOverrides;
   communication?: SessionEntry["communication"];
   /** Prepares session-owned resources while the target lifecycle fence is held. */

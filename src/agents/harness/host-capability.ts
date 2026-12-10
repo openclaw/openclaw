@@ -17,6 +17,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
@@ -52,6 +53,11 @@ import {
   getCoreTtsToolResultMediaUrls,
   transferCoreTtsToolResultProvenance,
 } from "../tools/tts-tool-result-provenance.js";
+import { AgentHarnessPreflightError } from "./errors.js";
+import {
+  captureAntigravityToolPlacement,
+  prepareAntigravityToolPlacement,
+} from "./host-antigravity-tools.js";
 import { bindHostToolSurface } from "./host-bound-tool.js";
 import type { AgentHarnessHostCapabilityParams } from "./host-capability-internal.types.js";
 import type {
@@ -188,6 +194,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     !(getRuntimeConfigCapture(attempt.config) && isDeeplyFrozenPlainData(attempt.config))
       ? cloneSnapshot(attempt.config)
       : attempt.config;
+  const antigravityToolPlacement = captureAntigravityToolPlacement(params);
   const hostSandboxEnabled = attempt.sandbox?.enabled === true;
   const requiredWorkspace = captureRequiredWorkspaceToolFloor(attempt, params.pluginId, config);
   const capturedWorkspaceOptions = requiredWorkspace?.apply();
@@ -198,6 +205,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     signal: lifetime.signal,
   });
   const recorder = attempt.userTurnTranscriptRecorder;
+  const transcriptAdmission = recorder && getUserTurnTranscriptAdmissionOwner(recorder);
   const sessionTarget = attempt.sessionTarget ? cloneSnapshot(attempt.sessionTarget) : undefined;
   const annotateCurrentUserTurn =
     attempt.userTurnTranscriptRecorder &&
@@ -496,6 +504,21 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       }
     },
     ...(annotateCurrentUserTurn ? { annotateCurrentUserTurn } : {}),
+    ...(transcriptAdmission && !attempt.suppressNextUserMessagePersistence
+      ? {
+          async readTranscriptCheckpoint() {
+            assertActive();
+            const { readNativeHarnessTranscriptCheckpoint } =
+              await import("../../config/sessions/session-native-restart-recovery.js");
+            assertActive();
+            const receipt = transcriptAdmission.receipt();
+            if (!receipt?.generation || transcriptAdmission.blocked()) {
+              throw new Error("This run has no admitted transcript checkpoint.");
+            }
+            return readNativeHarnessTranscriptCheckpoint(receipt, assertActive);
+          },
+        }
+      : {}),
     ...media.capabilities,
     ...bindBoundedSeed(attempt, assertActive, withCaller, lifetime.signal, media),
     ...bindHarnessTrajectory(attempt, assertActive.assertScopeCurrent),
@@ -514,6 +537,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     bindToolSurface: (tools, options) => bindTools(tools, options, () => {}),
     /** @deprecated Await createToolSurfaceAsync for worker-backed tool construction. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
     createToolSurface: (options, bindingOptions) => {
+      if (antigravityToolPlacement) {
+        throw new AgentHarnessPreflightError(
+          "Antigravity requires the asynchronous Gateway tool surface.",
+        );
+      }
       warnPluginSdkDeprecation({
         family: "agent-harness-host",
         method: "createToolSurface",
@@ -532,7 +560,17 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         bindingOptions,
       );
     },
-    createToolSurfaceAsync: async (options, bindingOptions) => {
+    createToolSurfaceAsync: async (requestedOptions, requestedBinding) => {
+      const placement = antigravityToolPlacement
+        ? prepareAntigravityToolPlacement(
+            antigravityToolPlacement,
+            requestedOptions,
+            requestedBinding,
+            Boolean(boundGatewayContext) && !hostSandboxEnabled && !requiredWorkspace,
+          )
+        : undefined;
+      const options = placement?.options ?? requestedOptions;
+      const bindingOptions = placement?.bindingOptions ?? requestedBinding;
       const readDelegationConfig = readToolPolicyConfig(options);
       const librarySelections = skillResourceSnapshot(options)?.librarySelections ?? [];
       const library = librarySelections.length
@@ -547,7 +585,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       );
       const sourceTools = await withToolConstructionScope(() =>
         createOpenClawCodingToolsInternalAsync(
-          inputs.options,
+          {
+            ...inputs.options,
+            ...(placement && { antigravityHostTools: true as const }),
+          },
           inputs.skillReadResources,
           undefined,
           undefined,

@@ -417,6 +417,12 @@ export function renderChatPaneComposerControls(params: {
     },
     permissionPicker: {
       canSelectFull,
+      fullUnavailableReason:
+        selectedSession?.modelProvider === "antigravity" &&
+        (selectedSession.modelOverrideSource === null ||
+          selectedSession.modelOverrideSource === "auto")
+          ? t("chat.permissionControls.fullRequiresAntigravityModel")
+          : undefined,
       participant:
         selectedSession?.invitedAccess === "send" &&
         selectedSession.sharingRole !== "owner" &&

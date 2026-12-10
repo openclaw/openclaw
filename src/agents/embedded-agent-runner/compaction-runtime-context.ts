@@ -1,9 +1,11 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   asFiniteNumber,
   floorPositiveFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
 import type { ThinkLevel, ThinkingCatalogEntry } from "../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import {
@@ -13,6 +15,7 @@ import {
 import { resolveContextWindowInfo } from "../context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
+import { resolveManifestProviderRequest } from "../provider-attribution.js";
 import { agentRuntimeAuthPlanMatchesTarget } from "../runtime-plan/prepare-auth.js";
 import type { AgentRuntimePlan } from "../runtime-plan/types.js";
 import { resolveCandidateThinkingLevel } from "../thinking-runtime.js";
@@ -48,6 +51,7 @@ type EmbeddedCompactionRuntimeContextParams = Omit<
   modelId?: string | null;
   harnessRuntime?: string | null;
   activeProcessSessions?: ActiveProcessSessionReference[];
+  providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
 };
 
 /** Resolve the provider's compaction thinking default against the concrete model candidate. */
@@ -79,16 +83,23 @@ export function resolveEmbeddedCompactionTarget(params: {
   harnessRuntime?: string | null;
   defaultProvider?: string;
   defaultModel?: string;
+  providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
 }): {
   provider: string | undefined;
   nativeHarnessCompaction?: boolean;
+  nativeOnlyCompaction?: true;
   model: string | undefined;
   authProfileId: string | undefined;
 } {
   const provider = params.provider?.trim() || params.defaultProvider;
+  const nativeOnlyCompaction =
+    provider !== undefined &&
+    resolveManifestProviderRequest(normalizeProviderId(provider), params.providerMetadataOwners)
+      ?.transcriptCompaction === "native-only";
   return {
     provider,
     ...resolveCompactionTargetRuntime(provider, params.harnessRuntime),
+    ...(nativeOnlyCompaction ? { nativeOnlyCompaction: true as const } : {}),
     model: params.modelId?.trim() || params.defaultModel,
     authProfileId: params.authProfileId ?? undefined,
   };

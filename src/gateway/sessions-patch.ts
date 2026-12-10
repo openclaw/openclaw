@@ -15,6 +15,7 @@ import {
   resolveDefaultAgentId,
 } from "../agents/agent-scope.js";
 import { prepareAuthProfileProvider } from "../agents/auth-profiles/store-runtime.js";
+import { resolveFastModeUnavailableMessage } from "../agents/fast-mode.js";
 import {
   requiresAgentHarnessPluginSelection,
   resolveAgentHarnessOwnerPluginIds,
@@ -587,6 +588,15 @@ function* projectSessionPatchSteps(
         return invalid("Use a full agentRuntime ID, or null to follow configured routing");
       }
       applyModelRuntimeDirective(next, runtime);
+      // An exact native Antigravity selection is a chat-local route, even if the
+      // IDs match the agent default. Full Access consent can bind only to that pin.
+      if (
+        selection.isDefault &&
+        selection.provider === "antigravity" &&
+        patch.agentRuntime === "antigravity"
+      ) {
+        selection = { ...selection, isDefault: false };
+      }
       if (selection.profile && isUserModelAuthProfileId(selection.profile)) {
         if (params.personalModelSelection?.authProfileId !== selection.profile) {
           return {
@@ -649,6 +659,14 @@ function* projectSessionPatchSteps(
     }
     if (agentModelFallback) {
       next.modelFallback = agentModelFallback;
+    }
+  }
+
+  if (patch.fastMode !== undefined && next.fastMode !== undefined && next.fastMode !== false) {
+    const selected = resolveSessionModelRef(cfg, next, sessionAgentId);
+    const unavailable = selected && resolveFastModeUnavailableMessage(selected.provider);
+    if (unavailable) {
+      return invalid(unavailable);
     }
   }
 

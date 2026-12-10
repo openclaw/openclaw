@@ -20,6 +20,8 @@ type QueuedChatInputAdmission = {
   requestFingerprint: string;
   requesterProfile?: PreparedRequesterProfile;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  /** The native restart owner needs the real chat handler to join its dispatched turn. */
+  joinTurn?: true;
 };
 
 /** Original accepted bytes retain queue custody; authority is freshly admitted by the caller. */

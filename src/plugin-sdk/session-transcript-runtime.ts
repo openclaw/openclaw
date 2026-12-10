@@ -169,18 +169,19 @@ export async function appendSessionYieldContext(
   params: SessionTranscriptTargetParams & {
     config?: OpenClawConfig;
     message: string;
+    /** False when the native turn reports ordinary completion for this yield. */
+    nativeInterruptMarker?: boolean;
     assertCurrent: () => void;
   },
 ): Promise<void> {
-  const { message, assertCurrent, config, ...scope } = params;
+  const { message, nativeInterruptMarker = true, assertCurrent, config, ...scope } = params;
   assertCurrent();
   const target = bindSessionTranscriptStoreScope(scope, config);
   const result = await withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
     appendSessionTranscriptReport(target, {
       kind: "custom",
       customTypes: [],
-      selectReport: () =>
-        buildSessionsYieldContextMessage(message, { nativeInterruptMarker: true }),
+      selectReport: () => buildSessionsYieldContextMessage(message, { nativeInterruptMarker }),
     }),
   );
   if (!result.ok) {

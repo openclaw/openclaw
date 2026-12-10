@@ -91,6 +91,10 @@ conversation history. The Control UI does not consume that event; it calls the
 | External channels | Delivered as a clearly labeled one-off reply (Telegram, WhatsApp, Discord have no local ephemeral overlay).                                                                                                                                                                                                                                                                 |
 | Control UI / web  | Routes `/btw` and `/side` to Side chat. The read-only thread is private to each person within a session, rehydrates from Gateway memory, and preserves a failed question for Retry. Hiding the panel preserves its thread and draft. Closing its desktop side-panel tab waits for a confirmed reset; **Clear side chat** remains available in the main panel and on mobile. |
 
+On an Antigravity chat, choose a supported model in **Side chat** or set the
+agent's utility model under **Agents**. Side chat runs through that separate
+model while Antigravity continues the main conversation.
+
 ## Selection popup (Control UI)
 
 Highlighting text inside a chat message in the Control UI opens a small

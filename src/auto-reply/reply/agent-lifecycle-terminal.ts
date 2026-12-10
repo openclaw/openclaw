@@ -14,6 +14,7 @@ import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
+  isAgentHarnessPreflightError,
 } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
@@ -22,6 +23,7 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
+import { INPUT_CHANGE_REQUIRED_CODE } from "../../shared/run-failure-notice.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 
 export type AgentLifecycleTerminalBackstop = {
@@ -198,6 +200,15 @@ export function createAgentLifecycleTerminalBackstop(params: {
           provider: terminalValue.provider,
           failoverReason: terminalValue.reason,
         };
+      } else if (
+        isAgentHarnessPreflightError(terminalValue) &&
+        terminalValue.inputChangeRequiredForProvider
+      ) {
+        data.errorObservation = {
+          provider: terminalValue.inputChangeRequiredForProvider,
+          providerErrorCode: INPUT_CHANGE_REQUIRED_CODE,
+        };
+        data.summaryAsTitle = true;
       } else if (terminalValue instanceof AgentHarnessModelRequestPolicyError) {
         data.errorObservation = {
           ...(isRecord(data.errorObservation) ? data.errorObservation : {}),

@@ -31,5 +31,6 @@ export type AgentCompactionPreparationOptions = CompactionRequestConstraints & {
   settings: CompactionSettings;
   /** SDK work mode, not the foreground runtime's trigger: budgeted work can be manual. */
   mode: "manual" | "auto";
+  wholeTurnsOnly?: true;
   requestState?: "unresolved";
 };

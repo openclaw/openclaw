@@ -181,6 +181,7 @@ function readSessionEntryPage(
         activeWriterRunId: true,
         resumeAfterRestart: { scope: true },
         mainRestartRecovery: { cycleId: true, tombstone: true },
+        nativeRestartRecovery: { runId: true, state: true },
       } as const)
     : promptCacheSince !== undefined
       ? ({

@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { SESSION_COMPANION_MAX_MS } from "../../packages/gateway-protocol/src/session-companion-contract.js";
+import {
+  SESSION_COMPANION_MAX_MS,
+  supportsSessionCompanionModel,
+} from "../../packages/gateway-protocol/src/session-companion-contract.js";
 import {
   bindOperatorModelExecution,
   prepareSystemAgentRunAdmission,
@@ -74,6 +77,12 @@ export async function runSessionCompanionModel(params: SessionCompanionRunParams
   params.assertSourceCurrent?.();
   params.assertInputCurrent?.();
   const selectedModel = resolveSessionCompanionModel(params);
+  if (!supportsSessionCompanionModel(selectedModel.provider)) {
+    throw new SessionCompanionAskError(
+      "utility-model-unavailable",
+      "Side chat can’t use Antigravity. Choose a different utility model.",
+    );
+  }
   const current = params.messages.at(-1);
   if (!current || current.role !== "user") {
     throw new Error("Session companion has no current question.");

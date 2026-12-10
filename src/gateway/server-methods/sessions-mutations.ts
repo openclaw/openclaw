@@ -45,7 +45,7 @@ import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import type { SessionActorProfileIdentity } from "../session-utils-contracts.js";
 import { projectSessionPatchResult } from "../session-utils-model.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
-import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
+import { isAttendedSessionAdmin, isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -104,12 +104,11 @@ function createSessionPatchHandler(
         client !== null &&
         !scopes.includes(ADMIN_SCOPE)
       ) {
-        respond(
-          false,
-          undefined,
-          missingScopeErrorShape({ missingScope: ADMIN_SCOPE, requiredScopes: [ADMIN_SCOPE] }),
-        );
-        return;
+        const error = missingScopeErrorShape({
+          missingScope: ADMIN_SCOPE,
+          requiredScopes: [ADMIN_SCOPE],
+        });
+        return respond(false, undefined, error);
       }
       let targets: SessionPatchTargetIdentity[];
       let patch: Parameters<typeof executeSessionPatchMutations>[0]["patch"];
@@ -163,6 +162,8 @@ function createSessionPatchHandler(
         signal,
         diagnostics,
         archiveUndo: archive.caller,
+        attendedFullAccessOptIn:
+          !request.many && patch.permissionMode === "full" && isAttendedSessionAdmin(client),
         participationOnly: sessionMutationAuthorization?.participationCeiling !== undefined,
         deferredSelfSnooze: request.many ? undefined : getDeferredSelfSnoozeChat(request.params),
         operatorAuthority: preparingOperator,

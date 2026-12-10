@@ -17,7 +17,10 @@ export function captureChildToolAllowlist(params: {
   isMemoryFlushRun: boolean;
 }): void {
   const { options, capabilityProfile } = params;
+  const antigravity = options?.antigravityHostTools === true;
   const captureAllowlist =
+    antigravity ||
+    options?.isolatedLocalRunner !== undefined ||
     capabilityProfile.policy.inheritancePolicies.some(hasRestrictiveAllowPolicy);
   const extraNames = options?.additionalInheritedToolNamesRef ?? [];
   extraNames.length = 0;
@@ -39,7 +42,11 @@ export function captureChildToolAllowlist(params: {
   // An empty native allowlist adds no allow restriction; deny rules still apply.
   if (captureAllowlist) {
     replaceWithEffectiveToolAllowlist(params.inheritedToolAllowlist, [
-      ...params.tools,
+      // The Antigravity parent owns its Gateway exec grant. Children inherit
+      // the remaining allowlist and run under their own execution authority.
+      ...params.tools.filter(
+        (tool) => (!antigravity && !options?.isolatedLocalRunner) || tool.name !== "exec",
+      ),
       ...extraNames.map((name) => ({ name })),
     ]);
   }

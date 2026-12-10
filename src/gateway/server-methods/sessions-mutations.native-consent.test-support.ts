@@ -134,6 +134,34 @@ export function registerSessionNativeRuntimeConsentTests(support: {
     return { before, scope, requestContext, patch, run, accept, read, claim };
   }
 
+  it("keeps a host-governed model selection Guarded despite remembered native consent", async () => {
+    const fixture = await prepareConsent({ permissionMode: "guarded" });
+    const cfg = support.getConfig();
+    delete cfg.agents!.defaults!.sandbox;
+    delete cfg.tools;
+    cfg.agents!.entries = { main: { nativeRuntimeConsent: [harness.id] } };
+    support.prepareRuntime.mockResolvedValue({
+      ...readyRuntime(),
+      harness: {
+        ...harness,
+        hostToolAuthority: "exclusive",
+        conversationToolPolicySupport: "exact",
+      },
+    });
+    await fixture.accept({ ...selectModel, agentRuntime: harness.id });
+    expect(fixture.read()).toMatchObject({ permissionMode: "guarded" });
+    expect(fixture.read()).not.toHaveProperty("sandboxMode");
+    const response = await fixture.run({
+      ...fixture.patch,
+      expectedPermissionMode: "guarded",
+      ...selectModel,
+    });
+    expect(response[0]).toBe(false);
+    expect(response[2]?.message).toContain("Native runtime consent does not match");
+    expect(fixture.read()).toMatchObject({ permissionMode: "guarded" });
+    expect(fixture.read()).not.toHaveProperty("nativeRuntimeConsent");
+  });
+
   it("grants consent only to this chat with agent defaults", async () => {
     const fixture = await prepareConsent();
     support.getConfig().agents!.defaults!.modelSelectionScope = "agent";

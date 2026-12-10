@@ -14,7 +14,7 @@ import {
   buildAgentRunProjectionIndex,
   projectedAgentRunInputKey,
   projectedRunIdentity,
-  resolveAgentRunProjectionProgressState,
+  resolveAgentRunProjectionProgress,
 } from "./agent-run-projection.js";
 import {
   getAgentRunRegistryState,
@@ -597,18 +597,21 @@ export function resolveProjectedAgentRunModel(params: {
 
 export function buildProjectedAgentRunIndex(): ProjectedAgentRunIndex {
   const { contexts, lifecycleGeneration } = getAgentRunRegistryState();
-  return buildAgentRunProjectionIndex({ contexts: contexts.values(), lifecycleGeneration });
+  return buildAgentRunProjectionIndex({ contexts, lifecycleGeneration });
+}
+
+export function resolveProjectedAgentRunProgress(
+  params: Parameters<typeof resolveAgentRunProjectionProgress>[0] & {
+    index?: ProjectedAgentRunIndex;
+  },
+) {
+  return resolveAgentRunProjectionProgress(params, params.index ?? buildProjectedAgentRunIndex());
 }
 
 export function resolveProjectedAgentRunProgressState(
-  params: Parameters<typeof resolveAgentRunProjectionProgressState>[0] & {
-    index?: ProjectedAgentRunIndex;
-  },
+  params: Parameters<typeof resolveProjectedAgentRunProgress>[0],
 ): ProjectedAgentRunState | undefined {
-  return resolveAgentRunProjectionProgressState(
-    params,
-    params.index ?? buildProjectedAgentRunIndex(),
-  );
+  return resolveProjectedAgentRunProgress(params)?.status;
 }
 
 // Both the snapshot and its prepared queries are weak: cold rows never pin old run indexes.
@@ -619,7 +622,7 @@ const preparedProgressStates = new WeakMap<
 
 /** Bind an immutable query once; each owner-published run index supplies its progress fact. */
 export function prepareProjectedAgentRunProgressState(
-  query: Readonly<Parameters<typeof resolveAgentRunProjectionProgressState>[0]>,
+  query: Readonly<Parameters<typeof resolveAgentRunProjectionProgress>[0]>,
 ) {
   return (index: ProjectedAgentRunIndex): ProjectedAgentRunState | undefined => {
     let facts = preparedProgressStates.get(index);
@@ -629,7 +632,7 @@ export function prepareProjectedAgentRunProgressState(
     }
     let progress = facts.get(query);
     if (progress === undefined) {
-      progress = resolveAgentRunProjectionProgressState(query, index) ?? null;
+      progress = resolveAgentRunProjectionProgress(query, index)?.status ?? null;
       facts.set(query, progress);
     }
     return progress ?? undefined;

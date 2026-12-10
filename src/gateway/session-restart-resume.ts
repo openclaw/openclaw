@@ -1,21 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
-import {
-  resolveSessionYieldedRequesterRunId,
-  resolveSessionYieldWait,
-} from "../agents/subagents/registry/subagent-registry-read.js";
+import { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import {
   findRestartRetainedSubagentRun,
   settleRestartRetainedSubagentRun,
 } from "../agents/subagents/registry/subagent-registry.js";
-import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
-import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
+import {
+  readInterruptedNativeRestartReceipt,
+  readNativeWriterInterruptedBeforeStart,
+} from "../config/sessions/session-native-restart-recovery.js";
 import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
@@ -23,10 +22,8 @@ import {
   resolveInterruptedShellNoticeRoute,
 } from "../config/sessions/session-restart-recovery.js";
 import {
-  createLiveRestartResumeMarker,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
-  restartResumeSelectionOwnsRetainedRun,
   selectPendingRestartShellCalls,
   selectRestartResumeOperatorSource,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -39,7 +36,7 @@ import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifecycle.js";
@@ -48,7 +45,6 @@ import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-w
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
-import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import {
@@ -58,6 +54,7 @@ import {
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { prepareNativeRestartQueueRelease } from "./session-restart-native-release.js";
 import {
   hasInterruptedCommittedRequesterSettleInput,
   prepareRestartCompletionCustody,
@@ -76,11 +73,8 @@ import {
   recordUnreachableYieldFailure,
 } from "./session-restart-resume-failure.js";
 import { createRestartResumeSummary } from "./session-restart-resume-log.js";
+import { persistRunningSessions } from "./session-restart-resume-persist.js";
 import { buildGatewayRestartResumeText } from "./session-restart-resume-prompt.js";
-import {
-  selectLiveRestartResumeSessions,
-  type SessionIdentity,
-} from "./session-restart-resume-selection.js";
 import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
@@ -99,131 +93,6 @@ export async function persistRunningSessionsForRestart(params: {
     params.signal?.removeEventListener("abort", publish);
     publish();
   }
-}
-
-async function persistRunningSessions(
-  params: Parameters<typeof persistRunningSessionsForRestart>[0],
-  summary: ReturnType<typeof createRestartResumeSummary>,
-): Promise<void> {
-  const assertCurrent = () => params.signal?.throwIfAborted();
-  // Snapshot live owners before ancestry reads; persistence checks custody again before writing.
-  assertCurrent();
-  const sessions = await selectLiveRestartResumeSessions(params.cfg, summary);
-  const selectors = new Map<string, { first: SessionIdentity; batch: SessionIdentity[] }>();
-  for (const session of sessions.values()) {
-    const key = JSON.stringify([session.agentId, session.storePath]);
-    const group = selectors.get(key) ?? { first: session, batch: [] };
-    group.batch.push(session);
-    selectors.set(key, group);
-  }
-  // The replacement owner resolves each selector. Do not rediscover every store
-  // before allowing the first marker write to commit.
-  const writes = await Promise.allSettled(
-    [...selectors.values()].map(async ({ first, batch }) => {
-      assertCurrent();
-      const selected = new Map(batch.map((session) => [session.sessionKey, session]));
-      type SavedSession = {
-        session: SessionIdentity;
-        preserve: () => void;
-        notice?: RestartResumeNotice;
-      };
-      const preserveQueued = await applySessionEntryReplacements<SavedSession[]>({
-        agentId: first.agentId,
-        storePath: first.storePath,
-        sessionKeys: batch.map((session) => session.sessionKey),
-        requireWriteSuccess: true,
-        assertCommitAllowed: assertCurrent,
-        update: async (entries) => {
-          const replacements: Array<{ sessionKey: string; entry: InternalSessionEntry }> = [];
-          const preserve: SavedSession[] = [];
-          for (const session of batch) {
-            summary.record(session.agentId, session.sessionKey, "session-missing");
-          }
-          for (const { sessionKey, entry } of entries) {
-            assertCurrent();
-            const session = selected.get(sessionKey);
-            if (!session) {
-              continue;
-            }
-            const directChat =
-              session.directChat === true && isVisibleSpawnedSession(sessionKey, { entry });
-            const ownerSkip = restartResumeSkipReason(sessionKey, entry, directChat);
-            const skip =
-              (ownerSkip === "subagent" && (session.parked || session.liveChild)
-                ? undefined
-                : ownerSkip) ??
-              (session.sessionId && session.sessionId !== entry.sessionId
-                ? "session-changed"
-                : session.parked && !resolveSessionYieldWait(sessionKey, entry, session.agentId)
-                  ? "session-changed"
-                  : undefined);
-            summary.record(session.agentId, sessionKey, skip ?? "persistence-incomplete");
-            if (skip) {
-              continue;
-            }
-            const queued = await captureSessionQueuedInputsForRestart({
-              ...session,
-              sessionId: entry.sessionId,
-            });
-            if (!session.needsResume) {
-              preserve.push({ session, preserve: queued.preserve });
-              summary.record(
-                session.agentId,
-                sessionKey,
-                session.scheduledAutomation ? "automation-owned" : "reply-completed",
-              );
-              continue;
-            }
-            // Preparing a child completion can clear endedAt before its own lifecycle starts.
-            // The retained lifecycle still belongs to the earlier requester in that interval.
-            const retainedRequesterRunId = session.completionInput
-              ? entry.lifecycleRunId
-              : resolveSessionYieldedRequesterRunId(entry);
-            const ownsCurrentRequester =
-              restartResumeSelectionOwnsRetainedRun(session, retainedRequesterRunId) ||
-              (session.interruptedOperation &&
-                (!session.completionInput ||
-                  (retainedRequesterRunId &&
-                    findSessionControllerOperationByRunId(retainedRequesterRunId) ===
-                      session.interruptedOperation)));
-            const recoverRetainedRequester = retainedRequesterRunId && !ownsCurrentRequester;
-            // A watched steer can yield while the child retains its original completion
-            // requester. Only the root's exact saved marker may recover that later yield.
-            const marker = createLiveRestartResumeMarker(entry, {
-              sourceRunId: recoverRetainedRequester
-                ? entry.resumeAfterRestart?.sourceRunId
-                : session.sourceRunId,
-              ...(directChat ? { directChat: true } : {}),
-              operatorSource: recoverRetainedRequester
-                ? { kind: "unavailable", reason: "no-source" }
-                : session.operatorSource,
-            });
-            replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
-            // The callback belongs to the uniquely selected live run, never to a stored route.
-            const notice =
-              params.collectNotice &&
-              session.sourceRunId &&
-              restartResumeMarkerMatchesRun(marker, session.sourceRunId) &&
-              selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
-                ? getAgentRunContext(session.sourceRunId)?.onRestartResumeSaved
-                : undefined;
-            preserve.push({ session, preserve: queued.preserve, notice });
-          }
-          return { result: preserve, replacements };
-        },
-      });
-      for (const { session, preserve, notice } of preserveQueued) {
-        if (session.needsResume) {
-          summary.record(session.agentId, session.sessionKey, "marked");
-        }
-        preserve();
-        if (notice) {
-          params.collectNotice?.(notice);
-        }
-      }
-    }),
-  );
-  throwIfSettledRejected(writes, "Restart marker persistence failed");
 }
 
 // Initial discovery and deferred preparation share one operation per physical agent.
@@ -413,6 +282,7 @@ async function resumeRestartStore(
   const summary = createRestartResumeSummary("startup");
   const queuedKeys = new Set(orphaned.map(({ sessionKey }) => sessionKey));
   const ended = new Set(outOfScope);
+  const nativeRecovery = new Map<string, InternalSessionEntry>();
   for (const { sessionKey } of entries) {
     summary.record(
       parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId,
@@ -444,6 +314,7 @@ async function resumeRestartStore(
               skip: ReturnType<typeof restartResumeSkipReason>;
               childResume: boolean;
             }
+          | { entry: InternalSessionEntry; nativeRecovery: true }
           | undefined
         >({
           ...target,
@@ -510,6 +381,45 @@ async function resumeRestartStore(
             const childResume =
               skip === "subagent" && Boolean(parked || selected.resumeAfterRestart || orphanedRun);
             stale = resolved.stale;
+            const recovery = selected.nativeRestartRecovery;
+            if (recovery?.state === "held" || recovery?.state === "releasing") {
+              return { result: { entry: selected, nativeRecovery: true } };
+            }
+            const interruptedNativeReceipt = readInterruptedNativeRestartReceipt(selected);
+            const beforeStart = readNativeWriterInterruptedBeforeStart(selected, snapshotEntry);
+            // A writer can reach the native runtime before lifecycle start records its scope.
+            // Its exact receipt is enough to hold the queue for manual review.
+            const interruptedNativeWriter =
+              beforeStart !== undefined && !hasAgentRunContextExecutionOwner(beforeStart.runId);
+            if (
+              (!skip || childResume) &&
+              (interruptedNativeWriter ||
+                (!isRestartResumeEntryOutOfScope(selected) &&
+                  (orphanedRun || selected.resumeAfterRestart || marker))) &&
+              interruptedNativeReceipt
+            ) {
+              const entry: InternalSessionEntry = {
+                ...selected,
+                ...(orphanedRun
+                  ? derivePersistedSessionLifecyclePatch({
+                      entry: selected,
+                      currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+                      event: {
+                        runId: orphanedRun,
+                        ts: Date.now(),
+                        data: { phase: "end", aborted: true, stopReason: "restart" },
+                      },
+                    })
+                  : {}),
+                resumeAfterRestart: undefined,
+                mainRestartRecovery: undefined,
+                nativeRestartRecovery: { runId: interruptedNativeReceipt.runId, state: "held" },
+              };
+              return {
+                result: { entry, nativeRecovery: true },
+                replacements: [{ sessionKey, entry }],
+              };
+            }
             const entry = {
               ...selected,
               // Keep durable custody until the new turn accepts, including another
@@ -555,6 +465,28 @@ async function resumeRestartStore(
           );
           if (interrupted) {
             await settleRestartRetainedSubagentRun(sessionKey);
+          }
+          continue;
+        }
+        if ("nativeRecovery" in resumed) {
+          nativeRecovery.set(sessionKey, resumed.entry);
+          const recovery = resumed.entry.nativeRestartRecovery!;
+          if (recovery.state === "held") {
+            summary.record(agentId, sessionKey, "native-outcome-unknown");
+          }
+          if (recovery.state === "held" && snapshotEntry.nativeRestartRecovery?.state !== "held") {
+            await recordRestartResumeFailure({
+              target: { ...target, agentId, sessionKey },
+              entry: resumed.entry,
+              runId: recovery.runId,
+              admissionStage: "native-outcome-unknown",
+              nextStep: "Check what changed, then select Resume in chat to release held inputs.",
+              error: new Error(
+                "A command may already have taken effect. The interrupted turn won’t retry automatically.",
+              ),
+              signal,
+              log,
+            });
           }
           continue;
         }
@@ -724,7 +656,7 @@ async function resumeRestartStore(
         log.warn(`Skipped restart resume for ${sessionKey}: ${String(error)}`);
       } finally {
         authority?.release();
-        if (!queuedKeys.has(sessionKey)) {
+        if (!queuedKeys.has(sessionKey) && !nativeRecovery.has(sessionKey)) {
           sessions.get(sessionKey)?.resolve();
         }
       }
@@ -734,6 +666,9 @@ async function resumeRestartStore(
       // Input queued behind work from another restart resume scope ended with it.
       const endCause = ended.has(session.sessionKey) ? "restart-unrecoverable" : undefined;
       try {
+        if (nativeRecovery.has(session.sessionKey)) {
+          continue;
+        }
         const remaining = await continueSessionQueuedInputs(
           context,
           { ...target, ...session, agentId },
@@ -760,13 +695,28 @@ async function resumeRestartStore(
         completed = false;
         log.warn(`Skipped queued input recovery for ${session.sessionKey}: ${String(error)}`);
       } finally {
-        sessions.get(session.sessionKey)?.resolve();
+        if (!nativeRecovery.has(session.sessionKey)) {
+          sessions.get(session.sessionKey)?.resolve();
+        }
       }
     }
+    completed =
+      (await prepareNativeRestartQueueRelease({
+        context,
+        signal,
+        log,
+        target,
+        sessions,
+        nativeRecovery,
+        deferred,
+        assertCurrent: assertRecoveryCurrent,
+        ownsInput,
+        resume,
+      })) && completed;
   } finally {
     summary.publish();
   }
   // Admit restart inputs before recovered completion notices can start a turn.
-  resume();
+  resume((key) => !nativeRecovery.has(key));
   return completed;
 }

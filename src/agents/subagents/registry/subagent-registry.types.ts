@@ -76,6 +76,8 @@ type SubagentExecutionState = SubagentRunReadRecord["execution"] & {
   lifecycleGeneration?: string;
   /** Sticky terminal policy: this run must never mutate its child session again. */
   suppressSessionEffects?: true;
+  /** An ordinary turn cancellation leaves its persistent child session available. */
+  preserveSessionOnCancellation?: true;
   acceptedAt?: number;
   transcriptTarget?: AgentRunSessionTarget;
 };

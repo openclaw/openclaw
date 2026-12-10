@@ -5,6 +5,10 @@ import {
   projectRecordedModelPrompt,
 } from "../../sessions/user-turn-transcript.message.js";
 import { normalizePersistedSteerTargetRunId } from "../../sessions/user-turn-transcript.metadata.js";
+import {
+  ASSISTANT_DISPLAY_CONTENT_FIELD,
+  readAssistantDisplayContent,
+} from "../../shared/assistant-display-content.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import {
   extractTranscriptIndexEntry,
@@ -56,6 +60,26 @@ export function transcriptRewritePreservesAdmission(
     if (beforeMetadata === undefined && Object.keys(metadata).length === 0) {
       delete message["__openclaw"];
     }
+    return isDeepStrictEqual(before, after);
+  }
+  const afterMessage =
+    isRecord(after) && after.type === "message" ? asOptionalRecord(after.message) : undefined;
+  if (
+    isRecord(before) &&
+    before.type === "message" &&
+    beforeMessage?.role === "assistant" &&
+    afterMessage?.role === "assistant" &&
+    Array.isArray(afterMessage[ASSISTANT_DISPLAY_CONTENT_FIELD]) &&
+    [beforeMessage, afterMessage].every((message) =>
+      readAssistantDisplayContent(message).every(
+        (block) => block.type === "text" || block.type === "attachment",
+      ),
+    )
+  ) {
+    // Downloadable files and their captions are UI projections. Keep other media
+    // conservative because display images can participate in model context.
+    delete beforeMessage[ASSISTANT_DISPLAY_CONTENT_FIELD];
+    delete afterMessage[ASSISTANT_DISPLAY_CONTENT_FIELD];
     return isDeepStrictEqual(before, after);
   }
   const previousSteerTarget = beforeMetadata?.steerTargetRunId;

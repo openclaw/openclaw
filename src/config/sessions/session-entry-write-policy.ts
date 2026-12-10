@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { getChildLogger } from "../../logging/logger.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
+import {
+  resolveAntigravityFullAccessWrite,
+  resolvePinnedAntigravityModel,
+} from "./session-antigravity-full-access-write.js";
 import { preserveSessionDelegationConstraints } from "./session-entry-lineage.js";
 import { preserveCreationStamp } from "./session-entry-provenance.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
@@ -17,6 +21,7 @@ export function applySessionEntryWritePolicy(
     providerReviewMutation?: boolean;
     shellCallMutation?: boolean;
     authoringPresentationMutation?: boolean;
+    antigravityFullAccessOptIn?: string;
     profileInvolvement?: SessionEntry["profileInvolvement"];
     previousEntry?: SessionEntry | null;
     consumePendingReset?: boolean;
@@ -24,6 +29,36 @@ export function applySessionEntryWritePolicy(
   },
 ): { entry: SessionEntry; previousEntry: SessionEntry | undefined } {
   let normalizedEntry = preserveSessionDelegationConstraints(initialEntry, canonicalPreviousEntry);
+  const antigravityFullAccessModel = options.allowStoredAliases
+    ? undefined
+    : resolveAntigravityFullAccessWrite(
+        normalizedEntry,
+        canonicalPreviousEntry,
+        options.antigravityFullAccessOptIn,
+      );
+  if (antigravityFullAccessModel !== undefined) {
+    normalizedEntry = { ...normalizedEntry, antigravityFullAccessModel };
+  } else if (Object.hasOwn(normalizedEntry, "antigravityFullAccessModel")) {
+    const { antigravityFullAccessModel: _unadmittedOptIn, ...entryWithoutOptIn } = normalizedEntry;
+    normalizedEntry = entryWithoutOptIn;
+  }
+  // Non-Gateway model writers also use this owner. Returning to this route or
+  // rotating its transcript must not carry Full across as an inherited mode.
+  if (normalizedEntry.permissionMode === "full" && !antigravityFullAccessModel) {
+    const nextModel = resolvePinnedAntigravityModel(normalizedEntry);
+    const previousModel =
+      canonicalPreviousEntry && resolvePinnedAntigravityModel(canonicalPreviousEntry);
+    if (
+      (previousModel && canonicalPreviousEntry?.antigravityFullAccessModel === previousModel) ||
+      (nextModel &&
+        (!canonicalPreviousEntry ||
+          canonicalPreviousEntry.sessionId !== normalizedEntry.sessionId ||
+          canonicalPreviousEntry.lifecycleRevision !== normalizedEntry.lifecycleRevision ||
+          previousModel !== nextModel))
+    ) {
+      normalizedEntry = { ...normalizedEntry, permissionMode: "guarded" };
+    }
+  }
   if (
     canonicalPreviousEntry?.sessionId !== normalizedEntry.sessionId ||
     canonicalPreviousEntry.lifecycleRevision !== normalizedEntry.lifecycleRevision ||
@@ -32,6 +67,7 @@ export function applySessionEntryWritePolicy(
   ) {
     delete normalizedEntry.resumeAfterRestart;
     delete normalizedEntry.pendingShellCalls;
+    delete normalizedEntry.nativeRestartRecovery;
     delete normalizedEntry.lifecycleRestartScope;
     delete normalizedEntry.mainRestartRecovery;
   } else {
@@ -69,6 +105,15 @@ export function applySessionEntryWritePolicy(
       // Admission has transferred this row to another run. Its shutdown must not recover
       // receipts or requester authority from a predecessor whose marker clear failed.
       delete normalizedEntry.resumeAfterRestart;
+    }
+    if (
+      !Object.hasOwn(normalizedEntry, "nativeRestartRecovery") &&
+      canonicalPreviousEntry.nativeRestartRecovery
+    ) {
+      normalizedEntry = {
+        ...normalizedEntry,
+        nativeRestartRecovery: canonicalPreviousEntry.nativeRestartRecovery,
+      };
     }
     if (
       !Object.hasOwn(normalizedEntry, "lifecycleRestartScope") &&

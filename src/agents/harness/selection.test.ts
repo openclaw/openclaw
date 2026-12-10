@@ -105,6 +105,7 @@ import {
   selectAgentHarness,
   selectAgentHarnessForPreparedModelProviders,
 } from "./selection.js";
+import { registerNativeTranscriptHandoffCases } from "./selection.native-transcript.test-support.js";
 import { registerSelectionQueueInputCases } from "./selection.queue-input.cases.js";
 import {
   createHarnessAttemptParams,
@@ -481,6 +482,12 @@ function registerTestCompactor(
 }
 
 describe("runAgentHarnessAttempt", () => {
+  registerNativeTranscriptHandoffCases({
+    createAttemptParams,
+    registerHarness,
+    createTranscriptRecorder,
+  });
+
   it.each(["native", "missing", "host"] as const)(
     "admits V3 omission only for captured %s ownership",
     async (ownership) => {

@@ -124,10 +124,16 @@ export type AgentRunRegistryState = {
 
 export type ProjectedAgentRunState = "queued" | "running" | "capacity-wait";
 
+export type ProjectedAgentRunProgress = {
+  status: ProjectedAgentRunState;
+  /** An admitted identity shared by every running or queued projection in this group. */
+  soleRunId?: string;
+};
+
 export type ProjectedAgentRunIndex = {
   modelsBySessionId: ReadonlyMap<string, AgentRunModel | null>;
-  sessionKeys: ReadonlyMap<string, ProjectedAgentRunState>;
-  sessionIds: ReadonlyMap<string, ProjectedAgentRunState>;
-  ownerlessSessionKeys: ReadonlyMap<string, ProjectedAgentRunState>;
-  ownerlessSessionIds: ReadonlyMap<string, ProjectedAgentRunState>;
+  sessionKeys: ReadonlyMap<string, ProjectedAgentRunProgress>;
+  sessionIds: ReadonlyMap<string, ProjectedAgentRunProgress>;
+  ownerlessSessionKeys: ReadonlyMap<string, ProjectedAgentRunProgress>;
+  ownerlessSessionIds: ReadonlyMap<string, ProjectedAgentRunProgress>;
 };

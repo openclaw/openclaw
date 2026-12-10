@@ -941,6 +941,7 @@ async function createGatewaySessionInScope(
           sessionKey: target.canonicalKey,
           storePath: target.storePath,
           existingEntry,
+          parentEntry: currentParentSessionEntry,
           entry,
           catalog: preparedModelCatalog,
           validateModelSelection: validateSelection,
@@ -970,7 +971,10 @@ async function createGatewaySessionInScope(
           if (params.beforeCreateCommit) {
             await params.beforeCreateCommit(prepared.entry, createdNewEntry);
           }
-          return prepared;
+          return {
+            ...prepared,
+            antigravityFullAccessOptIn: runtimeSelection.antigravityFullAccessOptIn,
+          };
         }
         if (!canonicalParentSessionKey || !currentParentSessionEntry || !parentSessionTarget) {
           return unavailableSessionRequest("failed to resolve parent session for fork");

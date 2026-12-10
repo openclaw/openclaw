@@ -470,6 +470,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       : this.selected;
   }
 
+  fullAccessRequiresExplicitModel(): boolean {
+    return !this.modelForSubmission() && this.resolveAgentRuntime()?.id === "antigravity";
+  }
+
   accountSelectionReady(): boolean {
     if (!this.draftAccount) {
       return true;

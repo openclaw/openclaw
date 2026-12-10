@@ -5,6 +5,10 @@ import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { findPathKey, removePathPrepend } from "../infra/path-prepend.js";
 import { carryShellScript } from "../infra/shell-script-carrier.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
+import {
+  ISOLATED_LOCAL_EXEC_ENV,
+  type IsolatedLocalToolRunner,
+} from "./isolated-local-tool-runner.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getShellConfig } from "./shell-utils.js";
 
@@ -16,7 +20,22 @@ export async function prepareHostExecSpawn(params: {
   pathPrepend?: string[];
   githubProfileDir?: string;
   usePty: boolean;
+  isolatedLocalRunner?: IsolatedLocalToolRunner;
 }) {
+  if (params.isolatedLocalRunner) {
+    return {
+      mode: "child" as const,
+      argv: [
+        params.isolatedLocalRunner.executable,
+        "--",
+        params.workdir,
+        params.execCommand ?? params.command,
+      ],
+      env: { ...ISOLATED_LOCAL_EXEC_ENV },
+      cwd: "/",
+      stdinMode: "pipe-closed" as const,
+    };
+  }
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
     const { shell, args: shellArgs } = await getShellConfig();
     // The env may predate an approval wait; credential names published since then stay out.

@@ -416,6 +416,46 @@ describe("session companion embedded invocation", () => {
     expect(runEmbeddedAgent).toHaveBeenCalledOnce();
   });
 
+  it.each(["explicit", "configured"])(
+    "refuses an Antigravity %s model before Side chat execution and accepts a supported model",
+    async (source) => {
+      const native = "antigravity/stock-test-model";
+      const supported = "test/model-a";
+      const companion = createCompanion(
+        config({
+          model: supported,
+          models: { [native]: {}, [supported]: {} },
+          utilityModel: source === "configured" ? native : supported,
+        }),
+      );
+      resolveSelection.mockImplementation(({ modelRef }) =>
+        modelRef === native
+          ? { provider: "antigravity", modelId: "stock-test-model" }
+          : { provider: "test", modelId: "model-a" },
+      );
+      if (source === "configured") {
+        expect(companion.state(question).defaultModel).toBeUndefined();
+      }
+      const blocked = await companion.rpc({
+        question: "Which file?",
+        ...(source === "explicit" ? { model: native } : {}),
+      });
+      expectRpcError(blocked, {
+        code: "UNAVAILABLE",
+        details: { reason: "utility-model-unavailable" },
+        message: expect.stringContaining("Choose a different utility model."),
+      });
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+      expect(prepareCliRunContext).not.toHaveBeenCalled();
+      expect(companion.state(question).exchanges).toEqual([]);
+
+      const accepted = await companion.rpc({ question: "Which file?", model: supported });
+      expectAnswer(accepted);
+      expectRun({ provider: "test", model: "model-a" });
+      expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+    },
+  );
+
   it("passes a selected-text comment to the model without persisting it as a file", async () => {
     const companion = createCompanion();
     const respond = await companion.rpc({

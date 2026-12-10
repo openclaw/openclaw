@@ -56,6 +56,7 @@ it.each([
     expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(failMock).toHaveBeenCalledWith("run_failed", error);
     expect(terminalErrors).toEqual([notice]);
+    expect(JSON.stringify(terminalErrors)).not.toContain("private-");
     expect(result).toMatchObject({
       kind: "final",
       payload: {

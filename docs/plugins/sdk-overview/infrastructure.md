@@ -301,6 +301,14 @@ Windows wrapper's shell launch contract when needed.
 | `stdoutConsumption: "awaited"`    | Return an additional `consumeStdout(listener)` method. Subscribe once; it awaits each accepted chunk, decoder flush, and EOF.                                                                                  |
 | `stderrDestination`               | Send stderr to the supplied writable stream instead of callback observation.                                                                                                                                   |
 
+A supervised launch may return `treeScope`, a data-only reference to its
+process group or kernel Job. When an external CLI's scratch directory can
+outlive the host, retain the original holder's process identity and this
+reference with that directory. Only reclaim a known-owned directory after
+the holder has exited and `isOwnedStdioTreeRetired(scope)` confirms the scope
+is gone. Keep ambiguous scopes for inspection. During ordinary operation,
+use `closeOwnedStdioProcess` to settle the live process.
+
 Use `onStdout`, `onStderr`, `onExit`, and `onError` for observation. `wait()` joins
 the command's result; it does not by itself prove that descendants have stopped.
 For shutdown, await `closeOwnedStdioProcess(child)`. It sends graceful input EOF,

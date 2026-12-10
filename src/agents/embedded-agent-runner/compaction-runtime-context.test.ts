@@ -202,6 +202,15 @@ describe("compaction runtime context", () => {
     });
   });
 
+  it("requires the enrolled runtime for Antigravity compaction", () => {
+    const result = checkTarget(
+      { provider: "antigravity", modelId: "enrolled-model" },
+      "antigravity",
+      "enrolled-model",
+    );
+    expect(result.nativeOnlyCompaction).toBe(true);
+  });
+
   it("forwards only target-matching prepared auth plans", () => {
     const runtimeAuthPlan = {
       providerForAuth: "openai",

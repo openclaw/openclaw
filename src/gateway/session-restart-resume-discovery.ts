@@ -2,6 +2,7 @@ import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry
 import type { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { hasDiscoverableNativeRestartReceipt } from "../config/sessions/session-native-restart-recovery.js";
 import { listOrphanedSessionPendingInputTargets } from "../config/sessions/session-pending-input-withdrawal.js";
 import { isRestartRecoveryPending } from "../config/sessions/session-restart-recovery.js";
 import {
@@ -111,6 +112,7 @@ async function prepareRestartStore(
               if (
                 entry.resumeAfterRestart ||
                 entry.mainRestartRecovery ||
+                hasDiscoverableNativeRestartReceipt(entry) ||
                 (entry.lifecycleRunId && entry.status === undefined)
               ) {
                 return true;
