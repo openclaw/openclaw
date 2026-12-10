@@ -11,9 +11,11 @@ import {
   awaitAgentEndSideEffects,
   buildAgentHookContextChannelFields,
   buildEmbeddedForegroundPromptContext,
+  buildHarnessVisibleReplyGuidance,
   clearActiveEmbeddedRun,
   emitAgentEvent,
   formatErrorMessage,
+  isSubagentSessionKey,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -35,6 +37,13 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+
+type ToolLoopback = NonNullable<
+  Awaited<
+    ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
+  >
+>;
+const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -121,6 +130,8 @@ export async function runAcpHarnessAttempt(params: {
   let assistantIdempotencyKey: string | undefined;
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
+  let loopback: ToolLoopback | undefined;
+  let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -175,6 +186,40 @@ export async function runAcpHarnessAttempt(params: {
     // Session initialization cannot guard model controls; select only with live turn authority below.
     handle = await runtime.ensureSession(target);
     assertActive();
+    if (await runtime.advertisesHttpMcp({ handle })) {
+      assertActive();
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        excludedTools: ["sessions_yield"],
+      });
+      assertActive();
+      await runtime.close({
+        handle,
+        reason: "native-tools-reattach",
+        discardPersistentState: false,
+      });
+      assertActive();
+      const attached = {
+        ...target,
+        bridgeSession: {
+          ...target.bridgeSession,
+          mcpServers: loopback
+            ? [
+                {
+                  type: "http" as const,
+                  name: "openclaw",
+                  url: loopback.url,
+                  headers: Object.entries(loopback.headers).map(([name, value]) => ({
+                    name,
+                    value,
+                  })),
+                },
+              ]
+            : [],
+        },
+      };
+      handle = await runtime.ensureSession(attached);
+      assertActive();
+    }
     const status = await runtime.getStatus({ handle });
     assertActive();
     const modelChanged = status.models?.currentModelId !== input.modelId;
@@ -286,6 +331,21 @@ export async function runAcpHarnessAttempt(params: {
       messages,
       developerInstructions: [
         ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
+        loopback?.toolNames.length
+          ? buildHarnessVisibleReplyGuidance({
+              sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
+              messageToolAvailable: loopback.toolNames.includes("message"),
+              currentConversation: {
+                agentSessionKey: sessionKey,
+                currentChannelProvider: input.messageChannel ?? input.messageProvider,
+                currentChannelId: input.currentChannelId,
+                currentMessagingTarget: input.currentMessagingTarget,
+              },
+              requireExplicitMessageTarget:
+                input.requireExplicitMessageTarget ?? isSubagentSessionKey(sessionKey),
+              messageToolFinalByDefault: input.messageToolFinalByDefault,
+            })
+          : undefined,
         input.extraSystemPrompt,
       ]
         .filter(Boolean)
@@ -397,8 +457,15 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
+    const openclawToolTitles = new Set(
+      loopback?.toolNames.flatMap((name) =>
+        LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => `${prefix}${name}`),
+      ),
+    );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) =>
-      fullAccess ? { outcome: "allow_once" } : requestApproval(request, context);
+      fullAccess || openclawToolTitles.has(request.raw.toolCall.title ?? "")
+        ? { outcome: "allow_once" }
+        : requestApproval(request, context);
     const requestId = `${requestAnchor}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {
@@ -522,15 +589,25 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
+    if (loopback) {
+      clearTimeout(timer);
+    }
+    toolFacts = await loopback?.close();
+    assertActive();
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
-    if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
+    if (
+      (!text.trim() || (text === SILENT_REPLY_TOKEN && toolFacts?.didSendViaMessagingTool)) &&
+      toolMetas.some((tool) => tool.isError) &&
+      !toolFacts?.didDeliverSourceReplyViaMessageTool
+    ) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
+    assertActive();
     assistant = {
       role: "assistant",
       provider: input.provider,
@@ -579,6 +656,7 @@ export async function runAcpHarnessAttempt(params: {
   } finally {
     settled = true;
     clearTimeout(timer);
+    toolFacts = (await loopback?.close().catch(() => undefined)) ?? toolFacts;
     signal.removeEventListener("abort", stopDelivery);
     if (activeRegistered) {
       clearActiveEmbeddedRun(
@@ -591,6 +669,7 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
+  const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
@@ -619,8 +698,12 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentTexts: [],
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
+    ...deliveredFacts,
     cloudCodeAssistFormatError: false,
-    replayMetadata: { hadPotentialSideEffects: toolMetas.length > 0, replaySafe: !started },
+    replayMetadata: {
+      hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
+      replaySafe: !started,
+    },
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,
