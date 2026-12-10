@@ -69,6 +69,15 @@ import { reconcileAuthoritativeTerminalHistory } from "./terminal-message-identi
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
+const rejectedCursors = new WeakMap<
+  NonNullable<ChatState["chatHistoryCursor"]>,
+  {
+    client: NonNullable<ChatState["client"]>;
+    connectionEpoch: number;
+    projection: ReturnType<typeof getChatSessionProjection>;
+  }
+>();
+
 export async function hydrateChatHistory(
   state: ChatHistoryHost,
   client: NonNullable<ChatState["client"]>,
@@ -191,6 +200,8 @@ export async function hydrateChatHistory(
       return undefined;
     }
     const cursor = readChatHistoryCursor(state);
+    const receipt = state.chatHistoryCursor;
+    let beforeCursorRead = cursor === undefined ? undefined : getChatSessionProjection(state);
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
@@ -218,6 +229,14 @@ export async function hydrateChatHistory(
     }
     const cursorReset = isHistoryCursor(response) && response.kind === "reset";
     if (cursorReset) {
+      if (receipt && beforeCursorRead) {
+        const prior = rejectedCursors.get(receipt);
+        if (prior?.client === client && prior.connectionEpoch === connectionEpoch) {
+          beforeCursorRead = prior.projection;
+        } else {
+          rejectedCursors.set(receipt, { client, connectionEpoch, projection: beforeCursorRead });
+        }
+      }
       response = await request();
       if (!isCurrent()) {
         return undefined;
@@ -236,10 +255,14 @@ export async function hydrateChatHistory(
           : await import("./chat-history-progress.ts");
       applyStream = await prepareHistoryStream(run, runResponse.messages);
     }
-    const { fillHeldHistoryGap, reconcileHistoryTail } =
+    const { fillHeldHistoryGap, reconcileHistoryTail, resetHistoryVisibility } =
       !isHistoryCursor(response) && state.currentSessionId
         ? await import("./chat-history-held-gap.ts")
-        : { fillHeldHistoryGap: undefined, reconcileHistoryTail: undefined };
+        : {
+            fillHeldHistoryGap: undefined,
+            reconcileHistoryTail: undefined,
+            resetHistoryVisibility: undefined,
+          };
     if (!isCurrent()) {
       return undefined;
     }
@@ -401,7 +424,12 @@ export async function hydrateChatHistory(
       {
         type: "snapshotLoaded",
         messages: authoritativeMessages,
-        options: { shouldIncludeMessage: isVisibleChatHistoryMessage },
+        options: {
+          shouldIncludeMessage:
+            cursorReset && beforeCursorRead && resetHistoryVisibility && !nextPagination.hasMore
+              ? resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
+              : isVisibleChatHistoryMessage,
+        },
       },
       {
         scope,
