@@ -232,8 +232,10 @@ Stdout and stderr append to a per-process log under
 records the process, owning agent and session generation, unit identity, cwd, log
 path, start time, notification policy, terminal outcome, and the requester's saved
 source (the same record a queued message keeps; never a grant). It contains no
-environment values, credentials, command arguments, or output. After restart, the
-displayed command is a generic summary rather than the original command text.
+environment values, credentials, command arguments, or output. The Processes panel
+keeps the title supplied at launch across restarts. Without a usable title, it
+shows a recognized executable name and the process ID, or a generic label and
+the ID. Older records without a saved title keep their generic name.
 Logs are named local artifacts and can contain whatever the command prints. The
 in-memory output caps do not limit a running command's log file size.
 

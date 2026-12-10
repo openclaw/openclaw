@@ -888,6 +888,40 @@ async function buildResponsesPayload(
       });
     }
   }
+  const messageToolImageDir = /image message tool send qa check[\s\S]*?media dir: `([^`]+)`/i.exec(
+    allInputText,
+  )?.[1];
+  if (messageToolImageDir) {
+    // The agent sends the finished image itself; the completion turn stays empty.
+    if (
+      allInputText.includes("[Internal task completion event]") ||
+      hasEmptyResponseRetryInstruction ||
+      hasReasoningOnlyRetryInstruction
+    ) {
+      return buildAssistantEvents("");
+    }
+    if (!hasCompletedToolOutput && canCallScenarioTool(toolDeclarationBody, "image_generate")) {
+      return buildToolCallEventsWithArgs("image_generate", {
+        prompt: "QA message tool image.",
+        filename: "qa-message-tool-image.png",
+        size: "1024x1024",
+      });
+    }
+    if (completedToolName === "image_generate") {
+      return buildToolCallEventsWithArgs("exec", {
+        command: `for i in $(seq 1 200); do f=$(ls "${messageToolImageDir}"/qa-message-tool-image* 2>/dev/null | head -1); if [ -n "$f" ]; then echo "QA-IMAGE-PATH=$f"; exit 0; fi; sleep 0.1; done; exit 1`,
+      });
+    }
+    const imagePath = /QA-IMAGE-PATH=(\S+)/.exec(toolOutput)?.[1];
+    if (imagePath) {
+      return buildToolCallEventsWithArgs("message", {
+        action: "send",
+        message: "QA-MESSAGE-TOOL-IMAGE-CAPTION",
+        media: imagePath,
+      });
+    }
+    return buildAssistantEvents("");
+  }
   if (QA_YIELD_REJECTION_PROMPT_RE.test(allInputText)) {
     // The completion turn stays empty so the generated-media fallback delivers
     // the image; retries must not restart the chain.

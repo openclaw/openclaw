@@ -124,7 +124,7 @@ export type ChatProps = Omit<
     approvalErrors?: ReadonlyMap<string, string>;
     approvalNodeNames?: ReadonlyMap<string, string>;
     approvalPendingCount?: number;
-    onOpenPendingApprovals?: () => void;
+    onOpenPendingApprovals?: (opener: HTMLButtonElement) => void;
     onApprovalDecision?: (
       approvalId: string,
       decision: ExecApprovalDecision,
@@ -135,7 +135,7 @@ export type ChatProps = Omit<
     chatMessageMaxWidth?: string | null;
     showNewMessages?: boolean;
     onScrollToBottom?: (options?: { smooth?: boolean }) => void;
-    onRefresh: () => void;
+    onRefresh: () => void | Promise<unknown>;
     onDismissError?: () => void;
     agentsList: {
       agents: Array<{

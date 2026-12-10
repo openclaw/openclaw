@@ -100,8 +100,11 @@ ChatPRReaderTransport {
     private let widgetGateway: GatewayNodeSession?
     private(set) var globalAgentId: String?
     let outboxGatewayID: String?
-    private let mediaArtifactLoader: IOSMediaArtifactLoader?
-    private let sourceResourceLoader: IOSSourceResourceLoader?
+    typealias ImageCacheContext = (cache: OpenClawChatMediaCache, gatewayID: String, binding: String)
+    typealias ImageCacheProvider = @MainActor @Sendable () async -> ImageCacheContext?
+    let imageCacheProvider: ImageCacheProvider?
+    let mediaArtifactLoader: IOSMediaArtifactLoader?
+    let sourceResourceLoader: IOSSourceResourceLoader?
 
     var outboxRequiresSessionRoutingContract: Bool {
         true
@@ -119,6 +122,7 @@ ChatPRReaderTransport {
         globalAgentId: String? = nil,
         outboxGatewayID: String? = nil,
         mediaArtifactLoader: IOSMediaArtifactLoader? = nil,
+        imageCacheProvider: ImageCacheProvider? = nil,
         sourceResourceLoader: IOSSourceResourceLoader? = nil,
         subscriptions: IOSChatMessageSubscriptions = IOSChatMessageSubscriptions(),
         viewers: IOSChatSessionViewers = IOSChatSessionViewers())
@@ -128,6 +132,7 @@ ChatPRReaderTransport {
         self.globalAgentId = globalAgentId?.trimmedNonEmpty?.lowercased()
         self.outboxGatewayID = GatewayStableIdentifier.exact(outboxGatewayID)
         self.mediaArtifactLoader = mediaArtifactLoader
+        self.imageCacheProvider = imageCacheProvider
         self.sourceResourceLoader = sourceResourceLoader
         self.subscriptions = subscriptions
         self.viewers = viewers
@@ -852,7 +857,40 @@ ChatPRReaderTransport {
             artifactId: artifactId)
         let data = try await gateway.request(request, ifCurrentRoute: route)
         let response = try JSONDecoder().decode(ArtifactsDownloadResult.self, from: data)
-        guard await self.gateway.currentRoute() == route else { throw CancellationError() }
+        guard response.artifact.id == artifactId,
+              await self.gateway.currentRoute() == route else { throw CancellationError() }
+        if kind != .image, let context = await self.imageCacheProvider?(), context.gatewayID == gatewayID {
+            let key = OpenClawChatMediaCacheKey(
+                gatewayID: gatewayID,
+                credentialBinding: context.binding,
+                sessionKey: target.sessionKey,
+                agentID: target.agentID,
+                artifactID: artifactId,
+                kind: kind,
+                playback: playback)
+            let stored = try? await context.cache.cachedMedia(key)
+            let cached = stored
+                .flatMap { kind.acceptsMIMEType($0.mimeType) && $0.data.count <= kind.maximumDownloadBytes ? $0 : nil }
+            let loaded: OpenClawChatLoadedMedia
+            do {
+                loaded = try await mediaArtifactLoader.load(
+                    response: response,
+                    kind: kind,
+                    playback: playback,
+                    expectedGatewayID: gatewayID,
+                    ifNoneMatch: cached?.etag)
+            } catch IOSMediaArtifactLoader.LoadError.requestFailed(statusCode: 304) {
+                guard let cached else { throw IOSMediaArtifactLoader.LoadError.invalidResponse }
+                loaded = .data(cached)
+            }
+            guard !Task.isCancelled, await self.gateway.currentRoute() == route,
+                  let current = await self.imageCacheProvider?(), current.gatewayID == context.gatewayID,
+                  current.binding == context.binding, current.cache === context.cache else { throw CancellationError() }
+            if case let .data(media) = loaded, media.etag != cached?.etag || media.data != cached?.data {
+                try? await context.cache.storeMedia(media, for: key)
+            }
+            return loaded
+        }
         let loaded: OpenClawChatLoadedMedia = if kind == .image, playback == nil {
             try await mediaArtifactLoader.transcriptImage(from: response, expectedGatewayID: gatewayID)
         } else {
