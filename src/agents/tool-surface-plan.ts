@@ -177,10 +177,9 @@ export function selectAgentToolSurfaceDirectToolNames({
       smallMcpToolNames = selectDirectMcpToolNames(tools, undefined);
       directToolNames.push(...smallMcpToolNames);
     }
-    directToolNames.push(
-      ...(catalogRef?.sessionPinnedToolNames ??
-        selectAlwaysLoadedPluginToolNames(tools, new Set(directToolNames))),
-    );
+    if (catalogRef?.sessionPinnedToolNames === undefined) {
+      directToolNames.push(...selectAlwaysLoadedPluginToolNames(tools, new Set(directToolNames)));
+    }
   }
   if (establishingPin) {
     const selected = new Set(directToolNames);

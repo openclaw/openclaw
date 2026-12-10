@@ -17,6 +17,7 @@ import {
   clearEmbeddedSessionPromptStates,
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
+import { describeSessionToolDefinition } from "../session-tool-definition.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
 import { openSyntheticSqliteSession } from "./attempt-session-runtime-prepare.test-support.js";
@@ -211,7 +212,6 @@ it.each([
     const afterCompaction = await turn();
     expect(afterCompaction.sent).not.toContain("github_publish");
     expect(afterCompaction.entry).toBeDefined();
-    // A checkpoint written by an older version may already contain a promoted tool.
     const upgradedHistory = await SessionManager.openAsync(scope);
     const checkpoint = expectDefined(
       upgradedHistory
@@ -225,10 +225,9 @@ it.each([
     if (!isRecord(checkpoint.data) || !Array.isArray(checkpoint.data.tools)) {
       throw new Error("prompt checkpoint has no tool pin");
     }
-    const { name, description, parameters } = afterCompaction.github;
     await upgradedHistory.appendCustomEntryAsync("openclaw.system-prompt", {
       ...checkpoint.data,
-      tools: [...checkpoint.data.tools, { name, description, parameters }],
+      tools: [...checkpoint.data.tools, describeSessionToolDefinition(afterCompaction.github)],
     });
     const upgraded = await turn();
     expect(upgraded.sent).toContain("github_publish");
