@@ -16,16 +16,6 @@ struct OnboardingMascotMoodTests {
         #expect(self.mood(.init(page: .welcome)) == .idle)
     }
 
-    @Test func `connection page follows probe`() {
-        let input = RemoteGatewayProbeInput(transport: .direct, target: "wss://gateway.test", token: "")
-        #expect(self.mood(.init(page: .connection)) == .curious)
-        #expect(self.mood(.init(page: .connection, remoteProbeState: .checking(input))) == .thinking)
-        #expect(self.mood(.init(page: .connection, remoteProbeState: .failed(input, "no route"))) == .sad)
-        #expect(self.mood(.init(
-            page: .connection,
-            remoteProbeState: .ok(input, RemoteGatewayProbeSuccess(authSource: nil)))) == .happy)
-    }
-
     @Test func `find page reacts to the remote connection check`() {
         let input = RemoteGatewayProbeInput(transport: .direct, target: "wss://gateway.test", token: "")
         #expect(self.mood(.init(page: .find)) == .curious)
@@ -64,7 +54,6 @@ struct OnboardingMascotMoodTests {
     @Test func `only the ready page wears a graduation cap`() {
         #expect(self.accessory(.ready) == .gradCap)
         #expect(self.accessory(.welcome) == .none)
-        #expect(self.accessory(.connection) == .none)
         #expect(self.accessory(.find) == .none)
         #expect(self.accessory(.cli) == .none)
         #expect(self.accessory(.ai) == .none)

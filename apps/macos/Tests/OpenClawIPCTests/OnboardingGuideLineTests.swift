@@ -40,14 +40,12 @@ struct OnboardingGuideLineTests {
         for page in OnboardingView.MascotPage.allCases {
             switch page {
             case .welcome:
-                snapshots.append(Snapshot(page: page))
+                for later in self.bools {
+                    snapshots.append(Snapshot(page: page, connectionLater: later))
+                }
             case .reachability:
                 for signIn in self.bools {
                     snapshots.append(Snapshot(page: page, reachabilitySignIn: signIn))
-                }
-            case .connection:
-                for later in self.bools {
-                    snapshots.append(Snapshot(page: page, connectionLater: later))
                 }
             case .find:
                 for probe in self.probeStates {
@@ -120,6 +118,16 @@ struct OnboardingGuideLineTests {
             }
         }
         return snapshots
+    }
+
+    @Test func `welcome confirms when setup is deferred`() {
+        let state = AppState(preview: true)
+        state.onboardingSeen = true
+        state.connectionMode = .unconfigured
+        let view = OnboardingView(state: state)
+
+        #expect(view.activePageIndex == view.welcomePageIndex)
+        #expect(OnboardingView.guideLine(for: view.mascotSnapshot) == .setUpLater)
     }
 
     private func line(_ snapshot: Snapshot) -> OnboardingGuideLine {

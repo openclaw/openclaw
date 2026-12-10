@@ -124,7 +124,6 @@ extension OnboardingView {
     /// Onboarding page classes the mascot reacts to.
     enum MascotPage: CaseIterable {
         case welcome
-        case connection
         case find
         case cli
         case ai
@@ -247,7 +246,7 @@ extension OnboardingView {
         switch snapshot.page {
         case .welcome:
             .idle
-        case .connection, .find:
+        case .find:
             switch snapshot.remoteProbeState {
             case .checking: .thinking
             case .failed: .sad
@@ -283,7 +282,7 @@ extension OnboardingView {
     static func mascotAccessory(for page: MascotPage) -> OpenClawMascotAccessory {
         switch page {
         case .ready: .gradCap
-        case .welcome, .connection, .find, .cli, .ai, .reachability: .none
+        case .welcome, .find, .cli, .ai, .reachability: .none
         }
     }
 }

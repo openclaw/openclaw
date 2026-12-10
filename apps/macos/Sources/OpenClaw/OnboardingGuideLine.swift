@@ -2,7 +2,6 @@ import Foundation
 
 enum OnboardingGuideLine: CaseIterable {
     case welcome
-    case chooseWhere
     case setUpLater
     case findChoose
     case findChecking
@@ -41,11 +40,6 @@ enum OnboardingGuideLine: CaseIterable {
             String(localized: """
             Hi, I’m OpenClaw, your guide. I’ll set things up with you, one step at a time. \
             Choose where you want OpenClaw to run, then click Next.
-            """)
-        case .chooseWhere:
-            String(localized: """
-            First, where should your assistant live? Most people keep it on this Mac. Pick \
-            one, then click Next.
             """)
         case .setUpLater:
             String(localized: "No problem, I won’t start anything yet. Click Next, and set it up whenever you like.")
@@ -156,9 +150,7 @@ extension OnboardingView {
     static func guideLine(for snapshot: MascotMoodSnapshot) -> OnboardingGuideLine {
         switch snapshot.page {
         case .welcome:
-            .welcome
-        case .connection:
-            snapshot.connectionLater ? .setUpLater : .chooseWhere
+            snapshot.connectionLater ? .setUpLater : .welcome
         case .find:
             switch snapshot.remoteProbeState {
             case .idle: .findChoose
