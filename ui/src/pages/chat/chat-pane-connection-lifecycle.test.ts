@@ -367,7 +367,7 @@ describe("chat pane connection lifecycle", () => {
 
   it("uses bundled history when reconnecting during an ordinary refresh", async () => {
     const interrupted = createDeferred<ChatHistoryResult>();
-    const acceptedHello = createDeferred<void>();
+    const acceptedHello = createDeferred();
     const history = {
       messages: [{ role: "assistant", content: "Saved reply" }],
       sessionId: "retained",
