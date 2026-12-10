@@ -55,7 +55,7 @@ export async function preparePluginHarnessParams<
   );
   if (policies.requiresLiveToolAuthority) {
     // Native-runtime consent does not waive a separate revocable delegation grant.
-    assertPluginHarnessConversationToolPolicySupport(harness, true);
+    await assertPluginHarnessConversationToolPolicySupport(harness, true);
   }
   const policyParams = {
     ...preparedParams,

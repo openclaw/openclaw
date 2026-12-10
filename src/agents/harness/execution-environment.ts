@@ -31,6 +31,7 @@ import {
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
+  expandToolGroups,
   mergeAlsoAllowPolicy,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
@@ -413,6 +414,7 @@ export type ResolvedPluginHarnessToolPolicies = {
   requiresLiveToolAuthority: boolean;
   toolPolicyScope: "conversation" | "turn";
   toolPolicyRestricted: boolean;
+  requesterIsSubagent: boolean;
 };
 
 export function resolvePluginHarnessPolicyToolsAllow(
@@ -437,6 +439,26 @@ export async function prepareAgentHarnessNativeToolPolicyRestricted(
     harness.conversationToolPolicyNativeTools,
   );
   return policies.toolPolicyRestricted;
+}
+
+export type AgentHarnessToolPolicyBlock = { tool?: string; subagent: boolean };
+
+export async function resolveAgentHarnessToolPolicyBlock(
+  params: PluginHarnessToolPolicyContext,
+  harness: Pick<AgentHarness, "conversationToolPolicyNativeTools">,
+): Promise<AgentHarnessToolPolicyBlock> {
+  const nativeToolNames = harness.conversationToolPolicyNativeTools;
+  const policies = await preparePluginHarnessToolPolicies(params, undefined, nativeToolNames);
+  const applied = [policies.senderPolicy, policies.groupPolicy, ...policies.runtimePolicies];
+  return {
+    tool:
+      nativeToolNames?.find((toolName) => !isToolAllowedByPolicies(toolName, applied)) ??
+      applied
+        .flatMap((policy) => expandToolGroups(policy?.deny ?? []))
+        .map(normalizeToolPolicyName)
+        .find((toolName) => toolName !== "*"),
+    subagent: policies.requesterIsSubagent,
+  };
 }
 
 export async function preparePluginHarnessToolPolicies(
@@ -700,6 +722,7 @@ export function resolvePluginHarnessToolPolicies(
       explicitPolicies.some((explicitPolicy) =>
         toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
       ),
+    requesterIsSubagent: policy.subagentPolicy !== undefined,
   };
 }
 

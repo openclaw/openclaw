@@ -31,6 +31,7 @@ import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
   prepareAgentHarnessNativeToolPolicyRestricted,
+  resolveAgentHarnessToolPolicyBlock,
 } from "../../harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../../harness/runtime-plugin.js";
@@ -355,12 +356,11 @@ export async function resolveEmbeddedRunModelSetup(params: {
     runParams,
   );
   if (agentHarness.executionEnvironment === "host-only" && !nativePermissionsConsented) {
-    assertPluginHarnessConversationToolPolicySupport(
+    const policyParams = { ...runParams, provider, modelId };
+    await assertPluginHarnessConversationToolPolicySupport(
       agentHarness,
-      await prepareAgentHarnessNativeToolPolicyRestricted(
-        { ...runParams, provider, modelId },
-        agentHarness,
-      ),
+      await prepareAgentHarnessNativeToolPolicyRestricted(policyParams, agentHarness),
+      () => resolveAgentHarnessToolPolicyBlock(policyParams, agentHarness),
     );
   }
   const pluginHarnessOwnsTransport = agentHarness.id !== "openclaw";

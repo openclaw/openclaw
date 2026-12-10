@@ -755,7 +755,7 @@ describe("runWithModelFallback", () => {
           { config: cfg, provider, modelId: model },
           harness,
         );
-        assertPluginHarnessConversationToolPolicySupport(harness, restricted);
+        await assertPluginHarnessConversationToolPolicySupport(harness, restricted);
         return model;
       });
       const pending = runWithModelFallback({

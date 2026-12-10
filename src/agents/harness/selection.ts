@@ -48,6 +48,7 @@ import { AgentHarnessPreflightError } from "./errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
   isSystemAgentOnlyAllowlist,
+  resolveAgentHarnessToolPolicyBlock,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
 } from "./execution-environment.js";
@@ -464,10 +465,11 @@ export async function runAgentHarnessAttempt(
             hostOpenClawAuthority && preparedParams.pluginHarnessToolPolicyRestricted
               ? { ...preparedParams, pluginHarnessToolPolicyRestricted: false }
               : preparedParams;
-          assertPluginHarnessConversationToolPolicySupport(
+          await assertPluginHarnessConversationToolPolicySupport(
             harness,
             effectiveAttemptParams.pluginHarnessToolPolicyRestricted === true &&
               !nativePermissionsConsented,
+            () => resolveAgentHarnessToolPolicyBlock(pluginAttempt.params, harness),
           );
           // Load the calculator only after admission and final host policy preparation.
           return import("./tool-authority.runtime.js").then(

@@ -27,6 +27,7 @@ import type {
 } from "../runtime-plan/types.js";
 import { resolveAgentHarnessAutoSelectionHint } from "./auto-selection.js";
 import { AgentHarnessToolPolicyError } from "./errors.js";
+import type { AgentHarnessToolPolicyBlock } from "./execution-environment.js";
 import { listRegisteredAgentHarnesses } from "./registry.js";
 import { resolveAgentHarnessSupport } from "./route-support.js";
 import type {
@@ -311,18 +312,29 @@ function isSupportedHarness(entry: {
   return entry.support.supported;
 }
 
-export function assertPluginHarnessConversationToolPolicySupport(
+export async function assertPluginHarnessConversationToolPolicySupport(
   harness: AgentHarnessImplementation,
   restricted: boolean,
-): void {
+  describeBlock?: () => Promise<AgentHarnessToolPolicyBlock>,
+): Promise<void> {
   if (
     harness.id !== "openclaw" &&
     restricted &&
     harness.conversationToolPolicySupport !== "exact"
   ) {
+    const block = await describeBlock?.();
+    const tool = block?.tool;
+    const allowTool = tool ? ` or allow \`${tool}\`` : "";
+    const named = block?.subagent
+      ? `${harness.label} can't run as a subagent with a restricted tool policy${tool ? `: it cannot block \`${tool}\`` : ""}. Use the embedded runtime${allowTool}.`
+      : tool
+        ? `${harness.label} cannot block \`${tool}\`, which this chat's tool policy denies. Use the embedded runtime${allowTool}.`
+        : undefined;
     throw new AgentHarnessToolPolicyError(
-      `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
+      named ??
+        `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
       harness.label,
+      named,
     );
   }
 }
