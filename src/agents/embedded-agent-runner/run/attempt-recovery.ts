@@ -11,6 +11,7 @@ import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   findCliTerminalStopError,
+  recordModelFallbackStop,
   resolveFailoverClassificationFromError,
 } from "../../failover-error.js";
 import { failoverReasonFromClassification } from "../../failover/classification-rules.js";
@@ -57,6 +58,8 @@ import {
 } from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
 
+export type SettledToolContinuation = "same_model" | "model_fallback";
+
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
 type Dispatch = Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
 type SessionPromptState = Awaited<ReturnType<typeof createEmbeddedRunSessionPromptState>>;
@@ -96,7 +99,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
   | {
       action: "proceed";
-      settledToolContinuation?: { unsettledTail: boolean; canFallback: boolean };
+      settledToolContinuation?: SettledToolContinuation;
     }
 > {
   const {
@@ -665,44 +668,53 @@ export async function recoverEmbeddedRunAttempt(input: {
       attempt.finalPromptText,
     );
   }
+  let keepPromptFailureOnModel = false;
   if (!currentAttemptReplaySafe || !attempt.replayMetadata.replaySafe) {
     const runContext = getAgentRunContext(params.runId);
-    if (
-      (failureReason === "auth" ||
-        failureReason === "rate_limit" ||
-        (currentAttemptReplaySafe && failureReason !== null)) &&
+    const canFallback =
+      runInput.fallbackConfigured &&
+      params.isFinalFallbackAttempt === false &&
+      runContext !== undefined;
+    const canRepairCurrentStep =
+      currentAttemptReplaySafe &&
+      failureReason !== "rate_limit" &&
+      (Boolean(promptError) || attemptAssistant?.stopReason === "error");
+    const canRecoverRejection =
       !promptError &&
-      !outputLimitFailure &&
-      settledRunTools &&
-      canContinueToolResults &&
-      !signalOwnedInterruption &&
-      !externalAbort &&
-      attempt.itemLifecycle.activeCount === 0 &&
-      !isTerminalAssistantError(attemptAssistant) &&
-      params.modelRun !== true &&
-      params.promptMode !== "none"
+      ((failureReason === "auth" &&
+        (canFallback || Boolean(runtime.lastProfileId || runtime.runtimeAuthState))) ||
+        (failureReason === "rate_limit" && canFallback));
+    if (
+      !(canRepairCurrentStep || canRecoverRejection) ||
+      outputLimitFailure ||
+      !settledRunTools ||
+      !canContinueToolResults ||
+      signalOwnedInterruption ||
+      externalAbort ||
+      attempt.itemLifecycle.activeCount !== 0 ||
+      isTerminalAssistantError(attemptAssistant) ||
+      params.modelRun === true ||
+      params.promptMode === "none"
     ) {
-      const canFallback =
-        runInput.fallbackConfigured &&
-        params.isFinalFallbackAttempt === false &&
-        runContext !== undefined;
-      if (
-        canFallback ||
-        (failureReason === "auth" && (runtime.lastProfileId || runtime.runtimeAuthState))
-      ) {
-        const continuation = { unsettledTail: !rejectedWithoutOutput };
-        if (canFallback) {
-          runContext.transcriptContinuation = continuation;
-        }
-        recordRecoveryDecision("accepted", "settled_tools_fallback");
-        return {
-          action: "proceed",
-          settledToolContinuation: { ...continuation, canFallback },
-        };
-      }
+      recordRecoveryDecision("rejected", "replay_unsafe");
+      return { action: "proceed" };
     }
-    recordRecoveryDecision("rejected", "replay_unsafe");
-    return { action: "proceed" };
+    const continuation = { unsettledTail: !rejectedWithoutOutput };
+    if (canFallback) {
+      runContext.transcriptContinuation = continuation;
+    }
+    if (failureReason !== "rate_limit") {
+      sessionPromptState.markOwnedTranscriptRetry();
+      sessionPromptState.continueFromCurrentTranscript(continuation);
+    }
+    recordRecoveryDecision("accepted", "settled_tools_fallback");
+    if (!promptError) {
+      return {
+        action: "proceed",
+        settledToolContinuation: canFallback ? "model_fallback" : "same_model",
+      };
+    }
+    keepPromptFailureOnModel = runInput.fallbackConfigured && !canFallback;
   }
   const hasCodexAppServerTimeoutOutcome = Boolean(
     attempt.codexAppServerFailure &&
@@ -735,7 +747,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     !hasCodexAppServerTimeoutOutcome
   ) {
     const promptFailureOutcome = await handleEmbeddedPromptFailure({
-      runInput,
+      runInput: keepPromptFailureOnModel ? { ...runInput, fallbackConfigured: false } : runInput,
       preparedRuntime,
       normalizedAttempt,
       runtime,
@@ -748,6 +760,11 @@ export async function recoverEmbeddedRunAttempt(input: {
       getThinkLevel: () => preparedRuntime.snapshot().thinkLevel,
       traceAttempts: input.traceAttempts,
       previousRetryFailoverReason: input.lastRetryFailoverReason,
+    }).catch((error: unknown) => {
+      if (keepPromptFailureOnModel && error instanceof Error) {
+        recordModelFallbackStop(error);
+      }
+      throw error;
     });
     if (promptFailureOutcome.action === "complete") {
       recordRecoveryDecision("rejected", "prompt_failure");

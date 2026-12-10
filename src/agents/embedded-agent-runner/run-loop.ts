@@ -555,10 +555,6 @@ export async function runPreparedEmbeddedLoop(
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
-          if (recovery.settledToolContinuation) {
-            sessionPromptState.markOwnedTranscriptRetry();
-            sessionPromptState.continueFromCurrentTranscript(recovery.settledToolContinuation);
-          }
           continue;
         }
         let assistantProfileFailureReason = assistantFailureOutcome.assistantProfileFailureReason;

@@ -50,6 +50,7 @@ import { isSessionTranscriptTurnMismatchErrorMessage } from "../../sessions/tran
 import { log } from "../logger.js";
 import type { TraceAttempt } from "../types.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
+import type { SettledToolContinuation } from "./attempt-recovery.js";
 import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import { createFailoverDecisionLogger } from "./failover-observation.js";
@@ -119,7 +120,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   traceAttempts: TraceAttempt[];
   suspensionSessionId: string;
   rateLimitRetriesExhausted?: number;
-  settledToolContinuation?: { unsettledTail: boolean; canFallback: boolean };
+  settledToolContinuation?: SettledToolContinuation;
 }): Promise<EmbeddedRunAssistantFailureOutcome> {
   const { runInput, preparedRuntime, normalizedAttempt, runtime } = input;
   const { attempt, terminalState, activeErrorContext } = normalizedAttempt;
@@ -187,11 +188,13 @@ export async function handleEmbeddedAssistantFailure(input: {
   );
   const terminalAssistantError = isTerminalAssistantError(attemptAssistant);
   const continuation = input.settledToolContinuation;
+  const rateLimitHandoff = continuation && assistantFailoverReason === "rate_limit";
+  const currentAttemptReplaySafe = isCurrentAttemptReplaySafe(attempt);
   if (
     !continuation &&
     (terminalAssistantError ||
       isEmbeddedRunTimeoutFinal(attempt) ||
-      !isCurrentAttemptReplaySafe(attempt) ||
+      !currentAttemptReplaySafe ||
       !attempt.replayMetadata.replaySafe)
   ) {
     return buildOutcome(input, {
@@ -199,7 +202,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       assistantProfileFailureReason: terminalAssistantError ? null : assistantProfileFailureReason,
     });
   }
-  if (fallbackThinking && !terminalInterrupted && !continuation) {
+  if (fallbackThinking && !terminalInterrupted && currentAttemptReplaySafe && !rateLimitHandoff) {
     log.warn(
       `unsupported thinking level for ${provider}/${modelId}; retrying with ${fallbackThinking}`,
     );
@@ -239,7 +242,6 @@ export async function handleEmbeddedAssistantFailure(input: {
     !isRetryableProviderHttpStatus(assistantStatus) &&
     !shouldRetryFailoverSignal({ classification: null, signal: assistantSignal });
   const replaySafeSilentErrorFailure =
-    !continuation &&
     !authFailure &&
     !rateLimitFailure &&
     !billingFailure &&
@@ -352,12 +354,11 @@ export async function handleEmbeddedAssistantFailure(input: {
       listedModelRejected: listedModelRejection,
       profileRotated,
     });
-  const initialDecision =
-    continuation && assistantFailoverReason === "rate_limit"
-      ? ({ action: "fallback_model", reason: "rate_limit" } as const)
-      : exhaustedUnclassifiedSilentError
-        ? ({ action: "fallback_model", reason: "unknown" } as const)
-        : resolveDecision(false);
+  const initialDecision = rateLimitHandoff
+    ? ({ action: "fallback_model", reason: "rate_limit" } as const)
+    : exhaustedUnclassifiedSilentError
+      ? ({ action: "fallback_model", reason: "unknown" } as const)
+      : resolveDecision(false);
   const authMode = runtime.lastProfileId
     ? preparedRuntime.attemptAuthProfileStore.profiles?.[runtime.lastProfileId]?.type
     : undefined;
@@ -572,7 +573,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       (isTimeoutErrorMessage(message) ? 408 : undefined);
     if (continuation) {
       if (
-        !continuation.canFallback ||
+        continuation !== "model_fallback" ||
         !getAgentRunContext(runInput.runParams.runId)?.transcriptContinuation ||
         decision.action !== "fallback_model"
       ) {
