@@ -10,8 +10,13 @@ import {
   type SessionBindingRecord,
 } from "openclaw/plugin-sdk/conversation-runtime";
 import type { FinalizedMsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { compileSafeRegexDetailed } from "openclaw/plugin-sdk/security-runtime";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import { slackPlugin } from "../../channel.js";
@@ -113,6 +118,7 @@ function trackMedia(media: ReadonlyArray<{ path?: string }>) {
   }
 }
 afterEach(async () => {
+  clearRuntimeConfigSnapshot();
   await Promise.all([...mediaPaths].map((path) => fs.rm(path, { force: true })));
   mediaPaths.clear();
 });
@@ -1340,7 +1346,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
               },
             }
           : {
-              "agent:main:main": { sessionId: "existing-dm-session", updatedAt: now },
+              "agent:main:main": {
+                sessionId: "existing-dm-session",
+                updatedAt: now,
+                lastInteractionAt: now,
+              },
               "agent:main:main:thread:650.000": {
                 sessionId: "existing-dm-thread-session",
                 updatedAt: now,
@@ -1349,6 +1359,32 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       );
       const rootText = mpim ? "starter from mpim" : "starter topic";
       const followUpText = mpim ? "mpim follow-up" : "user follow-up";
+      if (!mpim) {
+        const target = {
+          agentId: "main",
+          sessionId: "existing-dm-session",
+          sessionKey: "agent:main:main",
+          storePath,
+        };
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: followUpText,
+            timestamp: now,
+            __openclaw: { transport: { channel: "slack", messageId: "650.800" } },
+          },
+        });
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "answered" }],
+            stopReason: "stop",
+            timestamp: now,
+          },
+        });
+      }
       const rootTs = mpim ? "400.000" : "650.000";
       const sender = mpim ? "U5" : "U1";
       const root = { text: rootText, user: sender, ts: rootTs };
@@ -1360,6 +1396,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             root,
             { text: "assistant reply", bot_id: "B1", ts: mpim ? "400.500" : "650.500" },
             { text: followUpText, user: sender, ts: mpim ? "400.800" : "650.800" },
+            { text: "unseen discussion", user: sender, ts: mpim ? "400.900" : "650.900" },
             { text: "current message", user: mpim ? "U4" : "U1", ts: mpim ? "401.000" : "651.000" },
           ]),
         );
@@ -1375,6 +1412,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         defaultRequireMention: !mpim,
         replyToMode: "all",
       });
+      setRuntimeConfigSnapshot(ctx.cfg);
       if (mpim) {
         ctx.historyLimit = 50;
         ctx.allowFrom = ["U4"];
@@ -1397,16 +1435,19 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       assert(prepared);
       const payload = prepared.ctxPayload;
       expect(payload.ThreadStarterBody).toBe(mpim ? "starter from mpim" : undefined);
-      expect(payload.ThreadHistoryBody).toContain(rootText);
-      expect(payload.ThreadHistoryBody).toContain(followUpText);
-      expect(payload.ThreadHistoryBody).not.toContain("current message");
+      const history = payload.ThreadHistoryBody;
+      expect(history).toContain(rootText);
+      expect(history).toContain("unseen discussion");
+      expect(history).not.toContain("current message");
       if (mpim) {
+        expect(payload.ThreadHistoryBody).toContain(followUpText);
         expect(payload.ThreadHistoryBody).toContain("assistant reply");
         expect(payload.ThreadHistoryBody).toContain("Bot (this assistant) (assistant)");
       } else {
         expect(payload.SessionKey).toBe("agent:main:main");
         expect(payload.MessageThreadId).toBeUndefined();
-        expect(payload.ThreadHistoryBody).not.toContain("assistant reply");
+        expect(history).not.toContain(followUpText);
+        expect(history).not.toContain("assistant reply");
       }
       expect(replies).toHaveBeenCalledTimes(2);
     },

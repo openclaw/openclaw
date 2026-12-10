@@ -47,6 +47,12 @@ import {
   record, dispatch, and finalize for one inbound platform event.
 - `dispatchChannelInboundReply(...)`: records and dispatches an already
   assembled inbound reply with a delivery adapter.
+- `filterAnsweredChannelHistory({ agentId, sessionKey, storePath, history })`:
+  filters a platform-selected `HistoryEntry[]` before channel-specific rendering.
+  It omits unchanged message IDs with completed answers in the bounded active
+  session transcript. Unseen, edited, unfinished, and media-bearing entries remain
+  eligible. It does not fetch history, change the caller's window, or rewrite the
+  transcript; structured recent inbound history already uses the same filter.
 
 For replies, channel plugins decode the platform reference and hydrate accessible
 parent messages. Pass the reference as `reply.replyToId` even when the parent

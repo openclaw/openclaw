@@ -1,4 +1,7 @@
-import { formatInboundEnvelope } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  filterAnsweredChannelHistory,
+  formatInboundEnvelope,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -324,7 +327,7 @@ export async function resolveSlackThreadContextData(params: {
           ? await resolveThreadUserMap(threadHistoryWithoutCurrentBot)
           : undefined;
       params.assertHistoryCurrent?.();
-      const { items: filteredThreadHistory, omitted: omittedHistoryCount } =
+      const { items: visibleThreadHistory, omitted: omittedHistoryCount } =
         params.contextVisibilityMode === "all"
           ? { items: threadHistoryWithoutCurrentBot, omitted: 0 }
           : filterSupplementalContextItems({
@@ -345,6 +348,35 @@ export async function resolveSlackThreadContextData(params: {
                 });
               },
             });
+      let filteredThreadHistory = visibleThreadHistory;
+      if (params.forceInitialHistory && !shouldSeedInitialThreadContext) {
+        const remaining = await filterAnsweredChannelHistory({
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          storePath: params.storePath,
+          history: filteredThreadHistory.map((entry) => ({
+            sender: entry.userId ?? entry.botId ?? "",
+            messageId: entry.ts,
+            timestamp: resolveSlackTimestampMs(entry.ts),
+            body:
+              entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text,
+          })),
+        });
+        const remainingIds = new Set(remaining.map((entry) => entry.messageId));
+        const omittedStarter = filteredThreadHistory.some(
+          (entry) =>
+            entry.ts === currentBotRootTs &&
+            !entry.files?.length &&
+            !entry.attachments?.length &&
+            !remainingIds.has(entry.ts),
+        );
+        if (omittedStarter) {
+          threadStarterBody = undefined;
+        }
+        filteredThreadHistory = filteredThreadHistory.filter(
+          (entry) => entry.files?.length || entry.attachments?.length || remainingIds.has(entry.ts),
+        );
+      }
       const userMap = userMapForFilter ?? (await resolveThreadUserMap(filteredThreadHistory));
       params.assertHistoryCurrent?.();
       if (omittedHistoryCount > 0 || omittedCurrentBotHistoryCount > 0) {
