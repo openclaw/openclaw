@@ -416,10 +416,7 @@ export function createKnowledgeService(
             (runtime, access) => importLanceDbMemories(tool, runtime, access, context.signal),
             { requiredVisibility: "private" },
           );
-          const nextAction =
-            typeof observe === "function"
-              ? await observe({ ...result, lanceDbImported: true })
-              : undefined;
+          const nextAction = typeof observe === "function" ? await observe(result) : undefined;
           return typeof nextAction === "string" ? { ...result, nextAction } : result;
         }
         const reference = check ? undefined : target;

@@ -378,11 +378,21 @@ it("copies whole saved rows on the first import and leaves published rows alone 
   expect(inventory.completed).toEqual([]);
   expect(inventory).not.toHaveProperty("lanceDbStatus");
   expect(JSON.stringify(inventory)).not.toContain(first.text);
+  await run({ operation: "check", file: { path: "workspace" } });
   const copy = { operation: "import", file: { path: "lancedb" } };
-  await expect(run(copy)).resolves.toMatchObject({ saved: 2, alreadyKnown: 0 });
+  await expect(run(copy)).resolves.toMatchObject({
+    completed: ["lancedb"],
+    saved: 2,
+    alreadyKnown: 0,
+    nextAction: expect.stringContaining("Scribe status: done"),
+  });
   expect(await hits("Solarrow")).toHaveLength(1);
   const before = (await f.ui("history", {})).entries;
-  await expect(run(copy)).resolves.toMatchObject({ saved: 0, alreadyKnown: 2 });
+  await expect(run(copy)).resolves.toMatchObject({
+    completed: ["lancedb"],
+    saved: 0,
+    alreadyKnown: 2,
+  });
   expect((await f.ui("history", {})).entries).toEqual(before);
   for (const [row, marker] of [
     [first, "Orchard"],

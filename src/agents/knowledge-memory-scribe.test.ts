@@ -31,7 +31,7 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
   expect(rerun.formatReport("Scribe status: failed — Import stopped.")).toBeUndefined();
 });
 
-const savedMemories = { completed: [], lanceDbImported: true };
+const savedMemories = { completed: ["lancedb"] };
 
 it("checks this import before accepting an answer about a previous run", async () => {
   const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
@@ -48,7 +48,7 @@ it("checks this import before accepting an answer about a previous run", async (
 it("requires a workspace check and the selected LanceDB pages, and reports the failed source", async () => {
   const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
     .completionCheck!.memoryScribe!;
-  await work.observe({ ...savedMemories, lanceDbStatus: "migration-required" });
+  await work.observe({ completed: [], lanceDbStatus: "migration-required" });
   expect(work.report()).toMatch(
     /needs attention.*did not check the selected Memory files.*openclaw doctor --fix/,
   );
@@ -76,7 +76,7 @@ it("reports a saved workspace fact when the last batch has no further facts", as
   );
   await work.observe(listing);
   await work.observe({ completed: [file.path], noDurableFacts: "No further facts." }, file);
-  await work.observe({ ...savedMemories, lanceDbStatus: "migration-required" });
+  await work.observe({ completed: [], lanceDbStatus: "migration-required" });
   const failure =
     "Scribe status: failed — The index is busy. For LanceDB, run openclaw doctor --fix, restart OpenClaw, and retry.";
   const reply = work.formatReport(failure);
@@ -134,7 +134,7 @@ it("cannot report a file-only check as a completed saved-memory import", async (
     "MEMORY.md",
   ]);
   expect(noDatabase.report()).toBe("Scribe status: done — No Memory files to import.");
-  await noDatabase.observe({ ...savedMemories, lanceDbStatus: "unavailable" });
+  await noDatabase.observe({ completed: [], lanceDbStatus: "unavailable" });
   expect(noDatabase.report()).toMatch(/done.*LanceDB memories were skipped/);
   const work = createEmbeddedRunTerminalRetryState(selection).completionCheck!.memoryScribe!;
   expect(
@@ -143,13 +143,13 @@ it("cannot report a file-only check as a completed saved-memory import", async (
     ]),
   ).toContain('"file":{"path":"lancedb"}');
   expect(work.report()).toMatch(/needs attention.*did not check the selected LanceDB memories/);
-  const finalAction = await work.observe({ ...savedMemories, lanceDbStatus: "plugin-required" });
+  const finalAction = await work.observe({ completed: [], lanceDbStatus: "plugin-required" });
   expect(work.report()).toMatch(/needs attention.*installed, up to date, and allowed/);
   expect(finalAction).toContain(work.report());
   const failure = "Scribe status: failed — The saved-memory reader was unavailable.";
   expect(work.formatReport(failure)).toContain(failure + " To import saved memories,");
   expect(work.continueIncomplete(failure)).toBeUndefined();
-  await work.observe({ ...savedMemories, lanceDbStatus: "unavailable" });
+  await work.observe({ completed: [], lanceDbStatus: "unavailable" });
   expect(work.report()).toMatch(/needs attention.*LanceDB memories were skipped/);
 });
 

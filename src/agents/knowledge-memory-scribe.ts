@@ -7,7 +7,6 @@ import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-sc
 type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
   files?: readonly ImportFile[];
-  lanceDbImported?: boolean;
   lanceDbPreview?: boolean;
   completed: readonly string[];
   saved?: number;
@@ -106,9 +105,10 @@ export class MemoryScribeWork {
       return { sha256: file.sha256 };
     }
     this.inputRejected = false;
-    if (progress.lanceDbImported || progress.lanceDbPreview) {
+    const imported = progress.completed.includes("lancedb");
+    if (imported || progress.lanceDbStatus || progress.lanceDbPreview) {
       this.lanceDbStatus = progress.lanceDbStatus;
-      if (progress.lanceDbImported && !progress.lanceDbStatus) {
+      if (imported) {
         this.savedMemoriesPending = false;
       }
     }
@@ -184,10 +184,7 @@ export class MemoryScribeWork {
       }
     }
     const next = this.nextAction();
-    if (
-      !next &&
-      (this.lanceDbStatus === "migration-required" || this.lanceDbStatus === "plugin-required")
-    ) {
+    if (!next && (imported || this.lanceDbStatus)) {
       return `End the run with this final reply. ${this.report()}`;
     }
     return next;

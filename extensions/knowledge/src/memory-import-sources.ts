@@ -414,7 +414,7 @@ export async function importLanceDbMemories(
     }
     cursor = page.nextCursor;
   } while (cursor !== undefined);
-  return { completed: [], saved, alreadyKnown };
+  return { completed: ["lancedb"], saved, alreadyKnown };
 }
 
 export function lanceDbImportAttribution(rowPath: string, category: string, date: string): string {

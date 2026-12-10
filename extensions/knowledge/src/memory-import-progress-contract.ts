@@ -302,7 +302,9 @@ export type LanceDbMemorySource = {
 };
 export const MemoryImportProgressOutput = Type.Object({
   files: Type.Optional(Type.Array(checkedSource, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
-  completed: Type.Array(MemoryImportPath, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),
+  completed: Type.Array(Type.Union([MemoryImportPath, Type.Literal("lancedb")]), {
+    maxItems: MEMORY_IMPORT_CHECK_LIMIT,
+  }),
   nextAction: Type.Optional(Type.String()),
   nextCall: Type.Optional(
     Type.Object(
