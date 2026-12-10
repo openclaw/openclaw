@@ -709,15 +709,15 @@ it.each([undefined, "", "   ", "Desktop-specific failure details"])(
 
 describe("recoverable oversized workspace receipts", () => {
   const fallback = "Your request couldn't be completed.";
-  const path = `private-fixture/${"archive-".repeat(40)}.tgz`;
+  const archivePath = `private-fixture/${"archive-".repeat(40)}.tgz`;
   const prefix = "Cloud workspace result is too large: ";
   const suffix =
     "The selected file is preserved outside workspace synchronization. Repeat for another selected file if the remaining payload is still too large.";
   const full = [
-    prefix + path,
+    prefix + archivePath,
     "The file limit is 64 MiB. Move this file outside the workspace or reduce its size, then retry.",
     "Pending workspace changes were preserved. Ask a Gateway administrator to run:",
-    `openclaw sandbox recover --session fixture-session --path '${path}'`,
+    `openclaw sandbox recover --session fixture-session --path '${archivePath}'`,
     "Run this command in Bash or zsh on the Gateway host, then retry the session.",
     suffix,
   ].join(" ");
@@ -730,7 +730,7 @@ describe("recoverable oversized workspace receipts", () => {
   it.each([
     ["unclipped", full],
     ["clipped", clipped],
-  ])("shows only the safe size and recovery steps for a %s receipt", (_label, error) => {
+  ])("shows only the safe size and recovery steps for the %s receipt", (_label, error) => {
     const row = project(error);
     const notice = readRunFailureNotice(row, { audience: "desktop" });
     expect(notice).toEqual({
@@ -747,7 +747,7 @@ describe("recoverable oversized workspace receipts", () => {
     expect(clipped).toContain(" ... ");
     expect(clipped).not.toContain("openclaw sandbox recover");
     const read = (row: unknown) => readRunFailureNotice(row, { audience: "desktop" })?.summary;
-    expect(read(project(prefix + path))).toBe(fallback);
+    expect(read(project(prefix + archivePath))).toBe(fallback);
     expect(read(project("Cloud workspace staged result exceeds its byte limit: " + suffix))).toBe(
       fallback,
     );
