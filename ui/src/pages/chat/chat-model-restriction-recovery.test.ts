@@ -52,6 +52,7 @@ function fixture(
     details?: Partial<AgentRuntimeRestrictionErrorDetails>;
     scopes?: string[];
     rejectRecovery?: boolean;
+    listRefreshError?: string;
     send?: boolean;
     repeatRefusal?: boolean;
     unbound?: boolean;
@@ -106,7 +107,12 @@ function fixture(
     chatMessage: "Keep this draft; never replay it",
     currentSessionId: options.unbound ? undefined : recovery.sessionId,
     requestHandlers: {
-      "sessions.list": () => (materialized ? result : initialResult),
+      "sessions.list": () => {
+        if (patches > 1 && options.listRefreshError) {
+          throw new GatewayRequestError({ code: "UNAVAILABLE", message: options.listRefreshError });
+        }
+        return materialized ? result : initialResult;
+      },
       "config.get": () => ({
         hash: "config-revision",
         config: {
@@ -259,6 +265,18 @@ it.each([false, true])(
     );
   },
 );
+
+it("reports the saved native recovery when the separate session read fails", async () => {
+  const { host, selection, modal } = await selecting({
+    listRefreshError: "Fixture session roster temporarily unavailable.",
+  });
+  click(modal, "Continue for this session");
+  await expect(selection).resolves.toBe(true);
+  expectRequestCounts(host.request, { "sessions.patch": 2, "chat.send": 0, "config.patch": 0 });
+  expect(host.chatError).toBe(
+    "OpenClaw saved the session update but couldn’t refresh this session. Reload to see the saved model and permissions.\nFixture session roster temporarily unavailable.",
+  );
+});
 
 it.each([
   { sessionKey: "global", rememberedAgentId: "selected-agent" },

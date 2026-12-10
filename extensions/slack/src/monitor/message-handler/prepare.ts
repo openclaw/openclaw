@@ -907,18 +907,6 @@ export async function prepareSlackMessage(params: {
   const effectiveWasMentioned = mentionDecision.effectiveWasMentioned;
   const shouldBypassMention = mentionDecision.shouldBypassMention;
   const matchedImplicitMentionKinds = mentionDecision.matchedImplicitMentionKinds;
-  const mentionSource: NonNullable<FinalizedMsgContext["MentionSource"]> =
-    explicitlyMentionedBotUser || opts.source === "app_mention"
-      ? "explicit_bot"
-      : explicitlyMentionedBotSubteam
-        ? "subteam"
-        : shouldBypassMention
-          ? "command_bypass"
-          : wasMentioned
-            ? "mention_pattern"
-            : matchedImplicitMentionKinds.length > 0
-              ? "implicit_thread"
-              : "none";
 
   if (isBotMessage && allowBotsMode === "mentions") {
     const botMentioned =

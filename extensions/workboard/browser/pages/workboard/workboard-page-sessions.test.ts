@@ -954,6 +954,41 @@ it("validates session columns inline and preserves their ids and rules when labe
   });
 });
 
+it.each([
+  {
+    scenario: "create returns no key",
+    previousSessionKey: undefined,
+    createAttempts: 1,
+    message: "Couldn’t confirm that a session was created for this board.",
+  },
+  {
+    scenario: "the agent for an old board link can’t be identified",
+    previousSessionKey: "agent:unlisted:legacy-board-conversation",
+    createAttempts: 0,
+    message: "The board session didn’t open because OpenClaw couldn’t identify which agent to use.",
+  },
+])("reports when $scenario without saving a link or opening the dock", async (testCase) => {
+  const page = sessionsPage();
+  page.board.sessions.agentSessionKey = testCase.previousSessionKey;
+  const openSession = vi.fn();
+  const { host } = page.fixture;
+  Object.assign(host, { dock: { openSession, close: vi.fn(), openSessionKey: null } });
+  const request = expectDefined(page.request.getMockImplementation(), "request");
+  page.request.mockImplementation(async (method, params) =>
+    method === "sessions.describe" ? { session: null } : request(method, params),
+  );
+  await page.connect();
+  button(page, "Board agent").click();
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(host.sessions.create).toHaveBeenCalledTimes(testCase.createAttempts);
+  expect(
+    page.request.mock.calls.filter(([method]) => method === "workboard.sessionsBoard.update"),
+  ).toHaveLength(0);
+  expect(openSession).not.toHaveBeenCalled();
+  expect(page.container.querySelector('[role="alert"]')?.textContent).toBe(testCase.message);
+});
+
 it.each([undefined, "agent:main:legacy-board-conversation"])(
   "creates one dock conversation for %s and reuses it after a failed save",
   async (previousSessionKey) => {

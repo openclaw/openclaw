@@ -116,17 +116,30 @@ extension NodeAppModel {
         // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
         var params = base.params
         params["includeDerivedTitles"] = AnyCodable(true)
-        let request = OpenClawChatGatewayRequest(
-            method: base.method, params: params, timeoutMs: base.timeoutMs)
-        let data = try await self.operatorSession.request(request, ifCurrentRoute: route)
+        if limit > 1 { params["ifRowsRevision"] = AnyCodable("") }
+        func requestPage(_ params: [String: AnyCodable]) async throws -> OpenClawChatSessionsListResponse {
+            try await self.operatorSession.request(
+                method: base.method,
+                params: params,
+                timeoutMs: base.timeoutMs,
+                ifCurrentRoute: route,
+                as: OpenClawChatSessionsListResponse.self)
+        }
         let response: Result<OpenClawChatSessionsListResponse, Error>
         do {
-            response = try await .success(GatewayPayloadDecoding.decode(
-                OpenClawChatSessionsListResponse.self, from: data))
+            do {
+                response = try await .success(requestPage(params))
+            } catch let error as GatewayResponseError where
+                params["ifRowsRevision"] != nil && error.method == "sessions.list" &&
+                error.code == "INVALID_REQUEST" &&
+                error.message == "invalid sessions.list params: at root: unexpected property 'ifRowsRevision'"
+            {
+                params.removeValue(forKey: "ifRowsRevision")
+                response = try await .success(requestPage(params))
+            }
         } catch {
             response = .failure(error)
         }
-        // Decoding suspends this owner; a retired page or error cannot publish a partial roster.
         guard await self.operatorSession.currentRoute() == route else {
             throw CancellationError()
         }
@@ -209,9 +222,12 @@ extension NodeAppModel {
 final class RootSidebarModel {
     static let sessionLimit = 200
 
+    @ObservationIgnored lazy var familyExpansion = SidebarFamilyExpansion()
+
     private(set) var sessions: [OpenClawChatSessionEntry] = [] {
         didSet {
             self.resolvedSessionKeys = [:]
+            self.cachedSessionsByKey = nil
             self.updateSnoozeWakeDeadline()
             // The share sheet offers this roster's conversations; the app coalesces the writes.
             self.shareDestinationsOwner?.scheduleShareDestinationsPublish(self.sessions)
@@ -220,6 +236,29 @@ final class RootSidebarModel {
 
     /// The app model that publishes this roster to the share sheet.
     @ObservationIgnored private weak var shareDestinationsOwner: NodeAppModel?
+
+    @ObservationIgnored private var cachedSessionsByKey: [String: OpenClawChatSessionEntry]?
+
+    var sessionsByKey: [String: OpenClawChatSessionEntry] {
+        let rows = self.sessions
+        if let cachedSessionsByKey { return cachedSessionsByKey }
+        let byKey = Dictionary(rows.lazy.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        self.cachedSessionsByKey = byKey
+        return byKey
+    }
+
+    func recentSearchSessions(keys: [String]) -> [OpenClawChatSessionEntry] {
+        guard !keys.isEmpty else { return [] }
+        let rows = self.sessions
+        if let cachedSessionsByKey { return keys.compactMap { cachedSessionsByKey[$0] } }
+        var missing = Set(keys)
+        var found: [String: OpenClawChatSessionEntry] = [:]
+        for row in rows where missing.remove(row.key) != nil {
+            found[row.key] = row
+            if missing.isEmpty { break }
+        }
+        return keys.compactMap { found[$0] }
+    }
 
     /// The drawer asks for the selected and main keys once per row, and each answer scans the roster.
     @ObservationIgnored private var resolvedSessionKeys: [[String?]: String] = [:]
@@ -248,7 +287,11 @@ final class RootSidebarModel {
     }
 
     private(set) var now: Date = .now
-    private(set) var cronJobs: [CronJob] = []
+    private(set) var cronJobsRevision: UInt64 = 0
+    private(set) var cronJobs: [CronJob] = [] {
+        didSet { self.cronJobsRevision &+= 1 }
+    }
+
     private(set) var isRefreshing = false
     private(set) var sessionErrorText: String?
     private(set) var isSessionRosterComplete = false
@@ -273,6 +316,7 @@ final class RootSidebarModel {
 
     #if DEBUG
     @ObservationIgnored var testRosterLoad: (@MainActor () async throws -> ChatSessionRosterSnapshot)?
+    @ObservationIgnored private(set) var sectionBuildCount = 0
     #endif
 
     isolated deinit { self.sessionRefreshCoordinator.cancel() }
@@ -286,6 +330,57 @@ final class RootSidebarModel {
         return self.cronJobs.count { job in
             job.enabled && (job.nextrunatms.map { $0 < threshold } ?? false)
         }
+    }
+
+    struct SectionInputs: Equatable {
+        var sessions: [OpenClawChatSessionEntry]
+        var query: String
+        var currentSessionKey: String
+        var mainSessionKey: String
+        var activeAgentID: String?
+        var groups: [OpenClawChatSessionGroup]
+        var rosterIsComplete: Bool
+        var sessionRoutingContract: String?
+        var now: Date
+        var personalPins: IOSSidebarPins?
+    }
+
+    @ObservationIgnored private var sectionProjection: (
+        inputs: SectionInputs,
+        sections: [ChatSessionSidebarModel.Section])?
+
+    func sections(_ inputs: SectionInputs) -> [ChatSessionSidebarModel.Section] {
+        var projectionInputs = inputs
+        let current = inputs.currentSessionKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if inputs.query.isEmpty, current != "main", current != "global",
+           let selected = inputs.sessions.first(where: { $0.key == inputs.currentSessionKey }),
+           ChatSessionSidebarModel.isSessionInActiveAgentScope(
+               key: selected.key, agentID: selected.agentId, activeAgentID: inputs.activeAgentID),
+           !selected.isArchived, !selected.isSnoozed(at: inputs.now),
+           !ChatSessionSidebarModel.isHiddenInternalSession(selected.key),
+           !OpenClawChatSessionListVisibility.isAutomationSession(selected)
+        {
+            projectionInputs.currentSessionKey = ""
+        }
+        if let projection = self.sectionProjection, projection.inputs == projectionInputs {
+            return projection.sections
+        }
+        #if DEBUG
+        self.sectionBuildCount += 1
+        #endif
+        let sections = Self.sections(
+            sessions: inputs.sessions,
+            query: inputs.query,
+            currentSessionKey: inputs.currentSessionKey,
+            mainSessionKey: inputs.mainSessionKey,
+            activeAgentID: inputs.activeAgentID,
+            groups: inputs.groups,
+            rosterIsComplete: inputs.rosterIsComplete,
+            sessionRoutingContract: inputs.sessionRoutingContract,
+            now: inputs.now,
+            personalPins: inputs.personalPins)
+        self.sectionProjection = (projectionInputs, sections)
+        return sections
     }
 
     static func sections(
