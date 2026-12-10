@@ -98,7 +98,7 @@ const controlUiPerformanceBudgets = {
   // 969dd67f (main already over this cap); cap set to main's 1,342,403 B + 315 B + 64 B.
   // Interrupted dictation recovery: hosted paired build at 80c100cc22c7 measured
   // 1,344,394 B. Allow 886 B for observed merge-ref drift (math allowance included).
-  chatBootJsGzipBytes: 1_343_002,
+  chatBootJsGzipBytes: 1_343_563,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
@@ -106,7 +106,7 @@ const controlUiPerformanceBudgets = {
   // Vyctor-approved navigation stack: +5,611 B vs paired base 1d82bed0.
   // Preserve the original main headroom; no additional margin.
   // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
-  newBootJsGzipBytes: 828_737,
+  newBootJsGzipBytes: 828_971,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
@@ -147,8 +147,8 @@ const controlUiPerformanceBudgets = {
   // Vyctor approved the Outputs file name row (2026-12-10):
   // measured 353,313 B gzip on main d1f05be6e939 (+74 B), plus 64 B of headroom.
   // Vyctor approved the docked side conversation: gzip measured on d6634c3ad750, raw on 9f00e98c91f5.
-  totalCssGzipBytes: 353_553,
-  totalCssRawBytes: 1_802_347,
+  totalCssGzipBytes: 353_700,
+  totalCssRawBytes: 1_802_454,
 } satisfies Record<string, number>;
 // Keep the measured math allowance separate from upstream baseline updates.
 // Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.

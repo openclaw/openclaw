@@ -1,10 +1,15 @@
-import { lazy, Loading, Show } from "solid-js";
+import { createMemo, lazy, Loading, Show } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
+import { ErrorDetails } from "../../components/config-error.tsx";
+import { CopyButton } from "../../components/solid/copy-button.tsx";
+import { formatUiErrorDetails } from "../../lib/format-error.ts";
+import { t } from "../../lib/reactive/i18n.ts";
+import { ToastErrorFallback } from "../../lib/toast-host.tsx";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
@@ -63,6 +68,37 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 };
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
+  function renderRequestError(error: () => unknown, stale: () => boolean, retry: () => void) {
+    const details = createMemo(() =>
+      [
+        formatUiErrorDetails(props.error),
+        ...(props.errorDetail == null || props.errorDetail === props.error
+          ? []
+          : [formatUiErrorDetails(props.errorDetail)]),
+        formatUiErrorDetails(error()),
+      ].join("\n\n"),
+    );
+    return (
+      <ToastErrorFallback
+        message={stale() ? t("lazyView.staleSubtitle") : t("lazyView.errorTitle")}
+        onDismiss={props.onDismissError}
+        onGestureDismiss={props.onDismissError}
+        dismissLabel={t("chat.actions.dismissError")}
+        action={
+          <button class="app-toast__action" type="button" onClick={retry}>
+            {stale() ? t("common.reload") : t("common.retry")}
+          </button>
+        }
+      >
+        <ErrorDetails
+          error={details()}
+          label={t("chat.errorDetails")}
+          action={<CopyButton text={details()} idleLabel={t("chat.copyError")} bare iconFeedback />}
+        />
+      </ToastErrorFallback>
+    );
+  }
+
   return (
     <div class="chat-topbar-notices">
       <Show
@@ -73,9 +109,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
         }
       >
         <ChatLazyBoundary
-          requestError={
-            props.error ? { message: props.error, detail: props.errorDetail } : undefined
-          }
+          renderError={props.error ? renderRequestError : undefined}
           onClose={props.error ? props.onDismissError : undefined}
         >
           <ChatTopbarNoticesContent {...props} />

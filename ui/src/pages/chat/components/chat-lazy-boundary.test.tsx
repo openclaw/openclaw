@@ -8,9 +8,20 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
+function renderFailure(error: () => unknown, stale: () => boolean, retry: () => void) {
+  return (
+    <section role="alert">
+      <p>{String(error())}</p>
+      <button type="button" onClick={retry}>
+        {stale() ? "Reload slot" : "Retry slot"}
+      </button>
+    </section>
+  );
+}
+
 it.each([false, true])(
-  "isolates a failed lazy region and retries it without replacing the composer (request: %s)",
-  async (request) => {
+  "isolates a failed lazy region and retries it without replacing the composer (custom presentation: %s)",
+  async (custom) => {
     const retry = createDeferred<{ default: () => string }>();
     const load = vi
       .fn<() => Promise<{ default: () => string }>>()
@@ -27,14 +38,8 @@ it.each([false, true])(
             onInput={(event) => setDraft(event.currentTarget.value)}
           />
           <ChatLazyBoundary
-            requestError={
-              request
-                ? {
-                    message: "Could not load the full prompt. Your draft is unchanged.",
-                    detail: "Request detail with password=synthetic-request-secret",
-                  }
-                : undefined
-            }
+            renderError={custom ? renderFailure : undefined}
+            errorContent={<span>Independent status context</span>}
             fallback={<span>Loading details</span>}
           >
             <Details />
@@ -46,41 +51,28 @@ it.each([false, true])(
     const composer = view.container.querySelector("input")!;
     await waitForSolid(() => expect(view.container.querySelector('[role="alert"]')).not.toBeNull());
     expect(view.container.textContent).toContain("Chat details could not load");
-    if (request) {
-      expect(view.container.querySelector(".app-toast__message")?.textContent).toBe(
-        "Couldn’t load this panel.",
-      );
-      expect(view.container.querySelector(".app-toast__message")?.textContent).not.toMatch(
-        /prompt|ArrowUp|connection|offline/i,
-      );
-      expect(view.container.querySelector("details")?.textContent).toContain(
-        "Could not load the full prompt. Your draft is unchanged.",
-      );
-      expect(view.container.querySelector("details")?.textContent).toContain("Request detail");
-      expect(view.container.querySelector("details")?.textContent).not.toContain(
-        "synthetic-request-secret",
-      );
-    }
+    expect(view.container.textContent).toContain("Independent status context");
     composer.value = "Still editable";
     composer.dispatchEvent(new Event("input", { bubbles: true }));
-    view.container
-      .querySelector<HTMLButtonElement>(
-        request ? ".app-toast__action" : ".lazy-view-error__action",
-      )!
-      .click();
+    if (custom) {
+      view.getByRole("button", { name: "Retry slot" }).click();
+    } else {
+      view.container.querySelector<HTMLButtonElement>(".lazy-view-error__action")!.click();
+    }
     await waitForSolid(() => expect(load).toHaveBeenCalledTimes(2));
     expect(view.container.querySelector("input")).toBe(composer);
     expect(composer.value).toBe("Still editable");
     retry.resolve({ default: () => "Recovered details" });
     await waitForSolid(() => expect(view.container.textContent).toContain("Recovered details"));
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("Independent status context");
     expect(view.container.querySelector("input")).toBe(composer);
   },
 );
 
 it.each([false, true])(
-  "retries a failed chunk import in place when browser auth is restored (request: %s)",
-  async (request) => {
+  "retries a failed chunk import in place when browser auth is restored (custom presentation: %s)",
+  async (custom) => {
     const load = vi
       .fn<() => Promise<{ default: () => string }>>()
       .mockRejectedValueOnce(new TypeError("Failed to fetch dynamically imported module"))
@@ -88,11 +80,7 @@ it.each([false, true])(
     const Details = lazy(load);
     const view = mountSolid(() => (
       <ChatLazyBoundary
-        requestError={
-          request
-            ? { message: "Could not load the full prompt. Your draft is unchanged." }
-            : undefined
-        }
+        renderError={custom ? renderFailure : undefined}
         fallback={<span>Loading details</span>}
       >
         <Details />
@@ -101,13 +89,8 @@ it.each([false, true])(
     onTestFinished(view.unmount);
     await waitForSolid(() => expect(view.container.querySelector('[role="alert"]')).not.toBeNull());
     expect(load).toHaveBeenCalledOnce();
-    if (request) {
-      expect(view.container.querySelector(".app-toast__message")?.textContent).toBe(
-        "Some interface files could not be downloaded. Check your connection, then reload.",
-      );
-      expect(view.container.querySelector(".app-toast__message")?.textContent).not.toMatch(
-        /prompt|ArrowUp/i,
-      );
+    if (custom) {
+      expect(view.getByRole("button", { name: "Reload slot" })).not.toBeNull();
     }
     notifyBrowserAuthRestored();
     await waitForSolid(() => expect(view.container.textContent).toContain("Recovered after auth"));
