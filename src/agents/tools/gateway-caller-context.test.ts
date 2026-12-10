@@ -293,6 +293,41 @@ describe("gateway caller context wrapper", () => {
     expect(second()).toBe(replacement);
   });
 
+  it("scopes the action class to one approval and clears it for unclassified nested calls", async () => {
+    await withCaller(
+      { operationalRunInstance: runInstance("class"), approvalOwnerPluginId: "native" },
+      async () => {
+        await withGatewayToolApprovalOwner(
+          "policy",
+          async () => {
+            expect(getCaller()?.approvalActionClass).toBe("read");
+            await withGatewayToolApprovalOwner("policy", () => {
+              expect(getCaller()?.approvalActionClass).toBeUndefined();
+            });
+            await withGatewayToolApprovalOwner(undefined, () => {
+              expect(getCaller()?.approvalActionClass).toBeUndefined();
+            });
+            await withCaller({}, () => {
+              expect(getCaller()?.approvalActionClass).toBeUndefined();
+            });
+            expect(getCaller()?.approvalActionClass).toBe("read");
+          },
+          "read",
+        );
+        expect(getCaller()?.approvalActionClass).toBeUndefined();
+        await withGatewayToolApprovalOwner(
+          "policy",
+          () => {
+            expect(getCaller()?.approvalActionClass).toBe("write");
+          },
+          "write",
+        );
+        expect(getCaller()?.approvalActionClass).toBeUndefined();
+        expect(getCaller()?.approvalOwnerPluginId).toBe("native");
+      },
+    );
+  });
+
   it("scopes nested approval ownership without replacing the native runtime owner", async () => {
     await withCaller(
       { operationalRunInstance: runInstance("owner"), approvalOwnerPluginId: "codex" },

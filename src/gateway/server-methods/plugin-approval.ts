@@ -186,7 +186,12 @@ export function createPluginApprovalHandlers(
             rawDetail === null
               ? null
               : truncatePluginApprovalDetail(sanitizeExecApprovalWarningText(rawDetail)),
-          severity: (p.severity as PluginApprovalRequestPayload["severity"]) ?? null,
+          severity:
+            (p.severity as PluginApprovalRequestPayload["severity"]) ??
+            (trustedAgentRuntime?.approvalActionClass === "read" ? "info" : "warning"),
+          ...(trustedAgentRuntime?.approvalActionClass
+            ? { approvalActionClass: trustedAgentRuntime.approvalActionClass }
+            : {}),
           toolName: sanitizeMeta(p.toolName),
           toolCallId: p.toolCallId ?? null,
           ...(trustedAgentRuntime && p.policySubject

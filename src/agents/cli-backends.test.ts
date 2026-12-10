@@ -114,6 +114,16 @@ afterEach(() => {
 });
 
 describe("resolveCliBackendConfig", () => {
+  it("retains registration-owned native approval display classes", () => {
+    const nativeToolApprovalActionClasses = { NativeRead: "read" } as const;
+    cliBackendsTesting.setDepsForTest({
+      resolveRuntimeCliBackends: () => [runtimeEntry({ nativeToolApprovalActionClasses })],
+      resolvePluginSetupCliBackend: () => undefined,
+    });
+
+    expect(requireBackend().nativeToolApprovalActionClasses).toBe(nativeToolApprovalActionClasses);
+  });
+
   it("returns the plugin-owned command adapter and registration metadata", () => {
     const resolved = requireBackend();
 

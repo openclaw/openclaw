@@ -36,6 +36,7 @@ export type PluginApprovalRequestPayload = {
   description: string;
   detail?: string | null;
   severity?: "info" | "warning" | "critical" | null;
+  approvalActionClass?: "read" | "write" | "run" | "spawn" | "unknown";
   /** Owner-declared blast-radius facts; display-only, never authorization. */
   scope?: ApprovalScope | null;
   toolName?: string | null;

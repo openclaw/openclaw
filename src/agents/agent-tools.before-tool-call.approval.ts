@@ -319,7 +319,11 @@ async function requestPluginToolApprovalDecision(
           title: approval.title,
           description: approval.description,
           ...(approval.scope ? { scope: sanitizeApprovalScope(approval.scope) } : {}),
-          severity: approval.severity,
+          severity:
+            approval.severity ?? (params.ctx?.approvalActionClass === "read" ? "info" : "warning"),
+          ...(params.ctx?.approvalActionClass
+            ? { approvalActionClass: params.ctx.approvalActionClass }
+            : {}),
           allowedDecisions: approval.allowedDecisions,
           ...requestIdentity,
         },
@@ -387,6 +391,7 @@ async function requestPluginToolApprovalDecision(
           },
           { expectFinal: singlePhase, signal: params.signal },
         ),
+      params.ctx?.approvalActionClass,
     );
     gatewayApprovalPhase = "none";
     const id = requestResult?.id;

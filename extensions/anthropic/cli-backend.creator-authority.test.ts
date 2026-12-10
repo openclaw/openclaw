@@ -2,6 +2,20 @@ import { describe, expect, it } from "vitest";
 import { buildAnthropicCliBackend } from "./cli-backend.js";
 
 describe("Claude CLI cron creator authority", () => {
+  it("declares display classes separately from native capability projection", () => {
+    expect(buildAnthropicCliBackend().nativeToolApprovalActionClasses).toEqual({
+      Read: "read",
+      Grep: "read",
+      WebFetch: "read",
+      WebSearch: "read",
+      Write: "write",
+      Edit: "write",
+      Bash: "run",
+      Agent: "spawn",
+      Workflow: "spawn",
+    });
+  });
+
   it("projects native tools into canonical OpenClaw capabilities", () => {
     const project = buildAnthropicCliBackend().projectNativeToolAuthority;
 

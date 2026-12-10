@@ -104,6 +104,7 @@ type GatewayToolCallerIdentity = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /** Exact host-resolved owner of this individual approval request. */
   approvalOwnerPluginId?: string;
+  approvalActionClass?: AgentRuntimeIdentity["approvalActionClass"];
   /** Host-owned tool/turn lifetimes; every same-run wrapper preserves earlier fences. */
   approvalSignals?: readonly AbortSignal[];
   /** Opaque already-signed identity used only by isolated worker transports. */
@@ -595,6 +596,7 @@ export async function withGatewayToolCallerIdentity<T>(
         identity.approvalOwnerPluginId?.trim() ||
         inheritedOwner?.approvalOwnerPluginId ||
         undefined,
+      approvalActionClass: identity.approvalActionClass,
       signedAgentRuntimeIdentityToken:
         (inheritedOwner?.signedAgentRuntimeIdentityToken ??
           identity.signedAgentRuntimeIdentityToken?.trim()) ||
@@ -641,13 +643,21 @@ export async function withGatewayToolCallerIdentity<T>(
 export async function withGatewayToolApprovalOwner<T>(
   pluginId: string | undefined,
   run: () => Promise<T> | T,
+  approvalActionClass?: GatewayToolCallerIdentity["approvalActionClass"],
 ): Promise<T> {
   const identity = gatewayToolCallerStorage.getStore();
   const approvalOwnerPluginId = pluginId?.trim();
-  if (!identity || !approvalOwnerPluginId) {
+  if (!identity) {
     return await run();
   }
-  return await withGatewayToolCallerIdentity({ ...identity, approvalOwnerPluginId }, run);
+  return await withGatewayToolCallerIdentity(
+    {
+      ...identity,
+      ...(approvalOwnerPluginId ? { approvalOwnerPluginId } : {}),
+      approvalActionClass,
+    },
+    run,
+  );
 }
 
 export function wrapToolWithGatewayCallerIdentity(

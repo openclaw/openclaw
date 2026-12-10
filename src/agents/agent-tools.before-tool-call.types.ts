@@ -27,6 +27,7 @@ export type HookContext = {
   config?: OpenClawConfig;
   /** Selected tool registration owner; independent of the hook requesting approval. */
   toolOwnerPluginId?: string;
+  approvalActionClass?: "read" | "write" | "run" | "spawn" | "unknown";
   /** Tool execution cwd for host-derived path facts. */
   cwd?: string;
   /** True when cwd is on a remote worker and must not be probed on the Gateway host FS. */
