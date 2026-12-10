@@ -557,6 +557,56 @@ describe("canonical model-reference migration", () => {
         hooks: { mappings: [{ match: { path: "triage" }, model: cli }] },
       },
     ],
+    [
+      "a hook CLI override beside a bare primary model inferred from a configured provider row",
+      {
+        models: {
+          providers: {
+            anthropic: {
+              baseUrl: "https://api.anthropic.com",
+              models: [
+                {
+                  id: "claude-opus-4-7",
+                  name: "Claude Opus 4.7",
+                  reasoning: false,
+                  input: ["text"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 200_000,
+                  maxTokens: 8_192,
+                },
+              ],
+            },
+          },
+        },
+        agents: {
+          defaults: {
+            model: "claude-opus-4-7",
+          },
+        },
+        hooks: { mappings: [{ match: { path: "triage" }, model: cli }] },
+      },
+    ],
+    [
+      "a hook CLI override beside a scoped hook alias defined on another agent",
+      {
+        agents: {
+          defaults: {
+            model: "openai/gpt-5.5",
+            modelPolicy: {},
+          },
+          entries: {
+            api: { models: { [api]: { alias: "API-Opus" } } },
+            cli: {},
+          },
+        },
+        hooks: {
+          mappings: [
+            { match: { path: "api" }, agentId: "api", model: "API-Opus" },
+            { match: { path: "cli" }, agentId: "cli", model: cli },
+          ],
+        },
+      },
+    ],
   ])("keeps legacy CLI refs beside %s", (_case, config) => {
     const changes: string[] = [];
     const warnings: string[] = [];
