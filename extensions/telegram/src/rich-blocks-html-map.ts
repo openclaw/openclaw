@@ -9,12 +9,7 @@ import {
   type RichBlockTableCell,
   type RichText,
 } from "./rich-block-model.js";
-import {
-  htmlNodesToRichText,
-  nodeText,
-  parseHtmlAttrs,
-  type HtmlNode,
-} from "./rich-blocks-html.js";
+import { nodeText, parseHtmlAttrs, type HtmlNode } from "./rich-blocks-html.js";
 import { renderTelegramMonospaceGrid } from "./text-width.js";
 // Block-level islands the agent contract documents. A supported open tag with a
 // matching close (or a void tag) becomes a typed block; anything else stays text.
@@ -34,6 +29,7 @@ const HTML_HEADING_SIZES: Partial<Record<string, 1 | 2 | 3 | 4 | 5 | 6>> = {
   h5: 5,
   h6: 6,
 };
+type HtmlTextRenderer = (nodes: readonly HtmlNode[], fallback?: string) => RichText;
 type HtmlContentRenderer = (nodes: readonly HtmlNode[]) => InputRichBlock[];
 
 // True when a container holds meaningful content outside its allowed children;
@@ -95,27 +91,34 @@ function findClosedChild(nodes: readonly HtmlNode[], name: string) {
 
 function captionFromChildren(
   nodes: readonly HtmlNode[],
+  renderInline: HtmlTextRenderer,
   allowCreditOnly = false,
 ): RichBlockCaption | undefined {
   const cite = findClosedChild(nodes, "cite");
-  const text = htmlNodesToRichText(nodes.filter((node) => node !== cite));
+  const text = renderInline(nodes.filter((node) => node !== cite));
   if (text === "" && (!allowCreditOnly || !cite)) {
     return undefined;
   }
   return {
     text,
-    ...(cite ? { credit: htmlNodesToRichText(cite.children) } : {}),
+    ...(cite ? { credit: renderInline(cite.children) } : {}),
   };
 }
 
-function captionFromFigcaption(nodes: readonly HtmlNode[]): RichBlockCaption | undefined {
+function captionFromFigcaption(
+  nodes: readonly HtmlNode[],
+  renderInline: HtmlTextRenderer,
+): RichBlockCaption | undefined {
   const figcaption = findClosedChild(nodes, "figcaption");
-  return figcaption ? captionFromChildren(figcaption.children, true) : undefined;
+  return figcaption ? captionFromChildren(figcaption.children, renderInline, true) : undefined;
 }
 
 const FIGURE_CHILDREN = new Set(["img", "video", "audio", "tg-map", "figcaption"]);
 
-function figureToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBlock | undefined {
+function figureToBlock(
+  node: Extract<HtmlNode, { kind: "element" }>,
+  renderInline: HtmlTextRenderer,
+): InputRichBlock | undefined {
   if (hasStrayContent(node.children, FIGURE_CHILDREN)) {
     return undefined;
   }
@@ -129,7 +132,7 @@ function figureToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichB
     return undefined;
   }
   const media = mediaChildren[0]!;
-  const caption = captionFromFigcaption(node.children);
+  const caption = captionFromFigcaption(node.children, renderInline);
   if (media.name === "tg-map") {
     const map = mapToBlock(media);
     if (map?.type === "map" && caption) {
@@ -191,9 +194,10 @@ function listToBlock(
 function tableCellFromElement(
   node: Extract<HtmlNode, { kind: "element" }>,
   inHeader: boolean,
+  renderInline: HtmlTextRenderer,
 ): RichBlockTableCell {
   const attrs = parseHtmlAttrs(node.raw);
-  const text = htmlNodesToRichText(node.children);
+  const text = renderInline(node.children);
   const colspan = strictNumber(attrs.get("colspan"), /^\d+$/u) ?? Number.NaN;
   const rowspan = strictNumber(attrs.get("rowspan"), /^\d+$/u) ?? Number.NaN;
   const align = attrs.get("align")?.toLowerCase();
@@ -236,7 +240,10 @@ function tableExceedsColumnLimit(cells: readonly RichBlockTableCell[][]): boolea
 const TABLE_CHILDREN = new Set(["caption", "thead", "tbody", "tfoot", "tr"]);
 const TABLE_ROW_CHILDREN = new Set(["td", "th"]);
 
-function tableToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBlock | undefined {
+function tableToBlock(
+  node: Extract<HtmlNode, { kind: "element" }>,
+  renderInline: HtmlTextRenderer,
+): InputRichBlock | undefined {
   if (hasStrayContent(node.children, TABLE_CHILDREN)) {
     return undefined;
   }
@@ -252,7 +259,7 @@ function tableToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBl
         continue;
       }
       if (child.name === "caption") {
-        const text = htmlNodesToRichText(child.children);
+        const text = renderInline(child.children);
         if (text !== "") {
           // A second caption would overwrite authored content; reject instead.
           stray ||= caption !== undefined;
@@ -271,7 +278,7 @@ function tableToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBl
         }
         const row = child.children
           .filter((cell) => cell.kind === "element")
-          .map((cell) => tableCellFromElement(cell, inHeader));
+          .map((cell) => tableCellFromElement(cell, inHeader, renderInline));
         if (row.length > 0) {
           cells.push(row);
         }
@@ -347,7 +354,10 @@ function mapToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBloc
 
 const COLLAGE_CHILDREN = new Set(["figure", "img", "video", "audio", "figcaption"]);
 
-function collageToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBlock | undefined {
+function collageToBlock(
+  node: Extract<HtmlNode, { kind: "element" }>,
+  renderInline: HtmlTextRenderer,
+): InputRichBlock | undefined {
   if (
     hasStrayContent(node.children, COLLAGE_CHILDREN) ||
     countChildren(node.children, "figcaption") > 1
@@ -359,7 +369,8 @@ function collageToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRich
     if (child.kind !== "element" || child.name === "figcaption") {
       continue;
     }
-    const media = child.name === "figure" ? figureToBlock(child) : mediaBlockFromElement(child);
+    const media =
+      child.name === "figure" ? figureToBlock(child, renderInline) : mediaBlockFromElement(child);
     if (!media) {
       // A child that fails conversion (bad scheme, unsupported tag) rejects the
       // whole island: partial collages would silently drop agent content.
@@ -370,7 +381,7 @@ function collageToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRich
   if (blocks.length === 0) {
     return undefined;
   }
-  const caption = captionFromFigcaption(node.children);
+  const caption = captionFromFigcaption(node.children, renderInline);
   return {
     type: node.name === "tg-slideshow" ? "slideshow" : "collage",
     blocks,
@@ -405,16 +416,16 @@ function preToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBloc
 function elementToBlock(
   node: Extract<HtmlNode, { kind: "element" }>,
   renderContent: HtmlContentRenderer,
-  renderText: (start: number, end: number) => RichText,
+  renderHeading: HtmlTextRenderer,
+  renderInline: HtmlTextRenderer,
 ): InputRichBlock | undefined {
   if (!node.closed) {
     return undefined;
   }
   const headingSize = HTML_HEADING_SIZES[node.name];
   if (headingSize) {
-    const start = node.start + node.raw.length;
     // Heading bodies share the IR renderer's spans, decoded text, and whitespace.
-    const text = renderText(start, node.children.at(-1)?.end ?? start);
+    const text = renderHeading(node.children);
     return text === "" ? undefined : { type: "heading", text, size: headingSize };
   }
   switch (node.name) {
@@ -428,7 +439,7 @@ function elementToBlock(
       const blocks = renderContent(bodyNodes);
       return {
         type: "details",
-        summary: summary ? htmlNodesToRichText(summary.children) : "Details",
+        summary: summary ? renderInline(summary.children) : renderInline([], "Details"),
         blocks: blocks.length > 0 ? blocks : [{ type: "paragraph", text: "" }],
         ...(parseHtmlAttrs(node.raw).has("open") ? { is_open: true } : {}),
       };
@@ -437,9 +448,9 @@ function elementToBlock(
     case "ol":
       return listToBlock(node, renderContent);
     case "table":
-      return tableToBlock(node);
+      return tableToBlock(node, renderInline);
     case "figure":
-      return figureToBlock(node);
+      return figureToBlock(node, renderInline);
     case "img":
     case "video":
     case "audio":
@@ -450,17 +461,17 @@ function elementToBlock(
       if (blocks.length === 0) {
         return undefined;
       }
-      const credit = cite ? htmlNodesToRichText(cite.children) : "";
+      const credit = cite ? renderInline(cite.children) : "";
       return credit !== ""
         ? { type: "blockquote", blocks, credit }
         : { type: "blockquote", blocks };
     }
     case "aside": {
-      const caption = captionFromChildren(node.children);
+      const caption = captionFromChildren(node.children, renderInline);
       return caption ? { type: "pullquote", ...caption } : undefined;
     }
     case "footer": {
-      const text = htmlNodesToRichText(node.children);
+      const text = renderInline(node.children);
       return text === "" ? undefined : { type: "footer", text };
     }
     case "tg-math-block": {
@@ -471,7 +482,7 @@ function elementToBlock(
       return mapToBlock(node);
     case "tg-collage":
     case "tg-slideshow":
-      return collageToBlock(node);
+      return collageToBlock(node, renderInline);
     case "a": {
       const attrs = parseHtmlAttrs(node.raw);
       const name = attrs.get("name");
@@ -489,13 +500,14 @@ function elementToBlock(
 export function renderTelegramHtmlIsland(
   node: Extract<HtmlNode, { kind: "element" }>,
   renderContent: HtmlContentRenderer,
-  renderText: (start: number, end: number) => RichText,
+  renderHeading: HtmlTextRenderer,
+  renderInline: HtmlTextRenderer,
 ): InputRichBlock[] {
   if (node.name === "p") {
     return renderContent(node.children);
   }
-  const block = elementToBlock(node, renderContent, renderText);
-  return block ? [block] : [{ type: "paragraph", text: htmlNodesToRichText([node]) }];
+  const block = elementToBlock(node, renderContent, renderHeading, renderInline);
+  return block ? [block] : [{ type: "paragraph", text: renderInline([node]) }];
 }
 
 export function isTelegramHtmlIsland(node: Extract<HtmlNode, { kind: "element" }>): boolean {

@@ -477,49 +477,50 @@ export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): s
   return result;
 }
 
+function normalizeRichCaption(caption: RichBlockCaption, depth: number): RichBlockCaption {
+  return {
+    text: normalizeRichText(caption.text, depth),
+    ...(caption.credit === undefined ? {} : { credit: normalizeRichText(caption.credit, depth) }),
+  };
+}
+
 /** Bound caller-supplied blocks before recursive splitting or wire serialization. */
 export function normalizeInputRichBlocks(
   blocks: readonly InputRichBlock[],
   depth = 0,
-  normalizeText: (text: RichText, depth: number) => RichText = normalizeRichText,
 ): InputRichBlock[] {
   if (depth >= MAX_RICH_BLOCK_NESTING) {
     return [{ type: "paragraph", text: inputRichBlocksToPlainText(blocks) }];
   }
-  const normalizeRichCaption = (
-    caption: RichBlockCaption,
-    textDepth: number,
-  ): RichBlockCaption => ({
-    text: normalizeText(caption.text, textDepth),
-    ...(caption.credit === undefined ? {} : { credit: normalizeText(caption.credit, textDepth) }),
-  });
   return blocks.map((block): InputRichBlock => {
     const textDepth = depth + 1;
     switch (block.type) {
       case "paragraph":
       case "heading":
       case "footer":
-        return { ...block, text: normalizeText(block.text, textDepth) };
+        return { ...block, text: normalizeRichText(block.text, textDepth) };
       case "pullquote":
         return { ...block, ...normalizeRichCaption(block, textDepth) };
       case "blockquote":
         return {
           ...block,
-          blocks: normalizeInputRichBlocks(block.blocks, depth + 1, normalizeText),
-          ...(block.credit === undefined ? {} : { credit: normalizeText(block.credit, textDepth) }),
+          blocks: normalizeInputRichBlocks(block.blocks, depth + 1),
+          ...(block.credit === undefined
+            ? {}
+            : { credit: normalizeRichText(block.credit, textDepth) }),
         };
       case "details":
         return {
           ...block,
-          summary: normalizeText(block.summary, textDepth),
-          blocks: normalizeInputRichBlocks(block.blocks, depth + 1, normalizeText),
+          summary: normalizeRichText(block.summary, textDepth),
+          blocks: normalizeInputRichBlocks(block.blocks, depth + 1),
         };
       case "list":
         return {
           ...block,
           items: block.items.map((item) => ({
             ...item,
-            blocks: normalizeInputRichBlocks(item.blocks, depth + 1, normalizeText),
+            blocks: normalizeInputRichBlocks(item.blocks, depth + 1),
           })),
         };
       case "table":
@@ -527,11 +528,11 @@ export function normalizeInputRichBlocks(
           ...block,
           ...(block.caption === undefined
             ? {}
-            : { caption: normalizeText(block.caption, textDepth) }),
+            : { caption: normalizeRichText(block.caption, textDepth) }),
           cells: block.cells.map((row) =>
             row.map((cell) => ({
               ...cell,
-              ...(cell.text === undefined ? {} : { text: normalizeText(cell.text, textDepth) }),
+              ...(cell.text === undefined ? {} : { text: normalizeRichText(cell.text, textDepth) }),
             })),
           ),
         };
@@ -546,7 +547,7 @@ export function normalizeInputRichBlocks(
         return {
           ...block,
           ...("blocks" in block
-            ? { blocks: normalizeInputRichBlocks(block.blocks, depth + 1, normalizeText) }
+            ? { blocks: normalizeInputRichBlocks(block.blocks, depth + 1) }
             : {}),
           ...(block.caption === undefined
             ? {}

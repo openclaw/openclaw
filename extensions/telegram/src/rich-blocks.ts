@@ -211,6 +211,7 @@ function irRangeToRichText(
   rangeEnd: number,
   skipEntityDetection: boolean,
   nodes: readonly HtmlNode[],
+  enclosingWrap?: WrapText,
 ): RichText {
   const slice = sliceMarkdownIR(ir, rangeStart, rangeEnd);
   const text = slice.text;
@@ -224,6 +225,9 @@ function irRangeToRichText(
     | { kind: "html"; wrap: (text: RichText) => RichText }
     | { kind: "link"; target: { kind: "url"; href: string } | { kind: "anchor"; name: string } }
   );
+  const enclosing: Active | undefined = enclosingWrap
+    ? { kind: "html", start: 0, end: text.length, wrap: enclosingWrap }
+    : undefined;
   const spans: Active[] = [];
   for (const span of slice.styles) {
     if (isInlineStyle(span.style)) {
@@ -342,7 +346,7 @@ function irRangeToRichText(
     // Dominance applies only to the covered range. Surrounding formatting resumes
     // after a transcript header. Code is already literal in IR; its merged range
     // may contain independently authored styles and clickable links.
-    const active = annotation ? [annotation] : covering;
+    const active = annotation ? [annotation] : enclosing ? [enclosing, ...covering] : covering;
     let shared = 0;
     while (shared < stack.length && stack[shared]?.span === active[shared]) {
       shared += 1;
@@ -430,7 +434,8 @@ function splitParagraphs(
 function renderTableBlock(
   table: MarkdownTableMeta,
   degradationReasons: Set<TelegramRichBlocksDegradationReason>,
-  skipEntityDetection = false,
+  skipEntityDetection: boolean,
+  wrap?: WrapText,
 ): InputRichBlock {
   const columnCount = Math.max(table.headers.length, ...table.rows.map((row) => row.length), 0);
   if (columnCount > TELEGRAM_RICH_TEXT_TABLE_COLUMN_LIMIT) {
@@ -452,6 +457,7 @@ function renderTableBlock(
           cell.text.length,
           skipEntityDetection,
           cell.htmlTags?.length ? parseHtmlFragment(cell) : [],
+          wrap,
         )
       : "";
     return {
@@ -519,11 +525,12 @@ function collectHtmlScope(
   ir: MarkdownIR,
   nodes: readonly HtmlNode[],
   tables: readonly MarkdownTableMeta[],
+  enclosing?: WrapText,
 ) {
   const islands: Extract<StructuralSegment, { kind: "html" }>[] = [];
   const owners: { start: number; end: number }[] = [];
   const tableWrappers = new Map<MarkdownTableMeta, WrapText>();
-  let wrap: WrapText | undefined;
+  let wrap = enclosing;
   let nextTable = 0;
   const visitTablesBefore = (end: number, literal = false) => {
     while (nextTable < tables.length && tables[nextTable]!.placeholderOffset < end) {
@@ -573,15 +580,7 @@ function collectHtmlScope(
       (tag) => !owners.some((owner) => tag.start >= owner.start && tag.end <= owner.end),
     );
   }
-  return { nodes, islands, tableWrappers };
-}
-
-function wrapBlockText(blocks: InputRichBlock[], wrap?: WrapText): InputRichBlock[] {
-  return wrap
-    ? normalizeInputRichBlocks(blocks, 0, (text, depth) =>
-        text === "" ? "" : normalizeRichText(wrap(text), depth),
-      )
-    : blocks;
+  return { nodes, islands, tableWrappers, enclosing };
 }
 
 export function markdownToTelegramRichBlocks(
@@ -627,6 +626,7 @@ export function markdownToTelegramRichBlocks(
     parentScope = rootScope,
     depth = 0,
     htmlNodes?: readonly HtmlNode[],
+    enclosing?: WrapText,
   ): InputRichBlock[] {
     // Leave room for the existing list-limit fallback before applying the wire
     // depth budget, but never recurse through an unbounded authored document.
@@ -646,16 +646,18 @@ export function markdownToTelegramRichBlocks(
           ir,
           htmlNodes,
           segments.flatMap((segment) => (segment.kind === "table" ? [segment.table] : [])),
+          enclosing,
         )
       : parentScope;
     const renderText = (start: number, end: number) =>
-      irRangeToRichText(ir, start, end, skipEntityDetection, scope.nodes);
+      irRangeToRichText(ir, start, end, skipEntityDetection, scope.nodes, scope.enclosing);
     const renderChildren = (
       children: readonly StructuralSegment[],
       start: number,
       end: number,
       nodes?: readonly HtmlNode[],
-    ) => emitSegments(children, degradationReasons, start, end, scope, depth + 1, nodes);
+      wrap?: WrapText,
+    ) => emitSegments(children, degradationReasons, start, end, scope, depth + 1, nodes, wrap);
     const containerRank = (segment: StructuralSegment) =>
       segment.kind === "blockquote" ? 0 : segment.kind === "list" ? 1 : 2;
     const orderedSegments = (htmlNodes ? [...segments, ...scope.islands] : segments).toSorted(
@@ -693,33 +695,54 @@ export function markdownToTelegramRichBlocks(
           start,
           end,
           nodes,
+          segment.kind === "html" ? segment.wrap : undefined,
         );
       switch (segment.kind) {
         case "html": {
+          const renderSourceText = (nodes: readonly HtmlNode[]) =>
+            nodes.length
+              ? irRangeToRichText(
+                  ir,
+                  nodes[0]!.start,
+                  nodes[nodes.length - 1]!.end,
+                  skipEntityDetection,
+                  nodes,
+                  segment.wrap,
+                )
+              : "";
           blocks.push(
-            ...wrapBlockText(
-              renderTelegramHtmlIsland(
-                segment.node,
-                (nodes) => {
-                  const content: InputRichBlock[] = [];
-                  let first = 0;
-                  for (let last = 0; last < nodes.length; last += 1) {
-                    if (nodes[last + 1]?.start === nodes[last]!.end) {
-                      continue;
-                    }
-                    const start = nodes[first]!.start;
-                    const end = nodes[last]!.end;
-                    // Removed summaries, credits, and checkboxes split body ranges.
-                    // Render the remaining tree with the same Markdown owner as the root.
-                    content.push(...renderChildRange(start, end, nodes.slice(first, last + 1)));
-                    first = last + 1;
+            ...renderTelegramHtmlIsland(
+              segment.node,
+              (nodes) => {
+                const content: InputRichBlock[] = [];
+                let first = 0;
+                for (let last = 0; last < nodes.length; last += 1) {
+                  if (nodes[last + 1]?.start === nodes[last]!.end) {
+                    continue;
                   }
-                  return content;
-                },
-                (start, end) =>
-                  irRangeToRichText(ir, start, end, skipEntityDetection, segment.node.children),
-              ),
-              segment.wrap,
+                  const start = nodes[first]!.start;
+                  const end = nodes[last]!.end;
+                  // Removed summaries, credits, and checkboxes split body ranges.
+                  // Render the remaining tree with the same Markdown owner as the root.
+                  content.push(...renderChildRange(start, end, nodes.slice(first, last + 1)));
+                  first = last + 1;
+                }
+                return content;
+              },
+              renderSourceText,
+              (nodes, fallback = "") => {
+                const first = nodes[0];
+                const last = nodes.at(-1);
+                if (
+                  first &&
+                  last &&
+                  ir.annotations?.some((span) => span.start < last.end && first.start < span.end)
+                ) {
+                  return renderSourceText(nodes);
+                }
+                const text = first ? htmlNodesToRichText(nodes) : fallback;
+                return segment.wrap && text !== "" ? normalizeRichText(segment.wrap(text)) : text;
+              },
             ),
           );
           break;
@@ -753,9 +776,11 @@ export function markdownToTelegramRichBlocks(
         }
         case "table": {
           blocks.push(
-            ...wrapBlockText(
-              [renderTableBlock(segment.table, degradationReasons, skipEntityDetection)],
-              scope.tableWrappers.get(segment.table),
+            renderTableBlock(
+              segment.table,
+              degradationReasons,
+              skipEntityDetection,
+              scope.tableWrappers.get(segment.table) ?? scope.enclosing,
             ),
           );
           break;
