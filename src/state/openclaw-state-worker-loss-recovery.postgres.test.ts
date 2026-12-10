@@ -92,7 +92,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
         fixture.invalidate();
         const upgraded = fixture.open(stateEngineSchema);
         expect(upgraded.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
-          schema_version: 42,
+          schema_version: 43,
         });
         expect(upgraded.prepare("SELECT * FROM operator_approvals").all()).toEqual(approvals);
         expect(upgraded.prepare("SELECT * FROM worker_session_placements").get()).toEqual({

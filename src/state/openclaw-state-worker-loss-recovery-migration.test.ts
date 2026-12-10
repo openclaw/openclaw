@@ -57,12 +57,19 @@ function legacy() {
   };
 }
 
-function expectRows(db: DatabaseSync, fixture: ReturnType<typeof legacy>, version: 41 | 42) {
+function expectRows(db: DatabaseSync, fixture: ReturnType<typeof legacy>, version: 41 | 43) {
   expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: version });
   expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
     schema_version: version,
   });
   expect(readStateSchemaContentVersion(db)).toBe(version);
+  expect(
+    db
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('github_publication_requests') WHERE name = 'created_pr_node_id'",
+      )
+      .get() !== undefined,
+  ).toBe(version === 43);
   expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([
     version === 41 ? fixture.placement : { ...fixture.placement, [column]: null },
   ]);
@@ -80,7 +87,12 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
       using scope = new DatabaseSync(pathname);
       await assertSqliteMigrationScopePreserved(
         scope,
-        [...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!, "schema_meta", "config_machine_state"],
+        [
+          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!,
+          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[43]!,
+          "schema_meta",
+          "config_machine_state",
+        ],
         () => openOpenClawStateDatabase(options),
       );
     });
@@ -88,10 +100,10 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
     await closeOpenClawStateDatabaseAsync();
   }
   using db = new DatabaseSync(pathname, { readOnly: true });
-  expectRows(db, fixture, 42);
+  expectRows(db, fixture, 43);
 });
 
-it("rolls back the v42 column and all version markers on commit refusal", async () => {
+it("rolls back the v42 and v43 columns and all version markers on commit refusal", async () => {
   const fixture = legacy();
   const { options, pathname } = fixture;
   await withStateMigrationBackupForTest(options, () => {
@@ -105,9 +117,9 @@ it("rolls back the v42 column and all version markers on commit refusal", async 
         env: options.env,
         versionMigrationOnly: true,
       });
-      expect(steps).toHaveLength(1);
+      expect(steps).toHaveLength(2);
       writeCurrentStateSchemaMetadata(db, 2);
-      expectRows(db, fixture, 42);
+      expectRows(db, fixture, 43);
     };
     expect(() => runStateSchemaMigrationTransaction(db, pathname, migrate, { withCommit })).toThrow(
       refused,
@@ -119,14 +131,21 @@ it("rolls back the v42 column and all version markers on commit refusal", async 
 });
 
 it("keeps PostgreSQL port facts aligned with the separate v41 approval and v42 placement steps", async () => {
-  for (const version of [40, 41, 42]) {
+  for (const version of [40, 41, 42, 43]) {
     const descriptor = await loadStatePortDescriptor(version);
+    expect(
+      hasPostgresCatalogColumn(
+        descriptor.expectedCatalog,
+        "github_publication_requests",
+        "created_pr_node_id",
+      ),
+    ).toBe(version >= 43);
     expect(
       descriptor.tables
         .find((entry) => entry.name === table)
         ?.columns.some((entry) => entry.name === column),
-    ).toBe(version === 42);
-    expect(descriptor.preData.includes(`"${column}" text COLLATE "C"`)).toBe(version === 42);
+    ).toBe(version >= 42);
+    expect(descriptor.preData.includes(`"${column}" text COLLATE "C"`)).toBe(version >= 42);
     expect(
       hasPostgresCatalogColumn(
         descriptor.expectedCatalog,
