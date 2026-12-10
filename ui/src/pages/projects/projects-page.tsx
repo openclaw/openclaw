@@ -11,6 +11,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../../components/solid/identity-avatar.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
+import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import {
   SettingsEmpty,
   SettingsPage,
@@ -401,8 +402,12 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
                 <Show
                   when={groups().length > 0}
                   fallback={
-                    <div class="sessions-empty" role="status">
-                      <div class="sessions-empty__message">{emptyMessage()}</div>
+                    <div class="sessions-empty sessions-empty--page">
+                      <PanelEmptyState
+                        icon={view().listLoaded ? <Icon name="folder" /> : undefined}
+                        heading={emptyMessage()}
+                        description=""
+                      />
                     </div>
                   }
                 >

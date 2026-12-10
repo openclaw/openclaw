@@ -790,15 +790,10 @@ a.worktree-row__owner:focus-visible {
   text-align: center;
 }
 
-.sessions-empty__message {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.sessions-empty__message svg {
-  width: 16px;
-  height: 16px;
+.sessions-empty--page {
+  place-items: center;
+  min-height: min(60vh, 520px);
+  padding: 0;
 }
 
 .session-row--skeleton::after {

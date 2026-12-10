@@ -18,6 +18,7 @@ import { hasModalSurface } from "../../components/overlay-registry.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { ContextNewSessionAction } from "../../components/solid/new-session-link.tsx";
+import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { SettingsPage, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSessionMenuEnglish } from "../../i18n/locales/en-session-menu.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -474,16 +475,19 @@ function SessionsListArea(
         {!props.result && isPending(props.readRoster) ? (
           <SessionSkeletonRows grouped={props.groupBy !== "none"} />
         ) : !props.readRoster().ok || props.error || !props.result || !empty() ? undefined : (
-          <div class="sessions-empty" role="status" aria-live="polite">
-            <div class="sessions-empty__message">
-              <Icon name={emptyBecauseFiltered() ? "search" : "messageSquare"} />
-              <span>{emptyStateMessage()}</span>
-            </div>
-            {emptyBecauseFiltered() ? (
-              <button class="btn btn--ghost" onClick={() => props.onClearFilters()}>
-                {t("sessionsView.clearFilters")}
-              </button>
-            ) : undefined}
+          <div class="sessions-empty sessions-empty--page">
+            <PanelEmptyState
+              icon={<Icon name={emptyBecauseFiltered() ? "search" : "messageSquare"} />}
+              heading={emptyStateMessage()}
+              description=""
+              action={
+                emptyBecauseFiltered() ? (
+                  <button class="btn btn--ghost" onClick={() => props.onClearFilters()}>
+                    {t("sessionsView.clearFilters")}
+                  </button>
+                ) : undefined
+              }
+            />
           </div>
         )}
       </>
