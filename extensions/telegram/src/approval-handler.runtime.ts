@@ -10,9 +10,9 @@ import {
   buildApprovalPresentationFromActionDescriptors,
   buildExecApprovalPendingReplyPayload,
   formatExecApprovalExpiresIn,
-  formatApprovalExplanationLines,
 } from "openclaw/plugin-sdk/approval-reply-runtime";
 import type { ExecApprovalPendingReplyParams } from "openclaw/plugin-sdk/approval-reply-runtime";
+import { buildApprovalPendingReplyPayload } from "openclaw/plugin-sdk/approval-runtime";
 import type {
   ExecApprovalRequest,
   PluginApprovalRequest,
@@ -116,7 +116,6 @@ function buildPendingPayload(params: {
       "🔒 OpenClaw change requires approval",
       `Change: ${view.operationSummary}`,
       `Agent: ${view.agentId ?? "unknown"}`,
-      ...formatApprovalExplanationLines(view.explanation, true),
       `Expires in: ${formatExecApprovalExpiresIn(params.request.expiresAtMs, params.nowMs)}`,
     ];
     const decisionButtons = view.actions.flatMap((action) => {
@@ -132,7 +131,15 @@ function buildPendingPayload(params: {
     });
     const buttons = decisionButtons.length > 0 ? [decisionButtons] : [];
     return {
-      text: lines.join("\n"),
+      text:
+        buildApprovalPendingReplyPayload({
+          approvalKind: "system-agent",
+          approvalId: params.request.id,
+          approvalSlug: params.request.id.slice(0, 8),
+          allowedDecisions: view.actions.map((action) => action.decision),
+          text: lines.join("\n"),
+          explanation: view.explanation,
+        }).text ?? "",
       buttons: reviewUrl ? [[{ text: "Review in OpenClaw", url: reviewUrl }], ...buttons] : buttons,
     };
   }
@@ -142,6 +149,7 @@ function buildPendingPayload(params: {
       ? buildPluginApprovalPendingReplyPayload({
           request: params.request as PluginApprovalRequest,
           nowMs: params.nowMs,
+          explanation: params.view.explanation,
         })
       : buildExecApprovalPendingReplyPayload({
           approvalId: params.request.id,
@@ -159,13 +167,7 @@ function buildPendingPayload(params: {
           nowMs: params.nowMs,
         } satisfies ExecApprovalPendingReplyParams);
   return {
-    text:
-      params.approvalKind === "plugin"
-        ? [
-            payload.text ?? "",
-            ...formatApprovalExplanationLines(params.view.explanation, true),
-          ].join("\n")
-        : (payload.text ?? ""),
+    text: payload.text ?? "",
     buttons: resolveTelegramInlineButtons({
       presentation: buildApprovalPresentationFromActionDescriptors(params.view.actions),
     }),

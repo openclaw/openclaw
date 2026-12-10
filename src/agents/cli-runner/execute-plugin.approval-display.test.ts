@@ -5,7 +5,7 @@ import {
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
 import type { PluginHookHandlerMap } from "../../plugins/hook-types.js";
-import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
+import { addTestHook, createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -19,7 +19,10 @@ import {
   SUCCESS_RESULT,
 } from "./execute-plugin.test-support.js";
 
-vi.mock("../tools/gateway.js", () => ({ callGatewayTool: vi.fn() }));
+vi.mock("../tools/gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../tools/gateway.js")>()),
+  callGatewayTool: vi.fn(),
+}));
 const gateway = vi.mocked(callGatewayTool);
 let hostActionClass: unknown;
 function approve(decision: "allow-once" | "deny" = "allow-once") {
@@ -100,9 +103,9 @@ describe("native tool policy approval display", () => {
         allowedDecisions: ["allow-once", "deny"],
       },
     }));
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([{ hookName: "before_tool_call", handler: hook }]),
-    );
+    const registry = createMockPluginRegistry([]);
+    addTestHook({ registry, pluginId: "test-plugin", hookName: "before_tool_call", handler: hook });
+    initializeGlobalHookRunner(registry);
     approve();
     const { context } = await createExecution({ nativeTools: [tool] });
     context.backendResolved.nativeToolApprovalActionClasses = nativeToolApprovalActionClasses;

@@ -1,11 +1,15 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../../gateway/agent-runtime-approval-authority.js";
 import { createPreparedTestApprovalManager } from "../../gateway/exec-approval-manager.test-support.js";
+import { createRequestGatewayMethodRegistry } from "../../gateway/server-methods.js";
 import { createPluginApprovalHandlers } from "../../gateway/server-methods/plugin-approval.js";
 import type {
   GatewayRequestContext,
   GatewayRequestOptions,
 } from "../../gateway/server-methods/types.js";
+import { createGatewayRequestContext } from "../../gateway/server-request-context.js";
+import { makeContextParams } from "../../gateway/server-request-context.test-support.js";
 import { setEmbeddedMode } from "../../infra/embedded-mode.js";
 import {
   EmbeddedPluginApprovalBroker,
@@ -55,14 +59,18 @@ it.for(["gateway", "embedded"] as const)(
             approvalKind: "plugin",
           })
         : undefined;
-    const gatewayContext = fixture
-      ? ({
-          trackExecution: (run) => run(),
+    const handlers = fixture ? createPluginApprovalHandlers(fixture.manager) : undefined;
+    const gatewayContext: GatewayRequestContext | undefined = fixture
+      ? {
+          ...createGatewayRequestContext(
+            makeContextParams({
+              getAttachedGatewayMethodRegistry: () => createRequestGatewayMethodRegistry(handlers),
+            }),
+          ),
           getRuntimeConfig: () => ({ agents: { entries: { main: {} } } }),
-          hasExecApprovalClients: () => true,
+          getApprovalClientConnIds: () => new Set(["test-approval-client"]),
           validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
-          logGateway: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
-          broadcast: (event) => {
+          broadcastToConnIds: (event) => {
             if (event !== "plugin.approval.requested") {
               return;
             }
@@ -70,16 +78,19 @@ it.for(["gateway", "embedded"] as const)(
             records.push(record.request);
             void fixture.track(fixture.manager.resolve(record.id, decision));
           },
-        } as GatewayRequestContext)
+        }
       : undefined;
-    if (fixture) {
-      const handlers = createPluginApprovalHandlers(fixture.manager);
+    if (handlers) {
       transport.dispatch.mockImplementation(async (options) => {
         const handler = handlers[options.req.method];
         if (!handler) {
           throw new Error(`Unexpected approval method: ${options.req.method}`);
         }
-        await handler({ ...options, params: options.req.params ?? {} });
+        const params = options.req.params ?? {};
+        if (!isRecord(params)) {
+          throw new Error("Expected approval request params to be a record");
+        }
+        await handler({ ...options, params });
       });
     } else {
       setEmbeddedMode(true);
@@ -139,7 +150,9 @@ it.for(["gateway", "embedded"] as const)(
               severity = sample.severity;
               decision = "deny" in sample ? "deny" : "allow-once";
               const result = await requestNativeTool(execution, sample.tool, input);
-              expect(result.behavior).toBe(decision === "deny" ? "deny" : "allow");
+              expect(result.behavior, JSON.stringify({ tool: sample.tool, result })).toBe(
+                decision === "deny" ? "deny" : "allow",
+              );
               expect(records.at(-1)).toMatchObject({
                 approvalActionClass: sample.class,
                 severity: sample.expected,

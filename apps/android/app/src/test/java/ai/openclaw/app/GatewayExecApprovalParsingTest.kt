@@ -518,25 +518,27 @@ class GatewayExecApprovalParsingTest {
   @Test
   fun malformedExplanationDoesNotDowngradeToAnUnexplainedApproval() {
     val valid = """{"agentPurpose":"Check files","origin":"Origin unavailable","actionClass":"read","denyConsequence":"The read will not run."}"""
-    val malformed = listOf(
-      "null", "[]", "true",
-      valid.replace("\"Check files\"", "false"),
-      valid.replace("\"Check files\"", "null"),
-      valid.replace("Check files", "x".repeat(241)),
-      valid.replace("Origin unavailable", "x".repeat(241)),
-      valid.replace("The read will not run.", "x".repeat(257)),
-      valid.replace("\"read\"", "\"trusted\""),
-      valid.replace("\"origin\":\"Origin unavailable\",", ""),
-      valid.replace("Origin unavailable", ""),
-      valid.replaceFirst("{", "{\"verified\":true,"),
-    )
+    val malformed =
+      listOf(
+        "null",
+        "[]",
+        "true",
+        valid.replace("\"Check files\"", "false"),
+        valid.replace("\"Check files\"", "null"),
+        valid.replace("Check files", "x".repeat(241)),
+        valid.replace("Origin unavailable", "x".repeat(241)),
+        valid.replace("The read will not run.", "x".repeat(257)),
+        valid.replace("\"read\"", "\"trusted\""),
+        valid.replace("\"origin\":\"Origin unavailable\",", ""),
+        valid.replace("Origin unavailable", ""),
+        valid.replaceFirst("{", "{\"verified\":true,"),
+      )
     malformed.forEach { explanation ->
       assertNull(explanation, parseGatewayExecApprovalGetPayload(withExplanation(explanation), json, "approval-1"))
     }
   }
 
-  private fun withExplanation(explanation: String): String =
-    pendingGetPayload().replace("\"kind\": \"exec\"", "\"kind\": \"exec\",\"explanation\":$explanation")
+  private fun withExplanation(explanation: String): String = pendingGetPayload().replace("\"kind\": \"exec\"", "\"kind\": \"exec\",\"explanation\":$explanation")
 
   private fun pendingGetPayload(): String = """{"approval":${pendingApproval()}}"""
 
