@@ -117,10 +117,13 @@ suite.define(() => {
       await control(library, "searchbox", "Search meetings").fill("no-match");
       await control(library, "searchbox", "Search meetings").press("Enter");
       await expectParams(gateway, "transcripts.list", { query: "no-match" });
-      await library.getByRole("heading", { name: "No meetings match your search." }).waitFor();
+      await library
+        .getByRole("status")
+        .getByText("No meetings match your search.", { exact: true })
+        .waitFor();
       await click(library, "Filters");
       await click(page, "Clear filters");
-      await library.getByRole("heading", { name: "No meetings yet." }).waitFor();
+      await library.getByRole("status").getByText("No meetings yet.", { exact: true }).waitFor();
     });
   });
   it("renders provider locators after native selection and saves a new capture source", async () => {
