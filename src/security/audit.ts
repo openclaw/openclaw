@@ -2,7 +2,6 @@ import path from "node:path";
 import type { PermissionExec as ExecFn } from "@openclaw/fs-safe/advanced";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   listAgentEntries,
   listAgentIds,
@@ -365,18 +364,18 @@ async function collectPluginSecurityAuditFindings(
   let collectors = getActivePluginRegistry()?.securityAuditCollectors ?? [];
   if (collectors.length === 0) {
     const { applyPluginAutoEnable } = await import("../config/plugin-auto-enable.js");
+    const { loadPluginMetadataSnapshot } = await import("../plugins/plugin-metadata-snapshot.js");
     const autoEnabled = applyPluginAutoEnable({
       config: context.sourceConfig,
       env: context.env,
     });
+    const { index } = loadPluginMetadataSnapshot({
+      config: autoEnabled.config,
+      env: context.env,
+      workspaceDir: context.workspaceDir,
+    });
     const requestedPluginIds = new Set(
-      normalizeStringEntries([
-        ...Object.keys(autoEnabled.autoEnabledReasons),
-        ...(autoEnabled.config.plugins?.allow ?? []).filter((id) => typeof id === "string"),
-        ...Object.entries(autoEnabled.config.plugins?.entries ?? {})
-          .filter(([, entry]) => entry?.enabled !== false)
-          .map(([id]) => id),
-      ]),
+      index.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.pluginId),
     );
     if (context.plugins !== undefined) {
       const { resolveConfiguredChannelPluginIdsAsync } =
