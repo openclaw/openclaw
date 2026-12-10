@@ -79,7 +79,10 @@ import {
 import { wasSessionSendAdmitted } from "../session-sharing-policy.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
-import { bindWorkerTurnOwner } from "./placement-turn-claim-events.js";
+import {
+  bindWorkerTurnOwner,
+  type WorkerTurnFinishingOutcome,
+} from "./placement-turn-claim-events.js";
 import type { WorkerTurnProcessResult } from "./tunnel-contract.js";
 import { workerApprovalTurnSource } from "./worker-approval-turn-source.js";
 import type { WorkerReplyMediaPreparer } from "./worker-reply-media.types.js";
@@ -179,7 +182,7 @@ export async function prepareWorkerAgentRuntimeIdentity(
   });
   // Stop closes the operational run before its placement claim finishes draining.
   // Worker tools must retain both owners even when audit collection is disabled.
-  const { capability, takeFinishingOutcome } = await bindWorkerTurnOwner(
+  const { capability, captureFinishingOutcome } = await bindWorkerTurnOwner(
     params.placements,
     params.turnClaim,
     admittedRunContext.executionIdentityToken,
@@ -214,7 +217,7 @@ export async function prepareWorkerAgentRuntimeIdentity(
     operationalRunInstance: admittedRunContext.operationalRunInstance,
     runtimeIdentity,
     assertActive: capability.receiptAuthority,
-    takeFinishingOutcome,
+    captureFinishingOutcome,
   };
 }
 
@@ -390,9 +393,7 @@ export async function finalizeWorkerTurnResult(
     baseLeafId: string | null;
     promptContext: Awaited<ReturnType<typeof prepareWorkerTurnPrompt>>;
     prepareReplyMedia: WorkerReplyMediaPreparer;
-    takeFinishingOutcome: () => ReturnType<
-      Awaited<ReturnType<typeof prepareWorkerAgentRuntimeIdentity>>["takeFinishingOutcome"]
-    >;
+    takeCapturedFinishingOutcome: () => WorkerTurnFinishingOutcome | undefined;
     signal: AbortSignal;
     startedAt: number;
     onReply: (result: EmbeddedAgentRunResult) => void;
@@ -470,8 +471,7 @@ export async function finalizeWorkerTurnResult(
     .getBranch()
     .slice(baseIndex + 1)
     .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
-  // Consume and mark before reconciliation releases the exact finishing-ACK owner.
-  const finishing = params.takeFinishingOutcome();
+  const finishing = params.takeCapturedFinishingOutcome();
   const workerFailure = workerTurnFailed
     ? new WorkerTurnExecutionError(finishing?.error ?? "Cloud worker turn failed")
     : undefined;

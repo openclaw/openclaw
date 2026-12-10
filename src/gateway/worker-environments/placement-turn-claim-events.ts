@@ -80,7 +80,11 @@ export type WorkerTurnExecutionIdentityCapability = WorkerTurnTranscriptSource &
     run<T>(callback: (identity: WorkerTurnExecutionIdentity) => Promise<T> | T): Promise<T>;
   }>;
 
-type WorkerTurnFinishingOutcome = { error?: string; replayInvalid?: true; activityRecap?: string };
+export type WorkerTurnFinishingOutcome = {
+  error?: string;
+  replayInvalid?: true;
+  activityRecap?: string;
+};
 
 type BoundWorkerTurnOwner = {
   capability: WorkerTurnExecutionIdentityCapability;
@@ -104,6 +108,7 @@ type BoundWorkerTurnOwner = {
       outcome: WorkerTurnFinishingOutcome;
       isAckCurrent?: () => boolean;
     };
+    onFinishingAcknowledged?: () => void;
     prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
     promptCacheContext?: WorkerTurnPromptCacheContext;
     scope?: GatewayRootWorkAdmissionContinuationScope;
@@ -165,6 +170,9 @@ export async function bindWorkerTurnOwner(
   Readonly<{
     capability: WorkerTurnExecutionIdentityCapability;
     takeFinishingOutcome: (credentialHash: string) => WorkerTurnFinishingOutcome | undefined;
+    captureFinishingOutcome: (
+      credentialHash: string,
+    ) => () => WorkerTurnFinishingOutcome | undefined;
   }>
 > {
   let claim = structuredClone(requestedClaim);
@@ -312,7 +320,24 @@ export async function bindWorkerTurnOwner(
     owner.runtime.finishing = undefined;
     return finishing.outcome;
   };
-  return Object.freeze({ capability, takeFinishingOutcome });
+  const captureFinishingOutcome = (credentialHash: string) => {
+    assertActive();
+    let captured: BoundWorkerTurnOwner["runtime"]["finishing"];
+    const capture = () => {
+      const finishing = owner.runtime.finishing;
+      if (takeFinishingOutcome(credentialHash)) {
+        captured = finishing;
+      }
+    };
+    owner.runtime.onFinishingAcknowledged = capture;
+    capture();
+    return () => {
+      const finishing = captured;
+      captured = undefined;
+      return finishing?.isAckCurrent?.() ? finishing.outcome : undefined;
+    };
+  };
+  return Object.freeze({ capability, takeFinishingOutcome, captureFinishingOutcome });
 }
 
 export function getWorkerTurnExecutionIdentityCapability(
@@ -650,6 +675,7 @@ export function acknowledgeWorkerTurnFinishing(
     runtime.assertActive();
     // Recheck at consumption too: credentials may rotate before the claim is released.
     finishing.isAckCurrent = isAckCurrent;
+    runtime.onFinishingAcknowledged?.();
   } catch {
     // Retaining error detail cannot change cancellation or terminal ACK semantics.
   }
@@ -699,6 +725,7 @@ function closeBoundOwner(owner: BoundWorkerTurnOwner): void {
   owner.runtime.toolSurface?.abort();
   owner.runtime.approvalLifetime.abort();
   owner.runtime.finishing = undefined;
+  owner.runtime.onFinishingAcknowledged = undefined;
   owner.runtime.stopWatchingAuthority?.();
   owner.runtime.stopWatchingAuthority = undefined;
   try {
