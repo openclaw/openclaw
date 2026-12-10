@@ -45,7 +45,6 @@ const service = vi.hoisted(() => ({
   loadedText: "loaded",
   isLoaded: vi.fn(async () => false),
   install: vi.fn(async () => {}),
-  stage: vi.fn(async () => {}),
   readDefinitionMutationCapability: vi.fn(async () => ({ kind: "writable" as const })),
   readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(async () => null),
 }));
@@ -179,7 +178,6 @@ export function setupInstallTests() {
     installDaemonServiceAndEmitMock.mockReset().mockResolvedValue(undefined);
     service.isLoaded.mockReset().mockResolvedValue(false);
     service.install.mockReset().mockResolvedValue(undefined);
-    service.stage.mockReset().mockResolvedValue(undefined);
     service.readDefinitionMutationCapability.mockReset().mockResolvedValue({ kind: "writable" });
     service.readCommand.mockReset().mockResolvedValue(null);
     resolveNodeStartupTlsEnvironmentMock.mockReset().mockReturnValue({

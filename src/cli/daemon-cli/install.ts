@@ -1,5 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../../node-version.mjs";
 import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
@@ -13,13 +14,16 @@ import { resolveFutureConfigActionBlock } from "../../config/future-version-guar
 import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
+import { stateDirectoryEnvironmentKeys } from "../../config/state-dir.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { stripTrailingCmdRedirections } from "../../daemon/cmd-argv.js";
 import {
   installDurableServiceCli,
   isDisposableEntrypoint,
 } from "../../daemon/durable-service-entrypoint.js";
+import { buildGatewayInstallEntrypointCandidates } from "../../daemon/gateway-entrypoint.js";
 import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daemon/program-args.js";
-import { isNodeRuntime } from "../../daemon/runtime-binary.js";
+import { isBunRuntime, isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
   resolveRecordedDaemonRuntime,
   resolveReplacementServiceNode,
@@ -29,13 +33,27 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
-import { readEmbeddedGatewayToken } from "../../daemon/service-audit.js";
+import {
+  readScheduledTaskCommand,
+  resolveTaskName,
+  resolveTaskScriptPath,
+  resolveStartupEntryPaths,
+} from "../../daemon/schtasks-layout.js";
+import {
+  isScheduledTaskDefinitionAbsent,
+  probeScheduledTaskState,
+} from "../../daemon/schtasks-state-probe.js";
+import { auditGatewayServiceConfig, readEmbeddedGatewayToken } from "../../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import {
   sanitizeServiceInspectionError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
-import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import {
+  gatewayServiceCommandMatchesRoot,
+  resolveServiceEntrypoint,
+  resolveServiceEntrypointIndex,
+} from "../../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
   GatewayServiceDefinitionBackupReceipt,
@@ -62,7 +80,7 @@ import {
   isLoopbackHost,
   resolveGatewayBindHost,
 } from "../../gateway/net.js";
-import { isTruthyEnvValue } from "../../infra/env.js";
+import { isTruthyEnvValue, normalizeEnv } from "../../infra/env.js";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errno.js";
 import {
   isDangerousHostEnvOverrideVarName,
@@ -70,10 +88,13 @@ import {
   normalizeEnvVarKey,
 } from "../../infra/host-env-security.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
-import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
+import { isPathInside } from "../../infra/path-guards.js";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
+import { parseTcpPort } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
 import { omitSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/environment.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
+import { createNullWriter } from "../../shared/null-writer.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
 import { assertExpectedRuntimePin, resolveRestoreServiceCli } from "./install-restore-cli.js";
@@ -146,20 +167,57 @@ export function mergeInstallInvocationEnv(params: {
   };
 }
 
-/** Install or refresh the managed Gateway service. */
-export async function runDaemonInstall(opts: DaemonInstallOptions) {
-  return installDaemon(opts, false);
+async function savedGatewayPathsDependOnRoot(
+  root: string,
+  values: (string | undefined)[],
+  cwd?: string,
+) {
+  const normalize = (value: string) => value.replaceAll("\\", "/").toLowerCase();
+  const physicalRoot = await fs.realpath(root);
+  const roots = [root, physicalRoot].map(normalize);
+  for (const value of values.flatMap((input) => input?.split(";") ?? [])) {
+    if (!value) {
+      continue;
+    }
+    if (roots.some((candidateRoot) => normalize(value).includes(candidateRoot))) {
+      return true;
+    }
+    const candidate = (value.startsWith("-") ? value.slice(value.indexOf("=") + 1) : value).replace(
+      /^"|"$/g,
+      "",
+    );
+    const absolute = path.isAbsolute(candidate);
+    if (
+      (absolute && path.resolve(candidate) !== path.normalize(candidate)) ||
+      (!absolute && path.win32.parse(candidate).root)
+    ) {
+      return true;
+    }
+    const pathname = absolute || cwd ? path.resolve(cwd ?? "", candidate) : undefined;
+    const resolved = pathname ? await fs.realpath(pathname).catch(() => null) : null;
+    if (pathname && resolved) {
+      if (
+        isPathInside(physicalRoot, resolved) ||
+        /^openclaw(?:\.cmd|\.ps1)?$/i.test(path.basename(pathname))
+      ) {
+        return true;
+      }
+    } else if (/[\\/]|\.[a-z]/i.test(candidate)) {
+      return true;
+    }
+  }
+  return false;
 }
 
-export async function runInstallerDisabledGatewayRefresh() {
+export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   if (process.platform !== "win32") {
     throw new Error("Installer disabled-task refresh requires Windows.");
   }
   const { installDatabaseProcessRole } =
     await import("../../infra/database-engine/admission-scope.js");
-  const { normalizeEnv } = await import("../../infra/env.js");
-  const { loadCliDotEnv } = await import("../dotenv.js");
   const { ensureOpenClawExecMarkerOnProcess } = await import("../../infra/openclaw-exec-env.js");
+  const { loadWorkspaceDotEnvFile, loadGlobalRuntimeDotEnvFiles } =
+    await import("../../infra/dotenv.js");
   const { ensureCliExecutionBootstrap } = await import("../command-execution-startup.js");
   const { resolveCliStartupPolicy } = await import("../command-startup-policy.js");
   const { runCliWithExitFinalization } = await import("../one-shot-exit.js");
@@ -168,13 +226,82 @@ export async function runInstallerDisabledGatewayRefresh() {
   const { closeCliResources } = await import("../runtime-cleanup.js");
   installDatabaseProcessRole("cli-oneshot");
   ensureOpenClawExecMarkerOnProcess();
-  normalizeEnv();
-  loadCliDotEnv();
+  let mayRetire = false;
   await runCliWithExitFinalization({
     run: () =>
       withCliProcessScope(() =>
         withCliPluginInvocation(false, async (cleanup) => {
           try {
+            const taskName = resolveTaskName(process.env);
+            const task = probeScheduledTaskState(taskName);
+            const launchers: string[] = [];
+            let hasRedirection = false;
+            const command = await readScheduledTaskCommand(process.env, {
+              requireEffective: true,
+              requireLoaded: true,
+              onLauncherContent: (content, pathname) => {
+                launchers.push(pathname);
+                hasRedirection ||= content.split(/\r?\n/).some((line) => {
+                  const commandLine = stripTrailingCmdRedirections(line);
+                  return commandLine !== null && commandLine !== line;
+                });
+              },
+            });
+            if (!command) {
+              mayRetire = await isScheduledTaskDefinitionAbsent({
+                taskName,
+                resolveDefinitionPaths: () => [
+                  resolveTaskScriptPath(process.env),
+                  ...resolveStartupEntryPaths(process.env),
+                ],
+              });
+              return;
+            }
+            const savedEnv = mergeGatewayServiceEnv(process.env, command);
+            savedEnv.OPENCLAW_WINDOWS_TASK_NAME =
+              resolveEnvironmentValue(command.environment, "OPENCLAW_WINDOWS_TASK_NAME", "win32") ??
+              savedEnv.OPENCLAW_WINDOWS_TASK_NAME;
+            for (const env of [process.env, savedEnv]) {
+              const blocked = resolveDaemonInstallBlockMessage("gateway", env);
+              if (blocked) {
+                throw new Error(blocked);
+              }
+            }
+            if (task.status !== "found" || typeof task.enabled !== "boolean") {
+              throw new Error("The registered Gateway task policy could not be inspected.");
+            }
+            for (const value of [
+              savedEnv.OPENCLAW_STATE_DIR,
+              savedEnv.OPENCLAW_CONFIG_PATH,
+              command.workingDirectory,
+            ]) {
+              if (
+                value &&
+                !/^~(?:[\\/]|$)/.test(value) &&
+                (!path.isAbsolute(value) || path.resolve(value) !== path.normalize(value))
+              ) {
+                throw new Error(
+                  "The saved Gateway state, config or working directory is not an explicit path.",
+                );
+              }
+            }
+            for (const key of [
+              ...stateDirectoryEnvironmentKeys,
+              "OPENCLAW_CONFIG_PATH",
+              "OPENCLAW_WINDOWS_TASK_NAME",
+            ]) {
+              const value = savedEnv[key];
+              if (value === undefined) {
+                delete process.env[key];
+              } else {
+                process.env[key] = value;
+              }
+            }
+            if (command.workingDirectory) {
+              loadWorkspaceDotEnvFile(path.join(command.workingDirectory, ".env"));
+            }
+            loadGlobalRuntimeDotEnvFiles({ env: process.env });
+            normalizeEnv();
             const commandPath = ["gateway", "install"];
             await ensureCliExecutionBootstrap({
               runtime: defaultRuntime,
@@ -186,7 +313,136 @@ export async function runInstallerDisabledGatewayRefresh() {
               }),
               serviceRefresh: true,
             });
-            await installDaemon({ force: true }, true);
+            const env = { ...process.env, OPENCLAW_TASK_SCRIPT: command.sourcePath };
+            const service = resolveGatewayService();
+            const pin = await withDaemonRuntimePinMigration(env, () =>
+              readDaemonRuntimePinForInstall({ kind: "gateway", env }, command, false),
+            );
+            const matches = await gatewayServiceCommandMatchesRoot(previousRoot, command);
+            if (matches === null) {
+              throw new Error("The saved Gateway installation could not be identified.");
+            }
+            if (
+              !task.enabled &&
+              (
+                await service.readRuntime(env, {
+                  requireEffective: true,
+                  commandInspection: { kind: "present", command },
+                })
+              ).status !== "stopped"
+            ) {
+              throw new Error("The disabled Gateway is still running or its runtime is unknown.");
+            }
+            let saved: GatewayServiceCommandConfig | null = command;
+            if (matches && !task.enabled) {
+              const managed = resolveManagedGatewayServiceCommand(command)!;
+              const entry = resolveServiceEntrypointIndex(managed.programArguments);
+              const sourceEntry = entry === undefined ? undefined : managed.programArguments[entry];
+              const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+              if (
+                !root ||
+                !command.sourcePath ||
+                command.startupEntryPaths?.length ||
+                !entry ||
+                !sourceEntry ||
+                !path.isAbsolute(sourceEntry) ||
+                path.resolve(sourceEntry) !== path.normalize(sourceEntry)
+              ) {
+                throw new Error("The saved Gateway has no editable CLI entrypoint.");
+              }
+              const runner = managed.programArguments[0] ?? "";
+              if (
+                !path.isAbsolute(runner) ||
+                path.resolve(runner) !== path.normalize(runner) ||
+                !(
+                  isNodeRuntime(runner) ||
+                  isBunRuntime(runner) ||
+                  (pin.pin?.path === runner && pin.pin.runtime !== "standalone")
+                )
+              ) {
+                throw new Error("The saved Gateway runtime is not a verified CLI host.");
+              }
+              const knownEntries = await Promise.all(
+                buildGatewayInstallEntrypointCandidates(previousRoot).map((candidate) =>
+                  fs.realpath(candidate).catch(() => null),
+                ),
+              );
+              if (!knownEntries.includes(await fs.realpath(sourceEntry))) {
+                throw new Error("The saved script is not a verified OpenClaw CLI entrypoint.");
+              }
+              const programArguments = [...managed.programArguments];
+              programArguments[entry] = path.join(root, "dist", "entry.js");
+              if (!(await fs.stat(programArguments[entry])).isFile()) {
+                throw new Error("The replacement CLI entrypoint is not a regular file.");
+              }
+              const expectedCommand = { ...managed, programArguments };
+              await reconcileGatewayServiceDefinition({
+                env,
+                root: previousRoot,
+                command,
+                expectedCommand,
+                installerEntrypointRebind: true,
+                warn: (message) => defaultRuntime.log(message),
+                install: (definitionTransaction) =>
+                  service.stage({
+                    ...expectedCommand,
+                    env,
+                    stdout: createNullWriter(),
+                    preserveAutoStart: true,
+                    installerEntrypointRebind: {
+                      previousProgramArguments: managed.programArguments,
+                    },
+                    runtimePinUpdate: { expected: pin, pin: pin.pin, requireDefinitionMatch: true },
+                    definitionTransaction,
+                  }),
+              });
+              saved = await readScheduledTaskCommand(env, {
+                requireEffective: true,
+                requireLoaded: true,
+              });
+            } else {
+              const audit = await auditGatewayServiceConfig({
+                env,
+                command,
+                installerEntrypointRebind: true,
+              });
+              if (
+                audit.definitionDriftError ||
+                audit.definitionDrift?.some((fact) => fact.kind === "unknown-edit")
+              ) {
+                throw new Error("The saved Gateway task policy could not be verified.");
+              }
+            }
+            if (
+              !saved ||
+              hasRedirection ||
+              !path.isAbsolute(saved.programArguments[0] ?? "") ||
+              (await gatewayServiceCommandMatchesRoot(previousRoot, saved)) !== false ||
+              (await savedGatewayPathsDependOnRoot(
+                previousRoot,
+                [
+                  ...saved.programArguments,
+                  saved.workingDirectory,
+                  saved.sourcePath,
+                  pin.pin?.path,
+                  ...Object.entries(saved.environment ?? {})
+                    .filter(([key]) => key.toUpperCase() !== "OPENCLAW_WINDOWS_TASK_NAME")
+                    .map(([, value]) => value),
+                  ...(saved.definitionPaths ?? []),
+                  ...launchers,
+                  ...(task.actions ?? []).flatMap((action) => [
+                    action.path,
+                    action.workingDirectory,
+                  ]),
+                ],
+                saved.workingDirectory,
+              ))
+            ) {
+              throw new Error(
+                "The saved Gateway still depends on npm, or its remaining paths could not be verified.",
+              );
+            }
+            mayRetire = true;
           } finally {
             try {
               await closeCliResources(cleanup);
@@ -201,9 +457,11 @@ export async function runInstallerDisabledGatewayRefresh() {
       process.exitCode = 1;
     },
   });
+  return mayRetire && !process.exitCode;
 }
 
-async function installDaemon(opts: DaemonInstallOptions, refreshDisabledTask: boolean) {
+/** Install or refresh the managed Gateway service. */
+export async function runDaemonInstall(opts: DaemonInstallOptions) {
   let definitionBackup: GatewayServiceDefinitionBackupReceipt | undefined;
   const { json, stdout, warnings, warn, emit, emitMessage, fail } =
     createDaemonInstallActionContext(opts.json, () => definitionBackup);
@@ -240,19 +498,10 @@ async function installDaemon(opts: DaemonInstallOptions, refreshDisabledTask: bo
     }
     return;
   }
-  const stageOnly = opts.stageOnly || refreshDisabledTask;
-  if (refreshDisabledTask) {
-    const { isScheduledTaskEnabled } = await import("../../daemon/schtasks-runtime.js");
-    if (await isScheduledTaskEnabled({ env: process.env })) {
-      fail("Installer refresh requires a registered disabled Gateway task.");
-      return;
-    }
-  }
   let existingServiceCommand: GatewayServiceCommandConfig | null;
   try {
     existingServiceCommand = await service.readCommand(process.env, {
       requireEffective: true,
-      ...(refreshDisabledTask ? { requireLoaded: true } : {}),
       allowMissingDefinition: true,
     });
   } catch (error) {
@@ -281,24 +530,17 @@ async function installDaemon(opts: DaemonInstallOptions, refreshDisabledTask: bo
     );
     return;
   }
-  if (refreshDisabledTask && (!loaded || !existingServiceCommand?.sourcePath)) {
-    fail("Installer refresh requires a registered disabled Gateway task with a saved launcher.");
-    return;
-  }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const existingServiceEnv = existingManagedCommand?.environment;
   const installEnv = mergeInstallInvocationEnv({
     env: process.env,
     existingServiceEnv,
   });
-  if (refreshDisabledTask && existingServiceCommand?.sourcePath) {
-    installEnv.OPENCLAW_TASK_SCRIPT = existingServiceCommand.sourcePath;
-  }
   const readForInstall = async <T extends object>(
     read: () => Promise<T>,
     snapshotOf?: (value: T) => ConfigFileSnapshot,
   ) => {
-    if (!loaded || !opts.force || stageOnly) {
+    if (!loaded || !opts.force || opts.stageOnly) {
       return await read();
     }
     const { readServiceStartupState } = await import("./service-start-maintenance.js");
@@ -383,9 +625,7 @@ async function installDaemon(opts: DaemonInstallOptions, refreshDisabledTask: bo
     return;
   }
   let cfg = configSnapshot.valid ? configSnapshot.sourceConfig : configSnapshot.config;
-  const portOverride = refreshDisabledTask
-    ? parseTcpPortFromArgs(existingManagedCommand?.programArguments ?? [])
-    : parseTcpPort(opts.port);
+  const portOverride = parseTcpPort(opts.port);
   if (opts.port !== undefined && portOverride === null) {
     fail(formatInvalidPortOption("--port"));
     return;
@@ -733,14 +973,12 @@ async function installDaemon(opts: DaemonInstallOptions, refreshDisabledTask: bo
   const install =
     (beforeMutation?: () => Promise<void>, beforeRecovery?: () => Promise<void>) =>
     async (definitionTransaction?: GatewayServiceDefinitionTransactionHooks) => {
-      const write = stageOnly ? service.stage : service.install;
+      const write = opts.stageOnly ? service.stage : service.install;
       await write({
-        ...(refreshDisabledTask ? { preserveAutoStart: true } : {}),
         beforeMutation,
         beforeRecovery,
         runtimePinUpdate: {
           expected: pinSnapshot,
-          ...(refreshDisabledTask ? { requireDefinitionMatch: true } : {}),
           pin: pinnedRuntimePath ? { runtime, path: pinnedRuntimePath } : undefined,
           ...(opts.expectedRuntimePin !== undefined
             ? {
@@ -762,7 +1000,7 @@ async function installDaemon(opts: DaemonInstallOptions, refreshDisabledTask: bo
         definitionTransaction,
       });
     };
-  const successMessage = stageOnly
+  const successMessage = opts.stageOnly
     ? "Gateway service files refreshed without starting the service."
     : `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;
   await installDaemonServiceAndEmit({

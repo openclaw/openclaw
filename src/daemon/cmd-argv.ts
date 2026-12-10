@@ -1,4 +1,7 @@
-import { parseWindowsNativeArguments } from "../process/windows-command-line.js";
+import {
+  parseWindowsNativeArguments,
+  tokenizeWindowsNativeArguments,
+} from "../process/windows-command-line.js";
 import { assertNoCmdLineBreak } from "./cmd-set.js";
 
 export function quoteCmdScriptArg(
@@ -119,4 +122,16 @@ export function stripTrailingCmdRedirections(commandLine: string): string | null
   }
   // Redirection alone has no executable for the service reader to inspect.
   return commandLine.slice(0, firstToken.start);
+}
+
+export function replaceCmdScriptArgument(
+  value: string,
+  index: number,
+  replacement: string,
+): string {
+  const token = tokenizeWindowsNativeArguments(value)[index];
+  if (!token) {
+    throw new Error("Scheduled Task entrypoint could not be located.");
+  }
+  return value.slice(0, token.start) + quoteCmdScriptArg(replacement) + value.slice(token.end);
 }

@@ -62,6 +62,7 @@ export async function auditScheduledTaskDefinition(
   timeoutMs?: number,
   expectedCommand?: GatewayServiceExpectedCommand,
   expectedXml?: string,
+  installerEntrypointRebind = false,
 ): Promise<string> {
   const sourcePath = resolveTaskScriptPath(env);
   const hiddenPath = resolveTaskLauncherScriptPath(
@@ -206,6 +207,9 @@ export async function auditScheduledTaskDefinition(
       }
     }
     if (
+      (installerEntrypointRebind &&
+        key === "Settings.Enabled" &&
+        /^(?:true|false)$/iu.test(current.trim())) ||
       (!expectedXml && preserved.test(key)) ||
       (expectedXml &&
         (nativeRegistration ||
@@ -280,7 +284,7 @@ export async function auditScheduledTaskDefinition(
       ) &&
         launcherArguments === `"${hiddenPath}"`)),
   );
-  if (!expectedXml) {
+  if (!expectedXml && !installerEntrypointRebind) {
     const canonicalLauncher = expected.querySelector("Actions > Exec > Command")?.textContent;
     const canonicalArguments = expected.querySelector("Actions > Exec > Arguments")?.textContent;
     const workingDirectory = installed.querySelector(

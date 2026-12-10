@@ -8,7 +8,6 @@ import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-a
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
-import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
@@ -102,17 +101,6 @@ describe("runDaemonInstall", () => {
     expect(runtimeLogs.at(-1)).toContain(
       "Runtime readiness has not been checked; startup may still be in progress. Run openclaw gateway start to wait until it is ready.",
     );
-  });
-
-  it("rejects public file-only Windows installation without writing the service", async () => {
-    mockProcessPlatform("win32");
-    loadedService({ sourcePath: "C:\\registered\\gateway.cmd" });
-
-    await runDaemonInstall({ json: true, force: true, stageOnly: true });
-
-    expectFailure("File-only refresh requires --force and an enabled Linux Gateway");
-    expectNoPreparation();
-    expectNoCalls(service.stage);
   });
 
   it("runs pin admission before planning and preserves the service on refusal", async () => {
@@ -631,8 +619,6 @@ describe("runDaemonInstall", () => {
     });
 
     delete process.env.OPENAI_API_KEY;
-    delete process.env.OPENCLAW_STATE_DIR;
-    delete process.env.OPENCLAW_CONFIG_PATH;
     await expectReinstall({ force: true });
 
     const env = readFirstInstallPlanArg().env as Record<string, string | undefined>;

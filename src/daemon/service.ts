@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js";
 import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
@@ -53,6 +54,7 @@ import type {
   GatewayServiceStartResult,
   GatewayServiceState,
 } from "./service-types.js";
+import { resolveManagedGatewayServiceCommand } from "./service-types.js";
 import {
   getGatewayServiceUpdateNativeCommand,
   withGatewayServiceUpdateAuthority,
@@ -392,6 +394,7 @@ function withGatewayServiceMutationGuards(
         }
         assertDaemonRuntimePinCurrent(scope, update.expected);
         const checkDefinition = Boolean(
+          args.installerEntrypointRebind ||
           update.pin ||
           update.expected.stored ||
           update.requireDefinitionMatch ||
@@ -420,7 +423,23 @@ function withGatewayServiceMutationGuards(
         }
         await mutate(args);
         if (checkDefinition) {
-          const command = await service.readCommand(args.env);
+          const command = await service.readCommand(
+            args.env,
+            args.installerEntrypointRebind
+              ? { requireEffective: true, requireLoaded: true }
+              : undefined,
+          );
+          const saved = resolveManagedGatewayServiceCommand(command);
+          if (
+            args.installerEntrypointRebind &&
+            (!saved ||
+              !isDeepStrictEqual(
+                [saved.programArguments, saved.workingDirectory, saved.environment],
+                [args.programArguments, args.workingDirectory, args.environment],
+              ))
+          ) {
+            throw new Error("Installer refresh changed the saved Gateway command or environment.");
+          }
           args.assertCurrent?.();
           assertDaemonRuntimePinDefinition(
             { programArguments: args.programArguments, workingDirectory: args.workingDirectory },

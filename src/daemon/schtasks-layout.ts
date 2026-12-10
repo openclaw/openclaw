@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
@@ -15,6 +16,7 @@ import { splitArgsPreservingQuotes } from "./arg-split.js";
 import {
   parseCmdScriptCommandLine,
   quoteCmdScriptArg,
+  replaceCmdScriptArgument,
   stripTrailingCmdRedirections,
 } from "./cmd-argv.js";
 import { assertNoCmdLineBreak, parseCmdSetAssignment, renderCmdSetAssignment } from "./cmd-set.js";
@@ -32,6 +34,7 @@ import {
 } from "./schtasks-state-probe.js";
 import { resolveWindowsServiceCommandProfile } from "./service-env-merge.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
+import { resolveServiceEntrypointIndex } from "./service-layout.js";
 import type {
   GatewayServiceCommandConfig,
   GatewayServiceCommandSnapshot,
@@ -593,6 +596,48 @@ function createLauncherScriptLines(
     lines.push(`${hidden ? "'" : "rem"} ${trimmedDescription}`);
   }
   return lines;
+}
+
+export function rebindTaskScriptEntrypoint(
+  content: string,
+  previousArguments: string[],
+  programArguments: string[],
+): string {
+  const entry = resolveServiceEntrypointIndex(previousArguments);
+  const expected = [...previousArguments];
+  const replacement = entry === undefined ? undefined : programArguments[entry];
+  if (entry === undefined || !replacement) {
+    throw new Error("Scheduled Task entrypoint could not be inspected.");
+  }
+  expected[entry] = replacement;
+  if (!isDeepStrictEqual(expected, programArguments)) {
+    throw new Error("Installer refresh may only replace the saved CLI entrypoint.");
+  }
+  let replacements = 0;
+  const result = content.replace(/[^\r\n]+/g, (line) => {
+    const command = stripTrailingCmdRedirections(line);
+    if (command === null) {
+      return line;
+    }
+    const args = parseCmdScriptCommandLine(command);
+    const managed = args.filter((argument) => argument !== WINDOWS_TASK_SUPERVISOR_FLAG);
+    if (!isDeepStrictEqual(managed, previousArguments)) {
+      return line;
+    }
+    let managedIndex = 0;
+    const rawEntry = args.findIndex((argument) => {
+      if (argument === WINDOWS_TASK_SUPERVISOR_FLAG) {
+        return false;
+      }
+      return managedIndex++ === entry;
+    });
+    replacements++;
+    return replaceCmdScriptArgument(line, rawEntry, replacement);
+  });
+  if (replacements !== 1) {
+    throw new Error("The saved Scheduled Task command changed before refresh.");
+  }
+  return result;
 }
 
 export function buildTaskScript({

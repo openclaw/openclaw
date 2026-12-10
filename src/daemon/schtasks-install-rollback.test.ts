@@ -9,6 +9,7 @@ import type { PackageUpdateTransaction } from "../infra/package-update-swap-cont
 import { swapStagedPackageInstall } from "../infra/package-update-swap.js";
 import { listenServer } from "../infra/ports.test-support.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
+import { decodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
 import { installDurableServiceCli } from "./durable-service-entrypoint.js";
 import { installScheduledTask, stageScheduledTask } from "./schtasks-install.js";
 import {
@@ -451,20 +452,20 @@ it("restores Password-task launchers after failed activation without re-register
   expect(native.exec.mock.calls.some(([args]) => args[0] === "/Create")).toBe(false);
 });
 
-it("preserves an unrelated VBS launcher when refreshing only the saved command", async () => {
+it("repairs a stopped Node launcher while preserving auto-start policy", async () => {
   const { args, launcherPath, registration } = await fixture();
-  const originalLauncher = await fs.readFile(launcherPath);
-  const originalRegistration = registration.xml;
-
-  await stageScheduledTask({ ...args, preserveAutoStart: true });
-
-  expect((await readScheduledTaskCommand(args.env))?.programArguments).toEqual([
-    "node",
-    "/prefix-b/openclaw/dist/index.js",
-    "gateway",
-  ]);
-  expect(await fs.readFile(launcherPath)).toEqual(originalLauncher);
-  expect(registration.xml).toBe(originalRegistration);
+  await fs.unlink(launcherPath);
+  await stageScheduledTask({
+    ...args,
+    preserveAutoStart: true,
+    env: { ...args.env, OPENCLAW_SERVICE_KIND: "node" },
+    environment: { OPENCLAW_SERVICE_KIND: "node" },
+    programArguments: ["node", "/prefix-b/openclaw/dist/index.js", "node", "run"],
+  });
+  expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(launcherPath) })).toContain(
+    "WScript.Shell",
+  );
+  expect(registration.xml).toBe(originalXml);
   expect(native.run).not.toHaveBeenCalled();
   expect(native.stop).not.toHaveBeenCalled();
   expect(native.exec).not.toHaveBeenCalled();

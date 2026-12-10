@@ -1,6 +1,8 @@
 /** Parse an Arguments field; it does not contain the executable's special first token. */
-export function parseWindowsNativeArguments(value: string): string[] {
-  const args: string[] = [];
+export function tokenizeWindowsNativeArguments(
+  value: string,
+): { value: string; start: number; end: number }[] {
+  const args: { value: string; start: number; end: number }[] = [];
   let index = 0;
   while (index < value.length) {
     while (/[ \t]/.test(value.charAt(index))) {
@@ -9,6 +11,7 @@ export function parseWindowsNativeArguments(value: string): string[] {
     if (index === value.length) {
       break;
     }
+    const start = index;
     let argument = "";
     let quoted = false;
     while (index < value.length) {
@@ -37,9 +40,13 @@ export function parseWindowsNativeArguments(value: string): string[] {
       }
       argument += value.charAt(index++);
     }
-    args.push(argument);
+    args.push({ value: argument, start, end: index });
   }
   return args;
+}
+
+export function parseWindowsNativeArguments(value: string): string[] {
+  return tokenizeWindowsNativeArguments(value).map((argument) => argument.value);
 }
 
 /** Parse a native process command line; argv[0] preserves backslashes before quotes. */

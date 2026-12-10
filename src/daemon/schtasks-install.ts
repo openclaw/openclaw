@@ -17,6 +17,7 @@ import {
   type ScheduledTaskActivation,
 } from "./schtasks-control.js";
 import { execSchtasks } from "./schtasks-exec.js";
+import { readTaskFile } from "./schtasks-inspection-deadline.js";
 import {
   backupScheduledTaskDefinition,
   publishScheduledTaskFiles,
@@ -29,6 +30,7 @@ import {
   encodeWindowsLauncherScript,
   findExistingGatewayStartupEntry,
   readScheduledTaskCommand,
+  rebindTaskScriptEntrypoint,
   resolveStartupEntryPath,
   resolveTaskLauncherScriptPath,
   resolveTaskName,
@@ -131,9 +133,9 @@ async function writeScheduledTaskScript(
     environment,
     description,
     definitionTransaction,
+    installerEntrypointRebind,
   }: Omit<GatewayServiceInstallArgs, "stdout">,
   beforePublish?: (recovery?: ScheduledTaskFileRecovery) => Promise<void>,
-  preserveLaunchers = false,
 ) {
   const taskEnv = resolveScheduledTaskRenderEnv(env, environment);
   const scriptPath = resolveTaskScriptPath(taskEnv);
@@ -152,16 +154,22 @@ async function writeScheduledTaskScript(
       scriptEnv[key] = value;
     }
   }
-  const script = buildTaskScript({
-    description: taskDescription,
-    programArguments,
-    workingDirectory,
-    environment: Object.keys(scriptEnv).length > 0 ? scriptEnv : undefined,
-  });
+  const script = installerEntrypointRebind
+    ? rebindTaskScriptEntrypoint(
+        await readTaskFile(scriptPath),
+        installerEntrypointRebind.previousProgramArguments,
+        programArguments,
+      )
+    : buildTaskScript({
+        description: taskDescription,
+        programArguments,
+        workingDirectory,
+        environment: Object.keys(scriptEnv).length > 0 ? scriptEnv : undefined,
+      });
   const files = [
     { path: scriptPath, contents: encodeWindowsLauncherScript({ format: "cmd", content: script }) },
   ];
-  if (!preserveLaunchers && taskLaunchPath !== scriptPath) {
+  if (!installerEntrypointRebind && taskLaunchPath !== scriptPath) {
     const launcher = buildHiddenLauncherScript({
       description: taskDescription,
       scriptPath,
@@ -180,7 +188,7 @@ export async function stageScheduledTask({
   stdout,
   ...args
 }: GatewayServiceInstallArgs): Promise<{ scriptPath: string }> {
-  const { scriptPath } = await writeScheduledTaskScript(args, undefined, args.preserveAutoStart);
+  const { scriptPath } = await writeScheduledTaskScript(args);
   writeFormattedLines(stdout, [{ label: "Staged task script", value: scriptPath }]);
   return { scriptPath };
 }
