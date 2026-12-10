@@ -50,7 +50,6 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
-  /** Antigravity only: serve OpenClaw tools as the session's HTTP tool server. */
   antigravityTools?: {
     enabled: boolean;
     includeShell: boolean;
@@ -194,7 +193,6 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
       assertActive();
       if (existing) {
-        // Antigravity reads its tool list once per session: restart it on the new catalog.
         const owned = { ...existing, bridgeSession: { agentId, sessionKey, native: true } };
         await runtime.close({
           handle: owned,
@@ -214,7 +212,6 @@ export async function runAcpHarnessAttempt(params: {
         agentId,
         sessionKey,
         native: true,
-        // With the bridge on, a turn core serves no tools gets no tool server at all.
         ...(params.antigravityTools?.enabled && toolsTurn
           ? { mcpServers: toolsTurn.mcpServers }
           : {}),
@@ -590,16 +587,13 @@ export async function runAcpHarnessAttempt(params: {
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
     } else if (
-      // Silence after a progress post would leave that post as the answer.
       (!text.trim() || (text === SILENT_REPLY_TOKEN && toolFacts?.didSendViaMessagingTool)) &&
       toolMetas.some((tool) => tool.isError) &&
-      // A progress post is not the answer.
       !toolFacts?.didDeliverSourceReplyViaMessageTool
     ) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
-    // The drain and status lookup can outlast a Stop: nothing of a stopped turn is committed.
     assertActive();
     assistant = {
       role: "assistant",
@@ -647,7 +641,6 @@ export async function runAcpHarnessAttempt(params: {
     failure = error;
   } finally {
     settled = true;
-    // Disarmed before cleanup awaits, so a slow drain can't turn a failure into a timeout.
     clearTimeout(timer);
     const clean = !timedOut && !signal.aborted && !cancelled && !failure;
     toolFacts = (await toolsTurn?.close(clean).catch(() => undefined)) ?? toolFacts;
@@ -691,7 +684,6 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentTexts: [],
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
-    // The loopback's facts carry the result's own field names.
     ...toolFacts,
     cloudCodeAssistFormatError: false,
     replayMetadata: {

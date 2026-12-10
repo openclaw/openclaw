@@ -271,7 +271,6 @@ it("commits nothing when a Stop lands during the final status lookup", async () 
   const result = await runToolsTurn(makeInput({ abortSignal: controller.signal }), runtime);
   expect(result.terminal.kind).toBe("aborted");
   expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
-  // The drain records nothing: only the final close does, once, as unclean.
   expect(toolsMock.close.mock.calls).toEqual([[false]]);
 });
 

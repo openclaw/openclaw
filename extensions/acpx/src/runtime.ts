@@ -92,7 +92,6 @@ type BridgeSession = {
   sessionKey: string;
   agentId?: string;
   native?: boolean;
-  /** A host-native harness's own tool servers; they replace the configured ones. */
   mcpServers?: readonly AcpxMcpServer[];
 };
 type OpenClawRuntimeEnsureInput = Parameters<AcpRuntime["ensureSession"]>[0] & {

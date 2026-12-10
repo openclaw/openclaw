@@ -37,7 +37,6 @@ function setup(version = "1.5.26", name = "agy") {
   return { agy, resourceKey, openToolLoopback, turn };
 }
 
-// The fixture agy is a POSIX shell script, which Windows cannot execute without a shell.
 describe.skipIf(process.platform === "win32")("prepareAntigravityToolsTurn", () => {
   it("serves the turn's loopback as the session's HTTP tool server", async () => {
     const { resourceKey, openToolLoopback, turn } = setup();
@@ -54,7 +53,6 @@ describe.skipIf(process.platform === "win32")("prepareAntigravityToolsTurn", () 
     expect(openToolLoopback).toHaveBeenLastCalledWith(
       expect.objectContaining({ bearer: undefined, hostOwnedTools: ["exec", "process"] }),
     );
-    // The next turn keeps the session's bearer and catalog, so the session is reused.
     expect((await turn()).reconnect).toBe(false);
     expect(openToolLoopback).toHaveBeenLastCalledWith(
       expect.objectContaining({ bearer: "b".repeat(64) }),
@@ -64,7 +62,6 @@ describe.skipIf(process.platform === "win32")("prepareAntigravityToolsTurn", () 
 
   it("checks the agy version without the Gateway's own environment", async () => {
     const { agy, resourceKey, openToolLoopback } = setup();
-    // Reports an old version when it can see a Gateway-only variable.
     fs.writeFileSync(agy, `#!/bin/sh\n[ -n "$OCX_GATEWAY_ONLY" ] && echo 1.5.1 || echo 1.5.26\n`);
     vi.stubEnv("OCX_GATEWAY_ONLY", "1");
     try {
@@ -120,7 +117,6 @@ describe.skipIf(process.platform === "win32")("prepareAntigravityToolsTurn", () 
   });
 
   it("refuses a launch whose version is not agy's", async () => {
-    // A wrapper such as `node agy.js` answers with Node's version.
     const { openToolLoopback, turn } = setup("v26.14.0");
     await expect(turn()).rejects.toThrow("did not report an agy version");
     expect(openToolLoopback).not.toHaveBeenCalled();
@@ -148,7 +144,6 @@ describe.skipIf(process.platform === "win32")("prepareAntigravityToolsTurn", () 
   });
 
   it("refuses a wrapper launch, whose version can't vouch for agy", async () => {
-    // `pnpm --version` prints a bare version of its own.
     const { openToolLoopback, turn } = setup("10.2.0", "pnpm");
     await expect(turn()).rejects.toThrow("need a direct agy launch");
     expect(openToolLoopback).not.toHaveBeenCalled();
