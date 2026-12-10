@@ -526,6 +526,57 @@ openclaw config patch --file ./discord.patch.json5 --replace-path 'channels.disc
 
 `--dry-run` runs schema and SecretRef resolvability checks without writing. Exec-backed SecretRefs are skipped by default during dry-run; add `--allow-exec` when you intentionally want dry-run to execute provider commands.
 
+### Reuse selected non-secret settings
+
+On each destination, complete onboarding and authorize its AI connection
+separately. Share a reviewed patch rather than copying another host's full
+configuration, credential store, workspace history, or device identity. Back up
+an existing installation before changing it; see [Backups](/install/backups).
+
+For example, save this as `small-host.patch.json5`:
+
+```json5
+{
+  agents: {
+    defaults: {
+      maxConcurrent: 1,
+    },
+  },
+}
+```
+
+This patch sets only `agents.defaults.maxConcurrent` to `1`. It does not select
+a model, copy credentials, or change Gateway networking, tool permissions,
+channels, plugins, or schedules. It is not a provider spending cap.
+
+On the destination Gateway host, inspect the current setting and validate the
+proposed patch without writing:
+
+```bash
+openclaw config get agents.defaults.maxConcurrent
+openclaw config patch --file ./small-host.patch.json5 --dry-run
+```
+
+An unset setting uses its runtime default. Dry-run checks the proposed
+configuration; it does **not** show a before/after diff or test inference.
+Review the file and the current value before applying it:
+
+```bash
+openclaw config patch --file ./small-host.patch.json5 &&
+  openclaw config validate &&
+  openclaw config get agents.defaults.maxConcurrent
+```
+
+Unmentioned settings are preserved. Follow any apply/restart instruction printed
+by the command. A successful validation and readback do not prove a model reply;
+verify chat separately through [Getting Started](/start/getting-started).
+
+Keep model/provider selection with the destination's existing
+[model controls](/cli/models). [Agent Templates](/cli/templates) reuse agent
+instructions and workspace material, not host-wide model/provider settings.
+Optional plugins still require their own [installation and consent](/plugins/manage-plugins);
+a config patch does not grant those permissions.
+
 ## Dry run
 
 `--dry-run` simulates a change without writing `openclaw.json`. Available on `config set`, `config patch`, and `config unset`. Which checks run depends on the input mode. Value mode (`config set <path> <value>` without `--strict-json`) skips the full schema pass and the ordinary SecretRef resolvability scan. Policy, provider, and model-reference checks can still run. When no checks apply, value mode reports `Dry run successful` even for a value the real write rejects. Use `--strict-json` (or `config patch --file --dry-run`) when you need schema validation.
