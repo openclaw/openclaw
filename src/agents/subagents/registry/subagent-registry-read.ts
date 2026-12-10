@@ -46,7 +46,11 @@ import {
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { owesRequesterCompletion } from "./subagent-requester-settle-identity.js";
-import { compareSubagentRunGeneration, latestSubagentRun } from "./subagent-run-generation.js";
+import {
+  compareSubagentRunGeneration,
+  isSameSubagentTask,
+  latestSubagentRun,
+} from "./subagent-run-generation.js";
 import {
   isSubagentRunLive,
   isSubagentRunQueued,
@@ -573,26 +577,13 @@ export async function getLatestSubagentRunByChildSessionKey(
     childSessionKey,
     childAgentId,
   );
-  let candidates: Iterable<SubagentRunRecord> = runs.values();
-  if (task) {
-    const groups = new Map<string, SubagentRunRecord[]>();
-    for (const entry of runs.values()) {
-      const taskId = entry.taskRunId ?? entry.runId;
-      const group = groups.get(taskId);
-      if (group) {
-        group.push(entry);
-      } else {
-        groups.set(taskId, [entry]);
-      }
-    }
-    candidates = groups.get(task.taskRunId) ?? [];
-  }
   return (
     getLatestSubagentRunByChildSessionKeyFromRuns(
-      candidates,
+      runs,
       childSessionKey,
       task &&
         ((entry) =>
+          isSameSubagentTask(entry, { runId: task.taskRunId }) &&
           matchesSessionGeneration({ ...task, exact: "transcript" }, entry.childSessionIdentity)),
       childAgentId,
     ) ?? null

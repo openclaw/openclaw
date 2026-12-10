@@ -106,6 +106,7 @@ it("resolves only the owned task's exact incarnation, including retained finishe
       expect(await read({ ...params, lifecycleRevision: "replaced" })).toBeNull();
       expect(await read(params, owner, foreign)).toBeNull();
       await expect(read(params, roleClient("none", "nonmember"))).rejects.toThrow();
+      expect(await read(params, roleClient("view", "draft-viewer"))).toBeNull();
       expect(await subagent.getCurrentExecution?.(params)).toBeNull();
       for (const identity of [
         undefined,

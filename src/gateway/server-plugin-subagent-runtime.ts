@@ -34,6 +34,7 @@ import type { PluginOrigin } from "../plugins/types.js";
 import { enqueueCommandInLane } from "../process/command-queue.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { CommandLane } from "../process/lanes.js";
+import { hasOperatorBoundary } from "./operator-role-policy.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "./operator-scopes.js";
 import type { GatewayContextResolver, GatewayRequestOptions } from "./server-methods/types.js";
 import { forkPluginSession, runPluginForkedTurn } from "./server-plugin-forked-turn.js";
@@ -44,6 +45,8 @@ import {
   withInProcessGatewayRead,
 } from "./server-plugin-in-process-dispatch.js";
 import { resolvePluginSubagentToolsAlsoAllow } from "./server-plugin-runtime-client.js";
+import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
+import { createSessionListEntryFilter } from "./session-sharing-read.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 function normalizePluginSubagentRunRuntime(
@@ -681,14 +684,31 @@ export function createGatewaySubagentRuntime(
             runtimeLifetime?.throwIfAborted();
             assertReadCurrent();
           };
-          const target = await loadGatewaySessionEntryReadOnlyInWorker({
-            cfg: resolved.context.getRuntimeConfig(),
-            key: params.sessionKey,
-            assertActive: assertCurrent,
-          });
+          const { withReadySessionRows } = await import("./session-row-prepared-read.js");
+          const { requireSessionRowProjection } =
+            await import("./session-row-projection-access.js");
+          const projection = requireSessionRowProjection(resolved.context);
+          const requested = resolveRequestedSessionAgentId(
+            resolved.context.getRuntimeConfig(),
+            params.sessionKey,
+            undefined,
+            "read",
+          );
+          if (!requested.ok) {
+            throw new Error(requested.error.message);
+          }
+          const query = { key: params.sessionKey, agentId: requested.agentId };
+          const selected = await withReadySessionRows(
+            projection,
+            () => [query],
+            (read) => {
+              assertCurrent();
+              return read.describe(query);
+            },
+          );
           if (
-            target.entry?.pluginOwnerId !== pluginId ||
-            !matchesSessionGeneration({ ...params, exact: "transcript" }, target.entry)
+            selected?.entry.pluginOwnerId !== pluginId ||
+            !matchesSessionGeneration({ ...params, exact: "transcript" }, selected.entry)
           ) {
             return null;
           }
@@ -696,12 +716,34 @@ export function createGatewaySubagentRuntime(
             await import("../agents/subagents/registry/subagent-registry-read.js");
           assertCurrent();
           const current = await getLatestSubagentRunByChildSessionKey(
-            target.canonicalKey,
-            target.agentId,
+            selected.key,
+            selected.agentId,
             params,
           );
-          assertCurrent();
-          return current ? { runId: current.runId, generation: current.generation ?? 0 } : null;
+          return await withReadySessionRows(
+            projection,
+            () => [query],
+            (read) => {
+              assertCurrent();
+              const row = read.describe(query, selected);
+              const policyConfig = read.state.policyConfig;
+              const boundaryFilter = hasOperatorBoundary(resolved.client, policyConfig)
+                ? createSessionListEntryFilter({
+                    client: resolved.client,
+                    cfg: policyConfig,
+                    membership: row?.membership,
+                  })
+                : undefined;
+              if (
+                row?.entry.pluginOwnerId !== pluginId ||
+                !matchesSessionGeneration({ ...params, exact: "transcript" }, row.entry) ||
+                boundaryFilter?.(row.key, row.entry) === false
+              ) {
+                return null;
+              }
+              return current ? { runId: current.runId, generation: current.generation ?? 0 } : null;
+            },
+          );
         },
       );
     },
