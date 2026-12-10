@@ -755,12 +755,17 @@ test.for([false, true])(
 test.each([
   {
     scope: "session-mode",
-    config: { allowRequestSessionKey: true, allowedSessionKeyPrefixes: ["hook:"] },
+    config: { allowRequestSessionKey: true, allowedSessionKeyPrefixes: ["hook:", "cron:"] },
     payload: { sessionKey: "hook:mode:42" },
-    variants: [{ sessionMode: "isolated" }, { sessionMode: "persistent" }],
+    variants: [
+      { sessionMode: "isolated" },
+      { sessionMode: "persistent" },
+      { sessionKey: "cron:stored-job" },
+    ],
     jobs: [
       { sessionTarget: "isolated", deleteAfterRun: true },
       { sessionTarget: "session:hook:mode:42", deleteAfterRun: false },
+      { sessionTarget: "isolated", deleteAfterRun: false },
     ],
   },
   {
@@ -783,7 +788,7 @@ test.each([
       for (const variant of variants) {
         await post("agent", { message: "Do it", ...payload, ...variant }, { headers });
       }
-      await waitForCronIsolatedRuns(2);
+      await waitForCronIsolatedRuns(jobs.length);
       jobs.forEach((job, index) => expect(cronRunCall(index).job).toMatchObject(job));
     });
   },

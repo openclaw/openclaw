@@ -34,7 +34,7 @@ import type { PluginRegistry } from "../../plugins/registry-types.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { CommandLane } from "../../process/lanes.js";
-import { isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
+import { isCronSessionKey, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   type HookAgentDispatchPayload,
@@ -313,8 +313,10 @@ export function createGatewayHookDispatcher(params: {
       updatedAtMs: nowMs,
       schedule: { kind: "at", at: resolveTimestampMsToIsoString(nowMs) },
       sessionTarget: value.sessionMode === "persistent" ? `session:${sessionKey}` : "isolated",
-      // Transient hook jobs are never stored, so cron retention misses their cron:<jobId> sessions.
-      deleteAfterRun: value.sessionMode !== "persistent",
+      deleteAfterRun:
+        value.sessionMode !== "persistent" &&
+        !sessionKey.startsWith("cron:") &&
+        !isCronSessionKey(sessionKey),
       wakeMode: "now",
       payload: {
         kind: "agentTurn",
