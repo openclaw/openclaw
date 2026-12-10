@@ -38,6 +38,15 @@ it("preserves extended action results within the shared declaration allowance", 
           { ...structuredClone(fields), warning: Type.Optional(Type.String()) },
           { additionalProperties: false },
         ),
+        envelope: Type.Object(
+          {
+            saved: Type.Object(structuredClone(fields), { additionalProperties: false }),
+            previous: Type.Optional(
+              Type.Object(structuredClone(fields), { additionalProperties: false }),
+            ),
+          },
+          { additionalProperties: false },
+        ),
         warn: Type.Object({ ...fields, warning: Type.String() }, { additionalProperties: false }),
         numeric: Type.Object({ ...fields, id: Type.Number() }, { additionalProperties: false }),
       },
@@ -55,6 +64,13 @@ async function consume() {
   const optionalWarning: string | undefined = updated.warning;
   // @ts-expect-error A write may succeed without a warning.
   updated.warning.toUpperCase();
+  const envelope = await records({ action: "envelope" });
+  const saved: string = envelope.saved.id;
+  const prior: string | undefined = envelope.previous?.id;
+  // @ts-expect-error Reusing the same type must not make an optional field required.
+  envelope.previous.id;
+  // @ts-expect-error The nested record does not have the extended result's warning.
+  envelope.saved.warning;
   const warned = await records({ action: "warn" });
   const warning: string = warned.warning;
   const numeric = await records({ action: "numeric" });

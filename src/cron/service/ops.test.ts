@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
@@ -33,6 +34,12 @@ let storePath: string;
 beforeEach(async () => {
   ({ storePath } = await makeStorePath());
 });
+
+async function readStoredJob(id: string) {
+  const job = (await loadCronStore(storePath)).jobs.find((entry) => entry.id === id);
+  assert(job, `expected persisted cron job ${id}`);
+  return job;
+}
 
 type RegressionParams = Parameters<typeof createCronRegressionState>[0];
 function createCronServiceState(now: number, params: Partial<RegressionParams> = {}) {
@@ -516,7 +523,7 @@ describe("cron service operations", () => {
       } else {
         await expect(run(state, job.id, "force")).resolves.toMatchObject({ ran: true });
       }
-      const [stored] = (await loadCronStore(storePath)).jobs;
+      const stored = await readStoredJob(job.id);
       expect(stored.authFailurePause).toEqual({});
       expect(stored.enabled).toBe(action !== "schedule-disabled");
       expect(stored.state.consecutiveAuthErrors).toBeUndefined();
@@ -563,9 +570,11 @@ describe("cron service operations", () => {
       await expect(run(state, job.id, "force")).resolves.toMatchObject({ ran: true });
       expect(runner).toHaveBeenCalledOnce();
       if (paused) {
-        expect(runner.mock.calls[0][0].job.state.scheduleErrorCount ?? 0).toBe(0);
+        const [call] = runner.mock.calls;
+        assert(call, "expected the resumed cron run to reach the runner");
+        expect(call[0].job.state.scheduleErrorCount ?? 0).toBe(0);
       }
-      const [stored] = (await loadCronStore(storePath)).jobs;
+      const stored = await readStoredJob(job.id);
       expect(stored.enabled).toBe(!pausesAgain);
       expect(stored.state.consecutiveAuthErrors).toBe(1);
       if (pausesAgain) {
@@ -607,7 +616,7 @@ describe("cron service operations", () => {
       );
       await run(createCronServiceState(now, { runIsolatedAgentJob: runner }), job.id, "force");
       expect(runner).toHaveBeenCalledTimes(disposition === "outside active hours" ? 0 : 1);
-      const [stored] = (await loadCronStore(storePath)).jobs;
+      const stored = await readStoredJob(job.id);
       expect(stored.enabled).toBe(disposition !== "executed");
       expect(stored.state.consecutiveAuthErrors).toBe(disposition === "executed" ? 3 : 2);
       expect(stored.state.autoDisabled?.reason).toBe(
@@ -632,7 +641,7 @@ describe("cron service operations", () => {
       }),
     });
     await expect(run(state, job.id, "force")).resolves.toMatchObject({ ran: true });
-    const [paused] = (await loadCronStore(storePath)).jobs;
+    const paused = await readStoredJob(job.id);
     expect(paused).toMatchObject({
       enabled: false,
       state: { autoDisabled: { reason: "auth-failures" } },
@@ -640,7 +649,7 @@ describe("cron service operations", () => {
     expect(paused.state.oneShotEnded).toBeUndefined();
     expect(paused.state.nextRunAtMs).toBeUndefined();
     await update(state, job.id, { enabled: true });
-    expect((await loadCronStore(storePath)).jobs[0].state.nextRunAtMs).toBe(due);
+    expect((await readStoredJob(job.id)).state.nextRunAtMs).toBe(due);
   });
 
   it("rechecks active-hours admission on Run now after an auth pause", async () => {
@@ -663,7 +672,7 @@ describe("cron service operations", () => {
     const runner = vi.fn(async () => ({ status: "ok" as const }));
     await run(createCronServiceState(now, { runIsolatedAgentJob: runner }), job.id, "force");
     expect(runner).not.toHaveBeenCalled();
-    const [stored] = (await loadCronStore(storePath)).jobs;
+    const stored = await readStoredJob(job.id);
     expect(stored.enabled).toBe(true);
     expect(stored.state.autoDisabled).toBeUndefined();
     expect(stored.state.lastRunStatus).toBe("skipped");
@@ -691,7 +700,7 @@ describe("cron service operations", () => {
     );
     await expect(run(state, job.id, "force")).rejects.toThrow(/event schedules are disabled/);
     expect(runner).not.toHaveBeenCalled();
-    const [stored] = (await loadCronStore(storePath)).jobs;
+    const stored = await readStoredJob(job.id);
     expect(stored).toMatchObject({
       enabled: false,
       state: { autoDisabled: { reason: "auth-failures" }, consecutiveAuthErrors: 2 },
@@ -724,7 +733,7 @@ describe("cron service operations", () => {
           : /explicit enable/,
       );
       expect(runner).not.toHaveBeenCalled();
-      const [stored] = (await loadCronStore(storePath)).jobs;
+      const stored = await readStoredJob(job.id);
       expect(stored).toMatchObject({
         enabled: false,
         state: { autoDisabled: { reason: "auth-failures" }, consecutiveAuthErrors: 2 },
@@ -754,7 +763,7 @@ describe("cron service operations", () => {
       await expect(run(createCronServiceState(now), job.id, "force")).rejects.toThrow(
         /explicit enable/,
       );
-      const [stored] = (await loadCronStore(storePath)).jobs;
+      const stored = await readStoredJob(job.id);
       expect(stored).toMatchObject({
         enabled: false,
         state: { autoDisabled: { reason: "auth-failures" }, consecutiveAuthErrors: 2 },
@@ -781,7 +790,7 @@ describe("cron service operations", () => {
       ran: false,
       reason: "disabled",
     });
-    const [stored] = (await loadCronStore(storePath)).jobs;
+    const stored = await readStoredJob(job.id);
     expect(stored).toMatchObject({
       enabled: false,
       state: { consecutiveAuthErrors: 2, autoDisabled: { reason: "auth-failures" } },

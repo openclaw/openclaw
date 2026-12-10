@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import {
   createCronRegressionState as createCronServiceState,
@@ -218,7 +219,12 @@ it("pauses once across service restarts and leaves the next scheduled tick idle"
   const first = await readJob();
   expect(first).toMatchObject({ enabled: true, state: { consecutiveAuthErrors: 1 } });
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
-  now = first.state.nextRunAtMs!;
+  const nextRunAtMs = first?.state.nextRunAtMs;
+  assert(
+    typeof nextRunAtMs === "number",
+    "expected the first auth failure to schedule another run",
+  );
+  now = nextRunAtMs;
   await onTimer(freshService());
   expect(await readJob()).toMatchObject({
     enabled: false,

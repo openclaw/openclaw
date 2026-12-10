@@ -67,6 +67,7 @@ type CompactSchemaLimits = {
   maxProperties: number;
   inputConstraints: boolean;
   declaration?: boolean;
+  fieldTypeAliases?: ReadonlyMap<string, string>;
   remainingNodes?: { value: number };
   /** Render only required object keys; set once a hint overflows its budget. */
   requiredOnly?: boolean;
@@ -370,7 +371,7 @@ function compactObjectHint(
         (IDENTIFIER_RE.test(key) ? key : JSON.stringify(key)) +
         (required.has(key) ? "" : "?") +
         ": " +
-        (hint.complete ? hint.text : "unknown")
+        (hint.complete ? (limits.fieldTypeAliases?.get(hint.text) ?? hint.text) : "unknown")
       );
     });
     // TS index signatures cover named fields too, unlike additionalProperties.
@@ -708,6 +709,7 @@ function compactSchemaType(
 export function toolSchemaDeclaration(
   schema: unknown,
   direction: "input" | "output" = "output",
+  fieldTypeAliases?: ReadonlyMap<string, string>,
 ): string {
   const limits: CompactSchemaLimits = {
     maxChars: MAX_TOOL_SCHEMA_DECLARATION_CHARS,
@@ -715,6 +717,7 @@ export function toolSchemaDeclaration(
     maxProperties: 256,
     inputConstraints: direction === "input",
     declaration: true,
+    fieldTypeAliases,
     remainingNodes: { value: 4096 },
   };
   const hint = compactSchemaType(schema, 0, limits);

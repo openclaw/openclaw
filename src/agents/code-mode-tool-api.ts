@@ -158,10 +158,14 @@ function createVariantDeclarations(params: {
   }
   const names: string[] = [];
   const objects: ObjectDeclaration[] = [];
+  const fieldTypeAliases = new Map<string, string>();
+  const declareOutput = (schema: unknown) =>
+    toolSchemaDeclaration({ ...outputSchema, anyOf: [schema] }, "output", fieldTypeAliases);
   for (const [index, schema] of variants.variants.entries()) {
     const name = `${prefix}Output${index}`;
     // Preserve root shape constraints; unsupported types stay unknown.
-    let output = toolSchemaDeclaration({ ...outputSchema, anyOf: [schema] });
+    const initialOutput = declareOutput(schema);
+    let output = initialOutput;
     const object = output === "unknown" ? undefined : readObjectDeclaration(name, schema);
     if (object) {
       output = factorObjectDeclaration(object, objects, outputSchema, output);
@@ -174,7 +178,7 @@ function createVariantDeclarations(params: {
     ) {
       output = schema.anyOf
         .map((branch) => {
-          const declaration = toolSchemaDeclaration({ ...outputSchema, anyOf: [branch] });
+          const declaration = declareOutput(branch);
           const branchObject =
             declaration === "unknown" ? undefined : readObjectDeclaration(name, branch);
           return branchObject
@@ -185,6 +189,9 @@ function createVariantDeclarations(params: {
     }
     if (!append(`type ${name} = ${output};`)) {
       return undefined;
+    }
+    if (object && output === initialOutput && name.length < output.length) {
+      fieldTypeAliases.set(output, name);
     }
     names.push(name);
   }
