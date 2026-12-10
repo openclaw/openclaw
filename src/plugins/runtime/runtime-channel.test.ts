@@ -152,6 +152,8 @@ describe("inbound dispatch", () => {
     "failed",
     "service-stop",
     "collected-stop",
+    "yield-notify-failed",
+    "retain-failed",
   ] as const)("settles a retained source through its SDK callback (%s)", async (outcome) => {
     const { owner, delivered, dispatch } = createOwnedInboundFixture();
     const runId = randomUUID();
@@ -170,7 +172,14 @@ describe("inbound dispatch", () => {
     let queueCase: ReturnType<typeof createQueueCase> | undefined;
     let completion: FollowupCompletionOwner | undefined;
     let continuation: ReturnType<typeof prepareSourceReplyContinuation>;
-    Object.assign(delivered, { ownsCompletion: () => true, onYielded: () => undefined });
+    Object.assign(delivered, {
+      ownsCompletion: () => true,
+      onYielded: () => {
+        if (outcome === "yield-notify-failed") {
+          throw new Error("Yield notification failed");
+        }
+      },
+    });
     dispatchRoutedChannelTurn.mockImplementationOnce(async (turn) => {
       const options: InternalGetReplyOptions | undefined = turn.replyOptions;
       if (!options?.onQueuedFollowupReplyBatch) {
@@ -202,10 +211,17 @@ describe("inbound dispatch", () => {
           expect(followupRun.controllerClaim?.sources).toHaveLength(2);
         }
         await admitFollowupRunLifecycle(followupRun);
+        if (outcome === "retain-failed") {
+          followupRun[replyCallbackCustody] = {
+            retain: () => {
+              throw new Error("Source callback custody closed");
+            },
+          };
+        }
         continuation = prepareSourceReplyContinuation({ followupRun }, runId);
         promoteFollowupYield({ requesterTurnRunId: runId, entries, rearmGeneration: 1 });
         completion = getFollowupForCohort(entries);
-        await continuation?.settle({
+        const settlement = continuation?.settle({
           runId,
           outcome: {
             kind: "settled",
@@ -216,6 +232,11 @@ describe("inbound dispatch", () => {
             autoCompactionCount: 0,
           },
         });
+        if (outcome === "retain-failed") {
+          await expect(settlement).rejects.toThrow("Source callback custody closed");
+        } else {
+          await settlement;
+        }
         continuation?.close();
       };
       if (outcome === "collected-stop") {
@@ -246,6 +267,12 @@ describe("inbound dispatch", () => {
       });
       if (!completion) {
         throw new Error("Yield did not retain its completion owner");
+      }
+      if (outcome === "retain-failed") {
+        expect(completion.signal.aborted).toBe(true);
+        expect(owner.hasRetainedConsumers).toBe(false);
+        expect(delivered).not.toHaveBeenCalled();
+        return;
       }
       expect(owner.hasRetainedConsumers).toBe(true);
       if (outcome === "service-stop" || outcome === "collected-stop") {
@@ -278,7 +305,9 @@ describe("inbound dispatch", () => {
           payloads:
             outcome === "message-tool-only"
               ? [markReplyPayloadForSourceSuppressionDelivery({ text: "Required host notice" })]
-              : [],
+              : outcome === "yield-notify-failed"
+                ? [{ text: "Private answer" }]
+                : [],
           completion:
             outcome === "failed"
               ? {

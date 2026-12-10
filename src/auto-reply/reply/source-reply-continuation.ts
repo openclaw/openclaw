@@ -48,7 +48,11 @@ export function prepareSourceReplyContinuation(
     sourceReply: {
       onYielded: async (id) => {
         releaseCallbacks ??= params.followupRun[replyCallbackCustody]?.retain();
-        await source.deliver.onYielded?.(id);
+        try {
+          await source.deliver.onYielded?.(id);
+        } catch (error) {
+          defaultRuntime.error?.(`source yield notification: ${formatErrorMessage(error)}`);
+        }
       },
     },
   });

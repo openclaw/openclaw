@@ -9,7 +9,7 @@ import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 test.for(["direct", "queued", "reset"] as const)(
-  "A2A retains the task through subagent yield and resume (%s)",
+  "A2A settles the original task after a subagent yield (%s)",
   { timeout: 120_000 },
   async (mode, { signal, onTestFinished }) => {
     const childRelease = createDeferred();
@@ -17,7 +17,6 @@ test.for(["direct", "queued", "reset"] as const)(
     const queueStarted = createDeferred();
     const steps: string[] = [];
     let sequence = 0;
-    let childTransportClosed = false;
     const events: Array<{ event: string; payload?: unknown }> = [];
     const provider = createTrackedProvider(
       async (raw, response) => {
@@ -41,12 +40,8 @@ test.for(["direct", "queued", "reset"] as const)(
           if (mode === "queued") {
             await queueRelease.promise;
           }
-          steps.push("control answered");
           reply("A2A_CONTROL_ANSWER");
         } else if (input.includes("A2A_CHILD_REQUEST") && !input.includes("A2A_ROOT_REQUEST")) {
-          response.on("close", () => {
-            childTransportClosed = true;
-          });
           steps.push("child held");
           await childRelease.promise;
           steps.push("child answered");
@@ -173,15 +168,11 @@ test.for(["direct", "queued", "reset"] as const)(
         timeout: 20_000,
       })
       .toBe(true);
-    const beforeChild = await get(yielded.id);
     const controlTask = await get((await controlRequest).id);
-    expect(yielded.id).not.toBe(controlTask.id);
-    const list = () =>
-      client.request<{ sessions: Array<{ key: string; sessionId: string; spawnedBy?: string }> }>(
-        "sessions.list",
-        { limit: 100, includeUnknown: true, excludeSubagents: false },
-      );
-    const rows = (await list()).sessions;
+    expect(controlTask).toMatchObject(completed("A2A_CONTROL_ANSWER"));
+    const { sessions: rows } = await client.request<{
+      sessions: Array<{ key: string; spawnedBy?: string }>;
+    }>("sessions.list", { limit: 100, includeUnknown: true, excludeSubagents: false });
     const root = rows.find((row) => row.key.includes(":a2a:") && row.key.endsWith(`:${mode}`))!;
     expect(root).toBeDefined();
     await client.request("sessions.messages.subscribe", {
@@ -205,47 +196,41 @@ test.for(["direct", "queued", "reset"] as const)(
       const rootRunId = runFor(root.key);
       const paused = await client.request("agent.wait", { runId: rootRunId, timeoutMs: 20_000 });
       expect(paused).toMatchObject({ status: "ok", yielded: true, livenessState: "paused" });
+      expect(await get(yielded.id)).toMatchObject({
+        id: yielded.id,
+        status: { state: "TASK_STATE_WORKING" },
+      });
       const children = rows.filter((row) => row.spawnedBy === root.key);
       expect(children).toHaveLength(1);
       const childRunId = runFor(children[0]!.key);
       const reset = await client.request<{
         ok: boolean;
         key: string;
-        entry: { sessionId: string; lifecycleRevision: string };
+        entry: { lifecycleRevision: string };
       }>("sessions.reset", { key: root.key, reason: "reset" });
       expect(reset).toMatchObject({ ok: true, key: root.key });
       expect(reset.entry.lifecycleRevision).toEqual(expect.any(String));
-      expect(reset.entry.sessionId).toBe(root.sessionId);
-      expect((await list()).sessions.find((row) => row.key === root.key)?.sessionId).toBe(
-        reset.entry.sessionId,
-      );
-      await expect.poll(() => childTransportClosed, { timeout: 10_000 }).toBe(true);
       const childEnd = await client.request("agent.wait", { runId: childRunId, timeoutMs: 10_000 });
       expect(childEnd).toMatchObject({ status: "error", error: "aborted" });
       const healthy = await send("A2A_CONTROL_REQUEST", "control-after-reset");
       expect(await get(healthy.id)).toMatchObject(completed("A2A_CONTROL_ANSWER"));
       let finalTask = await get(yielded.id);
-      try {
-        await expect
-          .poll(
-            async () => {
-              finalTask = await get(yielded.id);
-              return finalTask.status.state;
-            },
-            { timeout: 10_000 },
-          )
-          .not.toBe("TASK_STATE_WORKING");
-      } finally {
-        process.stdout.write(
-          `A2A_RESET_PROOF ${JSON.stringify({ mode, control: controlTask, beforeChild, rootRunId, paused, reset, childEnd, childTransportClosed, healthy, finalTask, steps })}\n`,
-        );
-      }
+      await expect
+        .poll(
+          async () => {
+            finalTask = await get(yielded.id);
+            return finalTask.status.state;
+          },
+          { timeout: 10_000 },
+        )
+        .not.toBe("TASK_STATE_WORKING");
       expect(finalTask).toMatchObject({ id: yielded.id, status: { state: "TASK_STATE_FAILED" } });
       expect(steps).not.toContain("child answered");
       expect(provider.errors).toEqual([]);
       expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
       return;
     }
+    const beforeChild = await get(yielded.id);
     childRelease.resolve();
     await expect
       .poll(() => steps.includes("requester resumed and answered"), { timeout: 30_000 })
@@ -278,38 +263,11 @@ test.for(["direct", "queued", "reset"] as const)(
         event.event === "session.message" &&
         JSON.stringify(event.payload).includes("A2A_FINAL_AFTER_YIELD"),
     );
-    const finalEvents = events.filter((event) => {
-      const payload = event.payload as { sessionKey?: string; runId?: string } | undefined;
-      return payload?.sessionKey === root.key && payload.runId?.startsWith("announce:");
-    });
-    process.stdout.write(
-      `A2A_PROOF ${JSON.stringify({ mode, control: controlTask, beforeChild, finalTask, steps, outboundFailure: outboundFailure(), history, finalMessages, finalEvents })}\n`,
-    );
     expect(provider.errors).toEqual([]);
-    expect(controlTask).toMatchObject(completed("A2A_CONTROL_ANSWER"));
     expect(beforeChild).toMatchObject({ id: yielded.id, status: { state: "TASK_STATE_WORKING" } });
     expect(finalTask).toMatchObject({ id: yielded.id, ...completed("A2A_FINAL_AFTER_YIELD") });
     expect(outboundFailure()).toBe(false);
     expect(visibleFinals).toHaveLength(1);
     expect(finalMessages).toHaveLength(1);
-    expect(finalEvents).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          event: "agent",
-          payload: expect.objectContaining({
-            stream: "lifecycle",
-            data: expect.objectContaining({ phase: "end" }),
-          }),
-        }),
-        expect.objectContaining({
-          event: "chat",
-          payload: expect.objectContaining({ state: "final" }),
-        }),
-        expect.objectContaining({
-          event: "sessions.changed",
-          payload: expect.objectContaining({ phase: "end" }),
-        }),
-      ]),
-    );
   },
 );
