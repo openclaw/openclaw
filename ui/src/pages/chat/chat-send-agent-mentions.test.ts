@@ -48,7 +48,11 @@ it("offsets agent spans past a quoted reply prefix and never reads inside it", a
   });
   const message = String(payload.message);
   expect(payload.agentMentions).toEqual([
-    { agentId: "designer", start: message.indexOf("@designer"), end: message.indexOf("@designer") + 9 },
+    {
+      agentId: "designer",
+      start: message.indexOf("@designer"),
+      end: message.indexOf("@designer") + 9,
+    },
   ]);
 });
 
@@ -67,7 +71,9 @@ it.each([
 });
 
 it("omits agentMentions in incognito sessions", async () => {
-  const payload = await send("@designer hello", { sessionKey: "agent:main:dashboard:incognito-abc" });
+  const payload = await send("@designer hello", {
+    sessionKey: "agent:main:dashboard:incognito-abc",
+  });
   expect(payload).not.toHaveProperty("agentMentions");
 });
 

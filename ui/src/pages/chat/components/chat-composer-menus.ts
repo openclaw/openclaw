@@ -2,10 +2,7 @@ import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
 import { resolveThinkingCommandArgOptionsForSession } from "../../../lib/chat/thinking.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 import type { ComposerEmojiMenu } from "./chat-composer-emoji-state.ts";
-import type {
-  HumanMentionMenu,
-  HumanMentionMenuHost,
-} from "./chat-composer-mention-menu-state.ts";
+import type { HumanMentionMenu, HumanMentionMenuHost } from "./chat-composer-mention-menu-state.ts";
 import {
   getActiveSkillMenuOptionId,
   getActiveSkillMenuOptionLabel,

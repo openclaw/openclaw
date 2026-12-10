@@ -1,8 +1,8 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../i18n/index.ts";
 import { stripThinkingTags } from "../strip-thinking-tags.ts";
-import type { NormalizedMessage } from "./chat-types.ts";
 import { readAgentMentionSpans } from "./agent-references.ts";
+import type { NormalizedMessage } from "./chat-types.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { normalizeMessage } from "./message-normalizer.ts";
 

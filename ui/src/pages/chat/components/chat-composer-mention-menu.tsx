@@ -47,12 +47,12 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
     !menu().hasPeople()
       ? null
       : limited()
-      ? t("chat.mentions.limit")
-      : error()
-        ? t(`chat.mentions.${error()}`)
-        : !loading() && !result()?.users.length
-          ? t("chat.mentions.empty")
-          : null;
+        ? t("chat.mentions.limit")
+        : error()
+          ? t(`chat.mentions.${error()}`)
+          : !loading() && !result()?.users.length
+            ? t("chat.mentions.empty")
+            : null;
   return (
     <Show when={menu().open}>
       <ComposerMenu
@@ -64,71 +64,72 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
         revision={menu().state.search}
       >
         <Show when={menu().hasPeople()}>
-        <div class="slash-menu-group" aria-busy={loading() ? "true" : "false"}>
-          <div role="status">
-            <MenuHeading label={message() ?? t("chat.mentions.menu")} />
+          <div class="slash-menu-group" aria-busy={loading() ? "true" : "false"}>
+            <div role="status">
+              <MenuHeading label={message() ?? t("chat.mentions.menu")} />
+            </div>
+            <Show when={error() === "unavailable" && !limited()}>
+              <button
+                type="button"
+                class="btn btn--sm mention-menu__retry"
+                onClick={() => {
+                  menu().retry();
+                  focusComposerInput(host().getTextarea(), { preventScroll: true });
+                }}
+              >
+                {t("common.retry")}
+              </button>
+            </Show>
+            <Show when={!message() && !loading()}>
+              <ChatLazyBoundary
+                fallback={
+                  <ComposerMenuLoadingRows
+                    activeId={menu().activeId(host().paneId, host())}
+                    rows={
+                      result()?.users.map((person, index) => ({
+                        id: paneDomId(host().paneId, `mention-option-${index}`),
+                        name: person.displayName,
+                        description: mentionPersonStatus(person),
+                        select: () => menu().select(person, host()),
+                        hover: () => menu().hover(index, person.profileId),
+                      })) ?? []
+                    }
+                  />
+                }
+                onClose={() => menu().close()}
+              >
+                <HumanMentionMenuOptions args={props.args} />
+              </ChatLazyBoundary>
+            </Show>
+            <Show when={!limited() && menu().canInviteNew(host())}>
+              <ComposerMenuOption
+                id={paneDomId(host().paneId, "mention-option-invite")}
+                active={
+                  menu().activeId(host().paneId, host()) ===
+                  paneDomId(host().paneId, "mention-option-invite")
+                }
+                select={() => menu().inviteNew(host())}
+                hover={() => menu().hoverInvite()}
+                icon={<Icon name="userPlus" />}
+                name={t("chat.mentions.inviteNew")}
+              />
+            </Show>
+            <Show when={!message() && loading()}>
+              <Repeat count={3}>
+                {() => (
+                  <div class="slash-menu-item mention-menu__loading" aria-hidden="true">
+                    <span class="slash-menu-icon">
+                      <span class="skeleton mention-menu__avatar" />
+                    </span>
+                    <span class="skeleton skeleton-line skeleton-line--medium" />
+                  </div>
+                )}
+              </Repeat>
+            </Show>
+            <Show when={result()?.truncated}>
+              <MenuHeading label={t("chat.mentions.truncated")} />
+            </Show>
           </div>
-          <Show when={error() === "unavailable" && !limited()}>
-            <button
-              type="button"
-              class="btn btn--sm mention-menu__retry"
-              onClick={() => {
-                menu().retry();
-                focusComposerInput(host().getTextarea(), { preventScroll: true });
-              }}
-            >
-              {t("common.retry")}
-            </button>
-          </Show>
-          <Show when={!message() && !loading()}>
-            <ChatLazyBoundary
-              fallback={
-                <ComposerMenuLoadingRows
-                  activeId={menu().activeId(host().paneId, host())}
-                  rows={
-                    result()?.users.map((person, index) => ({
-                      id: paneDomId(host().paneId, `mention-option-${index}`),
-                      name: person.displayName,
-                      description: mentionPersonStatus(person),
-                      select: () => menu().select(person, host()),
-                      hover: () => menu().hover(index, person.profileId),
-                    })) ?? []
-                  }
-                />
-              }
-              onClose={() => menu().close()}
-            >
-              <HumanMentionMenuOptions args={props.args} />
-            </ChatLazyBoundary>
-          </Show>
-          <Show when={!limited() && menu().canInviteNew(host())}>
-            <ComposerMenuOption
-              id={paneDomId(host().paneId, "mention-option-invite")}
-              active={
-                menu().activeId(host().paneId, host()) === paneDomId(host().paneId, "mention-option-invite")
-              }
-              select={() => menu().inviteNew(host())}
-              hover={() => menu().hoverInvite()}
-              icon={<Icon name="userPlus" />}
-              name={t("chat.mentions.inviteNew")}
-            />
-          </Show>
-          <Show when={!message() && loading()}>
-            <Repeat count={3}>
-              {() => (
-                <div class="slash-menu-item mention-menu__loading" aria-hidden="true">
-                  <span class="slash-menu-icon">
-                    <span class="skeleton mention-menu__avatar" />
-                  </span>
-                  <span class="skeleton skeleton-line skeleton-line--medium" />
-                </div>
-              )}
-            </Repeat>
-          </Show>
-          <Show when={result()?.truncated}>
-            <MenuHeading label={t("chat.mentions.truncated")} />
-          </Show>
-        </div>
         </Show>
         <Show when={menu().state.agents.length > 0}>
           <div class="slash-menu-group">

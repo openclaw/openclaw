@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { GatewayAgentRow } from "../../api/types.ts";
 import { rankAgentMentions } from "./agent-mention-menu.ts";
 
-const agent = (id: string, extra: Partial<GatewayAgentRow> = {}) => ({ id, ...extra }) as GatewayAgentRow;
+const agent = (id: string, extra: Partial<GatewayAgentRow> = {}) =>
+  ({ id, ...extra }) as GatewayAgentRow;
 const roster = [
   agent("scyphazoan", { name: "Jelly", identity: { emoji: "🪼" } }),
   agent("designer", { name: "Designer", identity: { avatarUrl: "/avatar/designer?v=3" } }),

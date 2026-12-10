@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { AgentReference } from "../lib/chat/agent-references.ts";
 import { prepareChatMessageRender } from "../lib/chat/message-display.ts";
-import { htmlFragment } from "./markdown.test-support.ts";
-import { markdownRenderKey, toSanitizedMarkdownHtml } from "./markdown.ts";
 import { normalizeMarkdownRenderOptions } from "./markdown-render-options.ts";
 import { markdownVisibleTexts } from "./markdown-visible-text.ts";
+import { htmlFragment } from "./markdown.test-support.ts";
+import { markdownRenderKey, toSanitizedMarkdownHtml } from "./markdown.ts";
 
 const span = (text: string, agentId: string, nth = 0): AgentReference => {
   const token = `@${agentId}`;
@@ -141,7 +141,13 @@ describe("prepareChatMessageRender agent mentions", () => {
     ["spans that no longer match the text", message("user", [{ ...spans[0], start: 5 }])],
     ["a message without metadata", { role: "user", content: "ask @designer now" }],
     ["malformed metadata", message("user", "designer")],
-    ["too many spans", message("user", Array.from({ length: 5 }, () => spans[0]))],
+    [
+      "too many spans",
+      message(
+        "user",
+        Array.from({ length: 5 }, () => spans[0]),
+      ),
+    ],
   ])("ignores %s", (_name, value) => {
     expect(prepareChatMessageRender(value).agentMentions).toBeUndefined();
   });

@@ -12,7 +12,7 @@ const entry = (extra: Record<string, unknown> = {}) => ({
 const spans = [
   { agentId: "designer", start: 0, end: 9 },
   { agentId: "scyphazoan", start: 31, end: 42 },
-];
+] as const;
 
 describe("stored agent mentions", () => {
   it("round-trips frozen spans through the outbox codec", () => {
@@ -33,7 +33,9 @@ describe("stored agent mentions", () => {
     ["a non-array", "designer"],
     ["an empty list", []],
   ])("drops %s instead of sending it", (_name, value) => {
-    expect(normalizeStoredQueueItem(entry({ agentMentions: value }))?.agentMentions).toBeUndefined();
+    expect(
+      normalizeStoredQueueItem(entry({ agentMentions: value }))?.agentMentions,
+    ).toBeUndefined();
   });
 
   it("treats different spans as a different delivery version", () => {
@@ -46,12 +48,12 @@ describe("stored agent mentions", () => {
 
 describe("readAgentMentionSpans", () => {
   it("accepts exactly the persisted shape", () => {
-    expect(readAgentMentionSpans("@designer hi", [{ agentId: "designer", start: 0, end: 9 }])).toEqual([
-      { agentId: "designer", start: 0, end: 9 },
-    ]);
-    expect(readAgentMentionSpans("@designer hi", [{ agentId: "designer", start: 0, end: 9, extra: 1 }])).toEqual([
-      { agentId: "designer", start: 0, end: 9 },
-    ]);
+    expect(
+      readAgentMentionSpans("@designer hi", [{ agentId: "designer", start: 0, end: 9 }]),
+    ).toEqual([{ agentId: "designer", start: 0, end: 9 }]);
+    expect(
+      readAgentMentionSpans("@designer hi", [{ agentId: "designer", start: 0, end: 9, extra: 1 }]),
+    ).toEqual([{ agentId: "designer", start: 0, end: 9 }]);
     expect(readAgentMentionSpans("@designer hi", [null])).toBeUndefined();
   });
 });

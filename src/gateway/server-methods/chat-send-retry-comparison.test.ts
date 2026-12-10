@@ -124,7 +124,9 @@ it("preserves the ordinary chat text-only legacy comparison", () => {
 
 it("treats different agent selections over the same legacy text as a conflict", () => {
   const legacy = { ...request, activeSteer: undefined, requestIdentity: undefined };
-  const stored = (agentMentions?: unknown): ChatSendRetryComparison => ({
+  const stored = (
+    agentMentions?: NormalizedChatSendRequest["agentMentions"],
+  ): ChatSendRetryComparison => ({
     ...comparison(undefined, false),
     source: "transcript",
     submitted: {
