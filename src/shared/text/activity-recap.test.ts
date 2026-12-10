@@ -28,6 +28,21 @@ describe("assistant activity recap metadata", () => {
     ).toBeUndefined();
   });
 
+  it("preserves inline JSON markers while hiding only line-framed metadata", () => {
+    const literal = JSON.stringify({ example: annotation });
+    expect(parseAssistantActivityRecap(literal)).toEqual({ text: literal });
+    expect(parseAssistantActivityRecap(literal + "\n" + annotation)).toEqual({
+      text: literal + "\n",
+      activityRecap: recap,
+    });
+    for (let split = 0; split <= literal.length; split++) {
+      const projection = createTextProjection([activityRecapDisplayTextFilter]);
+      expect(projection.append(literal.slice(0, split)).text).toBe(literal.slice(0, split));
+      expect(projection.append(literal.slice(split)).text).toBe(literal);
+      expect(projection.append("\n" + annotation).text).toBe(literal + "\n");
+    }
+  });
+
   it("keeps malformed, oversized, or ambiguous annotations out of the cache", () => {
     expect(normalizeActivityRecap(" x  y ")).toBe("x y");
     expect(normalizeActivityRecap("x".repeat(451))).toBeUndefined();

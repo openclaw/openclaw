@@ -253,7 +253,9 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
       return null;
     }
 
-    const parsed = combined.includes("[[") ? parseInlineDirectives(combined) : undefined;
+    const parsed = combined.includes("[[")
+      ? parseInlineDirectives(combined, { preserveTrailingWhitespace: !options?.final })
+      : undefined;
     let text = parsed && (parsed.hasReplyTag || parsed.hasAudioTag) ? parsed.text : combined;
     if (hadPendingTail && heldSeparator && text.startsWith("[")) {
       text = heldSeparator + text;

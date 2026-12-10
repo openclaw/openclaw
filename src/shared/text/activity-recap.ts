@@ -2,6 +2,7 @@ import {
   scanReasoningTags,
   stripReasoningTagsFromMarkdown,
 } from "../../../packages/markdown-core/src/reasoning-tags-batch.js";
+import { parseInlineDirectives } from "../../utils/directive-tags-batch.js";
 import {
   applyTextPartEdits,
   type CodeRegion,
@@ -33,6 +34,11 @@ export function normalizeActivityRecap(value: unknown): string | undefined {
   return text && text.length <= ACTIVITY_RECAP_MAX_CHARS ? text : undefined;
 }
 
+function isAnnotationLinePrefix(prefix: string): boolean {
+  const trimmed = prefix.trim();
+  return !trimmed || (trimmed.startsWith("[[") && !parseInlineDirectives(prefix).text.trim());
+}
+
 function projectActivityRecap(
   source: string,
   partial: boolean,
@@ -50,6 +56,15 @@ function projectActivityRecap(
   const displayedOffset = (index: number, end = false) => display?.offset(index, end) ?? index;
   const codeAt = (index: number) =>
     isInsideCode(displayedOffset(index), (regions ??= resolveCodeRegions(displayedSource)));
+  const startsAnnotation = (index: number) => {
+    const start = displayedOffset(index);
+    const lineStart =
+      Math.max(
+        displayedSource.lastIndexOf("\n", start - 1),
+        displayedSource.lastIndexOf("\r", start - 1),
+      ) + 1;
+    return isAnnotationLinePrefix(displayedSource.slice(lineStart, start));
+  };
   for (;;) {
     const start = source.indexOf(ACTIVITY_RECAP_OPEN, from);
     if (start < 0) {
@@ -71,7 +86,7 @@ function projectActivityRecap(
         reasoningDepth = Math.max(0, reasoningDepth + (tag.isClose ? -1 : 1));
       }
     }
-    if (codeAt(start) || reasoningDepth > 0) {
+    if (!startsAnnotation(start) || codeAt(start) || reasoningDepth > 0) {
       continue;
     }
     const tags = /<\/?openclaw_activity_recap>/gu;
@@ -102,7 +117,7 @@ function projectActivityRecap(
     ) {
       if (source.endsWith(ACTIVITY_RECAP_OPEN.slice(0, length))) {
         const start = source.length - length;
-        if (!codeAt(start)) {
+        if (startsAnnotation(start) && !codeAt(start)) {
           edits.push({ start, end: source.length, text: "" });
           break;
         }
@@ -143,7 +158,7 @@ function extractActivityRecap(
     const nextBreak = displayedSource.slice(displayedEnd).search(/[\r\n]/u);
     const lineEnd = nextBreak < 0 ? displayedSource.length : displayedEnd + nextBreak;
     const standalone =
-      !displayedSource.slice(lineStart, displayedStart).trim() &&
+      isAnnotationLinePrefix(displayedSource.slice(lineStart, displayedStart)) &&
       !displayedSource.slice(displayedEnd, lineEnd).trim();
     const value = source.slice(from, close);
     if (standalone && !value.includes(ACTIVITY_RECAP_OPEN)) {

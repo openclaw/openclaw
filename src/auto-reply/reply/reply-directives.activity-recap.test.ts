@@ -69,3 +69,37 @@ it("restores a held opener prefix when the following chunk proves it literal", (
   expect((first?.text ?? "") + (second?.text ?? "")).toBe("Answer.\n<openclaw_example> literal");
   expect(stream.sourceText).toBe("Answer.\n<openclaw_example> literal");
 });
+
+it("keeps recap private after leading delivery controls", () => {
+  for (const prefix of ["[[reply_to_current]] ", "[[reply_to:visible]] "]) {
+    for (const closed of [true, false]) {
+      const source =
+        prefix +
+        "<openclaw_activity_recap>Private recap. [[reply_to:other]] [[audio_as_voice]]\nMEDIA: ./private.txt" +
+        (closed ? "</openclaw_activity_recap>\nVisible continuation." : "");
+      const full = parseReplyDirectives(source);
+      expect(full.text.trim()).toBe(closed ? "Visible continuation." : "");
+      expect(full.mediaUrls ?? []).toEqual([]);
+      expect(full.replyToId).not.toBe("other");
+      expect(full.audioAsVoice).not.toBe(true);
+      for (let split = 0; split <= source.length; split++) {
+        const stream = createStreamingDirectiveAccumulator();
+        const replies = [
+          stream.consume(source.slice(0, split)),
+          stream.consume(source.slice(split), { final: true }),
+        ].filter((reply) => reply !== null);
+        expect(
+          replies
+            .map((reply) => reply.text)
+            .join("")
+            .trim(),
+        ).toBe(closed ? "Visible continuation." : "");
+        expect(
+          replies.some(
+            (reply) => reply.replyToId === "other" || reply.audioAsVoice || reply.mediaUrls?.length,
+          ),
+        ).toBe(false);
+      }
+    }
+  }
+});

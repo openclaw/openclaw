@@ -227,7 +227,7 @@ it.each([
   // Roles compare canonical ids: allowing the alias target allows the declared model.
   { shape: "aliased automatic", defaults: { model: "local/primary" }, aliased: true },
 ])(
-  "warns when a role allows no $shape utility model for an agent it can use",
+  "does not disable completed-turn recaps when a role refuses the $shape utility model",
   ({ defaults, aliased }) => {
     const role = (allow: string[]) => ({
       agents: "*" as const,
@@ -257,11 +257,6 @@ it.each([
           : {}),
       }),
     );
-    expect(result.warnings).toEqual([
-      {
-        path: "gateway.roles.definitions.guest.modelPolicy",
-        message: expect.stringContaining('Role "guest" allows no utility model for agent "main"'),
-      },
-    ]);
+    expect(result.warnings).toEqual([]);
   },
 );
