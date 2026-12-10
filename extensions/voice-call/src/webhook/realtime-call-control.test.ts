@@ -302,14 +302,15 @@ it("ends the call when the check-in cannot be sent", async () => {
   await vi.advanceTimersByTimeAsync(1_000);
   expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
 });
-it("keeps an answering caller connected without replenishing the three-check-in budget", async () => {
+it("keeps an answering caller connected and asks again at every later silence", async () => {
   const sendAudio = vi.fn();
   const { ws, endCall, request, triggerGreeting } = await connectCall("CA-still-here", {
     idleHangupMs: 1_000,
     bridge: { sendAudio },
   });
   request.onTranscript?.("user", "Please wait", true);
-  for (let round = 0; round < 3; round += 1) {
+  // There is no limit per call: every answered check-in earns another at the next silence.
+  for (let round = 0; round < 6; round += 1) {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(triggerGreeting).toHaveBeenCalledTimes(round + 1);
     request.onAudio(modelAudio(100));
@@ -319,9 +320,16 @@ it("keeps an answering caller connected without replenishing the three-check-in 
     request.onTranscript?.("user", "Yes, I am still here", true);
     expect(endCall).not.toHaveBeenCalled();
   }
+  // Only a check-in that goes unanswered ends the call.
   await vi.advanceTimersByTimeAsync(1_000);
+  expect(triggerGreeting).toHaveBeenCalledTimes(7);
+  expect(endCall).not.toHaveBeenCalled();
+  request.onAudio(modelAudio(100));
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(endCall).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1_100);
   expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
-  expect(triggerGreeting).toHaveBeenCalledTimes(3);
+  expect(triggerGreeting).toHaveBeenCalledTimes(7);
 });
 it.each(["outbound", "inbound"] as const)(
   "does not count rejected playback echo as an answer on an %s call",

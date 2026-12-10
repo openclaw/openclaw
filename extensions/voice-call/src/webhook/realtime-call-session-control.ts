@@ -211,7 +211,6 @@ export type RealtimeCallCheckInDelivery = {
 
 export type RealtimeCallIdleState = {
   callerPresent: boolean;
-  checkIns: number;
   checkIn?: RealtimeCallCheckInDelivery | "awaiting-answer";
 };
 
@@ -249,15 +248,10 @@ export function createRealtimeCallActivityController(params: {
   const handleIdle = () => {
     const checkIn = params.checkIn;
     let delivery = checkIn?.state.checkIn;
-    if (
-      checkIn &&
-      (typeof delivery === "object" ||
-        (checkIn.state.callerPresent && !delivery && checkIn.state.checkIns < 3))
-    ) {
+    if (checkIn && (typeof delivery === "object" || (checkIn.state.callerPresent && !delivery))) {
       if (typeof delivery !== "object") {
         delivery = { startedAt: Date.now(), audible: false };
         checkIn.state.checkIn = delivery;
-        checkIn.state.checkIns += 1;
       }
       void checkIn
         .speak(

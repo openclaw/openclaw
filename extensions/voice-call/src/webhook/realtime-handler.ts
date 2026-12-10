@@ -697,7 +697,6 @@ export class RealtimeCallHandler {
     if (!idleState) {
       idleState = {
         callerPresent: callRecord.direction !== "outbound",
-        checkIns: 0,
       };
       this.idleStateByCall.set(callRecord, idleState);
     }
