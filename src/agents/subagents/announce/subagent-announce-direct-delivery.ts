@@ -424,6 +424,10 @@ async function sendSubagentAnnounceDirectlyBound(
       effectiveDirectOrigin,
       requesterSessionOrigin,
       tryTextCompletionDirectDelivery,
+      cfg,
+      requesterAgentId,
+      signal: params.signal,
+      isDeliveryAllowed: isCompletionDeliveryAllowed,
     });
     let directAnnounceResponse: unknown;
     let directFailure: SubagentAnnounceDeliveryResult | undefined;
