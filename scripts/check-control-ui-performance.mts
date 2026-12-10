@@ -106,7 +106,9 @@ const controlUiPerformanceBudgets = {
   // Vyctor-approved navigation stack: +5,611 B vs paired base 1d82bed0.
   // Preserve the original main headroom; no additional margin.
   // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
-  newBootJsGzipBytes: 828_737,
+  // Vyctor approved the prompt cache popover row (2026-12-10): measured 828,826 B on
+  // 8caef416 over main 26050372, plus 64 B.
+  newBootJsGzipBytes: 828_890,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
@@ -146,8 +148,11 @@ const controlUiPerformanceBudgets = {
   // measured 353,239 B gzip / 1,801,735 B raw, plus 64 B each.
   // Vyctor approved the Outputs file name row (2026-12-10):
   // measured 353,313 B gzip on main d1f05be6e939 (+74 B), plus 64 B of headroom.
-  totalCssGzipBytes: 353_377,
-  totalCssRawBytes: 1_801_799,
+  // Vyctor approved the docked side conversation: gzip measured on d6634c3ad750, raw on 9f00e98c91f5.
+  // The prompt cache popover measured 353,646 B gzip / 1,802,164 B raw on b0bbc6595911.
+  // The approved 64 B of headroom fits the existing raw ceiling.
+  totalCssGzipBytes: 353_710,
+  totalCssRawBytes: 1_802_347,
 } satisfies Record<string, number>;
 // Keep the measured math allowance separate from upstream baseline updates.
 // Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.

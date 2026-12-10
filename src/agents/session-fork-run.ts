@@ -343,7 +343,6 @@ export async function readSessionForkPin(
       ? { personalProfile: route.personalProfile }
       : {}),
     sessionId: scope.sessionId,
-    boundaryCount: typeof data.boundaryCount === "number" ? data.boundaryCount : undefined,
   };
 }
 
