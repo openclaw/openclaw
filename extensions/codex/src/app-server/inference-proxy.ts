@@ -12,7 +12,6 @@ import {
   resolvePinnedHostnameWithPolicy,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
-  type RawData,
   rejectWebSocketUpgrade,
   WebSocket,
   WebSocketServer,
@@ -333,7 +332,10 @@ export async function createCodexInferenceProxy(
         // Errors can contain headers, bodies, or the private URL: never log/reflect them.
         const denied = authorizationFailure(error);
         const tooLarge = requestTooLargeFailure(error);
-        if (!denied && !tooLarge) {
+        // Native owns response cancellation, including closing as soon as it reads response.completed.
+        const clientClosedResponse =
+          stage === "response" && controller.signal.aborted && error === controller.signal.reason;
+        if (!denied && !tooLarge && !clientClosedResponse) {
           logInferenceTransportFailure(stage, error, res.headersSent);
         }
         if (!res.headersSent && !res.destroyed) {
@@ -661,24 +663,25 @@ export async function createCodexInferenceProxy(
                 })();
               });
               accepted.once("close", () => releaseFrame());
-              remote!.on("message", (data: RawData, binary: boolean) => {
-                if (
-                  accepted.readyState !== WebSocket.OPEN ||
-                  accepted.bufferedAmount + codexWebSocketDataToBuffer(data).length > MAX_BODY_BYTES
-                ) {
+              remote!.on("message", (data, binary) => {
+                const bytes =
+                  accepted.readyState === WebSocket.OPEN
+                    ? codexWebSocketDataToBuffer(data)
+                    : undefined;
+                if (!bytes || accepted.bufferedAmount + bytes.length > MAX_BODY_BYTES) {
                   close();
                   return;
                 }
                 // Upload completion does not prove response quiescence. Only a
                 // delivered terminal event makes this retained transport reclaimable.
-                const terminal = !binary && isTerminalResponse(codexWebSocketDataToBuffer(data));
-                const releaseCompletedFrame = terminal ? settleFrame : undefined;
+                const releaseCompletedFrame =
+                  !binary && isTerminalResponse(bytes) ? settleFrame : undefined;
                 accepted.send(data, { binary }, (error) => {
                   if (error) {
                     close();
-                  } else if (terminal && connections.has(close)) {
+                  } else if (releaseCompletedFrame && connections.has(close)) {
                     // Release completed work after delivery; its context still owns this socket.
-                    releaseCompletedFrame?.();
+                    releaseCompletedFrame();
                     idle();
                   }
                 });

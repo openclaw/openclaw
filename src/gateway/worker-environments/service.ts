@@ -708,12 +708,26 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       abandonment?: WorkerEnvironmentAbandonment,
       forceAbandon?: () => Promise<void>,
       authorize?: () => void,
-    ) =>
-      environmentAccess.project(
+    ) => {
+      const cancellation = preparedPool.cancelActivePreparation(environmentId, authorize);
+      if (cancellation) {
+        await cancellation;
+      }
+      return environmentAccess.project(
         await providerLifecycle.destroy(environmentId, { abandonment, forceAbandon, authorize }),
-      ),
+      );
+    },
     reclaim: async (environmentId: string) =>
       environmentAccess.project(await providerLifecycle.reclaim(environmentId)),
+    recoverDisconnectedNode: (environmentId: string, ownerEpoch: number) =>
+      trackOperation(
+        providerLifecycle.recoverDisconnectedNode(environmentId, ownerEpoch).then((outcome) => {
+          if (outcome === "retired") {
+            schedulePreparedRefill();
+          }
+          return outcome;
+        }),
+      ),
     requestDestroy: async (environmentId: string) =>
       environmentAccess.project(
         await providerLifecycle.destroy(environmentId, { retryRequested: false }),

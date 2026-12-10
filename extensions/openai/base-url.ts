@@ -21,22 +21,24 @@ export async function resolveOpenAICodexModelsEndpoint(): Promise<string> {
 
 export const OPENAI_API_BASE_URL = "https://api.openai.com/v1";
 
+export function resolveConfiguredOpenAIImageModel(cfg: OpenClawConfig | undefined, model?: string) {
+  const modelId = model?.trim().replace(/^openai\//u, "");
+  return modelId
+    ? cfg?.models?.providers?.openai?.models?.find(
+        (candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId,
+      )
+    : undefined;
+}
+
 export function resolveConfiguredOpenAIImageBaseUrl(
   cfg: OpenClawConfig | undefined,
   model?: string,
 ) {
   const provider = cfg?.models?.providers?.openai;
-  const modelId = model?.trim().replace(/^openai\//u, "");
-  const entry =
-    modelId &&
-    provider?.models?.find(
-      (candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId,
-    );
-  return (
-    (entry && entry.baseUrl?.trim()) ||
-    normalizeOptionalString(provider?.baseUrl) ||
-    OPENAI_API_BASE_URL
-  );
+  const entry = resolveConfiguredOpenAIImageModel(cfg, model);
+  const baseUrl =
+    entry?.baseUrl?.trim() || normalizeOptionalString(provider?.baseUrl) || OPENAI_API_BASE_URL;
+  return isOpenAIApiBaseUrl(baseUrl) ? OPENAI_API_BASE_URL : baseUrl;
 }
 
 type OpenAIEndpointKind = "unresolved" | "platform" | "chatgpt" | "custom" | "invalid";

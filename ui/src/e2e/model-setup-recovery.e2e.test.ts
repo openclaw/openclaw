@@ -157,7 +157,12 @@ suite.define(() => {
               ts: 1,
               providerCapabilities: [],
               providers: [
-                { provider: "lmstudio", displayName: "LM Studio", status: "static", profiles: [] },
+                {
+                  provider: "lmstudio",
+                  displayName: "Studio Models",
+                  status: "static",
+                  profiles: [],
+                },
               ],
             },
             [rpc.detect]: makeDetection({
@@ -179,21 +184,24 @@ suite.define(() => {
         const response = await page.goto(suite.server.baseUrl + "settings/model-providers");
         expect(response?.status()).toBe(200);
         const selectedModel = await expandProvider(page, "lmstudio");
-        await waitText(selectedModel, "LM Studio");
+        await waitText(selectedModel, "Studio Models");
         await expectText(
           page.locator(".model-providers__defaults openclaw-select-picker").first(),
           "qwen3-8b-instruct",
         );
-        await button(selectedModel, "Test access: LM Studio").click();
+        await button(selectedModel, "Test access: Studio Models").click();
         await selectedModel
           .locator(".model-providers__probe-summary")
           .getByText("Access failed", { exact: true })
           .waitFor();
-        await expectText(
-          selectedModel.locator(".model-providers__probe"),
+        await page
+          .getByRole("alert")
+          .getByText("Could not verify access to Studio Models.", { exact: true })
+          .waitFor();
+        expect(await selectedModel.locator(".model-providers__probe").textContent()).not.toContain(
           "The connection probe failed.",
         );
-        await button(selectedModel, "Test access: LM Studio").waitFor();
+        await button(selectedModel, "Test access: Studio Models").waitFor();
         await expectRequestCounts(gateway, { [rpc.prepare]: 0, [rpc.activate]: 0 });
 
         await page.setViewportSize({ height: 844, width: 390 });

@@ -117,7 +117,8 @@ Drag a row above or below another pin to change that order. Personal pinning,
 reordering, and rail shortcuts do not require shared-group write access.
 To add an icon to the rail, drag the session onto the rail explicitly. Sidebar
 pins and rail shortcuts are independent: removing one leaves the other intact.
-Archived pins leave Pinned until restored.
+Archived pins leave Pinned until restored. On the **Sessions** page, select the
+**Pinned** heading to collapse or reopen the list without changing your pins.
 
 A person shortcut opens that person's accessible work. Going offline does not
 remove a saved shortcut. A pin does not grant access: destinations still apply
@@ -185,9 +186,17 @@ Selecting an owner only narrows those readable sessions; it never grants access
 to that person's other conversations or private profile. People with no readable
 owned sessions do not appear as owner choices. If a selected owner no longer has
 matching sessions, the list stays empty instead of switching to **All owners**.
-Before a profile is identified,
-or when the connection has no durable profile, the list shows **All owners**.
-Identifying the profile restores its saved choice or the default for that role.
+On a multi-user Gateway, Sessions never switches to **All owners** just because
+your profile is still loading. While it loads, Sessions uses the profile saved with
+this browser's startup cache for the Gateway, if that cache belongs to the same
+account, and applies that profile's saved choice or role default. Otherwise, for
+example when another account signed in since or the Control UI is embedded or
+relayed, Sessions shows **My sessions** with no rows until your profile loads,
+including while the connection reconnects.
+A temporary profile lookup failure is retried. A choice you make while waiting
+applies to this connection without changing your saved filter. If the profile
+identifies a different person, that person's saved choice replaces the remembered
+one. A confirmed profileless connection shows **All owners**.
 During reconnection, a known profile's title and filter stay in place until identity
 resolves or the connection changes.
 The filtered session list loads before custom group metadata, so a slow group
@@ -696,6 +705,8 @@ is pending. A session hidden by pending deletion does not make an otherwise comp
 child list incomplete. If the Gateway cannot return a complete child list after
 bounded retries, the sidebar still shows the list error and offers **Retry**.
 
+On the Sessions page, a row shows the person who created the session, with the agent in a smaller badge. If no creator is recorded, the row uses the human owner when available. Without an identified person, it shows just the agent.
+
 On the Sessions page, checkbox selections survive paging through the loaded list.
 When the list refreshes, sessions that have disappeared, left the current filter,
 or been replaced are deselected. A replacement never inherits the old session's
@@ -1031,6 +1042,8 @@ permissions, including the admin requirement for an explicit **Full access** cho
 **Projects tab.** The Sessions page's **Projects** tab, between **Sessions** and **Worktrees**, lists every project the connection can see, with its type, checkout location (at `operator.write`), and the named roles it is shared with. Admins register projects from **Register project**: **Browse folders on this computer** registers a Git checkout on the Gateway host, and **Clone from GitHub** clones a repository URL into the Gateway-managed projects area. Select a project to see its source, rename it, or remove it; removing a Gateway-managed clone can also delete its checkout, which the Gateway refuses while a session or managed worktree still references it. **Shared with roles** shows one switch per role in `gateway.roles.definitions`. Admin roles and roles with `operator.write` can use every project and stay on; roles that cannot start sessions stay off; a role whose `projects` is `"*"` uses all projects. Other switches add or remove the project ID in that role's [`projects` grant](/gateway/operator-scopes#project-grants) through the same configuration write as Settings, so they are disabled when the Gateway configuration is read-only; turning off a role's last project removes its `projects` field. The switches show explicit shares only: roles without `operator.write` can also use public GitHub repositories, and a project they can use only through a share always opens in a new Worktree. Agent workspaces follow each role's `agents` list instead. Writers see the tab read-only, and the New Session project picker offers admins **Manage projects** to open it. When a restricted role has no shared projects, the picker says so; connections without `operator.write` do not see **Browse folders**, because browsing Gateway folders requires that scope.
 
 If you open **Projects** while the Gateway is disconnected and the list has not loaded, the tab waits for the connection instead of reporting an empty list. Projects load automatically when the Gateway reconnects.
+
+Projects shows a brief notification when a rename, removal, or access change cannot be confirmed. Check the current project or access before trying again. A failed first load still shows **Retry**, and a Gateway configuration problem that blocks writes keeps its recovery instructions visible.
 
 You can also register an existing checkout through the
 [Gateway CLI](/cli/gateway/query#gateway-call-%3Cmethod%3E). Registration requires

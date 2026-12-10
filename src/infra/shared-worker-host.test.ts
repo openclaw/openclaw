@@ -415,3 +415,521 @@ it("releases a rejected stop's deadline and accepts a retry after the host joins
   await agent.exited;
   expect(agent.endpoint.stop().read().status).toBe("fulfilled");
 });
+
+async function waitForActiveHostWork(endpoint: HostedWorkerEndpoint): Promise<void> {
+  const activeWork = (endpoint as unknown as { host: { activeWork: Int32Array } }).host.activeWork;
+  await vi.waitFor(
+    () => {
+      expect(Atomics.load(activeWork, 0)).toBeGreaterThan(0);
+    },
+    { timeout: 5_000, interval: 5 },
+  );
+}
+
+it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "late-start"] as const)(
+  "bounds a graceful sibling stop during synchronous SQLite work (%s)",
+  async (mode) => {
+    initializeGatewayResourceProfile({ profile: "lean" });
+    const root = tempDirs.make("openclaw-shared-host-busy-stop-");
+    mkdirSync(root, { recursive: true });
+    const warmFile = path.join(root, "warm.sqlite");
+    const busyFile = path.join(root, "busy.sqlite");
+    for (const file of [warmFile, busyFile]) {
+      const seed = new DatabaseSync(file);
+      seed.exec(
+        "PRAGMA journal_mode = DELETE; CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER); INSERT INTO config_machine_state VALUES ('nodeHost.config', '1', 1)",
+      );
+      seed.close();
+    }
+
+    const sibling = carrier("sqlite-store:agent");
+    await sibling.started;
+    const pool = createOwnedWorkerTaskPool(
+      { workerUrl: resolveRuntimeProcessEntrypointUrl("stateRead"), maxWorkers: 1 },
+      { databaseAccess: "read-only" },
+    );
+    const lockDb = new DatabaseSync(busyFile);
+    try {
+      // Warm state-read so both endpoints share one physical shared-worker-host.worker.js isolate.
+      await pool.run(
+        {
+          databasePath: warmFile,
+          location: warmFile,
+          context: { environment: { OPENCLAW_STATE_DIR: root } },
+          command: { type: "nodeHost.config" },
+          checkFreshAdmission: false,
+        },
+        {},
+      );
+      const hostThreadId = sibling.endpoint.threadId;
+
+      // Hold a real SQLite exclusive lock so state-read blocks synchronously inside sqlite3_step.
+      lockDb.exec("BEGIN EXCLUSIVE");
+      let releaseReadStart: (() => void) | undefined;
+      const readStart =
+        mode === "late-start"
+          ? new Promise<void>((resolve) => {
+              releaseReadStart = resolve;
+            })
+          : undefined;
+      const readInput = {
+        databasePath: busyFile,
+        location: busyFile,
+        context: { environment: { OPENCLAW_STATE_DIR: root } },
+        command: { type: "nodeHost.config" },
+        checkFreshAdmission: false,
+      };
+      const activeRead = pool.run(
+        mode === "late-start"
+          ? async () => {
+              await readStart;
+              return readInput;
+            }
+          : readInput,
+        {},
+      );
+      const readSettled = activeRead.then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (error: unknown) => ({ status: "rejected" as const, error }),
+      );
+      if (mode !== "late-start") {
+        await waitForActiveHostWork(sibling.endpoint);
+      }
+      const host = (
+        sibling.endpoint as unknown as {
+          host: { send: (request: { type: "stop"; id: number }) => void };
+        }
+      ).host;
+      const originalSend = host.send.bind(host);
+      let queuedStop: { type: "stop"; id: number } | undefined;
+      const sendSpy =
+        mode === "late-start"
+          ? vi.spyOn(host, "send").mockImplementation((request) => {
+              queuedStop = request;
+            })
+          : undefined;
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      let stopOp: ReturnType<HostedWorkerEndpoint["stop"]>;
+      try {
+        sibling.endpoint.retiring("memory_pressure");
+        stopOp = sibling.endpoint.stop();
+        if (mode === "late-start") {
+          expect(sibling.endpoint.stopRequestWork?.active).toBe(false);
+          expect(queuedStop).toEqual({ type: "stop", id: sibling.endpoint.id });
+          // Preparation releases queued work before the separate control port delivers stop.
+          releaseReadStart!();
+          await waitForActiveHostWork(sibling.endpoint);
+          sendSpy!.mockRestore();
+          originalSend(queuedStop!);
+        }
+        // Cross the 10s deadline on the timer-driven path while state-read is synchronously busy.
+        vi.advanceTimersByTime(10_500);
+        expect(sibling.endpoint.executionStopped).toBe(false);
+        expect(sibling.endpoint.terminalFailure).toBeUndefined();
+
+        // Also cross stopDeadlineAt on the synchronous service() path while still busy.
+        const overdue = (sibling.endpoint.stopDeadlineAt ?? performance.now()) + 100;
+        const nowSpy = vi.spyOn(performance, "now").mockReturnValue(overdue);
+        try {
+          stopOp.service();
+        } finally {
+          nowSpy.mockRestore();
+        }
+        expect(sibling.endpoint.executionStopped).toBe(false);
+        expect(sibling.endpoint.terminalFailure).toBeUndefined();
+        expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:shared-state")).toBe(true);
+
+        if (mode === "timer") {
+          vi.advanceTimersByTime(300_000 - 10_500 - 1);
+          expect(sibling.endpoint.stopDeadlineAt).toBeDefined();
+          vi.advanceTimersByTime(1);
+        } else if (mode === "service") {
+          const deadlineClock = vi.spyOn(performance, "now").mockReturnValue(299_999);
+          try {
+            stopOp.service();
+            expect(sibling.endpoint.stopDeadlineAt).toBeDefined();
+            deadlineClock.mockReturnValue(300_000);
+            stopOp.service();
+          } finally {
+            deadlineClock.mockRestore();
+          }
+        }
+        if (mode === "timer" || mode === "service") {
+          expect(sibling.endpoint.stopDeadlineAt).toBeUndefined();
+          expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:shared-state")).toBe(false);
+        }
+      } finally {
+        sendSpy?.mockRestore();
+        releaseReadStart?.();
+        vi.useRealTimers();
+      }
+
+      // Release the lock so native exit can join even when the stop deadline expires.
+      lockDb.exec("ROLLBACK");
+      const [readReply, siblingOutcome] = await Promise.all([
+        readSettled,
+        stopOp.result.then(() => sibling.exited),
+      ]);
+      if (mode === "healthy" || mode === "late-start") {
+        expect(readReply).toMatchObject({ status: "fulfilled", value: { ok: true } });
+        expect(siblingOutcome).toEqual({ code: 0, error: undefined });
+      } else {
+        // Unlocking can let a read or logical stop complete before native termination wins.
+        // Both callers must settle, and the failed host must join before replacement.
+        await pool.close();
+        await closeDefaultRetainedNativeWorkerSource();
+      }
+
+      // Healthy retirement retains the isolate; expired retirement joins it before replacement.
+      const replacement = carrier("sqlite-store:agent");
+      await replacement.started;
+      if (mode === "healthy" || mode === "late-start") {
+        expect(replacement.endpoint.threadId).toBe(hostThreadId);
+      } else {
+        expect(replacement.endpoint.threadId).not.toBe(hostThreadId);
+      }
+    } finally {
+      try {
+        lockDb.exec("ROLLBACK");
+      } catch {
+        // Already rolled back.
+      }
+      lockDb.close();
+      await pool.close();
+    }
+  },
+);
+
+it("still fails a graceful stop at the deadline when sibling endpoints are idle", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const agent = carrier("sqlite-store:agent");
+  const shared = carrier("sqlite-store:shared-state");
+  await Promise.all([agent.started, shared.started]);
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    agent.endpoint.retiring("memory_pressure");
+    agent.endpoint.stop();
+    // Advance past the 10s deadline while the sibling is idle: must not defer and must fail the host.
+    vi.advanceTimersByTime(10_000);
+    expect(agent.endpoint.stopDeadlineAt).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+  const [, sharedOutcome] = await Promise.all([agent.exited, shared.exited]);
+  expect(sharedOutcome.code).not.toBe(0);
+  expect(sharedOutcome.error?.message).toMatch(
+    /^Shared worker host failed: sqlite-store endpoint did not stop/,
+  );
+});
+
+it.runIf(process.platform === "linux")(
+  "still enforces the stop deadline for terminal shutdown even while a sibling is busy",
+  async () => {
+    initializeGatewayResourceProfile({ profile: "lean" });
+    const root = tempDirs.make("openclaw-shared-host-shutdown-busy-");
+    mkdirSync(root, { recursive: true });
+    const warmFile = path.join(root, "warm.sqlite");
+    const busyFile = path.join(root, "busy.sqlite");
+    for (const file of [warmFile, busyFile]) {
+      const seed = new DatabaseSync(file);
+      seed.exec(
+        "PRAGMA journal_mode = DELETE; CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER); INSERT INTO config_machine_state VALUES ('nodeHost.config', '1', 1)",
+      );
+      seed.close();
+    }
+
+    const sibling = carrier("sqlite-store:agent");
+    await sibling.started;
+    const pool = createOwnedWorkerTaskPool(
+      { workerUrl: resolveRuntimeProcessEntrypointUrl("stateRead"), maxWorkers: 1 },
+      { databaseAccess: "read-only" },
+    );
+    const lockDb = new DatabaseSync(busyFile);
+    try {
+      await pool.run(
+        {
+          databasePath: warmFile,
+          location: warmFile,
+          context: { environment: { OPENCLAW_STATE_DIR: root } },
+          command: { type: "nodeHost.config" },
+          checkFreshAdmission: false,
+        },
+        {},
+      );
+      lockDb.exec("BEGIN EXCLUSIVE");
+      const activeRead = pool
+        .run(
+          {
+            databasePath: busyFile,
+            location: busyFile,
+            context: { environment: { OPENCLAW_STATE_DIR: root } },
+            command: { type: "nodeHost.config" },
+            checkFreshAdmission: false,
+          },
+          {},
+        )
+        .catch((error: unknown) => ({ rejected: error }));
+      await waitForActiveHostWork(sibling.endpoint);
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        sibling.endpoint.retiring("shutdown");
+        sibling.endpoint.stop();
+        vi.advanceTimersByTime(10_000);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const [outcome, readSettled] = await Promise.all([sibling.exited, activeRead]);
+      expect(outcome.code).not.toBe(0);
+      expect(outcome.error?.message).toMatch(
+        /^Shared worker host failed: sqlite-store endpoint did not stop/,
+      );
+      expect(readSettled).toHaveProperty("rejected");
+    } finally {
+      try {
+        lockDb.exec("ROLLBACK");
+      } catch {
+        // Already rolled back.
+      }
+      lockDb.close();
+      await pool.close();
+    }
+  },
+);
+
+it("still fails a graceful stop at the deadline when sibling tasks keep completing", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const stuck = carrier("sqlite-store:agent");
+  const sibling = carrier("sqlite-store:shared-state");
+  await Promise.all([stuck.started, sibling.started]);
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  let failedAfterMs: number | undefined;
+  try {
+    stuck.endpoint.retiring("idle_timeout");
+    void stuck.endpoint.stop();
+    const activeWork = (stuck.endpoint as unknown as { host: { activeWork: Int32Array } }).host
+      .activeWork;
+    for (let elapsed = 0; elapsed < 300_000 && failedAfterMs === undefined; elapsed += 5_000) {
+      // Simulate short sibling tasks starting and finishing (each bumps generation by 2).
+      Atomics.add(activeWork, 1, 2);
+      vi.advanceTimersByTime(5_000);
+      if (!claimsSharedHostSlot(sqliteStore, "sqlite-store:other")) {
+        failedAfterMs = elapsed + 5_000;
+      }
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(failedAfterMs).toBe(10_000);
+});
+
+it.runIf(process.platform === "linux")(
+  "enforces the 10s cleanup deadline after real stop delivery while an async sibling stays active",
+  async () => {
+    initializeGatewayResourceProfile({ profile: "lean" });
+    const root = tempDirs.make("openclaw-shared-host-stop-receipt-");
+    mkdirSync(root, { recursive: true });
+    const storePath = path.join(root, "sessions.json");
+
+    const retiring = carrier("sqlite-store:agent");
+    await retiring.started;
+    const pool = createOwnedWorkerTaskPool(
+      { workerUrl: resolveRuntimeProcessEntrypointUrl("sessionTranscript"), maxWorkers: 1 },
+      { databaseAccess: "read-only" },
+    );
+    let replacementPool: ReturnType<typeof createOwnedWorkerTaskPool> | undefined;
+    try {
+      // Warm session-transcript so both endpoints share one physical shared-worker-host isolate.
+      const warmReply = await pool.run({ kind: "sqlite-target", storePath }, {});
+      expect(warmReply).toMatchObject({ ok: true });
+      const hostThreadId = retiring.endpoint.threadId;
+
+      // Hold a real async session-transcript task open awaiting a host channel response.
+      let markSiblingWaiting!: () => void;
+      const siblingWaiting = new Promise<void>((resolve) => {
+        markSiblingWaiting = resolve;
+      });
+      const activeTaskSettled = pool
+        .run(
+          {
+            kind: "cli-process-history",
+            request: {
+              kind: "rpc-message",
+              params: {
+                sessionAgentId: "main",
+                sessionId: "session-1",
+                canonicalKey: "agent:main:main",
+                storePath,
+                messageId: "msg-1",
+              },
+            },
+          },
+          {
+            onRequest: async () => {
+              markSiblingWaiting();
+              return await new Promise<never>(() => {});
+            },
+          },
+        )
+        .then(
+          (value) => ({ status: "fulfilled" as const, value }),
+          (error: unknown) => ({ status: "rejected" as const, error }),
+        );
+      await siblingWaiting;
+      await waitForActiveHostWork(retiring.endpoint);
+
+      // Observe the real shared-host control transport: deliver `stopping`, withhold only `stopped`.
+      const host = (
+        retiring.endpoint as unknown as {
+          host: {
+            activeWork: Int32Array;
+            receive: (reply: { type: string; id: number }) => void;
+          };
+        }
+      ).host;
+      const observedControlReplies: Array<{ type: string; id: number }> = [];
+      let markStoppedWithheld!: () => void;
+      const stoppedWithheld = new Promise<void>((resolve) => {
+        markStoppedWithheld = resolve;
+      });
+      const originalReceive = host.receive.bind(host);
+      const receiveSpy = vi.spyOn(host, "receive").mockImplementation((reply) => {
+        observedControlReplies.push({ type: reply.type, id: reply.id });
+        if (reply.type === "stopped" && reply.id === retiring.endpoint.id) {
+          markStoppedWithheld();
+          return;
+        }
+        originalReceive(reply);
+      });
+
+      let stopOp: ReturnType<HostedWorkerEndpoint["stop"]>;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        retiring.endpoint.retiring("idle_timeout");
+        stopOp = retiring.endpoint.stop();
+        await stoppedWithheld;
+        expect(observedControlReplies).toEqual(
+          expect.arrayContaining([
+            { type: "stopping", id: retiring.endpoint.id },
+            { type: "stopped", id: retiring.endpoint.id },
+          ]),
+        );
+        expect(Atomics.load(host.activeWork, 0)).toBeGreaterThan(0);
+
+        vi.advanceTimersByTime(9_999);
+        expect(retiring.endpoint.stopDeadlineAt).toBeDefined();
+        vi.advanceTimersByTime(1);
+        expect(retiring.endpoint.stopDeadlineAt).toBeUndefined();
+        expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:other")).toBe(false);
+      } finally {
+        receiveSpy.mockRestore();
+        vi.useRealTimers();
+      }
+
+      const [taskOutcome] = await Promise.all([
+        activeTaskSettled,
+        stopOp.result.then(() => retiring.exited),
+      ]);
+      expect(taskOutcome.status).toBe("rejected");
+
+      await pool.close();
+      await closeDefaultRetainedNativeWorkerSource();
+
+      // Confirm the replacement host starts on a new thread and accepts subsequent work.
+      const replacement = carrier("sqlite-store:agent");
+      await replacement.started;
+      expect(replacement.endpoint.threadId).not.toBe(hostThreadId);
+      replacementPool = createOwnedWorkerTaskPool(
+        { workerUrl: resolveRuntimeProcessEntrypointUrl("sessionTranscript"), maxWorkers: 1 },
+        { databaseAccess: "read-only" },
+      );
+      const followUpReply = await replacementPool.run({ kind: "sqlite-target", storePath }, {});
+      expect(followUpReply).toMatchObject({ ok: true });
+    } finally {
+      await replacementPool?.close();
+      await pool.close();
+    }
+  },
+);
+
+it.runIf(process.platform === "linux").each(["timer", "service"] as const)(
+  "preserves the original 10s shutdown deadline after a delayed stop receipt (%s)",
+  async (mode) => {
+    initializeGatewayResourceProfile({ profile: "lean" });
+    const retiring = carrier("sqlite-store:agent");
+    const sibling = carrier("sqlite-store:shared-state");
+    await Promise.all([retiring.started, sibling.started]);
+
+    const host = (
+      retiring.endpoint as unknown as {
+        host: {
+          receive: (reply: { type: string; id: number }) => void;
+        };
+      }
+    ).host;
+    let delayedStoppingReply: { type: string; id: number } | undefined;
+    let markStoppedWithheld!: () => void;
+    const stoppedWithheld = new Promise<void>((resolve) => {
+      markStoppedWithheld = resolve;
+    });
+    const originalReceive = host.receive.bind(host);
+    const receiveSpy = vi.spyOn(host, "receive").mockImplementation((reply) => {
+      if (reply.type === "stopping" && reply.id === retiring.endpoint.id) {
+        delayedStoppingReply = reply;
+        return;
+      }
+      if (reply.type === "stopped" && reply.id === retiring.endpoint.id) {
+        markStoppedWithheld();
+        return;
+      }
+      originalReceive(reply);
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      retiring.endpoint.retiring("shutdown");
+      const stopOp = retiring.endpoint.stop();
+      const initialDeadlineAt = retiring.endpoint.stopDeadlineAt;
+      expect(initialDeadlineAt).toBeDefined();
+
+      await stoppedWithheld;
+      expect(delayedStoppingReply).toEqual({ type: "stopping", id: retiring.endpoint.id });
+
+      // Consume the stopping receipt at 9s: terminal shutdown must keep its original 10s deadline.
+      vi.advanceTimersByTime(9_000);
+      originalReceive(delayedStoppingReply!);
+      expect(retiring.endpoint.stopDeadlineAt).toBe(initialDeadlineAt);
+
+      if (mode === "timer") {
+        vi.advanceTimersByTime(999);
+        expect(retiring.endpoint.stopDeadlineAt).toBe(initialDeadlineAt);
+        vi.advanceTimersByTime(1);
+      } else {
+        const deadlineClock = vi.spyOn(performance, "now").mockReturnValue(initialDeadlineAt! - 1);
+        try {
+          stopOp.service();
+          expect(retiring.endpoint.stopDeadlineAt).toBe(initialDeadlineAt);
+          deadlineClock.mockReturnValue(initialDeadlineAt!);
+          stopOp.service();
+        } finally {
+          deadlineClock.mockRestore();
+        }
+      }
+      expect(retiring.endpoint.stopDeadlineAt).toBeUndefined();
+      expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:other")).toBe(false);
+    } finally {
+      receiveSpy.mockRestore();
+      vi.useRealTimers();
+    }
+
+    const [, siblingOutcome] = await Promise.all([retiring.exited, sibling.exited]);
+    expect(siblingOutcome.code).not.toBe(0);
+    expect(siblingOutcome.error?.message).toMatch(
+      /^Shared worker host failed: sqlite-store endpoint did not stop/,
+    );
+  },
+);

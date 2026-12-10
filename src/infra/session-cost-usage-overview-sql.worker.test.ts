@@ -81,3 +81,53 @@ it("decodes only the window's sessions, and only the fields the overview reads",
     }
   });
 });
+
+it("sums a store whose cron job and run keys share a session id in SQL", async () => {
+  await withOpenClawTestState({ label: "usage-overview-aliases" }, async (state) => {
+    const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+    const now = Date.now();
+    const target = (sessionKey: string) => ({
+      agentId: "main",
+      sessionKey,
+      sessionId: "run-1",
+      storePath,
+    });
+    // Cron continuation keeps the job key and its run key on one session id.
+    const run = target("agent:main:cron:job-1:run:run-1");
+    for (const scope of [target("agent:main:cron:job-1"), run]) {
+      await upsertSessionEntryCore(scope, { sessionId: "run-1", updatedAt: now - 60_000 });
+    }
+    await writeUsage(run, state.workspaceDir, 100, now - 60_000);
+    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
+      await loadSessionCostSummary({
+        agentId: "main",
+        sessionId,
+        sessionFile,
+        config: getRuntimeConfig(),
+      });
+    }
+
+    const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
+    const result = await readUsageOverviewSqlInWorker({
+      operation: {
+        kind: "overview-sql",
+        startMs: endMs + 1 - 7 * 96 * QUARTER_MS,
+        endMs,
+        dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+        grouping: "family",
+        page: { size: 50, sort: "recent", ascending: false, selected: [] },
+        pricingFingerprint: USAGE_COST_UNPRICED_FINGERPRINT,
+      },
+      agentId: "main",
+      listFiles: async () => [],
+      sessionFileOf: (sessionId) => sessionId,
+      readCache: async (read) => read(openOpenClawAgentDatabase({ agentId: "main" }).db),
+      isCacheStore: () => true,
+    });
+    expect(result).not.toHaveProperty("refusal");
+    expect("report" in result && result.report.tableTotals.tokens).toBe(100);
+    expect("report" in result && result.report.page.map((row) => row.sessionKey)).toEqual([
+      "agent:main:cron:job-1:run:run-1",
+    ]);
+  });
+});

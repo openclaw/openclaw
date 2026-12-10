@@ -45,11 +45,11 @@ final class LiveActivityManager {
     private var pendingUpdate: (content: ActivityContent<OpenClawActivityAttributes.ContentState>, alert: Bool)?
     private var updateTask: Task<Void, Never>?
     private var terminalTask: Task<Void, Never>?
-    private var voiceSampleBuffer = LiveActivityVoiceSampleBuffer()
-    private var voiceSampleTask: Task<Void, Never>?
+    private(set) var voiceSampleBuffer = LiveActivityVoiceSampleBuffer()
+    private(set) var voiceSampleTask: Task<Void, Never>?
 
-    private init() {
-        self.hydrateCurrentAndPruneDuplicates()
+    init(restoreExistingActivity: Bool = true) {
+        if restoreExistingActivity { self.hydrateCurrentAndPruneDuplicates() }
     }
 
     var isEnabled: Bool {
@@ -71,6 +71,12 @@ final class LiveActivityManager {
         if let terminal = self.tracker.terminal, terminal.sessionKey != input?.turn.sessionKey {
             self.endCurrentActivity(reason: "session_changed", final: nil, dismissal: .immediate)
         }
+        if input?.isBusy == true, self.turn?.isBusy != true {
+            self.voiceSampleTask?.cancel()
+            self.voiceSampleTask = nil
+            self.voiceSampleBuffer.reset()
+            self.voice?.samples = nil
+        }
         self.turn = input
         self.hasReceivedInput = true
         self.tracker.observe(input, identity: self.identity, now: .now)
@@ -90,15 +96,16 @@ final class LiveActivityManager {
 
     /// Coalesces the audio meter to two updates a second. The bars follow the real level.
     func updateVoiceLevel(_ level: Double?) {
-        guard self.voice != nil, self.voice?.isMuted == false,
+        guard self.turn?.isBusy != true, self.voice?.isMuted == false,
               let sample = LiveActivityVoiceSampleBuffer.quantize(level)
         else { return }
         self.voiceSampleBuffer.append(sample)
         guard self.voiceSampleTask == nil else { return }
         self.voiceSampleTask = Task {
             try? await Task.sleep(for: self.voiceSamplePublishDelay)
+            guard !Task.isCancelled else { return }
             self.voiceSampleTask = nil
-            guard !Task.isCancelled, var voice = self.voice else { return }
+            guard var voice = self.voice else { return }
             voice.samples = self.voiceSampleBuffer.payload
             self.voice = voice
             self.reconcile(reason: "voice_level")

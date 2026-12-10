@@ -10,7 +10,11 @@ import {
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputReceipt as PendingInputCustodyReceipt } from "./session-pending-input-receipt.types.js";
-import type { SessionPendingInput, SessionPendingInputRow } from "./session-pending-input.types.js";
+import type {
+  SessionPendingInput,
+  SessionPendingInputCustodyRow,
+  SessionPendingInputRow,
+} from "./session-pending-input.types.js";
 
 export function parseSessionPendingInputMessage(messageJson: string): PersistedUserTurnMessage {
   const value: unknown = JSON.parse(messageJson);
@@ -19,6 +23,26 @@ export function parseSessionPendingInputMessage(messageJson: string): PersistedU
   }
   // SAFETY: only typed admission writes this JSON; parsing preserves its canonical message shape.
   return value as PersistedUserTurnMessage;
+}
+
+/** Detach only the compact custody facts retained by a durable actor. */
+export function projectSessionPendingInputCustody(
+  row: SessionPendingInputRow | SessionPendingInputCustodyRow,
+): SessionPendingInputCustodyRow {
+  return {
+    accepted_at: row.accepted_at,
+    consumed_event_id: row.consumed_event_id,
+    end_cause: row.end_cause,
+    idempotency_key: row.idempotency_key,
+    input_id: row.input_id,
+    lifecycle_generation: row.lifecycle_generation,
+    request_hash: row.request_hash,
+    run_id: row.run_id,
+    seq: row.seq,
+    session_id: row.session_id,
+    session_key: row.session_key,
+    state: row.state,
+  };
 }
 
 /** A host projection may narrow replay eligibility, never replace the accepted text. */
