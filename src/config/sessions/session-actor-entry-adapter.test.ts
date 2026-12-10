@@ -296,6 +296,7 @@ describe("generic session entry APIs with actor memory storage", () => {
     const { actor, binding, scope, creationScope } = await fixture("creation");
     const owner: SessionOwnerAssignment = {
       actor: { type: "human", id: "synthetic-owner" },
+      assignedBy: { type: "system" },
       assignedAt: 20,
     };
     const events = [
@@ -320,6 +321,8 @@ describe("generic session entry APIs with actor memory storage", () => {
         label: "Requested label",
         owner,
       });
+      await upsertSessionEntryCore(scope, { owner: { actor: owner.actor } });
+      expect(loadSessionEntryReadOnly(scope)?.owner?.assignedBy).toEqual(owner.assignedBy);
       expect(await readHistory(current.storage!)).toMatchObject({
         kind: "full",
         snapshot: { events },

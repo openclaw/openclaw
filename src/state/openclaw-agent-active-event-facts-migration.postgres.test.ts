@@ -26,22 +26,36 @@ describe.skipIf(!connection)("PostgreSQL active event facts migration", () => {
         schema: source,
       });
       f.open().exec(
-        "INSERT INTO schema_meta(meta_key,role,schema_version,agent_id,created_at,updated_at) VALUES ('primary','agent',47,'main',1,1); INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at) VALUES ('old','old','{}',1)",
+        "INSERT INTO schema_meta(meta_key,role,schema_version,agent_id,created_at,updated_at) VALUES ('primary','agent',47,'main',1,1); INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,owner_actor_type,owner_actor_id,owner_assigned_by_type,owner_assigned_by_id) VALUES ('old','old','{}',1,'agent','main','human','original')",
       );
       f.invalidate();
       const upgraded = f.open(agentEngineSchema);
       expect(
         upgraded
-          .prepare("SELECT authority_source FROM session_nodes WHERE session_key='old'")
+          .prepare(
+            "SELECT authority_source,owner_assigned_by_type,owner_assigned_by_id FROM session_nodes WHERE session_key='old'",
+          )
           .get(),
-      ).toEqual({ authority_source: null });
+      ).toEqual({
+        authority_source: null,
+        owner_assigned_by_type: "human",
+        owner_assigned_by_id: "original",
+      });
       upgraded.exec(
-        "INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,authority_source) VALUES ('new','new','{}',1,'none')",
+        "INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,authority_source,owner_actor_type,owner_actor_id,owner_assigned_by_type,owner_assigned_by_id) VALUES ('new','new','{}',1,'none','agent','main','agent','triage')",
       );
       f.invalidate();
       expect(
-        f.open(source).prepare("SELECT session_key FROM session_nodes ORDER BY session_key").all(),
-      ).toEqual([{ session_key: "new" }, { session_key: "old" }]);
+        f
+          .open(source)
+          .prepare(
+            "SELECT session_key,owner_assigned_by_type,owner_assigned_by_id FROM session_nodes ORDER BY session_key",
+          )
+          .all(),
+      ).toEqual([
+        { session_key: "new", owner_assigned_by_type: "agent", owner_assigned_by_id: "triage" },
+        { session_key: "old", owner_assigned_by_type: "human", owner_assigned_by_id: "original" },
+      ]);
     }));
   it("preserves agent40 rows, refuses the old reader, and follows active-row deletion", () => {
     withEngineStoreAdmission(() => {

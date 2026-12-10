@@ -205,6 +205,7 @@ it(
               } else {
                 assignSessionOwner(target, {
                   owner: { type: "human", id: other.id },
+                  assignedBy: { type: "human", id: person.id },
                 });
               }
             } finally {

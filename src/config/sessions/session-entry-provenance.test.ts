@@ -77,6 +77,7 @@ it("assigns new visible work to its verified requester independently of the pare
   for (const [source, requester, actor, now, resolve] of cases) {
     expect(inheritSpawnSessionOwner(source, spawningAgent, requester, now, resolve)).toEqual({
       actor,
+      assignedBy: spawningAgent,
       assignedAt: now ?? expect.any(Number),
     });
   }

@@ -51,7 +51,10 @@ it("retains 25 readers' ten Team-scale queries and reports bounded reference cos
           createdActor: { ...owner(index), source: "profile" },
         },
       );
-      assignSessionOwner({ agentId: "main", sessionKey: row.key }, { owner: owner(index) });
+      assignSessionOwner(
+        { agentId: "main", sessionKey: row.key },
+        { owner: owner(index), assignedBy: owner(0) },
+      );
     }
     let retained = { views: 0, refs: 0, estimatedBytes: 0 };
     const stop = onTrustedInternalDiagnosticEvent((event) => {

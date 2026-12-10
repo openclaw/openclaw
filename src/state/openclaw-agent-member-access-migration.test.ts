@@ -7,6 +7,7 @@ import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { readSessionMembersInWorker } from "../config/sessions/session-sharing-store.js";
 import { collectSqliteSchemaIssues } from "../infra/sqlite-schema-contract.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
@@ -85,24 +86,33 @@ it.each(["commit", "rollback"])(
   },
 );
 
+async function migrateSeededStore(
+  env: NodeJS.ProcessEnv,
+  version: number,
+  prepare: (db: DatabaseSync) => void,
+) {
+  const options = { agentId: "main", env };
+  const pathname = resolveOpenClawAgentSqlitePath(options);
+  fs.mkdirSync(path.dirname(pathname), { recursive: true });
+  const before = (() => {
+    using db = new DatabaseSync(pathname);
+    prepare(db);
+    assertAgentSchemaVersion(
+      db,
+      { agentId: "main", pathname, version },
+      getOpenClawAgentMigrationSchema(version),
+    );
+    return agentWitness(db);
+  })();
+  await withAgentDatabaseMaintenanceLease(options, (m) =>
+    migrateOpenClawAgentDatabaseForMaintenance({ ...options, pathname }, m),
+  );
+  return { before, pathname, options };
+}
+
 it("opens a migrated v43 session through the production engine and sharing reader", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
-    const options = { agentId: "main", env };
-    const pathname = resolveOpenClawAgentSqlitePath(options);
-    fs.mkdirSync(path.dirname(pathname), { recursive: true });
-    const before = (() => {
-      using database = new DatabaseSync(pathname);
-      seed(database);
-      assertAgentSchemaVersion(
-        database,
-        { agentId: "main", pathname, version: 43 },
-        getOpenClawAgentMigrationSchema(43),
-      );
-      return agentWitness(database);
-    })();
-    await withAgentDatabaseMaintenanceLease(options, (maintenance) =>
-      migrateOpenClawAgentDatabaseForMaintenance({ ...options, pathname }, maintenance),
-    );
+    const { before, options } = await migrateSeededStore(env, 43, seed);
     const database = openOpenClawAgentDatabase(options);
     const native = requireNativeSqliteDatabase(database.db);
     expectVersion(native, agentEngineSchema.version);
@@ -175,34 +185,32 @@ it("registers an exact consecutive PostgreSQL migration", () => {
 
 it("admits a v47 creator only for an unmarked row and fences a recorded source to its incarnation", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
-    const options = { agentId: "main", env };
-    const pathname = resolveOpenClawAgentSqlitePath(options);
-    const scope = (key: string) => ({
-      ...options,
-      storePath: pathname,
-      sessionKey: "agent:main:" + key,
-    });
     const metadata = {
-      sessionId: "old",
       updatedAt: 1,
       createdActor: { type: "human", source: "profile", id: "buyer" },
     } as const;
-    fs.mkdirSync(path.dirname(pathname), { recursive: true });
-    const predecessor = (() => {
-      using db = new DatabaseSync(pathname);
+    const key = (id: string) => "agent:main:" + id;
+    const {
+      before: predecessor,
+      pathname,
+      options,
+    } = await migrateSeededStore(env, 47, (db) => {
       db.exec(getOpenClawAgentMigrationSchema(47));
       seedVersion(db, 47);
+      for (const id of ["old", "assigned"]) {
+        db.prepare(
+          "INSERT INTO session_nodes(session_key,current_session_id,entry_json,entry_valid,updated_at) VALUES(?,?,?,1,1)",
+        ).run(key(id), id, JSON.stringify({ ...metadata, sessionId: id }));
+        db.prepare(
+          "INSERT INTO session_windows(session_id,session_key,created_at,updated_at) VALUES(?,?,1,1)",
+        ).run(id, key(id));
+      }
       db.prepare(
-        "INSERT INTO session_nodes(session_key,current_session_id,entry_json,entry_valid,updated_at) VALUES(?,?,?,1,1)",
-      ).run(scope("old").sessionKey, "old", JSON.stringify(metadata));
-      db.prepare(
-        "INSERT INTO session_windows(session_id,session_key,created_at,updated_at) VALUES('old',?,1,1)",
-      ).run(scope("old").sessionKey);
-      return agentWitness(db);
-    })();
-    await withAgentDatabaseMaintenanceLease(options, (m) =>
-      migrateOpenClawAgentDatabaseForMaintenance({ ...options, pathname }, m),
-    );
+        "UPDATE session_nodes SET owner_actor_type='agent',owner_actor_id='main',owner_assigned_by_type='human',owner_assigned_by_id='prior-assigner' WHERE session_key=?",
+      ).run(key("assigned"));
+    });
+    const scope = (id: string) => ({ ...options, storePath: pathname, sessionKey: key(id) });
+    const load = (id: string) => loadSessionEntry(scope(id))!;
     {
       using db = new DatabaseSync(pathname);
       expect(() =>
@@ -219,13 +227,29 @@ it("admits a v47 creator only for an unmarked row and fences a recorded source t
       sessionId: "new",
       lifecycleRevision: "r1",
     });
-    expect(loadSessionEntry(scope("old"))?.legacySourceProfileId).toBe("buyer");
-    expect(loadSessionEntry(scope("new"))?.legacySourceProfileId).toBeUndefined();
+    expect(load("old").legacySourceProfileId).toBe("buyer");
+    const historical = load("assigned");
+    expect(historical.owner).toEqual({
+      actor: { type: "agent", id: "main" },
+      assignedBy: { type: "human", id: "prior-assigner" },
+    });
+    expect(projectPublicSessionEntry(historical).owner).toEqual(historical.owner);
+    expect(historical.legacySourceProfileId).toBeUndefined();
+    await upsertSessionEntryCore(scope("assigned"), { ...historical, updatedAt: 2 });
+    expect(projectPublicSessionEntry(load("assigned")).owner).toEqual(historical.owner);
+    expect(load("new").legacySourceProfileId).toBeUndefined();
     assignSessionOwner(scope("new"), {
       owner: { type: "agent", id: "main" },
+      assignedBy: { type: "agent", id: "intake" },
       sourceProfileId: "buyer",
     });
-    expect(loadSessionEntry(scope("new"))?.owner?.sourceProfileId).toBe("buyer");
+    const assigned = load("new");
+    expect(assigned.owner?.sourceProfileId).toBe("buyer");
+    expect(projectPublicSessionEntry(assigned).owner).toEqual({
+      actor: { type: "agent", id: "main" },
+      assignedBy: { type: "agent", id: "intake" },
+      assignedAt: expect.any(Number),
+    });
     await closeOpenClawAgentDatabasesAsync();
     {
       using db = new DatabaseSync(pathname);
@@ -236,11 +260,20 @@ it("admits a v47 creator only for an unmarked row and fences a recorded source t
           AGENT_SCHEMA_COMPATIBILITY,
         ),
       ).toEqual([]);
+      expect(
+        row(
+          db,
+          "SELECT owner_assigned_by_type,owner_assigned_by_id FROM session_nodes WHERE session_key=?",
+          key("new"),
+        ),
+      ).toEqual({ owner_assigned_by_type: "agent", owner_assigned_by_id: "intake" });
       db.prepare(
         "UPDATE session_nodes SET entry_json=json_set(entry_json,'$.lifecycleRevision','r2') WHERE session_key=?",
       ).run(scope("new").sessionKey);
     }
-    expect(loadSessionEntry(scope("new"))?.owner?.sourceProfileId).toBeUndefined();
-    expect(loadSessionEntry(scope("new"))?.legacySourceProfileId).toBeUndefined();
+    const replaced = load("new");
+    expect(replaced.owner?.assignedBy).toEqual({ type: "agent", id: "intake" });
+    expect(replaced.owner?.sourceProfileId).toBeUndefined();
+    expect(replaced.legacySourceProfileId).toBeUndefined();
   });
 });

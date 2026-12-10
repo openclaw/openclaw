@@ -9,6 +9,7 @@ import {
   type ExecutionIdentityAdmissionToken,
 } from "../audit/execution-identity-admission.js";
 import { executionIdentitySpawnAdmission } from "../audit/execution-identity-spawn-admission.js";
+import type { SessionActor } from "../config/sessions/session-entry-provenance.js";
 import {
   composeSessionSourceAssertion,
   prepareSessionSourceScope,
@@ -66,15 +67,8 @@ const operatorAuthorityIssuers = resolveGlobalSingleton(
   () => new WeakSet<object>(),
 );
 
-export function readRoleHandoffSource(
-  authority: AdmittedRunOperatorAuthority | undefined,
-  requesterSessionKey: string | undefined,
-) {
-  if (
-    !requesterSessionKey ||
-    authority?.roleSessionKey !== requesterSessionKey ||
-    authority.participationCeiling
-  ) {
+function standingProfileId(authority: AdmittedRunOperatorAuthority) {
+  if (authority.participationCeiling) {
     return undefined;
   }
   assertAdmittedRunOperatorAuthority(authority);
@@ -82,26 +76,36 @@ export function readRoleHandoffSource(
   return authority.profileId;
 }
 
+export function readAuthenticatedHumanSource(authority: AdmittedRunOperatorAuthority | undefined) {
+  return authority?.authenticatedHuman && !authority.roleSessionKey
+    ? standingProfileId(authority)
+    : undefined;
+}
+
+export function readRoleHandoffSource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  requesterSessionKey: string | undefined,
+) {
+  return requesterSessionKey && authority?.roleSessionKey === requesterSessionKey
+    ? standingProfileId(authority)
+    : undefined;
+}
+
 export function childRoleAssignment(
   authority: AdmittedRunOperatorAuthority | undefined,
   parentKey: string | undefined,
   agentId: string,
+  assignedBy: SessionActor | undefined,
 ) {
   const sourceProfileId =
-    readRoleHandoffSource(authority, parentKey) ??
-    (parentKey &&
-    !authority?.roleSessionKey &&
-    authority?.authenticatedHuman &&
-    !authority.participationCeiling
-      ? authority.profileId
-      : undefined);
+    parentKey &&
+    (readRoleHandoffSource(authority, parentKey) ?? readAuthenticatedHumanSource(authority));
   if (!sourceProfileId) {
     return undefined;
   }
-  assertAdmittedRunOperatorAuthority(authority);
-  authority.signal?.throwIfAborted();
   return {
     actor: { type: "agent" as const, id: agentId },
+    assignedBy,
     sourceProfileId,
     assignedAt: Date.now(),
   };

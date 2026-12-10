@@ -554,6 +554,7 @@ it("shares committed facts across released handles and retires them for writes a
     expect(sibling.read()?.version.sequence).toBe(1);
     assignSessionOwner(fixture.scope, {
       owner: { type: "agent", id: "new-owner" },
+      assignedBy: { type: "agent", id: "main" },
       assignedAt: 2,
     });
     expect(sibling.read()).toBeUndefined();
@@ -669,6 +670,7 @@ it("retains unrelated session postimages but invalidates a shared physical sessi
   const shared = fixture.replica.read();
   assignSessionOwner(other, {
     owner: { type: "agent", id: "other-owner" },
+    assignedBy: { type: "agent", id: "main" },
     assignedAt: 4,
   });
   // Ownership belongs to the other logical row, not its shared window.

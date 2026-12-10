@@ -5,7 +5,6 @@ import {
 } from "./followup-turn-execution.test-support.js";
 import "./get-reply-run.runtime-mocks.test-support.js";
 
-// Queue admission and channel policy have their own coverage; this seam exercises cron custody through ingress and drain.
 vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-tool-authority.js")>()),
   prepareReplyRunToolAuthority: () => ({
@@ -15,6 +14,7 @@ vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
 }));
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
 import * as runFixtures from "../../agents/admitted-run-context.test-support.js";
 import { splitExtraSystemPrompt } from "../../agents/internal-runtime-context.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
@@ -23,6 +23,7 @@ import {
   withGatewayToolCallerIdentity,
 } from "../../agents/tools/gateway-caller-context.js";
 import * as gatewayModule from "../../agents/tools/gateway.js";
+import { createChannelAdmissionAudit } from "../../channels/message-access/admission-evidence.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -436,17 +437,18 @@ function expectTurnText(call: ReturnType<typeof requireRunReplyAgentCall>, text:
 describe("runPreparedReply media-only handling", () => {
   describe.each(["followup", "collect"] as const)("queued source: %s", (mode) => {
     it.each([
-      "owner",
-      "revoked",
-      "no-source",
-      "different-source",
-      "overflow",
-      "same-batch",
-      "mixed-batch",
-      "foreign-defaults",
+      ["owner", [true]],
+      ["revoked", []],
+      ["no-source", [false]],
+      ["different-source", [false]],
+      ["overflow", [true, true]],
+      ["same-batch", mode === "collect" ? [true] : [true, true]],
+      ["mixed-batch", [true, false]],
+      ["mixed-people-batch", mode === "collect" ? [false] : [true, true]],
+      ["foreign-defaults", [true]],
     ] as const)(
       "uses the admitted native source, not the transcript or another queued input: %s",
-      async (kind) => {
+      async (kind, expected) => {
         resetFollowupTurnTestState();
         const params = createOwnerIngress(
           "telegram-named-account",
@@ -459,6 +461,7 @@ describe("runPreparedReply media-only handling", () => {
         setRuntimeConfigSnapshot(cfg);
         let live = true;
         bindOwnerIngress(params, "telegram", "telegram-named-account", () => live);
+        const audit = createChannelAdmissionAudit({ enabled: true });
         const sources: FollowupRun[] = [];
         const observed: boolean[] = [];
         let error: unknown;
@@ -468,6 +471,7 @@ describe("runPreparedReply media-only handling", () => {
           for (let i = 0; i < count; i++) {
             const item = {
               ...followupRun,
+              userTurnTranscriptRecorder: undefined,
               controllerInput: undefined,
               controllerClaim: undefined,
               turnAdoptionLifecycle: undefined,
@@ -477,10 +481,18 @@ describe("runPreparedReply media-only handling", () => {
             if (kind === "no-source" || (kind === "mixed-batch" && i === 1)) {
               item.operatorAuthority = undefined;
             }
+            if (kind === "mixed-people-batch") {
+              item.channelAdmissionEvidence = createChannelParticipantAdmissionEvidence({
+                audit,
+                channelId: "telegram",
+                accountId: "work",
+                participantId: String(i),
+              });
+            }
             if (kind === "different-source") {
               item.operatorAuthority = runFixtures.createTestOperatorAuthority({
-                profileId: "another",
-                scopes: ["operator.admin"],
+                ...expectDefined(followupRun.operatorAuthority, "native owner"),
+                source: {},
               });
             }
             expect(
@@ -515,11 +527,10 @@ describe("runPreparedReply media-only handling", () => {
           }
           scheduleFollowupDrain(key, async (q) => {
             try {
-              await executeQueuedFollowupTurnForTest(q, {
-                runId: "queued-" + observed.length,
-                admit: false,
-                opts: kind === "foreign-defaults" ? { runId: "other-run" } : undefined,
-              });
+              await executeQueuedFollowupTurnForTest(
+                q,
+                kind === "foreign-defaults" ? { runId: "other-run" } : undefined,
+              );
             } catch (e) {
               error = e;
             }
@@ -530,18 +541,17 @@ describe("runPreparedReply media-only handling", () => {
             ),
           );
           await vi.waitFor(() => expect(getExistingFollowupQueue(key)).toBeUndefined());
-          expect(error).toBeUndefined();
-          expect(observed).toEqual(
-            kind === "mixed-batch"
-              ? [true, false]
-              : kind === "overflow" || (mode === "followup" && kind === "same-batch")
-                ? [true, true]
-                : [!["revoked", "no-source", "different-source"].includes(kind)],
+          expect(error).toEqual(
+            kind === "revoked"
+              ? new Error("Original channel-owner authority is no longer current.")
+              : undefined,
           );
+          expect(observed).toEqual(expected);
           if (cap) {
             expect(cap.active).toBe(false);
           }
         } finally {
+          audit.close();
           clearFollowupQueue(key, "reset");
           clearRuntimeConfigSnapshot();
         }

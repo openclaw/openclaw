@@ -526,7 +526,12 @@ async function createGatewaySessionInScope(
       spawnToolPolicy &&
       !spawnToolPolicy.completionOwnerSessionKey &&
       creation.requesterSessionKey === canonicalParentSessionKey
-        ? childRoleAssignment(operatorAuthority, canonicalParentSessionKey, agentId)
+        ? childRoleAssignment(
+            operatorAuthority,
+            canonicalParentSessionKey,
+            agentId,
+            ownerAssignment?.assignedBy,
+          )
         : undefined) ?? ownerAssignment;
     const targetRead = await readSessionCreateTarget(
       { ...params, commitGuard },

@@ -36,17 +36,17 @@ export function recoveryFixture(
   });
 }
 
-export function pairedOperator(): PairedDevice {
+export function pairedOperator(scopes = ["operator.admin"]): PairedDevice {
   return {
     deviceId: "recovery-device",
     publicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     roles: ["operator"],
-    approvedScopes: ["operator.admin"],
+    approvedScopes: scopes,
     tokens: {
       operator: {
         token: "fixture-device-token",
         role: "operator",
-        scopes: ["operator.admin"],
+        scopes,
         createdAtMs: 1,
       },
     },

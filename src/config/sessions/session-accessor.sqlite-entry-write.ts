@@ -62,6 +62,7 @@ import {
   validateCanonicalSessionRow,
 } from "./session-canonical-row.js";
 import { normalizeSessionEntryTimestamp } from "./session-entry-json.js";
+import { sessionOwnerAttribution } from "./session-entry-provenance.js";
 import {
   splitSessionEntrySnapshots,
   writeSessionEntrySnapshots,
@@ -149,7 +150,7 @@ function prepareSessionEntryWrite(
   const previousOwner = canonicalPreviousEntry?.owner;
   const owner =
     retireSource && previousOwner?.sourceProfileId
-      ? { actor: previousOwner.actor, assignedAt: previousOwner.assignedAt }
+      ? sessionOwnerAttribution(previousOwner)
       : previousOwner;
   normalizedEntry = { ...normalizedEntry, legacySourceProfileId: legacy };
   const canonicalPreviousRow =

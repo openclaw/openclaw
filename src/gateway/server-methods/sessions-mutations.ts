@@ -13,7 +13,10 @@ import {
   validateSessionsResetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
-import { readRoleHandoffSource } from "../../agents/admitted-run-context.js";
+import {
+  readAuthenticatedHumanSource,
+  readRoleHandoffSource,
+} from "../../agents/admitted-run-context.js";
 import { listAgentIds } from "../../agents/agent-scope-config.js";
 import { resolveRequesterSpawnTargetPolicy } from "../../agents/subagents/spawn/subagent-target-policy.js";
 import { updateSessionProfileInvolvementAsync } from "../../config/sessions/session-accessor.js";
@@ -372,7 +375,8 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
   "sessions.assignOwner": defineValidatedGatewayHandler(
     "sessions.assignOwner",
     validateSessionsAssignOwnerParams,
-    async ({ params, respond, context, client, signal, sessionMutationAuthorization }) => {
+    async (request) => {
+      const { params, respond, context, client, signal, sessionMutationAuthorization } = request;
       const key = requireSessionKey(params.key, respond);
       if (!key) {
         return;
@@ -388,7 +392,10 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
           ? normalizeOptionalString(client.internal.agentToolCaller?.agentId)
           : undefined;
       const trustedAgentId = runtimeAgentId ?? agentToolCallerId;
-      if (!trustedAgentId && !gatewayClientSessionCreator(client)) {
+      const assignedBy = trustedAgentId
+        ? { type: "agent" as const, id: trustedAgentId }
+        : gatewayClientSessionCreator(client);
+      if (!assignedBy) {
         respondError(
           respond,
           ErrorCodes.FORBIDDEN,
@@ -446,16 +453,22 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
           return;
         }
         const owner = { type: projectedOwner.type, id: projectedOwner.id };
+        const direct =
+          owner.type === "agent" &&
+          !trustedAgentId &&
+          !sessionMutationAuthorization?.participationCeiling &&
+          resolveAuthenticatedGatewayOperatorProfileId(client)
+            ? await prepareGatewayOperatorRunAuthority(request)
+            : undefined;
+        using _ = direct && { [Symbol.dispose]: direct.release };
         const sourceProfileId =
-          owner.type !== "agent"
-            ? undefined
-            : !trustedAgentId
-              ? resolveAuthenticatedGatewayOperatorProfileId(client)
-              : readRoleHandoffSource(
-                  client?.internal?.operatorRunAuthority,
-                  client?.internal?.agentRuntimeIdentity?.sessionKey ??
-                    client?.internal?.agentToolCaller?.sessionKey,
-                );
+          owner.type === "agent" && trustedAgentId
+            ? readRoleHandoffSource(
+                client?.internal?.operatorRunAuthority,
+                client?.internal?.agentRuntimeIdentity?.sessionKey ??
+                  client?.internal?.agentToolCaller?.sessionKey,
+              )
+            : readAuthenticatedHumanSource(direct?.authority);
         if (
           sourceProfileId &&
           trustedAgentId &&
@@ -478,6 +491,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         const expectedSessionId = target.entry.sessionId;
         const assertCurrent = () => {
           signal?.throwIfAborted();
+          direct?.authority.signal?.throwIfAborted();
           sessionMutationAuthorization?.assertCurrent();
           const currentCfg = context.getRuntimeConfig();
           const current = facts.readCurrent(currentCfg).target;
@@ -527,6 +541,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
               { agentId: target.agentId, sessionKey: target.storeKey, storePath: target.storePath },
               {
                 owner,
+                assignedBy: { type: assignedBy.type, id: assignedBy.id },
                 sourceProfileId,
                 // Re-assigning the current owner keeps when they became owner; spawned
                 // children compare it with their creation to detect a re-owned parent.

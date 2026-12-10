@@ -457,9 +457,12 @@ it.each([
     const entry = loadSessionEntry({ agentId: "main", sessionKey: OTHER_KEY });
     expect(entry).toMatchObject({
       sessionId: OTHER_ID,
-      owner: { actor: { type: "human", id: member().id } },
+      owner: {
+        actor: { type: "human", id: member().id },
+        assignedBy: { type: "agent", id: "main" },
+      },
     });
-    expect(entry?.owner).not.toHaveProperty("assignedBy");
+    expect(entry?.owner).not.toHaveProperty("sourceProfileId");
   },
 );
 

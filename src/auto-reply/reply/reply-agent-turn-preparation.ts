@@ -93,9 +93,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
       } as const;
     }
     const sources = mailboxClaim?.sources ?? [params.queued];
-    const authoritySource = sources.find(
+    const authoritySource = sources.findLast(
       (source) => source.operatorAuthority === operatorAuthority,
     );
+    const usesSourceRun = authoritySource?.run === params.queued.run;
     for (const source of sources) {
       const context = getInProcessGatewayRequestContext(params.defaults.resolveGatewayContext) ?? {
         getRuntimeConfig:
@@ -105,6 +106,9 @@ export async function prepareReplyAgentTurn<TConfigured>(
           getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
       };
       await prepareFollowupRunOperatorAuthority(source, context);
+    }
+    if (usesSourceRun && authoritySource) {
+      params.queued.run = authoritySource.run;
     }
     operatorAuthority = authoritySource?.operatorAuthority ?? params.queued.operatorAuthority;
     params.queued.operatorAuthority = operatorAuthority;

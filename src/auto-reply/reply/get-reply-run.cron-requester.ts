@@ -75,22 +75,28 @@ export function resolveReplyCronChannelRequester(
   });
 }
 
+export function getNativeCronManagementOwner(
+  context: object,
+  source?: AdmittedRunOperatorAuthority,
+): ReturnType<typeof getCommandOwnerAuthority> {
+  const owner = getCommandOwnerAuthority(context);
+  return source?.channelOwner &&
+    source.grant.automations === "manage" &&
+    !source.roleSessionKey &&
+    !source.participationCeiling &&
+    owner?.operatorAuthority === source
+    ? owner
+    : undefined;
+}
+
 export function admitNativeOwnerCron(
   runId: string,
   context: object,
   source?: AdmittedRunOperatorAuthority,
 ) {
-  const owner = getCommandOwnerAuthority(context);
-  const subject = source?.channelOwner;
-  if (
-    !source ||
-    !subject ||
-    source.grant.automations !== "manage" ||
-    source.roleSessionKey ||
-    source.participationCeiling ||
-    source !== owner?.operatorAuthority ||
-    !owner.isCurrent()
-  ) {
+  const owner = getNativeCronManagementOwner(context, source);
+  const subject = owner?.operatorAuthority?.channelOwner;
+  if (!subject || !owner.isCurrent()) {
     return undefined;
   }
   const requester = normalizeCronAuthenticatedChannelRequester({

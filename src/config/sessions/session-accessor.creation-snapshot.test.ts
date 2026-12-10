@@ -42,6 +42,7 @@ function fixture(sessionKey = "agent:main:target") {
     addMembers: () => {
       assignSessionOwner(scope, {
         owner: { type: "human", id: "owner" },
+        assignedBy: { type: "system", id: "fixture" },
         assignedAt: 1,
       });
       recordSessionParticipant(scope, { identity: { type: "agent", id: "peer" }, promptedAt: 1 });

@@ -445,6 +445,7 @@ describe("doctor transcript owner repair", () => {
         { ...scope(), sessionKey: canonicalKey },
         {
           owner: { type: "human", id: "profile-stale" },
+          assignedBy: { type: "human", id: "profile-stale-assigner" },
           assignedAt: 10,
         },
       );
@@ -453,6 +454,7 @@ describe("doctor transcript owner repair", () => {
         { ...scope(), sessionKey: winnerKey },
         {
           owner: { type: "human", id: "profile-winner" },
+          assignedBy: { type: "agent", id: "research" },
           assignedAt: 1234,
         },
       );

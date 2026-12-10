@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type { TestContext } from "vitest";
+import { completionConfig } from "../../agents/bash-tools.lifecycle.test-support.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import {
   applyEmbeddedAttemptToolsAllow,
@@ -18,21 +19,12 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { createReplyAgentDefaults } from "./get-reply-config.test-support.js";
 
 export async function configureEventState(
   state: OpenClawTestState,
   overrides: Partial<OpenClawConfig> = {},
 ) {
-  const config: OpenClawConfig = {
-    agents: {
-      entries: { main: { workspace: state.workspaceDir } },
-      defaults: createReplyAgentDefaults(state.workspaceDir),
-    },
-    plugins: { enabled: false },
-    skills: { load: { watch: false } },
-    ...overrides,
-  };
+  const config = { ...completionConfig(state.workspaceDir), ...overrides };
   setRuntimeConfigSnapshot(config);
   await state.writeConfig(config);
   openOpenClawStateDatabase();

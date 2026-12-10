@@ -13,6 +13,7 @@ export type SessionMetadataExpectedEntry = SessionSharingExpectedEntry &
   Pick<SessionEntry, "lifecycleRevision">;
 export type SessionOwnerAssignParams = {
   owner: SessionActor & { id: string };
+  assignedBy: SessionActor & { id: string };
   assignedAt?: number;
   sourceProfileId?: string;
   expectedSessionId?: string;

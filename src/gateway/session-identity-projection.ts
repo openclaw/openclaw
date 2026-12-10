@@ -287,8 +287,10 @@ export function projectSessionOwner(
   if (!actor) {
     return undefined;
   }
+  const assignedBy = projectSessionActor(persisted?.assignedBy, identities, cfg);
   return {
     actor,
+    ...(assignedBy ? { assignedBy } : {}),
     ...(persisted?.assignedAt !== undefined ? { assignedAt: persisted.assignedAt } : {}),
   };
 }

@@ -382,6 +382,7 @@ describe("restored process exit after a restart", () => {
         await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
         assignSessionOwner(exec.target, {
           owner: { type: "agent", id: exec.target.agentId },
+          assignedBy: { type: "system", id: "fixture" },
           sourceProfileId: sessionOwner,
           expectedSessionId: exec.target.sessionId,
         });

@@ -72,6 +72,7 @@ const it = baseIt.extend<{ state: OpenClawTestState }>({
 function ownerAssignment(id: string, assignedAt = 1) {
   return {
     actor: { type: "human" as const, id },
+    assignedBy: { type: "system" as const, id: "fixture" },
     assignedAt,
   };
 }

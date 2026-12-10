@@ -24,7 +24,10 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
-import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
+import {
+  preserveSessionAssigner,
+  type SessionOwnerAssignment,
+} from "./session-entry-provenance.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import type {
   SessionMetadataExpectedEntry,
@@ -57,21 +60,23 @@ export function sessionMetadataExpectedEntryMatches(
 export function replaceSessionOwnerInTransaction(
   database: OpenClawAgentDatabase,
   sessionKey: string,
-  owner: SessionOwnerAssignment | undefined,
+  proposed: SessionOwnerAssignment | undefined,
   postimages?: SessionEntryWritePostimages,
   expectedSessionId?: string,
 ): boolean {
   if (!hasSqliteSessionOwnerColumns(database.db)) {
-    if (!owner?.actor.id) {
+    if (!proposed?.actor.id) {
       return false;
     }
     for (const { columnName, dataType, tableName } of SESSION_OWNER_COLUMN_DEFINITIONS) {
       ensureColumn(database.db, tableName, `${columnName} ${dataType}`);
     }
   }
-  const current = owner?.sourceProfileId
-    ? readExactSessionEntryRow(database, sessionKey, "list")?.entry
-    : undefined;
+  const current =
+    proposed && (proposed.sourceProfileId || !proposed.assignedBy)
+      ? readExactSessionEntryRow(database, sessionKey, "list")?.entry
+      : undefined;
+  const owner = proposed && preserveSessionAssigner(proposed, current?.owner);
   let updated: { current_session_id: string; metadata_json: string } | undefined;
   const writeGeneration = trackSessionEntryCacheWrite(database, () =>
     withSqliteDatabaseWriteScope(database.db, [sessionKey], () => {
@@ -80,8 +85,8 @@ export function replaceSessionOwnerInTransaction(
         .set({
           owner_actor_type: owner?.actor.type ?? null,
           owner_actor_id: owner?.actor.id ?? null,
-          owner_assigned_by_type: null,
-          owner_assigned_by_id: null,
+          owner_assigned_by_type: owner?.assignedBy?.type ?? null,
+          owner_assigned_by_id: owner?.assignedBy?.id ?? null,
           authority_source:
             current && current.archivedAt === undefined && owner?.sourceProfileId
               ? assignmentSourcePrefix(current, owner.actor) + owner.sourceProfileId
@@ -142,6 +147,7 @@ export function assignSessionOwner(
   const options = toDatabaseOptions(resolved);
   const owner: SessionOwnerAssignment = {
     actor: params.owner,
+    assignedBy: params.assignedBy,
     ...(params.sourceProfileId ? { sourceProfileId: params.sourceProfileId } : {}),
     assignedAt: params.assignedAt ?? Date.now(),
   };

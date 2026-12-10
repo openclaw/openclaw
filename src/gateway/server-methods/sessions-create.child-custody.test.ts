@@ -151,7 +151,7 @@ async function createHostedChildFixture({
     }
     assignSessionOwner(
       { agentId: "main", sessionKey, storePath },
-      { owner: { type: "human", id } },
+      { owner: { type: "human", id }, assignedBy: { type: "system", id: "fixture" } },
     );
   }
   const releaseDispatch = createDeferred();
@@ -535,45 +535,24 @@ describe("hosted creation transfers accepted child input", () => {
     expect(fixture.provider).not.toHaveBeenCalled();
   });
 
-  it("does not restore the owner's authority on a plugin wake after a supervised one-shot finishes", async () => {
-    await using f = await createHostedChildFixture({ ownerChat: true, oneShot: true });
-    await f.send();
-    await f.finish();
-    f.closeParent();
-    const target = f.scope();
-    const entry = expectDefined(loadSessionEntry(target), "retained completed child");
-    expect(entry.owner?.sourceProfileId).toBeUndefined();
-    const prepare = vi.fn(async () => {});
-    expect(
-      await prepareSessionSystemTurnAuthority({
-        ...target,
-        context: f.context,
-        pluginInput: {
-          ...target,
-          lifecycleRevision: entry.lifecycleRevision,
-          senderId: "supplier",
-          prepare,
-        },
-      }),
-    ).toBeUndefined();
-    expect(prepare).toHaveBeenCalledOnce();
-  });
-
-  it.each(["human", "role", "system"] as const)(
-    "opens a procurement case under its admitted %s source without assigning its parent",
+  it.each(["human", "role", "system", "one-shot"] as const)(
+    "limits the post-completion procurement wake to a durable %s delegation",
     async (source) => {
       await using fixture = await createHostedChildFixture({
         roleWork: source === "role",
         system: source === "system",
-        ownerChat: source === "human",
+        ownerChat: source === "human" || source === "one-shot",
+        oneShot: source === "one-shot",
       });
       const accepted = await fixture.send();
+      expect(accepted.entry.owner?.assignedBy).toMatchObject({ type: "agent", id: "main" });
       expect(accepted.entry.owner).not.toHaveProperty("sourceProfileId");
       await fixture.finish();
       fixture.closeParent();
       const target = fixture.scope();
       const entry = expectDefined(loadSessionEntry(target), "committed case");
-      const expected = source === "system" ? undefined : fixture.profileId;
+      const expected = source === "human" || source === "role" ? fixture.profileId : undefined;
+      const prepare = vi.fn(async () => {});
       expect(entry.owner?.sourceProfileId).toBe(expected);
       const wake = () =>
         prepareSessionSystemTurnAuthority({
@@ -583,7 +562,7 @@ describe("hosted creation transfers accepted child input", () => {
             ...target,
             lifecycleRevision: entry.lifecycleRevision,
             senderId: "supplier",
-            prepare: async () => {},
+            prepare,
           },
         });
       if (expected) {
@@ -603,12 +582,10 @@ describe("hosted creation transfers accepted child input", () => {
         },
       });
       const next = await wake();
-      try {
-        expect(next?.authority.profileId).toBe(expected);
-        expect(next?.authority.scopes).toEqual(expected ? ["operator.write"] : undefined);
-      } finally {
-        next?.release();
-      }
+      using _ = { [Symbol.dispose]: () => next?.release() };
+      expect(next?.authority.profileId).toBe(expected);
+      expect(next?.authority.scopes).toEqual(expected ? ["operator.write"] : undefined);
+      expect(prepare).toHaveBeenCalledTimes(expected ? 2 : 1);
       expect(loadSessionEntry(fixture.parentScope)?.owner?.sourceProfileId).toBeUndefined();
     },
   );
@@ -636,6 +613,7 @@ describe("hosted creation transfers accepted child input", () => {
     expect(accepted.runStarted).toBe(true);
     expect(loadSessionEntry(fixture.scope())?.owner).toMatchObject({
       actor: { type: "human", id: fixture.profileId },
+      assignedBy: { type: "agent", id: "main" },
     });
     expect(accepted.entry).not.toHaveProperty("inheritedGitContributorProfileIds");
     expect(fixture.provider).not.toHaveBeenCalled();

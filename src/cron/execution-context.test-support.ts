@@ -1,3 +1,4 @@
+import { makeCronJob } from "./delivery.test-helpers.js";
 import type { CronStoredJob } from "./types.js";
 
 export function createTestCronOperatorSource(ownerSessionKey: string) {
@@ -34,20 +35,16 @@ export function createTestCronOperatorSource(ownerSessionKey: string) {
 
 export function scheduledTestJob(overrides: Partial<CronStoredJob>): CronStoredJob {
   return {
-    id: "job-1",
+    ...makeCronJob({}),
     agentId: "main",
     name: "Scheduled tools",
-    enabled: true,
     createdAtMs: 0,
     updatedAtMs: 0,
-    schedule: { kind: "every", everyMs: 60000 },
-    sessionTarget: "isolated",
     wakeMode: "now",
     payload: { kind: "agentTurn", message: "work" },
     delivery: { mode: "none" },
-    state: {},
     ...overrides,
-  } as CronStoredJob;
+  };
 }
 
 export async function admitScheduledTestRun(

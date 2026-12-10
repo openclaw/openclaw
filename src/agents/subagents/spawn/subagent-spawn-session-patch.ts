@@ -379,6 +379,7 @@ export async function createInitialSubagentSession(input: {
                   params.operatorAuthority,
                   params.requesterInternalKey,
                   params.targetAgentId,
+                  { type: "agent", id: params.requesterAgentId },
                 );
               if (!owner) {
                 return upsertSessionEntryCore(scope, patch, sessionEntryCommitGuardOptions(guard));

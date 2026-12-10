@@ -12,6 +12,7 @@ import type {
 } from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   hasSqliteSessionOwnerColumns,
+  sessionOwnerColumns,
   readSqliteSessionOwnerFields,
 } from "./session-accessor.sqlite-owner-projection.js";
 import {
@@ -79,9 +80,7 @@ export function readSessionEntrySideMetadata(
     getNodeSqliteKysely<SessionEntryCacheTables>(database.db)
       .selectFrom("session_nodes")
       .select("authority_source")
-      .$if(hasSqliteSessionOwnerColumns(database.db), (q) =>
-        q.select(["owner_actor_type", "owner_actor_id", "owner_assigned_at"]),
-      )
+      .$if(hasSqliteSessionOwnerColumns(database.db), (q) => q.select(sessionOwnerColumns))
       .where("session_key", "=", sessionKey),
   ).rows[0];
   return {

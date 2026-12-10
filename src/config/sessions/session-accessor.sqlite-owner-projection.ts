@@ -21,6 +21,9 @@ import type { SessionEntry } from "./types.js";
 
 export type { SqliteSessionOwnerRow } from "./session-entry-storage.types.js";
 
+export const sessionOwnerColumns = SESSION_OWNER_COLUMN_DEFINITIONS.map(
+  ({ columnName }) => `session_nodes.${columnName}` as const,
+);
 const ownerColumnAvailability = new WeakMap<SqliteSchemaFacts, boolean>();
 const rawOwnerColumnRead = createSqliteQueryCache((database) =>
   prepareSqliteQuerySync(database, () =>
@@ -47,6 +50,7 @@ export function assignmentSourcePrefix(
 
 export function readSqliteSessionOwnerFields(row: SqliteSessionOwnerRow, entry?: SessionEntry) {
   const actor = actorFromColumns(row.owner_actor_type, row.owner_actor_id);
+  const assignedBy = actorFromColumns(row.owner_assigned_by_type, row.owner_assigned_by_id);
   const creator = entry?.createdActor;
   const legacySourceProfileId =
     row.authority_source === null
@@ -72,6 +76,7 @@ export function readSqliteSessionOwnerFields(row: SqliteSessionOwnerRow, entry?:
       ? {
           owner: {
             actor,
+            ...(assignedBy ? { assignedBy } : {}),
             ...(sourceProfileId ? { sourceProfileId } : {}),
             ...(assignedAt !== undefined ? { assignedAt } : {}),
           },

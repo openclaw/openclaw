@@ -34,7 +34,8 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
+import { pairedOperator, recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayMethodInProcess } from "../server-plugins.js";
 import { isSessionPermissionChangePending } from "../session-permission-change.js";
 import {
@@ -105,6 +106,7 @@ function handoffConfig(): OpenClawConfig {
 const mainAgent = () => ({ type: "agent", id: "main" }) as const;
 const researchAgent = () => ({ type: "agent", id: "research" }) as const;
 const creator = { type: "human", source: "profile", id: "profile-creator" } as const;
+const viewer = { type: "human", id: "profile-viewer" } as const;
 const toolCaller = { agentId: "main", sessionKey: "agent:main:discord:direct:colin" };
 type MutationState = Parameters<Parameters<ReturnType<typeof setupSessionMutationState>>[0]>[0];
 type CatalogSnapshot = Awaited<
@@ -736,31 +738,8 @@ describe("sessions.assignOwner", () => {
       }),
   );
 
-  it("keeps the assignment time when the current owner is assigned again", () =>
-    withSessionMutationState(async (state) => {
-      const sessionKey = "agent:main:same-owner";
-      await seedEntry(state.env, sessionKey, {
-        sessionId: "session-same-owner",
-        visibility: "shared",
-        createdActor: creator,
-      });
-      await invoke({ key: sessionKey, owner: researchAgent() });
-      const assignedAt = readEntry(state.env, sessionKey)?.owner?.assignedAt;
-      expect(assignedAt).toEqual(expect.any(Number));
-      // Hold the clock past the first assignment so a refreshed time would differ.
-      vi.useFakeTimers({ toFake: ["Date"] });
-      try {
-        vi.setSystemTime(assignedAt! + 60_000);
-        const again = await invoke({ key: sessionKey, owner: researchAgent() });
-        expectOwnerResponse(again.responses, { actor: researchAgent(), assignedAt });
-        expect(readEntry(state.env, sessionKey)?.owner?.assignedAt).toBe(assignedAt);
-      } finally {
-        vi.useRealTimers();
-      }
-    }));
-
   it("re-admits one IT to Infra handoff through promotion, demotion and archive", () =>
-    withSessionMutationState(async ({ env }) => {
+    withSessionMutationState(async ({ env, stateDir }) => {
       const cfg: OpenClawConfig = {
         agents: {
           entries: {
@@ -780,24 +759,36 @@ describe("sessions.assignOwner", () => {
         },
       };
       const profile = ensureProfileForEmail("role-source@example.test").id;
+      const ownerId = ensureGatewayOwnerProfile(null).id;
       const area = { agentId: "main", sessionKey: "agent:main:it-area" };
       const ticket = { agentId: "research", sessionKey: "agent:research:infra-ticket" };
       const initial = {
         sessionId: "case-id",
         lifecycleRevision: "initial",
         visibility: "shared",
-        createdActor: creator,
+        createdActor: { ...creator, id: ownerId },
       } as const;
+      const scopes = ["operator.write"];
+      const { client: restricted } = await recoveryFixture(stateDir, ownerId, {
+        config: cfg,
+        device: pairedOperator(scopes),
+        scopes,
+      });
+      restricted.internal = { ...restricted.internal, operatorRoleActor: { kind: "system" } };
       for (const target of [area, ticket]) {
         await upsertSessionEntryCore({ ...target, env }, initial);
       }
       const assign = async (target: typeof area, caller: GatewayClient) => {
         const actor = { type: "agent", id: target.agentId };
-        expectOwnerResponse(
-          (await invoke({ key: target.sessionKey, owner: actor }, caller, cfg)).responses,
-          { actor },
-        );
-        return (await readSessionEntryReadOnlyInWorker({ ...target, env }))?.owner?.sourceProfileId;
+        const result = await invoke({ key: target.sessionKey, owner: actor }, caller, cfg);
+        expect(result.authorization.error).toBeNull();
+        const assignedBy = caller.internal?.agentToolCaller
+          ? mainAgent()
+          : { type: "human", id: caller.authenticatedUserProfile?.profileId };
+        expectOwnerResponse(result.responses, { actor, assignedBy });
+        const stored = (await readSessionEntryReadOnlyInWorker({ ...target, env }))?.owner;
+        expect(stored?.assignedBy).toEqual(assignedBy);
+        return stored?.sourceProfileId;
       };
       const wake = (target: typeof area, bound = true) =>
         prepareSessionSystemTurnAuthority({
@@ -808,6 +799,8 @@ describe("sessions.assignOwner", () => {
             ? { ...target, ...initial, senderId: "contractor", prepare: async () => {} }
             : null,
         });
+      expect(await assign(area, restricted)).toBeUndefined();
+      await expect(wake(area)).resolves.toBeUndefined();
       for (const [id, authenticatedOperator] of [
         [profile, false],
         [ensureProfileForEmail("first-owner@example.test").id, true],
@@ -815,7 +808,7 @@ describe("sessions.assignOwner", () => {
       ] as const) {
         const caller = client(id);
         if (authenticatedOperator) {
-          caller.internal = { authenticatedOperator };
+          caller.internal = { authenticatedOperator, operatorAccessAuthority: null };
         }
         expect(await assign(area, caller)).toBe(authenticatedOperator ? id : undefined);
       }
@@ -892,11 +885,11 @@ describe("sessions.assignOwner", () => {
       ).resolves.toMatchObject({
         ok: true,
         key: sessionKey,
-        owner: { actor: nextOwner() },
+        owner: { actor: nextOwner(), assignedBy: mainAgent() },
       });
 
       expect(readEntry(state.env, sessionKey)).toMatchObject({
-        owner: { actor: nextOwner() },
+        owner: { actor: nextOwner(), assignedBy: mainAgent() },
         createdVia: "spawn",
         createdActor: mainAgent(),
         createdAt: 1,
@@ -916,13 +909,14 @@ describe("sessions.assignOwner", () => {
           createdActor: creator,
         });
         const cfg = handoffConfig();
-        vi.spyOn(Date, "now").mockReturnValue(4242);
+        const clock = vi.spyOn(Date, "now").mockReturnValue(4242);
 
         const result = await invoke({ key: sessionKey, owner: researchAgent() });
 
         expect(result.authorization.error).toBeNull();
         const assignedOwner = {
           actor: researchAgent(),
+          assignedBy: viewer,
           assignedAt: 4242,
         };
         expectOwnerResponse(
@@ -934,14 +928,23 @@ describe("sessions.assignOwner", () => {
           { ok: true, key: sessionKey },
         );
         expect(readEntry(state.env, sessionKey)?.owner).toEqual(assignedOwner);
+        clock.mockReturnValue(4842);
+        const repeated = await invoke({ key: sessionKey, owner: researchAgent() });
+        expectOwnerResponse(repeated.responses, assignedOwner);
+        expect(readEntry(state.env, sessionKey)?.owner).toEqual(assignedOwner);
         const durableOwner = ensureProfileForEmail(`next-owner-${caseNumber}@example.test`);
         using _ = {
           [Symbol.dispose]: (await prepareUserProfileCatalog({ env: state.env })).release,
         };
         const nextOwner = () => ({ type: "human", id: durableOwner.id }) as const;
-        const reassigned = await invoke({ key: sessionKey, owner: nextOwner() });
-        expectOwnerResponse(reassigned.responses, { actor: nextOwner() });
-        expect(readEntry(state.env, sessionKey)?.owner?.actor).toEqual(nextOwner());
+        const assignedBy = { type: "human", id: "profile-second-caller" } as const;
+        const reassigned = await invoke(
+          { key: sessionKey, owner: nextOwner() },
+          client(assignedBy.id),
+        );
+        const expected = { actor: nextOwner(), assignedBy };
+        expectOwnerResponse(reassigned.responses, expected);
+        expect(readEntry(state.env, sessionKey)?.owner).toMatchObject(expected);
 
         const target = await resolveSessionSharingTargetAsync({ cfg, sessionKey, agentId: "main" });
         if (!target) {

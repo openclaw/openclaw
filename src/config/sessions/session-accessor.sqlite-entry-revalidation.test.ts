@@ -79,6 +79,7 @@ const agent = (id: string) => ({ type: "agent" as const, id });
 const assignOwner = (id: string, assignedAt: number) =>
   assignSessionOwner(scope, {
     owner: agent(id),
+    assignedBy: { type: "human", id: "assigner" },
     assignedAt,
   });
 const participant = (id: string, promptedAt: number) =>

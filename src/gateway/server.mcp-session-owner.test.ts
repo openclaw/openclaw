@@ -46,7 +46,7 @@ it("assigns and reads back a created session through admitted non-owner Discord 
     const readSession = (key = targetKey) => loadSessionEntry({ agentId, sessionKey: key });
     const expectOwner = (id: string, key = targetKey) =>
       expect(readSession(key)).toMatchObject({
-        owner: { actor: { type: "human", id } },
+        owner: { actor: { type: "human", id }, assignedBy: actor },
         createdActor: actor,
         visibility: "shared",
       });

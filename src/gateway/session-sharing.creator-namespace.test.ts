@@ -73,6 +73,7 @@ describe("creator namespace authorization", () => {
           { agentId: "main", sessionKey },
           {
             owner: { type: "human", id: profile.id },
+            assignedBy: { type: "human", id: profile.id },
           },
         );
         const target = await sharingTarget(cfg, sessionKey);
@@ -128,6 +129,7 @@ describe("creator namespace authorization", () => {
           { agentId: "main", sessionKey },
           {
             owner: { type: "human", id: assignee!.id },
+            assignedBy: { type: "human", id: causal!.id },
           },
         );
         const target = await sharingTarget(cfg, sessionKey);

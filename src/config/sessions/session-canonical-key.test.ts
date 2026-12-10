@@ -257,6 +257,7 @@ it("decodes cold list metadata once and preserves projected values with a retain
   });
   assignSessionOwner(scope, {
     owner: { type: "agent", id: "column-owner" },
+    assignedBy: { type: "agent", id: "assigner" },
     assignedAt: 2,
   });
   recordSessionParticipant(scope, {
@@ -281,6 +282,7 @@ it("decodes cold list metadata once and preserves projected values with a retain
       sessionId: "cold-key",
       owner: {
         actor: { type: "agent", id: "column-owner" },
+        assignedBy: { type: "agent", id: "assigner" },
         assignedAt: 2,
       },
       participants: [{ identity: { type: "profile", id: "participant" } }],

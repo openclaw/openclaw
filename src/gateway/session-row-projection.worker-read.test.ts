@@ -609,6 +609,7 @@ it.each([
         expect(
           assignSessionOwner(scope, {
             owner: { type: "agent", id: "main" },
+            assignedBy: { type: "system", id: "test" },
             assignedAt: 3,
           }),
         ).not.toBeNull();

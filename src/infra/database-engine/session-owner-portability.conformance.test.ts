@@ -39,12 +39,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
           });
           const assignment = {
             actor: { type: "agent", id: "research" },
+            assignedBy: { type: "agent", id: "triage" },
             sourceProfileId: "synthetic-creator",
             assignedAt: 200,
           } as const;
           expect(
             assignSessionOwner(scope, {
               owner: assignment.actor,
+              assignedBy: assignment.assignedBy,
               sourceProfileId: assignment.sourceProfileId,
               assignedAt: assignment.assignedAt,
               expectedSessionId: "portable-owner",
@@ -63,14 +65,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
             authority_source:
               JSON.stringify(["portable-owner", "owner-revision", "agent", "research"]) +
               ":synthetic-creator",
-            owner_assigned_by_type: null,
-            owner_assigned_by_id: null,
+            owner_assigned_by_type: "agent",
+            owner_assigned_by_id: "triage",
             owner_assigned_at: 200,
           });
           const before = persisted();
           expect(() =>
             assignSessionOwner(scope, {
               owner: { type: "agent", id: "stale-replacement" },
+              assignedBy: assignment.assignedBy,
               sourceProfileId: assignment.sourceProfileId,
               expectedSessionId: "replaced-session",
             }),

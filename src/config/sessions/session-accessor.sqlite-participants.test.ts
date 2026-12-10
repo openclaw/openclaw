@@ -421,6 +421,7 @@ describe("SQLite session participants", () => {
         expect(
           assignSessionOwner(scope, {
             owner: { type: "agent", id: "assigned" },
+            assignedBy: { type: "agent", id: "main" },
             assignedAt: 20,
           }),
         ).toMatchObject({ actor: { type: "agent", id: "assigned" } });
