@@ -11,9 +11,57 @@ import { withSessionTranscriptReadSource } from "../config/sessions/session-tran
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { isCronSessionKey, isIncognitoSessionKey } from "../routing/session-key.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { readSessionListSelectionFacts } from "./session-list-target.js";
 
 export type ActivitySummaryTarget = { key: string; agentId: string };
+
+type PendingState = {
+  sessionId: string;
+  storePath: string;
+  lifecycleRevision?: string;
+  state: SessionActivitySummary["state"];
+};
+const pending = new Map<string, PendingState & { owner: symbol }>();
+export const activitySummaryScope = (target: ActivitySummaryTarget) =>
+  `${target.agentId}\0${target.key}`;
+export const sessionActivitySummaryOwnerIsCurrent = (
+  target: ActivitySummaryTarget,
+  owner: symbol,
+) => pending.get(activitySummaryScope(target))?.owner === owner;
+export function setSessionActivitySummaryState(
+  target: ActivitySummaryTarget,
+  owner: symbol,
+  value?: PendingState,
+  force = false,
+): boolean {
+  const key = activitySummaryScope(target);
+  const existing = pending.get(key);
+  if (value) {
+    if (
+      !force &&
+      existing?.owner === owner &&
+      existing.sessionId === value.sessionId &&
+      existing.storePath === value.storePath &&
+      existing.lifecycleRevision === value.lifecycleRevision &&
+      existing.state === value.state
+    ) {
+      return false;
+    }
+    pending.set(key, { ...value, owner });
+  } else if (existing?.owner === owner) {
+    pending.delete(key);
+  } else {
+    return false;
+  }
+  sessionChanges.emit({
+    sessionKey: target.key,
+    agentId: target.agentId,
+    scope: "runtime",
+    facts: { kind: "unchanged" },
+  });
+  return true;
+}
 
 export function isActivitySummaryEligible(key: string, entry: SessionEntry): boolean {
   return (

@@ -405,7 +405,7 @@ async function sendWithResult(params: {
 
 describe("message final optional metadata", () => {
   it.each(["embedded", "native", "worker"] as const)(
-    "delivers through %s validation while ignoring malformed recap metadata",
+    "delivers through %s validation with optional recap metadata",
     async (execution) => {
       await withOpenClawTestState(
         { layout: "state-only", prefix: "message-optional-recap-" },
@@ -422,10 +422,13 @@ describe("message final optional metadata", () => {
             config,
             currentChannelProvider: "slack",
             currentChannelId: "C123",
+            currentMessagingTarget: "channel:C123",
+            agentAccountId: "default",
             agentSessionKey: "agent:main:slack:group:C123",
           });
-          const invalidRecaps = [{ text: "not a string" }, ["not a string"], "x".repeat(451)];
-          for (const [index, activityRecap] of invalidRecaps.entries()) {
+          const validRecap = "Verified the repair. Approval remains pending.";
+          const recaps = [{ text: "not a string" }, ["not a string"], "x".repeat(451), validRecap];
+          for (const [index, activityRecap] of recaps.entries()) {
             mocks.dispatch.mockClear();
             sendText.mockClear();
             const args = {
@@ -470,14 +473,19 @@ describe("message final optional metadata", () => {
                 },
               });
             } else {
+              let workerRecap: string | undefined;
               const live = createWorkerLiveRuntime({
                 enqueuePreview: () => true,
-                emitTerminal: async () => {},
+                emitTerminal: async (event) => {
+                  if (event.kind === "lifecycle" && event.payload.phase === "finishing") {
+                    workerRecap = event.payload.activityRecap;
+                  }
+                },
               });
               result = await runWithToolExecutionValidation(call.id, validate, () =>
                 live.executeTool({
                   tool: wrapToolWithBeforeToolCallHook(tool),
-                  toolId: call.name,
+                  toolId: `openclaw:core:${call.name}`,
                   toolName: call.name,
                   source: "openclaw",
                   toolCallId: call.id,
@@ -485,6 +493,19 @@ describe("message final optional metadata", () => {
                   acceptResultBeforeProjection: async (value) => value,
                 }),
               );
+              live.handleSessionEvent({
+                type: "agent_end",
+                messages: [
+                  makeAssistantMessageFixture({
+                    stopReason: "stop",
+                    errorMessage: undefined,
+                    content: [{ type: "text", text: "NO_REPLY" }],
+                  }),
+                ],
+                willRetry: false,
+              });
+              await live.emitTerminal();
+              expect(workerRecap).toBe(activityRecap === validRecap ? validRecap : undefined);
             }
             expect(mocks.dispatch).toHaveBeenCalledOnce();
             expect(sendText).toHaveBeenCalledOnce();
@@ -494,9 +515,15 @@ describe("message final optional metadata", () => {
             expect(lastAction()?.params).toMatchObject({ message: "Visible final answer." });
             expect(lastAction()?.params).not.toHaveProperty("activityRecap");
             expect(result.details).toMatchObject({ messageDelivery: { status: "settled" } });
-            expect(isRecord(result.details) && result.details.messageDelivery).not.toHaveProperty(
-              "activityRecap",
-            );
+            if (activityRecap === validRecap) {
+              expect(isRecord(result.details) && result.details.messageDelivery).toMatchObject({
+                activityRecap: validRecap,
+              });
+            } else {
+              expect(isRecord(result.details) && result.details.messageDelivery).not.toHaveProperty(
+                "activityRecap",
+              );
+            }
             expect(args.activityRecap).toEqual(activityRecap);
           }
         },

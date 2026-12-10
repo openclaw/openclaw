@@ -1,5 +1,6 @@
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { normalizeActivityRecap } from "../../shared/text/activity-recap.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
@@ -7,6 +8,7 @@ import {
 } from "./activity-summary.js";
 import { patchSessionEntryCore } from "./session-accessor.js";
 import type { SessionActorHotState } from "./session-actor-contract.js";
+import { SessionActorReadInvalidatedError } from "./session-actor-read-error.js";
 import { withSessionActor } from "./session-actor-scope.js";
 import type { TranscriptTurnAdmission } from "./transcript-entry-anchor.js";
 import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
@@ -140,8 +142,11 @@ export function beginActivitySummaryCompletion(params: {
           ) {
             return undefined;
           }
-        } catch {
+        } catch (error) {
           params.assertCurrent();
+          if (error instanceof SessionActorReadInvalidatedError || isAbortError(error)) {
+            throw error;
+          }
           return undefined;
         }
       }

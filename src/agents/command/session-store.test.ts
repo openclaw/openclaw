@@ -11,9 +11,12 @@ import type { InternalSessionEntry as SessionEntry } from "../../config/sessions
 import { contextBudgetStatusFixture } from "../../config/sessions/context-budget.test-support.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { persistSessionTranscriptTurn } from "../../config/sessions/session-accessor.transcript-turn.js";
+import { SessionActorReadInvalidatedError } from "../../config/sessions/session-actor-read-error.js";
 import * as sessionActors from "../../config/sessions/session-actor-scope.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
 import { createSessionActivitySummaries } from "../../gateway/session-activity-summaries.js";
+import { createAbortError } from "../../infra/abort-signal.js";
 import { publishEmbeddedRequestContext } from "../embedded-agent-runner/run/attempt-context-accounting.js";
 import { modelDefinition } from "../model-auth.fixtures.test-support.js";
 import { finalizeSessionActivitySummary, recordCliCompactionInStore } from "./session-store.js";
@@ -137,6 +140,55 @@ function accountingState(revision: number): SessionEntry {
 }
 
 describe("updateSessionStoreAfterAgentRun", () => {
+  it.for(["storage", "abort", "lifetime"] as const)(
+    "preserves the recap ancestry-read %s boundary",
+    async (failure, { s }) => {
+      const entry = await s.seed();
+      await persistSessionTranscriptTurn(
+        { agentId: "main", storePath: s.storePath, sessionKey, sessionId },
+        {
+          messages: [
+            { eventId: "anchor-request", message: { role: "user", content: "Verify the repair." } },
+          ],
+          touchSessionEntry: false,
+        },
+      );
+      const completion = expectDefined(
+        await createSessionActivitySummaries({ getConfig: () => s.cfg }).beginCompletion(
+          { key: sessionKey, agentId: "main", storePath: s.storePath },
+          entry,
+          () => {},
+        ),
+        "recap completion",
+      );
+      const error =
+        failure === "lifetime"
+          ? new SessionActorReadInvalidatedError()
+          : failure === "abort"
+            ? createAbortError("Ancestry read cancelled")
+            : new Error("Optional ancestry storage unavailable");
+      using read = vi
+        .spyOn(transcriptAnchors, "readSessionTranscriptAnchorsAsync")
+        .mockRejectedValueOnce(error);
+      const result = finalizeSessionActivitySummary({
+        agentId: "main",
+        sessionKey,
+        storePath: s.storePath,
+        sessionStore: s.sessionStore,
+        result: runResult({}, { activityRecap: "Verified the repair. Approval remains pending." }),
+        completion,
+      });
+      if (failure === "storage") {
+        await expect(result).resolves.toBeUndefined();
+      } else {
+        await expect(result).rejects.toBe(error);
+      }
+      expect(read).toHaveBeenCalledOnce();
+      expect(s.read()?.activitySummary).toBeUndefined();
+      completion.release();
+    },
+  );
+
   it("does not acquire recap storage without valid text or a prior recap", async ({ s }) => {
     await s.seed();
     const completion = {

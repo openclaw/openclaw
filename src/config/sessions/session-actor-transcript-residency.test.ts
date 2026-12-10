@@ -604,19 +604,12 @@ it("invalidates retained context for nonactor content and topology writer classe
         const source = await readActivitySummarySource({ scope, assertCurrent() {} });
         const canonical = readActivitySummaryBatch({ scope });
         expect(summaryFacts(source), change).toEqual(summaryFacts(canonical));
-        expect(source?.page.events, change).toMatchObject(
+        expect(source?.notes, change).toEqual(
           change === "rewind"
             ? []
             : [
-                {
-                  event: {
-                    message: {
-                      role: "user",
-                      content: `${change === "rewrite" ? "Rewritten" : "Original"} question`,
-                    },
-                  },
-                },
-                { event: { message: { role: "assistant", content: "Original answer" } } },
+                `user: ${change === "rewrite" ? "Rewritten" : "Original"} question`,
+                "assistant: Original answer",
               ],
         );
       }

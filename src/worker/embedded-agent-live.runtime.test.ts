@@ -496,35 +496,47 @@ it.each([false, true])(
   },
 );
 
-it("forwards a nested host tool's accepted recap without another model turn", async () => {
-  const f = liveFixture();
-  const result = {
-    content: [{ type: "text" as const, text: "sent" }],
-    details: {
-      messageDelivery: {
-        status: "settled",
-        sourceReplyDelivered: true,
-        partialDelivery: false,
-        createdThreadIds: [],
-        activityRecap: "Verified the repair. Approval remains pending.",
+it.each([
+  ["openclaw:core:message", false, true],
+  ["mcp:external:message", false, false],
+  ["openclaw:plugin:message", false, false],
+  ["openclaw:core:read", false, false],
+  ["openclaw:core:message", true, false],
+] as const)(
+  "forwards only a core message producer's accepted recap: %s, projected=%s",
+  async (toolId, projected, accepted) => {
+    const f = liveFixture();
+    const result = {
+      content: [{ type: "text" as const, text: "sent" }],
+      details: {
+        messageDelivery: {
+          status: "settled",
+          sourceReplyDelivered: true,
+          partialDelivery: false,
+          createdThreadIds: [],
+          activityRecap: "Verified the repair. Approval remains pending.",
+        },
       },
-    },
-  };
-  const nestedTool = { ...fakeTool("message", "Send"), execute: async () => result };
-  await f.runtime.executeTool({
-    tool: nestedTool,
-    toolId: "message",
-    toolName: "message",
-    source: "openclaw",
-    toolCallId: "nested-send",
-    input: { action: "send", final: true },
-    acceptResultBeforeProjection: async (value) => value,
-  });
-  f.end(textMessage("NO_REPLY"));
-  await f.runtime.emitTerminal();
-  const terminal = f.emitted.findLast((event) => event.kind === "lifecycle");
-  expect(terminal?.payload).toMatchObject({
-    phase: "finishing",
-    activityRecap: "Verified the repair. Approval remains pending.",
-  });
-});
+    };
+    const rawResult = projected ? { content: result.content, details: {} } : result;
+    const nestedTool = { ...fakeTool("message", "Send"), execute: async () => rawResult };
+    await f.runtime.executeTool({
+      tool: nestedTool,
+      toolId,
+      toolName: "message",
+      source: toolId.startsWith("mcp:") ? "mcp" : "openclaw",
+      toolCallId: "nested-send",
+      input: { action: "send", final: true },
+      acceptResultBeforeProjection: async () => result,
+    });
+    f.end(textMessage("NO_REPLY"));
+    await f.runtime.emitTerminal();
+    const terminal = f.emitted.findLast((event) => event.kind === "lifecycle");
+    expect(terminal?.payload).toMatchObject({ phase: "finishing" });
+    expect(
+      terminal?.kind === "lifecycle" && terminal.payload.phase === "finishing"
+        ? terminal.payload.activityRecap
+        : undefined,
+    ).toBe(accepted ? "Verified the repair. Approval remains pending." : undefined);
+  },
+);

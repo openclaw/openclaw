@@ -929,13 +929,14 @@ titles, operator-configured inbound media preprocessing, and host-owned executio
 approval keep their existing service authority. Omitting `modelPolicy` preserves
 the role's existing model access, and shared-secret System access is unchanged.
 
-Activity recaps are authored by the agent during its normal turn, under that
-turn's existing model and authority. They do not start a separate utility-model
-request, perform another model-policy admission, or use a different account.
-Session access controls disclosure of the cached recap. Missing or invalid
-recap metadata retains the previous text without a retry. Cron, hidden subagent,
-and incognito sessions do not produce recaps. Visible spawned conversations
-remain eligible. See [Activity tab](/web/control-ui/settings#activity-tab).
+Activity recaps are authored during the normal agent turn under that turn's admitted
+model policy. Reading Activity does not start another provider request, retry, or
+fallback, and utility-model configuration does not control recap authorship.
+The retained `sessions.activitySummary.ensure` method reads the saved recap with
+its existing RPC scope and session write-access checks; it cannot request a new
+recap. Cron, hidden subagent, isolated heartbeat, and incognito sessions do not
+generate recaps. Visible task sessions remain eligible. See
+[Activity tab](/web/control-ui/settings#activity-tab).
 
 Native Codex staff work without a model policy has a limited attribution case
 when qualified native hooks are disabled or unavailable: previously accepted

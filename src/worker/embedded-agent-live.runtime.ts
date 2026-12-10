@@ -402,22 +402,23 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
     );
     let isError = true;
     try {
-      const result = await call.acceptResultBeforeProjection(
-        await call.tool.execute(
-          call.toolCallId,
-          call.input,
-          call.signal,
-          call.onUpdate,
-          // SAFETY: Worker catalogs contain four-argument host tools, without an extension context.
-          undefined as never,
-        ),
+      const rawResult = await call.tool.execute(
+        call.toolCallId,
+        call.input,
+        call.signal,
+        call.onUpdate,
+        // SAFETY: Worker catalogs contain four-argument host tools, without an extension context.
+        undefined as never,
       );
+      const activityRecap =
+        call.toolId === "openclaw:core:message" && !isToolResultError(rawResult)
+          ? readEmbeddedMessageDeliveryFact(asOptionalRecord(rawResult.details)?.messageDelivery)
+              ?.activityRecap
+          : undefined;
+      const result = await call.acceptResultBeforeProjection(rawResult);
       isError = isToolResultError(result);
       if (!isError) {
-        const delivery = readEmbeddedMessageDeliveryFact(
-          asOptionalRecord(result.details)?.messageDelivery,
-        );
-        settledActivityRecap = delivery?.activityRecap ?? settledActivityRecap;
+        settledActivityRecap = activityRecap ?? settledActivityRecap;
       }
       return result;
     } finally {

@@ -32,6 +32,7 @@ import type { GatewayContextResolver } from "./types.js";
 /** Acquire row facts once; selected rows refresh placement facts after owner publications. */
 export function readSessionRowFacts(params: {
   cfg: OpenClawConfig;
+  activitySummaryEnabled?: boolean;
   target: Pick<GatewayStoredSessionTarget, "agentId" | "storeTarget"> & { key: string };
   entry: SessionEntry;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
@@ -173,6 +174,7 @@ export function readSessionRowFacts(params: {
       );
     },
     refreshActivitySummary(
+      _cfg: OpenClawConfig,
       databaseFacts?: Pick<
         SessionRowDatabaseFacts,
         "activitySummaryWatermark" | "activitySummaryCompatible"

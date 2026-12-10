@@ -23,7 +23,7 @@ import {
   type RunInspectorSelector,
   type RunInspectorState,
 } from "./run-inspector-model.ts";
-import { createSessionActivity } from "./session-activity-owner.ts";
+import { ACTIVITY_SUMMARY_ENSURE_METHOD, createSessionActivity } from "./session-activity-owner.ts";
 
 function inspectorRequestKey(route: ActivityRouteData | undefined): string | null {
   if (route?.mode !== "run" || !route.selector) {
@@ -142,6 +142,9 @@ export function createActivityPageState(context: ApplicationContext) {
           ? "current"
           : null,
       reason,
+      canCallGatewayMethod(snapshot, ACTIVITY_SUMMARY_ENSURE_METHOD, "operator.write", {
+        requireAdvertisement: false,
+      }),
       snapshot.phase === "connected",
     );
   }
