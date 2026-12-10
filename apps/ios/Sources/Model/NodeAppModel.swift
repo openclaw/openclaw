@@ -991,7 +991,8 @@ final class NodeAppModel {
     }
 
     @ObservationIgnored private var gatewayRegistryObservation: AnyCancellable?
-    @ObservationIgnored private var activeChatOfflineRemovals: Set<GatewayStableIdentifier.Key> = []
+    private nonisolated let activeChatOfflineRemovals = OSAllocatedUnfairLock(
+        initialState: Set<GatewayStableIdentifier.Key>())
     private var quarantinedChatOfflineGatewayIDs: Set<GatewayStableIdentifier.Key> = []
     #if DEBUG
     @ObservationIgnored var testRemoveAllChatDatabaseFilesHandler: (() throws -> Void)?
@@ -1007,7 +1008,7 @@ final class NodeAppModel {
 
     func makeChatOfflineStore(for gatewayID: String) -> OpenClawChatSQLiteTranscriptCache? {
         guard let gatewayKey = GatewayStableIdentifier.key(gatewayID),
-              !self.activeChatOfflineRemovals.contains(gatewayKey),
+              !self.activeChatOfflineRemovals.withLock({ $0.contains(gatewayKey) }),
               !self.quarantinedChatOfflineGatewayIDs.contains(gatewayKey)
         else { return nil }
         guard !self.isResettingClientDatabases, let clientDatabases else { return nil }
@@ -1168,10 +1169,10 @@ final class NodeAppModel {
             // Account for any old-app source before Forget makes its deletion irreversible.
             _ = try await self.refreshWatchMessageJournal()
             guard self.clientDatabases === clientDatabases else { throw CancellationError() }
-            guard !self.activeChatOfflineRemovals.contains(gatewayKey),
+            guard !self.activeChatOfflineRemovals.withLock({ $0.contains(gatewayKey) }),
                   replacingPairing || !self.hasHeldWatchMessages(for: gatewayID) else { return false }
             if !replacingPairing { try clientDatabases.stageGatewayRemoval(gatewayID: gatewayID) }
-            self.activeChatOfflineRemovals.insert(gatewayKey)
+            self.activeChatOfflineRemovals.withLock { _ = $0.insert(gatewayKey) }
             if GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID) == gatewayKey {
                 self.invalidateChatSessionRoutingRestore()
             }
@@ -1188,7 +1189,7 @@ final class NodeAppModel {
         guard let gatewayKey = GatewayStableIdentifier.key(gatewayID),
               let clientDatabases
         else { return false }
-        defer { self.activeChatOfflineRemovals.remove(gatewayKey) }
+        defer { self.activeChatOfflineRemovals.withLock { _ = $0.remove(gatewayKey) } }
         do {
             try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID, replacingPairing: replacingPairing) {
                 self.watchReplyCoordinator?.retire(gatewayStableID: $0)
@@ -1218,7 +1219,7 @@ final class NodeAppModel {
     {
         clientDatabases.resolvePendingGatewayRemovals(
             registeredGatewayIDs: registeredGatewayIDs,
-            excludingActiveGatewayIDs: self.activeChatOfflineRemovals.map(\.rawValue))
+            excludingActiveGatewayIDs: self.activeChatOfflineRemovals.withLock { $0.map(\.rawValue) })
         {
             self.watchReplyCoordinator?.retire(gatewayStableID: $0)
         }
@@ -1235,7 +1236,7 @@ final class NodeAppModel {
         guard let gatewayKey = GatewayStableIdentifier.key(gatewayID),
               let clientDatabases
         else { return }
-        let wasStaged = self.activeChatOfflineRemovals.remove(gatewayKey) != nil
+        let wasStaged = self.activeChatOfflineRemovals.withLock { $0.remove(gatewayKey) != nil }
         do {
             try clientDatabases.cancelGatewayRemoval(gatewayID: gatewayID)
             if wasStaged, let coordinator = self.watchReplyCoordinator {
@@ -1307,7 +1308,7 @@ final class NodeAppModel {
             self.clientDatabasePreparation = nil
             self.hasPreparedClientDatabases = false
             self.chatTranscriptCachesByGatewayID.removeAll()
-            self.activeChatOfflineRemovals.removeAll()
+            self.activeChatOfflineRemovals.withLock { $0.removeAll() }
             self.quarantinedChatOfflineGatewayIDs.removeAll()
             self.chatTranscriptCacheGeneration &+= 1
         }
@@ -1366,8 +1367,8 @@ final class NodeAppModel {
             let directoryURL = Self.chatDatabaseDirectoryURL()
             let legacyDirectories = Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? []
             let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
-            preparation = (UUID(), Task.detached(priority: .userInitiated) {
-                Self.makeClientDatabases(
+            preparation = (UUID(), Task.detached(priority: .userInitiated) { [weak self] in
+                self?.makeClientDatabases(
                     directoryURL: directoryURL,
                     legacyDirectories: legacyDirectories,
                     registeredGatewayIDs: registeredGatewayIDs)
@@ -1387,7 +1388,7 @@ final class NodeAppModel {
         return databases
     }
 
-    private nonisolated static func makeClientDatabases(
+    private nonisolated func makeClientDatabases(
         directoryURL: URL?,
         legacyDirectories: [URL],
         registeredGatewayIDs: [String]) -> OpenClawClientDatabases?
@@ -1399,7 +1400,17 @@ final class NodeAppModel {
                 mediaCacheDirectoryURL: Self.chatMediaCacheDirectory,
                 legacyDirectoryURLs: legacyDirectories,
                 registeredGatewayIDs: registeredGatewayIDs,
-                hasQueuedWatchMessages: { WatchMessageLegacyDefaults.hasQueuedMessages })
+                isWatchAdmissionPaused: { [activeChatOfflineRemovals] id in
+                    activeChatOfflineRemovals.withLock { $0.contains(GatewayStableIdentifier.Key(id)) }
+                },
+                requestWatchImportIfNeeded: { [weak self] in
+                    guard WatchMessageLegacyDefaults.hasQueuedMessages else { return false }
+                    Task { @MainActor [weak self] in
+                        guard WatchMessageLegacyDefaults.hasQueuedMessages else { return }
+                        _ = try? await self?.refreshWatchMessageJournal()
+                    }
+                    return true
+                })
         } catch {
             clientDatabaseLogger.error(
                 "client databases unavailable: \(error.localizedDescription, privacy: .public)")

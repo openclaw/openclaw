@@ -89,12 +89,15 @@ v2026.8.2 loses those IDs.
 
 Forget imports the queue and stages removal before clearing Access. A failed
 Access cleanup cancels the stage. Bootstrap pairing keeps its preparation in
-memory. If the app stops before commit, queued work and drafts survive even
-when the connection has yet to be registered. The commit records the removal,
+memory. The Watch keeps new commands for retry during preparation. Previously
+admitted commands can still receive their saved receipts. If the app stops
+before commit, queued work and drafts survive even when the connection has
+yet to be registered. The commit records the removal,
 clears the old route, and preserves the disputed original and its reserved ID
-in one SQLite transaction. A queue written before irreversible removal is
-imported before cleanup resumes. Full onboarding reset clears both preference
-keys and the client databases.
+in one SQLite transaction. If an erasure encounters a late legacy queue, the
+iPhone requests import immediately and retries cleanup after import commits.
+This also runs on startup without a paired Watch or a Gateway connection.
+Full onboarding reset clears both preference keys and the client databases.
 
 New commands and their reply replay instead have
 an immutable 48-hour deadline. Dismiss hides a completed card without changing

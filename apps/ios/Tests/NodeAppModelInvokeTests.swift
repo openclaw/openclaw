@@ -7519,7 +7519,22 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             try databases.stageGatewayRemoval(gatewayID: gatewayID)
             model.setScenePhase(.active)
         } else {
-            #expect(await model.purgeChatTranscriptCache(gatewayID: gatewayID) == false)
+            try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID, replacingPairing: true))
+            try await messaging.emitChatDelivery(command)
+            let incoming = OpenClawWatchChatDeliveryCommand(
+                context: context,
+                commandId: UUID().uuidString,
+                submittedAtMs: WatchMessagingPayloadCodec.nowMs(),
+                body: .chat(text: "Arrived during pairing"))
+            let paused = await #expect(throws: OpenClawWatchChatDeliveryError.self) {
+                try await messaging.emitChatDelivery(incoming)
+            }
+            #expect(paused?.code == "gateway_removal_pending")
+            model.cancelChatOfflineDataRemoval(gatewayID: gatewayID)
+            try await messaging.emitChatDelivery(incoming)
+            #expect(try await journal.entries(owner: route.owner).contains { $0.command == incoming })
+            try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID, replacingPairing: true))
+            #expect(model.commitChatOfflineDataRemoval(gatewayID: gatewayID, replacingPairing: true) == false)
         }
         #expect(databases.hasPendingGatewayRemoval(gatewayID: gatewayID))
         #expect(try await journal.entries(owner: route.owner).isEmpty)
@@ -7666,7 +7681,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(try await !(journal.entries()).contains { $0.id == original.id })
     }
 
-    @Test(arguments: ["before-stage", "before-commit", "replay-before-commit"])
+    @Test(arguments: ["before-stage", "restart-before-commit", "replay-before-commit"])
     @MainActor func `gateway Forget accounts for legacy writes before irreversible cleanup`(
         writeAt: String) async throws
     {
@@ -7701,17 +7716,18 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             #expect(try await journal.entries().contains { $0.commandId == laterID })
         } else {
             defaults.set(later, forKey: queueKey)
-            #expect(model.commitChatOfflineDataRemoval(gatewayID: gatewayID) == false)
+            if replay {
+                #expect(model.commitChatOfflineDataRemoval(gatewayID: gatewayID) == false)
+            }
+            #expect(databases.hasPendingGatewayRemoval(gatewayID: gatewayID))
             let (_, relaunched) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
             defer { relaunched.disconnectGateway() }
             let reopened = try #require(await relaunched.prepareClientDatabases())
-            #expect(reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
-            #expect(try await journal.entries().contains { $0.displayText == "Already imported" })
+            try #require(await waitForMainActorWork { !reopened.hasPendingGatewayRemoval(gatewayID: gatewayID) })
+            #expect(defaults.object(forKey: queueKey) == nil)
             relaunched.connectedGatewayID = gatewayID
-            #expect(relaunched.makeChatOfflineStore() == nil)
-            let restored = try await relaunched.watchMessageJournal()
-            #expect(!reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
             #expect(relaunched.makeChatOfflineStore() != nil)
+            let restored = try await relaunched.watchMessageJournal()
             if !replay {
                 let held = try #require(relaunched.heldWatchMessages
                     .first { $0.needsRecovery(beforeForgetting: gatewayID) })

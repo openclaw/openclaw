@@ -44,24 +44,27 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     let composerDraftWrites = ComposerDraftWriteChain()
     public let watchMessages: OpenClawWatchMessageJournal
     private let legacyDirectoryURLs: [URL]
-    private let hasQueuedWatchMessages: @Sendable () -> Bool
+    private let requestWatchImportIfNeeded: @Sendable () -> Bool
 
     public init(
         directoryURL: URL,
         mediaCacheDirectoryURL: URL? = nil,
         legacyDirectoryURLs: [URL] = [],
         registeredGatewayIDs: [String]? = nil,
-        hasQueuedWatchMessages: @escaping @Sendable () -> Bool = { false }) throws
+        isWatchAdmissionPaused: @escaping @Sendable (String) -> Bool = { _ in false },
+        requestWatchImportIfNeeded: @escaping @Sendable () -> Bool = { false }) throws
     {
         self.directoryURL = directoryURL
         self.mediaCache = mediaCacheDirectoryURL.map(OpenClawChatMediaCache.init(directoryURL:))
         self.legacyDirectoryURLs = legacyDirectoryURLs
-        self.hasQueuedWatchMessages = hasQueuedWatchMessages
+        self.requestWatchImportIfNeeded = requestWatchImportIfNeeded
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
         let stateURL = directoryURL.appendingPathComponent(Self.clientStateFilename, isDirectory: false)
         self.stateQueue = try Self.openStateDatabase(at: stateURL)
-        self.watchMessages = OpenClawWatchMessageJournal(queue: self.stateQueue)
+        self.watchMessages = OpenClawWatchMessageJournal(
+            queue: self.stateQueue,
+            isAdmissionPaused: isWatchAdmissionPaused)
         self.cacheQueue = try Self.openRepairableCacheDatabase(
             at: directoryURL.appendingPathComponent(Self.gatewayCacheFilename, isDirectory: false))
         let exactRegisteredGatewayIDs = registeredGatewayIDs.map(RegisteredGatewayIDs.init)
@@ -244,7 +247,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 throw DatabaseError(message: "gateway removal was not staged")
             }
             if phase == GatewayRemovalPhase.staged.rawValue {
-                guard !self.hasQueuedWatchMessages()
+                guard !self.requestWatchImportIfNeeded()
                 else { throw DatabaseError(message: "Older Watch messages need importing.") }
                 let preserved: [String] = if replacingPairing {
                     try String.fetchAll(
