@@ -440,15 +440,13 @@ export async function prepareAgentHarnessNativeToolPolicies(
   );
 }
 
-export type AgentHarnessToolPolicyBlock = { tool?: string; subagent: boolean };
-
 export function describeAgentHarnessToolPolicyBlock(
   policies: Pick<
     ResolvedPluginHarnessToolPolicies,
     "senderPolicy" | "groupPolicy" | "runtimePolicies" | "requesterIsSubagent"
   >,
   harness: Pick<AgentHarness, "conversationToolPolicyNativeTools">,
-): AgentHarnessToolPolicyBlock {
+): { tool?: string; subagent: boolean } {
   const applied = [policies.senderPolicy, policies.groupPolicy, ...policies.runtimePolicies];
   return {
     tool:

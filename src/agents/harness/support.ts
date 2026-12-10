@@ -27,7 +27,6 @@ import type {
 } from "../runtime-plan/types.js";
 import { resolveAgentHarnessAutoSelectionHint } from "./auto-selection.js";
 import { AgentHarnessToolPolicyError } from "./errors.js";
-import type { AgentHarnessToolPolicyBlock } from "./execution-environment.js";
 import { listRegisteredAgentHarnesses } from "./registry.js";
 import { resolveAgentHarnessSupport } from "./route-support.js";
 import type {
@@ -315,7 +314,7 @@ function isSupportedHarness(entry: {
 export function assertPluginHarnessConversationToolPolicySupport(
   harness: AgentHarnessImplementation,
   restricted: boolean,
-  describeBlock?: () => AgentHarnessToolPolicyBlock,
+  describeBlock?: () => { tool?: string; subagent: boolean },
 ): void {
   if (
     harness.id !== "openclaw" &&
