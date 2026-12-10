@@ -1437,6 +1437,35 @@ describe("MatrixClient event bridge", () => {
     expect(matrixJsClient.stopClient).toHaveBeenCalledTimes(1);
   });
 
+  it("awaits an in-flight key backup check before calling stopClient on shutdown", async () => {
+    const events: string[] = [];
+    let releaseBackupCheck: (() => void) | undefined;
+    const backupCheck = new Promise<void>((resolve) => {
+      releaseBackupCheck = () => {
+        events.push("backup-check-settled");
+        resolve();
+      };
+    });
+    const checkKeyBackupAndEnable = vi.fn(() => backupCheck);
+    mockCryptoApi(() => ({ checkKeyBackupAndEnable }));
+    matrixJsClient.stopClient = vi.fn(() => {
+      events.push("stop-client");
+    });
+
+    const client = createSdkClient();
+    await client.start();
+    const stopPromise = client.stopAndPersist();
+
+    await vi.waitFor(() => expect(checkKeyBackupAndEnable).toHaveBeenCalledTimes(1));
+    expect(matrixJsClient.stopClient).not.toHaveBeenCalled();
+
+    releaseBackupCheck?.();
+    await stopPromise;
+
+    expect(events).toEqual(["backup-check-settled", "stop-client"]);
+    expect(matrixJsClient.stopClient).toHaveBeenCalledTimes(1);
+  });
+
   it("waits for an SDK decrypt already pending when the event is attached", async () => {
     vi.useFakeTimers();
     const client = createSdkClient();
