@@ -309,12 +309,10 @@ export class MemoryScribeWork {
     return undefined;
   };
 
-  report(failure?: string): string {
+  report(reportedFailure?: string): string {
     const checkFailure =
       this.lastError && "checkFailed" in this.lastError ? this.lastError.checkFailed : undefined;
-    if (checkFailure) {
-      failure = `Scribe status: failed — ${checkFailure}`;
-    }
+    const failure = checkFailure ? `Scribe status: failed — ${checkFailure}` : reportedFailure;
     const states = [...this.files.values()];
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
