@@ -493,7 +493,7 @@ export class StorageIngestion extends StorageLifecycle {
     if (recoverOnly) {
       throw new Error(UNVERIFIED_USER_EXCERPT);
     }
-    const { plan, fingerprint, document } = await this.run(access, async (vault) => {
+    const { plan, fingerprint, documentEvidence } = await this.run(access, async (vault) => {
       const document =
         input.sourceKind === "document"
           ? rememberDocument(path.join(this.config.root, scope), input)
@@ -503,7 +503,7 @@ export class StorageIngestion extends StorageLifecycle {
           withdrawnIds(db, this.retrievalBinding(access)),
         );
       return {
-        document,
+        documentEvidence: document?.evidence,
         plan: planRemember(
           data,
           eligible(data, withdrawn, false),
@@ -564,7 +564,7 @@ export class StorageIngestion extends StorageLifecycle {
       }
       const bytes = Buffer.from(input.excerpt);
       const excerpt = bytes.toString("utf8");
-      const evidence = document?.evidence ?? {
+      const evidence = documentEvidence ?? {
         ...(recovered?.evidence ?? {
           path: `artifacts/${requestId}/${filename}`,
           sha256: digest(excerpt),
@@ -588,7 +588,7 @@ export class StorageIngestion extends StorageLifecycle {
               input.items[n]!,
               plan[n]!,
               evidence,
-              document?.evidence.attribution ?? input.attribution,
+              documentEvidence?.attribution ?? input.attribution,
             ),
           })),
         },
@@ -597,7 +597,8 @@ export class StorageIngestion extends StorageLifecycle {
         { intent },
         {
           plan,
-          excerpt: document || recovered ? undefined : { path: evidence.path, text: excerpt },
+          excerpt:
+            documentEvidence || recovered ? undefined : { path: evidence.path, text: excerpt },
         },
       );
       // Remember creates claims. Only this preparation can have allocated the
