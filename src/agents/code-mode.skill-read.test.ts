@@ -4,11 +4,11 @@ import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
+import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
-import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   buildSkillSnapshot,
@@ -86,7 +86,7 @@ it("carries prepared skill directory identities without filesystem lookups or wo
       { ...skill, name: "missing", filePath: path.join(dir, "missing", "SKILL.md") },
     ].map((candidate) => ({ skill: candidate, frontmatter: {} })),
   });
-  const workerTasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const workerTasks = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   const stat = vi.spyOn(syncFs, "statSync");
   const realpath = vi.spyOn(syncFs.realpathSync, "native");
   syncBuiltinESMExports();

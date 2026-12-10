@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextImmediate } from "node:timers/promises";
+import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -14,10 +15,11 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as directoryWatch from "../../infra/directory-watch-host.js";
+import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import * as workerCpu from "../../infra/worker-cpu.js";
 import { getTrackedWorkerPoolSnapshot } from "../../infra/worker-cpu.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { resetGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
 import type { WorkspaceSkillSourceRequest } from "../loading/workspace-skill-sources.types.js";
@@ -72,7 +74,7 @@ const descriptions = async (input = request(), watch = true) =>
 const write = (description: string, dir = workspace, relative = "skills/guide") =>
   writeSkill({ dir: path.join(dir, relative), name: path.basename(relative), description });
 async function waitForLiveWatch(directory: string, workspaceDir = workspace) {
-  const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const tasks = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   const marker = path.join(directory, ".watch-ready");
   // Native registration can miss startup writes. Establish the live stream before
   // the single edit under test; missed events are covered by safety reconciliation.
@@ -168,9 +170,9 @@ it("serves published skills while discovery is scanning another workspace", asyn
   const blocked = pauseAfter(() => Promise.resolve());
   // The wrapper below forwards the original receiver with apply.
   // oxlint-disable-next-line typescript/unbound-method
-  const run = WorkerTaskPool.prototype.run;
-  vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(async function (
-    this: WorkerTaskPool<unknown, unknown>,
+  const run = WorkerTaskPoolCore.prototype.run;
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementationOnce(async function (
+    this: WorkerTaskPoolCore<unknown, unknown>,
     ...args
   ) {
     await blocked.run();
@@ -196,7 +198,7 @@ it("serves published skills while discovery is scanning another workspace", asyn
 
 it("does no discovery work during five unchanged minutes", async () => {
   await descriptions();
-  const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const tasks = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   for (let minute = 0; minute < 5; minute++) {
     await vi.advanceTimersByTimeAsync(60_000);
     await Promise.all(tasks.mock.results.map((result) => result.value));
@@ -267,6 +269,45 @@ it("retires idle discovery workers while retaining the catalog and explicit refr
   }
 }, 20_000);
 
+async function startsAfterIdleRefresh(profile: "standard" | "lean") {
+  initializeGatewayResourceProfile({ profile });
+  const created = vi.spyOn(workerCpu, "createCpuTrackedWorker");
+  const entry = String(resolveRuntimeProcessEntrypointUrl("skillsDiscovery"));
+  const starts = () => created.mock.calls.filter(([url]) => String(url) === entry).length;
+  const refresh = async (description: string) => {
+    await write(description);
+    await refreshSkillsDiscovery({ workspaceDir: workspace });
+    expect(await descriptions(request(), false)).toEqual([description]);
+  };
+  await refresh("Original");
+  expect(starts()).toBe(1);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  await refresh("Edited");
+  return { starts, refresh };
+}
+
+it("keeps the standard profile's discovery worker across idle gaps until memory pressure", async () => {
+  try {
+    const { starts, refresh } = await startsAfterIdleRefresh("standard");
+    expect(starts()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    channel("openclaw.memory.critical").publish(undefined);
+    await refresh("After pressure");
+    expect(starts()).toBe(2);
+  } finally {
+    await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.gatewayResourceProfile"));
+  }
+});
+
+it("retires the lean profile's idle discovery worker", async () => {
+  try {
+    const { starts } = await startsAfterIdleRefresh("lean");
+    expect(starts()).toBe(2);
+  } finally {
+    await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.gatewayResourceProfile"));
+  }
+});
+
 it("observes edits inside an admitted external symlink target", async () => {
   vi.useRealTimers();
   const external = temporary.make("skills-external-target-");
@@ -312,7 +353,7 @@ it("batches fresh agent discovery without separate root-planning passes", async 
   vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", temporary.make("skills-batch-bundled-"));
   const config = agentConfig({ main: { workspace }, second: { workspace: other } });
   await Promise.all([write("Original"), write("Other", other)]);
-  const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const tasks = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   const instructions = async (workspaceDir: string, agentId: string) => {
     const prepared = await plannedSource(workspaceDir, { config, agentId });
     return (await prepared.read()).entries.find((entry) => entry.skill.name === "guide")?.skill
@@ -365,10 +406,10 @@ it("republishes a read whose registration a config refresh retired mid-scan", as
   await write("Current instructions");
   const scanning = createDeferred();
   const release = createDeferred();
-  const run = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const run = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   run.mockImplementationOnce(async function (
-    this: WorkerTaskPool<unknown, unknown>,
-    ...args: Parameters<WorkerTaskPool<unknown, unknown>["run"]>
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    ...args: Parameters<WorkerTaskPoolCore<unknown, unknown>["run"]>
   ) {
     scanning.resolve();
     await release.promise;
@@ -394,10 +435,10 @@ it("keeps watching disabled after config refresh supersedes a skill status read"
   setRuntimeConfigSnapshot(config);
   const scanning = createDeferred();
   const release = createDeferred();
-  const run = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const run = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   run.mockImplementationOnce(async function (
-    this: WorkerTaskPool<unknown, unknown>,
-    ...args: Parameters<WorkerTaskPool<unknown, unknown>["run"]>
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    ...args: Parameters<WorkerTaskPoolCore<unknown, unknown>["run"]>
   ) {
     scanning.resolve();
     await release.promise;
@@ -436,10 +477,10 @@ it("still fails a read whose registration a shutdown retired mid-scan", async ()
   await write("Current instructions");
   const scanning = createDeferred();
   const release = createDeferred();
-  const run = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const run = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   run.mockImplementationOnce(async function (
-    this: WorkerTaskPool<unknown, unknown>,
-    ...args: Parameters<WorkerTaskPool<unknown, unknown>["run"]>
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    ...args: Parameters<WorkerTaskPoolCore<unknown, unknown>["run"]>
   ) {
     scanning.resolve();
     await release.promise;

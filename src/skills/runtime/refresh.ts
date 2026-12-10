@@ -5,11 +5,12 @@ import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
+import { getGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { observeOwnedDirectory } from "../../infra/owned-directory-observation.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { createOwnedWorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
@@ -79,7 +80,7 @@ type DiscoveryState = {
   catalog: Map<string, Skill>;
   sources: Map<string, Source>;
   plans: Map<string, Promise<{ plan: WorkspaceSkillSourcePlan; input: SkillsSourcePlanInput }>>;
-  pool?: WorkerTaskPool<SkillsDiscoveryInput, SkillsDiscoveryOutput>;
+  pool?: ReturnType<typeof createOwnedWorkerTaskPool<SkillsDiscoveryInput, SkillsDiscoveryOutput>>;
   refreshTimer?: ReturnType<typeof setTimeout>;
   pending?: Promise<void>;
   closing?: Promise<void>;
@@ -122,12 +123,16 @@ function shareCatalogSkill(skill: Skill): Skill {
 }
 
 function pool() {
-  return (state.pool ??= runInDiscoveryContext(
-    () =>
-      new WorkerTaskPool({
+  return (state.pool ??= runInDiscoveryContext(() =>
+    createOwnedWorkerTaskPool<SkillsDiscoveryInput, SkillsDiscoveryOutput>(
+      {
         workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.skillsDiscovery),
         workerClass: "singleton",
-      }),
+      },
+      getGatewayResourceProfile()?.profile === "standard"
+        ? { retainOneIdleWorker: true }
+        : undefined,
+    ),
   ));
 }
 
