@@ -11,6 +11,11 @@ const builds = resolveGlobalMap<string, Promise<void>>(
   Symbol.for("openclaw.memoryCore.reindexBuilds"),
 );
 const REINDEX_LOCK_WAIT_TIMEOUT_MS = 2_000;
+
+export function hasPendingMemoryIndexWrite(dbPath: string): boolean {
+  return builds.has(resolveUserPath(dbPath));
+}
+
 function createMemoryReindexBusyError(lockPath: string): Error & { code: string } {
   return Object.assign(
     new Error(`Memory reindex lock is held at ${lockPath}; another reindex is active.`),

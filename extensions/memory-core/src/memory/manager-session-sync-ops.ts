@@ -24,6 +24,7 @@ import {
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { findForgottenMemorySessionIds } from "../memory-entry-origins.js";
 import { readMemoryTranscriptStatsInWorker } from "./manager-cpu-worker-runtime.js";
+import { hasPendingMemoryIndexWrite } from "./manager-reindex-lock.js";
 import {
   isMemorySessionCorpusIndexable,
   isMemorySessionIndexable,
@@ -207,7 +208,13 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         entry.artifactKind === "archive-artifact" &&
         path.resolve(entry.sessionFile) === resolvedSessionFile,
     );
-    if (archive && !isMemorySessionCorpusIndexable(archive) && !this.reindexProgress) {
+    // An admitted writer can still publish the live path after this archive arrives.
+    if (
+      archive &&
+      !isMemorySessionCorpusIndexable(archive) &&
+      !this.reindexProgress &&
+      !hasPendingMemoryIndexWrite(this.settings.store.databasePath)
+    ) {
       const indexed = await this.database.readSourceState({
         source: "sessions",
         paths: this.sessionArchiveCleanupPaths(archive),
