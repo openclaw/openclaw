@@ -210,59 +210,59 @@ describe("sendCronAnnouncePayloadStrict", () => {
     { evidence: "wrong-destination", expected: "unknown" },
     { evidence: "missing-identity", expected: "unknown" },
     { evidence: "incomplete-send", expected: "unknown" },
-  ] as const)("keeps $evidence provider acknowledgment truthful after later failure", async ({
-    evidence,
-    expected,
-  }) => {
-    const failure = new Error("post-send bookkeeping failed");
-    const result: OutboundDeliveryResult = {
-      channel: "telegram",
-      messageId: evidence === "missing-identity" ? "" : "provider-ack",
-      target: { kind: "chat", id: evidence === "wrong-destination" ? "999" : "123" },
-    };
-    const outcome: OutboundPayloadDeliveryOutcome = {
-      index: 0,
-      status: "sent",
-      results: [result],
-      ...(evidence === "missing-identity"
-        ? {
-            reportedPlacement: {
-              channels: ["telegram"],
-              targets: ["123"],
-              threads: [],
-              invalid: false,
-            },
-          }
-        : {}),
-      ...(evidence === "incomplete-send"
-        ? { incompleteReason: "adapter_returned_no_identity" as const }
-        : {}),
-    };
-    mocks.deliverOutboundPayloads.mockImplementationOnce(
-      async (params: DeliverOutboundPayloadsParams) => {
-        params.onPayloadDeliveryOutcome?.(outcome);
-        if (evidence === "duplicate-index") {
+  ] as const)(
+    "keeps $evidence provider acknowledgment truthful after later failure",
+    async ({ evidence, expected }) => {
+      const failure = new Error("post-send bookkeeping failed");
+      const result: OutboundDeliveryResult = {
+        channel: "telegram",
+        messageId: evidence === "missing-identity" ? "" : "provider-ack",
+        target: { kind: "chat", id: evidence === "wrong-destination" ? "999" : "123" },
+      };
+      const outcome: OutboundPayloadDeliveryOutcome = {
+        index: 0,
+        status: "sent",
+        results: [result],
+        ...(evidence === "missing-identity"
+          ? {
+              reportedPlacement: {
+                channels: ["telegram"],
+                targets: ["123"],
+                threads: [],
+                invalid: false,
+              },
+            }
+          : {}),
+        ...(evidence === "incomplete-send"
+          ? { incompleteReason: "adapter_returned_no_identity" as const }
+          : {}),
+      };
+      mocks.deliverOutboundPayloads.mockImplementationOnce(
+        async (params: DeliverOutboundPayloadsParams) => {
           params.onPayloadDeliveryOutcome?.(outcome);
-        }
-        throw failure;
-      },
-    );
-    const onDeliveryState = vi.fn();
-    await expect(
-      send({
-        target: { channel: "telegram", to: "123" },
-        payload:
-          evidence === "duplicate-index"
-            ? [{ text: "First result" }, { text: "Second result" }]
-            : { text: "Scheduled result" },
-        onDeliveryState,
-      }),
-    ).rejects.toThrow(failure.message);
-    expect(onDeliveryState).toHaveBeenLastCalledWith(expected);
-    if (expected === "unknown") {
-      expect(onDeliveryState).not.toHaveBeenCalledWith("delivered");
-    }
-  });
+          if (evidence === "duplicate-index") {
+            params.onPayloadDeliveryOutcome?.(outcome);
+          }
+          throw failure;
+        },
+      );
+      const onDeliveryState = vi.fn();
+      await expect(
+        send({
+          target: { channel: "telegram", to: "123" },
+          payload:
+            evidence === "duplicate-index"
+              ? [{ text: "First result" }, { text: "Second result" }]
+              : { text: "Scheduled result" },
+          onDeliveryState,
+        }),
+      ).rejects.toThrow(failure.message);
+      expect(onDeliveryState).toHaveBeenLastCalledWith(expected);
+      if (expected === "unknown") {
+        expect(onDeliveryState).not.toHaveBeenCalledWith("delivered");
+      }
+    },
+  );
 
   it.each([
     { reason: "no_visible_result", recipientReached: false },
