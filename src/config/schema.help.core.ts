@@ -129,7 +129,7 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.openclawId.enabled":
     "Turns on experimental OpenClaw ID remote access (default: false). Changes apply without restarting the Gateway. Remote access also needs relayUrl or relayUrls; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
   "gateway.openclawId.issuerUrl":
-    "OpenClaw ID issuer used to sign in for identity only while linking a claw. It is never trusted for membership, device approval or which server a client dials.",
+    "OpenClaw ID issuer used for sign-in. When it advertises support for private email invitations, creating an invite also sends it the invited address and expiry. It is never trusted for membership, device approval or which server a client dials.",
   "gateway.openclawId.clientId":
     "Public OAuth client (authorization code with PKCE) the web app uses for Sign in with OpenClaw ID in its account menu. Its redirect URI is <web app origin>/openclaw-id/callback. On this machine sign-in uses that redirect; a web app reached through a personal sign-in such as Tailscale uses the issuer's device grant.",
   "gateway.openclawId.discoveryUrl":

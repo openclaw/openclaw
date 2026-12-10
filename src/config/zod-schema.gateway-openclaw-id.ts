@@ -28,7 +28,6 @@ const ServiceUrlSchema = z
 export const GatewayOpenClawIdConfigSchema = z.strictObject({
   /** Labs switch. Default: false. */
   enabled: z.boolean().optional(),
-  /** OpenClaw ID issuer used to sign in for identity only. */
   issuerUrl: ServiceUrlSchema.optional(),
   /** Public OAuth client (PKCE) the Control UI signs in with from its account menu. */
   clientId: z.string().trim().min(1).max(128).optional(),

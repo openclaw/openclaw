@@ -102,12 +102,15 @@ describe("Access page", () => {
   });
 
   it("keeps the existing-person selection local to invite registration", async () => {
-    const { container, request } = await mountPage([
-      linked({
-        rootPub: pendingInvite.pending!.devicePub,
-        existingProfiles: [{ id: "person-mia", displayName: "Mia's existing profile" }],
-      }),
-    ]);
+    const { container, request } = await mountPage(
+      [
+        linked({
+          rootPub: pendingInvite.pending!.devicePub,
+          existingProfiles: [{ id: "person-mia", displayName: "Mia's existing profile" }],
+        }),
+      ],
+      { inviteToken: "opaque-fixture" },
+    );
     await vi.waitFor(() =>
       expect(container.querySelector('[aria-label="Existing person on this claw"]')).not.toBeNull(),
     );
@@ -136,7 +139,8 @@ describe("Access page", () => {
     );
     await vi.waitFor(() => expect(button(container, "Invite someone")).toBeDefined());
     const { hash } = new URL(container.querySelector<HTMLElement>(".ocid-access__url")!.title);
-    expect(new URLSearchParams(hash.slice(1)).get("invite_email")).toBe("me+id@example.test");
+    expect(new URLSearchParams(hash.slice(1)).get("invite_token")).toBe("opaque-fixture");
+    expect(decodeURIComponent(hash)).not.toContain("me+id@example.test");
     button(container, "Invite someone")!.click();
     flush();
     expect(

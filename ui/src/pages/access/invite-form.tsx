@@ -1,6 +1,6 @@
 import { createSignal, For, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
-import { roleText } from "./access-text.ts";
+import { inviteEmailNotice, roleText } from "./access-text.ts";
 import { RoleClassificationChangedError, type CreatedInvite } from "./invites.ts";
 import { Avatar } from "./people-avatar.tsx";
 import type { PeopleError } from "./people-error.ts";
@@ -87,7 +87,7 @@ export function InviteForm(props: {
       <h3 id="ocid-access-invite">Invite someone</h3>
       <p class="ocid-access__hint">
         Choose their access, then send them the link. You approve their request here. The link
-        expires in 7 days.
+        expires in 7 days. {inviteEmailNotice()}
       </p>
       <div class="ocid-access__invite-card" ref={props.motion.group({ watchContent: true })}>
         <Show

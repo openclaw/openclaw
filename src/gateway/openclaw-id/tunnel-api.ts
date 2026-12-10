@@ -34,7 +34,7 @@ export type TunnelApiOwner = {
     cap: unknown;
     proofKey: Uint8Array;
     existingProfileId?: string;
-  }) => Promise<AuthorityAccepted | AuthorityRefusal>;
+  }) => Promise<(AuthorityAccepted & { inviteToken?: string }) | AuthorityRefusal>;
   /** Registers an owner-signed NodeInviteCap with its proof key. */
   registerNodeInvite: (
     input: {
@@ -120,13 +120,17 @@ function routeOf(url: string | undefined): Route | undefined {
 async function answerWrite(
   res: ServerResponse,
   owner: TunnelApiOwner,
-  result: AuthorityAccepted | AuthorityRefusal,
+  result: (AuthorityAccepted & { inviteToken?: string }) | AuthorityRefusal,
 ): Promise<void> {
   if (!result.ok) {
     sendError(res, refusalStatus(result.code), result.code, result.detail);
     return;
   }
-  sendJson(res, 200, { status: result.status, seq: await owner.seq() });
+  sendJson(res, 200, {
+    status: result.status,
+    seq: await owner.seq(),
+    ...(result.inviteToken ? { inviteToken: result.inviteToken } : {}),
+  });
 }
 
 /** True when the request path belongs to the tunnel API. */

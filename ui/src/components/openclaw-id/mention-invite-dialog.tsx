@@ -8,6 +8,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { registerChatMentionInviteEnglish } from "../../i18n/locales/en-chat-mention-invite.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { inviteEmailNotice } from "../../pages/access/access-text.ts";
 import { createInvite, RoleClassificationChangedError } from "../../pages/access/invites.ts";
 import { thisOwnerDevice } from "../../pages/access/owner-signing.ts";
 import { peopleError } from "../../pages/access/people-error.ts";
@@ -132,7 +133,9 @@ export function showMentionInviteDialog(params: {
                     void submit(confirmAdmin());
                   }}
                 >
-                  <p class="ocid-access__hint">{t("chat.mentions.inviteBody")}</p>
+                  <p class="ocid-access__hint">
+                    {t("chat.mentions.inviteBody")} {inviteEmailNotice()}
+                  </p>
                   <Show when={ownerBrowser() === false}>
                     <p class="ocid-access__role-notice" role="alert">
                       {t("chat.mentions.inviteOwnerOnly")}

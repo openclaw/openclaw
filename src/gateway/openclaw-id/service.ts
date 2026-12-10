@@ -21,6 +21,7 @@ import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
 import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { createEndpointKeyPin } from "./endpoint-key-pin.js";
 import type { TunnelApiHandler } from "./ingress-listener.js";
+import { requestInviteComparison } from "./invite-comparison.js";
 import type { InviteRegistration } from "./invite-profile.js";
 import { linkSummaryOf } from "./link-summary.js";
 import type { OpenClawIdPeerActivity } from "./member-activity.js";
@@ -617,6 +618,27 @@ export function createOpenClawIdService(params: {
     });
   };
 
+  async function registerMemberInvite(
+    owner: OpenClawIdAuthority,
+    channel: Channel,
+    input: InviteRegistration,
+  ) {
+    const signal = lifecycle.signal;
+    const config = params.getConfig();
+    const issuer = isOpenClawIdEnabled(config) ? config?.issuerUrl : undefined;
+    const result = await owner.registerInvite(input, channel);
+    if (!result.ok) {
+      return result;
+    }
+    const { registeredCap: cap, ...accepted } = result;
+    await applyEvents(result.events);
+    const inviteToken =
+      cap.audience.kind === "email"
+        ? await requestInviteComparison(issuer, cap.audience.value, cap.expires_at, signal)
+        : undefined;
+    return { ...accepted, inviteToken };
+  }
+
   // Serves the tunnel API (owner devices behind the loader) over the authority.
   const handleTunnelApi: TunnelApiHandler = async (req, res, peerKey) => {
     const { handleTunnelApiRequest } = await import("./tunnel-api.js");
@@ -626,13 +648,7 @@ export function createOpenClawIdService(params: {
       membership: async (key) => (await owner.memberView(key)) ?? (await owner.ownerView(key)),
       prepareOwnerCheck: (key) => owner.prepareOwnerPeerCheck(key),
       submit: async (statement) => applyResult(await owner.submit(statement, "tunnel")),
-      registerInvite: async (input) => {
-        const result = await owner.registerInvite(input, "tunnel");
-        if (result.ok) {
-          await applyEvents(result.events);
-        }
-        return result;
-      },
+      registerInvite: (input) => registerMemberInvite(owner, "tunnel", input),
       seq: async () => (await owner.load())?.authority?.seq ?? 0,
       registerNodeInvite: async (input, isCallerOwner) => {
         const result = await owner.registerNodeInvite(input, "tunnel", isCallerOwner);
@@ -836,11 +852,7 @@ export function createOpenClawIdService(params: {
       if (!channel) {
         return refusal("not_direct", "invites are registered from an owner device on this claw");
       }
-      const result = await (await getAuthority()).registerInvite(input, channel);
-      if (result.ok) {
-        await applyEvents(result.events);
-      }
-      return result;
+      return registerMemberInvite(await getAuthority(), channel, input);
     },
 
     /** Registers a signed, single-use node invitation without generating or signing credentials. */

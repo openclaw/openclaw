@@ -26,6 +26,78 @@ async function redeem(claw: LinkedClaw, invite: Awaited<ReturnType<typeof ownerI
   return { result, peerKey: mail.peerKey };
 }
 
+it("requests an opaque comparison only for a registered email invitation", async () => {
+  const claw = await linkedClaw();
+  const { service } = serviceFor(claw.authority, {
+    enabled: true,
+    issuerUrl: "https://id.example.test/api/auth",
+  });
+  const invite = await ownerInvite(claw, { email: "bob@example.com" });
+  const endpoint = "https://id.example.test/api/auth/invite-comparison";
+  const issuer = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      Response.json({
+        issuer: "https://id.example.test/api/auth/",
+        openclaw_invite_comparison_endpoint: endpoint,
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ token: "opaque-fixture" }));
+  try {
+    await service.registerInvite("local_operator", {
+      cap: invite.cap,
+      proofKey: new Uint8Array(32),
+    });
+    expect(issuer).not.toHaveBeenCalled();
+    const result = await service.registerInvite("local_operator", {
+      cap: invite.cap,
+      proofKey: invite.proofKey,
+    });
+    expect(result).toMatchObject({ ok: true, inviteToken: "opaque-fixture" });
+    expect(String(issuer.mock.calls[1]?.[0])).toBe(
+      "https://id.example.test/api/auth/invite-comparison",
+    );
+    expect(JSON.parse(String(issuer.mock.calls[1]?.[1]?.body))).toEqual({
+      email: "bob@example.com",
+      expiresAt: invite.cap.body.expires_at,
+    });
+    issuer.mockResolvedValueOnce(Response.json({ issuer: "https://id.example.test/api/auth" }));
+    const retry = await ownerInvite(claw, { email: "another@example.test" });
+    expect(
+      await service.registerInvite("local_operator", { cap: retry.cap, proofKey: retry.proofKey }),
+    ).toMatchObject({ ok: true, inviteToken: undefined });
+    expect(claw.authority.current()?.authority?.invites[retry.inviteId]?.status).toBe("open");
+    expect(issuer).toHaveBeenCalledTimes(3);
+  } finally {
+    issuer.mockRestore();
+  }
+});
+
+it("does not send the invited address if remote access stops during discovery", async () => {
+  const claw = await linkedClaw();
+  const issuerUrl = "https://id.example.test/api/auth";
+  const { service } = serviceFor(claw.authority, { enabled: true, issuerUrl });
+  const invite = await ownerInvite(claw, { email: "bob@example.com" });
+  const request = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    await service.stop();
+    return Response.json({
+      issuer: issuerUrl,
+      openclaw_invite_comparison_endpoint: issuerUrl + "/invite-comparison",
+    });
+  });
+  try {
+    expect(
+      await service.registerInvite("local_operator", {
+        cap: invite.cap,
+        proofKey: invite.proofKey,
+      }),
+    ).toMatchObject({ ok: true, inviteToken: undefined });
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    request.mockRestore();
+  }
+});
+
 async function invitedClaw() {
   const claw = await linkedClaw();
   const { service, log } = serviceFor(claw.authority);

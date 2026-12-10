@@ -708,6 +708,9 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         status: result.status,
         link: await linkAfterWrite(service, opts),
         ...("profileId" in result && result.profileId ? { profileId: result.profileId } : {}),
+        ...("inviteToken" in result && result.inviteToken
+          ? { inviteToken: result.inviteToken }
+          : {}),
         ...(!isMemberInvite
           ? {
               discoveryUrl:
