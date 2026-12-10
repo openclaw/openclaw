@@ -104,12 +104,15 @@ extension OpenClawChatViewModel {
                 else { return .stopped }
                 if self.provisionalOlderHistoryIDs.isEmpty { unique = self.unloadedOlderHistory(older) }
             }
+            if next == nil, !self.provisionalOlderHistoryIDs.isEmpty {
+                self.olderHistoryWillFinishCachedPage?()
+            }
             self.historyOlderCursor = next
             self.olderHistoryDepth += 1
             let prepended = if self.provisionalOlderHistoryIDs.isEmpty {
                 self.prependOlderHistory(unique)
             } else {
-                self.replaceProvisionalOlderHistory(with: older)
+                self.replaceProvisionalOlderHistory(with: older, finishing: next == nil)
             }
             if next == nil { self.olderHistorySourceCounts = nil }
             await self.confirmOutboxCommandsNow(
@@ -134,7 +137,7 @@ extension OpenClawChatViewModel {
         return false
     }
 
-    private func replaceProvisionalOlderHistory(with older: [OpenClawChatMessage]) -> Bool {
+    private func replaceProvisionalOlderHistory(with older: [OpenClawChatMessage], finishing: Bool = false) -> Bool {
         let ids = self.provisionalOlderHistoryIDs
         guard !ids.isEmpty else { return false }
         self.provisionalOlderHistoryIDs = []
@@ -160,7 +163,7 @@ extension OpenClawChatViewModel {
         self.olderHistoryMessageIDs.formUnion(canonicalIDs)
         let updated = canonical + remaining
         if updated != self.messages {
-            self.olderHistoryWillPrepend?()
+            if !finishing { self.olderHistoryWillPrepend?() }
             self.replaceMessages(updated)
         }
         return true
