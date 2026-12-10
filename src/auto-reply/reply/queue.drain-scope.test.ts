@@ -140,6 +140,70 @@ it("carries visible quiet rows across speakers without replacing the queued repl
   }
 });
 
+it("retains successful history reads and matched edits when later reads fail", () => {
+  const entry = { sender: "Alice", messageId: "delivery", body: "Thursday" };
+  let body = entry.body;
+  let matchedBody: string | undefined;
+  let readFailure: "missing" | "throw" | undefined;
+  const context = buildInboundUserContext(
+    { ChatType: "group", InboundHistory: [entry] },
+    undefined,
+    undefined,
+    {
+      owner: Symbol("history-fallback"),
+      key: "history-fallback",
+      limit: 20,
+      rowCount: 1,
+      senders: new WeakMap([[entry, ["alice"]]]),
+      includesSender: () => true,
+      resolveBody: (candidate, edit) => {
+        if (
+          candidate !== entry ||
+          (edit && (edit.messageId !== entry.messageId || !edit.senderIds.includes("alice")))
+        ) {
+          return undefined;
+        }
+        if (edit) {
+          if (edit.body === "throw edit") {
+            throw new Error("edit failure");
+          }
+          body = matchedBody ?? edit.body;
+          return body;
+        }
+        if (readFailure === "throw") {
+          throw new Error("read unavailable");
+        }
+        return readFailure === "missing" ? undefined : body;
+      },
+    },
+  );
+  const row = context.pendingGroupHistory!.own[0]!;
+  const edit = (messageId: string, sender: string, next: string) =>
+    row.edit?.({ messageId, senderIds: [sender], body: next });
+  body = "Friday";
+  expect(row.renderLine()).toContain("Friday");
+  for (const failure of ["missing", "throw"] as const) {
+    readFailure = failure;
+    expect(row.renderLine()).toContain("Friday");
+    expect(row.renderLine()).not.toContain("Thursday");
+    expect(edit("other", "alice", "wrong message")).toBe(false);
+    expect(edit("delivery", "mallory", "wrong sender")).toBe(false);
+    expect(row.renderLine()).toContain("Friday");
+  }
+  expect(edit("delivery", "alice", "")).toBe(true);
+  const empty = row.renderLine();
+  expect(empty).not.toMatch(/Thursday|Friday/);
+  readFailure = "missing";
+  expect(row.renderLine()).toBe(empty);
+  matchedBody = "Unchanged batch item\nSaturday";
+  expect(edit("delivery", "alice", "Saturday")).toBe(true);
+  readFailure = "throw";
+  expect(row.renderLine()).toContain("Unchanged batch item");
+  expect(row.renderLine()).toContain("Saturday");
+  expect(() => edit("delivery", "alice", "throw edit")).toThrow("edit failure");
+  expect(row.renderLine()).toContain("Saturday");
+});
+
 it("applies quiet corrections across preparation deferral without changing consumed history", async () => {
   const key = "agent:main:whatsapp:group:quiet-correction-dispatch";
   const owner = Symbol("quiet-history");
