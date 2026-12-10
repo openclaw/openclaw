@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -130,7 +131,8 @@ suite.define(() => {
         const confirmation = page.locator("openclaw-gateway-url-confirmation");
         await waitForConfirmModal(page, confirmation.locator("openclaw-modal-dialog"));
         const note = confirmation.locator(".gateway-switch__note");
-        expect(await note.innerText()).toContain(host);
+        await expectBrowser(note).toBeVisible();
+        await expectBrowser(note).toContainText(host, { useInnerText: true });
         const body = confirmation.locator(".oc-dialog__body");
         const { scrollWidth, clientWidth } = await body.evaluate((element) => ({
           clientWidth: element.clientWidth,
@@ -139,9 +141,8 @@ suite.define(() => {
         expect(scrollWidth).toBe(clientWidth);
         await confirmation.getByRole("button", { name: "Keep current Gateway", exact: true }).tap();
         await note.waitFor({ state: "hidden" });
-        expect((await gateway.getSocketUrls()).map((url) => new URL(url).hostname)).not.toContain(
-          host,
-        );
+        const socketUrls = await gateway.getSocketUrls();
+        expect(socketUrls.map((socketUrl) => new URL(socketUrl).hostname)).not.toContain(host);
       },
     );
   });
