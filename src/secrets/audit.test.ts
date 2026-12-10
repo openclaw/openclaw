@@ -198,6 +198,74 @@ describe("secrets audit", () => {
     await fs.rm(fixture.rootDir, { recursive: true, force: true });
   });
 
+  it("finds backup plaintext without resolving historical refs", async () => {
+    await writeConfig(modelsConfig(modelProvider()));
+    const backupPath = `${fixture.configPath}.bak`;
+    const olderBackupPath = `${fixture.configPath}.bak.4`;
+    const manualBackupPath = `${fixture.configPath}.bak.manual`;
+    await fs.writeFile(
+      backupPath,
+      "{ models: { providers: { openai: { apiKey: 'backup-plaintext' } } } }",
+    );
+    await writeJsonFile(olderBackupPath, modelsConfig(modelProvider("older-backup-plaintext")));
+    await writeJsonFile(manualBackupPath, modelsConfig(modelProvider(execRef("historic-key"))));
+
+    const report = await audit(true);
+
+    expect(report.status).toBe("findings");
+    expect(report.summary.plaintextCount).toBe(2);
+    expect(report.summary.unresolvedRefCount).toBe(0);
+    expect(report.resolution.refsChecked).toBe(1);
+    expect(report.filesScanned).toEqual(
+      expect.arrayContaining([fixture.configPath, backupPath, olderBackupPath, manualBackupPath]),
+    );
+    for (const file of [backupPath, olderBackupPath]) {
+      expectFinding(report, {
+        code: "PLAINTEXT_FOUND",
+        file,
+        jsonPath: "models.providers.openai.apiKey",
+      });
+    }
+    expect(JSON.stringify(report)).not.toContain("backup-plaintext");
+  });
+
+  it("reports unreadable backups without exposing their contents", async () => {
+    const malformed = `${fixture.configPath}.bak`;
+    const oversized = `${fixture.configPath}.bak.1`;
+    const invalidUtf8 = `${fixture.configPath}.bak.2`;
+    await fs.writeFile(malformed, "{ apiKey: synthetic-private-value");
+    await fs.writeFile(oversized, "");
+    await fs.truncate(oversized, 16 * 1024 * 1024 + 1);
+    await fs.writeFile(invalidUtf8, Buffer.from([0xff]));
+
+    const report = await audit();
+
+    expect(report.status).toBe("unresolved");
+    expect(report.summary.unresolvedRefCount).toBe(3);
+    for (const file of [malformed, oversized, invalidUtf8]) {
+      expectFinding(report, { code: "REF_UNRESOLVED", file, jsonPath: "<root>" });
+    }
+    expect(JSON.stringify(report)).not.toContain("synthetic-private-value");
+  });
+
+  it("finds plaintext in backups of the active config's includes", async () => {
+    const sourcePath = path.join(fixture.stateDir, "providers.json");
+    await writeJsonFile(sourcePath, { openai: modelProvider() });
+    await writeConfig({ models: { providers: { $include: "providers.json" } } });
+    const backupPath = `${sourcePath}.bak`;
+    await writeJsonFile(backupPath, { openai: modelProvider("included-backup-plaintext") });
+
+    const report = await audit();
+
+    expectFinding(report, {
+      code: "PLAINTEXT_FOUND",
+      file: backupPath,
+      jsonPath: "models.providers.openai.apiKey",
+    });
+    expect(report.summary.plaintextCount).toBe(1);
+    expect(report.resolution.refsChecked).toBe(1);
+  });
+
   it("keeps malformed file provider contents out of audit findings", async () => {
     const filePath = path.join(fixture.rootDir, "secrets.json");
     await fs.writeFile(filePath, '{"openai": Plainsyntheticpw4471}', { mode: 0o600 });

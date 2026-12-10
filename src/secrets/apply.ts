@@ -29,6 +29,7 @@ import {
 import { resolveUserPath } from "../utils.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
+import { listSecretsConfigBackupSources, scrubSecretsConfigBackups } from "./config-backups.js";
 import { createSecretsConfigIO, writeTextFileAtomic } from "./config-io.js";
 import { getSkippedExecRefStaticError } from "./exec-resolution-policy.js";
 import { deletePathStrict, getPath, setPathCreateStrict } from "./path-utils.js";
@@ -359,6 +360,18 @@ async function projectPlanState(params: {
       }
     }
   }
+  const configBackupTargetPaths = resolvedTargets
+    .filter(({ resolved }) => resolved.entry.configFile !== "auth-profile-store")
+    .map(({ resolved }) => resolved.pathSegments);
+  const liveFilesChanged = changedFiles.size > 0;
+  for (const backupPath of scrubSecretsConfigBackups({
+    snapshot,
+    targetPaths: configBackupTargetPaths,
+    env: params.env,
+    write: false,
+  })) {
+    changedFiles.add(backupPath);
+  }
   const checkFullRuntime = params.write ? changedFiles.size > 0 : params.allowExecInDryRun;
   const { env, write, allowExecInDryRun } = params;
   const cache = {};
@@ -428,6 +441,8 @@ async function projectPlanState(params: {
     configSnapshot: snapshot,
     configPath,
     configWriteOptions: writeOptions,
+    configBackupTargetPaths,
+    liveFilesChanged,
     authStores,
     envRawByPath,
     changedFiles,
@@ -619,6 +634,16 @@ export async function runSecretsApply(params: {
       snapshots.set(pathname, captureFileSnapshot(pathname));
     }
   };
+  for (const source of listSecretsConfigBackupSources(projected.configSnapshot)) {
+    if (
+      source.writable &&
+      projected.configBackupTargetPaths.some((segments) =>
+        source.prefix.every((segment, index) => segments[index] === segment),
+      )
+    ) {
+      capture(source.path);
+    }
+  }
   capture(projected.configPath);
   for (const pathname of projected.envRawByPath.keys()) {
     capture(pathname);
@@ -634,13 +659,15 @@ export async function runSecretsApply(params: {
   }
 
   try {
-    await replaceConfigFile({
-      nextConfig: projected.nextConfig,
-      snapshot: projected.configSnapshot,
-      writeOptions: projected.configWriteOptions,
-      io,
-      afterWrite: { mode: "auto" },
-    });
+    if (projected.liveFilesChanged) {
+      await replaceConfigFile({
+        nextConfig: projected.nextConfig,
+        snapshot: projected.configSnapshot,
+        writeOptions: projected.configWriteOptions,
+        io,
+        afterWrite: { mode: "auto" },
+      });
+    }
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
       writeTextFileAtomic(pathname, raw, 0o600, env);
     }
@@ -665,6 +692,13 @@ export async function runSecretsApply(params: {
         }
       }
     }
+    const scrubbedBackups = scrubSecretsConfigBackups({
+      snapshot: projected.configSnapshot,
+      targetPaths: projected.configBackupTargetPaths,
+      env,
+      write: true,
+    });
+    result.changedFiles = [...new Set([...changedFiles, ...scrubbedBackups])].toSorted();
   } catch (err) {
     // Apply can touch multiple files; restore captured snapshots so partial writes do not leave
     // config/auth/env stores out of sync when a later write fails.

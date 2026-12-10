@@ -14,6 +14,7 @@ import {
   isSecretRefHeaderValueMarker,
 } from "../agents/model-auth-markers.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
+import { listConfigBackupPaths, readConfigBackupFile } from "../config/backup-rotation.js";
 import { resolveStateDir, type OpenClawConfig } from "../config/config.js";
 import { coerceSecretRef, resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
@@ -27,6 +28,7 @@ import {
 import type { PlaintextAssignment } from "./audit-store.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
+import { listSecretsConfigBackupSources, parseSecretsConfigBackup } from "./config-backups.js";
 import { createSecretsConfigIO } from "./config-io.js";
 import { classifyConfigSecretTarget } from "./config-secret-target.js";
 import { getSkippedExecRefStaticError, selectRefsForExecPolicy } from "./exec-resolution-policy.js";
@@ -128,17 +130,18 @@ function collectConfigSecrets(params: {
   configPath: string;
   collector: AuditCollector;
   env: NodeJS.ProcessEnv;
+  plaintextOnly?: boolean;
 }): void {
   for (const target of discoverConfigSecretTargets(params.config, { env: params.env })) {
     const { ref, plaintext } = classifyConfigSecretTarget(params.config, target);
-    if (plaintext && typeof target.value === "string") {
+    if (!params.plaintextOnly && plaintext && typeof target.value === "string") {
       params.collector.configPlaintextAssignments.push({
         file: params.configPath,
         path: target.path,
         value: target.value,
       });
     }
-    if (ref) {
+    if (ref && !params.plaintextOnly) {
       params.collector.refAssignments.push({
         file: params.configPath,
         path: target.path,
@@ -591,6 +594,47 @@ export async function runSecretsAudit(
       jsonPath: "<root>",
       message: "Config is invalid; cannot validate secret references reliably.",
     });
+  }
+
+  for (const source of listSecretsConfigBackupSources(snapshot)) {
+    let backupPaths: string[];
+    try {
+      backupPaths = listConfigBackupPaths(source.path);
+    } catch {
+      collector.findings.push({
+        code: "REF_UNRESOLVED",
+        severity: "error",
+        file: source.path,
+        jsonPath: "<root>",
+        message: "Cannot list config backups; plaintext audit is incomplete.",
+      });
+      continue;
+    }
+    for (const backupPath of backupPaths) {
+      collector.filesScanned.add(backupPath);
+      try {
+        collectConfigSecrets({
+          config: parseSecretsConfigBackup({
+            raw: readConfigBackupFile(backupPath),
+            backupPath,
+            source,
+            snapshot,
+          }),
+          configPath: backupPath,
+          collector,
+          env,
+          plaintextOnly: true,
+        });
+      } catch {
+        collector.findings.push({
+          code: "REF_UNRESOLVED",
+          severity: "error",
+          file: backupPath,
+          jsonPath: "<root>",
+          message: "Cannot safely read or parse config backup; plaintext audit is incomplete.",
+        });
+      }
+    }
   }
 
   for (const envPath of envPaths) {

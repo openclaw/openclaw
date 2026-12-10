@@ -202,7 +202,7 @@ If you save a plan instead of applying during `configure`, apply that saved plan
 ## One-way safety policy
 
 <Warning>
-OpenClaw intentionally does not write rollback backups containing historical plaintext secret values.
+After a successful `secrets apply`, config `.bak*` backups no longer retain plaintext at migrated credential paths. Unrelated backup data is preserved; separate snapshots and exported copies are outside this cleanup. See [backup cleanup and failure behavior](/cli/secrets#why-no-rollback-backups).
 </Warning>
 
 Safety model:

@@ -1,14 +1,96 @@
 // Config publication stages candidates before consuming recovery history.
 import { randomUUID } from "node:crypto";
-import type fs from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
 import { tempFile } from "@openclaw/fs-safe/advanced";
 import { replaceFileAtomicSync, type ReplaceFileAtomicSyncOptions } from "@openclaw/fs-safe/atomic";
-import { isRootFileMissingFailure, openRootFileSync } from "../infra/boundary-file-read.js";
+import {
+  isRootFileMissingFailure,
+  openRootFileSync,
+  readFileDescriptorBoundedSync,
+} from "../infra/boundary-file-read.js";
+import { hasErrnoCode } from "../infra/errors.js";
+import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import { createConfigWriteAuthorityGuard } from "./write-authority.js";
 
 export const CONFIG_BACKUP_COUNT = 5;
+
+const MAX_CONFIG_BACKUP_BYTES = 16 * 1024 * 1024;
+
+export function listConfigBackupPaths(configPath: string): string[] {
+  const directory = path.dirname(configPath);
+  const prefix = `${path.basename(configPath)}.bak`;
+  try {
+    return fs
+      .readdirSync(directory)
+      .filter((name) => name.startsWith(prefix))
+      .map((name) => path.join(directory, name))
+      .toSorted();
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return [];
+    }
+    throw new Error(`Cannot list config backups for ${configPath}`, { cause: error });
+  }
+}
+
+export function readConfigBackupFile(backupPath: string): string {
+  const opened = openRootFileSync({
+    absolutePath: backupPath,
+    rootPath: path.dirname(backupPath),
+    boundaryLabel: "config backup directory",
+    maxBytes: MAX_CONFIG_BACKUP_BYTES,
+    rejectHardlinks: true,
+    rejectSymlinks: true,
+  });
+  if (!opened.ok) {
+    throw new Error(`Cannot safely read config backup ${backupPath}`);
+  }
+  try {
+    return decodeUtf8Input(
+      readFileDescriptorBoundedSync(opened.fd, MAX_CONFIG_BACKUP_BYTES),
+      `Config backup ${backupPath}`,
+    );
+  } finally {
+    fs.closeSync(opened.fd);
+  }
+}
+
+export function rewriteConfigBackups(
+  configPath: string,
+  transform: (raw: string, backupPath: string) => string,
+  write: boolean,
+): string[] {
+  const changed: string[] = [];
+  for (const backupPath of listConfigBackupPaths(configPath)) {
+    const raw = readConfigBackupFile(backupPath);
+    const content = transform(raw, backupPath);
+    if (content === raw) {
+      continue;
+    }
+    if (write) {
+      replaceFileAtomicSync({
+        filePath: backupPath,
+        content,
+        mode: 0o600,
+        dirMode: 0o700,
+        destinationHardlinks: "reject",
+        allowDrvfsRenameRecovery: true,
+        throwOnCleanupError: true,
+        beforeRename: () => {
+          if (readConfigBackupFile(backupPath) !== raw) {
+            throw new ConfigMutationConflictError("config backup changed during cleanup", {
+              retryable: false,
+            });
+          }
+        },
+      });
+    }
+    changed.push(backupPath);
+  }
+  return changed;
+}
 
 /** Prepare backup bytes without blocking unrelated Gateway requests. */
 export async function prepareConfigFileWrite(

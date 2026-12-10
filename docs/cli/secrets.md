@@ -257,6 +257,7 @@ openclaw secrets apply --from /tmp/openclaw-secrets-plan.json --json
 What `apply` may update:
 
 - `openclaw.json` (SecretRef targets + provider upserts/deletes)
+- matching `.bak*` config backups, including backups of active `$include` files, to remove plaintext at migrated credential paths
 - auth profile store (explicit targets and provider-target scrubbing of profiles with valid replacement refs)
 - legacy `auth.json` residues
 - `.env` files in the effective state and active-config directories, for known secret keys whose values were migrated
@@ -265,7 +266,11 @@ Plan contract details (allowed target paths, validation rules, failure semantics
 
 ### Why no rollback backups
 
-`secrets apply` intentionally does not write rollback backups containing old plaintext values. Safety comes from strict preflight plus atomic-ish apply, with best-effort in-memory restore on failure.
+After a successful `secrets apply`, config `.bak*` backups no longer contain plaintext at the plan's migrated credential paths. Apply scrubs those fields through the config backup owner, including older generations, while preserving unrelated backup data. Reapplying a plan also cleans matching backup residue when the active config already uses SecretRefs. Normal config writes still rotate their backups.
+
+Safety comes from strict preflight plus atomic file replacement, with best-effort in-memory restore on failure. Backup cleanup failures fail the apply instead of reporting success; backup fields already scrubbed stay scrubbed. Changed JSON5 backups are rewritten as JSON, so their comments and formatting are not retained.
+
+`secrets audit` also scans these backups for plaintext without resolving historical SecretRefs. Unreadable or malformed backups produce an incomplete-audit finding, not a clean result. Separate snapshots such as `.pre-update`, exported archives, and copies outside these config backup siblings are not scrubbed by apply.
 
 <a id="example" />
 
