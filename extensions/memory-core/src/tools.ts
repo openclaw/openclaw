@@ -533,7 +533,11 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     hit.provenance?.originClass === "untrusted" &&
                     normalizeMemoryArtifactRelativePath(hit.path),
                 );
-                return memoryRecallResult(response, untrusted);
+                const result = memoryRecallResult(response, untrusted);
+                result.content = [
+                  { type: "text", text: JSON.stringify({ ...response, debug: undefined }) },
+                ];
+                return result;
               };
               if (!memoryValue?.channelRead) {
                 return finalize(results);

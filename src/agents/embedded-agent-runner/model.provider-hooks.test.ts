@@ -1,10 +1,15 @@
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
+import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
+import { normalizeGeminiToolSchemas } from "../../plugin-sdk/provider-tools.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { extractModelCompat } from "../../plugins/provider-model-compat.js";
+import { applyPreparedRuntimeAuthToModel } from "../provider-request-config.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
+import { createToolSearchTools } from "../tool-search.js";
 import {
   normalizeResolvedModel,
   resolveRuntimeHooks,
@@ -71,6 +76,35 @@ describe("resolved model Tool Search policy", () => {
     };
     const resolved = resolve(route, config);
     expect(resolved).toHaveProperty("toolSearchMode", expected);
+  });
+
+  it("scrubs dispatch arguments on a custom Google proxy in both schema passes", () => {
+    const provider = "google";
+    const native = resolve({
+      provider,
+      api: "google-generative-ai",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    });
+    const baseUrl = "https://gemini-proxy.example/v1beta";
+    const proxy = resolve({ ...native, baseUrl });
+    const authProxy = applyPreparedRuntimeAuthToModel(native, { baseUrl });
+    const dispatch = createToolSearchTools({}).find((tool) => tool.name === "dispatch_action");
+    assert(dispatch);
+    for (const model of [native, proxy, authProxy]) {
+      const prepared = normalizeToolParameterSchema(dispatch.parameters, {
+        modelProvider: provider,
+        modelCompat: extractModelCompat(model),
+      });
+      const [normalized] = normalizeGeminiToolSchemas({ provider, model, tools: [dispatch] });
+      for (const parameters of [prepared, normalized?.parameters]) {
+        expect(parameters).toHaveProperty("properties.args.type", "object");
+        if (model === native) {
+          expect(parameters).toHaveProperty("properties.args.additionalProperties", true);
+        } else {
+          expect(parameters).not.toHaveProperty("properties.args.additionalProperties");
+        }
+      }
+    }
   });
 
   it("uses the final transport and clears a previous attempt's preference", () => {

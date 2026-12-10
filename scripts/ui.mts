@@ -391,17 +391,14 @@ async function buildAndPublishUi(
     }),
     signal: null,
   });
-  const validation = await run(
-    resolveSpawnCall(
-      process.execPath,
-      [path.join(here, "generate-control-ui-validators.mts"), "--check"],
-      env,
-      { cwd: repoRoot },
-    ),
+  const preparation = await run(
+    resolveSpawnCall(process.execPath, [path.join(here, "prepare-protocol-validators.mjs")], env, {
+      cwd: repoRoot,
+    }),
     false,
   );
-  if (validation.signal || validation.status !== 0) {
-    return validation;
+  if (preparation.signal || preparation.status !== 0) {
+    return preparation;
   }
   // Prepare before cache input capture: presenter source edits must change the
   // canonical bytes and inventory even when the UI bundle can otherwise be reused.
@@ -657,6 +654,19 @@ export async function runUiCli(argv: string[] = process.argv.slice(2)): Promise<
     return;
   }
 
+  exitForSpawnResult(
+    runSpawnCallSync(
+      resolveSpawnCall(
+        process.execPath,
+        [path.join(here, "prepare-protocol-validators.mjs")],
+        env,
+        {
+          cwd: repoRoot,
+        },
+      ),
+      "protocol validators",
+    ),
+  );
   runSpawnCall(toolCall, tool);
 }
 

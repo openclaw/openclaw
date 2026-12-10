@@ -20,6 +20,24 @@ describe("Signed-in devices actions", () => {
   afterEach(() => {
     cleanupSolid();
   });
+
+  it("offers reopening Signed-in devices when the list is unavailable", async () => {
+    const request = vi.fn(async (method: string) => {
+      if (method === "openclawId.people") {
+        throw new Error("Fixture unavailable device list");
+      }
+      return { channel: "tunnel", owner: true };
+    });
+    const done = showOwnerDevicesDialog({ client: { request } as unknown as GatewayBrowserClient });
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="alert"] > div')?.textContent).toBe(
+        "OpenClaw couldn’t load your signed-in devices. Close and reopen Signed-in devices to try again.",
+      ),
+    );
+    document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click();
+    await done;
+  });
+
   it.each(["local_operator", "tunnel", null])(
     "shows devices and security details without management controls when keyless (%s)",
     async (channel) => {
@@ -157,7 +175,7 @@ describe("approved by", () => {
         submission.reject(new Error("Connection interrupted"));
         await vi.waitFor(() =>
           expect(toast.querySelector('[role="alert"]')?.textContent).toContain(
-            "Could not confirm that access was removed.",
+            "OpenClaw couldn’t confirm that access was removed. Check whether the device still appears in Signed-in devices before trying again.",
           ),
         );
         expect(toast.querySelector("details")).toBeNull();

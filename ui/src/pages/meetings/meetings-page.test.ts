@@ -387,9 +387,8 @@ describe("meeting transcript library", () => {
     await waitForSolid(() => expect(page.textContent).toContain("Preparing download"));
     expect(page.querySelector<HTMLInputElement>('input[name="find"]')!.value).toBe("draft search");
     download.reject(new Error("Export unavailable"));
-    await waitForSolid(() =>
-      expect(page.textContent).toContain("Couldn’t download the transcript."),
-    );
+    await waitForSolid(() => expect(button(page, "Download Markdown").disabled).toBe(false));
+    expect(page.querySelector<HTMLInputElement>('input[name="find"]')!.value).toBe("draft search");
     page
       .querySelector(".transcripts-search")!
       .dispatchEvent(new Event("submit", { cancelable: true }));
