@@ -1,4 +1,4 @@
-import { withServer } from "openclaw/plugin-sdk/test-env";
+import { requestUrl, withServer } from "openclaw/plugin-sdk/test-env";
 import { assert, describe, expect, it, vi } from "vitest";
 import { formatGoogleOauthApiKey } from "./oauth-token-shared.js";
 import { buildGoogleProvider } from "./provider-registration.js";
@@ -70,7 +70,7 @@ describe("Google plan allowance", () => {
           config: {},
           env: {},
           timeoutMs: 1000,
-          fetchFn: (input, init) => fetch(`${origin}${new URL(String(input)).pathname}`, init),
+          fetchFn: (input, init) => fetch(`${origin}${new URL(requestUrl(input)).pathname}`, init),
         });
         expect(snapshot).toEqual({
           provider: "google",
@@ -123,7 +123,7 @@ describe("Google plan allowance", () => {
           env: {},
           timeoutMs: 1000,
           fetchFn: (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-            fetch(`${origin}${new URL(String(input)).pathname}`, init),
+            fetch(`${origin}${new URL(requestUrl(input)).pathname}`, init),
         };
         expect(await provider.fetchUsageSnapshot(ctx)).toEqual({
           provider: "google",
