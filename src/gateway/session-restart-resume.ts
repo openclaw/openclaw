@@ -15,6 +15,7 @@ import {
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
+import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
 import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
 import {
@@ -41,8 +42,11 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifecycle.js";
+import { retryAsync } from "../infra/retry.js";
+import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -124,16 +128,17 @@ async function persistRunningSessions(
       const selected = new Map(batch.map((session) => [session.sessionKey, session]));
       type SavedSession = {
         session: SessionIdentity;
-        preserve: () => void;
+        sessionKey: string;
+        sessionId: string;
         notice?: RestartResumeNotice;
       };
-      const preserveQueued = await applySessionEntryReplacements<SavedSession[]>({
+      const replacement = {
         agentId: first.agentId,
         storePath: first.storePath,
         sessionKeys: batch.map((session) => session.sessionKey),
         requireWriteSuccess: true,
         assertCommitAllowed: assertCurrent,
-        update: async (entries) => {
+        update: async (entries: SessionEntryReplacementSnapshot[]) => {
           const replacements: Array<{ sessionKey: string; entry: InternalSessionEntry }> = [];
           const preserve: SavedSession[] = [];
           for (const session of batch) {
@@ -161,12 +166,9 @@ async function persistRunningSessions(
             if (skip) {
               continue;
             }
-            const queued = await captureSessionQueuedInputsForRestart({
-              ...session,
-              sessionId: entry.sessionId,
-            });
+            const savedSession = { session, sessionKey, sessionId: entry.sessionId };
             if (!session.needsResume) {
-              preserve.push({ session, preserve: queued.preserve });
+              preserve.push(savedSession);
               summary.record(
                 session.agentId,
                 sessionKey,
@@ -207,16 +209,31 @@ async function persistRunningSessions(
               selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
                 ? getAgentRunContext(session.sourceRunId)?.onRestartResumeSaved
                 : undefined;
-            preserve.push({ session, preserve: queued.preserve, notice });
+            preserve.push({ ...savedSession, notice });
           }
-          return { result: preserve, replacements };
+          const queued = preserve.length
+            ? await captureSessionQueuedInputsForRestart(first, preserve)
+            : undefined;
+          return { result: { sessions: preserve, queued }, replacements };
         },
-      });
-      for (const { session, preserve, notice } of preserveQueued) {
+      };
+      const saved = await retryAsync(
+        () => {
+          assertCurrent();
+          return applySessionEntryReplacements(replacement);
+        },
+        {
+          attempts: 2,
+          shouldRetry: (error) =>
+            !params.signal?.aborted && classifyGatewayStorageFailure(error) === "SQLITE_BUSY",
+          sleep: (ms) => sleepWithAbort(ms, params.signal, { ref: false }),
+        },
+      );
+      saved.queued?.preserve();
+      for (const { session, notice } of saved.sessions) {
         if (session.needsResume) {
           summary.record(session.agentId, session.sessionKey, "marked");
         }
-        preserve();
         if (notice) {
           params.collectNotice?.(notice);
         }
@@ -693,7 +710,6 @@ async function resumeRestartStore(
               });
             }
             failed = true;
-            summary.record(agentId, sessionKey, "admission-failed");
             await recordRestartResumeFailure({
               target: { ...target, agentId, sessionKey },
               entry,
@@ -706,6 +722,7 @@ async function resumeRestartStore(
               signal,
               log,
             });
+            summary.record(agentId, sessionKey, "admission-failed");
           }
           await acknowledgeRestartResumeMarker(
             { ...target, agentId, sessionKey },

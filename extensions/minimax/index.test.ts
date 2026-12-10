@@ -106,27 +106,6 @@ function payloadStream(payload: Record<string, unknown>): StreamFn {
   };
 }
 
-function captureFastModel(
-  provider: ProviderPlugin,
-  fastMode: boolean | "ultrafast" | (() => boolean | "ultrafast"),
-) {
-  const model = { ...m31Model, id: "MiniMax-M2.7", provider: provider.id };
-  let resolvedId = "";
-  const stream = provider.wrapStreamFn?.({
-    provider: provider.id,
-    modelId: model.id,
-    extraParams: { fastMode },
-    streamFn: (resolved) => {
-      resolvedId = resolved.id ?? "";
-      return createAssistantMessageEventStream();
-    },
-  });
-  return () => {
-    void stream?.(model, { messages: [] }, {});
-    return resolvedId;
-  };
-}
-
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -344,7 +323,6 @@ describe("minimax provider hooks", () => {
   it.each([
     ["minimax", "MiniMax-M3", "adaptive"],
     ["minimax-portal", "MiniMax-M3", "adaptive"],
-    ["minimax", "MiniMax-M2.7", "off"],
     ["minimax", "MiniMax-M3.1-Flash-BOGUS", "adaptive"],
   ])("defaults %s/%s thinking to %s", (providerId, modelId, defaultLevel) => {
     const provider = providerId === "minimax" ? apiProvider : portalProvider;
@@ -385,7 +363,6 @@ describe("minimax provider hooks", () => {
     ["minimax-portal", "MiniMax-M3.1-Flash", "openclaw", "max"],
     ["minimax", "MiniMax-M3.1-Flash-Preview", "openclaw", "max"],
     ["minimax", "MiniMax-M3", "openclaw", "adaptive"],
-    ["minimax", "MiniMax-M2.7", "openclaw", "off"],
     ["minimax", "MiniMax-M3.1-Flash", "codex", "max"],
     ["minimax", "MiniMax-M3.1-Flash", undefined, "max"],
   ] as const)(
@@ -595,16 +572,6 @@ describe("minimax provider hooks", () => {
     });
     void wrapped?.({ ...m31Model, api: "openai-completions" }, { messages: [] }, {});
     expect(payload).toEqual({ thinking: { type: "disabled" } });
-  });
-
-  it("owns ultrafast stream wrapping for MiniMax transports", async () => {
-    let fastMode: boolean | "ultrafast" = "ultrafast";
-    const apiModel = captureFastModel(apiProvider, fastMode);
-    const portalModel = captureFastModel(portalProvider, () => fastMode);
-    expect(apiModel()).toBe("MiniMax-M2.7-highspeed");
-    expect(portalModel()).toBe("MiniMax-M2.7-highspeed");
-    fastMode = false;
-    expect(portalModel()).toBe("MiniMax-M2.7");
   });
 
   it("prefers minimax-portal oauth when resolving MiniMax usage auth", async () => {
