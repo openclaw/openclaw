@@ -559,6 +559,7 @@ final class NodeAppModel {
     var gatewayAgents: [AgentSummary] = []
     var openChatRequestID: Int = 0
     @ObservationIgnored private var consumedOpenChatRequestID: Int = 0
+    var pendingHomeScreenAction: HomeScreenQuickAction?
     private(set) var pendingLiveVoiceStart = false
     var newChatRequestID: Int = 0
     // RootTabs has one chat destination; keep its acknowledgement here so recreating

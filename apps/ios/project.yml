@@ -169,6 +169,13 @@ targets:
         OpenClawAppGroupIdentifier: "$(OPENCLAW_ACTIVE_APP_GROUP_ID)"
         CFBundleVersion: "$(OPENCLAW_BUILD_VERSION)"
         UILaunchScreen: {}
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: ai.openclaw.quick-action.new-chat
+            UIApplicationShortcutItemTitle: New Chat
+            UIApplicationShortcutItemIconSymbolName: square.and.pencil
+          - UIApplicationShortcutItemType: ai.openclaw.quick-action.voice-input
+            UIApplicationShortcutItemTitle: Voice Input
+            UIApplicationShortcutItemIconSymbolName: mic
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UIBackgroundModes:

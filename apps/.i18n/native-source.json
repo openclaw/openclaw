@@ -2358,6 +2358,8 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/SessionDiffSheet.kt","kind":"ui-call","surface":"android","id":"native.android.b431110d33124fbb","source":"To chat"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/SessionDiffSheet.kt","kind":"ui-call","surface":"android","id":"native.android.fa39bdd8e835eafa","source":"Try again"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/SessionDiffSheet.kt","kind":"ui-call","surface":"android","id":"native.android.997309b220080fc7","source":"Uncommitted"},
+    {"path":"apps/ios/Sources/RootTabs.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7dc3cb7911a5be6f","source":"Finish the current chat action before starting a new chat."},
+    {"path":"apps/ios/Sources/RootTabs.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b026512dc525d38f","source":"Finish the current recording or attachment before starting Voice Input."},
     {"path":"apps/ios/Sources/RootTabs.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.17025906b2365507","source":"Hide Sidebar"},
     {"path":"apps/ios/Sources/RootTabs.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.deebeb1717b97adf","source":"Notifications"},
     {"path":"apps/ios/Sources/RootTabs.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b8850e683c88022c","source":"Show Sidebar"},
