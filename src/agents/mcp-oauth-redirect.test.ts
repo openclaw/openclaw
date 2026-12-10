@@ -54,7 +54,7 @@ async function createPreparedProvider(
 ) {
   return await withMcpOAuthProviderForTest(params, async (provider) => {
     const issuer = "https://example.com/";
-    await provider.saveClientInformation?.({ client_id: "fixture-client" });
+    await provider.saveClientInformation?.({ client_id: "fixture-client", issuer });
     await provider.saveDiscoveryState?.({
       authorizationServerUrl: issuer,
       authorizationServerMetadata: {
@@ -120,6 +120,7 @@ describe("MCP OAuth redirects", () => {
           refresh_token: "synthetic-refresh",
           token_type: "Bearer",
           expires_in: -1,
+          issuer: "https://example.com/",
         });
       });
       const runtimeFetchMock = installRedirectingRuntime(307);

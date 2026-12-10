@@ -531,7 +531,7 @@ describe("configured MCP servers on CLI turns", () => {
           ...(minted!.bundledTools ? { bundledTools: minted!.bundledTools } : {}),
         });
         // An expired access token makes the next call refresh before any MCP request.
-        await saveMcpOAuthAccessTokenForTest(identity, "expired", -60);
+        await saveMcpOAuthAccessTokenForTest(identity, "expired", -60, new URL(server.url).origin);
         let grantCurrent = true;
         // The grant ends while the token request is in flight.
         server.state.beforeToken = async () => {

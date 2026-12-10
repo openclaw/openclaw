@@ -223,6 +223,7 @@ it("waits for sign-in when a prior OAuth refresh has an uncertain outcome", asyn
         access_token: "synthetic-old",
         refresh_token: "synthetic-refresh",
         token_type: "Bearer",
+        issuer: "https://auth.example.test",
       },
     });
     const first = makeRuntime();
@@ -242,6 +243,7 @@ it("waits for sign-in when a prior OAuth refresh has an uncertain outcome", asyn
           access_token: "synthetic-new",
           token_type: "Bearer",
           expires_in: 3600,
+          issuer: "https://auth.example.test",
         });
       },
     );
