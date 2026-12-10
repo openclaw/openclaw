@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { writeMatrixStateChunks } from "./chunked-state.js";
+import { chunkMatrixStateJson, writeMatrixStateChunks } from "./chunked-state.js";
 
 const rows = {
   chunks: [
@@ -75,4 +75,12 @@ it("waits for every chunk before publishing metadata and removing the old genera
       ["chunk:new:1", "second"],
     ]),
   );
+});
+
+it("chunks UTF-8 strings on code-point boundaries and enforces chunk limits", () => {
+  expect(chunkMatrixStateJson("", 10, 5, "too large")).toEqual([]);
+  expect(chunkMatrixStateJson("hello", 10, 5, "too large")).toEqual(["hello"]);
+  expect(chunkMatrixStateJson("a🦞b🦞c", 5, 10, "too large")).toEqual(["a🦞", "b🦞", "c"]);
+  expect(chunkMatrixStateJson("🦞x", 2, 5, "too large")).toEqual(["🦞", "x"]);
+  expect(() => chunkMatrixStateJson("abcdef", 2, 2, "too large")).toThrow("too large");
 });
