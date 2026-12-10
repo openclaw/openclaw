@@ -726,7 +726,9 @@ it.skipIf(process.platform === "win32")(
         client = undefined;
         const interrupted = readRestartSession(instance.state.agentDir("other"), sessionKey);
         expect(interrupted?.lifecycleRunId).toEqual(expect.any(String));
-        expect(interrupted?.resumeAfterRestart?.admittedSource?.kind).toBe("gateway");
+        expect(interrupted?.resumeAfterRestart).toMatchObject({
+          admittedSource: { kind: "gateway" },
+        });
         // Historical incomplete projections can be touched recently without belonging to this boot.
         const staleRun = await seedUnfinished(staleKey, staleStartedAt);
         provider.restart();
@@ -821,7 +823,10 @@ it.skipIf(process.platform === "win32")(
             .filter((call) => call.resumeInput)
             .map(({ cycle, name }) => ({ cycle, name }))
             .toSorted((left, right) => left.cycle - right.cycle),
-        ).toEqual([{ cycle: 1, name: "stream" }]);
+        ).toEqual([
+          { cycle: 0, name: "stream" },
+          { cycle: 1, name: "stream" },
+        ]);
         await client.stopAndWait();
         client = undefined;
         await instance.stopGateway();
@@ -1666,13 +1671,14 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         const { profile } = await client.request<{ profile: { id: string } }>("users.self", {});
         {
           const cycle = mode === "managed" ? 1 : 0;
+          const streamUsesAgentRpc = mode === "SIGTERM";
           const cases: readonly Case[] = suspended
             ? ["stream"]
             : CASES.filter((name) => name !== "compact" || cycle === 1);
           provider.prepare();
           await Promise.all(
             cases.map(async (name) => {
-              const withWorktree = cycle === 0 && name === "stream" && !suspended;
+              const withWorktree = streamUsesAgentRpc && name === "stream";
               const created = await client!.request<{
                 entry: { createdActor: { type: string; source: string; id: string } };
               }>("sessions.create", {
@@ -1757,9 +1763,18 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           assert(child?.pid, "Owned Gateway process unavailable");
           const closed = once(child, "close");
           const shutdownLogStart = (await readFile(logPath, "utf8")).length;
-          expect(
-            readRestartSession(instance.state.agentDir("other"), key(cycle, "stream"), sharedStore),
-          ).toMatchObject({ resumeAfterRestart: { admittedSource: { kind: "gateway" } } });
+          const active = readRestartSession(
+            instance.state.agentDir("other"),
+            key(cycle, "stream"),
+            sharedStore,
+          );
+          if (streamUsesAgentRpc) {
+            expect(active).not.toHaveProperty("resumeAfterRestart");
+          } else {
+            expect(active?.resumeAfterRestart).toMatchObject({
+              admittedSource: { kind: "gateway" },
+            });
+          }
           provider.restart();
           const started = Date.now();
           if (mode === "managed") {
