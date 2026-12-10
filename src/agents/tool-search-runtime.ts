@@ -16,6 +16,7 @@ import {
   finalizeToolTerminalPresentation,
   getBeforeToolCallFailureDisposition,
 } from "./agent-tools.before-tool-call.js";
+import { recordDispatchedTargetForToolCall } from "./agent-tools.before-tool-call.state.js";
 import {
   coerceToolExecutionArguments,
   runWithToolExecutionValidation,
@@ -706,7 +707,9 @@ export class ToolSearchRuntime {
       onUpdate: options?.onUpdate,
       acceptResultBeforeProjection,
     });
+    let targetExecutionStarted = false;
     const runExecution = async () => {
+      targetExecutionStarted = true;
       this.pluginRuntimeRefresh.assertCurrent();
       const execute = () =>
         runWithToolResultDelivery(
@@ -809,6 +812,19 @@ export class ToolSearchRuntime {
     } finally {
       if (pendingRecording) {
         settleReadAudioMarker(pendingRecording);
+      }
+      if (delivery === "dispatch" && targetExecutionStarted && options?.parentToolCallId) {
+        recordDispatchedTargetForToolCall(
+          options.parentToolCallId,
+          {
+            id: entry.id,
+            name: entry.name,
+            source: entry.source,
+            input: executedInput ?? normalizedInput,
+            ...(pluginMeta?.sideEffecting ? { sideEffectPluginId: pluginMeta.pluginId } : {}),
+          },
+          this.ctx.runId,
+        );
       }
       finalizeToolTerminalPresentation({
         toolCallId,
