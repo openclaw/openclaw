@@ -423,19 +423,21 @@ it.each([false, true])(
     toggle()!.click();
     await vi.waitFor(() => expect(childRow(sibling.key)).not.toBeNull());
     await selectFilter(sidebar, "involving-me");
-    await settleRoster(sidebar);
+    const query = { ...childSessionListQuery(parent), involvingMe: true as const };
+    await vi.waitFor(() => expect(sessions.sessions.listSnapshot(query).loading).toBe(true));
     if (lateFailure) {
       await selectFilter(sidebar, "owner:");
       await vi.waitFor(() => expect(childRow(sibling.key)).not.toBeNull());
     }
     filtered.reject(new Error("Could not load child chats"));
-    await vi.waitFor(() =>
-      expect(
-        sessions.sessions.listSnapshot({ ...childSessionListQuery(parent), involvingMe: true })
-          .error,
-      ).toBeTruthy(),
-    );
-    if (!lateFailure) {
+    await vi.waitFor(() => {
+      const snapshot = sessions.sessions.listSnapshot(query);
+      expect(snapshot.loading).toBe(false);
+      expect(snapshot.error).toBe(lateFailure ? null : "Could not load child chats");
+    });
+    if (lateFailure) {
+      expect(childRow(sibling.key)).not.toBeNull();
+    } else {
       expect(childRow(child.key)).toBeNull();
       expect(childRow(sibling.key)).toBeNull();
       await selectFilter(sidebar, "owner:");
