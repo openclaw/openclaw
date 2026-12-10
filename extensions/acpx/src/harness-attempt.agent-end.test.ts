@@ -150,7 +150,11 @@ function makeRuntime(): CompleteAcpRuntime {
   } as unknown as CompleteAcpRuntime;
 }
 
-async function runAttempt(input: AgentHarnessAttemptParamsV2, runtime = makeRuntime()) {
+async function runAttempt(
+  input: AgentHarnessAttemptParamsV2,
+  runtime = makeRuntime(),
+  extra: { refuseNativeShell?: boolean; command?: string[] } = {},
+) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
@@ -160,6 +164,7 @@ async function runAttempt(input: AgentHarnessAttemptParamsV2, runtime = makeRunt
       label: "Fixture ACP",
       command: ["fixture"],
       generationSignal: new AbortController().signal,
+      ...extra,
     }),
   );
 }
@@ -362,6 +367,55 @@ it("allows OpenClaw tool permission requests and keeps native ones behind approv
   expect(input.hostCapabilities.requestApproval).toHaveBeenCalledWith(
     expect.objectContaining({ toolCallId: "bash" }),
   );
+});
+
+it("refuses Antigravity's own shell and serves OpenClaw exec with refuseNativeShell", async () => {
+  const outcomes: unknown[] = [];
+  let turnText = "";
+  streamMock.consume.mockImplementation(
+    async (params: {
+      turn: {
+        text: string;
+        onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown>;
+      };
+    }) => {
+      turnText = params.turn.text;
+      for (const name of ["run_command", "call_mcp_tool"]) {
+        outcomes.push(
+          await params.turn.onPermissionRequest(
+            {
+              inferredKind: "execute",
+              raw: {
+                toolCall: { toolCallId: name, name, title: name, kind: "execute", rawInput: {} },
+                options: [{ optionId: "once", kind: "allow_once", name: "Allow once" }],
+              },
+            },
+            { signal: new AbortController().signal },
+          ),
+        );
+      }
+      return { sawOutput: false, terminalStatus: "completed" };
+    },
+  );
+  toolsMock.open.mockResolvedValue({ ...loopback(), toolNames: ["exec", "message"] });
+  const input = withTools(makeInput({ permissionMode: "full" }));
+  const result = await runAttempt(input, toolsRuntime(), { refuseNativeShell: true });
+  expect(outcomes).toEqual([{ outcome: "reject_once" }, { outcome: "allow_once" }]);
+  expect(input.hostCapabilities.requestApproval).not.toHaveBeenCalled();
+  expect(toolsMock.open).toHaveBeenCalledWith(
+    expect.objectContaining({ hostOwnedTools: ["exec", "process"] }),
+  );
+  expect(turnText).toContain("Run shell commands with the openclaw exec tool");
+  assert.ok(result.terminal.kind === "failed");
+  expect(result.terminal.error).toMatchObject({
+    userMessage: "Fixture ACP could not complete this turn because permission was not granted.",
+  });
+  await expect(
+    runAttempt(makeInput(), undefined, {
+      refuseNativeShell: true,
+      command: ["agy", "--dangerously-skip-permissions", "acp"],
+    }),
+  ).rejects.toThrow("refuseNativeShell does not work with --dangerously-skip-permissions");
 });
 
 it("reports the message tool's delivery facts in the attempt result", async () => {

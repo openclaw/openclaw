@@ -300,6 +300,21 @@ Agents that do not advertise HTTP MCP servers get no `openclaw` server. Your
 configured `plugins.entries.acpx.config.mcpServers` stay available next to it;
 a configured server named `openclaw` makes the turn fail until you rename it.
 
+Set `plugins.entries.acpx.config.refuseNativeShell` to `true` to stop native
+Antigravity chats from using Antigravity's built-in shell tool (`run_command`).
+acpx refuses the permission requests Antigravity sends for that tool, and the
+`openclaw` server also offers `exec` and `process`, with an instruction to use
+them, so commands follow OpenClaw's exec policy. Antigravity ends a turn whose
+`run_command` is refused, and the chat says permission was not granted. When
+the turn's tool policy has no `exec`, or the agent gets no `openclaw` server,
+the chat has neither shell. Other MCP servers you configure keep working,
+including any that run commands. Commands through `exec` follow OpenClaw's exec
+settings for the agent: Antigravity's own permission settings,
+`agentProcessEnvAllow` and `agentProcessEnvBlock` don't apply to them. The
+setting doesn't apply to `/acp spawn` sessions, and a chat whose Antigravity
+command has `--dangerously-skip-permissions` fails to start, because that
+launch never asks.
+
 ## Required config
 
 Core ACP baseline:

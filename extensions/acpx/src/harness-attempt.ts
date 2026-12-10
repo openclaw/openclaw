@@ -53,10 +53,14 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
+  refuseNativeShell?: boolean;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
     throw new Error("ACP chat requires an owned OpenClaw session");
+  }
+  if (params.refuseNativeShell && params.command.includes("--dangerously-skip-permissions")) {
+    throw new Error("refuseNativeShell does not work with --dangerously-skip-permissions");
   }
   const agentId = input.agentId;
   const sessionKey = input.sessionKey;
@@ -190,6 +194,7 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       loopback = await input.hostCapabilities.openToolLoopback?.({
         excludedTools: ["sessions_yield"],
+        ...(params.refuseNativeShell ? { hostOwnedTools: ["exec", "process"] } : {}),
       });
       assertActive();
       await runtime.close({
@@ -346,6 +351,11 @@ export async function runAcpHarnessAttempt(params: {
               messageToolFinalByDefault: input.messageToolFinalByDefault,
             })
           : undefined,
+        params.refuseNativeShell
+          ? loopback?.toolNames.includes("exec")
+            ? "Run shell commands with the openclaw exec tool; run_command is turned off."
+            : "run_command is turned off, and the openclaw exec tool is not available here."
+          : undefined,
         input.extraSystemPrompt,
       ]
         .filter(Boolean)
@@ -462,10 +472,15 @@ export async function runAcpHarnessAttempt(params: {
         LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => `${prefix}${name}`),
       ),
     );
-    const onPermissionRequest: AcpPermissionHandler = async (request, context) =>
-      fullAccess || openclawToolTitles.has(request.raw.toolCall.title ?? "")
+    const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+      if (params.refuseNativeShell && request.raw.toolCall.name === "run_command") {
+        denied = true;
+        return { outcome: "reject_once" };
+      }
+      return fullAccess || openclawToolTitles.has(request.raw.toolCall.title ?? "")
         ? { outcome: "allow_once" }
         : requestApproval(request, context);
+    };
     const requestId = `${requestAnchor}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {
