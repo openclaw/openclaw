@@ -1,7 +1,8 @@
-import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { z } from "zod";
 import { ApprovalNotifier } from "./autofill-approval-notice.js";
 import { BrowserAutofillExtension, autofillBrowserGuidance } from "./autofill-browser.js";
+import { AutofillChecks, type ConnectCheck } from "./autofill-checks.js";
 import { AutofillConnectCards } from "./autofill-connect-cards.js";
 import type { AutofillAuthority } from "./autofill-contract.js";
 import { isAgenticAutofillEnabled } from "./autofill-input.js";
@@ -15,9 +16,6 @@ import {
 import { createAutofillTool } from "./autofill-tool.js";
 
 type GatewayOptions = Parameters<Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1]>[0];
-
-// Pickup failures worth retrying within the consent window; fixed codes, no upstream text.
-const transientPickupErrors = new Set(["networkError"]);
 
 // Core admits session-scoped methods only at operator.write; the handler itself
 // still requires a real Control UI client holding operator.admin.
@@ -83,16 +81,28 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
   });
   const cards = new AutofillConnectCards(autofillClock);
   const notifier = new ApprovalNotifier(api.runtime.system, (message) => api.logger.warn(message));
-  let scheduler: PluginServiceSchedulerV1 | undefined;
-  let approvalJob = 0;
-  const pollingReleases = new Set<() => void>();
+  const connects = api.runtime.state.openKeyedStoreV2<ConnectCheck>({
+    namespace: "autofill-connect-checks",
+    maxEntries: 64,
+    overflowPolicy: "evict-oldest",
+  });
+  let checks: AutofillChecks | undefined;
   api.registerService({
     id: "onepassword-autofill-browser",
-    apiVersion: 2,
+    apiVersion: 3,
     async start(context) {
-      scheduler = context.scheduler;
+      const owner = new AutofillChecks({
+        scheduler: context.scheduler,
+        sessionWork: context.sessionWork,
+        service,
+        cards,
+        notifier,
+        connects,
+        warn: (message) => api.logger.warn(message),
+      });
+      checks = owner;
       await extension.start();
-      scheduler.schedule({
+      context.scheduler.schedule({
         id: "approval-expiry",
         delayMs: 60_000,
         everyMs: 60_000,
@@ -101,13 +111,10 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
           cards.prune();
         },
       });
+      await owner.recover();
     },
     async stop() {
-      scheduler = undefined;
-      for (const release of pollingReleases) {
-        release();
-      }
-      pollingReleases.clear();
+      checks = undefined;
       service.clearApprovalLinks();
       cards.clear();
       await extension.close();
@@ -156,51 +163,15 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
         ) {
           return snapshot;
         }
-        const owner = scheduler;
-        if (!owner || owner.signal.aborted) {
+        const owner = checks;
+        if (!owner) {
           throw new AutofillError("operationFailed");
         }
-        await service.noteApprovalOpened(input.requestId, scope, authority);
-        authority.assertCurrent();
-        if (owner !== scheduler || owner.signal.aborted) {
-          service.forgetApprovalLink(input.requestId);
-          throw new AutofillError("operationFailed");
-        }
-        // Captured now, while the Control UI click is current, so the checker can resume this session.
-        const resume = await notifier.capture(target);
-        authority.assertCurrent();
-        const retained = options.sessionAccessAuthority!.retain();
-        const release = () => {
-          retained.release();
-          pollingReleases.delete(release);
-        };
-        pollingReleases.add(release);
-        // A service job + explicit retained session grant own the checker. The
-        // completed browser RPC is not retained, nor does native-app navigation cancel it.
-        const signal = AbortSignal.any([owner.signal, retained.signal]);
-        try {
-          owner.schedule({
-            id: `approval-${++approvalJob}`,
-            delayMs: 0,
-            async run() {
-              try {
-                const result = await service.checkStatus(input.requestId, scope, true, {
-                  signal,
-                  assertCurrent: retained.assertCurrent,
-                });
-                await notifier.notify(resume, result);
-              } catch {
-                // Errors may contain upstream data. Expire this private view without logging.
-                service.forgetApprovalLink(input.requestId);
-              } finally {
-                release();
-              }
-            },
-          });
-        } catch {
-          release();
-          service.forgetApprovalLink(input.requestId);
-          throw new AutofillError("operationFailed");
+        // The click only hands the request to the durable checker. Its runs reauthorize
+        // the agent turn that requested the logins, never this completed browser RPC.
+        if (await service.noteApprovalOpened(input.requestId, scope, authority)) {
+          authority.assertCurrent();
+          owner.scheduleApproval(input.requestId);
         }
         const opened = await service.approval(input.requestId, scope, authority);
         authority.assertCurrent();
@@ -214,8 +185,6 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
     },
     cardMethod,
   );
-  let connectJob = 0;
-  const connectCheckers = new Set<string>();
   api.registerGatewayMethod(
     "onepassword.autofill.connectView",
     async (options) => {
@@ -239,91 +208,16 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
         if (
           input.action !== "opened" ||
           snapshot.state !== "pending" ||
-          connectCheckers.has(input.sessionId) ||
           !cards.opened(input.sessionId, scope)
         ) {
           return snapshot;
         }
-        const owner = scheduler;
-        if (!owner || owner.signal.aborted) {
+        const owner = checks;
+        if (!owner) {
           throw new AutofillError("operationFailed");
         }
-        // Captured while the click is current so the checker can resume this chat.
-        const resume = await notifier.capture(target);
+        await owner.openConnect(input.sessionId, scope);
         authority.assertCurrent();
-        const retained = options.sessionAccessAuthority!.retain();
-        const release = () => {
-          retained.release();
-          connectCheckers.delete(input.sessionId);
-          pollingReleases.delete(release);
-        };
-        connectCheckers.add(input.sessionId);
-        pollingReleases.add(release);
-        const signal = AbortSignal.any([owner.signal, retained.signal]);
-        try {
-          owner.schedule({
-            id: `connect-${++connectJob}`,
-            delayMs: 0,
-            async run() {
-              try {
-                const checker = { signal, assertCurrent: retained.assertCurrent };
-                // Same cadence as the CLI. Pickup records the card's outcome; stop when
-                // another caller (CLI, agent) settled it, or when the consent expires.
-                while (view(checker).state === "pending") {
-                  let result: Awaited<ReturnType<AutofillService["pickup"]>>;
-                  try {
-                    result = await cards.pickup(input.sessionId, () =>
-                      service.pickup(input.sessionId, checker),
-                    );
-                  } catch (error) {
-                    if (error instanceof AutofillError && error.code === "rateLimited") {
-                      await autofillClock.sleep(60_000, signal);
-                      continue;
-                    }
-                    // A relay or network blip is not a consent outcome; keep checking until
-                    // the consent expires instead of ending the card on one failed request.
-                    if (error instanceof AutofillError && transientPickupErrors.has(error.code)) {
-                      await autofillClock.sleep(5_000, signal);
-                      continue;
-                    }
-                    api.logger.warn(
-                      `1Password connect check stopped: ${
-                        error instanceof AutofillError ? error.code : "unexpected error"
-                      }`,
-                    );
-                    // Lost authority stays quiet; an authorized stopped check must be visible.
-                    checker.assertCurrent();
-                    cards.stopped(input.sessionId);
-                    const settled = view(checker);
-                    if (settled.state === "failed") {
-                      await notifier.notifyConnect(resume, {
-                        sessionId: input.sessionId,
-                        state: "failed",
-                        code: settled.code,
-                      });
-                    }
-                    return;
-                  }
-                  if (result.state !== "pending") {
-                    await notifier.notifyConnect(resume, {
-                      sessionId: input.sessionId,
-                      state: result.state === "connected" ? "connected" : "failed",
-                    });
-                    return;
-                  }
-                  await autofillClock.sleep(2000, signal);
-                }
-              } catch {
-                // Cancellation or a lost session grant; the card reports the current state.
-              } finally {
-                release();
-              }
-            },
-          });
-        } catch {
-          release();
-          throw new AutofillError("operationFailed");
-        }
         return view(authority);
       } catch (error) {
         return {
@@ -337,7 +231,8 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
   api.registerTool(
     {
       contextVersion: 2,
-      create: (context) => createAutofillTool(service, context, api.inlineView, cards),
+      create: (context) =>
+        createAutofillTool(service, context, api.inlineView, cards, () => checks),
     },
     {
       // agenticAutofill.enabled is the opt-in: the tool is registered only when

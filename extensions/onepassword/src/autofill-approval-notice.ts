@@ -34,14 +34,16 @@ function connectFailure(code: string | undefined): string {
       return "another account is already connected";
     case "connectExpired":
       return "the link expired";
+    case "connectInterrupted":
+      return "OpenClaw restarted before it finished";
     default:
       return "it wasn't completed";
   }
 }
 
 /**
- * Wakes the session that requested approval. The target is captured while the
- * Control UI request is current, so a later reset or replaced session is skipped.
+ * Wakes the session that requested approval. The service-owned checker captures the
+ * target inside its reauthorized session work, so a reset or replaced session is skipped.
  */
 export class ApprovalNotifier {
   constructor(
@@ -49,7 +51,7 @@ export class ApprovalNotifier {
     private readonly warn: (message: string) => void,
   ) {}
 
-  /** Capture the requesting session before the background checker starts. */
+  /** Capture the requesting session under the checker's current session work. */
   async capture(target: { agentId: string; sessionKey: string }) {
     try {
       const expectedTarget = await this.events.captureSessionEventTarget(
@@ -57,15 +59,15 @@ export class ApprovalNotifier {
         target.sessionKey,
       );
       return { ...target, expectedTarget };
-    } catch {
-      // Approval still works without a wake; the user can prompt the agent manually.
+    } catch (error) {
+      // The checker retries within its bound; the user can still prompt the agent manually.
       this.warn("1Password approval: could not capture the session to resume after approval.");
-      return undefined;
+      throw error;
     }
   }
 
   /** Enqueue one follow-up turn for a finished request; pending results are ignored. */
-  async notify(captured: Captured | undefined, approval: FinishedApproval): Promise<void> {
+  async notify(captured: Captured, approval: FinishedApproval): Promise<void> {
     if (approval.state === "pending") {
       return;
     }
@@ -78,7 +80,7 @@ export class ApprovalNotifier {
 
   /** Resume the chat that started a connect card once its consent finishes. */
   async notifyConnect(
-    captured: Captured | undefined,
+    captured: Captured,
     connect: { sessionId: string; state: "connected" | "failed"; code?: string },
   ): Promise<void> {
     await this.enqueue(
@@ -90,27 +92,24 @@ export class ApprovalNotifier {
     );
   }
 
-  private async enqueue(
-    captured: Captured | undefined,
-    text: string,
-    contextKey: string,
-  ): Promise<void> {
-    if (!captured) {
-      return;
-    }
+  /** A refused target ends quietly; a failed handoff throws so the checker can retry it. */
+  private async enqueue(captured: Captured, text: string, contextKey: string): Promise<void> {
     try {
       const receipt = this.events.enqueueSessionEvent(text, {
         agentId: captured.agentId,
         sessionKey: captured.sessionKey,
         contextKey,
+        // A retried notice after a restart or lost receipt never starts a second turn.
+        idempotencyKey: contextKey,
         expectedTarget: captured.expectedTarget,
       });
       const accepted = await receipt.accepted;
       if (!accepted.ok) {
         this.warn("1Password Autofill: the session did not accept the follow-up.");
       }
-    } catch {
+    } catch (error) {
       this.warn("1Password Autofill: could not resume the session.");
+      throw error;
     }
   }
 }

@@ -306,11 +306,13 @@ export function mountApproval(
                     {countdown()}
                   </span>
                 </div>
-                <div class="onepassword-approval__waiting-actions">
-                  <a href={snapshot().appLink} onClick={() => void refresh("opened")}>
-                    Open again
-                  </a>
-                </div>
+                <Show when={snapshot().appLink}>
+                  <div class="onepassword-approval__waiting-actions">
+                    <a href={snapshot().appLink} onClick={() => void refresh("opened")}>
+                      Open again
+                    </a>
+                  </div>
+                </Show>
                 <p class="onepassword-approval__help">
                   Nothing opened? Open this chat on a computer with the 1Password app.
                 </p>

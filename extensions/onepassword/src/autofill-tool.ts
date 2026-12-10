@@ -6,6 +6,7 @@ import type {
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { z } from "zod";
 import { autofillBrowserGuidance } from "./autofill-browser.js";
+import type { AutofillChecks } from "./autofill-checks.js";
 import type { AutofillConnectCards } from "./autofill-connect-cards.js";
 import { accessRequestInputSchema } from "./autofill-input.js";
 import { AutofillError } from "./autofill-relay.js";
@@ -62,6 +63,7 @@ export function createAutofillTool(
   context: OpenClawPluginToolContext<2>,
   inlineView: OpenClawPluginApi["inlineView"],
   cards: AutofillConnectCards,
+  checks: () => Pick<AutofillChecks, "admit" | "trackConnect"> | undefined,
 ): AnyAgentTool {
   const scope = JSON.stringify([context.sessionKey, context.sessionId]);
   const authority: AutofillAuthority = {
@@ -72,6 +74,17 @@ export function createAutofillTool(
         throw new AutofillError("gatewayOwnerRequired");
       }
     },
+  };
+  // Host session work is admitted here, inside the live call, before 1Password sees a request.
+  const admit = async (kind: "approval" | "connect") => {
+    const owner = checks();
+    const { agentId, sessionKey, sessionId } = context;
+    if (!owner || !agentId || !sessionKey || !sessionId) {
+      throw new AutofillError("operationFailed");
+    }
+    const work = await owner.admit(kind, { agentId, sessionKey, sessionId });
+    authority.assertCurrent();
+    return { owner, work };
   };
   return {
     name: "onepassword_autofill",
@@ -169,9 +182,12 @@ export function createAutofillTool(
                 await cards.pickup(sessionId, () => service.pickup(sessionId, invocation)),
               );
             }
+            const { owner, work } = await admit("connect");
             const session = await service.connect(invocation);
             authority.assertCurrent();
             cards.track(session.sessionId, scope);
+            await owner.trackConnect(session.sessionId, scope, work);
+            authority.assertCurrent();
             return inlineView(
               "connect",
               { sessionId: session.sessionId },
@@ -183,7 +199,8 @@ export function createAutofillTool(
           case "status":
             return jsonResult(await service.status(invocation));
           case "request_logins": {
-            const request = await service.requestLogins(input.requests, scope, invocation);
+            const { work } = await admit("approval");
+            const request = await service.requestLogins(input.requests, scope, invocation, work);
             authority.assertCurrent();
             return inlineView(
               "approval",
