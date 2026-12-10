@@ -298,78 +298,94 @@ describe("gateway shared auth rotation", () => {
     },
   );
 
-  it("retires a personal replay when its original sign-in origin is removed", async ({
-    signal,
-  }) => {
-    const originA = "https://first.example.test";
-    const originB = "https://second.example.test";
-    await startGateway(OLD_TOKEN, false, {
-      auth: { mode: "token", token: OLD_TOKEN, allowTailscale: true },
-      controlUi: { enabled: false, allowedOrigins: [originA, originB] },
-    });
-    const owner = await connect({ token: OLD_TOKEN });
-    const before = await owner.client.request<ConfigSnapshot>("config.get");
-    const user = "origin-reader@example.test";
-    const profile = await ensureCanonicalUserProfileForEmail(user);
-    const identity = loadOrCreateDeviceIdentity({
-      path: state.path("device-identity", "origin-reader", "client", "credentials.sqlite"),
-    });
-    const scopes = ["operator.read"];
-    const pending = await requestDevicePairing({
-      deviceId: identity.deviceId,
-      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
-      clientId: "openclaw-control-ui",
-      clientMode: "webchat",
-      role: "operator",
-      scopes,
-    });
-    await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] });
-    const credential = await ensureDeviceToken({
-      deviceId: identity.deviceId,
-      role: "operator",
-      scopes,
-      person: {
-        profileId: profile.id,
-        deviceScopes: scopes,
-        authPolicy: captureGatewayCredentialAuthPolicy(
-          captureGatewayAuthPolicy(before.config, {
-            role: "operator",
-            authMethod: "tailscale",
-            verifiedIdentity: user,
-            browserOrigin: {
-              origin: originA,
-              requestHost: "first.example.test",
-              isLocalClient: false,
-            },
-          }),
-        ),
-      },
-    });
-    expect(credential).not.toBeNull();
-    if (!credential) {
-      throw new Error("expected personal device credential");
-    }
-    const replay = await connect({
-      clientName: "openclaw-control-ui",
-      mode: "webchat",
-      deviceIdentity: identity,
-      deviceToken: deviceAuthTokenForWire(credential),
-      origin: originB,
-      scopes,
-    });
-    expect(replay.hello.auth?.deviceToken).toBe(deviceAuthTokenForWire(credential));
-    await owner.client.request<ConfigAck>("config.patch", {
-      baseHash: before.hash,
-      raw: JSON.stringify({ gateway: { controlUi: { allowedOrigins: [originB] } } }),
-      replacePaths: ["gateway.controlUi.allowedOrigins"],
-      restartDelayMs: 1_000,
-    });
-    await expect(withinTest(replay.closed, signal)).resolves.toEqual({
-      code: 4001,
-      reason: "gateway policy changed",
-    });
-    await replay.client.stopAndWait();
-  });
+  it.for(["sign-in", "replay"] as const)(
+    "retires a personal replay when its %s origin is removed",
+    async (removed, { signal }) => {
+      const originA = "https://first.example.test";
+      const originB = "https://second.example.test";
+      await startGateway(OLD_TOKEN, false, {
+        auth: { mode: "token", token: OLD_TOKEN, allowTailscale: true },
+        controlUi: { enabled: false, allowedOrigins: [originA, originB] },
+      });
+      const owner = await connect({ token: OLD_TOKEN });
+      const before = await owner.client.request<ConfigSnapshot>("config.get");
+      const user = "origin-reader@example.test";
+      const profile = await ensureCanonicalUserProfileForEmail(user);
+      const identity = loadOrCreateDeviceIdentity({
+        path: state.path("device-identity", "origin-reader", "client", "credentials.sqlite"),
+      });
+      const scopes = ["operator.read"];
+      const pending = await requestDevicePairing({
+        deviceId: identity.deviceId,
+        publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+        clientId: "openclaw-control-ui",
+        clientMode: "webchat",
+        role: "operator",
+        scopes,
+      });
+      await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] });
+      const credential = await ensureDeviceToken({
+        deviceId: identity.deviceId,
+        role: "operator",
+        scopes,
+        person: {
+          profileId: profile.id,
+          deviceScopes: scopes,
+          authPolicy: captureGatewayCredentialAuthPolicy(
+            captureGatewayAuthPolicy(before.config, {
+              role: "operator",
+              authMethod: "tailscale",
+              verifiedIdentity: user,
+              browserOrigin: {
+                origin: originA,
+                requestHost: "first.example.test",
+                isLocalClient: false,
+              },
+            }),
+          ),
+        },
+      });
+      expect(credential).not.toBeNull();
+      if (!credential) {
+        throw new Error("expected personal device credential");
+      }
+      const replay = await connect({
+        clientName: "openclaw-control-ui",
+        mode: "webchat",
+        deviceIdentity: identity,
+        deviceToken: deviceAuthTokenForWire(credential),
+        origin: originB,
+        scopes,
+      });
+      expect(replay.hello.auth?.deviceToken).toBe(deviceAuthTokenForWire(credential));
+      await owner.client.request<ConfigAck>("config.patch", {
+        baseHash: before.hash,
+        raw: JSON.stringify({
+          gateway: { controlUi: { allowedOrigins: [removed === "sign-in" ? originB : originA] } },
+        }),
+        replacePaths: ["gateway.controlUi.allowedOrigins"],
+        restartDelayMs: 1_000,
+      });
+      await expect(withinTest(replay.closed, signal)).resolves.toEqual(
+        removed === "sign-in"
+          ? { code: 4001, reason: "gateway policy changed" }
+          : { code: 1008, reason: "origin not allowed" },
+      );
+      await replay.client.stopAndWait();
+      if (removed === "replay") {
+        const remaining = await connect({
+          clientName: "openclaw-control-ui",
+          mode: "webchat",
+          deviceIdentity: identity,
+          deviceToken: deviceAuthTokenForWire(credential),
+          origin: originA,
+          scopes,
+        });
+        expect(remaining.hello.auth?.deviceToken).toBe(deviceAuthTokenForWire(credential));
+        await expect(remaining.client.request("status")).resolves.toBeDefined();
+      }
+    },
+  );
 
   it("disconnects shared-auth websocket sessions when config.apply rewrites a SecretRef token", async () => {
     setTestEnvValue(SECRET_REF_TOKEN_ID, OLD_TOKEN);

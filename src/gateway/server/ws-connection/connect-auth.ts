@@ -466,8 +466,19 @@ async function authenticateGatewayConnectCore(
         },
       });
   ({ authResult, authOk, authMethod } = authDecision);
-  const deviceTokenSharedGatewaySessionGeneration =
+  let deviceTokenSharedGatewaySessionGeneration =
     authDecision.deviceTokenSharedGatewaySessionGeneration;
+  if (
+    authOk &&
+    authMethod === "device-token" &&
+    authResult.method === "tailscale" &&
+    !authResult.deviceTokenPerson &&
+    role === "operator" &&
+    (admission.isBrowserOperatorUi || admission.isWebchat)
+  ) {
+    authMethod = "tailscale";
+    deviceTokenSharedGatewaySessionGeneration = undefined;
+  }
   ({ pairingLocality, skipLocalBackendSelfPairing } = resolvePairingContext());
   if (!authOk) {
     if (startupPending && bootstrapTokenCandidate) {

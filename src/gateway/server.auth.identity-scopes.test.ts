@@ -851,110 +851,139 @@ test.each<[string, string | undefined, boolean]>([
   });
 });
 
-test("retires only the superseded legacy socket during personal cutover", async () => {
-  await configureTailscale();
-  const login = "cutover@example.test";
-  testTailscaleWhois.value = { login, name: "Cutover Person" };
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  const completed = createDeferredCore<boolean>();
-  let sourceRevoked = false;
-  const handler: GatewayRequestHandler = async ({ client, respond }) => {
-    if (!client) {
-      throw new Error("missing admitted client");
-    }
-    const unbind = onGatewayPolicyClientInvalidated(client as GatewayWsClient, () => {
-      sourceRevoked = true;
-    });
-    try {
-      entered.resolve();
-      await release.promise;
-      completed.resolve(!sourceRevoked);
-      respond(true, {});
-    } finally {
-      unbind();
-    }
-  };
-  const registry = createEmptyPluginRegistry();
-  registry.gatewayHandlers["cutover-proof.accepted"] = handler;
-  registry.gatewayMethodDescriptors.push(
-    createPluginGatewayMethodDescriptor({
-      pluginId: "cutover-proof",
-      name: "cutover-proof.accepted",
-      handler,
-      scope: "operator.read",
-    }),
-  );
-  setTestPluginRegistry(registry);
-  const identityPath = deviceIdentityPath("legacy-cutover");
-  const identity = loadOrCreateDeviceIdentity({ path: identityPath });
-  const scopes = ["operator.read"];
-  const pending = await requestDevicePairing({
-    deviceId: identity.deviceId,
-    publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
-    role: "operator",
-    scopes,
-    clientId: CONTROL_UI_CLIENT.id,
-    clientMode: CONTROL_UI_CLIENT.mode,
-  });
-  await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] });
-  const issue = {
-    deviceId: identity.deviceId,
-    role: "operator",
-    scopes,
-    issuer: {
-      kind: "shared-gateway-auth" as const,
-      generation: resolveSharedGatewaySessionGeneration(
-        { mode: "token", token: "secret", allowTailscale: true },
-        ["127.0.0.1"],
-      )!,
-    },
-  };
-  const legacy = await ensureDeviceToken(issue);
-  if (!legacy) {
-    throw new Error("missing legacy credential");
-  }
-  await withIdentityServer(async ({ connect, tailscale }) => {
-    const options = { deviceIdentityPath: identityPath, prePairDevice: false, scopes };
-    const old = await connect(
-      { ...options, deviceToken: legacy.token },
-      { origin: BROWSER_ORIGIN },
-    );
-    expectScopes(old.connected, scopes);
-    const shared = await connect({ ...options, token: "secret" }, { origin: BROWSER_ORIGIN });
-    expect(shared.connected.ok).toBe(true);
-    expect((await ensureDeviceToken(issue))?.token).toBe(legacy.token);
-    expect((await rpcReq(old.ws, "status")).ok).toBe(true);
-    const accepted = rpcReq(old.ws, "cutover-proof.accepted", {}).catch(() => undefined);
-    await Promise.race([
-      entered.promise,
-      accepted.then(() => {
-        throw new Error("work ended before admission");
-      }),
-    ]);
-    try {
-      const replacement = await tailscale(login, options);
-      expectScopes(replacement.connected, scopes);
-      expect(responseAuth(replacement.connected)?.deviceToken).toMatch(/^person\./);
-      expect(
-        (await connect({ ...options, deviceToken: legacy.token }, { origin: BROWSER_ORIGIN }))
-          .connected.ok,
-      ).toBe(false);
-      const closed = await waitForWsClose(old.ws, 1_000);
-      if (!closed) {
-        expect.soft((await rpcReq(old.ws, "status")).ok).toBe(false);
+test.each(["ambient", "stored", "legacy-token"] as const)(
+  "retires only the superseded legacy socket during personal cutover (%s)",
+  async (authentication) => {
+    await configureTailscale();
+    const login = "cutover@example.test";
+    testTailscaleWhois.value = { login, name: "Cutover Person" };
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const completed = createDeferredCore<boolean>();
+    let sourceRevoked = false;
+    const handler: GatewayRequestHandler = async ({ client, respond }) => {
+      if (!client) {
+        throw new Error("missing admitted client");
       }
-      expect.soft(closed).toBe(true);
-      expect((await rpcReq(replacement.ws, "status")).ok).toBe(true);
-      expect((await rpcReq(shared.ws, "status")).ok).toBe(true);
-      release.resolve();
-      expect(await completed.promise).toBe(true);
-      await accepted;
-    } finally {
-      release.resolve();
+      const unbind = onGatewayPolicyClientInvalidated(client as GatewayWsClient, () => {
+        sourceRevoked = true;
+      });
+      try {
+        entered.resolve();
+        await release.promise;
+        completed.resolve(!sourceRevoked);
+        respond(true, {});
+      } finally {
+        unbind();
+      }
+    };
+    const registry = createEmptyPluginRegistry();
+    registry.gatewayHandlers["cutover-proof.accepted"] = handler;
+    registry.gatewayMethodDescriptors.push(
+      createPluginGatewayMethodDescriptor({
+        pluginId: "cutover-proof",
+        name: "cutover-proof.accepted",
+        handler,
+        scope: "operator.read",
+      }),
+    );
+    setTestPluginRegistry(registry);
+    const identityPath = deviceIdentityPath("legacy-cutover");
+    const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+    const scopes = ["operator.read"];
+    const pending = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "operator",
+      scopes,
+      clientId: CONTROL_UI_CLIENT.id,
+      clientMode: CONTROL_UI_CLIENT.mode,
+    });
+    await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] });
+    const issue = {
+      deviceId: identity.deviceId,
+      role: "operator",
+      scopes,
+      issuer: {
+        kind: "shared-gateway-auth" as const,
+        generation: resolveSharedGatewaySessionGeneration(
+          { mode: "token", token: "secret", allowTailscale: true },
+          ["127.0.0.1"],
+        )!,
+      },
+    };
+    const legacy = await ensureDeviceToken(issue);
+    if (!legacy) {
+      throw new Error("missing legacy credential");
     }
-  });
-});
+    await withIdentityServer(async ({ connect, tailscale }) => {
+      const options = { deviceIdentityPath: identityPath, prePairDevice: false, scopes };
+      const old = await connect(
+        { ...options, deviceToken: legacy.token },
+        { origin: BROWSER_ORIGIN },
+      );
+      expectScopes(old.connected, scopes);
+      const shared = await connect({ ...options, token: "secret" }, { origin: BROWSER_ORIGIN });
+      expect(shared.connected.ok).toBe(true);
+      expect((await ensureDeviceToken(issue))?.token).toBe(legacy.token);
+      expect((await rpcReq(old.ws, "status")).ok).toBe(true);
+      const accepted = rpcReq(old.ws, "cutover-proof.accepted", {}).catch(() => undefined);
+      await Promise.race([
+        entered.promise,
+        accepted.then(() => {
+          throw new Error("work ended before admission");
+        }),
+      ]);
+      try {
+        const replacementAuth =
+          authentication === "ambient"
+            ? undefined
+            : buildGatewayConnectAuth(
+                selectGatewayConnectAuth({
+                  ...(authentication === "legacy-token" ? { token: legacy.token } : {}),
+                  storedToken: legacy.token,
+                  storedScopes: scopes,
+                }),
+              );
+        if (authentication === "legacy-token") {
+          expect(replacementAuth?.token).toBe(legacy.token);
+        }
+        const replacement = await tailscale(login, { ...options, ...replacementAuth });
+        expectScopes(replacement.connected, scopes);
+        expect(responseAuth(replacement.connected)?.method).toBe("tailscale");
+        expect(responseAuth(replacement.connected)?.deviceToken).toMatch(/^person\./);
+        const issued = (await getPairedDevice(identity.deviceId))?.tokens?.operator;
+        expect(issued?.person?.authPolicy.authMethod).toBe("tailscale");
+        expect(issued?.issuer).toBeUndefined();
+        const personalToken = responseAuth(replacement.connected)?.deviceToken;
+        const replay = await tailscale(login, {
+          ...options,
+          ...buildGatewayConnectAuth(
+            selectGatewayConnectAuth({ storedToken: personalToken, storedScopes: scopes }),
+          ),
+        });
+        expectScopes(replay.connected, scopes);
+        expect(responseAuth(replay.connected)?.deviceToken).toBe(personalToken);
+        expect(
+          (await connect({ ...options, deviceToken: legacy.token }, { origin: BROWSER_ORIGIN }))
+            .connected.ok,
+        ).toBe(false);
+        const closed = await waitForWsClose(old.ws, 1_000);
+        if (!closed) {
+          expect.soft((await rpcReq(old.ws, "status")).ok).toBe(false);
+        }
+        expect.soft(closed).toBe(true);
+        expect((await rpcReq(replacement.ws, "status")).ok).toBe(true);
+        expect((await rpcReq(shared.ws, "status")).ok).toBe(true);
+        release.resolve();
+        expect(await completed.promise).toBe(true);
+        await accepted;
+      } finally {
+        release.resolve();
+      }
+    });
+  },
+);
 
 test("keeps a native device-token reconnect within its device and identity grants", async () => {
   const login = "native-person@example.com";
