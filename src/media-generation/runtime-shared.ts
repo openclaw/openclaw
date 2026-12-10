@@ -15,7 +15,11 @@ import {
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { describeFailoverError, FailoverError, isFailoverError } from "../agents/failover-error.js";
-import { describeProviderAuthFailureProvenance } from "../agents/model-auth-failure-provenance.js";
+import {
+  describeProviderAuthFailureProvenance,
+  withObservedProviderAuthResolution,
+  type ObservedProviderAuthResolution,
+} from "../agents/model-auth-failure-provenance.js";
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
 import { ProviderHttpError } from "../agents/provider-http-errors.js";
@@ -68,6 +72,7 @@ async function enrichAuthFailureError(params: {
   cfg: OpenClawConfig;
   agentDir?: string;
   authStore?: AuthProfileStore;
+  observedAuth?: ObservedProviderAuthResolution;
 }): Promise<unknown> {
   if (!isProviderHttpAuthError(params.error)) {
     return params.error;
@@ -77,6 +82,7 @@ async function enrichAuthFailureError(params: {
     cfg: params.cfg,
     agentDir: params.agentDir,
     authStore: params.authStore,
+    observedAuth: params.observedAuth,
   }).catch(() => undefined);
   if (!provenance) {
     return params.error;
@@ -207,17 +213,21 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
       continue;
     }
     try {
-      return await prepared(attempts);
+      return await withObservedProviderAuthResolution(
+        () => prepared(attempts),
+        async (error, observedAuth) =>
+          await enrichAuthFailureError({
+            error,
+            provider: candidate.provider,
+            cfg: params.request.cfg,
+            agentDir: params.request.agentDir,
+            authStore: params.request.authStore,
+            observedAuth,
+          }),
+      );
     } catch (error) {
-      const enriched = await enrichAuthFailureError({
-        error,
-        provider: candidate.provider,
-        cfg: params.request.cfg,
-        agentDir: params.request.agentDir,
-        authStore: params.request.authStore,
-      });
-      lastError = enriched;
-      const attempt = buildCapabilityCandidateFailure(candidate, enriched);
+      lastError = error;
+      const attempt = buildCapabilityCandidateFailure(candidate, error);
       attempts.push(attempt);
       params.onFailure?.(attempt);
     }

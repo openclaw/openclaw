@@ -58,4 +58,46 @@ describe("describeProviderAuthFailureProvenance", () => {
     expect(provenance).toBe("auth source: env: OPENROUTER_API_KEY");
     expect(provenance).not.toContain("sk-or-env-secret");
   });
+
+  it("prefers the observed profile over general auth order when a provider entry binds a non-first profile", async () => {
+    const store = createAuthProfileStoreFixture({
+      "openrouter:first": createApiKeyCredential("openrouter", "sk-or-first"),
+      "openrouter:second": createApiKeyCredential("openrouter", "sk-or-second"),
+    });
+
+    const provenance = await describeProviderAuthFailureProvenance({
+      provider: "openrouter",
+      cfg: { env: { vars: { OPENROUTER_API_KEY: "sk-or-env-secret" } } },
+      authStore: store,
+      env: {},
+      observedAuth: {
+        provider: "openrouter",
+        source: "profile:openrouter:second",
+        profileId: "openrouter:second",
+      },
+    });
+
+    expect(provenance).toContain("auth source: profile openrouter:second");
+    expect(provenance).toContain("--profile-id openrouter:second");
+    expect(provenance).not.toContain("openrouter:first");
+  });
+
+  it("reports explicit configured key provenance without mislabeling it as a saved profile", async () => {
+    const store = createAuthProfileStoreFixture({
+      "openrouter:first": createApiKeyCredential("openrouter", "sk-or-first"),
+    });
+
+    const provenance = await describeProviderAuthFailureProvenance({
+      provider: "openrouter",
+      cfg: {},
+      authStore: store,
+      env: {},
+      observedAuth: {
+        provider: "openrouter",
+        source: "models.json",
+      },
+    });
+
+    expect(provenance).toBe("auth source: models.json");
+  });
 });

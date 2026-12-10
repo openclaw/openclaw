@@ -127,6 +127,9 @@ it.each([
 );
 
 it("delegates models auth list to the live owner via models.authStatus without local admission", async () => {
+  const blockedUntil = Date.parse("2026-12-10T12:00:00.000Z");
+  const cooldownUntil = Date.parse("2026-12-10T11:30:00.000Z");
+  const disabledUntil = Date.parse("2026-12-10T13:00:00.000Z");
   mocks.gateway.mockResolvedValueOnce({
     ts: Date.now(),
     providers: [
@@ -141,6 +144,17 @@ it("delegates models auth list to the live owner via models.authStatus without l
             type: "api_key",
             status: "static",
             source: "saved",
+            cooldownUntil,
+            cooldownReason: "rate_limit",
+            cooldownClassification: "rate_limit",
+            disabledUntil,
+            disabledReason: "auth_permanent",
+            blockedUntil,
+            blockedReason: "subscription_plan",
+            blockedSource: "provider_error",
+            blockedScope: "model",
+            blockedModel: "openrouter/test-model",
+            recoveryHint: "Re-authenticate or replace the API key.",
           },
         ],
         apiKey: { source: "env", envVar: "OPENROUTER_API_KEY" },
@@ -158,9 +172,16 @@ it("delegates models auth list to the live owner via models.authStatus without l
     requireLocalBackendSharedAuth: true,
     allowLocalBackendAuthNone: true,
   });
-  expect(log.mock.calls.flat().join("\n")).toContain("openrouter:default");
-  expect(log.mock.calls.flat().join("\n")).toContain("OPENROUTER_API_KEY");
-  expect(log.mock.calls.flat().join("\n")).toContain("shadowed");
+  const output = log.mock.calls.flat().join("\n");
+  expect(output).toContain("openrouter:default");
+  expect(output).toContain(
+    "blocked:subscription_plan via provider_error for model openrouter/test-model until 2026-12-10T12:00:00.000Z",
+  );
+  expect(output).toContain("cooldown:rate_limit until 2026-12-10T11:30:00.000Z");
+  expect(output).toContain("disabled:auth_permanent until 2026-12-10T13:00:00.000Z");
+  expect(output).toContain("Re-authenticate or replace the API key.");
+  expect(output).toContain("OPENROUTER_API_KEY");
+  expect(output).toContain("shadowed");
   expectNoLocalAdmission();
 });
 
@@ -174,9 +195,10 @@ it("delegates models auth order get to the live owner via models.authStatus with
         displayName: "OpenRouter",
         status: "static",
         profiles: [
-          { profileId: "openrouter:default", type: "api_key", status: "static", source: "saved" },
+          { profileId: "openrouter:alpha", type: "api_key", status: "static", source: "saved" },
+          { profileId: "openrouter:zeta", type: "oauth", status: "ok", source: "saved" },
         ],
-        profileOrder: ["openrouter:default"],
+        effectiveProfileOrder: ["openrouter:zeta", "openrouter:alpha"],
       },
     ],
   } as never);
@@ -191,7 +213,7 @@ it("delegates models auth order get to the live owner via models.authStatus with
     requireLocalBackendSharedAuth: true,
   });
   expect(log.mock.calls.flat().join("\n")).toContain(
-    "Auth profile order override: openrouter:default",
+    "Auth profile order override: none (effective order: openrouter:zeta, openrouter:alpha)",
   );
   expectNoLocalAdmission();
 });

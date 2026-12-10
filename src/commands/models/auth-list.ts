@@ -173,6 +173,9 @@ export function renderGatewayModelsAuthList(
       return entry.profiles.map((profile) => {
         const expiresAt =
           profile.type === "api_key" ? undefined : timestampMsToIsoString(profile.expiry?.at);
+        const blockedUntil = timestampMsToIsoString(profile.blockedUntil);
+        const cooldownUntil = timestampMsToIsoString(profile.cooldownUntil);
+        const disabledUntil = timestampMsToIsoString(profile.disabledUntil);
         const label = profile.displayName
           ? `${profile.profileId} (${profile.displayName})`
           : profile.email
@@ -188,6 +191,27 @@ export function renderGatewayModelsAuthList(
           ...(profile.email ? { email: profile.email } : {}),
           ...(profile.displayName ? { displayName: profile.displayName } : {}),
           ...(expiresAt ? { expiresAt } : {}),
+          ...(blockedUntil
+            ? {
+                blockedUntil,
+                ...(profile.blockedReason ? { blockedReason: profile.blockedReason } : {}),
+                ...(profile.blockedSource ? { blockedSource: profile.blockedSource } : {}),
+                blockedScope: profile.blockedScope ?? (profile.blockedModel ? "model" : "profile"),
+                ...(profile.blockedModel ? { blockedModel: profile.blockedModel } : {}),
+              }
+            : {}),
+          ...(cooldownUntil ? { cooldownUntil } : {}),
+          ...(disabledUntil ? { disabledUntil } : {}),
+          ...(cooldownUntil && profile.cooldownReason
+            ? { cooldownReason: profile.cooldownReason }
+            : {}),
+          ...(cooldownUntil && profile.cooldownClassification
+            ? { cooldownClassification: profile.cooldownClassification }
+            : {}),
+          ...(disabledUntil && profile.disabledReason
+            ? { disabledReason: profile.disabledReason }
+            : {}),
+          ...(profile.recoveryHint ? { recoveryHint: profile.recoveryHint } : {}),
         };
       });
     })
@@ -239,7 +263,27 @@ export function renderGatewayModelsAuthList(
     if (profile.expiresAt) {
       details.push(`expires ${profile.expiresAt}`);
     }
-    runtime.log(terminalText`- ${profile.label} [${details.join("; ")}]`);
+    if (profile.blockedUntil) {
+      const reason = profile.blockedReason ? `:${profile.blockedReason}` : "";
+      const source = profile.blockedSource ? ` via ${profile.blockedSource}` : "";
+      const scope =
+        profile.blockedScope === "model"
+          ? ` for model${profile.blockedModel ? ` ${profile.blockedModel}` : ""}`
+          : " for profile";
+      details.push(`blocked${reason}${source}${scope} until ${profile.blockedUntil}`);
+    }
+    if (profile.cooldownUntil) {
+      const diagnostic = profile.cooldownClassification ?? profile.cooldownReason;
+      details.push(`cooldown${diagnostic ? `:${diagnostic}` : ""} until ${profile.cooldownUntil}`);
+    }
+    if (profile.disabledUntil) {
+      details.push(
+        `disabled${profile.disabledReason ? `:${profile.disabledReason}` : ""} until ${profile.disabledUntil}`,
+      );
+    }
+    runtime.log(
+      terminalText`- ${profile.label} [${details.join("; ")}]${profile.recoveryHint ? ` — ${profile.recoveryHint}` : ""}`,
+    );
   }
   for (const shadowed of shadowedEnvKeys) {
     const envLabel = shadowed.envVar ? `env ${shadowed.envVar}` : "env API key";

@@ -6,6 +6,7 @@ import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
 } from "../agents/auth-profiles/credential-fixtures.test-support.js";
+import { resolveApiKeyForProviderCore } from "../agents/model-auth-provider.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { ProviderHttpError } from "../agents/provider-http-errors.js";
 import { buildDashscopeVideoGenerationProvider } from "../plugin-sdk/video-generation.js";
@@ -344,4 +345,52 @@ it("appends auth provenance and shadowed-env hint on HTTP 401 failures without m
       },
     }),
   ).rejects.toThrow(/^OpenRouter image generation failed \(HTTP 500\): Internal error$/);
+});
+
+it("uses the credential actually resolved by resolveApiKeyForProviderCore for 401 provenance", async () => {
+  const authStore = createAuthProfileStoreFixture({
+    "openrouter:first": createApiKeyCredential("openrouter", "sk-or-first-secret"),
+    "openrouter:second": createApiKeyCredential("openrouter", "sk-or-second-secret"),
+  });
+  const cfg = {
+    env: { vars: { OPENROUTER_API_KEY: "sk-or-env-secret" } },
+    models: {
+      providers: {
+        openrouter: {
+          baseUrl: "https://openrouter.ai/api/v1",
+          apiKey: "openrouter:second",
+          models: [],
+        },
+      },
+    },
+    agents: {
+      defaults: {
+        mediaModels: {
+          image: { primary: "openrouter/google/gemini-2.5-flash-image" },
+        },
+      },
+    },
+  };
+
+  await expect(
+    runMediaGenerationCandidates({
+      request: { cfg, authStore, autoProviderFallback: false },
+      listProviders: () => [],
+      capability: "image",
+      getProvider: (id) => ({ id }),
+      prepareCandidate: () => async () => {
+        const resolved = await resolveApiKeyForProviderCore({
+          provider: "openrouter",
+          cfg,
+          store: authStore,
+        });
+        expect(resolved.profileId).toBe("openrouter:second");
+        throw new ProviderHttpError("OpenRouter image generation failed (HTTP 401): Invalid key", {
+          status: 401,
+        });
+      },
+    }),
+  ).rejects.toThrow(
+    /auth source: profile openrouter:second; note: env: OPENROUTER_API_KEY is set but shadowed by this saved profile — update it with `openclaw models auth paste-api-key --provider openrouter --profile-id openrouter:second`/,
+  );
 });

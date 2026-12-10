@@ -113,7 +113,8 @@ export function renderGatewayModelsAuthOrderGet(
       resolveProviderIdForAuth(candidate.authProvider ?? candidate.provider) === authProvider,
   );
   const order = entry?.profileOrder ?? [];
-  const effectiveOrder = entry?.profiles.map((profile) => profile.profileId) ?? [];
+  const effectiveOrder =
+    entry?.effectiveProfileOrder ?? entry?.profiles.map((profile) => profile.profileId) ?? [];
 
   if (opts.json) {
     writeRuntimeJson(runtime, {
