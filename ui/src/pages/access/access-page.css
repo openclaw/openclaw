@@ -347,8 +347,7 @@
   padding-block: var(--space-3);
 }
 
-.ocid-access__row--member:hover,
-.ocid-access__row--member:focus-within,
+.ocid-access__row--member:is(:hover, :focus-within),
 .ocid-access__row--confirming {
   background: var(--bg-hover);
 }
@@ -453,10 +452,6 @@
   text-transform: none;
 }
 
-.ocid-access .ocid-access__kit-badge {
-  text-transform: none;
-}
-
 .ocid-access__group .chip {
   font-size: calc(11.5px * var(--control-ui-text-scale));
 }
@@ -540,8 +535,7 @@
 }
 
 /* Keep the role edge fixed, while making room for the revealed action. */
-.ocid-access__row--member:hover .ocid-access__person,
-.ocid-access__row--member:focus-within .ocid-access__person {
+.ocid-access__row--member:is(:hover, :focus-within) .ocid-access__person {
   padding-inline-end: 76px;
 }
 
@@ -688,10 +682,7 @@
     transition: opacity 0.15s;
   }
 
-  .ocid-access__row:hover .ocid-access__remove,
-  .ocid-access__row:focus-within .ocid-access__remove,
-  .ocid-access__row:hover .ocid-access__node-remove,
-  .ocid-access__row:focus-within .ocid-access__node-remove {
+  .ocid-access__row:is(:hover, :focus-within) :is(.ocid-access__remove, .ocid-access__node-remove) {
     opacity: 1;
   }
 }
@@ -718,10 +709,6 @@
 
   .ocid-access__device > .btn {
     justify-self: start;
-  }
-
-  .ocid-access__form {
-    flex-wrap: wrap;
   }
 
   .ocid-access__form .settings-input {
@@ -870,10 +857,6 @@
 .ocid-access__confirmation .ocid-access__role-picker {
   width: 100%;
   min-width: 0;
-}
-
-.ocid-access__form {
-  flex-wrap: wrap;
 }
 
 .ocid-access__form > .ocid-access__role-notice {
