@@ -14,6 +14,7 @@ type ReadingPositionHost = {
   readonly layout: TranscriptLayoutOwner;
   readonly offsetState: TranscriptOffsetState;
   readonly renderer: Pick<ChatTranscriptRenderer, "columnElement" | "queueAfterCommit">;
+  readonly messageElements: { readonly elements: ReadonlyMap<string, HTMLElement> };
   readonly initialRange: {
     readonly pending: boolean;
     readonly rowIndexes: ReadonlyMap<string, number>;
@@ -49,6 +50,15 @@ const inFlow = (row: Element | null | undefined): row is HTMLElement =>
 const painted = (row: Element | null | undefined): row is HTMLElement =>
   row instanceof HTMLElement && row.isConnected && row.style.opacity !== "0";
 
+function hasLateContent(element: Element): boolean {
+  for (const child of element.children) {
+    if (child.matches(LATE_CONTENT) || hasLateContent(child)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function readingContent(container: Element, edge: number): Element | null {
   for (const child of container.children) {
     const rect = child.getBoundingClientRect();
@@ -70,7 +80,7 @@ function readingContent(container: Element, edge: number): Element | null {
     ) {
       continue;
     }
-    const late = child.querySelector(LATE_CONTENT);
+    const late = hasLateContent(child);
     if (rect.top >= edge - 0.5 && !late) {
       return child;
     }
@@ -279,10 +289,11 @@ export class TranscriptReadingPosition {
 
   private locate(target: Element, row: HTMLElement, edge: number, element: HTMLDivElement): Anchor {
     const top = target.getBoundingClientRect().top;
+    const bubbles = this.bubbles(element);
     const bubble =
       target.closest<HTMLElement>("[data-message-id]") ??
-      row.querySelector<HTMLElement>("[data-message-id]");
-    const next = [...element.querySelectorAll<HTMLElement>("[data-message-id]")].find(
+      bubbles.find((candidate) => row.contains(candidate));
+    const next = bubbles.find(
       (candidate) =>
         (target.compareDocumentPosition(candidate) &
           (Node.DOCUMENT_POSITION_FOLLOWING |
@@ -306,6 +317,27 @@ export class TranscriptReadingPosition {
     };
   }
 
+  private bubbles(element: HTMLDivElement): HTMLElement[] {
+    return [...this.host.messageElements.elements.values()]
+      .filter((bubble) => element.contains(bubble))
+      .toSorted((left, right) =>
+        left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+      );
+  }
+
+  private bubble(element: HTMLDivElement, key: string): HTMLElement | undefined {
+    for (const bubble of this.host.messageElements.elements.values()) {
+      if (
+        bubble.dataset.messageId === key &&
+        element.contains(bubble) &&
+        painted(bubble.closest(".chat-virtual-row"))
+      ) {
+        return bubble;
+      }
+    }
+    return undefined;
+  }
+
   private resolve(anchor: Anchor, element: HTMLDivElement): number | null {
     const live = anchor.element;
     if (live?.isConnected && element.contains(live) && painted(live.closest(".chat-virtual-row"))) {
@@ -315,10 +347,9 @@ export class TranscriptReadingPosition {
       [anchor.messageKey, anchor.messageOffset],
       [anchor.nextKey, -anchor.nextOffset],
     ] as const) {
-      for (const bubble of key ? element.querySelectorAll<HTMLElement>("[data-message-id]") : []) {
-        if (bubble.dataset.messageId === key && painted(bubble.closest(".chat-virtual-row"))) {
-          return bubble.getBoundingClientRect().top + offset;
-        }
+      const bubble = key ? this.bubble(element, key) : undefined;
+      if (bubble) {
+        return bubble.getBoundingClientRect().top + offset;
       }
     }
     const row = anchor.rowKey ? this.host.virtualizer.elementsCache.get(anchor.rowKey) : undefined;
@@ -355,9 +386,7 @@ export class TranscriptReadingPosition {
     const pinned = anchor.pinned;
     if (pinned === "message") {
       anchor.logical = this.logicalOffset(element);
-      const bubble = [...element.querySelectorAll<HTMLElement>("[data-message-id]")].find(
-        (candidate) => candidate.dataset.messageId === anchor.messageKey,
-      );
+      const bubble = anchor.messageKey ? this.bubble(element, anchor.messageKey) : undefined;
       if (bubble && anchor.top + bubble.getBoundingClientRect().height <= 0) {
         anchor.top = 0;
       }

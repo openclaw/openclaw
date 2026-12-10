@@ -35,6 +35,7 @@ function readingPosition(offset: number, presented = () => true) {
   });
   viewport.scrollTop = offset;
   const queued: (() => void)[] = [];
+  const elements = new Map<string, HTMLElement>();
   const position = new TranscriptReadingPosition({
     virtualizer,
     layout: new TranscriptLayoutOwner(() => {}),
@@ -43,6 +44,7 @@ function readingPosition(offset: number, presented = () => true) {
       columnElement: column,
       queueAfterCommit: (effect) => presented() && queued.push(effect),
     },
+    messageElements: { elements },
     initialRange: {
       pending: false,
       rowIndexes: new Map(rows.map((_, index) => [String(index), index])),
@@ -55,7 +57,7 @@ function readingPosition(offset: number, presented = () => true) {
   });
   position.capture();
   const distanceFromEnd = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-  return { viewport, rows, position, queued, distanceFromEnd };
+  return { viewport, rows, position, queued, elements, distanceFromEnd };
 }
 
 it("queues reconciliation again after a hidden pane dropped the last request", () => {
@@ -104,9 +106,10 @@ it.each(["resize clamp", "native return"] as const)(
 );
 
 it("restores a search return at its viewport point after the filtered viewport clamps", () => {
-  const { viewport, rows, position } = readingPosition(200);
+  const { viewport, rows, position, elements } = readingPosition(200);
   const bubble = rows[3]!.appendChild(document.createElement("div"));
   bubble.dataset.messageId = "kept";
+  elements.set("kept", bubble);
   bubble.style.height = "20px";
   const edge = viewport.getBoundingClientRect().top;
   position.pinMessage("kept", "3", bubble.getBoundingClientRect().top - edge);
