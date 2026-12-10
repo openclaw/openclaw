@@ -342,8 +342,10 @@ export function resolveEffectiveToolPolicy(params: {
       ? {
           tools: defaultDeny,
           grants: [
-            ...(providerPolicy?.allow ?? providerPolicy?.alsoAllow ?? []),
-            ...(agentProviderPolicy?.allow ?? agentProviderPolicy?.alsoAllow ?? []),
+            ...(providerPolicy?.allow ?? []),
+            ...(providerPolicy?.alsoAllow ?? []),
+            ...(agentProviderPolicy?.allow ?? []),
+            ...(agentProviderPolicy?.alsoAllow ?? []),
           ],
         }
       : undefined;

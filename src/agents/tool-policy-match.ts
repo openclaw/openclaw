@@ -71,7 +71,6 @@ export function createToolPolicyMatcher(
     if (matches(deny)) {
       return false;
     }
-    // Preserve shipped allow aliases for both ordinary allows and explicit grants.
     const permits = (patterns: typeof allow) =>
       matches(patterns) ||
       (normalized === "skills_read" &&

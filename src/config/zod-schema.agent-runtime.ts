@@ -634,7 +634,6 @@ const ToolsObjectSchema = z
   .strictObject({
     ...CommonToolPolicyFields,
     gatewayPolicy: GatewayToolPolicySchema.optional(),
-    /** Tool names or globs that require an explicit provider/model grant. */
     defaultDeny: z.union([z.boolean(), z.array(z.string().trim().min(1))]).optional(),
     web: ToolsWebSchema,
     /** Managed local GitHub CLI identity and Git author; never overrides Git transport. */

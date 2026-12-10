@@ -56,7 +56,6 @@ export type SandboxToolPolicy = {
   [SANDBOX_DEFAULT_TOOL_ALLOW]?: readonly string[];
   allow?: string[];
   deny?: string[];
-  /** Resolved provider policy: matching tools need an authored provider/model grant. */
   grantRequired?: { tools: string[]; grants: string[] };
 };
 

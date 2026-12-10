@@ -85,6 +85,20 @@ describe("resolveConversationCapabilityProfile", () => {
     expect(project(profile)).toEqual([]);
   });
 
+  it.each(["global", "agent"])("keeps %s alsoAllow grants beside an empty allow list", (scope) => {
+    const byProvider = { openai: { allow: [], alsoAllow: ["read"] } };
+    const config: OpenClawConfig =
+      scope === "global"
+        ? { tools: { defaultDeny: true, byProvider } }
+        : {
+            tools: { defaultDeny: true },
+            agents: { entries: { main: { tools: { byProvider } } } },
+          };
+    expect(project(resolveProfile({ config, agentId: "main", modelProvider: "openai" }))).toEqual([
+      "read",
+    ]);
+  });
+
   it("uses the legacy dispatcher name for default-deny scopes and grants", () => {
     const config = {
       tools: { defaultDeny: ["tool_*"], byProvider: { openai: { alsoAllow: ["tool_*"] } } },
