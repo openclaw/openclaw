@@ -88,6 +88,8 @@ export type GatewayClientInfo = {
   instanceId?: string;
 };
 
+export const OPTIONAL_AUTH_ACCOUNT_NAME_CAP = "optional-auth-account-name";
+
 /** Capability flags a client may advertise during the gateway handshake. */
 export const GATEWAY_CLIENT_CAPS = {
   AGENT_KIND: "agent-kind",
@@ -106,7 +108,7 @@ export const GATEWAY_CLIENT_CAPS = {
   MODEL_SELECTION_POLICY: "model-selection-policy",
   MODEL_WAIT_STATUS: "model-wait-status",
   NO_QUESTION_INPUT: "no-question-input",
-  OPTIONAL_AUTH_ACCOUNT_NAME: "optional-auth-account-name",
+  OPTIONAL_AUTH_ACCOUNT_NAME: OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
   QUESTION_FORM_MESSAGE: "question-form-message",
   QUESTION_REQUESTER_SESSION: "question-requester-session",
   RUN_TOOL_BINDINGS: "run-tool-bindings",
