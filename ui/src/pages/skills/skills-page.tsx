@@ -1,3 +1,4 @@
+import type { SkillsSearchParams } from "@openclaw/gateway-protocol";
 import {
   createDeferred,
   createEffect,
@@ -5,6 +6,7 @@ import {
   createSignal,
   createStore,
   onSettled,
+  refresh,
   Show,
 } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -17,7 +19,6 @@ import {
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
-import { createPageRequest, type PageReadResult } from "../../lib/page-request.ts";
 import { projectApplicationConfig } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
@@ -25,7 +26,10 @@ import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
-import { searchClawHub } from "../../lib/skills/clawhub-search.ts";
+import {
+  loadSkillCategories,
+  type SkillCategoryDirectory,
+} from "../../lib/skills/clawhub-search.ts";
 import {
   closeClawHubDetail,
   createSkillsChangeReloader,
@@ -50,6 +54,7 @@ import { SkillLibraryNavigation, SkillLibraryPageMenu } from "./library-toolbar.
 import { SkillLibrary, SkillLibraryDialogs, SkillLibraryFeedback } from "./library-view.tsx";
 import { createSkillsMutationPresentation } from "./mutation-presentation.ts";
 import { createSkillPages } from "./skill-page-route.ts";
+import { createSkillsDiscoveryRequest } from "./skills-discovery-request.ts";
 import { SkillsHeader } from "./skills-header.tsx";
 import { createSkillsData } from "./skills-page-state.ts";
 import type {
@@ -81,13 +86,11 @@ export function SkillsPage(props: SkillsPageProps) {
     skillsStatusFilter: "all",
     skillsDetailKey: null,
     clawhubSearchQuery: "",
+    clawhubCategory: null,
   });
   let active = true;
-  let clawhubSearchTimer: {
-    timeout: ReturnType<typeof setTimeout>;
-    resolve: (result: PageReadResult) => void;
-  } | null = null;
   let routeDataInitialized = false;
+  let pendingAgentRoute: SkillsRouteData | undefined;
   let accessSignature = "";
   const skills = observeState<SkillsState>({
     ...createSkillsData(),
@@ -117,27 +120,7 @@ export function SkillsPage(props: SkillsPageProps) {
     });
   });
   const [detailReceipt, setDetailReceipt] = createSignal<ClawHubDetailReceipt | null>(null);
-  const [searchCompletion, setSearchCompletion] = createSignal<Promise<PageReadResult> | null>(
-    null,
-  );
-  const searchRequest = createPageRequest(() => {}, {
-    task: ({ client, query }: { client: GatewayBrowserClient; query: string }, { signal }) =>
-      searchClawHub(client, query, signal),
-    onComplete: (results) => {
-      data.clawhubSearchResults = results;
-    },
-    onError: () => {},
-  });
-  const readClawHubSearch = createMemo(() => {
-    const completion = searchCompletion();
-    // First readiness belongs to Loading too, before request admission publishes its receipt.
-    return (completion ?? Promise.resolve(null)).then((result) => {
-      if (result) {
-        throw result.error;
-      }
-      return true;
-    });
-  });
+  const search = createSkillsDiscoveryRequest(data);
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
     onIdentityChange: resetLoadedSkillState,
@@ -171,16 +154,35 @@ export function SkillsPage(props: SkillsPageProps) {
     },
     invalidateRequests: invalidateSkillRequests,
     ensureInitialData: (change) => {
-      if (change.becameConnected && !change.initial) {
-        void loadSkills(data);
+      const reconnect = change.becameConnected && !change.initial;
+      if (reconnect) {
         void library.load(change.snapshot);
       }
       ensureInitialData();
+      if (reconnect && routeDataInitialized && !pendingAgentRoute) {
+        void loadSkills(data);
+      }
     },
   });
   // Unrelated skill publications must not re-arm the detail boundary.
   const detailClient = createMemo(() => gateway.client);
   const detailEpoch = createMemo(() => gateway.epoch);
+  // Taxonomy is optional: it never holds the ordinary feed or installed inventory.
+  const categoryClient = createMemo(() =>
+    surface() === "discovery" &&
+    canCallGatewayMethod(gateway.snapshot, "skills.categories", "operator.read")
+      ? gateway.client
+      : null,
+  );
+  const categoryDirectory = createMemo(() => {
+    detailEpoch();
+    const client = categoryClient();
+    // Each registry starts with unknown grouping, without holding route and search admission.
+    return createDeferred<SkillCategoryDirectory | null>(
+      () => (client ? loadSkillCategories(client) : { categories: [] }),
+      { loadingValue: null },
+    );
+  });
   const detailRef = createMemo(() => skills.read().clawhubDetailRef);
   const detailSnapshot = createMemo(() => skills.read().clawhubDetail);
   const detailError = createMemo(() => skills.read().clawhubDetailError);
@@ -285,10 +287,10 @@ export function SkillsPage(props: SkillsPageProps) {
           retirePresentation();
         }
         admittedSurface = current.surface;
-        syncSelection();
         if (!previous || current.route !== previous.route) {
           applyRouteData(current.route);
         }
+        syncSelection();
         ensureInitialData();
       }
       pageRoute.synchronizeReads(current.skillPage, previous?.skillPage);
@@ -366,8 +368,7 @@ export function SkillsPage(props: SkillsPageProps) {
       [stopLifecycle, stopNavigation, stopAgents, ...stopSelections, stopSkills].forEach((stop) =>
         stop(),
       );
-      clearClawHubSearchTimer();
-      searchRequest.cancel();
+      search.reset();
       skills.dispose();
       clawhubIcons.reset();
     };
@@ -378,25 +379,28 @@ export function SkillsPage(props: SkillsPageProps) {
       return;
     }
     lastSearchScope = scope;
-    if (scope[1] && !clawhubSearchTimer) {
-      void setSearchCompletion(performSearch(query));
+    // A category and its cursor belong to the registry on the previous connection.
+    setLocal((state) => void (state.clawhubCategory = null));
+    // The raw gateway may be connected before this page has admitted that connection.
+    if (!scope[0] || !scope[1]) {
+      search.reset();
+      return;
     }
+    performSearch({ query });
   }
 
-  function performSearch(query: string): Promise<PageReadResult> {
-    searchRequest.reset();
-    const snapshot = context.gateway.snapshot;
-    const client = snapshot.client;
+  function performSearch(params: SkillsSearchParams, debounce = false) {
+    const snapshot = gateway.snapshot;
     if (
-      snapshot.phase !== "connected" ||
-      !canReadSkills() ||
+      snapshot?.phase !== "connected" ||
+      !hasOperatorReadAccess(snapshot.hello?.auth ?? null) ||
       admittedSurface !== "discovery" ||
-      !client
+      !snapshot.client
     ) {
-      return Promise.resolve(null);
+      search.reset();
+      return;
     }
-    void searchRequest.run({ client, query });
-    return searchRequest.read!;
+    search.run(snapshot.client, params, debounce);
   }
 
   function agentSelection() {
@@ -404,6 +408,9 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   function reconcileAgentState() {
+    if (pendingAgentRoute) {
+      return;
+    }
     const agentState = context.agents.state;
     const previousAgentId = data.skillsAgentId;
     setSkillsAgentId(data, agentSelection().state.selectedId, retirePresentation);
@@ -425,9 +432,7 @@ export function SkillsPage(props: SkillsPageProps) {
     data.skillsAgentRevision++;
     data.skillsLoading = false;
     data.skillOperation = null;
-    setSearchCompletion(null);
-    searchRequest.reset();
-    clearClawHubSearchTimer();
+    search.reset();
     clawhubIcons.reconcileKeys(new Set(Object.keys(data.clawhubIconUrls)));
   }
 
@@ -436,9 +441,7 @@ export function SkillsPage(props: SkillsPageProps) {
     retireSkillsReads(data);
     setDetailReceipt(null);
     library.reset();
-    setSearchCompletion(null);
-    searchRequest.reset();
-    clearClawHubSearchTimer();
+    search.reset();
     pageRoute.reset();
     Object.assign(data, createSkillsData(), {
       skillsAgentRevision: data.skillsAgentRevision + 1,
@@ -447,17 +450,29 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   function applyRouteData(route: SkillsRouteData | undefined) {
+    pendingAgentRoute = undefined;
     if (!route) {
       return;
     }
     routeDataInitialized = true;
-    if (!gateway.isRouteDataCurrent(route) || route.agents !== context.agents || !canReadSkills()) {
+    if (route.gateway !== context.gateway || route.agents !== context.agents) {
       return;
     }
     const selection = agentSelection().state;
     // A preload may finish after another explicit choice, including an A→B→A switch.
     if (agentSelection().intentRevision !== route.selectionIntentRevision) {
       reconcileAgentState();
+      return;
+    }
+    if (route.gatewaySnapshot.phase !== "connected") {
+      // A cold address can commit before hello. Keep its target until the roster can resolve it.
+      if (route.requestedAgentId) {
+        pendingAgentRoute = route;
+        setSkillsAgentId(data, null, retirePresentation);
+      }
+      return;
+    }
+    if (!gateway.isRouteDataCurrent(route) || !canReadSkills()) {
       return;
     }
     setSkillsAgentId(data, route.selectedAgentId, retirePresentation);
@@ -492,6 +507,20 @@ export function SkillsPage(props: SkillsPageProps) {
       }
       return;
     }
+    const route = pendingAgentRoute;
+    pendingAgentRoute = undefined;
+    const selection = agentSelection();
+    if (
+      route?.requestedAgentId &&
+      route.gateway === context.gateway &&
+      route.agents === context.agents &&
+      route.selectionIntentRevision === selection.intentRevision &&
+      agentState.agentsList.agents.some((agent) => agent.id === route.requestedAgentId) &&
+      selection.state.selectedId !== route.requestedAgentId
+    ) {
+      setSkillsAgentId(data, route.requestedAgentId, retirePresentation);
+      selection.set(route.requestedAgentId);
+    }
     reconcileAgentState();
     if (!data.skillsReport && !data.skillsLoading && !data.skillsError) {
       void loadSkills(data);
@@ -518,26 +547,27 @@ export function SkillsPage(props: SkillsPageProps) {
     setLocal((state) => {
       state.clawhubSearchQuery = query;
     });
-    data.clawhubSearchResults = null;
     data.clawhubInstallMessage = null;
-    clearClawHubSearchTimer();
-    searchRequest.reset();
-    void setSearchCompletion(
-      new Promise<PageReadResult>((resolve) => {
-        const timeout = setTimeout(() => {
-          clawhubSearchTimer = null;
-          void performSearch(query).then(resolve);
-        }, 300);
-        clawhubSearchTimer = { timeout, resolve };
-      }),
-    );
+    performSearch({ query, category: local.clawhubCategory?.slug }, Boolean(query.trim()));
   }
 
-  function clearClawHubSearchTimer() {
-    if (clawhubSearchTimer) {
-      clearTimeout(clawhubSearchTimer.timeout);
-      clawhubSearchTimer.resolve(null);
-      clawhubSearchTimer = null;
+  function selectCategory(category: SkillsPresentation["clawhubCategory"]) {
+    if (local.clawhubCategory?.slug === category?.slug) {
+      return;
+    }
+    setLocal((state) => void (state.clawhubCategory = category));
+    data.clawhubInstallMessage = null;
+    performSearch({ query: local.clawhubSearchQuery, category: category?.slug });
+  }
+
+  function loadNextPage() {
+    const cursor = search.nextPage()?.cursor;
+    if (cursor) {
+      performSearch({
+        query: local.clawhubSearchQuery,
+        category: local.clawhubCategory?.slug,
+        cursor,
+      });
     }
   }
 
@@ -611,7 +641,12 @@ export function SkillsPage(props: SkillsPageProps) {
             }
             readClawHubDetail={readClawHubDetail}
             readClawHubVerdicts={readClawHubVerdicts}
-            readClawHubSearch={readClawHubSearch}
+            readClawHubSearch={search.read}
+            readCategories={() => categoryDirectory()()}
+            onRetryCategories={() => void refresh(categoryDirectory())}
+            onCategoryChange={selectCategory}
+            nextPage={search.nextPage()}
+            onLoadMore={loadNextPage}
             clawhubSearchEpoch={gateway.epoch}
             surface={surface()}
             libraryEntries={library.state.list ? library.entries() : undefined}
@@ -632,6 +667,10 @@ export function SkillsPage(props: SkillsPageProps) {
             }
             pageMenu={surface() === "discovery" ? undefined : libraryPageMenu}
             showInventory={library.showWorkspace()}
+            workspaceInventoryVisible={library.state.list?.canManageWorkspace === true}
+            workspaceInventoryVisibilityPending={
+              library.state.list === null && library.state.loading
+            }
             canUpdate={canUpdateSkills()}
             canInstall={canInstallFromClawHub()}
             loading={
@@ -680,6 +719,8 @@ export function SkillsPage(props: SkillsPageProps) {
               }
             }}
             listHref={pageRoute.listHref()}
+            installedHref={pageRoute.installedHref}
+            clawHubHref={pageRoute.clawHubHref}
             onDetailOpen={pageRoute.openInstalled}
             onDetailClose={pageRoute.close}
             onSkillCardRetry={(skillKey) => void loadSkillCard(data, skillKey)}

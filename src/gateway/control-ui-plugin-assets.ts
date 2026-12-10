@@ -22,7 +22,6 @@ import { capturePluginLifecycleAuthority } from "../plugins/registry-lifecycle.j
 import type { PluginRecord, PluginRegistry } from "../plugins/registry.js";
 import { catalogOperations, createPluginBrowserCompiler } from "../plugins/runtime-compiler.js";
 import { getPluginRegistryForContext } from "../plugins/runtime.js";
-import { isOpenClawIdPluginVisible } from "../shared/openclaw-id-policy.js";
 import { respondNotFound } from "./control-ui-http-utils.js";
 import {
   controlUiPluginAssetPrefix,
@@ -32,22 +31,15 @@ import {
   CUSTOM_PLUGIN_UI_DISABLED_MESSAGE,
   isControlUiPluginAllowed,
 } from "./control-ui-plugin-policy.js";
-import {
-  authorizeControlUiPluginCookieRequest,
-  prepareControlUiPluginCookieRequest,
-} from "./http-auth-plugin-cookie.js";
+import { prepareControlUiPluginCookieRequest } from "./http-auth-plugin-cookie.js";
 import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import { sendGatewayAuthFailure, sendMethodNotAllowed } from "./http-common.js";
-import {
-  captureHttpRequestAuthority,
-  type GatewayHttpRequestAuthOptions,
-} from "./http-request-authority.js";
+import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import { authorizeOperatorScopesForRequiredScope, READ_SCOPE } from "./method-scopes.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 
 const log = createSubsystemLogger("gateway/control-ui");
 
-const MAX_CONTROL_UI_PLUGINS = 64;
 const MAX_CONTROL_UI_CATALOG_BYTES = 64 * 1024 * 1024;
 const MAX_CONTROL_UI_CATALOG_REVISIONS = 256;
 
@@ -90,7 +82,6 @@ function browserOwners(registry: PluginRegistry): PluginRecord[] {
   return registry.plugins
     .filter(
       (record) =>
-        isOpenClawIdPluginVisible(record.id, getRuntimeConfigSnapshot()) &&
         record.enabled &&
         record.status === "loaded" &&
         record.controlUi &&
@@ -108,17 +99,20 @@ async function snapshotBrowserBuild(
   if (!declaration || !record.rootDir || !isControlUiPluginAllowed(record)) {
     throw new Error("plugin is no longer active");
   }
-  const { entryName, styles, assets, bytes, panelIcon } = await readPluginControlUiAssets(
-    record.rootDir,
-    declaration,
-    {
+  const { entryName, styles, assets, bytes, panelIcon, navigationIcon } =
+    await readPluginControlUiAssets(record.rootDir, declaration, {
       rejectHardlinks: shouldRejectHardlinkedPluginFiles({
         origin: record.origin,
         rootDir: record.rootDir,
       }),
-    },
+    });
+  const revision = pluginControlUiRevision(
+    declaration,
+    uiCapabilities,
+    assets,
+    panelIcon?.dataUrl,
+    navigationIcon?.dataUrl,
   );
-  const revision = pluginControlUiRevision(declaration, uiCapabilities, assets, panelIcon?.dataUrl);
   const basePath = getRuntimeConfigSnapshot()?.gateway?.controlUi?.basePath;
   const prefix = `${controlUiPluginAssetPrefix(record.id, basePath)}${revision}/`;
   const assetUrl = (name: string) =>
@@ -167,6 +161,7 @@ async function snapshotBrowserBuild(
       imports,
       styles: styles.map(assetUrl),
       ...(panelIcon ? { panelIcon: panelIcon.dataUrl } : {}),
+      ...(navigationIcon ? { navigationIcon: navigationIcon.dataUrl } : {}),
       ...(uiCapabilities !== undefined ? { uiCapabilities } : {}),
       ...(hasCanonicalPluginDistribution(record) && record.packageName && record.packageVersion
         ? {
@@ -187,9 +182,6 @@ async function refreshBrowserCatalog(
   reloadManifest = false,
 ): Promise<void> {
   const owners = browserOwners(registry);
-  if (owners.length > MAX_CONTROL_UI_PLUGINS) {
-    throw new Error(`Native Control UI supports at most ${MAX_CONTROL_UI_PLUGINS} active plugins`);
-  }
   if (pluginId && !owners.some((record) => record.id === pluginId)) {
     throw new Error("No active Control UI entrypoint for this plugin");
   }
@@ -410,17 +402,7 @@ export async function handleControlUiPluginAssetRequest(
     respondNotFound(res);
     return true;
   }
-  const hasCurrentClientAuthority = captureHttpRequestAuthority({ ...params, req });
-  await prepareControlUiPluginCookieRequest(req, {
-    requestPath: pathname,
-    authGeneration: resolveSharedGatewaySessionGeneration(params.auth, params.trustedProxies),
-    res,
-  });
-  if (res.writableEnded || res.destroyed) {
-    return true;
-  }
-  // Keep the final policy check in the same synchronous frame as asset disclosure.
-  const cookieAuth = authorizeControlUiPluginCookieRequest(req, {
+  const cookieAuth = await prepareControlUiPluginCookieRequest(req, {
     requestPath: pathname,
     authGeneration: resolveSharedGatewaySessionGeneration(params.auth, params.trustedProxies),
     res,
@@ -439,10 +421,6 @@ export async function handleControlUiPluginAssetRequest(
       return true;
     }
   } else if (!(await authorizeControlUiReadRequestOrReply({ req, res, ...params }))) {
-    return true;
-  }
-  if (!hasCurrentClientAuthority()) {
-    sendGatewayAuthFailure(res, { ok: false, reason: "unauthorized" });
     return true;
   }
   const registry = getActiveBrowserRegistry();

@@ -1,14 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
-import { readRegularFile } from "../../infra/fs-safe.js";
 import {
   gitReleaseForwardingEntry,
   GIT_RELEASE_LAUNCHER,
   resolveGitReleasePrefix,
 } from "../../infra/git-release-paths.js";
 import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update-npm-root.js";
-import { hasNodeErrorCode } from "../../infra/path-guards.js";
 import { DEV_BRANCH, type UpdateChannel } from "../../infra/update-channels.js";
 import {
   resolveDevUpdateTargetRevision,
@@ -41,135 +38,20 @@ import type {
 import { createSystemPackageOwnershipInspection } from "../../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
-import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
-import { splitShellArgs } from "../../utils/shell-argv.js";
-import { ensureGitCheckout, resolveGitInstallDir, resolveGlobalManager } from "./shared.js";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  type OpenClawSchemaVersions,
+} from "../../state/openclaw-schema-versions.js";
+import { resolveGitReleaseCheckout, retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
+import {
+  ensureGitCheckout,
+  resolveGitInstallDir,
+  resolveGlobalManager,
+  UpdatePreMutationError,
+} from "./shared.js";
 import { readPackageUpdateIdentity } from "./update-command-package-identity.js";
 import { readOriginalUpdateRecovery } from "./update-command-recovery.js";
-
-/**
- * The installer's `openclaw` wrapper for a checkout: retired after a switch to a package,
- * or pointed at the launcher beside `replacementRoot` (the release link) once a Git install runs
- * from releases. `previousRoot` is the checkout the installer wrote the wrapper for; a wrapper an
- * earlier Git update pointed at this installation's launcher is recognized too.
- */
-export async function retireStandaloneGitWrapper(params: {
-  previousRoot: string;
-  replacementRoot?: string;
-  platform?: NodeJS.Platform;
-  searchDirs?: readonly string[];
-  assertCurrent?: () => void;
-}): Promise<{ error?: string }> {
-  const platform = params.platform ?? process.platform;
-  const wrapperName = platform === "win32" ? "openclaw.cmd" : "openclaw";
-  const searchDirs = params.searchDirs ?? (process.env.PATH ?? "").split(path.delimiter);
-  const pathApi = platform === "win32" ? path.win32 : path;
-  const expectedEntries = [
-    pathApi.join(params.previousRoot, "dist", "entry.js"),
-    pathApi.join(resolveGitReleasePrefix(), GIT_RELEASE_LAUNCHER),
-  ];
-  const seen = new Set<string>();
-
-  for (const directory of searchDirs) {
-    if (!directory) {
-      continue;
-    }
-    const wrapperPath = path.resolve(directory, wrapperName);
-    if (seen.has(wrapperPath)) {
-      continue;
-    }
-    seen.add(wrapperPath);
-
-    let stat;
-    try {
-      stat = await fs.lstat(wrapperPath, { bigint: true });
-    } catch (error) {
-      if (hasNodeErrorCode(error, "ENOENT")) {
-        continue;
-      }
-      return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
-    }
-    if (
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      stat.size > 4096n ||
-      (platform !== "win32" && (stat.mode & 0o111n) === 0n)
-    ) {
-      continue;
-    }
-
-    let contents: string;
-    try {
-      contents = await fs.readFile(wrapperPath, "utf8");
-    } catch (error) {
-      return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
-    }
-    const lines = contents.trimEnd().split(/\r?\n/u);
-    const matchesWindows =
-      platform === "win32" &&
-      lines.length === 2 &&
-      lines[0] === "@echo off" &&
-      expectedEntries.some((entry) => lines[1] === `node "${entry}" %*`);
-    const execArgs =
-      platform === "win32" || lines.length !== 3 ? null : splitShellArgs(lines[2] ?? "");
-    const matchesPosix =
-      platform !== "win32" &&
-      lines[0] === "#!/usr/bin/env bash" &&
-      lines[1] === "set -euo pipefail" &&
-      execArgs?.length === 4 &&
-      execArgs[0] === "exec" &&
-      expectedEntries.includes(execArgs[2] ?? "") &&
-      execArgs[3] === "$@";
-    if (!matchesWindows && !matchesPosix) {
-      continue;
-    }
-    await createSystemPackageOwnershipInspection(UPDATE_RUNNER_TIMEOUT_MS).assertEntryUnowned(
-      wrapperPath,
-    );
-    try {
-      // Filesystem and pkg reads can outlive this wrapper or the update's authority.
-      const currentFile = await readRegularFile({ filePath: wrapperPath, maxBytes: 4096 });
-      const current = await fs.lstat(wrapperPath, { bigint: true });
-      if (
-        !current.isFile() ||
-        !sameFileIdentity(stat, currentFile.exactIdentity) ||
-        !sameFileIdentity(currentFile.exactIdentity, current) ||
-        currentFile.buffer.toString("utf8") !== contents
-      ) {
-        throw new Error("The installer wrapper changed before retirement.");
-      }
-    } catch (error) {
-      return { error: `Could not retire ${wrapperPath}: ${String(error)}` };
-    }
-    // Ownership refusals must remain errors, never optional filesystem warnings.
-    params.assertCurrent?.();
-    try {
-      if (params.replacementRoot) {
-        // The installer's formats, which its wrapper checks (`install.sh`, `install.ps1`) also
-        // recognize with the launcher entry. The launcher selects a pending release and counts a
-        // foreground Gateway start.
-        const entry = pathApi.join(pathApi.dirname(params.replacementRoot), GIT_RELEASE_LAUNCHER);
-        const next =
-          platform === "win32"
-            ? `@echo off\r\nnode "${entry}" %*\r\n`
-            : `${lines[0]}\n${lines[1]}\nexec ${shellQuote(execArgs![1]!)} ${shellQuote(entry)} "$@"\n`;
-        const temporary = `${wrapperPath}.${process.pid}.tmp`;
-        await fs.writeFile(temporary, next, { mode: 0o755 });
-        await fs.rename(temporary, wrapperPath);
-      } else {
-        await fs.unlink(wrapperPath);
-      }
-    } catch (error) {
-      return {
-        error: `Could not ${params.replacementRoot ? "update" : "retire"} ${wrapperPath}: ${String(error)}`,
-      };
-    }
-  }
-  return {};
-}
-
-/** Bash `printf %q` style quoting, as the installer writes the wrapper. */
-const shellQuote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
 
 type GitInspectionParams = {
   runCommand: GlobalCommandRunner;
@@ -448,7 +330,21 @@ export async function updateGitInstall(params: {
         await createSystemPackageOwnershipInspection(effectiveTimeout).assertUnowned(gitRoot);
         assertCurrent?.();
       },
-      inspectGitTarget: (target) => params.inspectGitTarget(target, installTarget ?? undefined),
+      inspectGitTarget: async (target) => {
+        if (
+          params.devTarget?.mode === "detached" &&
+          params.devTarget.cursor &&
+          target.schemaVersions &&
+          (target.schemaVersions.state > OPENCLAW_STATE_SCHEMA_VERSION ||
+            target.schemaVersions.agent > OPENCLAW_AGENT_SCHEMA_VERSION)
+        ) {
+          throw new UpdatePreMutationError(
+            "requires-release-trial",
+            "This fallback raises a database schema. Select it directly for a release trial.",
+          );
+        }
+        await params.inspectGitTarget(target, installTarget ?? undefined);
+      },
       validateCandidate: params.validateCandidate,
     },
   });
@@ -478,6 +374,7 @@ export async function updateGitInstall(params: {
           exposeGlobalPackageThroughRelease(packageRoot, releaseRoot, checkoutRoot),
         ),
       )),
+      // Historical candidates predate readiness attachment. Retire this caller with that route.
       (
         await retireStandaloneGitWrapper({
           previousRoot: checkoutRoot,
@@ -504,20 +401,6 @@ export async function updateGitInstall(params: {
     steps,
     durationMs: Date.now() - params.startedAt,
   };
-}
-
-/** The checkout a release is a worktree of. */
-export async function resolveGitReleaseCheckout(
-  release: string,
-  fallback: string,
-  timeoutMs: number,
-) {
-  const res = await runCommandWithTimeout(
-    ["git", "-C", release, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs },
-  ).catch(() => null);
-  const commonDir = res?.code === 0 ? res.stdout.trim() : "";
-  return path.basename(commonDir) === ".git" ? path.dirname(commonDir) : fallback;
 }
 
 /** Global packages (npm, pnpm or Bun) linked to this checkout, by a user or an earlier switch. */
@@ -569,7 +452,7 @@ async function isLinkTo(link: string, dir: string): Promise<boolean> {
  * definition may still name its `dist/index.js`. Its disk space stays used until a switch back to
  * npm replaces it (destination ownership recognizes this exact entry).
  *
- * An updater before #200578 switched to Git by linking the global package to the checkout, which
+ * The legacy updater switched to Git by linking the global package to the checkout, which
  * it then rebuilt in place. Releases never rebuild the checkout, so that link is replaced by a
  * directory holding only the entries (writing through it would edit the checkout). Its
  * `dist/index.js` also starts the launcher, for a service definition that names the package path

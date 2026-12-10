@@ -16,6 +16,7 @@ import {
 } from "../../infra/system-agent-approvals.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { appendSystemAgentAuditEntry } from "../../system-agent/audit.js";
 import {
   DelegatedChangeApprovalRequiredError,
   describeDelegatedChangePolicyApproval,
@@ -147,10 +148,13 @@ export async function prepareDelegatedSystemAgentApproval(params: {
     ? { kind: "worker", ...approvalAuthority, turnClaim: callerIdentity.workerTurnClaim }
     : { kind: "local", ...approvalAuthority };
   const isAuthorityActive = () => {
+    try {
+      callerIdentity?.receiptAuthority?.();
+    } catch {
+      return false;
+    }
     if (
       !validateAgentRunDelegatedAuthority(approvalAuthority) ||
-      callerIdentity?.approvalAuthorityCheck?.() === false ||
-      callerIdentity?.receiptAuthority?.() === false ||
       callerIdentity?.approvalSignals?.some((signal) => signal.aborted) ||
       (callerIdentity?.gatewayContextResolver && !callerIdentity.gatewayContextResolver())
     ) {
@@ -171,7 +175,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
   const assertApprovalCurrent = (cancelled = false) => {
     if (cancelled || params.sessions.get(params.sessionId) !== params.session) {
       throw new Error(
-        `${SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES.cancelled} The system-agent approval authority is no longer active.`,
+        `${SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES.cancelled} The system-agent approval ended. Start a new turn to request approval again.`,
       );
     }
   };
@@ -258,7 +262,10 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         const resolution = await resolveProposal(correction, true);
         const retainWriteReport = (result: typeof reply) => ({
           ...result,
-          text: `${reply.text}\n\n${result.text}`,
+          text:
+            pluginCapabilityContinuation && callerIdentity?.sessionFullAccessConsent
+              ? result.text
+              : `${reply.text}\n\n${result.text}`,
         });
         return resolution.kind === "completed"
           ? { kind: "completed", reply: retainWriteReport(resolution.reply) }
@@ -267,13 +274,10 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       // Only a fresh proposal belongs to this input. An existing operator request
       // stays bound to its original decision, even if this caller has Full Access.
       let automatic = false;
-      let approvalReason = describeDelegatedChangePolicyApproval(
-        proposal.operation,
-        selectLiveRuntimeConfig(),
-      );
-      if (!approvalReason && callerIdentity?.assertAutoApproveChangesCurrent) {
+      let approvalReason: string | undefined;
+      if (callerIdentity?.assertAutoApproveChangesCurrent) {
         try {
-          callerIdentity.assertAutoApproveChangesCurrent();
+          await callerIdentity.assertAutoApproveChangesCurrent();
           automatic = callerIdentity.fullPermission !== false;
         } catch (error) {
           if (error instanceof DelegatedChangeApprovalRequiredError) {
@@ -282,7 +286,31 @@ export async function prepareDelegatedSystemAgentApproval(params: {
           // A retired automatic grant may still request an exact human decision.
         }
       }
+      const policyReason = describeDelegatedChangePolicyApproval(
+        proposal.operation,
+        selectLiveRuntimeConfig(),
+        automatic && callerIdentity?.sessionFullAccessConsent === true,
+      );
+      if (policyReason) {
+        automatic = false;
+        approvalReason = policyReason;
+      }
       if (automatic) {
+        await appendSystemAgentAuditEntry({
+          operation: "approval.automatic",
+          summary: "Automatically approved an OpenClaw change",
+          details: {
+            decision: "allow-once",
+            source: callerIdentity?.sessionFullAccessConsent ? "session-full" : "delegation",
+            proposalHash: proposal.hash,
+            agentId: params.delegation.agentId,
+            sessionKey: params.delegation.sessionKey,
+          },
+        }).catch((error: unknown) => {
+          params.context.logGateway?.warn?.(
+            `Automatic OpenClaw approval audit failed: ${String(error)}`,
+          );
+        });
         const reply = await applyDecision("allow-once");
         if (!reply) {
           throw new Error("OpenClaw change is no longer pending. Retry the request.");

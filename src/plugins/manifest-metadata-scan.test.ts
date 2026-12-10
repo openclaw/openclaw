@@ -152,6 +152,16 @@ describe("listOpenClawPluginManifestMetadata", () => {
     },
   );
 
+  it("skips manifests left behind by an interrupted install", () => {
+    const manifest = (id: string) => ({ id, configSchema: { type: "object" } });
+    const { pluginDir, env } = createPluginFixture("installed", manifest("installed"));
+    writeFiles(path.join(path.dirname(pluginDir), ".openclaw-install-stage-AbC123"), {
+      "openclaw.plugin.json": manifest("staged"),
+    });
+    expect(scanPlugin(env, "installed")).toBeDefined();
+    expect(scanPlugin(env, "staged")).toBeUndefined();
+  });
+
   it("prefers the active bundled manifest over stale persisted bundled installs", async () => {
     const { root, home, bundledRoot, env } = createPluginFixture("openai", undefined, "extensions");
     const staleBundledRoot = path.join(root, "stale", "extensions");

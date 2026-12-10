@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
-import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
+import {
+  loadExactSessionEntryReadOnly,
+  replaceSessionEntry,
+} from "../../../config/sessions/session-accessor.js";
 import { readDescendantSubagentFallbackReply } from "../../../cron/isolated-agent/subagent-followup.js";
 import { callGateway } from "../../../gateway/call.js";
 import { getAgentEventLifecycleGeneration, onAgentEvent } from "../../../infra/agent-events.js";
@@ -18,8 +21,10 @@ import "../spawn/subagent-spawn-model.mocks.shared.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
 import { testing as subagentAnnounceDeliveryTesting } from "../announce/subagent-announce-delivery.test-support.js";
-import { testing as subagentAnnounceOutputTesting } from "../announce/subagent-announce-output.test-support.js";
-import { announceTesting as subagentAnnounceTesting } from "../announce/subagent-announce-overrides.test-support.js";
+import {
+  announceTesting as subagentAnnounceTesting,
+  outputTesting as subagentAnnounceOutputTesting,
+} from "../announce/subagent-announce-overrides.test-support.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import * as completionStore from "../completion/subagent-completion-admission.store.js";
 import { registerRequesterFinalAttachment } from "../requester-final-attachment.js";
@@ -208,7 +213,7 @@ describe("requester settle wake product flow", () => {
     process.env.OPENCLAW_TEST_FAST = "1";
     const config: OpenClawConfig = {
       agents: {
-        defaults: { subagents: { archiveAfterMinutes: 0 } },
+        defaults: { model: "openai/gpt-6-astra", subagents: { archiveAfterMinutes: 0 } },
         entries: { main: {}, research: {} },
       },
       session: { mainKey: "main", scope: "per-sender" },
@@ -715,7 +720,10 @@ describe("requester settle wake product flow", () => {
       const cfg = loadConfigMock();
       loadConfigMock.mockReturnValue({
         ...cfg,
-        agents: { ...cfg.agents, defaults: { subagents: { archiveAfterMinutes } } },
+        agents: {
+          ...cfg.agents,
+          defaults: { ...cfg.agents?.defaults, subagents: { archiveAfterMinutes } },
+        },
       });
       sessionStore[cronRunSessionKey] = { sessionId: "sess-cron", updatedAt: 1 };
       await replaceSessionEntry(
@@ -770,6 +778,36 @@ describe("requester settle wake product flow", () => {
       expect(getAgentCalls()).toHaveLength(0);
     },
   );
+
+  it("keeps the requester yielded until its last missed child wake settles", async () => {
+    const context = createGatewayContext();
+    await registry.initSubagentRegistry();
+    await registry.activateSubagentRegistry(() => context);
+    const runId = "requester-yield";
+    const scope = { storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY };
+    const first = visibleChild("first");
+    const last = visibleChild("last");
+    for (const child of [first, last]) {
+      await spawnVisibleChild({ ...child, requesterTurnRunId: runId });
+    }
+    await createRequesterYieldTool(scope.sessionKey, runId).execute("yield", {});
+    await settleTurn(runId, [first, last], true);
+    await flushOwnedWork();
+    await replaceSessionEntry(scope, {
+      ...sessionStore[scope.sessionKey]!,
+      lifecycleRunId: runId,
+      endedAt: Date.now(),
+    });
+    for (const child of [first, last]) {
+      rejectNextRequesterWake = true;
+      emitCompleted(child.runId, child.childSessionKey, child.runId);
+      await waitForDeliveredCleanup(child.runId);
+      await flushOwnedWork();
+      expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
+        child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
+      );
+    }
+  });
 
   it.each(["after", "before"] as const)(
     "wakes a yielded requester with a result that finished %s the yield while its sibling is exec-yielded",

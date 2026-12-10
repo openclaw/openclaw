@@ -4,10 +4,12 @@ import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
 import { watchCliRespawnParent } from "../node-runtime-recovery.mjs";
+import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { isRootHelpInvocation } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
+import { shouldPreserveGatewayProcessArgv } from "./cli/gateway-run-argv.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
 import { isNativeHookRelayArgv } from "./cli/respawn-policy.js";
@@ -119,7 +121,8 @@ const isEntryMain = isMainModule({
   currentFile: fileURLToPath(import.meta.url),
   wrapperEntryPairs: [...ENTRY_WRAPPER_PAIRS],
 });
-if (isEntryMain) {
+// A converted Git checkout's installer wrapper names this file; it runs the selected release.
+if (isEntryMain && !(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) {
   try {
     await runEntryMain();
   } catch (error) {
@@ -218,7 +221,9 @@ async function runEntryMain(): Promise<void> {
       // Only the final child emits the diagnostic warning; parents still enforce admission.
       await assertSupportedRuntime(undefined, undefined, process.argv, true, inheritedRuntimeEnv);
       // Idle respawn parents retain argv so offline maintenance can identify its launchers.
-      process.title = "openclaw";
+      if (!shouldPreserveGatewayProcessArgv(process.argv)) {
+        process.title = "openclaw";
+      }
       const parsedContainer = parseCliContainerArgs(process.argv);
       if (!parsedContainer.ok) {
         await writeCapturedCliArgumentError(parsedContainer.error);

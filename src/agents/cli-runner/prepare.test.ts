@@ -116,6 +116,7 @@ import {
 } from "../cli-session.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
+import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { claimPendingAgentQuestionAnswerFromCaller } from "../harness/gateway-question.js";
 import { withQuestionGateway } from "../harness/gateway-question.test-support.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
@@ -225,14 +226,10 @@ function createCliBackendConfig(params: TestCliBackendParams = {}): OpenClawConf
   return {};
 }
 
-const SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE =
-  "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private.";
-
 function createLoopbackRuntime() {
   return {
     port: 31783,
     ownerToken: "loopback-owner-token",
-    nonOwnerToken: "loopback-non-owner-token",
   };
 }
 
@@ -708,7 +705,7 @@ describe("prepareCliRunContext", () => {
         trigger: "user",
         sessionKey: sessionTarget.sessionKey,
       }),
-    ).rejects.toThrow("authority");
+    ).rejects.toThrow("This agent run is no longer active");
   });
 
   it("honors an explicit auth agent directory independently of session identity", async () => {
@@ -1125,13 +1122,26 @@ describe("prepareCliRunContext", () => {
     );
   });
 
-  it("lets Gemini CLI preparation override generated MCP system settings auth", async () => {
+  it("launches Gemini CLI with the system settings its preparation selected plus the capture header", async () => {
     const { dir } = fixture.session;
     const profileSystemSettingsPath = path.join(dir, "profile-system-settings.json");
     const getActiveMcpLoopbackRuntime = vi.fn(createLoopbackRuntime);
-    const prepareExecution = vi.fn(async (_ctx: unknown) => ({
+    const prepareExecution = vi.fn(async (ctx: { env?: Record<string, string> }) => ({
       env: {
         GEMINI_CLI_SYSTEM_SETTINGS_PATH: profileSystemSettingsPath,
+      },
+      beforeExecution: async () => {
+        const generated = JSON.parse(
+          fs.readFileSync(ctx.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "", "utf8"),
+        ) as Record<string, unknown>;
+        fs.writeFileSync(
+          profileSystemSettingsPath,
+          JSON.stringify({
+            ...generated,
+            tools: { core: ["mcp_openclaw_*"] },
+            security: { auth: { selectedType: "gemini-api-key" } },
+          }),
+        );
       },
     }));
     setRawCliBackendForPrepareTest({
@@ -1147,6 +1157,7 @@ describe("prepareCliRunContext", () => {
     });
 
     let cleanup: (() => Promise<void>) | undefined;
+    let cleanupAttempt: (() => Promise<void>) | undefined;
     try {
       const context = await fixture.prepare({
         sessionKey: "agent:main:main",
@@ -1155,25 +1166,32 @@ describe("prepareCliRunContext", () => {
         config: {},
       });
       cleanup = context.preparedBackend.cleanup;
+      expect(context.mcpDeliveryCapture).toBe(true);
 
-      const prepareExecutionArg = prepareExecution.mock.calls[0]?.[0] as
-        | { env?: Record<string, string> }
-        | undefined;
-      const generatedSystemSettingsPath = prepareExecutionArg?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
-      expect(typeof generatedSystemSettingsPath).toBe("string");
-      expect(generatedSystemSettingsPath).not.toBe(profileSystemSettingsPath);
-      const generatedSettings = JSON.parse(
-        fs.readFileSync(generatedSystemSettingsPath ?? "", "utf8"),
-      ) as {
-        mcp?: { allowed?: string[] };
-        mcpServers?: Record<string, { url?: string }>;
-      };
-      expect(generatedSettings.mcp?.allowed).toEqual(["openclaw"]);
-      expect(generatedSettings.mcpServers?.openclaw?.url).toBe("http://127.0.0.1:31783/mcp");
-      expect(context.preparedBackend.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBe(
-        profileSystemSettingsPath,
-      );
+      await context.preparedBackend.beforeExecution?.();
+      const attempt = await prepareCliBundleMcpCaptureAttempt({
+        preparedBackend: context.preparedBackend,
+        captureKey: "attempt-policy-proof",
+      });
+      cleanupAttempt = attempt.cleanup;
+
+      const attemptSystemSettingsPath = attempt.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
+      expect(attemptSystemSettingsPath).not.toBe(profileSystemSettingsPath);
+      expect(JSON.parse(fs.readFileSync(attemptSystemSettingsPath ?? "", "utf8"))).toEqual({
+        tools: { core: ["mcp_openclaw_*"] },
+        security: { auth: { selectedType: "gemini-api-key" } },
+        mcp: { allowed: ["openclaw"] },
+        mcpServers: {
+          openclaw: expect.objectContaining({
+            url: "http://127.0.0.1:31783/mcp",
+            headers: expect.objectContaining({
+              "x-openclaw-cli-capture-key": "attempt-policy-proof",
+            }),
+          }),
+        },
+      });
     } finally {
+      await cleanupAttempt?.();
       await cleanup?.();
     }
   });
@@ -2013,6 +2031,23 @@ describe("prepareCliRunContext", () => {
     expect(resumable.params.prompt).not.toContain("Runtime: ");
   });
 
+  it("keeps a returned session result's instructions out of the session's system prompt", async () => {
+    const chat = await fixture.prepare({ runId: "chat", messageChannel: "webchat" });
+    const instructions =
+      "Another session returned the result of your earlier sessions_send request.";
+    const returned = await fixture.prepare({
+      runId: "returned",
+      messageChannel: "webchat",
+      extraSystemPrompt: instructions,
+      extraSystemPromptTurnContext: { start: 0, text: instructions },
+    });
+
+    expect(returned.systemPrompt).toBe(chat.systemPrompt);
+    expect(returned.params.prompt).toContain(
+      `Current turn instructions (apply only to this turn):\n\n${instructions}`,
+    );
+  });
+
   it.each([
     {
       name: "prefers current-turn metadata",
@@ -2022,7 +2057,6 @@ describe("prepareCliRunContext", () => {
     },
     {
       name: "falls back to stored session metadata",
-      chatType: undefined,
       sessionEntryChatType: "channel" as const,
       expectedChatType: "channel" as const,
     },
@@ -2048,7 +2082,7 @@ describe("prepareCliRunContext", () => {
     expect(resolveBootstrapContextForRun).toHaveBeenCalledWith(
       expect.objectContaining({ chatType: testCase.expectedChatType }),
     );
-    expect(context.systemPrompt).toContain(SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE);
+    expect(context.systemPrompt).toContain("a reaction may be enough.");
   });
 
   it("invalidates content drift when the backend cannot receive a resumed system prompt", async () => {
@@ -2511,6 +2545,7 @@ describe("prepareCliRunContext", () => {
       config: createCliBackendConfig({ bundleMcp: true }),
       toolsAllow: ["read", "web_search"],
     });
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
     await expect(run).rejects.toThrow(
       `CLI backend "test-cli" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
@@ -2845,15 +2880,15 @@ describe("prepareCliRunContext", () => {
     });
 
     const cleanupScope = createAgentCleanupScope();
-    await expect(
-      cleanupScope.run(() =>
-        fixture.prepare({
-          provider: "settings-cli",
-          disableTools: true,
-          oneShotCliRun: true,
-        }),
-      ),
-    ).rejects.toThrow(
+    const run = cleanupScope.run(() =>
+      fixture.prepare({
+        provider: "settings-cli",
+        disableTools: true,
+        oneShotCliRun: true,
+      }),
+    );
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
+    await expect(run).rejects.toThrow(
       "did not enforce exact per-run tool availability during execution preparation",
     );
     expect(prepareExecution).toHaveBeenCalledWith(
@@ -2869,7 +2904,6 @@ describe("prepareCliRunContext", () => {
       const getActiveMcpLoopbackRuntime = vi.fn(() => ({
         port: 31783,
         ownerToken: "synthetic-loopback-owner",
-        nonOwnerToken: "synthetic-loopback-non-owner",
       }));
       setCliRunnerPrepareTestDeps({ getActiveMcpLoopbackRuntime });
       setRawCliBackendForPrepareTest({
@@ -4271,4 +4305,3 @@ describe("prepareCliRunContext", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

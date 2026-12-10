@@ -213,7 +213,11 @@ export function registerSlackCommonEvents(params: {
   }
   registerSlackMemberEvents({ ctx, trackEvent });
   registerSlackChannelEvents({ ctx, trackEvent });
-  registerSlackInteractionEvents({ ctx, trackEvent });
+  registerSlackInteractionEvents({
+    ctx,
+    handleSlackMessage: params.handleSlackMessage,
+    trackEvent,
+  });
 }
 
 export function registerSlackWorkspaceEvents(params: {
@@ -313,8 +317,7 @@ export function registerSlackWorkspaceEvents(params: {
           senderAuthentication: resolveSlackSenderAuthentication(context),
           prompt: "/stop",
           builtInCommand: "stop",
-          sessionTarget: target?.route,
-          isSessionTargetCurrent: target?.isActive,
+          sessionTarget: target,
           onAdmitted: () => {
             if (target && !target.isActive()) {
               return false;

@@ -51,7 +51,7 @@ In a channel with `requireMention: true`, a captionless audio clip can satisfy t
     - `user:<id>` for DMs
     - `channel:<id>` for channels
 
-    Text/block-only Slack DMs can post directly to user IDs; file uploads and threaded sends open the DM via Slack conversation APIs first because those paths require a concrete conversation ID.
+    Text and block sends can post directly to a user ID. When a file upload or threaded send targets a user ID, OpenClaw resolves it to a DM conversation first. Automatic replies to an incoming DM already have its conversation ID and use it directly, even when the reply was queued.
 
   </Accordion>
 </AccordionGroup>
@@ -105,8 +105,8 @@ When a Slack message with file attachments arrives:
 
 When a message arrives in a thread (has a `thread_ts` parent):
 
-- If the reply itself has no direct media and the included root message has files, Slack can hydrate the root files as thread-starter context.
-- Root files are hydrated only while seeding a new or reset thread session. Later text-only replies reuse the existing session context and do not reattach root files as fresh media.
+- If the reply itself has no direct media, Slack can hydrate files and forwarded/shared image or file attachments from the included root message as thread-starter context.
+- Root media is hydrated only while seeding a new or reset thread session. Later text-only replies reuse the existing session context and do not reattach root media as fresh uploads.
 - Direct reply attachments take precedence over root-message attachments.
 - A root message that has only files and no text is represented with an attachment placeholder so the fallback can still include its files.
 

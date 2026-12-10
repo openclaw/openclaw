@@ -2,6 +2,11 @@ import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { replaceSessionEntrySync } from "../../../config/sessions/session-accessor.sqlite-entry.js";
+import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import {
+  createOperatorRecoveryFixture,
+  pairedOperator,
+} from "../../../gateway/operator-run-recovery.test-support.js";
 import { prepareRestartCompletionCustody } from "../../../gateway/session-restart-resume-custody.js";
 import { prepareRestartStores } from "../../../gateway/session-restart-resume-discovery.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
@@ -32,7 +37,7 @@ import { observeRootWork } from "./subagent-registry.browser-cleanup.test-suppor
 useRequesterSettleDispatchFixture();
 
 it("settles ready results from overlapping yielded batches without consuming message waits", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async () => {
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     setRuntimeConfigSnapshot({});
     const descendants = await vi.importActual<
       typeof import("../announce/subagent-announce.requester-settle-descendants.js")
@@ -47,6 +52,18 @@ it("settles ready results from overlapping yielded batches without consuming mes
       storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
     };
     const sessionKey = "agent:main:main";
+    const context = createRequesterSettleContext();
+    const source = await createOperatorRecoveryFixture({
+      stateDir,
+      profileId: person.id,
+      context,
+      config: {},
+      device: pairedOperator(),
+      sessionKey,
+      sessionId: "requester-session",
+    });
+    const requesterOperatorSource = captureQueuedOperatorRecoverySource(source.sourceAuthority);
+    expect(requesterOperatorSource?.kind).toBe("gateway");
     const now = Date.now();
     const requester = {
       sessionId: "requester-session",
@@ -83,6 +100,7 @@ it("settles ready results from overlapping yielded batches without consuming mes
         requesterSessionKey: sessionKey,
         requesterAgentId: "main",
         requesterStorePath: target.storePath,
+        requesterOperatorSource,
         completionRequesterSessionId: requester.sessionId,
         completionRequesterLifecycleRevision: requester.lifecycleRevision,
         createdAt: now - 24 * 60 * 60_000 + index * 60_000,
@@ -108,7 +126,6 @@ it("settles ready results from overlapping yielded batches without consuming mes
         delivery: {
           status: index < 11 || !member ? "delivered" : "pending",
           ...(index >= 40 && index < 58 ? { lastDropReason: "sink_unavailable" } : {}),
-          ...(paused || killed ? { disposition: "intentional_non_delivery" } : {}),
         },
         ...(member && !killed
           ? {
@@ -147,7 +164,6 @@ it("settles ready results from overlapping yielded batches without consuming mes
     subagentRuns.clear();
     try {
       expect(await restoreSubagentRunsFromDisk({ runs: subagentRuns })).toBe(89);
-      const context = createRequesterSettleContext();
       context.resolveGatewayContext = () => context;
       const recovery = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
       const stores = await prepareRestartStores(recovery, [target]);
@@ -191,7 +207,6 @@ it("settles ready results from overlapping yielded batches without consuming mes
         expect(["delivered", "failed"], id(index)).toContain(current?.delivery?.status);
         if (current?.delivery?.status === "failed") {
           expect(current.delivery).toMatchObject({
-            disposition: "permanent_failure",
             lastError: expect.any(String),
             payload: { childRunId: id(index) },
           });

@@ -50,6 +50,9 @@ vi.mock("../agent-tools.before-tool-call.js", async (importOriginal) => ({
   runBeforeToolCallHook: vi.fn(async ({ params }) => ({ blocked: false, params })),
 }));
 const mockRunBefore = vi.mocked(runBeforeToolCallHook);
+const openLoopback = vi.hoisted(() => vi.fn(async () => ({})));
+// mock-isolation: the real module starts the Gateway MCP loopback server.
+vi.mock("./host-tool-loopback.js", () => ({ openHarnessToolLoopback: openLoopback }));
 
 const fixture = admissionFixture(workspaceDefaults);
 const closeAdmissions = fixture.closeAdmissions;
@@ -178,7 +181,7 @@ describe("agent harness workspace readiness and boundaries", () => {
     expect(prepare).not.toHaveBeenCalled();
   });
 
-  it.each(["Bash", "apply_patch", "read_file", "grep_files", "list_dir", "write_stdin"])(
+  it.each(["Bash", "apply_patch", "read", "process"])(
     "holds native %s admission and rechecks workspace ownership after the wait",
     async (toolName) => {
       const { attempt } = await admittedAttempt("pending-native-workspace");
@@ -262,6 +265,56 @@ describe("agent harness workspace readiness and boundaries", () => {
       expect(tools.map((tool) => tool.name)).toEqual(
         expect.arrayContaining(["read", "exec", "process"]),
       );
+    } finally {
+      host.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it("serves no tool loopback under a required workspace floor it cannot apply", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-rooted-loopback-"));
+    const { attempt } = await admittedAttempt("required-loopback", {
+      workspaceDir: root,
+      cwd: root,
+      sessionRoot: root,
+      requireWorkspaceOnly: true,
+    });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "acpx" });
+    try {
+      await expect(host.capabilities.openToolLoopback?.()).resolves.toBeUndefined();
+      expect(openLoopback).not.toHaveBeenCalled();
+    } finally {
+      host.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it("opens the tool loopback on the attempt and options as they were handed over", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-loopback-snapshot-"));
+    const { attempt } = await admittedAttempt("loopback-snapshot", {
+      workspaceDir: root,
+      cwd: root,
+      toolsAllow: ["exec"],
+    });
+    const sessionKey = attempt.sessionKey;
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "acpx" });
+    try {
+      attempt.toolsAllow?.push("message");
+      attempt.sessionKey = "agent:main:other";
+      attempt.userTurnTranscriptRecorder = {
+        getAdmissionReceipt: () => ({ entryId: "swapped" }),
+      } as never;
+      const options = { hostOwnedTools: ["exec"], excludedTools: ["sessions_yield"] };
+      const opening = host.capabilities.openToolLoopback?.(options);
+      options.hostOwnedTools.push("process");
+      options.excludedTools.push("message");
+      await opening;
+      expect(openLoopback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attempt: expect.objectContaining({ sessionKey, toolsAllow: ["exec"] }),
+          options: { hostOwnedTools: ["exec"], excludedTools: ["sessions_yield"] },
+        }),
+      );
+      const [call] = openLoopback.mock.calls as unknown as Array<[{ userTurnEntryId?: string }]>;
+      expect(call?.[0].userTurnEntryId).not.toBe("swapped");
     } finally {
       host.close();
       fs.rmSync(root, { recursive: true, force: true });

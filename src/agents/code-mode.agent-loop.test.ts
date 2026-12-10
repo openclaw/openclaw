@@ -168,12 +168,7 @@ async function runCodeModeAgent(params: {
     const sessionManager = SessionManager.inMemory();
     const authStorage = AuthStorage.inMemory();
     authStorage.setRuntimeApiKey(model.provider, "synthetic-test-key");
-    const factories = buildEmbeddedExtensionFactories({
-      cfg: harness.config,
-      sessionManager,
-      workspaceDir: "/workspace",
-      model,
-    });
+    const factories = buildEmbeddedExtensionFactories({ sessionManager });
     const resourceLoader = await createResourceLoader(async (api) => {
       for (const factory of factories) {
         await factory(api);
@@ -315,44 +310,6 @@ describe("Code Mode agent-loop error recovery", () => {
     },
   );
 
-  it.each([
-    { name: "omitted title", metadata: {}, accepted: true },
-    { name: "authored title", metadata: { title: "Record the fixture effect" }, accepted: true },
-    { name: "empty title", metadata: { title: "" }, accepted: false },
-    { name: "blank title", metadata: { title: " \t " }, accepted: false },
-    { name: "object title", metadata: { title: { text: "Record effect" } }, accepted: false },
-    { name: "oversized title", metadata: { title: "x".repeat(121) }, accepted: false },
-  ])("validates $name before executing a cell", async ({ metadata, accepted }) => {
-    const effects: string[] = [];
-    const target = effectTool("record_effect", effects, "recorded", { recorded: true });
-    const code = "return await record_effect({});";
-    const execInput = { ...metadata, code };
-    const { agent } = await runCodeModeAgent({
-      hiddenTools: [target],
-      programs: [code],
-      execInput,
-    });
-    const result = agent.state.messages.find((message) => message.role === "toolResult");
-    expect(result).toMatchObject({ toolName: "exec", isError: !accepted });
-    expect(effects).toEqual(accepted ? ["recorded"] : []);
-    expect(agent.state.messages.find((message) => message.role === "assistant")).toMatchObject({
-      content: [{ type: "toolCall", name: "exec", arguments: execInput }],
-    });
-    if (accepted) {
-      expect(readToolResultDetails(result)).toMatchObject({
-        status: "completed",
-        value: { recorded: true },
-      });
-    } else {
-      expect(result?.content).toEqual([
-        expect.objectContaining({
-          type: "text",
-          text: expect.stringContaining('Validation failed for tool "exec":\n  - title:'),
-        }),
-      ]);
-    }
-  });
-
   it("recovers after a parked read fails without replaying the mutation", async () => {
     const workspace = tempDirs.make("code-mode-wait-");
     const input = join(workspace, "input.txt");
@@ -467,6 +424,14 @@ describe("Code Mode agent-loop error recovery", () => {
         aggregated: "ordinary-exit\n\n(Command exited with code 7)",
       },
     });
+    const texts = agent.state.messages
+      .filter((message) => message.role === "toolResult")
+      .map((message) =>
+        message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+      );
+    expect(texts[2]).toBe(
+      `${storeEnvWarning}\n\n\n\nordinary-exit\n\n(Command exited with code 7)`,
+    );
     for (const result of results.slice(1)) {
       expect(resultDetails({ details: result?.value })).not.toHaveProperty("message");
       expect(resultDetails({ details: result?.value }).warningText).toBe(storeEnvWarning);
@@ -476,66 +441,88 @@ describe("Code Mode agent-loop error recovery", () => {
     expect(await readFile(join(state.workspaceDir, "executions.txt"), "utf8")).toBe("run\n");
   });
 
-  it("delivers a steer before a required nested shell finishes and resumes its exact result", async ({
-    onTestFinished,
-  }) => {
-    const { state, shell } = await nativeExecFixture("steer-held-shell", onTestFinished);
-    const started = join(state.workspaceDir, "started");
-    const release = join(state.workspaceDir, "release");
-    const command = nodeCommand(`const fs = require("node:fs");
-      const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, () => {
-        if (fs.existsSync(${JSON.stringify(release)})) { watcher.close(); clearTimeout(timer); console.log("original result"); }
+  it.for(["exec", "process poll"])(
+    "delivers a steer during %s and resumes the exact result",
+    async (waitKind, { onTestFinished }) => {
+      const { state, shell, scopeKey } = await nativeExecFixture(
+        "steer-held-shell",
+        onTestFinished,
+      );
+      const processTool = createProcessTool({ scopeKey });
+      const pollCalls = vi.spyOn(processTool, "execute");
+      const started = join(state.workspaceDir, "started");
+      const release = join(state.workspaceDir, "release");
+      const command = nodeCommand(`const fs = require("node:fs");
+      const release = ${JSON.stringify(release)};
+      fs.watchFile(release, { interval: 20 }, (stat) => {
+        if (stat.isFile()) { fs.unwatchFile(release); clearTimeout(timer); console.log("original result"); }
       });
-      const timer = setTimeout(() => watcher.close(), 10000);
+      const timer = setTimeout(() => fs.unwatchFile(release), 10000);
       fs.appendFileSync(${JSON.stringify(started)}, "started");`);
-    const correction = "Check this before the command finishes.";
-    let session!: AgentSession;
-    const observed: Context[] = [];
-    const run = runCodeModeAgent({
-      hiddenTools: [shell],
-      embeddedSession: true,
-      execInput: {
-        code: `return (await exec({command:${JSON.stringify(command)}})).aggregated;`,
-        awaitResults: true,
-      },
-      programs: [
-        "exec",
-        async (context) => {
-          observed.push(context);
-          await writeFile(release, "finish");
-          const result = readToolResultDetails(
-            context.messages.findLast((m) => m.role === "toolResult"),
-          );
-          expect(result).toMatchObject({
-            status: "waiting",
-            reason: "steering",
-            runId: expect.any(String),
-          });
-          return { wait: true, runId: String(result?.runId) };
+      const correction = "Check this before the command finishes.";
+      let session!: AgentSession;
+      const observed: Context[] = [];
+      const run = runCodeModeAgent({
+        hiddenTools: [shell, processTool],
+        embeddedSession: true,
+        execInput: {
+          code:
+            waitKind === "exec"
+              ? `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
+              : `let result = await exec({command:${JSON.stringify(command)}, background:true});
+             const sessionId = result.sessionId;
+             while (result.status === "running") {
+               result = await process({action:"poll", sessionId, timeout:1000});
+             }
+             return result.aggregated;`,
+          awaitResults: true,
         },
-      ],
-      configureAgent(_agent, harness) {
-        session = harness.session!;
-      },
-    });
-    await vi.waitFor(async () => expect(await readFile(started, "utf8")).toBe("started"), {
-      timeout: 15000,
-    });
-    const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
-      waitForTranscriptCommit: true,
-    });
-    const { agent } = await run;
-    await receipt;
-    expect(observed[0]?.messages.slice(-2)).toMatchObject([
-      { role: "toolResult", details: { status: "waiting" } },
-      { role: "user", content: [{ type: "text", text: correction }] },
-    ]);
-    expect(
-      readToolResultDetails(agent.state.messages.findLast((m) => m.role === "toolResult")),
-    ).toMatchObject({ status: "completed", value: "original result\n" });
-    expect(agent.state.messages.filter((message) => message.role === "user")).toHaveLength(2);
-    expect(await readFile(started, "utf8")).toBe("started");
-  });
+        programs: [
+          "exec",
+          async (context) => {
+            observed.push(context);
+            await writeFile(release, "finish");
+            const result = readToolResultDetails(
+              context.messages.findLast((m) => m.role === "toolResult"),
+            );
+            expect(result).toMatchObject({
+              status: "waiting",
+              reason: "steering",
+              runId: expect.any(String),
+            });
+            return { wait: true, runId: String(result?.runId) };
+          },
+        ],
+        configureAgent(_agent, harness) {
+          session = harness.session!;
+        },
+      });
+      await vi.waitFor(async () => expect(await readFile(started, "utf8")).toBe("started"), {
+        timeout: 15000,
+      });
+      if (waitKind === "process poll") {
+        // Deliver only once the background command is being observed, not during exec startup.
+        await vi.waitFor(() => expect(pollCalls).toHaveBeenCalled(), { timeout: 15000 });
+      }
+      const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
+        waitForTranscriptCommit: true,
+      });
+      const { agent } = await run;
+      await receipt;
+      expect(observed[0]?.messages.slice(-2)).toMatchObject([
+        { role: "toolResult", details: { status: "waiting" } },
+        { role: "user", content: [{ type: "text", text: correction }] },
+      ]);
+      expect(
+        readToolResultDetails(agent.state.messages.findLast((m) => m.role === "toolResult")),
+      ).toMatchObject({
+        status: "completed",
+        value: "original result\n",
+      });
+      expect(agent.state.messages.filter((message) => message.role === "user")).toHaveLength(2);
+      expect(await readFile(started, "utf8")).toBe("started");
+    },
+  );
 
   it("keeps native failure output within its budget", async ({ onTestFinished }) => {
     const { shell } = await nativeExecFixture("exec-failure-budget", onTestFinished);
@@ -550,6 +537,91 @@ describe("Code Mode agent-loop error recovery", () => {
       status: "completed",
       value: { exitCode: 127, length: 40_000, message: "Command not found" },
     });
+  });
+
+  it("renders a returned exec value and its retained reference as shell text", async ({
+    onTestFinished,
+  }) => {
+    const { shell } = await nativeExecFixture("exec-value-text", onTestFinished);
+    const small = nodeCommand(`process.stdout.write("alpha\\nbeta\\n")`);
+    const large = nodeCommand(`for (let i = 1; i <= 40000; i++) process.stdout.write(i + "\\n")`);
+    const { agent } = await runCodeModeAgent({
+      hiddenTools: [shell],
+      programs: [
+        `return await exec({command:${JSON.stringify(small)}});`,
+        `return await exec({command:${JSON.stringify(large)}});`,
+      ],
+    });
+    const [first, second] = agent.state.messages
+      .filter((message) => message.role === "toolResult")
+      .map((message) =>
+        message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+      );
+    expect(first).toBe("alpha\nbeta");
+    expect(second).toMatch(
+      /^\[earlier output omitted here; Full output: [^\n]+\]\n[\s\S]*\n… \d+ bytes cut; full result: results\.load\("result_[^"]+"\) in a later exec …\n[\s\S]*\n39999\n40000$/,
+    );
+    expect(second).not.toContain('\\"');
+  });
+
+  it("shows a background command's nonzero exit after a process poll", async ({
+    onTestFinished,
+  }) => {
+    const { scopeKey, shell } = await nativeExecFixture("poll-exit", onTestFinished);
+    const command = nodeCommand(`process.stdout.write("bg-done"); process.exit(7)`);
+    const { agent } = await runCodeModeAgent({
+      hiddenTools: [shell, createProcessTool({ scopeKey })],
+      programs: [
+        `return (await exec({command:${JSON.stringify(command)}, background:true})).sessionId;`,
+        async (context) => {
+          const sessionId = String(readToolResultDetails(context.messages.at(-1))?.value);
+          const session = getSession(sessionId);
+          if (!session) {
+            throw new Error("Expected the background shell session");
+          }
+          await waitForExecSession(session);
+          return `text(await process({action:"poll", sessionId:${JSON.stringify(sessionId)}, timeout:0}));`;
+        },
+      ],
+    });
+    const last = agent.state.messages.findLast((message) => message.role === "toolResult");
+    expect(last?.content).toEqual([
+      { type: "text", text: "bg-done\n\nProcess exited with code 7." },
+    ]);
+    const [emitted] = (readToolResultDetails(last)?.output ?? []) as { text?: string }[];
+    expect(JSON.parse(emitted?.text ?? "")).toMatchObject({ exitCode: 7, aggregated: "bg-done" });
+  });
+
+  it("keeps the retention notice when a polled background command overflowed", async ({
+    onTestFinished,
+  }) => {
+    const { state, scopeKey, shell } = await nativeExecFixture("poll-overflow", onTestFinished);
+    const release = join(state.workspaceDir, "release-overflow");
+    const command = nodeCommand(`const fs = require("node:fs");
+      const finish = () => { if (fs.existsSync(${JSON.stringify(release)})) { watcher.close(); process.stdout.write("x".repeat(5000) + "tail-kept"); } };
+      const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, finish); finish();`);
+    let sessionId = "";
+    const { agent } = await runCodeModeAgent({
+      hiddenTools: [shell, createProcessTool({ scopeKey })],
+      programs: [
+        `return (await exec({command:${JSON.stringify(command)}, background:true})).sessionId;`,
+        async (context) => {
+          sessionId = String(readToolResultDetails(context.messages.at(-1))?.value);
+          const session = getSession(sessionId);
+          if (!session) {
+            throw new Error("Expected the background shell session");
+          }
+          session.maxOutputChars = 1_000;
+          await writeFile(release, "finish");
+          await waitForExecSession(session);
+          return `text(await process({action:"poll", sessionId:${JSON.stringify(sessionId)}, timeout:0}));`;
+        },
+      ],
+    });
+    const last = agent.state.messages.findLast((message) => message.role === "toolResult");
+    const text = last?.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    expect(text).toMatch(/^\[earlier output omitted here; [^\n]+\]\n/);
+    expect(text).toMatch(/tail-kept\n\nProcess exited with code 0\.$/);
   });
 
   it.for([false, true])(

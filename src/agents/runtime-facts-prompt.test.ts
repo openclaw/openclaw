@@ -1,11 +1,20 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as execApprovals from "../infra/exec-approvals.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
+import {
+  buildRuntimeContextCustomMessage,
+  buildSystemUpdateMessage,
+} from "./embedded-agent-runner/run/runtime-context-prompt.js";
+import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 import type { MediaGenerationOperation } from "./media-generation-activity.js";
 import * as mediaActivity from "./media-generation-activity.js";
-import { buildRuntimeFactsContext } from "./runtime-facts-prompt.js";
+import { buildRuntimeFactsContext, omitCarriedSnapshots } from "./runtime-facts-prompt.js";
 
-const params = { capabilityToolNames: new Set(["exec"]), agentId: "main", cfg: {} };
+const params = {
+  capabilityToolNames: new Set(["exec"]),
+  agentId: "main",
+  cfg: {},
+};
 const fact = (text: string) => ({ kind: "conversation-data", text });
 const temporal = fact(expect.stringContaining("## Temporal Context\n"));
 const context = (text: string) => [fact(text), temporal];
@@ -40,7 +49,6 @@ it.each([false, true])("refreshes date and timezone; session_status=%s", async (
     executionHost: false,
     capabilityToolNames: new Set(status ? ["session_status"] : []),
   };
-  const hint = status ? "\nFor the exact current time, use `session_status`." : "";
   for (const [time, zone, date] of [
     ["2026-09-01T06:59:59Z", "America/Los_Angeles", "2026-08-31"],
     ["2026-09-01T07:00:00Z", "America/Los_Angeles", "2026-09-01"],
@@ -48,9 +56,13 @@ it.each([false, true])("refreshes date and timezone; session_status=%s", async (
   ] as const) {
     clock.mockReturnValue(Date.parse(time));
     cfg.agents.defaults.userTimezone = zone;
-    await expectContext(input, [
-      fact("## Temporal Context\nCurrent date: " + date + "\nTime zone: " + zone + hint),
+    const facts = await buildRuntimeFactsContext(input);
+    expect(facts).toEqual([
+      fact(
+        expect.stringContaining(`## Temporal Context\nCurrent date: ${date}\nTime zone: ${zone}`),
+      ),
     ]);
+    expect(facts[0]?.text.includes("`session_status`")).toBe(status);
   }
 });
 it("scopes, sorts and refreshes executable hints", () =>
@@ -63,9 +75,6 @@ it("scopes, sorts and refreshes executable hints", () =>
     });
     const before = await build();
     expect(before).toContain(
-      "exact arguments are enforced at runtime; no approval prompt needed when args match",
-    );
-    expect(before).toContain(
       "C:\\Tools\\a.exe (any arguments)\n  C:\\Tools\\z.exe (restricted args)",
     );
     expect(before).not.toContain("other.exe");
@@ -75,10 +84,7 @@ it("scopes, sorts and refreshes executable hints", () =>
     main.allowlist.reverse();
     expect(await build()).toBe(added);
     file.agents = {};
-    await expectContext(params);
-    expect(await build({ ...params, includeEmptySnapshots: true })).toBe(
-      "## Approved executables\nnone",
-    );
+    await expectContext(params, context("## Approved executables\nnone"));
   }));
 it("bounds executable hints and omits unsafe, command and non-path entries", () =>
   withMockedPlatform("win32", async () => {
@@ -159,9 +165,8 @@ it("refreshes the scoped media snapshot and can explicitly clear it", async () =
     ),
   );
   read.mockReturnValue([]);
-  await expectContext(mediaParams);
   await expectContext(
-    { ...mediaParams, includeEmptySnapshots: true },
+    mediaParams,
     media(
       "- tool=image_generate; none",
       "- tool=music_generate; none",
@@ -179,18 +184,13 @@ it("includes only enabled media sections", async () => {
     capabilityToolNames: new Set(["music_generate", "video_generate"]),
   };
   const line = "- tool=music_generate; task=music-1; status=running";
-  await expectContext(input, media(line));
-  await expectContext(
-    { ...input, includeEmptySnapshots: true },
-    media(line, "- tool=video_generate; none"),
-  );
+  await expectContext(input, media(line, "- tool=video_generate; none"));
 });
 it.each([undefined, "   "])("does not read media without a session: %j", async (sessionKey) => {
   const read = vi.spyOn(mediaActivity, "listMediaGenerationOperations");
   const input = { ...mediaParams, sessionKey };
-  await expectContext(input);
   await expectContext(
-    { ...input, includeEmptySnapshots: true },
+    input,
     media(
       "- tool=image_generate; none",
       "- tool=music_generate; none",
@@ -198,4 +198,27 @@ it.each([undefined, "   "])("does not read media without a session: %j", async (
     ),
   );
   expect(read).not.toHaveBeenCalled();
+});
+it("omits snapshots the request already carries unchanged, in either stored carrier form", async () => {
+  vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([task("image")]);
+  const input = { ...mediaParams, capabilityToolNames: new Set(["image_generate"]) };
+  const first = await buildRuntimeFactsContext(input);
+  const carriers = [
+    buildRuntimeContextCustomMessage("ignored", first),
+    buildSystemUpdateMessage(projectRuntimeContextFragments(first), "runtime-context", false),
+  ];
+  for (const carrier of carriers) {
+    expect(omitCarriedSnapshots([carrier])(first)).toEqual([]);
+  }
+  const expiring = buildSystemUpdateMessage(
+    projectRuntimeContextFragments(first),
+    "runtime-context",
+    true,
+  );
+  expect(omitCarriedSnapshots([expiring])(first)).toEqual(omitCarriedSnapshots([])(first));
+  // The latest copy of a snapshot is the one compared, so a change is sent again.
+  vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([]);
+  expect(omitCarriedSnapshots([carriers[0]])(await buildRuntimeFactsContext(input))).toEqual([
+    fact("## Media Generation Tasks\n- tool=image_generate; none"),
+  ]);
 });
