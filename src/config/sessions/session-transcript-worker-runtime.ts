@@ -5,6 +5,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
+import { estimateWorkerInputBytes } from "../../infra/worker-input-bytes.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import type { WorkerTaskOptions, WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -354,7 +355,7 @@ export function retainSessionHistoryWorkerDatabase(
                     inputBytes:
                       inputBytes +
                       (validation?.inputBytes ?? 0) +
-                      (options.readCustody ? JSON.stringify(options.readCustody).length * 2 : 0),
+                      (options.readCustody ? estimateWorkerInputBytes(options.readCustody) : 0),
                     timeoutMs: remaining,
                     signal: requestSignal,
                     pointRead,

@@ -724,9 +724,13 @@ export async function runAuthProbes(
               if (target.boundValue || target.useRuntimeAuth) {
                 // Keep native, worker, and registry locators canonical across macOS's
                 // os.tmpdir() symlink (/var -> /private/var).
-                isolatedAgentDir = await fs.realpath(
-                  await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-probe-")),
-                );
+                const createdDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-probe-"));
+                try {
+                  isolatedAgentDir = await fs.realpath(createdDir);
+                } catch (err) {
+                  await fs.rm(createdDir, { recursive: true, force: true }).catch(() => {});
+                  throw err;
+                }
                 isolatedAuthEnv = cloneEnvWithPlatformSemantics(
                   getScopedAuthProfileEnv() ?? process.env,
                 );

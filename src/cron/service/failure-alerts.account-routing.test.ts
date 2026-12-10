@@ -156,7 +156,7 @@ it("persists the account for the effective failure alert channel", async () => {
   });
 });
 
-it("persists primary and failure account changes with the authorized definition", async () => {
+it("persists primary and both failure account changes with the authorized definition", async () => {
   await withCronGatewayState(async (fixture) => {
     const operatorSource = {
       version: 1,
@@ -176,7 +176,12 @@ it("persists primary and failure account changes with the authorized definition"
         "slack-ops",
       ],
     ] as const) {
-      const delivery = { mode: "announce" as const, ...route, accountId: "tg-ops" };
+      const delivery = {
+        mode: "announce" as const,
+        ...route,
+        accountId: "tg-ops",
+        failureDestination: { ...route, accountId: "tg-ops" },
+      };
       const job = await fixture.cron.add(
         makeCronJob({
           id: crypto.randomUUID(),
@@ -185,7 +190,12 @@ it("persists primary and failure account changes with the authorized definition"
         }),
         { operatorSource },
       );
-      const expected = { ...delivery, ...patch, accountId };
+      const expected = {
+        ...delivery,
+        ...patch,
+        accountId,
+        failureDestination: { ...route, ...patch, accountId },
+      };
       const failureAlert = { channel: "slack" };
       const revision = resolveCronOperatorExecutionRevision({
         ...job,
@@ -194,13 +204,52 @@ it("persists primary and failure account changes with the authorized definition"
       });
       await fixture.cron.update(
         job.id,
-        { delivery: patch, failureAlert },
+        { delivery: { ...patch, failureDestination: patch }, failureAlert },
         { operatorSource, operatorSourceExecutionRevision: revision },
       );
       const stored = await readJob(fixture, job.id);
       expect.soft(stored?.delivery).toEqual(expected);
       expect.soft(stored?.failureAlert).toEqual(failureAlert);
       expect.soft(stored?.operatorSource?.executionRevision).toBe(revision);
+    }
+  });
+});
+
+it("keeps nested accounts with their channel beneath an overriding alert policy", async () => {
+  await withCronGatewayState(async (fixture) => {
+    fixture.state.deps.cronConfig = {
+      failureAlert: { enabled: false, channel: "telegram", to: "42" },
+    };
+    for (const [route, patch, accountId] of [
+      [{}, { channel: "slack", to: "C123" }, undefined],
+      [{ channel: "slack" }, { channel: null, to: "tg:42" }, undefined],
+      [{ channel: "telegram", to: "42" }, { to: "43" }, "tg-ops"],
+      [
+        { channel: "telegram", to: "42" },
+        { channel: "slack", to: "C123", accountId: "slack-ops" },
+        "slack-ops",
+      ],
+    ] as const) {
+      const failureAlert = { channel: "slack", to: "C456", accountId: "slack-alerts" };
+      const job = await fixture.cron.add(
+        makeCronJob({
+          id: crypto.randomUUID(),
+          delivery: {
+            mode: "none",
+            failureDestination: { ...route, accountId: "tg-ops" },
+          },
+          failureAlert,
+        }),
+      );
+      await fixture.cron.update(job.id, { delivery: { failureDestination: patch } });
+      const stored = await readJob(fixture, job.id);
+      expect.soft(stored?.delivery?.failureDestination).toEqual({
+        ...route,
+        ...patch,
+        ...("channel" in patch && patch.channel === null ? { channel: undefined } : {}),
+        accountId,
+      });
+      expect.soft(stored?.failureAlert).toEqual(failureAlert);
     }
   });
 });
