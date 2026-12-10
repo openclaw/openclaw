@@ -17,6 +17,9 @@ type TranscriptJsonAdmission = {
 
 /** Preserve ordinary transcript objects while admitting their JSON storage shape. */
 export function normalizeTranscriptJsonValue(value: unknown, key: string): unknown {
+  if (value && typeof value === "object" && isOwnedTranscriptPayload(value)) {
+    return value;
+  }
   const objects = new Map<object, object>();
   const admission = { objects, sourceText: "", detachedText: "" };
   if (requiresNativeJson(value, objects)) {

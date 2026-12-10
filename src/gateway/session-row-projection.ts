@@ -73,7 +73,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const byParent = new Map<string, Set<string>>(),
     byKey = new Map<string, Set<string>>();
   const indexes = { byStore, byAgent, byParent, byKey };
-  let catalogOrder = 0;
   const referenced = (ref: string) =>
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
   const dirty = new Set<string>();
@@ -234,7 +233,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   }
   function put(row: records.Row) {
     const previous = rows.get(records.identity(row));
-    row.catalogOrder = previous?.catalogOrder ?? catalogOrder++;
     restoredRuns.update(previous?.storedEntry, row.storedEntry);
     childRows.replace(row);
     creators.update(previous, row);
@@ -692,6 +690,15 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       needsRowFactsPreparation: rowFacts.needsPreparation,
       prepareRowFacts: rowFacts.prepare,
     });
+  const candidatesForKeys = (keys?: ReadonlyMap<string, ReadonlySet<string>>) =>
+    keys &&
+    function* () {
+      for (const [agentId, agentKeys] of keys) {
+        for (const key of agentKeys) {
+          yield* byKey.get(records.logicalSessionRowIdentity(agentId, key)) ?? [];
+        }
+      }
+    };
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
     readLinkedWorkParents: (row: records.EntryRow) =>
@@ -800,9 +807,15 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       state: () => ({ cfg, modelCatalog: catalog.current, rowContext: metadata.current }),
     }),
     ensureMaterialized,
-    prepareSelection,
+    prepareSelection: (
+      options?: Parameters<typeof prepareSelection>[0],
+      keys?: ReadonlyMap<string, ReadonlySet<string>>,
+    ) => prepareSelection(options, candidatesForKeys(keys)),
     withSelectionPreparation,
-    needsSelectionPreparation: selectionNeedsPreparation,
+    needsSelectionPreparation: (
+      options?: Parameters<typeof selectionNeedsPreparation>[0],
+      keys?: ReadonlyMap<string, ReadonlySet<string>>,
+    ) => selectionNeedsPreparation(options, candidatesForKeys(keys)),
     ...membershipRead,
     get materializedCount() {
       return materializedCount;
@@ -817,6 +830,16 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       return membership.published;
     },
     getPolicyConfig,
+    exactSharingTarget(config: typeof cfg, query: Omit<records.Lookup, "storePath">) {
+      if (!isReady() || config !== cfg) {
+        return undefined;
+      }
+      const storePath = scope.singleAgentStore(query.agentId);
+      const state = storePath && membershipRead.sharingTargetState({ ...query, storePath });
+      return state && state.status === "ready" && state.target.canonicalKey === query.key
+        ? state.target
+        : undefined;
+    },
     get sharingRevision() {
       return disposed || topologyDirty ? undefined : revisions.sharing();
     },
@@ -850,9 +873,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     isCurrent,
     ...entrySelection,
-    catalogCandidateKeys: (
-      scopes: Parameters<typeof rowIdentities.readSessionCatalogCandidateKeys>[2],
-    ) => rowIdentities.readSessionCatalogCandidateKeys(rows, byKey, scopes),
     listCreatedActors: (): ReturnType<typeof creators.list> =>
       creators.list(() => projection.state.scope({}).paths, matching),
     snapshot: (query: records.Lookup, options: records.SnapshotOptions = {}) =>
