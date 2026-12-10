@@ -654,6 +654,32 @@ export const contract = defineFeatureContract({
       input: Type.Object({ agent: text(64), scribe: text(64) }, { additionalProperties: false }),
       output: Type.Object({ missing: Type.Array(text(128)) }, { additionalProperties: false }),
     },
+    scribe_assess: {
+      kind: "action",
+      description:
+        "Decide from an installed source's skills whether a scribe could learn from it, and draft its run recipe when it can. Starts no work and saves nothing.",
+      input: Type.Object(
+        {
+          source: text(80),
+          skills: Type.Array(
+            Type.Object(
+              { name: text(64), content: Type.String({ maxLength: 65_536 }) },
+              { additionalProperties: false },
+            ),
+            { minItems: 1, maxItems: 8 },
+          ),
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object(
+        {
+          worth: Type.Boolean(),
+          reason: Type.String({ maxLength: 600 }),
+          recipe: Type.Optional(Type.String({ maxLength: 4000 })),
+        },
+        { additionalProperties: false },
+      ),
+    },
     maintenance_status: {
       kind: "query",
       description:

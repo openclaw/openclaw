@@ -53,10 +53,10 @@ const label = (value: unknown) =>
     ? value.trim()
     : undefined;
 
-type Source = { id: string; name: string; skills: string[] };
+type Skill = { name: string; file: string };
+type Source = { id: string; name: string; skills: Skill[] };
 
 function draftScribe({ id, name, skills }: Source): ScribeDefinition {
-  const plural = skills.length > 1 ? "s" : "";
   return {
     id,
     title: `Learn from ${name}`,
@@ -64,13 +64,31 @@ function draftScribe({ id, name, skills }: Source): ScribeDefinition {
     icon: "box",
     tone: "teal",
     modes: ["ongoing"],
+    drafted: { source: name, skills },
     supplied: {
       plugin: "Knowledge",
       blurb: t("knowledge.scribes.suggested.blurb", { source: name }),
-      work: `Read what is new in ${name} as the ${listWords(skills)} skill${plural} describe${plural ? "" : "s"}: open ${plural ? "each" : "it"} with skills_read, then read the files in ${plural ? "those skill folders" : "that skill's folder"} with skills_read and their path inside the folder as relativePath. This run has only skills_read and Knowledge's tools, so it can't open other files or change ${name}. Follow the knowledge-source-ingest skill so each run starts where the last one stopped, and save the decisions, commitments, project news and facts worth remembering through knowledge-ingest. If ${name} holds nothing worth remembering, say so in the status line.`,
+      work: "",
       counts: "items read, already in Knowledge, saved, pages and claims written",
       schedule: DRAFTED_SCHEDULE,
       settings: [],
+    },
+  };
+}
+
+export function assessedScribe(
+  scribe: ScribeDefinition & { drafted: NonNullable<ScribeDefinition["drafted"]> },
+  reason: string,
+  recipe: string,
+): ScribeDefinition {
+  const { source, skills } = scribe.drafted;
+  const names = listWords(skills.map((skill) => skill.name));
+  return {
+    ...scribe,
+    supplied: {
+      ...scribe.supplied!,
+      blurb: reason,
+      work: `Read what is new in ${source}. Open the ${names} skill${skills.length > 1 ? "s" : ""} with skills_read, and read files inside a skill's folder with skills_read and their path in that folder as relativePath. This run has only skills_read and Knowledge's tools, so it can't open other files or change ${source}.\n\n${recipe}\n\nFollow the knowledge-source-ingest skill so each run starts where the last one stopped, and save the decisions, commitments, project news and facts worth remembering through knowledge-ingest. If ${source} holds nothing new worth remembering, say so in the status line.`,
     },
   };
 }
@@ -100,7 +118,11 @@ export async function suggestScribes(
       skill.blockedByAgentFilter !== true &&
       skill.modelVisible !== false,
   );
-  const visible = new Set(usable.map((skill) => skill.name));
+  const visible = new Map(
+    usable.flatMap((skill) =>
+      typeof skill.filePath === "string" ? [[skill.name, skill.filePath] as const] : [],
+    ),
+  );
   const fromPlugins = await Promise.all(
     (plugins?.plugins ?? []).flatMap((plugin) => {
       const name = isRecord(plugin) ? label(plugin.name) : undefined;
@@ -122,8 +144,10 @@ export async function suggestScribes(
                 id,
                 name,
                 skills: Array.isArray(components?.skills)
-                  ? components.skills.filter(
-                      (skill): skill is string => typeof skill === "string" && visible.has(skill),
+                  ? components.skills.flatMap((skill) =>
+                      typeof skill === "string" && visible.has(skill)
+                        ? [{ name: skill, file: visible.get(skill)! }]
+                        : [],
                     )
                   : [],
               }))
@@ -137,7 +161,8 @@ export async function suggestScribes(
       isRecord(skill.clawhub) && skill.clawhub.valid === true
         ? draftId("s", skill.name)
         : undefined;
-    return id ? [{ id, name: skill.name, skills: [skill.name] }] : [];
+    const file = visible.get(skill.name);
+    return id && file ? [{ id, name: skill.name, skills: [{ name: skill.name, file }] }] : [];
   });
   return [...fromPlugins, ...fromClawHub].flatMap((source) =>
     source?.skills.length ? [draftScribe(source)] : [],

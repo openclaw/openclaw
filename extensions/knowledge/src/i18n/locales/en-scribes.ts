@@ -137,6 +137,8 @@ export default {
     noResult: "No result yet. Open the session to follow along.",
     suggested: {
       blurb: "Reads what’s new in {source} and saves what’s worth remembering.",
+      reading: "Reading {source}…",
+      nothing: "Nothing to learn from {source}. {reason}",
       unavailable:
         "What this scribe read was removed or now comes with its own scribe, so Knowledge paused it. Its past runs stay here until you turn it off.",
       unavailableShort: "Paused because its source changed",

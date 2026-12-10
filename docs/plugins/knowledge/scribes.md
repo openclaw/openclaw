@@ -528,7 +528,12 @@ and the prompt its runs get before anything is saved or run.
 - A plugin that [offers its own scribe](#scribes-from-other-plugins) is
   suggested with that scribe.
 - Any other plugin or skill gets a scribe Knowledge drafts for it, named
-  **Learn from** and the plugin's or skill's name. Its runs open that source's
+  **Learn from** and the plugin's or skill's name. Its **Set up…** first reads
+  that source's skills and asks the agent's model, in a fresh turn with no
+  tools, whether they hold anything worth learning. If not, the row says
+  **Nothing to learn from** the source and why, and nothing is created. If so,
+  the model writes what each run reads and what it saves, and the start dialog
+  shows that before you start it. Its runs open that source's
   skills and read the files in their skill folders, follow the
   `knowledge-source-ingest` skill so each run starts where the last one
   stopped, and save what is worth remembering. Its automation allows only

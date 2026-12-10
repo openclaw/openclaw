@@ -229,7 +229,7 @@ const FILE_OR_ANY = new Set(["*", "read", "exec", "write", "knowledge_attach_fil
 const usable = { eligible: true, disabled: false, blockedByAllowlist: false };
 const clawhub = { status: "linked", valid: true };
 
-it("suggests installed sources this agent can read, each through Set up… with only read tools", async () => {
+it("suggests installed sources this agent can read; Set up asks whether each is worth learning from", async () => {
   const { render, page, calls, ui } = fixture({
     supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe()) },
     plugins: [
@@ -245,6 +245,10 @@ it("suggests installed sources this agent can read, each through Set up… with 
       brain: { skills: [], mcpServers: ["brain"] },
       hidden: { skills: ["hidden-notes"] },
     },
+    assess: ({ source, skills }) =>
+      source === "recipes"
+        ? { worth: false, reason: "It only sets a cooking style." }
+        : { worth: true, reason: `Holds ${source}.`, recipe: `Read ${skills[0]!.content}.` },
     skills: [
       { name: "dot-notes", source: "openclaw-extra", ...usable },
       { name: "dash-notes", source: "openclaw-extra", ...usable },
@@ -259,27 +263,42 @@ it("suggests installed sources this agent can read, each through Set up… with 
         clawhub,
         blockedByAgentFilter: true,
       },
-    ],
+    ].map((skill) => Object.assign(skill, { filePath: `/skills/${skill.name}/SKILL.md` })),
   });
   const view = await render();
   expect(view.textContent).toContain("Suggested for what you installed · 4");
   for (const title of ["Notes A", "Brain", "Hidden", "drafts", "forged", "blocked"]) {
     expect(rows(view, `Learn from ${title}`)).toHaveLength(0);
   }
-  for (const [started, title] of ["Field Notes", "Field notes", "recipes"].entries()) {
+  for (const [started, [title, skill]] of [
+    ["Field Notes", "dot-notes"],
+    ["Field notes", "dash-notes"],
+  ].entries()) {
     ui.s.scribe = "";
     buttonNamed(rows(await render(), `Learn from ${title}`)[0]!, "Set up…").click();
+    await flush();
     const dialog = [...page.querySelectorAll("dialog")].at(-1)!;
-    expect(dialog.querySelector("textarea")!.value).toContain(`Read what is new in ${title}`);
+    expect(dialog.textContent).toContain(`Holds ${title}.`);
+    expect(dialog.querySelector("textarea")!.value).toContain(
+      `Read Notes kept in /skills/${skill}/SKILL.md.`,
+    );
     expect(writes(calls).filter(([method]) => method === "cron.add")).toHaveLength(started);
     buttonNamed(dialog, "Start").click();
     await flush();
   }
+  ui.s.scribe = "";
+  const dialogs = page.querySelectorAll("dialog").length;
+  const recipes = rows(await render(), "Learn from recipes")[0]!;
+  buttonNamed(recipes, "Set up…").click();
+  await flush();
+  expect(recipes.textContent).toContain(
+    "Nothing to learn from recipes. It only sets a cooking style.",
+  );
+  expect(page.querySelectorAll("dialog")).toHaveLength(dialogs);
   const adds = calls.filter(([method]) => method === "cron.add").map(([, add]) => add!);
   expect(adds.map((add) => add.declarationKey)).toEqual([
     "knowledge:scribe:knowledge:p-field-dnotes",
     "knowledge:scribe:knowledge:p-field--notes",
-    "knowledge:scribe:knowledge:s-recipes",
   ]);
   for (const add of adds) {
     const { toolsAllow } = add.payload as { toolsAllow: string[] };

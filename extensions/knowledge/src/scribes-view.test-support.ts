@@ -49,6 +49,7 @@ export function fixture(world: {
   plugins?: unknown[];
   components?: Record<string, unknown>;
   skills?: unknown[];
+  assess?: (input: { source: string; skills: { name: string; content: string }[] }) => unknown;
 }) {
   installScribeDialogStub();
   const calls: Call[] = [];
@@ -111,6 +112,8 @@ export function fixture(world: {
         return { plugins: world.plugins ?? [] };
       case "skills.status":
         return { skills: world.skills ?? [] };
+      case "skills.files.get":
+        return { path: params?.path, name: "skill", content: `Notes kept in ${params?.path}` };
       case "plugins.inspect": {
         if (world.components) {
           return { components: world.components[params?.pluginId as string] };
@@ -148,7 +151,9 @@ export function fixture(world: {
   const load = vi.fn(async () => true);
   const scribesTab = document.createElement("button");
   const invoke = vi.fn();
-  const preflight = vi.fn(async () => ({ missing: world.missingTools ?? [] }));
+  const preflight = vi.fn(async (operation: string, input: never) =>
+    operation === "scribe_assess" ? world.assess?.(input) : { missing: world.missingTools ?? [] },
+  );
   const ui = {
     feature: { invoke },
     base: { invoke: preflight },

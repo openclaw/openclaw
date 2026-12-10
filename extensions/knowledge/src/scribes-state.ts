@@ -521,7 +521,7 @@ export async function loadScribes(
           history ? history.ts : messageTime(messages[answer.index]),
         );
       }
-      if (job?.payload?.message !== undefined && !scribe.unavailable) {
+      if (job?.payload?.message !== undefined && !scribe.unavailable && !scribe.drafted) {
         snapshot.runMessage = checkRunMessage(scribe, job.payload.message, job.schedule);
       }
       return snapshot;
