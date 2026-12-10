@@ -7,10 +7,12 @@ export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 /** Most claims one remember call may save. */
 const REMEMBER_ITEMS_MAX = 20;
 
-const excerptGuidance =
-  "Copy one continuous passage word for word, preserving its punctuation. For a user quote, use the message that started this turn, or one user message from the prepared conversation during pre-compaction. When one sentence supports several facts, quote the whole sentence once in excerpt and put each fact in items[].text in the same call.";
-export const UNVERIFIED_USER_EXCERPT =
-  "Nothing was saved. The excerpt must match the user's words. " + excerptGuidance;
+const excerptGuidance = "Copy one continuous passage word for word, preserving its punctuation.";
+const userQuoteSource =
+  "For a user quote, use the message that started this turn, or one user message from the prepared conversation during pre-compaction.";
+const claimGrouping =
+  "When one sentence supports several facts, quote the whole sentence once in excerpt and put each fact in items[].text in the same call.";
+export const UNVERIFIED_USER_EXCERPT = `Nothing was saved. The excerpt must match the user's words. ${excerptGuidance} ${userQuoteSource} ${claimGrouping}`;
 
 export const RememberItem = Type.Object(
   {
@@ -71,15 +73,18 @@ export const RememberInput = Type.Object(
     attribution: Type.String({
       minLength: 1,
       maxLength: 1000,
-      description:
-        'Short provenance: who said it, where and when, e.g. "user in openclaw session 8f3a, 2026-10-19".',
+      description: `Short provenance: who said it, where and when, e.g. "user in openclaw session 8f3a, 2026-10-19". ${userQuoteSource}`,
     }),
     excerpt: Type.String({
       minLength: 1,
       maxLength: REMEMBER_EXCERPT_MAX_BYTES,
       description: excerptGuidance,
     }),
-    items: Type.Array(RememberItem, { minItems: 1, maxItems: REMEMBER_ITEMS_MAX }),
+    items: Type.Array(RememberItem, {
+      minItems: 1,
+      maxItems: REMEMBER_ITEMS_MAX,
+      description: claimGrouping,
+    }),
   },
   { additionalProperties: false },
 );
