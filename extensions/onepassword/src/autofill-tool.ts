@@ -45,6 +45,17 @@ function connectSummary(): string {
   return "Started connecting your 1Password account.";
 }
 
+const refusalGuidance: Partial<Record<string, string>> = {
+  reconnectRequired: "The connection ended. Connect 1Password again.",
+  extensionNotReady: autofillBrowserGuidance,
+  browserObserved:
+    "1Password will not fill while the browser is being watched or recorded. Ask the user to close the Control UI Browser panel or any live view of this browser, and stop any trace, then retry fill. The approval is still valid.",
+  loginNotGranted:
+    "No approved login is ready for this fill. The 1Password connection is still valid. Run check_status: if the request is still pending, ask the user to approve it in 1Password; if several logins were granted, pass entryId. Request new logins only if this one was denied or expired.",
+  invalidTabId:
+    "That tab is not in the Agentic Autofill browser. Open the sign-in page in the configured Autofill browser profile, then retry fill with that tab. The approval and connection are still valid.",
+};
+
 /** Optional sibling: never broadens the service-account tool's curated-secret policy hook. */
 export function createAutofillTool(
   service: AutofillService,
@@ -209,13 +220,8 @@ export function createAutofillTool(
           state: "error",
           code,
           guidance:
-            code === "reconnectRequired"
-              ? "The connection ended. Connect 1Password again."
-              : code === "extensionNotReady"
-                ? autofillBrowserGuidance
-                : code === "browserObserved"
-                  ? "1Password will not fill while the browser is being watched or recorded. Ask the user to close the Control UI Browser panel or any live view of this browser, and stop any trace, then retry fill. The approval is still valid."
-                  : "The operation did not complete. Check Agentic Autofill setup or reconnect; no secret details were returned.",
+            refusalGuidance[code] ??
+            "The operation did not complete. Check Agentic Autofill setup or reconnect; no secret details were returned.",
         });
       }
     },

@@ -236,6 +236,22 @@ it("keeps tokens, keys, links and references outside tool results through connec
   );
   expect(observed).toMatchObject({ state: "error", code: "browserObserved" });
   expect(observed.guidance).toContain("Browser panel");
+  const refusal = async (params: Record<string, unknown>) =>
+    JSON.parse(
+      JSON.parse(await execute({ action: "fill", tab: { targetId: "tab" }, ...params })).content[0]
+        .text,
+    );
+  const ungranted = await refusal({ entryId: "missing" });
+  expect(ungranted).toMatchObject({ state: "error", code: "loginNotGranted" });
+  expect(ungranted.guidance).toContain("still valid");
+  expect(ungranted.guidance).not.toContain("reconnect");
+  s.extension.fillCredential.mockResolvedValueOnce({
+    success: false,
+    error: { code: "invalidTabId" },
+  });
+  const wrongTab = await refusal({});
+  expect(wrongTab).toMatchObject({ state: "error", code: "invalidTabId" });
+  expect(wrongTab.guidance).toContain("Autofill browser profile");
   outputs.push(
     await execute({
       action: "fill",
