@@ -15,6 +15,7 @@ import { parseGeminiAuth } from "../gemini-auth.js";
 import { resolveGoogleApiClientHeaders } from "../google-api-client-header.js";
 import { formatGooglePlanError, readGooglePlanAuthError } from "../plan-errors.js";
 import { requestGooglePlanReconsent } from "../plan-oauth.js";
+import { finalResearchOutput } from "../research-output.js";
 
 export async function executeGeminiPlanSearch(params: {
   apiKey: string;
@@ -112,31 +113,23 @@ export async function executeGeminiPlanSearch(params: {
       }
       const texts: string[] = [];
       const citations: { url: string; title?: string }[] = [];
-      for (const step of data.steps) {
-        if (!isRecord(step)) {
-          throw new Error("Gemini API error: malformed JSON response");
-        }
-        if (step.type !== "model_output" || !Array.isArray(step.content)) {
+      for (const part of finalResearchOutput(data.steps)) {
+        if (typeof part.text !== "string") {
           continue;
         }
-        for (const part of step.content) {
-          if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string") {
-            continue;
-          }
-          if (part.text) {
-            texts.push(part.text);
-          }
-          for (const annotation of Array.isArray(part.annotations) ? part.annotations : []) {
-            if (
-              isRecord(annotation) &&
-              annotation.type === "url_citation" &&
-              typeof annotation.url === "string"
-            ) {
-              citations.push({
-                url: annotation.url,
-                title: typeof annotation.title === "string" ? annotation.title : undefined,
-              });
-            }
+        if (part.text) {
+          texts.push(part.text);
+        }
+        for (const annotation of Array.isArray(part.annotations) ? part.annotations : []) {
+          if (
+            isRecord(annotation) &&
+            annotation.type === "url_citation" &&
+            typeof annotation.url === "string"
+          ) {
+            citations.push({
+              url: annotation.url,
+              title: typeof annotation.title === "string" ? annotation.title : undefined,
+            });
           }
         }
       }

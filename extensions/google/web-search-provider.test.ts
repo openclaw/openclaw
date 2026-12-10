@@ -715,6 +715,18 @@ describe("Google plan grounding", () => {
     status: "completed",
     steps: [
       { type: "thought", content: [{ text: "Private reasoning" }] },
+      {
+        type: "model_output",
+        content: [
+          {
+            type: "text",
+            text: "Superseded draft answer",
+            annotations: [
+              { type: "url_citation", url: "https://example.com/draft", title: "Draft" },
+            ],
+          },
+        ],
+      },
       { type: "google_search_call", arguments: { queries: ["OpenClaw news"] } },
       {
         type: "model_output",
@@ -763,6 +775,7 @@ describe("Google plan grounding", () => {
       citations: [{ url: "https://example.com/news", title: "News" }],
     });
     expect(result?.content).not.toContain("Private reasoning");
+    expect(result?.content).not.toContain("Superseded draft answer");
     expect(getGeminiFetchUrl(fetch)).toBe(
       "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota",
     );
