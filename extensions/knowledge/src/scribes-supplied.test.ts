@@ -168,7 +168,7 @@ it("keeps each plugin's automation its own through removal and offers newer inst
     sessions,
     history,
     supplied: { "notes-a.knowledgeScribes.v1": answer("Notes C", scribe("Read every note.")) },
-    reloads: true,
+    reowned: { "notes-a.knowledgeScribes.v1": "notes-c" },
   });
   reloaded.ui.s.scribe = "notes-a:daily";
   const reloadedDetail = (await reloaded.render()).textContent;

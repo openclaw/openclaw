@@ -124,14 +124,14 @@ export function parseScribesAnswer(answer: unknown, contributor: string): Scribe
 export async function discoverScribes(
   host: Pick<ControlUiHost, "request">,
 ): Promise<ScribeDefinition[]> {
-  const describe = (params: Record<string, unknown>) =>
-    host
-      .request<{ generation?: unknown; methodOwners?: unknown }>("plugins.uiDescriptors", params)
+  const owners = async () => {
+    const descriptors = await host
+      .request<{ methodOwners?: unknown }>("plugins.uiDescriptors", { methodOwners: true })
       .catch(() => undefined);
-  const descriptors = await describe({ methodOwners: true });
-  const owners = isRecord(descriptors?.methodOwners) ? descriptors.methodOwners : {};
+    return isRecord(descriptors?.methodOwners) ? descriptors.methodOwners : {};
+  };
   const answers = await Promise.all(
-    Object.entries(owners).flatMap(([method, owner]) => {
+    Object.entries(await owners()).flatMap(([method, owner]) => {
       const contributor =
         method.endsWith(SCRIBES_METHOD_SUFFIX) &&
         typeof owner === "string" &&
@@ -143,19 +143,19 @@ export async function discoverScribes(
         ? [
             host
               .request(method, { version: 1 })
-              .then((answer) => parseScribesAnswer(answer, contributor))
-              .catch(() => []),
+              .then((answer) => ({
+                method,
+                contributor,
+                scribes: parseScribesAnswer(answer, contributor),
+              }))
+              .catch(() => ({ method, contributor, scribes: [] })),
           ]
         : [];
     }),
   );
-  if (
-    answers.length === 0 ||
-    typeof descriptors?.generation !== "number" ||
-    (await describe({}))?.generation !== descriptors.generation
-  ) {
-    return [];
-  }
+  const current = answers.length > 0 ? await owners() : {};
   const ids = new Set<string>();
-  return answers.flat().filter((scribe) => !ids.has(scribe.id) && ids.add(scribe.id));
+  return answers
+    .flatMap(({ method, contributor, scribes }) => (current[method] === contributor ? scribes : []))
+    .filter((scribe) => !ids.has(scribe.id) && ids.add(scribe.id));
 }

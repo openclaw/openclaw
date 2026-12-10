@@ -526,10 +526,10 @@ The plugin registers a Gateway method whose name ends in
 loads, the page calls `plugins.uiDescriptors` with `{ "methodOwners": true }`,
 whose `methodOwners` maps each plugin Gateway method to the plugin that
 registered it; without that parameter the reply leaves the map out. It calls
-each such method with `{ "version": 1 }` and expects the answer below. If the
-Gateway's plugin `generation` changed while it asked, because a plugin reloaded
-in between, the page uses none of the answers and lists the supplied scribes as
-unavailable until it loads again.
+each such method with `{ "version": 1 }` and expects the answer below. Then it
+reads `methodOwners` again and keeps an answer only if its method still belongs
+to the same plugin, so when a plugin reloads in between, that plugin's scribes
+are listed as unavailable until the page loads again.
 
 ```json
 {
