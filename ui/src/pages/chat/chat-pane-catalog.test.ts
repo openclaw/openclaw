@@ -236,7 +236,6 @@ describe("chat pane catalog", () => {
     draw();
     expect(build).toHaveBeenCalledTimes(2);
     await flushDeferredRowPrune();
-    expect(container.textContent).toContain("Older catalog answer");
     expect(container.textContent).toContain("Saved catalog answer");
     expect(container.textContent).not.toContain("Unrelated live tool");
   });

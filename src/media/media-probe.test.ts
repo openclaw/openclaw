@@ -50,7 +50,10 @@ beforeEach(() => {
   runFfprobe.mockReset();
 });
 
-async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<MediaProbeResult> {
+async function probeMediaFile(
+  filePath: string,
+  kind: MediaProbeKind | "image",
+): Promise<MediaProbeResult> {
   const [result] = await probeMediaFilesWithinBudget([{ filePath, kind }], {
     budgetMs: 3000,
     concurrency: 1,
@@ -60,6 +63,16 @@ async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<M
 }
 
 describe("probeMediaFile", () => {
+  it("leaves JPEG dimensions unknown until the first scan", async () => {
+    const incomplete = path.join(testDir, "incomplete.jpg");
+    await fs.writeFile(
+      incomplete,
+      Buffer.from("ffd8ffc00011080280012803011100021100031100", "hex"),
+    );
+    await expect(probeMediaFile(incomplete, "image")).resolves.toEqual({});
+    expect(runFfprobe).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["video/webm", "audio/webm"],
     ["video/mp4", "audio/mp4"],

@@ -698,8 +698,12 @@ describe("models.authStatus", () => {
       Object.fromEntries(result.providers.map((provider) => [provider.provider, provider.apiKey])),
     ).toEqual({
       openai: { source: "config" },
-      anthropic: { source: "env", envVar: "MODELS_AUTH_STATUS_PROVENANCE_KEY" },
-      deepseek: { source: "env", envVar: "DEEPSEEK_API_KEY" },
+      anthropic: {
+        source: "env",
+        envVar: "MODELS_AUTH_STATUS_PROVENANCE_KEY",
+        shadowedByProfiles: true,
+      },
+      deepseek: { source: "env", envVar: "DEEPSEEK_API_KEY", shadowedByProfiles: true },
       openrouter: { source: "config" },
     });
     expect(result.providers.find((provider) => provider.provider === "openrouter")?.status).toBe(
@@ -713,6 +717,29 @@ describe("models.authStatus", () => {
     ]) {
       expect(JSON.stringify(result)).not.toContain(secret);
     }
+  });
+
+  it("omits shadowedByProfiles when explicit provider auth=api-key prefers the env SecretRef over saved profiles", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "or-env-secret");
+    const cfg: OpenClawConfig = {
+      models: {
+        providers: {
+          openrouter: {
+            baseUrl: "https://openrouter.ai/api/v1",
+            models: [],
+            auth: "api-key",
+            apiKey: { source: "env", provider: "default", id: "OPENROUTER_API_KEY" },
+          },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg, cfg);
+    mocks.getRuntimeConfig.mockReturnValue(cfg);
+    mockHealthProviders([createStaticApiKeyProvider("openrouter")]);
+
+    const result = await readAuthStatus();
+    const openrouter = result.providers.find((provider) => provider.provider === "openrouter");
+    expect(openrouter?.apiKey).toEqual({ source: "env", envVar: "OPENROUTER_API_KEY" });
   });
 
   it("keeps unresolved credentials missing and excludes local no-auth markers", async () => {
