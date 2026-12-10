@@ -42,7 +42,6 @@ function readCompactedModelContextPageSequences(
     .where("session_id", "=", sessionId);
   const maxPages = Math.floor(indexedSeq / MODEL_CONTEXT_PAGE_SIZE) + 1;
   if (prefixLength <= maxPages) {
-    // A short prefix or sparse import is cheaper to read by active position.
     const prefixPages = events
       .select((eb) => eb.fn.min<number>("event_seq").as("seq"))
       .where("active_position", "<", prefixLength)
@@ -53,8 +52,6 @@ function readCompactedModelContextPageSequences(
     ];
   }
 
-  // Prefix and window together cover the active path. The sequence index can seek
-  // straight to each occupied page without sorting the discarded events.
   const first = events.select((eb) => eb.fn.min<number | null>("event_seq").as("seq"));
   const pages = db
     .withRecursive("occupied_pages", (query) =>

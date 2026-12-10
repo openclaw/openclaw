@@ -210,7 +210,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
               if (turn === 40 && kind === "prefix-rewrite") {
-                // Keep the rewritten result and retained window on different receipt pages.
                 for (let marker = 0; marker < MODEL_CONTEXT_PAGE_SIZE; marker++) {
                   add(`marker-${marker}`, { type: "label", targetId: "user-0", label: "history" });
                 }

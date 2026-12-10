@@ -30,7 +30,6 @@ let rows = 0;
 DatabaseSync.prototype.prepare = new Proxy(DatabaseSync.prototype.prepare, {
   apply(prepare, database, parameters) {
     const statement: StatementSync = Reflect.apply(prepare, database, parameters);
-    // A GROUP BY can return very few rows after sorting the entire discarded history.
     const query: unknown = parameters[0];
     const groupPlan: StatementSync | undefined =
       typeof query === "string" &&
