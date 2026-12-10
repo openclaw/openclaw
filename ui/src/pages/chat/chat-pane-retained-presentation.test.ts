@@ -7,6 +7,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionWorkspaceGetResult } from "../../api/types.ts";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { PRESENTATION_CHANGED_EVENT } from "../../lib/presentation.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
@@ -124,6 +125,13 @@ describe("chat pane retained presentation lifecycle", () => {
       } as ChatPageHost["settings"];
       state.handleChatDraftChange = vi.fn();
       state.loadAssistantIdentity = vi.fn(async () => undefined);
+      const binding = mounted.render().layout?.primary.chat.presented;
+      if (!binding || typeof binding === "boolean") {
+        throw new Error("Expected the pane's stable presentation binding");
+      }
+      const transitions: boolean[] = [];
+      const observePresentation = () => transitions.push(binding.isPresented());
+      mounted.element.addEventListener(PRESENTATION_CHANGED_EVENT, observePresentation);
       mounted.render = () => ({
         layout: null,
         capabilityDialogs: undefined,
@@ -137,10 +145,13 @@ describe("chat pane retained presentation lifecycle", () => {
       mounted.append(composer);
       const focus = vi.spyOn(textarea, "focus");
       connectPaneTestView(mounted);
-      return { mounted, focus, state };
+      return { mounted, focus, state, transitions, observePresentation };
     });
     try {
       await Promise.all(panes.map(({ mounted }) => mounted.updateComplete));
+      for (const { transitions } of panes) {
+        transitions.length = 0;
+      }
       const owner = chatInputOwnerForContext(page.pane.context);
       for (const region of ["dock", "page"] as const) {
         owner.claim(region);
@@ -155,13 +166,16 @@ describe("chat pane retained presentation lifecycle", () => {
       }
       expect(page.state.handleChatDraftChange).toHaveBeenCalledExactlyOnceWith("page", []);
       expect(dock.state.handleChatDraftChange).toHaveBeenCalledExactlyOnceWith("dock", []);
+      expect(panes[0]?.transitions).toEqual([false, true]);
+      expect(panes[1]?.transitions).toEqual([true, false]);
       for (const { focus } of panes) {
         expect(focus).toHaveBeenCalledOnce();
       }
       expect(page.pane.context.gateway.setSessionKey).not.toHaveBeenCalled();
       expect(page.pane.context.agentSelection.state.selectedId).toBe("main");
     } finally {
-      for (const { mounted } of panes) {
+      for (const { mounted, observePresentation } of panes) {
+        mounted.element.removeEventListener(PRESENTATION_CHANGED_EVENT, observePresentation);
         mounted.active = false;
         Object.defineProperty(mounted, "isConnected", { configurable: true, value: false });
         mounted.disconnectedCallback();

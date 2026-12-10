@@ -43,6 +43,7 @@ it.each([false, true])(
     const older = {
       sessionId,
       sessionInfo: row,
+      historyOrigin: "current",
       messages: [target, nativeHistoryMessage(2)],
       hasMore: false,
       totalMessages: 4,
@@ -52,9 +53,12 @@ it.each([false, true])(
     const { pane } = createMountedPanes([row], "main", undefined, {
       "chat.startup": () => tail,
       "chat.history": (_method, params, options) => {
-        if (!asOptionalRecord(params)?.cursor) {
+        const selector = asOptionalRecord(params);
+        if (!selector?.messageId) {
           return tail;
         }
+        expect(selector).toMatchObject({ messageId, sessionId, limit: 1 });
+        expect(selector).not.toHaveProperty("cursor");
         if (signal) {
           return older;
         }

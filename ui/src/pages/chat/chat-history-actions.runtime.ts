@@ -59,7 +59,7 @@ export async function clearChatHistory(
   const { state, client, connectionEpoch, view, runId, initialSubmission, hadActiveRun, sessions } =
     operation;
   const { sessionKey, agentParams, sameView: ownsOriginalView } = view;
-  if (!view.canIssue()) {
+  if (!view.canIssue() || operation.admitReset?.() === false) {
     return "failed";
   }
   try {

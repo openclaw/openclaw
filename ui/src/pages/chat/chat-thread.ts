@@ -50,6 +50,7 @@ type CachedChatItems = {
   generation: number;
   input: BuildChatItemsProps | null;
   sources: WeakSet<object>;
+  sourceRefs: WeakRef<object>[];
   items: ReturnType<typeof buildChatItems>;
   liveStream: {
     index: number;
@@ -188,7 +189,16 @@ export function resetChatThreadState(
   for (const sessions of panes) {
     for (const projections of sessions?.values() ?? []) {
       for (const view of ["visible", "unfiltered"] as const) {
-        for (const item of projections[view]?.items ?? []) {
+        const cached = projections[view];
+        // Search can hide every row, and earlier retirement can clear input.
+        // Weak provenance still identifies all grouping owners at final teardown.
+        for (const reference of cached?.sourceRefs ?? []) {
+          const source = reference.deref();
+          if (source) {
+            sources.push(source);
+          }
+        }
+        for (const item of cached?.items ?? []) {
           if (item.kind === "message") {
             sources.push(item.message);
           } else if (item.kind === "group") {
@@ -375,6 +385,7 @@ export function buildCachedChatItems(
     generation: 0,
     input: null,
     sources: new WeakSet<object>(),
+    sourceRefs: [],
     items: [],
     liveStream: null,
   });
@@ -411,10 +422,12 @@ export function buildCachedChatItems(
     }
   }
   cached.sources = new WeakSet();
+  cached.sourceRefs = [];
   for (const value of [...input.messages, ...input.toolMessages]) {
     const source = asRecord(value);
     if (source) {
       cached.sources.add(source);
+      cached.sourceRefs.push(new WeakRef(source));
     }
   }
   const previous = cached.input;

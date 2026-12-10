@@ -77,6 +77,66 @@ async function heldActions(takeoverAtEntry?: "route" | "physical") {
   return { actions, state, reset, rewind, branch, reads, load, started, start };
 }
 
+it.each(["run", "queue"] as const)(
+  "does not reset a board-preserving New Session after a %s arrives during the cold action load",
+  async (arrival) => {
+    const { state: host, reset, load, started } = await heldActions();
+    const { createCapturedChatSession } = await import("./chat-pane-session-operations.runtime.ts");
+    const { createTestChatPane } = await import("./chat-pane.test-support.ts");
+    const client = host.client;
+    if (!client) {
+      throw new Error("Expected a connected Gateway client");
+    }
+    const { pane, state } = createTestChatPane({ client, sessions: host.sessions });
+    state.sessionKey = host.sessionKey;
+    pane.sessionKey = host.sessionKey;
+    try {
+      const operation = createCapturedChatSession({
+        state,
+        context: pane.context,
+        sessions: state.sessions,
+        paneId: "new-session",
+        isCurrent: () => true,
+        onSessionChange: vi.fn(),
+        previousSessionKey: state.sessionKey,
+        expiredIncognito: false,
+        preservesBoard: true,
+        createParams: { agentId: "main" },
+        readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
+        confirmReset: async () => true,
+        signal: new AbortController().signal,
+      });
+      await started.promise;
+      if (arrival === "run") {
+        state.chatRunId = "newer-run";
+      } else {
+        state.chatQueue.push({ id: "queued", text: "Keep this input", createdAt: 1 });
+      }
+      load.resolve();
+      expect(await operation).toBe(false);
+      expect(reset).not.toHaveBeenCalled();
+      expect(state.chatError).toBeTruthy();
+    } finally {
+      load.resolve();
+      state.sessions.dispose();
+    }
+  },
+);
+
+it("still permits an ordinary Clear while a run is active", async () => {
+  const { actions, state, reset, load, started } = await heldActions();
+  try {
+    state.chatRunId = "active-run";
+    const clearing = actions.clearChatHistory(state);
+    await started.promise;
+    load.resolve();
+    expect(await clearing).toBe("completed");
+    expect(reset).toHaveBeenCalledOnce();
+  } finally {
+    state.sessions.dispose();
+  }
+});
+
 it.each(actionOwners(["route", "physical"]))(
   "does not issue a cold $action against a successor $owner owner",
   async ({ action, owner }) => {

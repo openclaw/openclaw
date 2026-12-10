@@ -162,7 +162,7 @@ async function loadChatHistoryActions(
   }
 }
 
-function captureClearChatHistory(state: ClearChatHistoryState) {
+function captureClearChatHistory(state: ClearChatHistoryState, admitReset?: () => boolean) {
   const client = state.client;
   if (!client || !state.connected) {
     return null;
@@ -177,14 +177,16 @@ function captureClearChatHistory(state: ClearChatHistoryState) {
     runId: state.chatRunId,
     initialSubmission: state.chatSubmissions?.readInitial(view.sessionKey, client),
     hadActiveRun: hasAbortableChatSessionRun(state),
+    admitReset,
   };
 }
 export type ClearChatHistoryOperation = NonNullable<ReturnType<typeof captureClearChatHistory>>;
 
 export async function clearChatHistory(
   state: ClearChatHistoryState,
+  admitReset?: () => boolean,
 ): Promise<ClearChatHistoryResult> {
-  const operation = captureClearChatHistory(state);
+  const operation = captureClearChatHistory(state, admitReset);
   if (!operation) {
     return "failed";
   }

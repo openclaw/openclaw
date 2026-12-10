@@ -1,12 +1,20 @@
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
-import { setChatHistoryLoad, setChatHistoryRetrying } from "./chat-history-state.ts";
+import {
+  getChatHistoryLoadState,
+  setChatHistoryLoad,
+  setChatHistoryRetrying,
+} from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitChatHistoryPages } from "./chat-pane-history-packets.runtime.ts";
-import { createTestChatPane } from "./chat-pane.test-support.ts";
+import { createTestChatPane, nativeHistoryMessage } from "./chat-pane.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
   renderChatView,
@@ -34,6 +42,7 @@ describe("chat history recovery status", () => {
     [false, "composer"],
     [true, "session"],
     [true, "presentation"],
+    [true, "active"],
     [true, "superseded"],
   ])(
     "hands cold retry focus to the committed transcript (empty: %s, interruption: %s)",
@@ -106,6 +115,13 @@ describe("chat history recovery status", () => {
           flush();
           frame();
         }
+        if (interruption === "active") {
+          pane.active = false;
+          flush();
+          pane.active = true;
+          flush();
+          frame();
+        }
         if (interruption === "superseded") {
           setChatHistoryLoad(state, {
             ...target,
@@ -130,6 +146,7 @@ describe("chat history recovery status", () => {
         if (
           interruption === "session" ||
           interruption === "presentation" ||
+          interruption === "active" ||
           interruption === "superseded"
         ) {
           expect(document.activeElement).not.toBe(conversation);
@@ -248,4 +265,73 @@ describe("chat history pagination", () => {
     expect(container.querySelector(".chat-history-boundary")).toBeNull();
     expect(thread.contains(boundary)).toBe(false);
   });
+});
+
+it("renders and retries a failed current original beyond the newer edge without an older cursor", async () => {
+  const sessionId = "newer-original-session";
+  const messageId = "newer-original";
+  const key = "agent:main:newer-original";
+  const row = { key, agentId: "main", sessionId, kind: "direct" as const, updatedAt: 1 };
+  const tail = { sessionId, sessionInfo: row, messages: [nativeHistoryMessage(1)], hasMore: false };
+  const target = {
+    ...nativeHistoryMessage(2, "Recovered newer original"),
+    __openclaw: { id: messageId, seq: 2 },
+  };
+  let attempts = 0;
+  const client = createTestGatewayClient((method, params) => {
+    if (method === "chat.startup" || method === "chat.history") {
+      if (!asOptionalRecord(params)?.messageId) {
+        return tail;
+      }
+      if (++attempts === 1) {
+        throw new GatewayRequestError({
+          code: "UNAVAILABLE",
+          message: "Original temporarily unavailable",
+        });
+      }
+      return {
+        sessionId,
+        sessionInfo: row,
+        historyOrigin: "current",
+        messages: [target],
+        hasMore: false,
+      };
+    }
+    return method === "models.list" ? { models: [] } : {};
+  });
+  const { pane } = createTestChatPane({ client });
+  pane.sessionKey = key;
+  pane.state.sessionKey = key;
+  await loadChatHistory(pane.state, { deferBranches: true });
+  await vi.waitFor(() => expect(getChatHistoryLoadState(pane.state).phase).toBe("committed"));
+  pane.active = true;
+  pane.routeMessageId = messageId;
+  const previousUrl = window.location.href;
+  const route = new URL(previousUrl);
+  route.searchParams.set("message", messageId);
+  route.searchParams.set("transcript", sessionId);
+  window.history.replaceState(null, "", route);
+  onTestFinished(() => {
+    window.history.replaceState(null, "", previousUrl);
+  });
+  const props = () => pane.render().layout!.primary.chat;
+  const container = renderChatView(props());
+  const reveal = vi.spyOn(pane.transcript, "revealMessage").mockReturnValue(true);
+  await pane.openReplyMessage(messageId, route);
+  renderChatInto(container, props());
+  expect(pane.state.chatHistoryPagination.hasMore).toBe(false);
+  expect(pane.state.chatHistoryPagination).not.toHaveProperty("olderCursor");
+  expect(pane.history.olderError?.retryMessage).toBe(true);
+  expect(pane.state.lastError).toBeNull();
+  await vi.waitFor(() =>
+    expect(container.querySelector(".chat-history-boundary__action")).not.toBeNull(),
+  );
+  const retry = container.querySelector<HTMLButtonElement>(".chat-history-boundary__action")!;
+  expect(retry.textContent).toContain("Original temporarily unavailable");
+  retry.click();
+  await vi.waitFor(() => expect(reveal).toHaveBeenCalledWith(messageId));
+  expect(attempts).toBe(2);
+  expect(pane.state.chatMessages).toContainEqual(target);
+  expect(pane.history.olderError).toBeNull();
+  expect(pane.state.chatHistoryPagination).not.toHaveProperty("olderCursor");
 });

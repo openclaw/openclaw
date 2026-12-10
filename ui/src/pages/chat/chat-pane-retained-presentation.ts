@@ -5,6 +5,7 @@ import type { SessionProgressCardRefreshAction } from "../../components/session-
 import { t } from "../../i18n/index.ts";
 import { boardProviderCacheKey } from "../../lib/board/provider.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { PRESENTATION_CHANGED_EVENT } from "../../lib/presentation.ts";
 import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { runSessionNavigationIntent } from "../../lib/sessions/navigation-handoff.ts";
@@ -547,6 +548,9 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
   }
 
   protected override activeChanged(active: boolean): void {
+    // The stable ChatView capability cannot learn selection/input-owner
+    // changes from a replacement props object; publish at their shared owner.
+    this.element.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
     if (!this.isConnected) {
       return;
     }

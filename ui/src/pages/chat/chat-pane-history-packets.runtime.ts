@@ -229,6 +229,9 @@ function commitPreparedChatHistoryPages(
       reduceSessionProjection(projection, {
         type: "residencyChanged",
         messages: [...prepared.messages, ...localOutputs],
+        pinnedRunIds: state.lastLocalTerminalReconcile?.runId
+          ? [state.lastLocalTerminalReconcile.runId]
+          : [],
       }),
       { acceptedRunIds },
     );

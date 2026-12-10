@@ -433,7 +433,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         isCurrent: () => this.state === state,
       }),
       historyPagination:
-        historyHasMore || this.history.loadingOlder
+        historyHasMore || this.history.loadingOlder || this.history.olderError
           ? {
               hasMore: historyHasMore,
               error: this.history.olderError?.message,

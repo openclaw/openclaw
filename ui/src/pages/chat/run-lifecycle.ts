@@ -35,6 +35,7 @@ import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { formatConnectError } from "./connect-error.ts";
 import {
   getChatSessionProjection,
+  publishChatSessionProjection,
   reduceChatSessionProjection,
   setChatRunOwner,
 } from "./history-merge.ts";
@@ -619,6 +620,12 @@ function currentSessionRow(host: RunLifecycleHost) {
   );
 }
 
+function isChatHistoryOwner(
+  host: RunLifecycleHost,
+): host is RunLifecycleHost & Parameters<typeof getChatSessionProjection>[0] {
+  return host.chatMessages !== undefined;
+}
+
 // After a terminal chat event clears local run state, a racing sessions.list
 // refresh can still carry a stale "active" row for the session we just
 // finished, which would drive the composer back to in-progress. Re-apply
@@ -655,6 +662,11 @@ function reconcileStaleSelectedSessionRunAfterLocalCompletion(host: RunLifecycle
     row.activeRunIds[0] !== recent.runId
   ) {
     host.lastLocalTerminalReconcile = null;
+    // Canonical run replacement retires the old pin even when this pane is
+    // hidden and no render or history read will publish its residency again.
+    if (isChatHistoryOwner(host)) {
+      publishChatSessionProjection(host, getChatSessionProjection(host));
+    }
     return false;
   }
   reconcileSessionRows(

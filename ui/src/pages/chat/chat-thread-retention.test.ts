@@ -14,6 +14,43 @@ import {
 
 afterEach(() => resetChatThreadState());
 
+it.each([false, true])(
+  "releases filtered grouping dependencies when a pane closes beside a shared source (partial retirement: %s)",
+  async (partial) => {
+    const populate = () => {
+      const shared = makeMessage("shared prompt", 1, { role: "user" });
+      const hidden = makeMessage("retired hidden answer", 2);
+      const removed = makeMessage("already retired prompt", 3, { role: "user" });
+      const peer = createProps({ paneId: "shared-peer", messages: [shared] });
+      expect(buildCachedChatItems(peer)).not.toHaveLength(0);
+      expect(
+        buildCachedChatItems(
+          createProps({
+            paneId: "filtered-closing",
+            messages: partial ? [shared, hidden, removed] : [shared, hidden],
+            searchOpen: true,
+            searchQuery: "never-matches",
+          }),
+        ),
+      ).toEqual([]);
+      if (partial) {
+        retireChatThreadSources("filtered-closing", [removed]);
+      }
+      resetChatThreadState("filtered-closing");
+      return {
+        peer,
+        hidden: new WeakRef(hidden),
+        control: new WeakRef({ unowned: true }),
+      };
+    };
+    const { peer, hidden, control } = populate();
+    await collectGarbageForTest();
+    expect(control.deref()).toBeUndefined();
+    expect(hidden.deref()).toBeUndefined();
+    expect(buildCachedChatItems(peer)).not.toHaveLength(0);
+  },
+);
+
 function hasLiveTarget(reference: WeakRef<object>): boolean {
   // Keep JSC's dereferenced temporary out of the suspended async test frame.
   return reference.deref() !== undefined;

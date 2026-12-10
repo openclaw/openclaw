@@ -82,26 +82,34 @@ export async function createCapturedChatSession({
   if (!expiredIncognito && !(await confirmReset())) {
     return false;
   }
-  if (
-    signal.aborted ||
-    !isCurrent() ||
-    !areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey)
-  ) {
-    return false;
-  }
-  if (!canCreateChatSession(state)) {
-    setChatError(state, t("chat.sendErrors.newSessionBusy"));
-    return false;
-  }
-  const currentAccess = readCreateAccess();
-  if (!currentAccess.allowed) {
-    setChatError(state, currentAccess.reason);
+  const admit = () => {
+    if (
+      signal.aborted ||
+      !isCurrent() ||
+      !areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey)
+    ) {
+      return false;
+    }
+    if (!canCreateChatSession(state)) {
+      setChatError(state, t("chat.sendErrors.newSessionBusy"));
+      return false;
+    }
+    const currentAccess = readCreateAccess();
+    if (!currentAccess.allowed) {
+      setChatError(state, currentAccess.reason);
+      return false;
+    }
+    return true;
+  };
+  if (!admit()) {
     return false;
   }
 
   setChatError(state, null);
   if (preservesBoard) {
-    const resetResult = await clearChatHistory(state);
+    // The lazy Clear owner can load after another input starts work. New
+    // Session must re-admit at dispatch; ordinary Clear may still stop a run.
+    const resetResult = await clearChatHistory(state, admit);
     return resetResult !== "failed";
   }
   const nextSessionKey = await sessions.create(createParams, {

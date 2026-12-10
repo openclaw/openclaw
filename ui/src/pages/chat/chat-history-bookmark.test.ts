@@ -5,9 +5,10 @@ import { t } from "../../i18n/index.ts";
 import { resetChatHistoryProjection } from "./chat-history-state.ts";
 import { restoreChatHistoryBookmark, loadChatHistory } from "./chat-history.ts";
 import { nativeHistoryMessage } from "./chat-pane-history.test-support.ts";
-import { residentPane } from "./chat-pane-resident.test-support.ts";
+import { olderPages, residentPane } from "./chat-pane-resident.test-support.ts";
 import { buildMessageItems } from "./chat-thread-items.ts";
-import { getChatSessionProjection } from "./history-merge.ts";
+import { getChatSessionProjection, reduceChatSessionProjection } from "./history-merge.ts";
+import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 
 afterEach(() => document.body.replaceChildren());
@@ -49,6 +50,93 @@ it("reopens an evicted bookmark without stitching the missing interval into the 
     newerCursor: "after-120",
     hasNewer: true,
   });
+});
+
+it.each([false, true])(
+  "preserves only an explicitly pinned terminal through bookmark admission (%s)",
+  async (owned) => {
+    const { state } = residentPane();
+    await loadChatHistory(state);
+    const runId = "completed-terminal";
+    state.chatRunId = owned ? runId : null;
+    const terminal = {
+      ...nativeHistoryMessage(640, "Completed terminal answer"),
+      __openclaw: { id: "source-640", seq: 640, runId },
+    };
+    reduceChatSessionProjection(state, { type: "messagePersisted", message: terminal });
+    reconcileChatRunLifecycle(state, {
+      outcome: "done",
+      runId,
+      clearLocalRun: true,
+      armLocalTerminalReconcile: owned,
+      publishRunStatus: false,
+    });
+    reduceChatSessionProjection(state, {
+      type: "runTerminal",
+      runId,
+      status: "completed",
+      message: terminal,
+    });
+    const retained = getChatSessionProjection(state).runs[runId]?.message;
+    expect(retained).toBe(terminal);
+    expect(state.lastLocalTerminalReconcile?.runId ?? null).toBe(owned ? runId : null);
+
+    expect(await restoreChatHistoryBookmark(state, bookmark(), () => true)).toBe(true);
+    const projection = getChatSessionProjection(state);
+    expect(projection.runs[runId]?.message).toBe(owned ? terminal : undefined);
+    expect(projection.entries.some((entry) => entry.message === terminal)).toBe(owned);
+    expect(state.chatHistoryPagination.segments?.flatMap((segment) => segment.sources)).toEqual(
+      Array.from({ length: 80 }, (_, index) => `id:source-${index + 41}`),
+    );
+    expect(state.chatMessages.length).toBeLessThanOrEqual(400);
+  },
+);
+
+it("releases a retired terminal pin on a real hidden-pane session publication", async () => {
+  const { pane, state } = residentPane();
+  await loadChatHistory(state);
+  const runId = "completed-terminal";
+  state.chatRunId = runId;
+  reconcileChatRunLifecycle(state, {
+    outcome: "done",
+    runId,
+    clearLocalRun: true,
+    armLocalTerminalReconcile: true,
+    publishRunStatus: false,
+  });
+  reduceChatSessionProjection(state, {
+    type: "runTerminal",
+    runId,
+    status: "completed",
+    message: {
+      ...nativeHistoryMessage(640, "Completed terminal answer"),
+      __openclaw: { id: "source-640", seq: 640, runId },
+    },
+  });
+  await olderPages(pane, 5);
+  expect(state.lastLocalTerminalReconcile?.runId).toBe(runId);
+  const terminal = getChatSessionProjection(state).runs[runId]?.message;
+  expect(terminal).toBeDefined();
+  expect(state.chatHistoryPagination.segments?.flatMap((segment) => segment.sources)).not.toContain(
+    "id:source-640",
+  );
+  pane.presented = false;
+  const row = {
+    key: state.sessionKey,
+    kind: "direct" as const,
+    sessionId: state.currentSessionId!,
+    updatedAt: 2,
+    hasActiveRun: true,
+    activeRunIds: ["next-run"],
+    status: "running" as const,
+  };
+  state.sessions.reconcile(row);
+  pane.applySessionsState(state.sessions.state);
+  expect(state.lastLocalTerminalReconcile).toBeNull();
+  expect(getChatSessionProjection(state).runs[runId]?.message).toBeUndefined();
+  expect(getChatSessionProjection(state).entries.some((entry) => entry.message === terminal)).toBe(
+    false,
+  );
 });
 
 it.each(["pane", "physical source", "connection"])(
