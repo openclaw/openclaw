@@ -34,6 +34,52 @@ it("exposes Scribe tools directly without changing ordinary tool placement", asy
   expect(mode("knowledge_status")).toBeUndefined();
 });
 
+it("reuses retained diary observations on import, including withdrawn ones, and cites new support", async () => {
+  const { f, context, write, attach, tool, ui } = await registered();
+  const file = { path: "DREAMS.md" };
+  const old = "Amber labels seemed clearer at dusk.";
+  const fresh = "Cobalt labels seemed clearer at dawn.";
+  const original = `# Dream diary\n${old}\n`;
+  const claim = {
+    expectedOntologyFingerprint: (await ui("ontology", {})).fingerprint,
+    title: "Label visibility",
+  };
+  const legacy = await write("knowledge_create_claim", {
+    ...claim,
+    body: old,
+    claim_kind: "fact",
+    assertion_origin: "user_belief",
+    attribution: "Diary entry, June 10",
+    evidence: [await attach(original, "Dream diary", file.path)],
+  });
+  const related = await write("knowledge_create_claim", {
+    ...claim,
+    body: fresh,
+    claim_kind: "belief",
+    assertion_origin: "agent_inference",
+    attribution: "Meeting notes",
+    evidence: [await attach("The group discussed labels.", "Meeting notes")],
+  });
+  writeFileSync(path.join(f.stateRoot, file.path), original + fresh);
+  context.workspaceDir = f.stateRoot;
+  context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["dreams"] } };
+  Object.assign(f.api.runtime.state, { openKeyedStoreV2: () => ({}) });
+  const save = (text: string, kind = "fact") =>
+    tool("knowledge_memory_import_progress", {
+      operation: "save",
+      file,
+      result: { excerpt: text, items: [{ text, kind }] },
+    });
+  expect((await save(old)).alreadyKnown).toBe(1);
+  await write("knowledge_withdraw", { ...fence(legacy), reason: "Retire this observation." });
+  expect((await save(old, "preference")).alreadyKnown).toBe(1);
+  expect((await save(fresh)).alreadyKnown).toBe(1);
+  const record = await tool("knowledge_record", { id: related.id, includeEvidence: true });
+  expect(
+    record.evidence.map((citation: { excerpt: string }) => citation.excerpt).toSorted(),
+  ).toEqual([fresh, "The group discussed labels."].toSorted());
+});
+
 it("reports the resolved scope before a store is provisioned", async () => {
   const { f, context, tool } = await registered();
   f.host.config.agents.list.push({ id: "research" });

@@ -11,6 +11,10 @@ const reviewed = Type.Object(
   { noDurableFacts: Type.String({ minLength: 1, maxLength: 500 }) },
   { additionalProperties: false },
 );
+const reviewedDiary = Type.Object(
+  { noGroundedObservations: reviewed.properties.noDurableFacts },
+  { additionalProperties: false },
+);
 const file = Type.Object(
   { path: MemoryImportPath, sha256: Type.Optional(hash) },
   { additionalProperties: false },
@@ -28,7 +32,7 @@ export const MemoryImportProgressInput = Type.Union([
     {
       operation: Type.Literal("complete"),
       file: Type.Object({ path: MemoryImportPath, sha256: hash }, { additionalProperties: false }),
-      result: Type.Optional(Type.Union([learning, reviewed])),
+      result: Type.Optional(Type.Union([learning, reviewed, reviewedDiary])),
     },
     { additionalProperties: false },
   ),
@@ -51,6 +55,7 @@ export const MemoryImportProgressOutput = Type.Object({
   saved: Type.Optional(Type.Integer({ minimum: 0 })),
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),
   noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),
+  noGroundedObservations: Type.Optional(reviewedDiary.properties.noGroundedObservations),
   unchanged: Type.Optional(Type.Literal(true)),
   nextCursor: Type.Optional(MemoryImportPath),
 });

@@ -15,6 +15,7 @@ import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { SavePage, ClaimInput, RelationshipInput, type Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
+import { publicationRequestId } from "./publication-request-id.js";
 import {
   RelinkInput,
   RELINK_EXAMPLES_MAX,
@@ -28,6 +29,7 @@ import {
   type RememberOutput,
 } from "./remember-contract.js";
 import {
+  claimsCitingImport,
   planRemember,
   claimPayload,
   legacyRememberRepeatKey,
@@ -388,7 +390,11 @@ export class StorageIngestion extends StorageLifecycle {
       );
     }
     const input = assertion
-      ? { ...value, items: value.items.map((item) => ({ ...item, ...assertion })) }
+      ? {
+          ...value,
+          attribution: `${value.attribution} (imported by ${access.agentId})`,
+          items: value.items.map((item) => ({ ...item, ...assertion })),
+        }
       : value;
     access.assertCurrent();
     if (!this.config.writesEnabled) {
@@ -475,15 +481,30 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
-    const { plan, fingerprint } = await this.run(access, async (vault) => {
+    const { plan, fingerprint, support } = await this.run(access, async (vault) => {
       const data = await vault.scan(),
         withdrawn = this.store.withDatabase((db) =>
           withdrawnIds(db, this.retrievalBinding(access)),
         );
-      return {
-        plan: planRemember(data, eligible(data, withdrawn, false), input, withdrawn),
-        fingerprint: data.ontology?.fingerprint,
-      };
+      const active = eligible(data, withdrawn, false);
+      const cited = assertion
+        ? claimsCitingImport(
+            data,
+            input,
+            path.join(this.config.root, scope),
+            value.attribution,
+            access.agentId,
+          )
+        : [];
+      const plan = planRemember(data, active, input, withdrawn, cited);
+      const support = assertion
+        ? active.filter(
+            (record) =>
+              plan.some((item) => item.duplicateOf === record.id) &&
+              !cited.some((source) => source.id === record.id),
+          )
+        : [];
+      return { plan, fingerprint: data.ontology?.fingerprint, support };
     });
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
     const uploadId = this.store.withDatabase((db) => {
@@ -506,10 +527,10 @@ export class StorageIngestion extends StorageLifecycle {
     const filename = "excerpt.txt";
     const mediaType = "text/plain";
     let recovered: AttachOutput | undefined;
-    if (uploadId) {
+    if (uploadId || support.length) {
       try {
         const upload = {
-          requestId: uploadId,
+          requestId: uploadId ?? requestId,
           filename,
           mediaType,
           attribution: input.attribution,
@@ -517,15 +538,39 @@ export class StorageIngestion extends StorageLifecycle {
           data: Buffer.from(input.excerpt).toString("base64"),
           final: true,
         };
-        if (inserts.length) {
+        if (inserts.length || support.length) {
           recovered = await this.attach(upload, access);
         } else {
           this.store.withDatabase((db) => verifyRetainedChunk(db, scope, upload));
         }
       } catch (error) {
-        if (uploadId === requestId || !(error instanceof AttachmentReplayMismatch)) {
+        if (!uploadId || uploadId === requestId || !(error instanceof AttachmentReplayMismatch)) {
           throw error;
         }
+      }
+    }
+    for (const record of support) {
+      if (!recovered?.evidence) {
+        throw new Error("Knowledge has not retained the supporting excerpt.");
+      }
+      const receipt = await this.annotate(
+        {
+          requestId: publicationRequestId(
+            canonical(["remember-evidence", requestId, record.id, record.hash]),
+          ),
+          id: record.id,
+          expectedRevision: record.revision,
+          expectedHash: record.hash,
+          addEvidence: [recovered.evidence],
+          reason: `Additional support from ${input.attribution}.`,
+        },
+        access,
+        actor,
+      );
+      if (receipt.state !== "published") {
+        throw new Error(
+          `Knowledge has not confirmed the supporting evidence. Check request ${receipt.requestId}.`,
+        );
       }
     }
     if (inserts.length) {
@@ -584,7 +629,9 @@ export class StorageIngestion extends StorageLifecycle {
         hash: "",
         at: new Date().toISOString(),
         indexed: false,
-        message: "All claims were already saved; no files changed.",
+        message: support.length
+          ? "Added the supporting excerpt to existing claims."
+          : "All claims were already saved; no files changed.",
         items: [],
       };
       const inserted = this.store.withDatabase(

@@ -5,6 +5,7 @@ type ImportProgress = {
   files?: readonly ImportFile[];
   completed: readonly string[];
   noDurableFacts?: string;
+  noGroundedObservations?: string;
   unchanged?: true;
 };
 
@@ -53,7 +54,7 @@ export class MemoryScribeWork {
       ) {
         checked.state = progress.unchanged
           ? "skipped"
-          : progress.noDurableFacts
+          : progress.noDurableFacts || progress.noGroundedObservations
             ? "reviewed"
             : "processed";
       }
@@ -103,11 +104,21 @@ export class MemoryScribeWork {
         continue;
       }
       if (!file.sha256) {
-        return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
+        return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its supported items without a checkpoint and report that the file could not be confirmed.`;
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
-      const fileArg = JSON.stringify({ path, sha256: file.sha256 });
-      return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
+      const diary = path === "DREAMS.md";
+      const item = diary
+        ? { kind: "belief", text: "<observation in the diary's own words>" }
+        : { kind: "fact", text: "<fact from that passage>" };
+      const complete = {
+        operation: "complete",
+        file: { path, sha256: file.sha256 },
+        result: { excerpt: "<exact passage>", items: [item] },
+      };
+      const outcome = diary ? "grounded observations" : "durable facts";
+      const empty = diary ? "noGroundedObservations" : "noDurableFacts";
+      return `${read} Save the ${outcome} in this file, preserving their stated degree of certainty. Call knowledge_memory_import_progress with ${JSON.stringify(complete)}. Include items already known. Only if there are no ${outcome}, explain why in result.${empty}.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
@@ -175,7 +186,7 @@ export class MemoryScribeWork {
     } else {
       counts = [
         processed ? `Processed ${files(processed)}.` : undefined,
-        reviewed ? `Reviewed ${files(reviewed)} with no durable facts reported.` : undefined,
+        reviewed ? `Reviewed ${files(reviewed)} with no items to import.` : undefined,
         skipped ? `Skipped ${files(skipped)} already imported.` : undefined,
         unverified ? `Could not confirm the import for ${files(unverified)}.` : undefined,
       ]

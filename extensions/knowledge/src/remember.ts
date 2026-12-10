@@ -6,7 +6,7 @@ import {
   readClaimOccurrence,
   recordOccurrence,
 } from "./claim-occurrence.js";
-import { inspectEvidence } from "./evidence-files.js";
+import { EvidenceInspector, inspectEvidence } from "./evidence-files.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
 import {
@@ -43,16 +43,44 @@ const normalize = (value: string) =>
 const sameSet = (a: string[], b: string[]) =>
   a.length === b.length && a.every((v) => b.includes(v));
 
-function matchesClaim(
-  record: LoadedRecord,
-  kind: Envelope["claim_kind"],
-  text: string,
-  entities: string[],
+export function claimsCitingImport(
+  data: Snapshot,
+  input: { attribution: string; excerpt: string; items: readonly RetainedRememberItem[] },
+  root: string,
+  file: string,
+  agentId: string,
 ) {
-  return (
-    record.metadata.claim_kind === kind &&
-    normalize(record.body) === text &&
-    sameSet(record.metadata.entities ?? [], entities)
+  const texts = new Set(input.items.map((item) => normalize(item.text)));
+  const inspector = new EvidenceInspector(root);
+  const quote = input.excerpt.replaceAll("\r\n", "\n");
+  return data.records.filter(
+    (record) =>
+      record.kind === "claim" &&
+      record.valid &&
+      record.metadata.record_class !== "fixture" &&
+      texts.has(normalize(record.body)) &&
+      record.metadata.evidence?.some((citation) => {
+        const legacy =
+          (!record.writtenByAgentId || record.writtenByAgentId === agentId) &&
+          (citation.attribution === file ||
+            citation.filename === file ||
+            citation.path.endsWith(`/${file}`));
+        if (citation.attribution !== input.attribution && !legacy) {
+          return false;
+        }
+        if (citation.quote && !citation.quote.includes(quote)) {
+          return false;
+        }
+        try {
+          inspector.inspect({ ...citation, quote });
+          return true;
+        } catch (error) {
+          if (error instanceof Error && error.message === "Evidence locator does not match") {
+            return false;
+          }
+          throw error;
+        }
+      }),
   );
 }
 
@@ -295,6 +323,7 @@ export function planRemember(
     excerpt?: string;
   },
   withdrawn: Set<string>,
+  cited: readonly LoadedRecord[] = [],
 ): PlannedItem[] {
   const claims = active.filter((r) => r.kind === "claim" && r.lifecycle === "active");
   const planned: PlannedItem[] = [];
@@ -313,8 +342,23 @@ export function planRemember(
       partialDate && excerpt !== undefined ? occurrenceExcerptDigest(excerpt) : undefined;
     // A null match means multiple corrections identify the remembered excerpt.
     let correction: LoadedRecord | null | undefined;
+    const matches = (record: LoadedRecord) =>
+      normalize(record.body) === text && sameSet(record.metadata.entities ?? [], entities);
+    const retained = cited.find(
+      (record) =>
+        matches(record) &&
+        assertionKey(
+          { ...record.metadata, assertion_origin: item.origin },
+          recordOccurrence(record.metadata, readClaimOccurrence(record.metadata)),
+        ) === assertion,
+    );
+    if (retained) {
+      keys.push(undefined);
+      planned.push({ ...resolution, duplicateOf: retained.id });
+      continue;
+    }
     for (const r of claims) {
-      if (!matchesClaim(r, item.kind, text, entities)) {
+      if (r.metadata.claim_kind !== item.kind || !matches(r)) {
         continue;
       }
       const stored = readClaimOccurrence(r.metadata);

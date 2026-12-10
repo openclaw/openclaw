@@ -396,6 +396,12 @@ it.each([
   const complete = { operation: "complete" as const, file };
   const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
   if (scenario.source === "dreams") {
+    await expect(
+      f.service.memory_import_progress(
+        { ...complete, result: { noDurableFacts: "Only a working impression." } },
+        f.tool,
+      ),
+    ).rejects.toThrow(/grounded observations/i);
     await f.service.memory_import_progress(
       {
         operation: "save",
@@ -426,7 +432,10 @@ it.each([
   await expect(
     f.service.record_detail({ id: hits[0]!.record.id, includeEvidence: true }, f.tool),
   ).resolves.toMatchObject({
-    record: { assertionOrigin: scenario.origin, attribution: file.path },
+    record: {
+      assertionOrigin: scenario.origin,
+      attribution: scenario.source === "dreams" ? "DREAMS.md (imported by main)" : file.path,
+    },
     evidence: [{ excerpt: text }],
   });
 });

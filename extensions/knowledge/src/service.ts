@@ -381,8 +381,15 @@ export function createKnowledgeService(
           input.operation === "complete" || input.operation === "save" ? input : undefined;
         const decision = finishing?.result;
         const learning = decision && "items" in decision ? decision : undefined;
-        const reviewReason =
-          decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
+        const diary = finishing?.file.path === "DREAMS.md";
+        const emptyOutcome = diary ? "noGroundedObservations" : "noDurableFacts";
+        const reviewed = decision && !("items" in decision) ? decision : undefined;
+        const reason =
+          reviewed &&
+          ("noDurableFacts" in reviewed
+            ? reviewed.noDurableFacts
+            : reviewed.noGroundedObservations
+          ).trim();
         const check = input.operation === "check" ? input : undefined;
         let requestedFiles = check?.files;
         let dailyInventory: Promise<string[] | undefined> | undefined;
@@ -405,6 +412,11 @@ export function createKnowledgeService(
               if (!hasMemorySourceSelection(selection)) {
                 throw new Error("Use the file-only import workflow for this source.");
               }
+              if (reviewed && (!(emptyOutcome in reviewed) || !reason)) {
+                throw new Error(
+                  `Review ${finishing.file.path} for ${diary ? "grounded observations" : "durable facts"}. Save them with result.excerpt and result.items. Only if there are none, explain why in result.${emptyOutcome}.`,
+                );
+              }
               await verifyMemoryImportSource(
                 tool,
                 finishing.file,
@@ -425,9 +437,9 @@ export function createKnowledgeService(
                 if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (!learning && !reviewReason && hasMemorySourceSelection(selection)) {
+                if (!learning && !reviewed && hasMemorySourceSelection(selection)) {
                   throw new Error(
-                    `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
+                    `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save supported items, including items already known. If the source contains none, explain why in result.${emptyOutcome}.`,
                   );
                 }
                 let counts;
@@ -437,9 +449,7 @@ export function createKnowledgeService(
                   );
                   const saved = await runtime.client.call("remember", access, {
                     value: { ...learning, attribution: path, requestId },
-                    ...(path === "DREAMS.md"
-                      ? { assertion: { kind: "belief", origin: "agent_inference" } }
-                      : {}),
+                    ...(diary ? { assertion: { kind: "belief", origin: "agent_inference" } } : {}),
                   });
                   if (
                     saved.items.length !== learning.items.length ||
@@ -459,7 +469,7 @@ export function createKnowledgeService(
                 return {
                   completed: [path],
                   ...counts,
-                  ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
+                  ...(reason ? { [emptyOutcome]: reason } : {}),
                 };
               }
               const files: Array<{ path: string; sha256?: string }> = [];

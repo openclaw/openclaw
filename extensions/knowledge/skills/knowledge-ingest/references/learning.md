@@ -128,8 +128,9 @@ completed path with the same hash is already covered. Leave all originals intact
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
-   For the Dreaming diary, select only grounded observations. The import
-   attributes these to the agent that wrote the diary.
+   For the Dreaming diary, save grounded observations at their stated level
+   of certainty. The import records them as inferences and cites the diary.
+   Use `noGroundedObservations` if the diary has none.
 4. Follow each `nextAction`. Finish the other files if a source cannot be read
    and report the gap. End with `done` only when all selected files are accounted for.
 
