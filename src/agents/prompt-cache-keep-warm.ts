@@ -6,11 +6,13 @@ import {
 } from "@openclaw/ai/transports";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { observeSessionTranscriptDatabase } from "../config/sessions/prepared-session-store.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
+import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
@@ -21,13 +23,16 @@ import {
 } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
+import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
@@ -57,6 +62,11 @@ import {
   runSessionFork,
 } from "./session-fork-run.js";
 import {
+  createSessionMaintenanceFollowup,
+  prepareSessionMaintenanceRequest,
+  scheduleSessionMaintenance,
+} from "./session-maintenance/run.js";
+import {
   collectCheckpointMessages,
   runCheckpointCompaction,
   type CheckpointReply,
@@ -68,6 +78,7 @@ import {
   SessionManager,
   type SessionEntry as TranscriptEntry,
 } from "./sessions/session-manager.js";
+import { resolveAgentTimeoutMs } from "./timeout.js";
 import type { NormalizedUsage } from "./usage.js";
 
 /**
@@ -144,7 +155,7 @@ export function resolvePromptCacheKeepWarmMaxPings(
     return UNPRICED_PINGS;
   }
   // The 1h write tier costs 2x input, as usage pricing charges it.
-  const write = ttlMs >= MAX_WARM_TTL_MS ? 2 * input : (cost?.cacheWrite ?? input);
+  const write = ttlMs >= MAX_WARM_TTL_MS ? 2 * input : Math.max(cost?.cacheWrite ?? 0, input);
   // The epsilon keeps decimal prices such as 4.8 / 0.4 from flooring to 11.
   const pings = Math.floor((write - read) / (2 * read) + 1e-9);
   return Math.min(MAX_PINGS, Math.max(1, pings));
@@ -258,9 +269,10 @@ async function readPlan(
   const { model } = resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry });
   const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   const idleEnabled =
-    cfg.agents?.defaults?.compaction?.idle === true &&
-    cfg.agents.defaults.compaction.enabled !== false &&
-    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine"));
+    cfg.agents?.defaults?.compaction?.idle !== false &&
+    cfg.agents?.defaults?.compaction?.enabled !== false &&
+    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
+    !(entry.chatType === "direct" && getMemoryProviderRuntime());
   if (
     held &&
     idleEnabled &&
@@ -426,7 +438,12 @@ type SlotOutcome =
       ok: true;
       usage: NormalizedUsage | undefined;
       /** An idle summary that passed validation, and when its last response ended. */
-      summary?: { result: CompactionResult; endedAt: number; expiresAt: number };
+      summary?: {
+        result: CompactionResult;
+        endedAt: number;
+        expiresAt: number;
+        personalProfile?: string;
+      };
     };
 
 /**
@@ -548,7 +565,80 @@ async function summarizeIdleSession(params: {
   if (endedAt === undefined) {
     return { ok: false, error: "no summary request was sent", cancelled: true };
   }
-  return { ok: true, usage, ...(result ? { summary: { result, endedAt, expiresAt } } : {}) };
+  return {
+    ok: true,
+    usage,
+    ...(result
+      ? {
+          summary: {
+            result,
+            endedAt,
+            expiresAt,
+            ...(pin.personalProfile ? { personalProfile: pin.personalProfile } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+async function scheduleIdleMemoryFlush(
+  cfg: OpenClawConfig,
+  candidate: Candidate,
+  entry: SessionEntry,
+  turn: {
+    model: { provider: string; model: string; authProfileId?: string };
+    requester: SessionForkRequester;
+    personalProfile?: string;
+    contextWindow: number;
+  },
+): Promise<void> {
+  const { agentId, sessionKey } = candidate;
+  const storePath = resolveSessionStorePathForScope({ agentId, sessionKey }, cfg);
+  const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
+  const timeoutMs = resolveAgentTimeoutMs({ cfg });
+  const request = await prepareSessionMaintenanceRequest({
+    prepared: { cfg, sessionKey, storePath, timeoutMs },
+    followupRun: createSessionMaintenanceFollowup({
+      run: {
+        agentId,
+        agentDir: resolveAgentDir(cfg, agentId),
+        workspaceDir,
+        messageProvider: turn.requester.messageProvider,
+        agentAccountId: turn.requester.agentAccountId,
+        chatType: entry.chatType,
+        groupId: turn.requester.groupId ?? undefined,
+        groupChannel: turn.requester.groupChannel ?? undefined,
+        groupSpace: turn.requester.groupSpace ?? undefined,
+        sessionUserProfileId: turn.personalProfile,
+        thinkLevel: normalizeThinkLevel(entry.thinkingLevel),
+        thinkingCatalog: [
+          {
+            provider: turn.model.provider,
+            id: turn.model.model,
+            contextWindow: turn.contextWindow,
+          },
+        ],
+        timeoutMs,
+      },
+      sessionEntry: entry,
+      cfg,
+      sessionKey,
+      provider: turn.model.provider,
+      model: turn.model.model,
+      auth: {
+        authProfileId: turn.model.authProfileId,
+        authProfileIdSource: turn.model.authProfileId ? "user" : undefined,
+      },
+    }),
+    sessionId: entry.sessionId,
+    lifecycleRevision: entry.lifecycleRevision,
+    lifecycleGeneration: getAgentRunLifecycleGeneration(),
+    startedAt: Date.now(),
+    compactionPending: true,
+  });
+  if (request) {
+    runOutsideAsyncWorkScope(() => scheduleSessionMaintenance(request));
+  }
 }
 
 /** One candidate at its due time: plan, wait, lapse, ping or summarize. Returns its next wake. */
@@ -562,7 +652,7 @@ async function processCandidate(
     sessionKey: candidate.sessionKey,
     storePath: candidate.storePath,
   });
-  const { entry, databasePath, memoryOwner } = await withSessionEntryReadOnlyInWorker(
+  const { entry, databasePath, memoryIncarnation } = await withSessionEntryReadOnlyInWorker(
     { ...scope, projection: "list" },
     () => signal.throwIfAborted(),
     async (read, owner) => {
@@ -575,7 +665,7 @@ async function processCandidate(
           owner.kind === "file"
             ? (owner.selectedStore?.physicalPath ?? owner.scope?.storePath)
             : undefined,
-        memoryOwner: owner.memoryOwner,
+        memoryIncarnation: owner.kind === "incognito" ? owner.source?.databaseIdentity : undefined,
       };
     },
   );
@@ -586,10 +676,10 @@ async function processCandidate(
   const target = { ...scope, sessionId: entry.sessionId };
   if (databasePath) {
     observeSessionTranscriptDatabase(target, databasePath);
-  } else if (memoryOwner) {
-    Object.defineProperty(target, sessionModelContextMemoryOwner, { value: memoryOwner });
+  } else if (memoryIncarnation) {
+    Object.defineProperty(target, sessionModelContextMemoryOwner, { value: memoryIncarnation });
   }
-  if (databasePath || memoryOwner) {
+  if (databasePath || memoryIncarnation) {
     state.held.retireRotated(key, target, databasePath);
   }
   const held = state.held.get(key, target);
@@ -728,9 +818,18 @@ async function processCandidate(
     !signal.aborted &&
     sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
   ) {
-    const idle = { source, route: model, ...outcome.summary };
+    const { personalProfile, ...summary } = outcome.summary;
+    const idle = { source, route: model, ...summary };
     if (current === candidate) {
       preparation.hold(idle);
+      if (summarize) {
+        await scheduleIdleMemoryFlush(cfg, candidate, entry, {
+          model,
+          requester,
+          personalProfile,
+          contextWindow: summarize.contextWindow,
+        });
+      }
     } else {
       const manager = await SessionManager.openModelContextAsync(source, {
         signal,

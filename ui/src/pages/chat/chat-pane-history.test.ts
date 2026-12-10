@@ -198,7 +198,7 @@ it.each(["pending", "resolved"] as const)(
   },
 );
 
-it("keeps the accepted steer and live tail visible while pane refresh is pending", () => {
+it("keeps the accepted steer and live tail visible while pane refresh is pending", async () => {
   const history = createDeferred<ChatHistoryResult>();
   const request = vi.fn(() => history.promise);
   const client = { request } as unknown as GatewayBrowserClient;
@@ -249,11 +249,11 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
     ),
   );
   const liveExpected = ["Start.", "Steer.", "Saved. Working."];
+  expect(renderedText(state)).toEqual(liveExpected);
+  pane.render();
+  const read = pane.chatProps!.onRefresh();
 
   try {
-    expect(renderedText(state)).toEqual(liveExpected);
-    pane.render();
-    pane.chatProps!.onRefresh();
     expect(renderedText(state)).toEqual(liveExpected);
     expect([...state.toolStreamById.values()]).toMatchObject([
       {
@@ -264,6 +264,7 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
   } finally {
     state.connected = false;
     history.resolve({ messages: [] });
+    await read;
   }
 });
 

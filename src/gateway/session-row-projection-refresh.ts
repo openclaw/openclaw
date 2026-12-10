@@ -42,7 +42,11 @@ export function createSessionRowRefresh(
     topology: () => Promise<void>;
     catalog: { needsInitialRead: boolean; isRefreshing: boolean; refresh: () => Promise<unknown> };
     placementFacts: { prepare: () => Promise<void>; needsPreparation: boolean };
-    membership: { prepare: () => Promise<void>; needsPreparation: boolean };
+    membership: {
+      prepare: () => Promise<void>;
+      needsPreparation: boolean;
+      ready: (storePath: string, key: string) => boolean;
+    };
     metadataReady: () => boolean;
   },
 ) {
@@ -283,6 +287,21 @@ export function createSessionRowRefresh(
       },
     );
   }
+  function needsSelectionMembership(candidateIds?: () => Iterable<string>) {
+    if (!owner.membership.needsPreparation) {
+      return false;
+    }
+    if (!candidateIds) {
+      return true;
+    }
+    for (const id of candidateIds()) {
+      const row = owner.rows.get(id);
+      if (row && !owner.membership.ready(row.storeTarget.storePath, row.key)) {
+        return true;
+      }
+    }
+    return false;
+  }
   function selectionNeedsPreparation(
     options: SessionRowSelectionPreparationOptions = {},
     candidateIds?: () => Iterable<string>,
@@ -297,7 +316,7 @@ export function createSessionRowRefresh(
       state.topologyDirty ||
       !state.registryPrepared ||
       (includeCatalog && owner.catalog.needsInitialRead) ||
-      owner.membership.needsPreparation
+      needsSelectionMembership(candidateIds)
     ) {
       return true;
     }
@@ -397,10 +416,10 @@ export function createSessionRowRefresh(
           if (owner.state().disposed || owner.state().topologyDirty) {
             continue;
           }
-          if (owner.membership.needsPreparation) {
+          if (needsSelectionMembership(candidateIds)) {
             candidates = undefined;
+            await owner.membership.prepare();
           }
-          await owner.membership.prepare();
           if (!candidates) {
             // Acquire lineage before any batch; keep the dirty cursor across accepted batches.
             // Restart only when another preparation owner or a joined read changes readiness.

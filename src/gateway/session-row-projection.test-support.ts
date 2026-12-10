@@ -462,6 +462,11 @@ export function createSessionRowProjectionFixture(params: {
     needsMaterialization: false,
     membershipPublished: true,
     getPolicyConfig: () => cfg,
+    exactSharingTarget(config, query) {
+      return !disposed && config === cfg
+        ? (projection.sharingTarget(query) ?? undefined)
+        : undefined;
+    },
     get sharingRevision() {
       return revisionToken;
     },
@@ -498,7 +503,6 @@ export function createSessionRowProjectionFixture(params: {
     },
     isCurrent: (row) => rows.get(id(row))?.generation === row.generation,
     selectEntries,
-    catalogCandidateKeys: () => new Map(),
     withExactEntrySelection(consume) {
       const scope = projection.state.scope({});
       return consume((key, agentQualified) => {
