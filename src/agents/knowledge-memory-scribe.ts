@@ -107,9 +107,6 @@ export class MemoryScribeWork {
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
-      if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete" and file ${fileArg}.`;
-      }
       return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;

@@ -84,8 +84,8 @@ export const operations = {
   remember: (
     s: Storage,
     a: Access,
-    input: { value: In<Storage["remember"]>; legacyFlushRequestId?: string },
-  ) => s.remember(input.value, a, "agent", input.legacyFlushRequestId),
+    { value, ...options }: { value: In<Storage["remember"]> } & Parameters<Storage["remember"]>[3],
+  ) => s.remember(value, a, "agent", options),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),
   partitions: (s: Storage) => s.partitions(),
   maintenanceRelink: (s: Storage, a: Access, input: In<Storage["relink"]>) =>

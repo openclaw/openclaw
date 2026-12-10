@@ -33,6 +33,7 @@ import {
   legacyRememberRepeatKey,
   rememberOutput,
   type PlannedItem,
+  type RetainedRememberItem,
 } from "./remember.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
 import { StorageLifecycle } from "./storage-lifecycle.js";
@@ -52,9 +53,11 @@ const RELINK_BASIS = {
   hint: "page named by the saver's subject hint",
   mention: "only entity named in the claim text",
 } as const;
+type RetainedRememberInput = Omit<RememberInput, "items"> & { items: RetainedRememberItem[] };
+
 /** Older batch receipts identify only the inserted records. Reconstruct exactly that digest. */
 function legacyRememberBatchIntent(
-  input: RememberInput,
+  input: RetainedRememberInput,
   requestId: string,
   vaultId: string,
   receipt: Receipt,
@@ -101,7 +104,7 @@ function legacyRememberBatchIntent(
 
 /** Restore the original remember decisions from the claims this receipt inserted. */
 function recordedRememberPlan(
-  input: RememberInput,
+  input: RetainedRememberInput,
   receipt: Receipt,
   records: NonNullable<Plan["records"]>,
 ): PlannedItem[] | undefined {
@@ -362,22 +365,31 @@ export class StorageIngestion extends StorageLifecycle {
    * excerpt publish in the same batch; all-duplicate saves retain no excerpt.
    */
   async remember(
-    input: RememberInput,
+    value: RememberInput,
     access: VaultAccess,
     actor: string,
-    legacyFlushRequestId?: string,
+    {
+      legacyFlushRequestId,
+      assertion,
+    }: {
+      legacyFlushRequestId?: string;
+      assertion?: Pick<RetainedRememberItem, "kind" | "origin">;
+    } = {},
   ): Promise<RememberOutput> {
     if (
-      !Check(RememberInput, input) ||
-      !input.requestId ||
-      Buffer.byteLength(input.excerpt) > REMEMBER_EXCERPT_MAX_BYTES ||
-      !input.attribution.trim() ||
-      input.items.some((i) => !i.text.trim())
+      !Check(RememberInput, value) ||
+      !value.requestId ||
+      Buffer.byteLength(value.excerpt) > REMEMBER_EXCERPT_MAX_BYTES ||
+      !value.attribution.trim() ||
+      value.items.some((i) => !i.text.trim())
     ) {
       throw new Error(
         "Invalid remember input: requestId, attribution, an excerpt of at most 16 KiB and 1–20 nonempty items are required.",
       );
     }
+    const input = assertion
+      ? { ...value, items: value.items.map((item) => ({ ...item, ...assertion })) }
+      : value;
     access.assertCurrent();
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
@@ -388,7 +400,7 @@ export class StorageIngestion extends StorageLifecycle {
       );
     }
     await this.initialize(access);
-    const requestId = input.requestId;
+    const requestId = value.requestId;
     const scope = scopeKey(access.scope);
     const intent = digest(canonical({ operation: "remember", input }));
     const prior = this.store.withDatabase(

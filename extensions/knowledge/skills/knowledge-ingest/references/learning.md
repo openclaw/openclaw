@@ -31,9 +31,7 @@ Test on 3–5 items before the rest.
 
 ## Scribe runs
 
-Both scribes apply the rules above. For Memory, save single-passage lessons with
-`knowledge_remember`, its `excerpt` the cited passage and its `attribution`
-the source and date; do not attach whole transcripts or files. When a lesson
+Both scribes apply the rules above. Cite the supporting passages. When a lesson
 changes what an existing page's State says, rewrite that topic too.
 
 ### Learn from conversations
@@ -130,9 +128,10 @@ completed path with the same hash is already covered. Leave all originals intact
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
-4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   cite the diary entry, then complete its path and hash. A legacy file-only
-   import that exposes `knowledge_remember` uses it for workspace claims and
-   retains its original path-and-hash completion call.
-5. Follow each `nextAction`. Finish the other files if a source cannot be read
+   For the Dreaming diary, select only grounded observations. The import
+   attributes these to the agent that wrote the diary.
+4. Follow each `nextAction`. Finish the other files if a source cannot be read
    and report the gap. End with `done` only when all selected files are accounted for.
+
+A legacy file-only import that exposes `knowledge_remember` uses it for
+workspace claims and retains its original path-and-hash completion call.

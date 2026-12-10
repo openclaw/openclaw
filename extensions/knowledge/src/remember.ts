@@ -25,6 +25,10 @@ import { exactLookup } from "./retrieval.js";
 import { historicalInferenceKey, inferSubject, resolveHint } from "./subject-infer.js";
 import type { SampleVault } from "./vault.js";
 
+export type RetainedRememberItem = Omit<RememberItem, "origin"> & {
+  origin?: ClaimInput["assertion_origin"];
+};
+
 type Snapshot = Awaited<ReturnType<SampleVault["scan"]>>;
 type Resolution = Pick<RememberResult, "subject" | "subjectId" | "candidates">;
 /** One item's resolved subject plus, when it repeats saved knowledge, the claim it repeats. */
@@ -76,12 +80,12 @@ const assertionKey = (
     metadata.owner,
   ]);
 
-function itemAssertionKey(item: RememberItem) {
+function itemAssertionKey(item: RetainedRememberItem) {
   return assertionKey({ ...item, assertion_origin: item.origin });
 }
 
 /** Match a suppressed item only when it made the same historical subject lookup. */
-export function legacyRememberRepeatKey(item: RememberItem): string {
+export function legacyRememberRepeatKey(item: RetainedRememberItem): string {
   const subject = item.subject?.trim();
   const claim = [item.kind, normalize(item.text), itemAssertionKey(item)];
   if (subject) {
@@ -251,7 +255,7 @@ export function applyClaimOccurrence(
  */
 function resolveRememberSubject(
   data: Snapshot,
-  item: RememberItem,
+  item: RetainedRememberItem,
   withdrawn: Set<string>,
 ): Resolution {
   const subject = item.subject;
@@ -286,7 +290,7 @@ export function planRemember(
   data: Snapshot,
   active: LoadedRecord[],
   input: {
-    items: readonly (RememberItem & { excerpt?: string })[];
+    items: readonly (RetainedRememberItem & { excerpt?: string })[];
     attribution: string;
     excerpt?: string;
   },
@@ -389,7 +393,7 @@ function title(text: string): string {
 /** Build the claim one remembered item publishes, citing the retained excerpt.
  * An unmatched subject leaves the claim without entities; nothing is guessed. */
 export function claimPayload(
-  item: RememberItem,
+  item: RetainedRememberItem,
   plan: PlannedItem,
   evidence: Evidence,
   attribution: string,

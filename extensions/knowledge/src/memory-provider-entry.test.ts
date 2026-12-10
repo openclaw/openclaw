@@ -64,7 +64,10 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   expect(listed("conversations").toSorted()).toEqual([...names, ...conversationTools].toSorted());
   expect(listed("memory").toSorted()).toEqual([...names, memoryTool].toSorted());
   expect(listed({ kind: "memory", sources: ["memory-md"] })).toEqual(
-    listed("memory").filter((name) => name !== "knowledge_remember"),
+    listed("memory").filter(
+      (name) =>
+        !["knowledge_remember", "knowledge_create_claim", "knowledge_publish_batch"].includes(name),
+    ),
   );
   expect(listed("slack")).toEqual(names);
   expect(capability!.recallToolNames).toStrictEqual([
@@ -351,12 +354,15 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
 });
 
-it("publishes a daily fact with its own checkpoint and refuses a bare or mismatched completion", async () => {
+it.each([
+  { source: "daily-notes", path: "memory/2026-12-07.md", origin: "source", saved: 1 },
+  { source: "dreams", path: "DREAMS.md", origin: "agent_inference", saved: 0 },
+])("publishes a verified $source claim once with its source and checkpoint", async (scenario) => {
   const f = await memoryFixture(tempDirs);
   const workspace = tempDirs.make("knowledge-daily-notes-");
   const text = "Orchidglass release notes require two signatures.";
   const file = {
-    path: "memory/2026-12-07.md",
+    path: scenario.path,
     sha256: createHash("sha256").update(text).digest("hex"),
   };
   await mkdir(path.join(workspace, "memory"));
@@ -373,7 +379,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   });
   Object.assign(f.tool.tool, {
     workspaceDir: workspace,
-    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
+    toolBindings: { knowledge_scribe: { kind: "memory", sources: [scenario.source] } },
   });
   const check = { operation: "check" } as const;
   expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
@@ -389,6 +395,16 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   ).rejects.toThrow(/not selected/);
   const complete = { operation: "complete" as const, file };
   const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+  if (scenario.source === "dreams") {
+    await f.service.memory_import_progress(
+      {
+        operation: "save",
+        file,
+        result: { excerpt: text, items: [{ kind: "preference", origin: "user_belief", text }] },
+      },
+      f.tool,
+    );
+  }
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
     /without a source outcome/,
   );
@@ -401,13 +417,18 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   expect(checkpoints.size).toBe(0);
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [file.path], saved: 1 });
-  expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
-    1,
-  );
+  ).resolves.toMatchObject({ completed: [file.path], saved: scenario.saved });
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
+  const { hits } = await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool);
+  expect(hits).toHaveLength(1);
+  await expect(
+    f.service.record_detail({ id: hits[0]!.record.id, includeEvidence: true }, f.tool),
+  ).resolves.toMatchObject({
+    record: { assertionOrigin: scenario.origin, attribution: file.path },
+    evidence: [{ excerpt: text }],
+  });
 });
 
 it("continues a selected directory after the last returned filename", async () => {

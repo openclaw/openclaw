@@ -402,13 +402,8 @@ export function createKnowledgeService(
               workspaceCursor = selected.nextCursor;
             }
             if (finishing && decision) {
-              if (
-                !hasMemorySourceSelection(selection) ||
-                (learning && finishing.file.path === "DREAMS.md")
-              ) {
-                throw new Error(
-                  "Use the existing file-only or Dreaming diary workflow for this source.",
-                );
+              if (!hasMemorySourceSelection(selection)) {
+                throw new Error("Use the file-only import workflow for this source.");
               }
               await verifyMemoryImportSource(
                 tool,
@@ -430,12 +425,7 @@ export function createKnowledgeService(
                 if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (
-                  !learning &&
-                  !reviewReason &&
-                  path !== "DREAMS.md" &&
-                  hasMemorySourceSelection(selection)
-                ) {
+                if (!learning && !reviewReason && hasMemorySourceSelection(selection)) {
                   throw new Error(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
@@ -447,6 +437,9 @@ export function createKnowledgeService(
                   );
                   const saved = await runtime.client.call("remember", access, {
                     value: { ...learning, attribution: path, requestId },
+                    ...(path === "DREAMS.md"
+                      ? { assertion: { kind: "belief", origin: "agent_inference" } }
+                      : {}),
                   });
                   if (
                     saved.items.length !== learning.items.length ||
