@@ -9,6 +9,7 @@ import {
 } from "../../agents/subagents/completion/session-followup-completion.js";
 import type { FollowupCompletionOwner } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
+import { markReplyPayloadForSourceSuppressionDelivery } from "../../auto-reply/reply-payload.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { createQueueCase } from "../../auto-reply/reply/queue.case.test-support.js";
 import { admitFollowupRunLifecycle, type FollowupRun } from "../../auto-reply/reply/queue.js";
@@ -141,7 +142,14 @@ describe("inbound dispatch", () => {
     };
   }
 
-  it.each(["suppressed", "room-event", "failed", "service-stop", "collected-stop"] as const)(
+  it.each([
+    "suppressed",
+    "room-event",
+    "message-tool-only",
+    "failed",
+    "service-stop",
+    "collected-stop",
+  ] as const)(
     "settles a retained source through its SDK callback (%s)",
     async (outcome) => {
       const { owner, delivered, dispatch } = createOwnedInboundFixture();
@@ -181,7 +189,12 @@ describe("inbound dispatch", () => {
               deliver: options.onQueuedFollowupReplyBatch,
             },
           },
-          { sessionKey, agentId: "main" },
+          {
+            sessionKey,
+            agentId: "main",
+            sourceReplyDeliveryMode:
+              outcome === "message-tool-only" ? "message_tool_only" : "automatic",
+          },
         );
         const yieldRun = async (followupRun: FollowupRun) => {
           if (outcome === "collected-stop") {
@@ -249,6 +262,9 @@ describe("inbound dispatch", () => {
           completion.markAccepted(resumedRunId);
           SessionFollowupCompletion.recordPreparedReply(resumedRunId, sessionKey, [
             { text: "Private answer" },
+            ...(outcome === "message-tool-only"
+              ? [markReplyPayloadForSourceSuppressionDelivery({ text: "Required host notice" })]
+              : []),
           ]);
           await completion.settle(resumedRunId, { status: "ok" });
           completion.finishExecution(resumedRunId);
@@ -258,7 +274,10 @@ describe("inbound dispatch", () => {
             kind: "queued-followup",
             runId: outcome === "failed" ? runId : resumedRunId,
             originatingChannel: "owned-channel",
-            payloads: [],
+            payloads:
+              outcome === "message-tool-only"
+                ? [markReplyPayloadForSourceSuppressionDelivery({ text: "Required host notice" })]
+                : [],
             completion:
               outcome === "failed"
                 ? {

@@ -2,6 +2,7 @@ import {
   buildAgentRunTerminalOutcomeFromWaitResult,
   classifyAgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
+import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
 import type { FollowupReply } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -91,7 +92,10 @@ export function prepareSourceReplyContinuation(
             kind: "queued-followup",
             runId: completion.runId,
             originatingChannel: channel,
-            payloads: classification === "success" && !suppressReply ? (reply?.payloads ?? []) : [],
+            payloads:
+              classification === "success" && !suppressReply
+                ? selectSourceDeliverablePayloads(reply?.payloads ?? [], params.followupRun.run)
+                : [],
             completion:
               classification === "success"
                 ? { kind: "completed" }
