@@ -11,6 +11,10 @@ const MEETING_URL = "https://meet.google.com/abc-defg-hij";
 type Transcript = Required<MeetingTranscriptSnapshot> & { sessionMatched: boolean };
 
 export class CaptionNode {
+  children: CaptionNode[] = [];
+  disabled = false;
+  click = () => {};
+
   constructor(
     public textContent: string,
     private attributes: Record<string, string> = {},
@@ -18,7 +22,29 @@ export class CaptionNode {
   ) {}
 
   get innerText() {
-    return this.textContent;
+    return this.renderedText();
+  }
+
+  renderedText(): string {
+    return this.children.length > 0
+      ? this.children.map((child) => child.renderedText()).join("\n")
+      : this.textContent;
+  }
+
+  append(...nodes: CaptionNode[]) {
+    for (const node of nodes) {
+      node.parentElement = this;
+      this.children.push(node);
+    }
+    return this;
+  }
+
+  querySelectorAll(selector: string): CaptionNode[] {
+    expect(selector).toBe('[aria-hidden="true"]');
+    return this.children.flatMap((child) => [
+      ...(child.getAttribute("aria-hidden") === "true" ? [child] : []),
+      ...child.querySelectorAll(selector),
+    ]);
   }
 
   getAttribute = (name: string) => this.attributes[name] ?? null;
@@ -37,8 +63,24 @@ export class CaptionNode {
   }
 }
 
-export function createCaptionPage(initialRows: CaptionNode[]) {
+export function captionBlock(speaker: string, text: string, icon?: string) {
+  const header = new CaptionNode("").append(
+    ...(icon ? [new CaptionNode("").append(new CaptionNode(icon, { "aria-hidden": "true" }))] : []),
+    new CaptionNode(speaker),
+  );
+  return new CaptionNode("").append(header, new CaptionNode(text));
+}
+
+export function captionRegion(...blocks: CaptionNode[]) {
+  return new CaptionNode("", { role: "region", "aria-label": "Captions" }).append(
+    ...blocks,
+    new CaptionNode("").append(new CaptionNode("")),
+  );
+}
+
+export function createCaptionPage(initialRows: CaptionNode[], initialControls: CaptionNode[] = []) {
   let rows = initialRows;
+  let controls = initialControls;
   let now = 1_000;
   let nextTimer = 0;
   let nextEpoch = 0;
@@ -56,7 +98,11 @@ export function createCaptionPage(initialRows: CaptionNode[]) {
       querySelector: (selector: string) =>
         selector.includes("aria-live") ? (rows[0] ?? null) : null,
       querySelectorAll: (selector: string) =>
-        selector === "button" ? [leaveButton] : selector.includes("aria-live") ? rows : [],
+        selector === "button"
+          ? [leaveButton, ...controls]
+          : selector.includes("aria-live")
+            ? rows
+            : [],
     },
     location: { href: MEETING_URL, hostname: "meet.google.com" },
     MutationObserver: class {
@@ -76,17 +122,22 @@ export function createCaptionPage(initialRows: CaptionNode[]) {
   const run = (script: string) =>
     (new Script(`(${script})`).runInContext(context) as () => unknown)();
   return {
-    async poll(sessionId = "session-1") {
-      await run(
-        meetStatusScript({
-          allowMicrophone: false,
-          autoJoin: false,
-          captionSessionId: sessionId,
-          captureCaptions: true,
-          guestName: "Meeting Assistant",
-          readOnly: true,
-        }),
-      );
+    async poll(sessionId = "session-1", { readOnly = true } = {}) {
+      return JSON.parse(
+        (await run(
+          meetStatusScript({
+            allowMicrophone: false,
+            autoJoin: false,
+            captionSessionId: sessionId,
+            captureCaptions: true,
+            guestName: "Meeting Assistant",
+            readOnly,
+          }),
+        )) as string,
+      ) as { captioning: boolean; captionsEnabledAttempted: boolean; notes: string[] };
+    },
+    setControls(nextControls: CaptionNode[]) {
+      controls = nextControls;
     },
     read: (finalize = false, sessionId = "session-1") =>
       JSON.parse(

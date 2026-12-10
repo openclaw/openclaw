@@ -2,6 +2,8 @@ import { CAPTION_LINE_COMMIT_SOURCE } from "./google-meet-caption-scripts.js";
 import { GOOGLE_MEET_TRANSCRIPT_MAX_LINES } from "./types.js";
 
 const GOOGLE_MEET_CAPTION_SETTLE_MS = 1_000;
+const GOOGLE_MEET_CAPTION_ENABLE_MAX_CLICKS = 6;
+const GOOGLE_MEET_CAPTION_ENABLE_RETRY_MS = 10_000;
 
 // Provider-local observer state; retained row provenance never supplies action authority.
 export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
@@ -30,6 +32,12 @@ export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
         // Strong UUIDs keep a reloaded page distinct from its prior buffer.
         epoch: crypto.randomUUID(),
         enabledAttempted: false,
+        enableClicks: 0,
+        enableSettled: false,
+        activationAllowed: false,
+        captionsOffSince: undefined,
+        lastEnableCheckAt: undefined,
+        lastToggleClickAt: undefined,
         observerInstalled: false,
         observer: undefined,
         droppedLines: 0,
@@ -89,16 +97,30 @@ export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
       ...(row.ownEcho === undefined ? {} : { ownEcho: row.ownEcho })
     };
   };
+  const captionPieces = (value) => String(value || "").split(/\\n+/).map((part) => part.trim()).filter(Boolean);
+  const captionRows = (region) => {
+    const blocks = [...region.children].filter((block) => block.children.length >= 2);
+    if (blocks.length === 0) {
+      const raw = text(region);
+      const pieces = captionPieces(raw);
+      const row = pieces.length >= 2
+        ? normalizeCaption(pieces[0], pieces.slice(1).join(" "))
+        : normalizeCaption("", pieces[0] || raw);
+      return row ? [{ ...row, node: region, ownEcho: captionOwnEcho(region) }] : [];
+    }
+    return blocks.flatMap((block) => {
+      const [header, ...body] = block.children;
+      const hidden = new Set([...header.querySelectorAll('[aria-hidden="true"]')].map(text));
+      const speaker = captionPieces(text(header)).filter((piece) => !hidden.has(piece)).join(" ");
+      const row = normalizeCaption(speaker, body.map(text).join(" "));
+      return row ? [{ ...row, node: block, ownEcho: captionOwnEcho(block) }] : [];
+    });
+  };
   const scrapeCaptions = () => {
     if (!captionState) return;
     const rows = [];
     for (const region of document.querySelectorAll(captionSelector)) {
-      const raw = text(region);
-      const pieces = raw.split(/\\n+/).map((part) => part.trim()).filter(Boolean);
-      const row = pieces.length >= 2
-        ? normalizeCaption(pieces[0], pieces.slice(1).join(" "))
-        : normalizeCaption("", pieces[0] || raw);
-      if (row) rows.push({ ...row, node: region, ownEcho: captionOwnEcho(region) });
+      rows.push(...captionRows(region));
     }
     if (rows.length === 0) {
       // Meet briefly removes caption rows while rerendering. Keep them mutable
@@ -187,24 +209,44 @@ export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
     commitLines(captionState, [...retired, ...unmatchedPrevious], nextVisible);
     captionState.visible = nextVisible;
   };
-  if (captionState) {
-    if (!readOnly && inCall && !captionState.enabledAttempted) {
-      const captionButton = findButton(/turn on captions|show captions|captions/i);
-      const captionLabel = captionButton ? (captionButton.getAttribute("aria-label") || captionButton.getAttribute("data-tooltip") || text(captionButton)) : "";
-      if (captionButton) {
-        captionState.enabledAttempted = true;
-        captionsEnabledAttempted = true;
-        if (!/turn off captions|hide captions/i.test(captionLabel)) {
-          captionButton.click();
-          notes.push("Attempted to enable Meet captions for observe-only transcript health.");
-        }
-      }
-    } else if (captionState.enabledAttempted) {
-      captionsEnabledAttempted = true;
+  const captionsShowing = () => document.querySelector(captionSelector) !== null ||
+    buttons().some((button) => /turn off (?:live )?captions|hide (?:live )?captions/i.test(buttonLabel(button)));
+  const enableCaptions = () => {
+    const now = Date.now();
+    if (captionState.enableSettled || captionState.enableClicks >= ${GOOGLE_MEET_CAPTION_ENABLE_MAX_CLICKS} ||
+      now - (captionState.lastEnableCheckAt ?? -Infinity) < ${GOOGLE_MEET_CAPTION_SETTLE_MS}) return;
+    captionState.lastEnableCheckAt = now;
+    if (!buttons().some((button) => /leave call/i.test(buttonLabel(button)))) return;
+    if (captionsShowing()) {
+      captionState.enableSettled = true;
+      return;
     }
+    captionState.captionsOffSince ??= now;
+    if (now - captionState.captionsOffSince < ${GOOGLE_MEET_CAPTION_SETTLE_MS} ||
+      now - (captionState.lastToggleClickAt ?? -Infinity) < ${GOOGLE_MEET_CAPTION_ENABLE_RETRY_MS}) return;
+    const toggle = findButton(/(?:turn on|show) (?:live )?captions\\b(?! (?:settings|language))/i);
+    const panel = findButton(/captions and translation/i);
+    const target = toggle ?? (panel?.getAttribute("aria-expanded") === "true" ? undefined : panel);
+    if (!target) return;
+    captionState.enabledAttempted = true;
+    captionState.enableClicks += 1;
+    if (toggle) captionState.lastToggleClickAt = now;
+    captionState.enableSettled = Boolean(toggle && panel);
+    target.click();
+    notes.push(toggle ? "Attempted to enable Meet captions for observe-only transcript health." : "Opened Meet's Captions and translation panel to enable captions.");
+  };
+  if (captionState) {
+    if (!readOnly) {
+      captionState.activationAllowed = true;
+      enableCaptions();
+    }
+    captionsEnabledAttempted = captionState.enabledAttempted;
     if (inCall && !captionState.observerInstalled) {
       captionState.observerInstalled = true;
-      captionState.observer = new MutationObserver(scrapeCaptions);
+      captionState.observer = new MutationObserver(() => {
+        if (captionState.activationAllowed) enableCaptions();
+        scrapeCaptions();
+      });
       captionState.observer.observe(document.body, {
         childList: true,
         subtree: true,
@@ -220,6 +262,9 @@ export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
     const lines = [...captionState.lines, ...captionState.visible];
     const last = lines[lines.length - 1];
     captioning = document.querySelector(captionSelector) !== null || lines.length > 0;
+    if (captionState.enableClicks >= ${GOOGLE_MEET_CAPTION_ENABLE_MAX_CLICKS} && !captioning) {
+      notes.push("Meet captions did not turn on after ${GOOGLE_MEET_CAPTION_ENABLE_MAX_CLICKS} clicks; turn them on in the Meet tab.");
+    }
     transcriptLines = (captionState.droppedLines || 0) + lines.length;
     lastCaptionAt = last?.at;
     lastCaptionSpeaker = last?.speaker;
