@@ -15,7 +15,9 @@ import {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
+  supportsClaudeAdaptiveThinking,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveAnthropicThinkingEffort } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   buildGuardedModelFetch,
   copyProviderAcceptanceObserver,
@@ -141,7 +143,7 @@ export function createMantleAnthropicStreamFn(): StreamFn {
       // Mantle's xhigh budget is independent of a custom high budget.
       ...(reasoning === "xhigh" ? { high: thinkingBudgets.xhigh } : {}),
     });
-    const adaptiveThinking = isClaudeMythosPreviewModel(model);
+    const adaptiveThinking = supportsClaudeAdaptiveThinking(model);
     const thinkingEnabled = adaptiveThinking || adjusted.thinkingBudget >= 1024;
     return stream(model as Model<"anthropic-messages">, context, {
       ...base,
@@ -149,7 +151,9 @@ export function createMantleAnthropicStreamFn(): StreamFn {
       maxTokens: adjusted.maxTokens,
       thinkingEnabled,
       ...(adaptiveThinking
-        ? { effort: reasoning }
+        ? {
+            effort: resolveAnthropicThinkingEffort(model as Model<"anthropic-messages">, reasoning),
+          }
         : thinkingEnabled
           ? { thinkingBudgetTokens: adjusted.thinkingBudget }
           : {}),

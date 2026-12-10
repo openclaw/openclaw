@@ -168,11 +168,29 @@ describe("createMantleAnthropicStreamFn", () => {
     },
   );
 
-  it("applies requested reasoning to Opus 4.7 without an id override", () => {
-    expect(
-      captureStreamOptions(createTestModel({ reasoning: true }), { reasoning: "high" }),
-    ).toMatchObject({ thinkingEnabled: true });
-  });
+  it.each(["low", "medium", "high"] as const)(
+    "sends Opus 4.7 %s reasoning as native adaptive effort",
+    async (reasoning) => {
+      let payload: unknown;
+      const events = await createMantleAnthropicStreamFn()(
+        createTestModel({ reasoning: true }),
+        { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+        {
+          apiKey: "synthetic-test-key",
+          reasoning,
+          onPayload: (request) => {
+            payload = request;
+            throw new Error("payload captured before network");
+          },
+        },
+      );
+      await events.result();
+      expect(requireRecord(payload, "Mantle payload")).toMatchObject({
+        thinking: { type: "adaptive" },
+        output_config: { effort: reasoning },
+      });
+    },
+  );
 
   it("disables legacy thinking when the adjusted budget is below 1024", () => {
     const options = captureStreamOptions(
