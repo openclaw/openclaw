@@ -57,22 +57,34 @@ export function BoardMcpAppContent(props: {
   viewRef: (element: HTMLElementTagNameMap["mcp-app-view"] | undefined) => void;
 }) {
   let element: HTMLElementTagNameMap["mcp-app-view"] | undefined;
+  let pane!: HTMLDivElement;
+  let retryButton: HTMLButtonElement | undefined;
   let generation = 0;
-  const [presented, setPresented] = createSignal<ReadyAppView | undefined>(undefined, {
+  const [presented, setPresented] = createSignal<ReadyAppView | "stale" | undefined>(undefined, {
     ownedWrite: true,
   });
+  const presentedView = () => {
+    const value = presented();
+    return value === "stale" ? undefined : value;
+  };
   createEffect(
     () => {
       const view = props.appView;
-      return view?.status === "ready" &&
+      if (
+        view?.status === "ready" &&
         view.expiresAtMs > Date.now() &&
         (!props.active || props.nearVisible)
-        ? view
-        : undefined;
+      ) {
+        return view;
+      }
+      return props.nearVisible && view?.status === "stale" ? "stale" : undefined;
     },
     (next) => {
       const current = ++generation;
-      if (next) {
+      if (next && next !== "stale") {
+        if (props.active && retryButton?.matches(":focus")) {
+          pane.focus({ preventScroll: true });
+        }
         setPresented(next);
         element?.restartAfterTeardown();
         return;
@@ -81,14 +93,14 @@ export function BoardMcpAppContent(props: {
       if (retirement) {
         void retirement.then(() => {
           if (current === generation) {
-            setPresented(undefined);
+            setPresented(next);
             props.retired?.();
           } else {
             element?.restartAfterTeardown();
           }
         });
       } else {
-        setPresented(undefined);
+        setPresented(next);
         props.retired?.();
       }
     },
@@ -107,15 +119,20 @@ export function BoardMcpAppContent(props: {
     </div>
   );
   return (
-    <div class="board-widget__mcp-app">
+    <div
+      ref={(node) => {
+        pane = node;
+      }}
+      class="board-widget__mcp-app"
+      role="group"
+      aria-label={props.widget.title || props.widget.name}
+      tabindex={-1}
+    >
       {props.accessNotice}
       <Show
-        when={presented()}
+        when={presentedView()}
         fallback={
-          <Show
-            when={props.nearVisible && props.appView?.status === "stale"}
-            fallback={<McpAppLoading />}
-          >
+          <Show when={presented() === "stale"} fallback={<McpAppLoading />}>
             <div class="board-widget__stale" data-test-id="board-mcp-app-stale">
               <strong>{t("board.widget.appStaleTitle")}</strong>
               <span>{t("board.widget.appStaleDetail")}</span>
@@ -123,8 +140,15 @@ export function BoardMcpAppContent(props: {
                 <button
                   class="btn btn--small btn--primary"
                   type="button"
-                  disabled={props.loading}
-                  onClick={() => props.retry()}
+                  ref={(node) => {
+                    retryButton = node;
+                  }}
+                  aria-disabled={props.loading ? "true" : undefined}
+                  onClick={() => {
+                    if (!props.loading) {
+                      props.retry();
+                    }
+                  }}
                 >
                   {t("board.widget.retry")}
                 </button>

@@ -663,19 +663,61 @@ describe("modelsStatusCommand auth overview", () => {
     ]);
   });
 
-  it("distinguishes access-token expiry from losing a refreshable sign-in", async () => {
+  it.each([
+    { name: "automatic renewal", remainingMs: undefined, status: "ok" },
+    { name: "healthy grant", remainingMs: 2 * 86_400_000, status: "ok" },
+    { name: "ending grant", remainingMs: 3_600_000, status: "expiring" },
+    { name: "ended grant", remainingMs: -1, status: "expired" },
+  ])("reports $name consistently in JSON and text", async ({ remainingMs, status }) => {
+    const refreshExpiresAt = remainingMs === undefined ? undefined : Date.now() + remainingMs;
     configureStatus({
       primary: "xai/grok-4",
       profiles: {
         "xai:work": createOAuthRefreshCredential({
           provider: "xai",
           expires: Date.now() + 3_600_000,
+          refreshExpiresAt,
         }),
       },
     });
-    expect((await textStatus()).text).toContain(
-      "xai:work Access token expires in 1h (auto-refresh configured).",
-    );
+    expect((await jsonStatus()).payload.auth.oauth.profiles).toEqual([
+      expect.objectContaining({ profileId: "xai:work", status }),
+    ]);
+    const { text } = await textStatus();
+    if (refreshExpiresAt !== undefined && refreshExpiresAt > Date.now()) {
+      expect(text).toContain(
+        `xai:work ${status} Sign in again by ${new Date(refreshExpiresAt).toISOString()}.`,
+      );
+    } else if (status === "ok") {
+      expect(text).toContain("xai:work ok (auto-refresh configured)");
+    } else {
+      expect(text).toContain("xai:work Sign-in expired. Sign in again.");
+    }
+  });
+
+  it.each([
+    { remainingMs: 3_600_000, status: "expiring" },
+    { remainingMs: -60_000, status: "expired" },
+  ])("keeps MiniMax access $status without a refresh endpoint", async ({ remainingMs, status }) => {
+    const expires = Date.now() + remainingMs;
+    configureStatus({
+      primary: "minimax-portal/MiniMax-M2.7",
+      profiles: {
+        "minimax-portal:legacy": createOAuthRefreshCredential({
+          provider: "minimax-portal",
+          expires,
+        }),
+        "minimax-portal:configured": createOAuthRefreshCredential({
+          provider: "minimax-portal",
+          expires,
+          tokenEndpoint: "https://account.minimax.io/oauth2/token",
+        }),
+      },
+    });
+    expect((await jsonStatus()).payload.auth.oauth.profiles).toEqual([
+      expect.objectContaining({ profileId: "minimax-portal:configured", status: "ok" }),
+      expect.objectContaining({ profileId: "minimax-portal:legacy", status, expiresAt: expires }),
+    ]);
   });
 
   it("explains a failed OAuth refresh and prints a shared model warning once", async () => {

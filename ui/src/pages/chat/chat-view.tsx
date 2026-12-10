@@ -450,11 +450,45 @@ function ChatContent(input: {
     const state = frame().historyLoadState;
     return state?.phase === "failed" ? state.message : "";
   };
-  const retryHistory = () => {
+  const retryControl = connectedElementRef<HTMLButtonElement>();
+  const conversationFrame = connectedElementRef<HTMLDivElement>();
+  const retryHistory = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
     const state = input.props.historyState;
-    if (state && getChatHistoryLoadState(state).phase === "failed") {
-      input.props.onRefresh();
+    if (!state || getChatHistoryLoadState(state).phase !== "failed") {
+      return;
     }
+    const action = event.currentTarget;
+    const document = action.ownerDocument;
+    const wasFocused = document.activeElement === action;
+    const sessionKey = input.props.sessionKey;
+    const read = input.props.onRefresh();
+    if (!read || !wasFocused) {
+      return;
+    }
+    const view = document.defaultView;
+    const isCurrent = () => presented() && input.props.sessionKey === sessionKey;
+    const focusConversation = () =>
+      (retryControl.read() ?? getTranscriptElement())?.focus({ preventScroll: true });
+    let interim: HTMLDivElement | null = null;
+    view?.requestAnimationFrame(() => {
+      if (action.isConnected || document.activeElement !== document.body || !isCurrent()) {
+        return;
+      }
+      focusConversation();
+      if (document.activeElement === document.body) {
+        interim = conversationFrame.read();
+        interim?.setAttribute("tabindex", "-1");
+        interim?.focus({ preventScroll: true });
+      }
+    });
+    const settle = () => {
+      view?.requestAnimationFrame(() => {
+        if (interim && document.activeElement === interim && isCurrent()) {
+          focusConversation();
+        }
+      });
+    };
+    void read.then(settle, settle);
   };
   // Keep cancellation outside the transcript's native scrolling path.
   const forwardWheel = (event: WheelEvent) =>
@@ -468,12 +502,21 @@ function ChatContent(input: {
       {inline ? (
         <>
           <span>{historyMessage()}</span>
-          <button class="btn btn--sm" type="button" onClick={retryHistory}>
+          <button
+            class="btn btn--sm"
+            type="button"
+            ref={[elementRef(retryControl.bind)]}
+            onClick={retryHistory}
+          >
             {t("common.retry")}
           </button>
         </>
       ) : (
-        <ChatConversationHistoryError message={historyMessage()} onRetry={retryHistory} />
+        <ChatConversationHistoryError
+          message={historyMessage()}
+          onRetry={retryHistory}
+          bindRetry={retryControl.bind}
+        />
       )}
     </div>
   );
@@ -567,7 +610,15 @@ function ChatContent(input: {
                 />
                 <div
                   class="chat-main__conversation-frame"
-                  ref={[elementRef(input.props.onConversationFrameRef)]}
+                  ref={[
+                    elementRef(input.props.onConversationFrameRef),
+                    elementRef(conversationFrame.bind),
+                  ]}
+                  onBlur={(event) => {
+                    if (event.target === event.currentTarget) {
+                      event.currentTarget.removeAttribute("tabindex");
+                    }
+                  }}
                 >
                   <div class="chat-main__conversation" ref={skillFileHovercard}>
                     <Show when={!input.props.suggestionComposer}>

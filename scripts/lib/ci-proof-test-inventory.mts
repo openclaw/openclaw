@@ -3835,7 +3835,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "ui/src/pages/chat/components/chat-transcript-follow-continuity.test.tsx",
   "ui/src/pages/chat/components/chat-transcript-geometry.test.tsx",
   "ui/src/pages/chat/components/chat-transcript-invalidation.test.ts",
-  "ui/src/pages/chat/components/chat-transcript-prepend-anchor.test.ts",
   "ui/src/pages/chat/components/chat-transcript-recovery.test.ts",
   "ui/src/pages/chat/components/chat-transcript-scroll-ownership.test.tsx",
   "ui/src/pages/chat/components/session-diff-panel.test.ts",

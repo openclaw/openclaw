@@ -1,14 +1,4 @@
-import {
-  action,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  Errored,
-  isPending,
-  Loading,
-  onSettled,
-  Show,
-} from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 import type {
   UsersPersonalFileGetResult,
   UsersPersonalFileSetResult,
@@ -32,13 +22,15 @@ import { PROFILE_SETTINGS_TARGET_IDS } from "../config/settings-targets.ts";
 
 registerEnglishCatalog(registerPersonalInstructionsEnglish);
 
-type PersonalFileResult = UsersPersonalFileGetResult | null;
+type PersonalFileReceipt = { operation: "load" | "save" };
 
 class PersonalInstructionsState {
   agentId = "";
   file: UsersPersonalFileGetResult | null = null;
   draft = "";
-  private busy = false;
+  private activeRequest: PersonalFileReceipt | null = null;
+  private detachedSaves = new Map<string, PersonalFileReceipt>();
+  error: string | null = null;
   saved = false;
   client: GatewayBrowserClient | null = null;
   profileId: string | null = null;
@@ -51,7 +43,6 @@ class PersonalInstructionsState {
   constructor(
     readonly context: ApplicationContext,
     readonly publish: () => void,
-    readonly presentFile: (result: PersonalFileResult | Promise<PersonalFileResult>) => void,
   ) {}
 
   get agents() {
@@ -59,6 +50,21 @@ class PersonalInstructionsState {
   }
   get dirty() {
     return this.file !== null && this.draft !== this.file.content;
+  }
+
+  get pending() {
+    return this.activeRequest?.operation ?? null;
+  }
+
+  get canSave() {
+    return (
+      this.available &&
+      !this.pending &&
+      this.dirty &&
+      this.file?.agentId === this.agentId &&
+      this.draft.length <= 4000 &&
+      this.agents.some((agent) => agent.id === this.agentId)
+    );
   }
 
   get unavailableMessage() {
@@ -73,6 +79,8 @@ class PersonalInstructionsState {
   dispose() {
     this.client = null;
     this.available = false;
+    this.activeRequest = null;
+    this.detachedSaves.clear();
   }
 
   syncContext() {
@@ -113,7 +121,8 @@ class PersonalInstructionsState {
     // Gateway and agent rather than blocking or reverting the global selector.
     const selectedId = this.context.settingsAgentSelection.state.selectedId;
     const nextAgentId = this.agents.some((agent) => agent.id === selectedId) ? selectedId! : "";
-    const agentChanged = nextAgentId !== this.agentId;
+    const previousAgentId = this.agentId;
+    const agentChanged = nextAgentId !== previousAgentId;
     if (agentChanged) {
       if (this.dirty && this.file) {
         this.drafts.set(this.agentId, { file: this.file, content: this.draft });
@@ -127,9 +136,14 @@ class PersonalInstructionsState {
       this.draft = pending?.content ?? "";
     }
     if (sourceChanged || agentChanged) {
-      this.busy = false;
+      if (sourceChanged) {
+        this.detachedSaves.clear();
+      } else if (this.activeRequest?.operation === "save") {
+        this.detachedSaves.set(previousAgentId, this.activeRequest);
+      }
+      this.activeRequest = null;
+      this.error = null;
       this.saved = false;
-      this.presentFile(this.file);
     }
     if (this.available && this.agentId && !this.dirty && (sourceChanged || agentChanged)) {
       this.load();
@@ -141,7 +155,7 @@ class PersonalInstructionsState {
     const client = this.client;
     const agentId = this.agentId;
     const profileId = this.profileId;
-    if (!client || !this.available || !agentId || this.busy) {
+    if (!client || !this.available || !agentId || this.pending) {
       return;
     }
     void this.requestFile("load", { agentId, profileId }, () =>
@@ -152,20 +166,11 @@ class PersonalInstructionsState {
   save() {
     const client = this.client;
     const file = this.file;
-    if (
-      !client ||
-      !file ||
-      !this.available ||
-      this.busy ||
-      !this.dirty ||
-      file.agentId !== this.agentId ||
-      this.draft.length > 4000 ||
-      !this.agents.some((agent) => agent.id === file.agentId)
-    ) {
-      return undefined;
+    if (!client || !file || !this.canSave) {
+      return;
     }
     const content = this.draft;
-    return this.requestFile("save", file, () =>
+    void this.requestFile("save", file, () =>
       client.request<UsersPersonalFileSetResult>("users.personalFile.set", {
         agentId: file.agentId,
         content,
@@ -174,62 +179,51 @@ class PersonalInstructionsState {
     );
   }
 
-  requestFile(
-    operation: "load" | "save",
+  async requestFile(
+    operation: PersonalFileReceipt["operation"],
     target: { agentId: string; profileId: string | null },
     request: () => Promise<UsersPersonalFileGetResult>,
   ) {
-    const client = this.client;
-    const connectionId = this.connectionId;
+    const receipt = { operation };
     const draft = this.draft;
     const isCurrent = () =>
-      this.available &&
-      this.client === client &&
-      this.connectionId === connectionId &&
       this.agentId === target.agentId &&
-      this.profileId === target.profileId;
-    this.busy = true;
+      (this.activeRequest === receipt || this.detachedSaves.get(target.agentId) === receipt);
+    this.detachedSaves.delete(target.agentId);
+    this.activeRequest = receipt;
+    this.error = null;
     this.saved = false;
-    const completion = (async () => {
-      try {
-        const result = await request();
-        if (!isCurrent()) {
-          return null;
-        }
-        if (result.agentId !== target.agentId || result.profileId !== target.profileId) {
-          throw new Error(t("profilePage.personalInstructions.contextChanged"));
-        }
-        this.file = result;
-        if (this.draft === draft) {
-          this.busy = false;
-          this.draft = result.content;
-        }
-        this.drafts.delete(result.agentId);
-        this.saved = operation === "save" && this.draft === result.content;
-        return result;
-      } catch (error) {
-        if (isCurrent()) {
-          throw error;
-        }
-        return null;
-      } finally {
-        if (isCurrent()) {
-          if (this.draft === draft) {
-            this.busy = false;
-          }
-          this.publish();
-        }
-      }
-    })();
-    // Returning to an agent can accept its earlier save; report its failure too.
-    void completion.catch(() => {
-      if (isCurrent()) {
-        this.presentFile(completion);
-      }
-    });
-    this.presentFile(completion);
     this.publish();
-    return completion;
+    try {
+      const result = await request();
+      if (!isCurrent()) {
+        return;
+      }
+      if (result.agentId !== target.agentId || result.profileId !== target.profileId) {
+        throw new Error(t("profilePage.personalInstructions.contextChanged"));
+      }
+      this.file = result;
+      if (this.draft === draft) {
+        this.draft = result.content;
+      }
+      this.drafts.delete(result.agentId);
+      this.saved = operation === "save" && this.draft === result.content;
+    } catch (error) {
+      if (isCurrent()) {
+        this.error = formatUiError(error);
+      }
+    } finally {
+      const shouldPublish = isCurrent();
+      if (this.activeRequest === receipt) {
+        this.activeRequest = null;
+      }
+      if (this.detachedSaves.get(target.agentId) === receipt) {
+        this.detachedSaves.delete(target.agentId);
+      }
+      if (shouldPublish) {
+        this.publish();
+      }
+    }
   }
 
   async reload() {
@@ -252,34 +246,7 @@ export function PersonalInstructions(props: { hidden?: boolean }) {
   const context = useApplication();
   const roster = projectAgents(context.agents);
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
-  const [fileRequest, setFileRequest] = createSignal<
-    PersonalFileResult | Promise<PersonalFileResult>
-  >(null, { ownedWrite: true });
-  const loadedFile = createMemo(() => Promise.resolve(fileRequest()));
-  const [saving, setSaving] = createOptimistic<Promise<PersonalFileResult>>();
-  const presentSave = action(function* (completion: Promise<PersonalFileResult>) {
-    void setSaving(completion);
-    yield completion;
-  });
-  const state = new PersonalInstructionsState(
-    context,
-    () => setRevision((value) => value + 1),
-    (result) => {
-      void setFileRequest(result);
-    },
-  );
-  const save = () => {
-    const completion = state.save();
-    if (!completion) {
-      return;
-    }
-    // Keep the presentation transition out of the admitted read's opening task.
-    setTimeout(() => {
-      if (state.available && fileRequest() === completion) {
-        void presentSave(completion).catch(() => {});
-      }
-    }, 0);
-  };
+  const state = new PersonalInstructionsState(context, () => setRevision((value) => value + 1));
   const view = () => {
     revision();
     return state;
@@ -302,16 +269,16 @@ export function PersonalInstructions(props: { hidden?: boolean }) {
     };
   });
 
-  function Editor(editorProps: { file: PersonalFileResult; pending?: boolean; error?: string }) {
+  function Editor() {
     return (
-      <div class="personal-instructions" aria-busy={editorProps.pending ? "true" : "false"}>
-        <Show when={editorProps.file && view().file}>
+      <div class="personal-instructions" aria-busy={view().pending ? "true" : "false"}>
+        <Show when={view().file}>
           <textarea
             id="personal-instructions-content"
             class="settings-input personal-instructions__editor"
             rows={7}
             value={view().draft}
-            disabled={editorProps.pending}
+            disabled={view().pending !== null}
             aria-label={t("profilePage.personalInstructions.title")}
             aria-describedby="personal-instructions-guidance"
             onInput={(event) => {
@@ -330,28 +297,29 @@ export function PersonalInstructions(props: { hidden?: boolean }) {
             <div role="alert">{t("profilePage.personalInstructions.tooLong")}</div>
           </Show>
         </Show>
-        <Show when={editorProps.error}>
+        <Show when={view().error}>
           <div class="personal-instructions__error" role="alert">
-            {editorProps.error}{" "}
+            {view().error}{" "}
             <Show when={view().dirty}>{t("profilePage.personalInstructions.failureHint")}</Show>
           </div>
         </Show>
         <div class="personal-instructions__actions">
           <button
             class="btn"
-            disabled={
-              !view().file ||
-              !view().dirty ||
-              editorProps.pending ||
-              view().draft.length > 4000 ||
-              !view().agents.some((agent) => agent.id === view().agentId)
-            }
-            onClick={save}
+            type="button"
+            disabled={!view().file}
+            aria-disabled={view().canSave ? undefined : "true"}
+            tabindex={view().canSave ? undefined : -1}
+            onClick={() => state.save()}
           >
-            {saving() === fileRequest() ? t("common.saving") : t("common.save")}
+            {view().pending === "save" ? t("common.saving") : t("common.save")}
           </button>
-          <Show when={editorProps.error}>
-            <button class="btn" disabled={editorProps.pending} onClick={() => void state.reload()}>
+          <Show when={view().error}>
+            <button
+              class="btn"
+              disabled={view().pending !== null}
+              onClick={() => void state.reload()}
+            >
               {t("profilePage.personalInstructions.reload")}
             </button>
           </Show>
@@ -402,15 +370,7 @@ export function PersonalInstructions(props: { hidden?: boolean }) {
                   </Show>
                 }
               >
-                <Loading on={fileRequest()} fallback={<Editor file={view().file} pending />}>
-                  <Errored
-                    fallback={(error) => (
-                      <Editor file={view().file} error={formatUiError(error())} />
-                    )}
-                  >
-                    <Editor file={loadedFile()} pending={isPending(loadedFile)} />
-                  </Errored>
-                </Loading>
+                <Editor />
               </Show>
             </Show>
           </SettingsSection>

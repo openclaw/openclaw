@@ -25,12 +25,22 @@ export class CodexThreadBindingConflictError extends Error {
   }
 }
 
+const NATIVE_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
+
+export class CodexThreadBusyError extends AgentHarnessPreflightError {
+  override readonly code = NATIVE_THREAD_BUSY_CODE;
+}
+
 export class CodexAdoptedThreadActiveError extends AgentHarnessPreflightError {
-  constructor(
-    message = "Codex session became active in another runner; wait for it to finish before continuing",
-    options?: { userMessage?: string },
-  ) {
-    super(message, options);
+  override readonly code?: string;
+
+  constructor(message?: string, options?: { userMessage?: string }) {
+    super(
+      message ??
+        "Codex session became active in another runner; wait for it to finish before continuing",
+      options,
+    );
     this.name = "CodexAdoptedThreadActiveError";
+    this.code = message === undefined ? NATIVE_THREAD_BUSY_CODE : undefined;
   }
 }

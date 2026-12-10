@@ -29,6 +29,12 @@ export function buildSessionsHubFixture(now: number) {
     createdActor: PEOPLE[person],
     owner: { actor: PEOPLE[person] },
   });
+  const opus = {
+    model: "claude-opus-5-5",
+    modelProvider: "anthropic",
+    modelDisplayName: "Claude Opus 5.5",
+  };
+  const sol = { model: "gpt-6.2-sol", modelProvider: "openai", modelDisplayName: "GPT-6.2 Sol" };
   const parentKey = "agent:lumen:ui-inventory";
   const sessions = [
     sessionRow(
@@ -67,7 +73,7 @@ export function buildSessionsHubFixture(now: number) {
       {
         spawnedBy: parentKey,
         parentSessionKey: parentKey,
-        modelDisplayName: "Claude Opus 5.5",
+        ...opus,
         status: "running",
         hasActiveRun: true,
       },
@@ -79,7 +85,7 @@ export function buildSessionsHubFixture(now: number) {
       {
         spawnedBy: parentKey,
         parentSessionKey: parentKey,
-        modelDisplayName: "Claude Opus 5.5",
+        ...opus,
         status: "done",
         runtimeMs: 401_000,
       },
@@ -91,7 +97,7 @@ export function buildSessionsHubFixture(now: number) {
       {
         spawnedBy: parentKey,
         parentSessionKey: parentKey,
-        modelDisplayName: "GPT-6.2 Sol",
+        ...sol,
         status: "failed",
       },
     ),
@@ -293,6 +299,12 @@ export function buildSessionsHubFixture(now: number) {
   ];
   return {
     agents: AGENTS,
+    models: [opus, sol].map(({ model, modelDisplayName, modelProvider }) => ({
+      id: model,
+      name: modelDisplayName,
+      provider: modelProvider,
+      available: true,
+    })),
     sessions,
     worktrees,
     owners: Object.values(PEOPLE),
