@@ -438,6 +438,8 @@ export class RealtimeCallHandler {
         const reason = this.serverClosingSockets.has(ws) ? "shutdown" : "disconnect";
         if (telephonyBinding) {
           void telephonyBinding.close(reason);
+        } else if (reason === "disconnect" && !initialized) {
+          this.endCallWithoutMedia(callerMeta);
         }
       });
 
@@ -563,6 +565,29 @@ export class RealtimeCallHandler {
     const host = this.publicOrigin || DEFAULT_HOST;
     const streamUrl = `wss://${host}${this.getStreamPathPattern()}/${token}`;
     return { token, streamUrl };
+  }
+
+  /**
+   * The carrier opened the media stream and dropped it before any call media attached. Telnyx
+   * keeps the answered call up without a stream, so the caller would sit on silence until the
+   * call limit: end the call. Twilio ends such a call itself when its stream fails.
+   */
+  private endCallWithoutMedia(session: StreamSessionRequest): void {
+    if (session.providerName !== "telnyx" || this.closing) {
+      return;
+    }
+    const callId = session.callId;
+    console.warn(
+      `[voice-call] Realtime stream closed before media attached callId=${callId}; ending the call`,
+    );
+    const attempt = this.manager.endCall(callId, { reason: "error" }).then((result) => {
+      if (!result.success) {
+        console.warn(
+          `[voice-call] Failed to end call without media callId=${callId}: ${result.error ?? "unknown error"}; call remains active`,
+        );
+      }
+    });
+    this.trackShutdownWork(attempt, this.terminationAttempts);
   }
 
   private consumeStreamToken(token: string): StreamSessionRequest | null {

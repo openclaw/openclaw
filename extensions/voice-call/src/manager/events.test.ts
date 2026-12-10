@@ -466,6 +466,46 @@ describe("processEvent (functional)", () => {
     });
   });
 
+  it.each([
+    ["hangs up a call the carrier still holds", true],
+    ["leaves a carrier-ended call alone", false],
+  ] as const)("on a call error, %s", async (_name, hangup) => {
+    // A failed media stream leaves the answered call connected and silent until someone ends it.
+    const hangupCall = vi.fn(async (_input: HangupCallInput) => {});
+    const work: Promise<unknown>[] = [];
+    const { ctx, call, send } = fixture(
+      { direction: "inbound" },
+      {
+        provider: createProvider({ name: "telnyx", hangupCall }),
+        trackCallWork: (promise) => {
+          work.push(promise);
+        },
+      },
+    );
+
+    await expect(
+      send({
+        type: "call.error",
+        providerCallId: "provider-1",
+        error: "Telnyx media stream failed: connection_failed",
+        ...(hangup ? { hangup: true } : {}),
+      }),
+    ).resolves.toEqual({ kind: "processed" });
+    await Promise.all(work);
+
+    expect(call.endReason).toBe("error");
+    expect(ctx.activeCalls.size).toBe(0);
+    if (hangup) {
+      expect(hangupCall).toHaveBeenCalledExactlyOnceWith({
+        callId: call.callId,
+        providerCallId: "provider-1",
+        reason: "error",
+      });
+    } else {
+      expect(hangupCall).not.toHaveBeenCalled();
+    }
+  });
+
   it("keeps retryable provider errors replayable", async () => {
     const { ctx, call, event } = fixture({ metadata: {} });
     const input = event({

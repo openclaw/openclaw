@@ -243,9 +243,9 @@ close and the inactivity backstop remain independent of it.
 
 ### Telnyx noise suppression
 
-Telnyx can denoise call audio before the media stream carries it to the
-realtime model. Set `telnyx.noiseSuppression` to enable it; remove the block
-to turn it off.
+Telnyx can clean the caller's audio before the media stream carries it to the
+realtime model. It is off by default; set `telnyx.noiseSuppression` to `true`
+to turn it on.
 
 ```json5
 {
@@ -255,11 +255,7 @@ to turn it off.
         config: {
           provider: "telnyx",
           telnyx: {
-            noiseSuppression: {
-              direction: "outbound", // outbound | inbound | both
-              engine: "Krisp", // optional: Denoiser | DeepFilterNet | Krisp | AiCoustics
-              engineConfig: { model: "krisp-viva-tel-lite-v1.kef" }, // optional, engine-specific
-            },
+            noiseSuppression: true,
           },
           realtime: { enabled: true },
         },
@@ -269,14 +265,18 @@ to turn it off.
 }
 ```
 
-- `direction` is passed to Telnyx unchanged and uses Telnyx's naming from the call's side, per the [Telnyx noise suppression guide](https://developers.telnyx.com/docs/voice/programmable-voice/noise-suppression): `outbound` is audio received from the caller, which is what the realtime stream carries; `inbound` is audio played to the caller; `both` covers both and is billed per direction. Telnyx recommends `outbound` or `both` for streaming and AI use cases.
-- `engine` is optional. When unset, Telnyx uses its default engine (`Denoiser`), which handles ambient noise. For callers in rooms where other people are talking, `Krisp` with `engineConfig.model: "krisp-viva-tel-lite-v1.kef"` isolates the caller's voice from background speech; `AiCoustics` is a lower-cost alternative built for speech-to-text pipelines.
-- `engineConfig` is optional and requires `engine`. Its fields are passed to Telnyx as `noise_suppression_engine_config`: `model` and `suppressionLevel` (0 to 100) for Krisp, `attenuationLimit` (0 to 100) and `mode` (`standard` or `advanced`) for DeepFilterNet, `enhancementLevel` (0 to 1) and `voiceGain` (0.1 to 4) for AiCoustics.
-- Set the number's own noise suppression to `disabled` in Telnyx first (Mission Control Portal, Voice, Phone Numbers, the number, Settings, or `PATCH /v2/phone_numbers/{id}/voice`). A number-level setting engages Telnyx's default engine at answer, and a later `suppression_start` collides with it; Telnyx returns a 500 for that collision rather than a clean 422. Per-call suppression also costs more than the default engine, and Telnyx bills each direction separately.
+- It runs Krisp with its telephony model (`krisp-viva-tel-lite-v1.kef`) on the audio received from the caller, which reduces background noise and nearby voices before the realtime model hears them. The engine, model, and direction are fixed.
+- Telnyx bills noise suppression per minute for each call leg, on top of the call itself. See [Telnyx Voice API pricing](https://telnyx.com/pricing/voice-api).
+- Set the number's own noise suppression to `disabled` in Telnyx first (Mission Control Portal, Voice, Phone Numbers, the number, Settings, or `PATCH /v2/phone_numbers/{id}/voice`). A number-level setting engages Telnyx's default engine at answer, and a later `suppression_start` collides with it; Telnyx returns a 500 for that collision rather than a clean 422.
 - Telnyx rejects noise suppression while media streaming is active, so Voice Call answers these calls without the stream, starts suppression, and then starts streaming with the same stream settings.
-- If the suppression request fails or takes longer than 5 seconds, Voice Call logs a warning and streams without suppression. The call continues.
+- If Telnyx rejects the suppression request, Voice Call logs a warning and streams without suppression. If Telnyx does not reply within 5 seconds, Voice Call logs the suppression as unconfirmed, because Telnyx may still have applied it, and streams on. The call continues either way.
 - If the answer or the later stream start fails, Voice Call hangs up instead of leaving the caller on a silent line. An answer failure can mean Telnyx answered but its response never arrived, so the hangup is best effort.
 - The setting applies to inbound calls only. Outbound dial requests are unchanged, and calls without media streaming are unaffected.
+
+With or without noise suppression, a realtime Telnyx call that is answered but
+never gets its media ends instead of leaving the caller on a silent line: Voice
+Call hangs up when Telnyx reports `streaming.failed`, and when the stream
+socket closes before any call media attaches.
 
 ### Tool policy
 

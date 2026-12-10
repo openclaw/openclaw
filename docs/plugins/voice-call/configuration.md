@@ -57,8 +57,8 @@ For an enabled plugin, an unavailable per-number SecretRef blocks startup or rej
             // Telnyx webhook public key from the Mission Control Portal
             // (Base64; can also be set via TELNYX_PUBLIC_KEY).
             publicKey: "...",
-            // Optional: denoise caller audio on inbound realtime calls (off when unset).
-            // noiseSuppression: { direction: "outbound" },
+            // Optional: clean caller audio on inbound realtime calls. Telnyx bills it per minute.
+            // noiseSuppression: true,
           },
           plivo: {
             authId: "MAxxxxxxxxxxxxxxxxxxxx",
@@ -145,8 +145,9 @@ that Region. See
 [Twilio's non-US REST API guide](https://www.twilio.com/docs/global-infrastructure/using-the-twilio-rest-api-in-a-non-us-region).
 
 Telnyx noise suppression is off by default. Set `telnyx.noiseSuppression` to
-denoise audio on inbound realtime calls before it reaches the realtime model;
-see [Telnyx noise suppression](/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression).
+`true` to clean the caller's audio on inbound realtime calls before it reaches
+the realtime model. Telnyx bills it per minute; see
+[Telnyx noise suppression](/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression).
 
 ### Twilio call recording
 

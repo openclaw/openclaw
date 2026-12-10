@@ -457,38 +457,20 @@ describe("Telnyx noise suppression config", () => {
   const normalize = (noiseSuppression?: unknown) =>
     normalizeVoiceCallConfig({
       provider: "telnyx",
-      telnyx: { ...telnyx, ...(noiseSuppression ? { noiseSuppression } : {}) },
+      telnyx: { ...telnyx, ...(noiseSuppression === undefined ? {} : { noiseSuppression }) },
     });
 
-  it("is off unless configured and keeps a valid block through runtime resolution", () => {
+  it("is off unless set to true, and survives runtime resolution", () => {
     expect(normalize().telnyx?.noiseSuppression).toBeUndefined();
-    const noiseSuppression = {
-      direction: "outbound",
-      engine: "Krisp",
-      engineConfig: { model: "krisp-viva-tel-lite-v1.kef", suppressionLevel: 80 },
-    } as const;
-    expect(resolveVoiceCallConfig(normalize(noiseSuppression)).telnyx).toEqual({
+    expect(resolveVoiceCallConfig(normalize(true)).telnyx).toEqual({
       ...telnyx,
-      noiseSuppression,
+      noiseSuppression: true,
     });
   });
 
   it.each([
-    ["a missing direction", { engine: "Krisp" }],
-    ["an unknown direction", { direction: "caller" }],
-    ["an unknown engine", { direction: "inbound", engine: "RNNoise" }],
-    [
-      "engine config without an engine",
-      { direction: "outbound", engineConfig: { model: "x.kef" } },
-    ],
-    [
-      "an unknown engine config key",
-      { direction: "outbound", engine: "Krisp", engineConfig: { strength: 1 } },
-    ],
-    [
-      "an out-of-range engine setting",
-      { direction: "outbound", engine: "Krisp", engineConfig: { suppressionLevel: 101 } },
-    ],
+    ["a string", "Krisp"],
+    ["the earlier settings block", { direction: "outbound", engine: "Krisp" }],
   ])("rejects %s", (_name, noiseSuppression) => {
     expect(() => normalize(noiseSuppression)).toThrow();
   });

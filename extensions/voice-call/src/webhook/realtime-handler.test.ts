@@ -427,6 +427,43 @@ describe("RealtimeCallHandler path routing", () => {
     });
   });
 
+  it.each([
+    ["telnyx", true],
+    ["twilio", false],
+  ] as const)(
+    "ends a %s call whose stream closes before media attaches: %s",
+    async (providerName, ends) => {
+      // Telnyx keeps the answered call up without its stream, so the caller would sit on
+      // silence until the call limit. Twilio ends such a call itself.
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { handler, endCall, createBridge } = makeCallHarness();
+      handler.setPublicUrl("https://public.example/voice/webhook");
+      const session = handler.issueStreamSession({
+        providerName,
+        callId: "call-1",
+        direction: "inbound",
+      });
+      const server = await startStreamSessionServer(handler, session.streamUrl);
+
+      const ws = await connectWs(server.url);
+      const closed = waitForClose(ws);
+      ws.close();
+      await closed;
+
+      if (ends) {
+        await waitFor(() =>
+          expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "error" }),
+        );
+      } else {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        expect(endCall).not.toHaveBeenCalled();
+      }
+      expect(createBridge).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([true, false])(
     "admits Telnyx stream only when its call matches the token: %s",
     async (matches) => {

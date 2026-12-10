@@ -236,6 +236,25 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     });
   });
 
+  it("reports a failed media stream as a call error the manager must hang up", () => {
+    // Telnyx keeps the answered call up without its stream; the caller would hear nothing.
+    const result = parseEvent(
+      "streaming.failed",
+      { call_control_id: "call-control-1", failure_reason: "connection_failed" },
+      "key-1",
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.events).toEqual([
+      expect.objectContaining({
+        type: "call.error",
+        providerCallId: "call-control-1",
+        error: "Telnyx media stream failed: connection_failed",
+        hangup: true,
+      }),
+    ]);
+    expect(result.events[0]).not.toHaveProperty("retryable", true);
+  });
+
   it("silently acknowledges streaming.started and streaming.stopped webhooks", () => {
     // The WebSocket owns stream lifecycle; carrier callbacks must not duplicate it.
     for (const eventType of ["streaming.started", "streaming.stopped"]) {
@@ -297,6 +316,12 @@ describe("TelnyxProvider noise suppression", () => {
   const ok = () => new Response(JSON.stringify({ data: {} }), { status: 200 });
   const withSuppression = (noiseSuppression: TelnyxConfig["noiseSuppression"]) =>
     new TelnyxProvider({ ...PROVIDER_CONFIG, noiseSuppression });
+  // Caller-side Krisp with its telephony model: the one thing the setting turns on.
+  const SUPPRESSION_START = request("suppression_start", {
+    direction: "outbound",
+    noise_suppression_engine: "Krisp",
+    noise_suppression_engine_config: { model: "krisp-viva-tel-lite-v1.kef" },
+  });
 
   /** Answer every Telnyx request with a 200 unless `fail` supplies a response or error. */
   function mockTelnyxApi(fail?: (url: string) => Response | Error | undefined) {
@@ -319,38 +344,32 @@ describe("TelnyxProvider noise suppression", () => {
   it.each([
     {
       name: "answers calls without media streaming normally",
-      noiseSuppression: { direction: "both" },
+      noiseSuppression: true,
       input: { callId: "call-1", providerCallId: "call-control-1" },
       requests: [ANSWER],
     },
     {
-      name: "starts the Telnyx default engine between the answer and the stream",
-      noiseSuppression: { direction: "both" },
+      name: "starts caller-side Krisp between the answer and the stream",
+      noiseSuppression: true,
       input: STREAMING_ANSWER,
-      requests: [ANSWER, request("suppression_start", { direction: "both" }), STREAMING_START],
+      requests: [ANSWER, SUPPRESSION_START, STREAMING_START],
     },
     {
-      name: "maps AiCoustics tuning to Telnyx field names",
-      noiseSuppression: {
-        direction: "inbound",
-        engine: "AiCoustics",
-        engineConfig: { enhancementLevel: 0.8, voiceGain: 1.5 },
-      },
+      name: "answers with the stream inline when the setting is false",
+      noiseSuppression: false,
       input: STREAMING_ANSWER,
-      requests: [
-        ANSWER,
-        request("suppression_start", {
-          direction: "inbound",
-          noise_suppression_engine: "AiCoustics",
-          noise_suppression_engine_config: { enhancement_level: 0.8, voice_gain: 1.5 },
-        }),
-        STREAMING_START,
-      ],
+      requests: [request("answer", STREAM_FIELDS)],
     },
   ] as const)("$name", async ({ noiseSuppression, input, requests }) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     mockTelnyxApi();
     await withSuppression(noiseSuppression).answerCall(input);
     expect(readRequests()).toEqual(requests);
+    // Telnyx bills for suppression, so the log says which calls it ran on, and only those.
+    const started = log.mock.calls.filter(([line]) =>
+      String(line).includes("Noise suppression started for call call-1"),
+    );
+    expect(started).toHaveLength(requests.length === 3 ? 1 : 0);
   });
 
   it("issues the stream token once, right before the request that carries it", async () => {
@@ -366,7 +385,7 @@ describe("TelnyxProvider noise suppression", () => {
     });
     const input = { callId: "call-1", providerCallId: "call-control-1", issueStream };
 
-    await withSuppression({ direction: "outbound" }).answerCall(input);
+    await withSuppression(true).answerCall(input);
     expect(order).toEqual(["answer", "suppression_start", "issue stream token", "streaming_start"]);
 
     // Without suppression the stream rides on the answer, so that is when it is issued.
@@ -383,7 +402,7 @@ describe("TelnyxProvider noise suppression", () => {
     "hangs the answered call up when issuing the stream $outcome",
     async ({ outcome, message }) => {
       mockTelnyxApi();
-      const answered = withSuppression({ direction: "outbound" }).answerCall({
+      const answered = withSuppression(true).answerCall({
         callId: "call-1",
         providerCallId: "call-control-1",
         issueStream: (): undefined => {
@@ -418,7 +437,7 @@ describe("TelnyxProvider noise suppression", () => {
       };
     });
 
-    const answered = withSuppression({ direction: "outbound" }).answerCall(STREAMING_ANSWER);
+    const answered = withSuppression(true).answerCall(STREAMING_ANSWER);
     await suppressionRequested.promise;
     settled = true;
     response.resolve(ok());
@@ -438,15 +457,43 @@ describe("TelnyxProvider noise suppression", () => {
     ]);
   });
 
+  it("logs a suppression_start with no reply in time as unconfirmed, and streams on", async () => {
+    vi.useFakeTimers();
+    try {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      // The request gives up at its five second limit, as the real one does.
+      apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
+        if (url.endsWith("/suppression_start")) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 5_000);
+          });
+          throw new Error("request timed out");
+        }
+        return { response: ok(), finalUrl: url, release: vi.fn(async () => {}) };
+      });
+
+      const answered = withSuppression(true).answerCall(STREAMING_ANSWER);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(answered).resolves.toBeUndefined();
+
+      expect(readRequests().at(-1)).toEqual(STREAMING_START);
+      // Telnyx may still have applied it, so this is not reported as a failure.
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("Noise suppression unconfirmed for call call-1"),
+      );
+      expect(warn.mock.calls[0]?.[0]).not.toContain("failed to start");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("still starts streaming after a network error from suppression_start", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     mockTelnyxApi((url) =>
       url.endsWith("/suppression_start") ? new Error("socket hang up") : undefined,
     );
 
-    await expect(
-      withSuppression({ direction: "outbound" }).answerCall(STREAMING_ANSWER),
-    ).resolves.toBeUndefined();
+    await expect(withSuppression(true).answerCall(STREAMING_ANSWER)).resolves.toBeUndefined();
 
     expect(readRequests().map(({ url }) => url)).toEqual([
       ANSWER.url,
@@ -457,13 +504,14 @@ describe("TelnyxProvider noise suppression", () => {
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("Noise suppression failed to start for call call-1"),
     );
+    expect(warn.mock.calls[0]?.[0]).not.toContain("unconfirmed");
     expect(warn.mock.calls[0]?.[0]).toContain("socket hang up");
   });
 
   it.each([
     {
       name: "hangs up when the stream-less answer fails",
-      noiseSuppression: { direction: "outbound" },
+      noiseSuppression: true,
       hangup: true,
     },
     {
@@ -492,9 +540,7 @@ describe("TelnyxProvider noise suppression", () => {
           : undefined,
     );
 
-    await expect(
-      withSuppression({ direction: "outbound" }).answerCall(STREAMING_ANSWER),
-    ).rejects.toThrow(
+    await expect(withSuppression(true).answerCall(STREAMING_ANSWER)).rejects.toThrow(
       "call answered but Telnyx streaming_start failed; hanging up: Telnyx API error: 503 upstream unavailable",
     );
     expect(readRequests().map(({ url }) => url)).toEqual([
@@ -509,7 +555,7 @@ describe("TelnyxProvider noise suppression", () => {
   it("leaves outbound dial requests unchanged", async () => {
     mockResponse({ call_control_id: "call-control-1" });
 
-    await withSuppression({ direction: "outbound" }).initiateCall({
+    await withSuppression(true).initiateCall({
       callId: "call-1",
       from: "+15550000001",
       to: "+15550000002",

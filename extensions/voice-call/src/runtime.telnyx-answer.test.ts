@@ -100,26 +100,19 @@ describe("voice-call runtime answering inbound Telnyx realtime calls", () => {
     },
     {
       name: "starts Krisp suppression between the stream-less answer and streaming_start",
-      noiseSuppression: {
-        direction: "outbound",
-        engine: "Krisp",
-        engineConfig: { model: "krisp-viva-tel-lite-v1.kef", suppressionLevel: 100 },
-      },
+      noiseSuppression: true,
       actions: ["answer", "suppression_start", "streaming_start"],
       order: ["answer", "suppression_start", "issue stream token", "streaming_start"],
       suppressionBody: {
         command_id: expect.stringMatching(/^openclaw-suppression-/),
         direction: "outbound",
         noise_suppression_engine: "Krisp",
-        noise_suppression_engine_config: {
-          model: "krisp-viva-tel-lite-v1.kef",
-          suppression_level: 100,
-        },
+        noise_suppression_engine_config: { model: "krisp-viva-tel-lite-v1.kef" },
       },
     },
     {
       name: "keeps the call and streams without suppression when Telnyx rejects suppression_start",
-      noiseSuppression: { direction: "outbound", engine: "Krisp" },
+      noiseSuppression: true,
       reject: "suppression_start",
       actions: ["answer", "suppression_start", "streaming_start"],
       order: ["answer", "suppression_start", "issue stream token", "streaming_start"],

@@ -161,6 +161,29 @@ async function playDetectedCallMessage(
   }
 }
 
+/**
+ * A carrier error that left the call connected (for example a media stream that failed after
+ * answer): hang it up so the caller is not left on a silent line. A failed hangup is logged.
+ */
+function hangUpAfterCarrierError(
+  ctx: CallManagerContext,
+  call: CallRecord,
+  event: NormalizedEvent & { type: "call.error" },
+): void {
+  const providerCallId = event.providerCallId ?? call.providerCallId;
+  if (!ctx.provider || !providerCallId) {
+    return;
+  }
+  log.warn(`Hanging up call ${call.callId} after a carrier error: ${event.error}`);
+  ctx.trackCallWork(
+    ctx.provider
+      .hangupCall({ callId: call.callId, providerCallId, reason: "error" })
+      .catch((err: unknown) => {
+        log.warn(`Failed to hang up call ${call.callId}: ${formatErrorMessage(err)}`);
+      }),
+  );
+}
+
 export async function processEvent(
   ctx: CallManagerContext,
   event: NormalizedEvent,
@@ -581,6 +604,9 @@ async function processEventInQueue(
         transcriptRejectReason:
           event.type === "call.error" ? `Call error: ${event.error}` : undefined,
       });
+      if (event.type === "call.error" && event.hangup) {
+        hangUpAfterCarrierError(ctx, activeCall, event);
+      }
       publishProviderCallId(true);
       rememberManagerReplayKey(ctx.processedEventIds, dedupeKey);
       return { kind: "processed" };
