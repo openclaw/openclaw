@@ -206,7 +206,6 @@ export async function stageDisabledScheduledTaskEntrypoint(params: {
   const { env, command, entryIndex, replacement, launchers, content } = params;
   const { sourcePath, programArguments } = command;
   if (
-    !launchers.has(sourcePath) ||
     (await gatewayServiceCommandMatchesRoot(params.previousRoot, command)) !== true ||
     probeScheduledTaskUpdateAccess(resolveTaskName(env), undefined, {
       requireCallerPrincipal: true,

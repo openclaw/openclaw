@@ -2325,10 +2325,6 @@ function Run-Doctor {
 function Refresh-DisabledGatewayTask {
     param([string]$PreviousNpmRoot)
     $installRoot = Resolve-PhysicalDirectoryPath -Path $GitDir
-    $entry = Join-Path $installRoot "dist\cli\daemon-cli.js"
-    if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
-        throw "The installed OpenClaw package has no disabled-task refresh entry."
-    }
     $refresh = @'
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
