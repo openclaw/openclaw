@@ -496,15 +496,15 @@ export class StorageIngestion extends StorageLifecycle {
             access.agentId,
           )
         : [];
-      const plan = planRemember(data, active, input, withdrawn, cited);
-      const support = assertion
+      const decisions = planRemember(data, active, input, withdrawn, cited);
+      const needsEvidence = assertion
         ? active.filter(
             (record) =>
-              plan.some((item) => item.duplicateOf === record.id) &&
+              decisions.some((item) => item.duplicateOf === record.id) &&
               !cited.some((source) => source.id === record.id),
           )
         : [];
-      return { plan, fingerprint: data.ontology?.fingerprint, support };
+      return { plan: decisions, fingerprint: data.ontology?.fingerprint, support: needsEvidence };
     });
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
     const uploadId = this.store.withDatabase((db) => {
