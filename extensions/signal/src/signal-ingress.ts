@@ -85,8 +85,6 @@ function parseReceivePayload(event: SignalSseEvent): SignalReceivePayload | null
       "Signal receive event must contain a JSON object",
     );
   }
-  // Field checks run at delivery so a bad attachment list is dead-lettered
-  // instead of rejecting transport admission.
   return parsed as SignalReceivePayload;
 }
 
