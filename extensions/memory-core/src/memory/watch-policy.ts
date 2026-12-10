@@ -179,18 +179,30 @@ export class MemoryWatchPolicy {
   selectionKeys(group: MemoryObservation): string[] {
     // Exclusion depends on selections, extra-path patterns, enabled file kinds, and workspace
     // exclusions, not indexing limits; a changed key rebaselines the shared watcher.
-    const modalities = this.settings.multimodal.enabled ? this.settings.multimodal.modalities : [];
+    const modalities = [
+      "text",
+      ...(this.settings.multimodal.enabled ? this.settings.multimodal.modalities : []),
+    ];
     const excludePaths = this.settings.excludePaths ?? [];
-    return group.selections.flatMap(({ scope, resolved, lexical, core, alias }) => {
+    // Multiple patterns with the same root and depth produce the same selection.
+    const selections = new Map(group.selections.map((entry) => [JSON.stringify(entry), entry]));
+    return [...selections.values()].flatMap(({ scope, resolved, lexical, core, alias }) => {
+      // Workspace-relative exclusions apply only where the selection overlaps that workspace.
+      const exclusions =
+        isPathInside(this.workspace, lexical) || isPathInside(lexical, this.workspace)
+          ? [this.workspace, excludePaths]
+          : null;
       const patterns = core
-        ? []
+        ? [null]
         : this.extras
             .filter(
               (extra) => isPathInside(lexical, extra.path) || isPathInside(extra.path, lexical),
             )
             .map((extra) => [extra.path, extra.pattern ?? null]);
-      return ["text", ...modalities].map((modality) =>
-        JSON.stringify([scope, resolved, lexical, alias, patterns, modality, excludePaths]),
+      return patterns.flatMap((pattern) =>
+        modalities.map((modality) =>
+          JSON.stringify([scope, resolved, lexical, alias, pattern, modality, exclusions]),
+        ),
       );
     });
   }

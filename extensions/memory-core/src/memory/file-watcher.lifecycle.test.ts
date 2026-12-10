@@ -274,6 +274,28 @@ describe("Memory observation lifecycle", () => {
     expect(entry.options.exclude?.(report)).toBe(true);
   });
 
+  it("rebaselines when a peer's workspace exclusions do not cover a shared extra path", async () => {
+    const extra = path.join(state.workspaceDir, "shared", "notes");
+    const peerWorkspace = state.path("peer");
+    await fs.mkdir(extra, { recursive: true });
+    await fs.mkdir(path.join(peerWorkspace, "memory"), { recursive: true });
+    const settings = {
+      extraPaths: [{ path: extra, pattern: "a/*.md" }],
+      excludePaths: ["shared/notes/a/**"],
+    };
+    await start(settings);
+    const entry = observer.observations.find(({ root }) => root.rootDir === path.dirname(extra))!;
+    const file = { path: path.join("notes", "a", "keep.md"), kind: "file" as const };
+    expect(entry.options.exclude?.(file)).toBe(true);
+
+    const peer = await start({ ...settings, agentId: "peer", workspaceDir: peerWorkspace });
+    expect(entry.setScopes).toHaveBeenCalledOnce();
+    expect(entry.options.exclude?.(file)).toBe(false);
+    await peer.watcher.close();
+    expect(entry.setScopes).toHaveBeenCalledTimes(2);
+    expect(entry.options.exclude?.(file)).toBe(true);
+  });
+
   it("does not share a replaced root with an agent admitted to the new directory", async () => {
     const parent = state.path("shared");
     const notes = path.join(parent, "notes");
