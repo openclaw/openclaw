@@ -154,8 +154,6 @@ export class SessionLinkTitler {
       if (this.registered.get(entry.element) === entry) {
         this.registered.delete(entry.element);
         this.cancelQueuedLookup(entry);
-        // A virtualized row unmounts its DOM while the message stays loaded, so the displayed
-        // title stays searchable until the scope retires or the title itself clears.
       }
     };
   }
