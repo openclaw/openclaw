@@ -50,6 +50,14 @@ export function projectToolResultDetails(
   }
   const projected: Record<string, unknown> = {};
   const name = invocation.toolName ?? invocation.name;
+  const status = record.status;
+  if (
+    (name === "sessions_send" &&
+      (status === "ok" || status === "no_reply" || status === "accepted")) ||
+    (name === "conversations_send" && status === "sent")
+  ) {
+    projected.status = status;
+  }
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
     // Keep the outcome without exposing the local download path in chat history.
     projected.browserDownload = true;

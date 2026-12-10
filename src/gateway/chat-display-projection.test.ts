@@ -580,6 +580,24 @@ it.each([
   },
 );
 
+it.each([
+  ["sessions_send", "ok"],
+  ["conversations_send", "sent"],
+])("keeps the %s send receipt when the tool output is capped", (name, status) => {
+  const reply = "long reply ".repeat(100);
+  const result = toolResult(name, {
+    content: [text(JSON.stringify({ status, reply }))],
+    details: { status, reply, requesterOrigin: { endpoint: "private endpoint" } },
+  });
+  const projected = sanitizeChatHistoryMessages(toolRows(result), 32);
+  expect(projected).toMatchObject([
+    { details: { status } },
+    { content: [{ details: { status } }] },
+  ]);
+  expect(JSON.stringify(projected)).not.toContain(reply);
+  expect(JSON.stringify(projected)).not.toContain("private endpoint");
+});
+
 it.each([{ maxChars: 32 }, { maxChars: 8_000, toolResultMaxChars: 32 }])(
   "caps nested output once, preserves literal text, and removes private media (%j)",
   (options) => {

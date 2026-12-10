@@ -6,21 +6,7 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { ActivityGroup, MessageGroup, MessageGroupContent } from "./chat-message-group-view.tsx";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-// Distinct actions keep the semantic summary long enough to exercise truncation.
-const TOOLS = [
-  "exec",
-  "read",
-  "edit",
-  "write",
-  "grep",
-  "web_fetch",
-  "knowledge_save_page",
-  "knowledge_lookup",
-  "sessions_send",
-  "agents_wait",
-  "ask_user",
-  "custom_tool",
-];
+const TOOLS = ["read", "edit", "knowledge_save_page"];
 const PROSE = "The reply wraps inside the reading column of the conversation. ".repeat(6);
 
 function group(key: string, role: string, messages: unknown[]): MessageGroupData {
@@ -66,7 +52,7 @@ it.each(
   async ({ thread, presentation }) => {
     const container = document.body.appendChild(document.createElement("div"));
     container.className = "chat";
-    container.style.width = "640px";
+    container.style.width = "260px";
     const root = mountSolid(
       () => (
         <div class={["chat-thread", { "chat-thread--direct": thread === "direct" }]}>

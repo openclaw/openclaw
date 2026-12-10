@@ -107,7 +107,10 @@ it("uses the actual list, script input and send receipt to choose the summary", 
         ),
       ),
     ];
-    await renderActivityFixture([createToolGroup("settled", entries)], { showToolCalls: true });
+    await renderActivityFixture([createToolGroup("settled", entries)], {
+      showToolCalls: true,
+      showReasoning: false,
+    });
   };
   await render("suppressed");
   expect(label()).toBe("Checked chats");
