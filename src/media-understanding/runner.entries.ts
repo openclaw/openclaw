@@ -118,8 +118,11 @@ function resolveProviderQuery(
   if (providerId === "deepgram" && params.request?.modelOverride) {
     delete query.model;
   }
-  if (providerId === "deepgram" && params.request?.language?.trim()) {
-    delete query.detect_language;
+  const requestLanguage = params.request?.language?.trim();
+  if (providerId === "deepgram" && requestLanguage) {
+    if (requestLanguage !== "auto" || query.detect_language === false) {
+      delete query.detect_language;
+    }
     delete query.language;
     delete query.language_hint;
   }
