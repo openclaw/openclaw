@@ -41,14 +41,14 @@ const enLogin = {
       intro:
         "Run the command yourself on the computer running OpenClaw, or sign in instead. Never share the code: approving it gives this browser administrator access.",
       runOnGatewayHost: "Run on the computer running OpenClaw",
-      reconnecting: "Connection interrupted. Retrying with the same code…",
+      reconnecting: "Couldn’t check for approval. Retrying with the same code.",
       cancelling: "Withdrawing the request on the Gateway…",
       cancelled: "Pairing request withdrawn.",
       cancelFailed:
-        "Could not confirm cancellation. The request may still be approved. Retry cancellation.",
+        "Your pairing request might still be open or already approved. Choose Retry cancellation to try withdrawing it again.",
       retryCancel: "Retry cancellation",
       alreadyApproved:
-        "This browser was already approved. Cancel did not revoke its access. Choose Continue to connect.",
+        "The pairing request was already approved, so Cancel didn’t remove access. Choose Continue to connect.",
       continue: "Continue",
       getCode: "Get a code",
       starting: "Requesting a pairing code…",
@@ -57,9 +57,10 @@ const enLogin = {
       failure: {
         identityRequired:
           "This Gateway requires a verified identity. Use its normal identity-aware sign-in instead of browser code pairing.",
-        declined: "This request was declined on the Gateway host.",
-        expired: "This code expired. Pair this browser again for a new one.",
-        busy: "Too many pairing requests right now. Wait a few minutes and try again.",
+        declined:
+          "An OpenClaw administrator declined this pairing request. Check with them before choosing Retry.",
+        expired: "This pairing code no longer works. Choose Retry to request another one.",
+        busy: "Too many pairing requests right now. Wait before choosing Retry.",
         unavailable: "This Gateway could not start pairing. Reload the page and try again.",
         noIdentity:
           "This browser could not create its device key. Open this Gateway over HTTPS or localhost.",
