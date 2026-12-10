@@ -78,19 +78,53 @@ afterEach(async () => {
 });
 
 describe("context cache lifecycle", () => {
-  it("keeps inferred Antigravity windows out of other routes and below authored precedence", async () => {
-    const provider = "acp-antigravity";
-    const id = "gemini-4-neon";
-    const row = {
-      provider,
-      id,
-      contextWindow: 1_048_576,
-      contextWindowSource: "synthetic" as const,
+  it.each(["argon", "carbon", "hydrogen", "neon"])(
+    "resolves Antigravity Gemini-4-%s without config or a catalog row",
+    async (variant) => {
+      state.catalog = { entries: [] };
+      await context.ensureContextWindowCacheLoaded();
+      expectTokens(`Gemini-4-${variant}`, 1_048_576, {
+        provider: "ACP-Antigravity",
+        fallbackContextTokens: 200_000,
+        ...sync,
+      });
+    },
+  );
+
+  it("keeps synthetic windows route-local and below authored caps", async () => {
+    const provider = "ACP-Antigravity";
+    const id = "Gemini-4-Neon";
+    const synthetic = { contextWindow: 1_048_576, contextWindowSource: "synthetic" as const };
+    state.catalog = {
+      entries: [
+        { ...synthetic, provider, id },
+        { ...synthetic, provider: "fixture", id: "estimated-only" },
+      ],
     };
-    state.catalog = { entries: [row], staticEntries: [] };
     await context.ensureContextWindowCacheLoaded();
-    expectTokens(id, 200_000, { provider: "other", fallbackContextTokens: 200_000, ...sync });
-    expectTokens(id, 1_100_000, { provider, cfg: config(provider, id, 1_100_000), ...sync });
+    expectTokens(id, 1_048_576, { provider, ...sync });
+    const other = { provider: "other", fallbackContextTokens: 200_000, ...sync };
+    expectTokens(id, 200_000, other);
+    expectTokens("estimated-only", 200_000, other);
+    expectTokens("estimated-only", 1_048_576, { provider: "fixture", ...sync });
+    expectTokens(id, 1_100_000, {
+      provider,
+      cfg: config("acp-antigravity", "gemini-4-neon", 1_100_000),
+      ...sync,
+    });
+    expectTokens(id, 48_000, {
+      provider,
+      cfg: config("acp-antigravity", "gemini-4-neon", 1_048_576, 48_000),
+      ...sync,
+    });
+  });
+
+  it("uses a reported Antigravity catalog window ahead of the inferred limit", async () => {
+    const provider = "acp-antigravity";
+    const id = "gemini-4-carbon";
+    state.catalog = { entries: [discovered(id, 384_000, provider)] };
+    await context.ensureContextWindowCacheLoaded();
+    expectTokens("Gemini-4-Carbon", 384_000, { provider: "ACP-Antigravity", ...sync });
   });
 
   it("rehydrates configured entries after module reload without rereading config", async () => {

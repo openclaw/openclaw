@@ -3,7 +3,6 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveAcpModelMetadata } from "./acp-model-metadata.js";
 import {
   type ContextWindowCacheState,
   providerContextTokenCacheKey,
@@ -22,16 +21,14 @@ import {
   beginContextWindowCacheRefresh,
   CONTEXT_WINDOW_RUNTIME_STATE,
 } from "./context-runtime-state.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 
 const CONTEXT_PROJECTION_BATCH_SIZE = 512;
 
-type ContextWindowModelEntry = {
-  id: string;
-  provider?: string;
-  contextWindow?: number;
-  contextWindowSource?: "synthetic";
-  contextTokens?: number;
-};
+type ContextWindowModelEntry = Pick<
+  ModelCatalogEntry,
+  "id" | "contextWindow" | "contextWindowSource" | "contextTokens"
+> & { provider?: string };
 
 type ContextWindowCatalog = {
   entries: ContextWindowModelEntry[];
@@ -67,27 +64,28 @@ function applyDiscoveredContextWindow(
   cache: Map<string, number>,
   model: ContextWindowModelEntry,
 ): void {
-  if (
-    !model.id ||
-    (model.contextWindowSource === "synthetic" &&
-      model.contextTokens === undefined &&
-      resolveAcpModelMetadata(model.provider ?? "", model.id))
-  ) {
+  if (!model.id) {
     return;
   }
-  const discoveredContextTokens =
-    typeof model.contextTokens === "number"
-      ? Math.trunc(model.contextTokens)
-      : typeof model.contextWindow === "number"
-        ? Math.trunc(model.contextWindow)
-        : undefined;
-  const contextTokens =
-    resolveDiscoveredAnthropicFixedContextWindow(model) ?? discoveredContextTokens;
+  const provider = model.provider ? normalizeProviderId(model.provider) : "";
+  const window =
+    typeof model.contextWindow === "number" ? Math.trunc(model.contextWindow) : undefined;
+  const reported =
+    typeof model.contextTokens === "number" ? Math.trunc(model.contextTokens) : undefined;
+  if (model.contextWindowSource === "synthetic") {
+    if (provider && window !== undefined && window > 0) {
+      cacheMinimum(cache, providerContextTokenCacheKey(provider, model.id, "estimate"), window);
+    }
+    if (provider && reported !== undefined && reported > 0) {
+      cacheMinimum(cache, providerContextTokenCacheKey(provider, model.id), reported);
+    }
+    return;
+  }
+  const contextTokens = resolveDiscoveredAnthropicFixedContextWindow(model) ?? reported ?? window;
   if (!contextTokens || contextTokens <= 0) {
     return;
   }
 
-  const provider = model.provider ? normalizeProviderId(model.provider) : "";
   for (const key of contextModelKeys(model.id, provider || undefined)) {
     cacheMinimum(cache, key, contextTokens);
   }

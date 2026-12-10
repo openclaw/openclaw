@@ -378,11 +378,11 @@ export { sendReceipt };`,
               },
               {
                 provider,
-                id: "gemini-4-neon",
+                id: "Gemini-4-Neon",
                 name: "Gemini 4 Neon",
                 nativeRuntime: provider,
                 ...(agent === "antigravity"
-                  ? { contextWindow: 1_048_576, contextWindowSource: "synthetic", reasoning: true }
+                  ? { contextWindow: 1_048_576, contextWindowSource: "synthetic" }
                   : {}),
               },
             ],

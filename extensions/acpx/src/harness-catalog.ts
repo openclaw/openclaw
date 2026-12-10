@@ -17,12 +17,15 @@ export async function inspectNativeModelCatalog(
 ): Promise<ModelCatalogEntry[]> {
   const provider = `acp-${agent}`;
   const entriesFor = (models?: AcpRuntimeSessionModels): ModelCatalogEntry[] =>
-    (models?.availableModels ?? []).map(({ modelId: id, name }) =>
-      Object.assign(
-        { provider, id, name, nativeRuntime: provider },
-        resolveAcpModelMetadata(provider, id),
-      ),
-    );
+    (models?.availableModels ?? []).map(({ modelId: id, name }) => {
+      const entry: ModelCatalogEntry = { provider, id, name, nativeRuntime: provider };
+      const inferred = resolveAcpModelMetadata(provider, id);
+      if (inferred) {
+        entry.contextWindow = inferred.contextWindow;
+        entry.contextWindowSource = inferred.contextWindowSource;
+      }
+      return entry;
+    });
   if (agent !== "antigravity") {
     return entriesFor(await inspectAgentModels(options));
   }

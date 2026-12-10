@@ -14,7 +14,7 @@ import {
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveAcpModelMetadata } from "./acp-model-metadata.js";
+import { normalizeAcpGeminiModelId, resolveAcpModelMetadata } from "./acp-model-metadata.js";
 import {
   lookupCachedContextTokens as lookupContextTokens,
   lookupCachedContextWindow as lookupContextWindow,
@@ -86,8 +86,12 @@ function resolveConfiguredProviderModel(
 ): ConfigModelEntry | undefined {
   const providerConfig = resolveMergedModelProviderConfig(cfg, provider);
   const bareModel = stripSelfProviderModelPrefix(provider, model);
-  const findModel = createConfiguredProviderModelResolver(providerConfig, provider, (id) =>
-    normalizeConfiguredProviderCatalogModelId(provider, id),
+  const findModel = createConfiguredProviderModelResolver(
+    providerConfig,
+    provider,
+    (id) =>
+      normalizeAcpGeminiModelId(provider, id) ??
+      normalizeConfiguredProviderCatalogModelId(provider, id),
   );
   return findModel(model) ?? (bareModel === model ? undefined : findModel(bareModel));
 }
@@ -287,7 +291,11 @@ export function resolveModelContextTokenProjectionFromCache(
       };
     }
     const routeWindow =
-      configuredContextWindow ?? resolveAcpModelMetadata(ref.provider, ref.model)?.contextWindow;
+      configuredContextWindow ??
+      resolveAcpModelMetadata(ref.provider, ref.model)?.contextWindow ??
+      (params.allowCacheLookup === false
+        ? undefined
+        : lookupContextTokens(providerContextTokenCacheKey(ref.provider, ref.model, "estimate")));
     if (routeWindow !== undefined) {
       return { contextTokens: routeWindow, authoredContextTokens };
     }
