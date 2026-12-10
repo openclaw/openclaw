@@ -235,6 +235,11 @@ async function createGatewayKernelWithSdkHost(
     if (bootstrap.cfgAtStart.gateway?.tls?.enabled && !runtime.gatewayTls.enabled) {
       throw new Error(runtime.gatewayTls.error ?? "gateway tls: failed to enable");
     }
+    if (runtime.gatewayTls.enabled && !runtime.gatewayTls.permitsServerAuth) {
+      throw new Error(
+        "gateway tls: certificate chain extended key usage does not allow TLS server authentication",
+      );
+    }
     const coreRuntime = await runtime.startupTrace.measure("gateway.core-runtime", () =>
       startGatewayCoreRuntime({
         lifecycleRuntime: preparedLifecycleRuntime,
