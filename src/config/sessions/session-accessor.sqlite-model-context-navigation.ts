@@ -29,7 +29,7 @@ import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 
-export function readCompactedModelContextPageSequences(
+function readCompactedModelContextPageSequences(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   prefixLength: number,
