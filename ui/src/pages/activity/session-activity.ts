@@ -21,28 +21,45 @@ import type { createSessionRowProvenance } from "../../lib/sessions/session-row-
 import type { CurrentWorkChange } from "./current-work.ts";
 
 export const ACTIVITY_TIME_FILTERS = ["24h", "7d", "30d", "all"] as const;
+export const PROFILE_TIME_FILTERS = ["7d", "15d", "30d", "90d"] as const;
 /** Phone layouts rearrange controls and rows; matches the settings control sizing breakpoint. */
 export const ACTIVITY_PHONE_QUERY = "(max-width: 640px)";
-export type ActivityTimeFilter = (typeof ACTIVITY_TIME_FILTERS)[number];
+export type ActivityTimeFilter =
+  | (typeof ACTIVITY_TIME_FILTERS)[number]
+  | (typeof PROFILE_TIME_FILTERS)[number];
 
 export const TIME_LABELS: Record<ActivityTimeFilter, string> = {
   "24h": "activityFeed.time24h",
   "7d": "activityFeed.time7d",
+  "15d": "activityFeed.time15d",
   "30d": "activityFeed.time30d",
+  "90d": "activityFeed.time90d",
   all: "activityFeed.timeAll",
 };
 
+/** Days covered by a day-based period; 24h and all are not day-based. */
+export function timeFilterDays(time: ActivityTimeFilter): number | null {
+  return time === "24h" || time === "all" ? null : Number.parseInt(time, 10);
+}
+
 export type SessionActivityFilters = ReturnType<typeof parseSessionActivityFilters>;
 
-const DEFAULT_ACTIVITY_TIME_FILTER: ActivityTimeFilter = "7d";
+function defaultTimeFilter(personId: string | null): ActivityTimeFilter {
+  return personId ? "30d" : "7d";
+}
 
 export function parseSessionActivityFilters(search: string, pathPersonId?: string | null) {
   const params = new URLSearchParams(search);
   const rawTime = params.get("time");
+  const personId =
+    pathPersonId ?? normalizeOptionalString(params.get(ACTIVITY_PERSON_PARAM)) ?? null;
+  const choices: readonly ActivityTimeFilter[] = personId
+    ? PROFILE_TIME_FILTERS
+    : ACTIVITY_TIME_FILTERS;
   return {
-    personId: pathPersonId ?? normalizeOptionalString(params.get(ACTIVITY_PERSON_PARAM)) ?? null,
+    personId,
     query: params.get("q")?.trim() ?? "",
-    time: ACTIVITY_TIME_FILTERS.find((time) => time === rawTime) ?? DEFAULT_ACTIVITY_TIME_FILTER,
+    time: choices.find((time) => time === rawTime) ?? defaultTimeFilter(personId),
   };
 }
 
@@ -52,7 +69,7 @@ export function sessionActivityLocation(
   personLabel?: string,
 ): { pathname: string; search: string } {
   const params = new URLSearchParams();
-  if (filters.time !== DEFAULT_ACTIVITY_TIME_FILTER) {
+  if (filters.time !== defaultTimeFilter(filters.personId)) {
     params.set("time", filters.time);
   }
   if (filters.query) {
@@ -236,12 +253,4 @@ export function projectSessionActivity(result: SessionsListResult | undefined) {
     sessions: visible,
     timeCount: result ? (result.peopleSessionCount ?? visible.length) : undefined,
   };
-}
-
-export function resolveViewingNow(
-  identity: PresenceViewer,
-  rows: readonly GatewaySessionRow[],
-): readonly GatewaySessionRow[] {
-  const watched = new Set(identity.watchedSessions);
-  return rows.filter((row) => watched.has(row.key)).toSorted(compareSessionActivity);
 }

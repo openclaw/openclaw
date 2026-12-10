@@ -27,6 +27,7 @@ import {
   reconcileSessionActivity,
   reconcileSessionActivityRead,
   sessionActivityLocation,
+  timeFilterDays,
   type SessionActivityFilters,
 } from "./session-activity.ts";
 
@@ -442,7 +443,9 @@ export function createSessionActivity(notify: () => void) {
     }
     const now = new Date();
     const boundaries =
-      filters === "current" ? undefined : activityPulseBoundaries(filters.time, now.getTime());
+      filters === "current" || filters.personId
+        ? undefined
+        : activityPulseBoundaries(filters.time, now.getTime());
     clearTimeout(bucketRollover);
     bucketRollover = undefined;
     const request = {
@@ -458,7 +461,7 @@ export function createSessionActivity(notify: () => void) {
         ? { activeOnly: true }
         : {
             includePeople: true,
-            activityPulseBoundaries: boundaries,
+            ...(boundaries ? { activityPulseBoundaries: boundaries } : {}),
             excludeSubagents: true,
             excludeSystem: true,
             includeActivitySummary: true,
@@ -467,10 +470,7 @@ export function createSessionActivity(notify: () => void) {
             ...(filters.query ? { search: filters.query } : {}),
             ...(filters.time === "all"
               ? {}
-              : {
-                  activeMinutes:
-                    filters.time === "24h" ? 1440 : filters.time === "7d" ? 10080 : 43200,
-                }),
+              : { activeMinutes: (timeFilterDays(filters.time) ?? 1) * 1440 }),
           }),
     } as const;
     const queryKey = JSON.stringify(request);

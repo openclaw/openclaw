@@ -11,24 +11,19 @@ import {
   Show,
 } from "solid-js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import { IpLocation } from "../../components/ip-location.tsx";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { Icon } from "../../components/solid/icon.tsx";
-import { SettingsStatus, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
+import { SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import "../../components/solid/viewer-facepile.tsx";
-import { formatTimeAgo } from "../../lib/format.ts";
-import { projectPresenceConnections } from "../../lib/presence-connections.ts";
-import {
-  presenceViewerActivity,
-  presenceActivityLabel,
-  presenceViewerLabel,
-  type PresenceViewer,
-} from "../../lib/presence-users.ts";
+import { presenceViewerLabel, type PresenceViewer } from "../../lib/presence-users.ts";
+import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, getLocale, t } from "../../lib/reactive/i18n.ts";
 import { createKeyedListMotion } from "../../lib/reactive/keyed-list-motion.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
+import { PeriodMenu, PersonProfileHeader, PersonUsageBlock, personHue } from "./person-profile.tsx";
 import { PeopleControl } from "./session-activity-people.tsx";
 import { renderSessionActivityPulse as SessionActivityPulse } from "./session-activity-pulse.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
@@ -36,7 +31,6 @@ import {
   ACTIVITY_TIME_FILTERS,
   TIME_LABELS,
   projectSessionActivity,
-  resolveViewingNow,
   type SessionActivityFilters,
 } from "./session-activity.ts";
 
@@ -85,6 +79,7 @@ function DaySessions(props: {
   view: SessionActivityViewProps;
   scope: string;
   day: ReturnType<typeof projectSessionActivity>["days"][number];
+  viewing?: ReadonlySet<string>;
 }) {
   // GatewaySessionRow.hasAutomation records the enabled cron job binding; titles and keys do not.
   const automation = createMemo(() =>
@@ -112,6 +107,8 @@ function DaySessions(props: {
               elementRef={motion.row}
               onSummaryRetry={props.view.onSummaryRetry}
               presentationRevision={props.view.presentationRevision}
+              viewing={props.viewing?.has(row().key)}
+              openOnRowClick={Boolean(props.view.filters.personId)}
             />
           )}
         </For>
@@ -154,117 +151,6 @@ function DaySessions(props: {
   );
 }
 
-function IdentityHeader(props: {
-  identity: PresenceViewer;
-  rows: readonly GatewaySessionRow[];
-  presentationRevision?: number;
-}) {
-  const entries = createMemo(() => props.identity.entries ?? []);
-  const online = () => entries().length > 0;
-  const activity = createMemo(() => {
-    void props.presentationRevision;
-    return presenceViewerActivity(props.identity);
-  });
-  const status = () => {
-    getLocale();
-    return online() ? presenceActivityLabel(activity()) : t("activityFeed.offline");
-  };
-  const connections = createMemo(() => {
-    getLocale();
-    return projectPresenceConnections(entries());
-  });
-  const viewing = createMemo(() => resolveViewingNow(props.identity, props.rows));
-  return (
-    <section class="activity-feed__identity" data-activity-identity={props.identity.id}>
-      <div class="activity-feed__identity-main">
-        <openclaw-viewer-avatar
-          prop:identity={{ type: "profile", id: props.identity.id }}
-          prop:user={props.identity}
-          prop:markAsViewer={false}
-          variant="profile"
-        />
-        <div class="activity-feed__identity-copy">
-          <h2>{presenceViewerLabel(props.identity)}</h2>
-          {props.identity.email ? <p>{props.identity.email}</p> : undefined}
-        </div>
-        <SettingsStatus
-          kind={
-            online() && activity() !== "unknown" ? (activity() === "idle" ? "warn" : "ok") : "muted"
-          }
-          label={status()}
-        />
-      </div>
-      {connections().descriptions.length ? (
-        <div class="activity-feed__connection-summary">
-          <For each={connections().descriptions}>{(description) => <span>{description}</span>}</For>
-        </div>
-      ) : undefined}
-      <div class="activity-feed__viewing">
-        <h3>{t("activityFeed.viewingNow")}</h3>
-        {viewing().length > 0 ? (
-          <div class="activity-feed__viewing-list">
-            <For each={viewing()} keyed={(row) => row.key}>
-              {(row) => (
-                <SessionLinkView row={row()} presentationRevision={props.presentationRevision} />
-              )}
-            </For>
-          </div>
-        ) : (
-          <p class="activity-feed__empty-note">{t("activityFeed.notViewing")}</p>
-        )}
-      </div>
-      {entries().length ? (
-        <details class="activity-feed__connection-details">
-          <summary>
-            {t("activityFeed.connectionDetails", { count: String(entries().length) })}
-          </summary>
-          <div class="activity-feed__connections">
-            <For each={connections().groups} keyed={false}>
-              {(group) => (
-                <div class="activity-feed__connection">
-                  <strong>
-                    {group().description ||
-                      group().entry.host ||
-                      t("activityFeed.unknownConnection")}
-                  </strong>
-                  <span>
-                    {t(
-                      group().count === 1
-                        ? "activityFeed.connectionOne"
-                        : "activityFeed.connectionMany",
-                      { count: String(group().count) },
-                    )}
-                  </span>
-                  <span>
-                    {[
-                      group().entry.host,
-                      group().entry.platform,
-                      group().entry.ip,
-                      group().entry.timeZone,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                  {group().entry.ip ? <IpLocation ip={group().entry.ip} /> : undefined}
-                  {group().entry.lastInputSeconds !== undefined ? (
-                    <span>
-                      {t("activityFeed.lastInput", {
-                        time: formatTimeAgo(group().entry.lastInputSeconds! * 1000, {
-                          suffix: false,
-                        }),
-                      })}
-                    </span>
-                  ) : undefined}
-                </div>
-              )}
-            </For>
-          </div>
-        </details>
-      ) : undefined}
-    </section>
-  );
-}
-
 function renderActivityLoading() {
   return (
     <section class="activity-feed__loading" aria-busy="true">
@@ -298,6 +184,19 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   // Keep accepted rows and scope changes live while their next read settles.
   const read = createDeferred(() => request()?.promise);
   const projection = createMemo(() => projectSessionActivity(props.result));
+  // A person's profile lists what is running, then everything else, without day headings.
+  const groups = createMemo(() => {
+    const current = projection();
+    if (!props.filters.personId) {
+      return current.days;
+    }
+    const running = current.sessions.filter((row) => row.hasActiveRun === true);
+    const recent = current.sessions.filter((row) => row.hasActiveRun !== true);
+    return [
+      { key: "running", timestamp: null, sessions: running },
+      { key: "recent", timestamp: null, sessions: recent },
+    ].filter((group) => group.sessions.length > 0);
+  });
   const scope = createMemo(() =>
     JSON.stringify([props.filters.personId, props.filters.query, props.filters.time]),
   );
@@ -334,13 +233,14 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   const list = createMemo<ReadingList>((previous) => {
     const query = scope();
     const current = projection();
+    groups();
     if (
       readingScope() !== query ||
       previous?.scope !== query ||
       !previous.days.length ||
       !props.result
     ) {
-      return { scope: query, days: current.days };
+      return { scope: query, days: groups() };
     }
     // Hold placement, not row data or membership. A removed or filtered-out row
     // must never persist just because the reader is away from the top.
@@ -404,64 +304,131 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       </>
     );
   }
+  const context = useApplication();
+  const viewing = createMemo(() => new Set(identity()?.watchedSessions ?? []));
+  const profileHue = createMemo(() => {
+    const person = identity();
+    return person ? personHue(person) : undefined;
+  });
+  const searchInput = (placeholder: string) => (
+    <label class="data-table-search activity-feed__search">
+      <Icon name="search" />
+      <input
+        type="search"
+        aria-label={placeholder}
+        value={props.searchInputValue}
+        placeholder={placeholder}
+        onInput={(event) => changeFilters({ query: event.currentTarget.value })}
+      />
+    </label>
+  );
+  const feedbackRegion = () => (
+    <Loading on={request()} fallback={feedback(undefined, true)}>
+      <Errored
+        fallback={(error) => {
+          const failure = error();
+          return feedback(formatUiError(failure), false);
+        }}
+      >
+        {(latest(read), feedback(props.error, props.loading || isPending(read)))}
+      </Errored>
+    </Loading>
+  );
+  const loadingRegion = () => (
+    <Errored fallback={() => null}>
+      <Loading on={request()} fallback={!props.result ? renderActivityLoading() : undefined}>
+        {
+          (latest(read),
+          (props.loading || isPending(read)) && !props.result ? renderActivityLoading() : undefined)
+        }
+      </Loading>
+    </Errored>
+  );
+  const sessionList = () => (
+    <>
+      {list().days.length > 0 ? (
+        <For each={list().days} keyed={(day) => day.key}>
+          {(day) => (
+            <section class="activity-feed__day">
+              <h3 class="settings-section__heading">
+                {props.filters.personId
+                  ? t(
+                      day().key === "running"
+                        ? "activity.profile.running"
+                        : "activity.profile.recent",
+                    )
+                  : dayLabel(day().timestamp)}
+              </h3>
+              <DaySessions view={props} scope={scope()} day={day()} viewing={viewing()} />
+            </section>
+          )}
+        </For>
+      ) : (
+        <section class="activity-feed__empty" role="status">
+          {t("activityFeed.noSessions")}
+        </section>
+      )}
+      {projection().matchedCount > shownCount() ? (
+        <p class="activity-feed__footer">
+          {t("activityFeed.showing", {
+            shown: String(shownCount()),
+            total: String(projection().matchedCount),
+          })}
+        </p>
+      ) : undefined}
+    </>
+  );
   return (
-    <div class="activity-feed">
-      <div class="activity-feed__toolbar">
-        <label class="data-table-search activity-feed__search">
-          <Icon name="search" />
-          <input
-            type="search"
-            aria-label={t("activityFeed.searchPlaceholder")}
-            value={props.searchInputValue}
-            placeholder={t("activityFeed.searchPlaceholder")}
-            onInput={(event) => changeFilters({ query: event.currentTarget.value })}
+    <div class={["activity-feed", { "activity-feed--profile": Boolean(props.filters.personId) }]}>
+      <Show when={!props.filters.personId}>
+        <div class="activity-feed__toolbar">
+          {searchInput(t("activityFeed.searchPlaceholder"))}
+          <SettingsSegmented
+            mode="buttons"
+            class="activity-feed__time-filter"
+            value={props.filters.time}
+            ariaLabel={t("activityFeed.time")}
+            options={ACTIVITY_TIME_FILTERS.map((time) => ({
+              value: time,
+              label: t(TIME_LABELS[time]),
+              ariaLabel: t(TIME_LABELS[time]),
+              compactLabel: time === "all" ? t(TIME_LABELS[time]) : time,
+            }))}
+            onChange={selectTime}
+            onReselect={selectTime}
           />
-        </label>
-        <SettingsSegmented
-          mode="buttons"
-          class="activity-feed__time-filter"
-          value={props.filters.time}
-          ariaLabel={t("activityFeed.time")}
-          options={ACTIVITY_TIME_FILTERS.map((time) => ({
-            value: time,
-            label: t(TIME_LABELS[time]),
-            ariaLabel: t(TIME_LABELS[time]),
-            compactLabel: time === "all" ? t(TIME_LABELS[time]) : time,
-          }))}
-          onChange={selectTime}
-          onReselect={selectTime}
-        />
-        <PeopleControl
-          view={props}
-          onPersonChange={(personId) => changeFilters({ personId })}
-          people={people()}
-          selectedPerson={selectedPerson()}
-          totalSessions={projection().timeCount}
-        />
-      </div>
-      <div class="activity-feed__feedback">
-        <Loading on={request()} fallback={feedback(undefined, true)}>
-          <Errored
-            fallback={(error) => {
-              const failure = error();
-              return feedback(formatUiError(failure), false);
-            }}
-          >
-            {(latest(read), feedback(props.error, props.loading || isPending(read)))}
-          </Errored>
-        </Loading>
-      </div>
-      <div class="activity-feed__main" ref={(element) => (main = element)}>
-        <Errored fallback={() => null}>
-          <Loading on={request()} fallback={!props.result ? renderActivityLoading() : undefined}>
-            {
-              (latest(read),
-              (props.loading || isPending(read)) && !props.result
-                ? renderActivityLoading()
-                : undefined)
-            }
-          </Loading>
-        </Errored>
+          <PeopleControl
+            view={props}
+            onPersonChange={(personId) => changeFilters({ personId })}
+            people={people()}
+            selectedPerson={selectedPerson()}
+            totalSessions={projection().timeCount}
+          />
+        </div>
+        <div class="activity-feed__feedback">{feedbackRegion()}</div>
+      </Show>
+      <div
+        class={["activity-feed__main", { "activity-profile": Boolean(props.filters.personId) }]}
+        ref={(element) => (main = element)}
+        style={
+          profileHue() === undefined
+            ? undefined
+            : { "--activity-profile-hue": String(profileHue()) }
+        }
+      >
+        <Show when={props.filters.personId}>
+          <div class="activity-profile__wash" aria-hidden="true" />
+          <nav class="activity-profile__crumb" aria-label={t("activity.profile.breadcrumb")}>
+            <a href={pathForRoute("activity", context.basePath)}>
+              <Icon name="chevronLeft" />
+              {t("activity.profile.back")}
+            </a>
+          </nav>
+        </Show>
+        {loadingRegion()}
+        <Show when={props.filters.personId && !props.result}>
+          <div class="activity-profile__feedback">{feedbackRegion()}</div>
+        </Show>
         {props.result?.activityPulse ? (
           <SessionActivityPulse
             pulse={props.result.activityPulse}
@@ -471,48 +438,36 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
         ) : undefined}
         {props.result && props.filters.personId ? (
           identity() ? (
-            <For each={identity() ? [identity()!] : []} keyed={(person) => person.id}>
+            <For each={[identity()!]} keyed={(person) => person.id}>
               {(person) => (
-                <IdentityHeader
-                  identity={person()}
-                  rows={projection().sessions}
-                  presentationRevision={props.presentationRevision}
-                />
+                <>
+                  <PersonProfileHeader
+                    person={person()}
+                    presentationRevision={props.presentationRevision}
+                  />
+                  <PersonUsageBlock
+                    person={person()}
+                    time={props.filters.time}
+                    hue={profileHue() ?? 0}
+                  />
+                  <div class="activity-profile__toolbar">
+                    {searchInput(
+                      t("activity.profile.search", { name: presenceViewerLabel(person()) }),
+                    )}
+                    <div class="activity-profile__feedback">{feedbackRegion()}</div>
+                    <PeriodMenu time={props.filters.time} onChange={selectTime} />
+                  </div>
+                </>
               )}
             </For>
           ) : (
             <section class="activity-feed__not-found" role="status">
               <h2>{t("activityFeed.notFoundTitle")}</h2>
-              <p>{t("activityFeed.notFoundDescription")}</p>
+              <p>{t("activity.profile.notFound")}</p>
             </section>
           )
         ) : undefined}
-        {props.result && (!props.filters.personId || identity()) ? (
-          <>
-            {list().days.length > 0 ? (
-              <For each={list().days} keyed={(day) => day.key}>
-                {(day) => (
-                  <section class="activity-feed__day">
-                    <h3 class="settings-section__heading">{dayLabel(day().timestamp)}</h3>
-                    <DaySessions view={props} scope={scope()} day={day()} />
-                  </section>
-                )}
-              </For>
-            ) : (
-              <section class="activity-feed__empty" role="status">
-                {t("activityFeed.noSessions")}
-              </section>
-            )}
-            {projection().matchedCount > shownCount() ? (
-              <p class="activity-feed__footer">
-                {t("activityFeed.showing", {
-                  shown: String(shownCount()),
-                  total: String(projection().matchedCount),
-                })}
-              </p>
-            ) : undefined}
-          </>
-        ) : undefined}
+        {props.result && (!props.filters.personId || identity()) ? sessionList() : undefined}
       </div>
     </div>
   );

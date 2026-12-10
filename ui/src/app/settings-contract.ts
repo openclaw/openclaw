@@ -220,6 +220,7 @@ export type UiSettings = {
   chatWorkspaceDock?: ChatWorkspaceDock; // Session workspace rail dock edge (default "right")
   boardSessionViews?: BoardSessionViews; // Per-device active dashboard tab and dock state
   dashboardsDisplay?: DashboardsDisplay; // Dashboards gallery view, ordering and grouping
+  activityProfileUsageCollapsed?: boolean; // Usage block on every Activity person profile
   sessionFilesDisplay?: SessionFilesDisplay; // Files panel session files view and ordering
   sidebarSessionLayouts?: SidebarSessionLayouts; // Sidebar columns and widths per session
   sidebarSessionActivePanels?: SidebarSessionActivePanels; // Collapsed active panel per session

@@ -19,9 +19,9 @@ export function activityPulseBucketStart(
 }
 
 export function activityPulseBoundaries(time: ActivityTimeFilter, now: number): number[] {
-  if (time === "7d" || time === "30d") {
+  if (time !== "24h" && time !== "all") {
     // The elapsed cutoff can fall on a different local date across a DST change.
-    const days = time === "7d" ? 7 : 30;
+    const days = Number.parseInt(time, 10);
     const cutoff = now - days * 86_400_000;
     let edge = activityPulseBucketStart(time, cutoff, 0);
     const boundaries = [edge];

@@ -4,6 +4,7 @@ import { createMemo, Show } from "solid-js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { AgentRowChip } from "../../components/agent-row-chip.tsx";
+import { Icon } from "../../components/solid/icon.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import "../../components/solid/viewer-facepile.tsx";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
@@ -42,6 +43,10 @@ export function SessionLinkView(props: {
   row: GatewaySessionRow;
   onSummaryRetry?: (row: GatewaySessionRow) => void;
   presentationRevision?: number;
+  /** The profile's person has this session open right now. */
+  viewing?: boolean;
+  /** The whole row opens the session, not only its title line. */
+  openOnRowClick?: boolean;
 }) {
   const context = useApplication();
   const phone = createMediaQuery(ACTIVITY_PHONE_QUERY);
@@ -150,6 +155,14 @@ export function SessionLinkView(props: {
     ) : undefined;
   const ChannelScope = () =>
     scope() ? <span class="activity-feed__session-scope">{scope()}</span> : undefined;
+  const Viewing = () => (
+    <Show when={props.viewing}>
+      <span class="activity-feed__session-viewing">
+        <Icon name="eye" />
+        {t("activity.profile.viewing")}
+      </span>
+    </Show>
+  );
   const InspectRun = () => (
     <Show when={activeObserverRunId()}>
       {(runId) => (
@@ -169,6 +182,20 @@ export function SessionLinkView(props: {
         "activity-feed__session-row",
         { "activity-feed__session-row--link": Boolean(target()) },
       ]}
+      onClick={(event: MouseEvent) => {
+        const destination = target();
+        const origin = event.target instanceof Element ? event.target : null;
+        if (
+          !props.openOnRowClick ||
+          !destination ||
+          origin?.closest("a, button") ||
+          !document.getSelection()?.isCollapsed ||
+          !shouldHandleNavigationClick(event)
+        ) {
+          return;
+        }
+        context.navigate(face(), destination.options);
+      }}
     >
       <SessionLink
         class="activity-feed__session"
@@ -220,6 +247,7 @@ export function SessionLinkView(props: {
                 ) : undefined}
                 <AgentScope />
                 <ChannelScope />
+                <Viewing />
                 {activityAt() > 0 ? (
                   <span class="activity-feed__session-time">{relativeTime()}</span>
                 ) : undefined}
@@ -236,6 +264,7 @@ export function SessionLinkView(props: {
               ) : undefined}
               <AgentScope />
               <ChannelScope />
+              <Viewing />
             </span>
           )}
         </span>

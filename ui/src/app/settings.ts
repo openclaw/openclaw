@@ -459,6 +459,7 @@ export function loadUiPreferences(
       chatWorkspaceDock: normalizeChatWorkspaceDock(parsed.chatWorkspaceDock),
       boardSessionViews: normalizeBoardSessionViews(parsed.boardSessionViews),
       dashboardsDisplay: normalizeDashboardsDisplay(parsed.dashboardsDisplay),
+      activityProfileUsageCollapsed: parsed.activityProfileUsageCollapsed === true || undefined,
       sessionFilesDisplay: normalizeSessionFilesDisplay(parsed.sessionFilesDisplay),
       sidebarSessionLayouts: normalizeSidebarSessionLayouts(parsed.sidebarSessionLayouts),
       sidebarSessionActivePanels: normalizeSidebarSessionActivePanels(
@@ -625,6 +626,7 @@ export function saveSettings(
         ? next.boardSessionViews
         : undefined,
     dashboardsDisplay: normalizeDashboardsDisplay(next.dashboardsDisplay),
+    activityProfileUsageCollapsed: next.activityProfileUsageCollapsed === true || undefined,
     sessionFilesDisplay: normalizeSessionFilesDisplay(next.sessionFilesDisplay),
     sidebarSessionLayouts:
       next.sidebarSessionLayouts && Object.keys(next.sidebarSessionLayouts).length > 0

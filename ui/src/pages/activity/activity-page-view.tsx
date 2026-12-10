@@ -8,6 +8,7 @@ import "../../styles/identity-avatar.css";
 import "../../styles/agent-row-chip.css";
 import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { HubTabs } from "../../components/solid/hub-tabs.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -57,6 +58,8 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
     return current?.mode === "run" ? current : undefined;
   });
   const pending = () => !state().routeData || !state().routeLocation;
+  // A person's profile is a detail page: its own back link replaces the hub header and tabs.
+  const profile = () => Boolean(sessionRoute()?.filters.personId);
   const presence = () => projectPresencePayload(state().presencePayload).users;
   const sessionHost = () => ({
     agentsList: pageProps.page.agents.read().agentsList,
@@ -76,13 +79,18 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
   });
   return (
     <Show when={Boolean(route() && location())} fallback={<LoadingState />}>
-      <HubPageHeader
-        active="activity"
-        wide
-        docsUrl="https://docs.openclaw.ai/web/control-ui/settings#activity-tab"
-      />
+      <Show
+        when={!profile()}
+        fallback={<ShellLayoutBoundary traits={{ hubHeader: true }}>{null}</ShellLayoutBoundary>}
+      >
+        <HubPageHeader
+          active="activity"
+          wide
+          docsUrl="https://docs.openclaw.ai/web/control-ui/settings#activity-tab"
+        />
+      </Show>
       <SettingsWorkspace fillHeight>
-        <Show when={route()?.mode !== "run"}>
+        <Show when={route()?.mode !== "run" && !profile()}>
           <HubTabs
             {...{
               id: "activity-mode",
@@ -104,9 +112,9 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
         </Show>
         <div
           id="activity-mode-panel"
-          role={route()?.mode === "run" ? undefined : "tabpanel"}
+          role={route()?.mode === "run" || profile() ? undefined : "tabpanel"}
           aria-labelledby={
-            route()?.mode === "run" ? undefined : `activity-mode-tab-${route()?.mode}`
+            route()?.mode === "run" || profile() ? undefined : `activity-mode-tab-${route()?.mode}`
           }
         >
           <Switch>

@@ -81,9 +81,7 @@ a.activity-current-work__row:hover {
 
 .activity-current-work__title,
 .activity-current-work__agent,
-.activity-feed__session-scope,
-.activity-feed__identity-copy h2,
-.activity-feed__identity-copy p {
+.activity-feed__session-scope {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -296,8 +294,6 @@ a.activity-current-work__row:hover {
   padding: var(--space-5) var(--activity-inset);
 }
 
-.activity-feed__identity h2,
-.activity-feed__identity h3,
 .activity-feed__not-found h2 {
   margin: 0;
   color: var(--text-strong);
@@ -452,8 +448,7 @@ a.activity-current-work__row:hover {
   margin: 0 0 var(--space-2);
 }
 
-.activity-feed__sessions,
-.activity-feed__viewing-list {
+.activity-feed__sessions {
   overflow: hidden;
   background: var(--card);
   border: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
@@ -767,74 +762,10 @@ a.activity-current-work__row:hover {
   max-width: 140px;
 }
 
-.activity-feed__identity {
-  padding: var(--space-4);
-  margin-bottom: var(--space-6);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--bg-elevated) 54%, transparent);
-}
-
-.activity-feed__identity-main {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.activity-feed__identity-main .viewer-avatar--profile {
-  width: 44px;
-  height: 44px;
-  flex: none;
-}
-
-.activity-feed__identity-copy {
-  flex: 1;
-  min-width: 0;
-}
-
-.activity-feed__identity-copy h2 {
-  font-size: var(--control-ui-text-lg);
-}
-
-.activity-feed__identity-copy p,
-.activity-feed__empty-note,
 .activity-feed__not-found p {
   margin: 3px 0 0;
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
-}
-
-.activity-feed__connection-summary,
-.activity-feed__connections {
-  display: grid;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
-  color: var(--muted);
-  font-size: var(--control-ui-text-sm);
-  overflow-wrap: anywhere;
-}
-
-.activity-feed__connection-details {
-  margin-top: var(--space-4);
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: var(--control-ui-text-sm);
-}
-
-.activity-feed__connection-details summary {
-  padding-block: var(--space-3);
-  min-height: 44px;
-}
-
-.activity-feed__connection {
-  display: grid;
-  gap: var(--space-1);
-  padding-bottom: var(--space-2);
-}
-
-.activity-feed__connection strong {
-  color: var(--text);
-  font-weight: 600;
 }
 
 .activity-feed__device-location {
@@ -862,15 +793,6 @@ a.activity-current-work__row:hover {
 .activity-feed__device-attribution:hover,
 .activity-feed__device-attribution:focus-visible {
   color: var(--text);
-}
-
-.activity-feed__viewing {
-  margin-top: var(--space-4);
-}
-
-.activity-feed__viewing h3 {
-  margin-bottom: var(--space-2);
-  font-size: var(--control-ui-text-sm);
 }
 
 .activity-feed__empty,
@@ -1109,5 +1031,740 @@ a.activity-current-work__row:hover {
     opacity: 1;
     pointer-events: auto;
     translate: none;
+  }
+}
+
+/* Person profile: a detail page whose header, usage and list scroll together.
+   It starts at the top of the content area so the wash reaches the edge. */
+.activity-feed--profile {
+  margin-top: calc(-1 * var(--space-4));
+}
+
+.activity-feed__main.activity-profile {
+  --activity-profile-color: hsl(var(--activity-profile-hue, 0) 62% 68%);
+
+  position: relative;
+  padding-top: var(--space-4);
+}
+
+:root[data-theme-mode="light"] .activity-profile {
+  --activity-profile-color: hsl(var(--activity-profile-hue, 0) 52% 42%);
+}
+
+.activity-profile > :not(.activity-profile__wash) {
+  position: relative;
+  max-width: 840px;
+}
+
+/* The person's color washes the top of the page and fades into it. */
+.activity-profile__wash {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 300px;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      90% 120% at 18% 0%,
+      hsl(var(--activity-profile-hue, 0) 52% 62% / 0.28),
+      transparent 72%
+    ),
+    linear-gradient(180deg, hsl(var(--activity-profile-hue, 0) 44% 52% / 0.16), transparent 86%);
+  mask-image: linear-gradient(180deg, rgb(0 0 0) 30%, transparent);
+}
+
+:root[data-theme-mode="light"] .activity-profile__wash {
+  background:
+    radial-gradient(
+      90% 120% at 18% 0%,
+      hsl(var(--activity-profile-hue, 0) 58% 80% / 0.5),
+      transparent 72%
+    ),
+    linear-gradient(180deg, hsl(var(--activity-profile-hue, 0) 50% 84% / 0.4), transparent 86%);
+}
+
+.activity-profile__crumb a,
+.activity-profile__manage {
+  text-decoration: none;
+}
+
+.activity-profile__crumb a {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  margin-left: -6px;
+  padding: 0 10px 0 4px;
+  border-radius: var(--radius-md);
+  color: var(--muted-strong);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.activity-profile__crumb a:hover,
+.activity-profile__crumb a:focus-visible {
+  color: var(--text-strong);
+}
+
+.activity-profile__crumb svg {
+  width: 16px;
+  height: 16px;
+}
+
+.activity-profile__header {
+  display: flex;
+  align-items: flex-end;
+  gap: 20px;
+  margin-top: 30px;
+}
+
+.activity-profile__avatar {
+  display: block;
+  flex: none;
+  width: 88px;
+  height: 88px;
+}
+
+.activity-profile__avatar .viewer-avatar--profile {
+  width: 100%;
+  height: 100%;
+  font-size: 35px;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--activity-profile-color) 22%, var(--bg));
+  outline: 1px solid rgb(0 0 0 / 12%);
+  outline-offset: -1px;
+}
+
+.activity-profile__identity {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: 6px;
+}
+
+.activity-profile__name-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.activity-profile__name {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 38px;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.activity-profile__role {
+  position: relative;
+  top: -4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  margin-left: 10px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-strong) 11%, transparent);
+  color: var(--muted-strong);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.01em;
+  text-transform: capitalize;
+  vertical-align: middle;
+}
+
+.activity-profile__role svg {
+  width: 12px;
+  height: 12px;
+  margin-left: -1px;
+}
+
+.activity-profile__manage {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  margin: 3px -10px 0 0;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  color: var(--muted-strong);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.activity-profile__manage:hover,
+.activity-profile__manage:focus-visible {
+  color: var(--text-strong);
+}
+
+.activity-profile__manage svg {
+  width: 16px;
+  height: 16px;
+}
+
+.activity-profile__presence,
+.activity-profile__presence-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 16px;
+}
+
+.activity-profile__presence-trigger {
+  width: fit-content;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: default;
+}
+
+.activity-profile__presence-trigger > :last-child:not(.activity-profile__presence-state),
+.activity-profile__presence > :last-child:not(.activity-profile__presence-state) {
+  color: var(--muted-strong);
+}
+
+.activity-profile__presence-state {
+  font-weight: 500;
+}
+
+.activity-profile__presence-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+[data-presence="active"] .activity-profile__presence-dot,
+[data-presence="unknown"] .activity-profile__presence-dot {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
+}
+
+[data-presence="idle"] .activity-profile__presence-dot {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 22%, transparent);
+}
+
+[data-presence="offline"] .activity-profile__presence-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+}
+
+.activity-profile__presence-divider {
+  width: 1px;
+  height: 12px;
+  background: var(--border);
+}
+
+.activity-profile__connections {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 320px;
+  padding: var(--space-3);
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.activity-profile__connection {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.activity-profile__connection strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Usage: a thin, decorative curve of the person's tokens per day. */
+.activity-profile__usage {
+  margin-top: 36px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--border);
+}
+
+.activity-profile__usage-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 24px;
+}
+
+.activity-profile__usage-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  margin: 0 auto 0 0;
+  padding: 0 4px 0 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  cursor: default;
+}
+
+.activity-profile__usage-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.activity-profile__usage-toggle svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  opacity: 0;
+  transition:
+    opacity 0.12s ease,
+    transform 0.16s ease;
+}
+
+.activity-profile__usage:hover .activity-profile__usage-toggle svg,
+.activity-profile__usage-toggle:focus-visible svg,
+.activity-profile__usage--collapsed .activity-profile__usage-toggle svg {
+  opacity: 1;
+}
+
+.activity-profile__usage--collapsed .activity-profile__usage-toggle svg {
+  transform: rotate(-90deg);
+}
+
+@media (hover: none) {
+  .activity-profile__usage-toggle svg {
+    opacity: 1;
+  }
+}
+
+.activity-profile__usage-summary {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.activity-profile__usage-summary b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.activity-profile__plot {
+  position: relative;
+  height: var(--activity-profile-plot-height, 40px);
+  margin-top: 14px;
+}
+
+.activity-profile__plot--joined .activity-profile__curve {
+  mask-image: linear-gradient(
+    to right,
+    transparent var(--activity-profile-joined),
+    rgb(0 0 0) calc(var(--activity-profile-joined) + 20px)
+  );
+}
+
+.activity-profile__curve {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.activity-profile__curve-line {
+  fill: none;
+  stroke: var(--activity-profile-color);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.activity-profile__curve-stop-top,
+.activity-profile__curve-stop-middle,
+.activity-profile__curve-stop-bottom {
+  stop-color: var(--activity-profile-color);
+}
+
+.activity-profile__curve-stop-top {
+  stop-opacity: 0.16;
+}
+
+.activity-profile__curve-stop-middle {
+  stop-opacity: 0.05;
+}
+
+.activity-profile__curve-stop-bottom {
+  stop-opacity: 0;
+}
+
+:root[data-theme-mode="light"] .activity-profile__curve-stop-top {
+  stop-opacity: 0.14;
+}
+
+:root[data-theme-mode="light"] .activity-profile__curve-stop-middle {
+  stop-opacity: 0.04;
+}
+
+.activity-profile__joined {
+  position: absolute;
+  top: 50%;
+  padding-right: 10px;
+  transform: translate(-100%, -50%);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 14px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.activity-profile__hover-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: color-mix(in srgb, var(--activity-profile-color) 40%, transparent);
+  pointer-events: none;
+}
+
+.activity-profile__hover-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: var(--activity-profile-color);
+  box-shadow: 0 0 0 2px var(--bg);
+  pointer-events: none;
+}
+
+.activity-profile__tip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--popover, var(--bg-elevated));
+  box-shadow: var(--shadow-md);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.activity-profile__tip[data-edge="start"] {
+  transform: none;
+}
+
+.activity-profile__tip[data-edge="end"] {
+  transform: translateX(-100%);
+}
+
+.activity-profile__tip b {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.activity-profile__tip-value {
+  margin-top: 3px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.activity-profile__axis {
+  position: relative;
+  height: 14px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 14px;
+}
+
+.activity-profile__axis span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.activity-profile__axis span[data-edge="start"] {
+  transform: none;
+}
+
+.activity-profile__axis span[data-edge="end"] {
+  transform: translateX(-100%);
+}
+
+.activity-profile__toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 22px 0 26px;
+}
+
+.activity-profile__toolbar .activity-feed__search {
+  flex: 0 1 288px;
+  min-width: 0;
+}
+
+.activity-profile__feedback {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+}
+
+.activity-profile__feedback > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-profile__period-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 0 0 10px;
+  border: 0;
+  background: none;
+  color: var(--muted-strong);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: default;
+}
+
+.activity-profile__period-trigger:hover,
+.activity-profile__period-trigger[aria-expanded="true"] {
+  color: var(--text-strong);
+}
+
+.activity-profile__period-trigger svg {
+  width: 14px;
+  height: 14px;
+}
+
+.activity-profile__period-compact {
+  display: none;
+}
+
+.activity-profile .activity-feed__day > h3 {
+  margin: 0 0 12px;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* Profile rows follow the Sessions list: flat rows with hairlines, and a hover that covers
+   the whole row, hides its neighboring hairlines and opens the session anywhere in it. */
+.activity-profile .activity-feed__sessions {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.activity-profile .activity-feed__session-row {
+  isolation: isolate;
+}
+
+.activity-profile .activity-feed__session-row--link {
+  cursor: pointer;
+}
+
+.activity-profile .activity-feed__session-row::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 -12px;
+  border-radius: var(--radius-md);
+}
+
+.activity-profile .activity-feed__session-row--link:hover,
+.activity-profile .activity-feed__session-row:focus-within {
+  background: none;
+}
+
+.activity-profile .activity-feed__session-row--link:hover::before,
+.activity-profile .activity-feed__session-row:focus-within::before {
+  background: var(--surface-hover);
+}
+
+.activity-profile .activity-feed__session-row + .activity-feed__session-row::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: calc(28px + var(--space-3)) 0;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.activity-profile .activity-feed__session-row:is(:hover, :focus-within)::after,
+.activity-profile
+  .activity-feed__session-row:is(:hover, :focus-within)
+  + .activity-feed__session-row::after {
+  background: transparent;
+}
+
+.activity-profile .activity-feed__session {
+  padding-inline: 0;
+}
+
+.activity-profile .activity-feed__recap,
+.activity-profile .activity-feed__git {
+  padding-inline: calc(28px + var(--space-3)) 0;
+}
+
+.activity-profile .activity-feed__inspect-run {
+  right: 0;
+}
+
+.activity-feed__session-viewing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.activity-feed__session-viewing svg {
+  width: 13px;
+  height: 13px;
+}
+
+@media (max-width: 640px) {
+  .activity-feed--profile {
+    margin-top: calc(-1 * var(--space-3));
+  }
+
+  /* The shell's phone gutter surrounds the feed; the wash still reaches both edges. */
+  .activity-profile__wash {
+    inset-inline: calc(-1 * var(--space-3));
+    height: 240px;
+  }
+
+  .activity-profile__header {
+    position: relative;
+    display: block;
+    margin-top: 8px;
+  }
+
+  .activity-profile__avatar {
+    width: 72px;
+    height: 72px;
+    margin-bottom: 12px;
+  }
+
+  .activity-profile__avatar .viewer-avatar--profile {
+    font-size: 29px;
+  }
+
+  .activity-profile__identity {
+    padding-bottom: 0;
+  }
+
+  .activity-profile__name {
+    font-size: 24px;
+    line-height: 30px;
+  }
+
+  .activity-profile__role {
+    top: -2px;
+    margin-left: 8px;
+  }
+
+  .activity-profile__manage {
+    position: absolute;
+    top: 14px;
+    right: -10px;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: 0;
+  }
+
+  .activity-profile__manage span {
+    display: none;
+  }
+
+  .activity-profile__presence,
+  .activity-profile__presence-trigger {
+    font-size: 13.5px;
+  }
+
+  .activity-profile__usage {
+    margin-top: 24px;
+  }
+
+  .activity-profile__usage-head {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .activity-profile__usage-toggle {
+    height: 32px;
+  }
+
+  .activity-profile__usage-toggle svg {
+    opacity: 1;
+  }
+
+  .activity-profile__usage-summary {
+    flex-basis: 100%;
+  }
+
+  .activity-profile__toolbar .activity-feed__search {
+    flex: 1 1 auto;
+  }
+
+  .activity-profile__feedback:empty {
+    display: none;
+  }
+
+  .activity-profile__period-trigger {
+    height: 44px;
+    font-size: 15px;
+  }
+
+  .activity-profile__period-full {
+    display: none;
+  }
+
+  .activity-profile__period-compact {
+    display: inline;
+  }
+
+  .activity-profile .activity-feed__day > h3 {
+    font-size: 14px;
   }
 }

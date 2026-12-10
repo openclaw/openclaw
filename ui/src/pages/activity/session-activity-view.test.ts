@@ -32,8 +32,6 @@ function all<T extends Element = HTMLElement>(selector: string, root: ParentNode
 
 const text = (selector: string, root: ParentNode | null | undefined = container) =>
   root?.querySelector(selector)?.textContent;
-const texts = (selector: string, root: ParentNode = container) =>
-  Array.from(all(selector, root), (element) => element.textContent);
 const attr = (selector: string, name: string, root: ParentNode = container) =>
   find(selector, root)?.getAttribute(name);
 const sessionSelector = (key: string, selector = "") =>
@@ -387,7 +385,7 @@ describe("session activity people filter", () => {
     const privateId = "private-login@example.test";
     const opaqueId = "0123456789abcdef";
     const input = props({
-      filters: { personId: privateId, query: "", time: "7d" },
+      filters: { personId: null, query: "", time: "7d" },
       rows: [
         row("Unresolved session", { id: privateId }, 1),
         row("Shared owner session", { id: GATEWAY_OWNER_PROFILE_ID }, 2),
@@ -421,12 +419,13 @@ describe("session activity people filter", () => {
       expect(
         text('[data-activity-session="Shared owner session"] .activity-feed__session-owner'),
       ).toBe("Shared owner");
-    } else {
-      expect(text(".activity-feed__selected-person")).toBe("Person");
     }
+    show({ ...input, filters: { ...input.filters, personId: privateId } });
+    expect(text(".activity-profile__name")).toBe("Person");
+    expect(container.textContent).not.toContain("private-");
   });
 
-  it("groups connection diagnostics, orders known watched sessions, and scopes disclosure to the person", () => {
+  it("groups connection diagnostics behind the presence and marks the sessions the person is viewing", () => {
     const entry = {
       ts: 1,
       host: "openclaw-control-ui",
@@ -459,18 +458,15 @@ describe("session activity people filter", () => {
       presenceViewers: [person],
     });
     show(input);
-    expect(text('[data-activity-identity="online"] h2')).toBe("Person");
-    expect(text(".activity-feed__identity")).toContain("Online");
-    const details = container.querySelector<HTMLDetailsElement>(
-      ".activity-feed__connection-details",
-    )!;
-    expect(details.open).toBe(false);
-    expect(text("summary", details)?.trim()).toBe("Connection details · 6");
-    expect(texts(".activity-feed__connection-summary span")).toEqual([
-      "Mac · Web app",
-      "Mac16,6 · Windows",
-    ]);
-    const groups = all(".activity-feed__connection");
+    expect(text('[data-activity-identity="online"] h1')).toBe("Person");
+    expect(text(".activity-profile__presence-state")).toBe("Online");
+    const trigger = find(".activity-profile__presence-trigger")!;
+    trigger.click();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(find(".activity-profile__connections")?.getAttribute("aria-label")).toBe(
+      "Connection details · 6",
+    );
+    const groups = all(".activity-profile__connection");
     expect(groups).toHaveLength(4);
     expect(groups[0]?.textContent).toContain("3 connections");
     expect(groups[0]?.textContent).toContain("Last input 5s ago");
@@ -485,21 +481,10 @@ describe("session activity people filter", () => {
       "Alice's phone",
     ]);
     expect(
-      [...all(".activity-feed__viewing-list [data-activity-session]")].map((session) =>
-        session.getAttribute("data-activity-session"),
+      [...all(".activity-feed__session-viewing")].map((viewing) =>
+        viewing.closest("[data-activity-session]")?.getAttribute("data-activity-session"),
       ),
-    ).toEqual(["agent:main:second", "agent:main:first"]);
-    details.open = true;
-    show({ ...input, presenceViewers: [{ ...person, entries: [entry] }] });
-    expect(find("details")).toBe(details);
-    expect(details.open).toBe(true);
-    expect(text("summary", details)?.trim()).toBe("Connection details · 1");
-    show({
-      ...input,
-      filters: { ...input.filters, personId: "other" },
-      presenceViewers: [{ ...person, id: "other", identity: { type: "profile", id: "other" } }],
-    });
-    expect(container.querySelector<HTMLDetailsElement>("details")?.open).toBe(false);
+    ).toEqual(["agent:main:first", "agent:main:second"]);
   });
 
   it("requires exact case when resolving a selected server profile facet", () => {
@@ -518,7 +503,7 @@ describe("session activity people filter", () => {
 
     show(input);
     expect(text(".activity-feed__not-found p")).toBe(
-      "This person doesn’t appear in your current Activity results. Choose Everyone to clear the person filter.",
+      "This person doesn’t appear in your Activity results.",
     );
     expect(find("[data-activity-identity]")).toBeNull();
     expect(find("[data-activity-session]")).toBeNull();
@@ -540,29 +525,30 @@ describe("session activity people filter", () => {
     });
     show(input);
     const identity = find("[data-activity-identity]")!;
-    expect(text("h2", identity)).toBe("Profile person");
-    expect(text(".settings-status", identity)?.trim()).toBe("Online");
-    expect(identity.textContent).not.toContain("Raw device");
-    expect(identity.querySelector(".activity-feed__viewing-list")).toBeNull();
-    expect(all(".activity-feed__people-row .activity-feed__presence-dot")).toHaveLength(1);
+    expect(text("h1", identity)).toBe("Profile person");
+    expect(text(".activity-profile__presence-state", identity)).toBe("Online");
+    find(".activity-profile__presence-trigger", identity)!.click();
+    expect(text(".activity-profile__connections")).not.toContain("Raw device");
+    expect(find(".activity-feed__session-viewing")).toBeNull();
   });
 
-  it("selecting Everyone clears the person while preserving the other filters", () => {
+  it("leaves the profile through its back link and changes the period in place", () => {
     const onFiltersChange = vi.fn();
     show({
       filters: { personId: "online", query: "release", time: "30d" },
       rows: [row("Release session", { id: "online", label: "Online person" }, Date.now())],
       onFiltersChange,
     });
-
-    const trigger = container.querySelector<HTMLButtonElement>(".activity-feed__people-trigger");
-    trigger?.click();
-    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
-    expect(document.activeElement).toBe(find(".activity-feed__people-popover"));
-    container.querySelector<HTMLButtonElement>('[data-activity-person=""]')?.click();
-    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
-
-    expect(onFiltersChange).toHaveBeenCalledWith({ personId: null, query: "release", time: "30d" });
+    expect(find(".activity-feed__people-trigger")).toBeNull();
+    expect(attr(".activity-profile__crumb a", "href")).toBe("/activity");
+    expect(text(".activity-profile__period-full")).toBe("Last 30 days");
+    find(".activity-profile__period-trigger")!.click();
+    find('[data-value="90d"]')!.click();
+    expect(onFiltersChange).toHaveBeenCalledWith({
+      personId: "online",
+      query: "release",
+      time: "90d",
+    });
   });
 });
 

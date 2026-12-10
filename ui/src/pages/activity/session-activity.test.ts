@@ -235,10 +235,16 @@ describe("session activity projection", () => {
   });
 
   it("round-trips person paths and query filters under a mounted base path", () => {
-    const filters = { personId: "profile/a", query: "release notes", time: "30d" as const };
+    const filters = { personId: "profile/a", query: "release notes", time: "90d" as const };
     const { pathname, search } = sessionActivityLocation(filters, "/ui");
     expect(pathname).toBe("/ui/activity/profile%2Fa");
-    expect(search).toBe("?time=30d&q=release+notes");
+    expect(search).toBe("?time=90d&q=release+notes");
+    // A profile shows the last 30 days unless another period is chosen.
+    expect(sessionActivityLocation({ ...filters, time: "30d" }, "/ui").search).toBe(
+      "?q=release+notes",
+    );
+    expect(parseSessionActivityFilters("?time=24h", "profile/a").time).toBe("30d");
+    expect(parseSessionActivityFilters("?time=90d").time).toBe("7d");
     expect(parseSessionActivityFilters(search, activityPersonFromPath(pathname, "/ui"))).toEqual(
       filters,
     );

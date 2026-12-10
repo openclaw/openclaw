@@ -230,10 +230,12 @@ suite.define(() => {
           pathname: `/activity/${alice.id}`,
           routeId: "activity",
         });
+        await activity.locator(".activity-profile__presence-trigger").click();
         const attribution = activity.locator(".activity-feed__device-attribution");
         await expectCount(attribution.locator("svg")).toBe(1);
         await expect.poll(async () => (await attribution.boundingBox())?.width).toBe(16);
-        await activity.locator(".activity-feed__people-clear").click();
+        await page.keyboard.press("Escape");
+        await activity.locator(".activity-profile__crumb a").click();
         await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
         await group.waitFor();
         await page.setViewportSize({ height: 844, width: 390 });
@@ -263,19 +265,16 @@ suite.define(() => {
         expect(await phoneInspect.getAttribute("href")).toBe(
           "/activity?view=run&run=mock%20run%3Aa%2Fb",
         );
-        // The person filter is one icon button that reports the active choice on itself.
+        // Choosing a person opens their profile, which leaves through its own back link.
         await people.click();
         await page.locator(`[data-activity-person="${alice.id}"]`).click();
         await waitForControlUiRoute(page, {
           pathname: `/activity/${alice.id}`,
           routeId: "activity",
         });
-        await expect
-          .poll(() => people.evaluate((el) => el.classList.contains("active")))
-          .toBe(true);
-        expect(await activity.locator(".activity-feed__people-clear").count()).toBe(0);
-        await people.click();
-        await page.locator('[data-activity-person=""]').click();
+        await activity.locator(`[data-activity-identity="${alice.id}"]`).waitFor();
+        expect(await people.count()).toBe(0);
+        await activity.locator(".activity-profile__crumb a").click();
         await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
         await group.waitFor();
         const tops = await group
@@ -398,7 +397,9 @@ suite.define(() => {
           .evaluateAll((labels) => labels.map((label) => label.getBoundingClientRect().left));
         expect(new Set(labelEdges).size).toBe(1);
         await page.locator(`[data-activity-unresolved] [data-activity-person="${rawId}"]`).click();
-        await expectText(activity.locator(`[data-activity-identity="${rawId}"] h2`)).toBe("Person");
+        await expectText(
+          activity.locator(`[data-activity-identity="${rawId}"] .activity-profile__name`),
+        ).toBe("Person");
       },
     ));
 });
