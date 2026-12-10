@@ -106,6 +106,7 @@ export const GATEWAY_CLIENT_CAPS = {
   MODEL_SELECTION_POLICY: "model-selection-policy",
   MODEL_WAIT_STATUS: "model-wait-status",
   NO_QUESTION_INPUT: "no-question-input",
+  OPTIONAL_AUTH_ACCOUNT_NAME: "optional-auth-account-name",
   QUESTION_FORM_MESSAGE: "question-form-message",
   QUESTION_REQUESTER_SESSION: "question-requester-session",
   RUN_TOOL_BINDINGS: "run-tool-bindings",

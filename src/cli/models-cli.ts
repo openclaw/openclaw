@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Command } from "commander";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/models-auth.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -81,6 +82,10 @@ export function runAuthModelCommand<T extends object>(
         target: "system/agent provider sign-in",
         requireLocalBackendSharedAuth: true,
         requiredCapabilities: [GATEWAY_SERVER_CAPS.MODELS_AUTH_LOGIN_OWNER],
+        clientCaps:
+          process.stdin.isTTY && process.stderr.isTTY
+            ? [GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME]
+            : undefined,
         timeoutMs: 25 * 60_000,
         onForeignOwner: unsupported.length
           ? async () => {

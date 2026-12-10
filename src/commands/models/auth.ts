@@ -595,11 +595,12 @@ export async function runModelsAuthLoginFlowCore(
 
 export async function runModelsAuthLoginFlowForGateway(
   opts: ModelsAuthLoginFlowOptions,
+  offerAccountName: boolean,
 ): Promise<ModelsAuthLoginFlowResult> {
   return runModelsAuthLoginFlow(
     opts,
     (config) => opts.isRemote === false && isSharedGatewayForCliLogin(config),
-    true,
+    offerAccountName,
   );
 }
 

@@ -1,10 +1,12 @@
 import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { registerModelsCli } from "./models-cli.js";
+import { createCliTtyMock } from "./test-runtime-capture.js";
 
 const mocks = vi.hoisted(() => ({
   domain: vi.fn(async () => undefined),
@@ -159,6 +161,28 @@ it.each([
     onSignalAbort: expect.any(Function),
   });
   expectNoLocalAdmission();
+});
+
+it.each([
+  { stdin: false, stderr: true },
+  { stdin: true, stderr: false },
+  { stdin: true, stderr: true },
+])("offers account naming only on an interactive terminal ($stdin/$stderr)", async (terminal) => {
+  const stdin = createCliTtyMock([process.stdin]);
+  const stderr = createCliTtyMock([process.stderr]);
+  stdin.set(terminal.stdin);
+  stderr.set(terminal.stderr);
+  try {
+    await runAuth("auth login --provider openai --method api-key");
+    expect(mocks.gateway.mock.calls[0]?.[0]?.caps).toEqual(
+      terminal.stdin && terminal.stderr
+        ? [GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME]
+        : undefined,
+    );
+  } finally {
+    stderr.restore();
+    stdin.restore();
+  }
 });
 
 it.each(["--profile-id", "--force", "--set-default"])(

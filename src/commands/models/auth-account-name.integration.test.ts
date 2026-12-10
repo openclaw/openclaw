@@ -39,6 +39,7 @@ function credential(accountId: string | undefined, access: string): OAuthCredent
 it.each([
   { scenario: "first account", first: true, offer: false },
   { scenario: "added account", offer: true, name: "Work" },
+  { scenario: "added account from an older client", offer: false, legacyClient: true },
   { scenario: "keep the existing email as default", offer: true, answer: email },
   {
     scenario: "save an accepted suggestion when the profile has no label",
@@ -215,14 +216,21 @@ it.each([
     };
     const runLogin = test.chat ? runModelsAuthLoginFlowCore : runModelsAuthLoginFlowForGateway;
     await expect(
-      runLogin({
-        provider,
-        prompter,
-        credentialOnly: true,
-        ...(test.force ? { force: true } : {}),
-        ...(test.useWorkSlot ? { profileId: work } : test.explicit ? { profileId: explicit } : {}),
-        runtime,
-      }),
+      runLogin(
+        {
+          provider,
+          prompter,
+          credentialOnly: true,
+          ...(test.force ? { force: true } : {}),
+          ...(test.useWorkSlot
+            ? { profileId: work }
+            : test.explicit
+              ? { profileId: explicit }
+              : {}),
+          runtime,
+        },
+        !test.legacyClient,
+      ),
     ).resolves.toMatchObject({ profiles: [{ profileId: savedId }] });
 
     expect(text).toHaveBeenCalledTimes(test.offer ? 1 : 0);

@@ -1,5 +1,9 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateSystemAgentSetupAuthStartParams,
@@ -55,6 +59,10 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      const offerAccountName = hasGatewayClientCap(
+        client.connect.caps,
+        GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME,
+      );
       let assertOwner: (() => void) | undefined;
       if (params.expectedOwnerId) {
         try {
@@ -222,28 +230,31 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               };
               let result: Awaited<ReturnType<typeof runModelsAuthLoginFlowForGateway>>;
               try {
-                result = await runModelsAuthLoginFlowForGateway({
-                  provider: choice.providerId,
-                  method: choice.methodId,
-                  ownerPluginId: choice.pluginId,
-                  credentialOnly: true,
-                  agent: params.agentId,
-                  config: context.getRuntimeConfig(),
-                  runtime,
-                  prompter,
-                  signal: browser?.signal ?? signal,
-                  isRemote: !params.expectedOwnerId,
-                  openUrl,
-                  nodes: createProviderAuthNodes(),
-                  browserAuthorization: browser?.available ? browser.authorize : undefined,
-                  assertCurrent: assertFlowCurrent,
-                  beforePersistentEffect: () => {
-                    assertFlowCurrent();
-                    runner.lockCancellationForPreparation();
+                result = await runModelsAuthLoginFlowForGateway(
+                  {
+                    provider: choice.providerId,
+                    method: choice.methodId,
+                    ownerPluginId: choice.pluginId,
+                    credentialOnly: true,
+                    agent: params.agentId,
+                    config: context.getRuntimeConfig(),
+                    runtime,
+                    prompter,
+                    signal: browser?.signal ?? signal,
+                    isRemote: !params.expectedOwnerId,
+                    openUrl,
+                    nodes: createProviderAuthNodes(),
+                    browserAuthorization: browser?.available ? browser.authorize : undefined,
+                    assertCurrent: assertFlowCurrent,
+                    beforePersistentEffect: () => {
+                      assertFlowCurrent();
+                      runner.lockCancellationForPreparation();
+                    },
+                    refreshAfterLogin: (agentId) =>
+                      refreshModelAuthStateAfterMutation(context.getRuntimeConfig, agentId),
                   },
-                  refreshAfterLogin: (agentId) =>
-                    refreshModelAuthStateAfterMutation(context.getRuntimeConfig, agentId),
-                });
+                  offerAccountName,
+                );
                 if (result.profiles.length === 0) {
                   throw new Error(`${choice.choiceLabel} did not return a credential profile.`);
                 }

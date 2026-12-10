@@ -3,6 +3,7 @@
 import {
   buildGatewayConnectAuth,
   buildDeviceAuthPayload,
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
   resolveGatewayConnectScopes,
@@ -307,6 +308,7 @@ export async function buildBrowserGatewayConnectPlan({
           "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
+          GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME,
           "question-form-message",
           "question-requester-session",
           ...(!isNativeMobileHost() ? ["ui-agent-github-settings", "ui-commands"] : []),
