@@ -271,7 +271,6 @@ export function buildMemoryIndex(
     }
   };
 
-  // oxlint-disable-next-line unicorn/no-array-sort -- collect created this private array for ranked display.
   unfiled.sort(
     (a, b) =>
       (CLAIM_RANK[a.metadata.claim_kind ?? ""] ?? 9) -
