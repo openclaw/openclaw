@@ -415,22 +415,27 @@ export async function prepareCronJobMutation(
         ? mutation.patch.schedule
         : undefined;
   if (schedule?.kind === "event" && (plan.created || plan.updated)) {
-    const registration = getPluginRegistryForContext()?.services.find(
-      ({ pluginId, service }) =>
-        pluginId === schedule.source && typeof service.validateCronEventOptions === "function",
-    );
-    if (!registration?.service.validateCronEventOptions) {
+    const registrations =
+      getPluginRegistryForContext()?.services.filter(
+        ({ pluginId }) => pluginId === schedule.source,
+      ) ?? [];
+    if (registrations.length === 0) {
       throw new TypeError(
         `Unknown cron event source "${schedule.source}". Enable its plugin or choose a source from the event catalog.`,
       );
     }
-    try {
-      registration.service.validateCronEventOptions(schedule.options);
-    } catch (error) {
-      throw new TypeError(
-        `Invalid options for cron event source "${schedule.source}". ${formatErrorMessage(error)}`,
-        { cause: error },
-      );
+    for (const { service } of registrations) {
+      if (typeof service.validateCronEventOptions !== "function") {
+        continue;
+      }
+      try {
+        service.validateCronEventOptions(schedule.options);
+      } catch (error) {
+        throw new TypeError(
+          `Invalid options for cron event source "${schedule.source}". ${formatErrorMessage(error)}`,
+          { cause: error },
+        );
+      }
     }
   }
   // Operators may pause an existing blocked job without changing what it runs.

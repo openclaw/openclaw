@@ -243,6 +243,38 @@ describe("event automation durable admission", () => {
     ]);
   });
 
+  it("preserves registered event-source services that omit optional option validation", async () => {
+    const f = await fixture();
+    const customRegistry = createEmptyPluginRegistry();
+    customRegistry.services.push({
+      pluginId: "custom-events",
+      source: "test",
+      service: { id: "custom-events", start() {} },
+    });
+    const addedSchedule = {
+      kind: "event" as const,
+      source: "custom-events",
+      options: { topic: "orders" },
+    };
+    const updatedSchedule = {
+      kind: "event" as const,
+      source: "custom-events",
+      options: { topic: "invoices" },
+    };
+    const created = await withPluginRuntimeRegistryScope(customRegistry, () =>
+      f.cron.add({ ...f.input, name: "custom event", schedule: addedSchedule }),
+    );
+    const updated = await withPluginRuntimeRegistryScope(customRegistry, () =>
+      f.cron.update(created.id, { schedule: updatedSchedule }),
+    );
+    expect(updated.schedule).toEqual(updatedSchedule);
+    expect((await loadCronStore(f.storePath)).jobs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: created.id, schedule: updatedSchedule }),
+      ]),
+    );
+  });
+
   it("atomically transfers ingress to one receipt, preserving instructions and creator policy while busy", async () => {
     const started = createDeferredCore();
     const finish = createDeferredCore();
