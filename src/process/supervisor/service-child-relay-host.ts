@@ -72,13 +72,14 @@ export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams,
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>>;
 export async function createServiceChildRelayAdapter(
-  params: ServiceChildRelayParams,
+  input: ServiceChildRelayParams,
   commandOptions?: CommandRelayOptions,
 ) {
   const generation = randomUUID();
-  if (commandOptions && getInheritedProcessLineageFds().length > 0) {
-    params = { ...params, retainNativeCustody: true, releaseOnRootExit: undefined };
-  }
+  const params: ServiceChildRelayParams =
+    commandOptions && getInheritedProcessLineageFds().length > 0
+      ? { ...input, retainNativeCustody: true, releaseOnRootExit: undefined }
+      : input;
   using preparation = prepareServiceChildRelay(params);
   const { useWindowsJobAnchor, useLinuxSubreaper, retainNativeCustody, controlFd, lineageFd } =
     preparation;
