@@ -422,7 +422,8 @@ export function sessionProgressCardsForGateway(
           }
           const entry = entries.get(key);
           if (entry?.load) {
-            if (!entry.loadingAfterSharing) {
+            // A later keyed notice can name this session even if an earlier catalog notice did not.
+            if (changed || !entry.loadingAfterSharing) {
               entry.refreshPending ??= "sharing";
             }
           } else if (entry?.error === "rejected-read") {

@@ -290,6 +290,35 @@ describe("session progress card read recovery", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps a matching sharing change that arrives during a catalog recovery read", async () => {
+    vi.useFakeTimers();
+    const { gateway, request, emit } = createGateway();
+    const failure = new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "Session was not found.",
+    });
+    const stale = createDeferred<{ card: ProgressCard }>();
+    const restored = progress();
+    request
+      .mockRejectedValueOnce(failure)
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({ card: restored });
+    const { store } = watchCards(gateway);
+    await expect(store.load(target)).rejects.toBe(failure);
+    emit(createGatewayEvent("sessions.changed", { reason: "sharing" }));
+    const pending = store.getReadCompletion(target);
+    emit(
+      createGatewayEvent("sessions.changed", { reason: "sharing", sessionKey, agentId: "main" }),
+    );
+    emit(createGatewayEvent("sessions.changed", { reason: "sharing" }));
+    stale.reject(failure);
+    await expect(pending).rejects.toBe(failure);
+    await store.getReadCompletion(target);
+    expect(store.get(target)).toEqual(restored);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each(["healthy", "hidden", "unwatched", "temporary"] as const)(
     "leaves a %s watch alone on a keyless sharing notice",
     async (state) => {
