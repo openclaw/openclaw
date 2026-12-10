@@ -29,7 +29,6 @@ import {
   resolveGatewayOperatorRoleActor,
 } from "../operator-role-policy.js";
 import { APPROVALS_SCOPE, isOperatorScope } from "../operator-scopes.js";
-import { isPersonalNodeMethod } from "../personal-node.js";
 import {
   isPublicationTransportCurrent,
   isPublicationTransportEnabled,
@@ -72,6 +71,15 @@ function authorizeGatewayMethodScopes(
   }
   return scopeAuth;
 }
+
+const PERSONAL_NODE_METHODS = new Set([
+  "node.event",
+  "node.invoke.result",
+  "node.invoke.progress",
+  "node.pending.pull",
+  "node.pending.ack",
+  "node.pending.drain",
+]);
 
 export function authorizeGatewayMethod(
   method: string,
@@ -122,7 +130,7 @@ export function authorizeGatewayMethod(
   if (role === "node") {
     return {
       error:
-        client.internal?.personalNodeOwnerProfileId && !isPersonalNodeMethod(method)
+        client.internal?.personalNodeOwnerProfileId && !PERSONAL_NODE_METHODS.has(method)
           ? errorShape(ErrorCodes.FORBIDDEN, "personal nodes cannot provide shared infrastructure")
           : null,
     };

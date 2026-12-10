@@ -13,6 +13,7 @@ import {
   NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
 } from "../infra/node-commands.js";
+import { isPersonalNodeCommand } from "../infra/node-pairing-authz.js";
 import {
   NODE_WORKER_BUNDLE_RETENTION_VERSION,
   NODE_WORKER_BUNDLE_STATUS_VERSION,
@@ -48,7 +49,6 @@ import {
   type NodeWorkerSupervisorNodeProof,
 } from "./node-runner-inventory-runtime.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
-import { isPersonalNodeCommand } from "./personal-node.js";
 
 export type {
   NodeRunnerStateChange,

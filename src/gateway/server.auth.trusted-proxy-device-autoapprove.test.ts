@@ -183,10 +183,14 @@ async function withBrowserWs<T>(
   }
 }
 
-async function prepareAutoApproval(scopes?: string[]) {
+async function prepareAutoApproval(
+  scopes?: string[],
+  config: Pick<Parameters<typeof writeGatewayAuthConfig>[0], "allowUsers" | "roles"> = {},
+) {
   await writeGatewayAuthConfig({
     mode: "trusted-proxy",
     deviceAutoApprove: { enabled: true, scopes: scopes && [...scopes] },
+    ...config,
   });
   const identityPath = deviceIdentityPath("auto-approval");
   return { identityPath, identity: loadOrCreateDeviceIdentity({ path: identityPath }) };
@@ -691,11 +695,8 @@ describe("trusted-proxy narrowToDeviceGrant", () => {
 });
 
 test("lets a signed-in native device enroll only its own personal node without pairing scope", async () => {
-  const { identityPath, identity } = await prepareAutoApproval(READ_WRITE);
   await closeSharedProxyGateway();
-  await writeGatewayAuthConfig({
-    mode: "trusted-proxy",
-    deviceAutoApprove: { enabled: true, scopes: READ_WRITE },
+  const { identityPath, identity } = await prepareAutoApproval(READ_WRITE, {
     allowUsers: ["operator@example.com", "other@example.com"],
     roles: {
       default: "member",
@@ -765,8 +766,14 @@ test("lets a signed-in native device enroll only its own personal node without p
         commands: ["system.run", "worker.launch.v1", "camera.snap"],
       });
       expect(reconnected.ok, JSON.stringify(reconnected)).toBe(true);
-      expect((await rpcReq(node, "node.runnerInventory.update", {})).ok).toBe(false);
-      expect((await rpcReq(node, "skills.bins", {})).ok).toBe(false);
+      expect(await rpcReq(node, "node.runnerInventory.update", {})).toMatchObject({
+        ok: false,
+        error: { code: "FORBIDDEN" },
+      });
+      expect(await rpcReq(node, "skills.bins", {})).toMatchObject({
+        ok: false,
+        error: { code: "FORBIDDEN" },
+      });
     });
     const surface = (await listNodePairing()).pending.find(
       (request) => request.nodeId === identity.deviceId,
@@ -780,8 +787,16 @@ test("lets a signed-in native device enroll only its own personal node without p
       label: "Personal node proof",
     });
     expect(created.ok, JSON.stringify(created)).toBe(true);
-    let privateSessionKey = "";
-    await withBrowserWs(
+    const sameKeyRequest = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "node",
+      scopes: [],
+      platform: native.platform,
+      clientId: native.id,
+      clientMode: GATEWAY_CLIENT_MODES.NODE,
+    });
+    const privateSessionKey = await withBrowserWs(
       port,
       { ...headers, "x-forwarded-user": "other@example.com" },
       async (otherOperator) => {
@@ -789,7 +804,7 @@ test("lets a signed-in native device enroll only its own personal node without p
           skipDefaultAuth: true,
           client: native,
           scopes: READ_WRITE,
-          deviceIdentityPath: deviceIdentityPath("other-person"),
+          deviceIdentityPath: identityPath,
         });
         expect(otherConnected.ok, JSON.stringify(otherConnected)).toBe(true);
         const otherCreated = await rpcReq<{ key: string }>(otherOperator, "sessions.create", {
@@ -797,8 +812,7 @@ test("lets a signed-in native device enroll only its own personal node without p
           label: "Other person's private session",
         });
         expect(otherCreated.ok, JSON.stringify(otherCreated)).toBe(true);
-        privateSessionKey = otherCreated.payload!.key;
-        expect(privateSessionKey).toEqual(expect.any(String));
+        expect(otherCreated.payload!.key).toEqual(expect.any(String));
         const inventory = await rpcReq<{ nodes: Array<{ nodeId: string }> }>(
           otherOperator,
           "node.list",
@@ -820,41 +834,12 @@ test("lets a signed-in native device enroll only its own personal node without p
           wake: false,
         });
         expect(queued).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
-      },
-    );
-    const sameKeyRequest = await requestDevicePairing({
-      deviceId: identity.deviceId,
-      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
-      role: "node",
-      scopes: [],
-      platform: native.platform,
-      clientId: native.id,
-      clientMode: GATEWAY_CLIENT_MODES.NODE,
-    });
-    await withBrowserWs(
-      port,
-      { ...headers, "x-forwarded-user": "other@example.com" },
-      async (otherAccount) => {
         expect(
-          (
-            await connectReq(otherAccount, {
-              skipDefaultAuth: true,
-              client: native,
-              scopes: READ_WRITE,
-              deviceIdentityPath: identityPath,
-            })
-          ).ok,
-        ).toBe(true);
-        expect(
-          await rpcReq(otherAccount, "device.pair.approvePersonal", {
+          await rpcReq(otherOperator, "device.pair.approvePersonal", {
             requestId: sameKeyRequest.request.requestId,
           }),
-        ).toMatchObject({
-          ok: false,
-          error: {
-            message: "personal node approval requires your own verified device and account",
-          },
-        });
+        ).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
+        return otherCreated.payload!.key;
       },
     );
     expect((await pendingFor(identity.deviceId)).map((request) => request.requestId)).toContain(
@@ -907,12 +892,9 @@ test("lets a signed-in native device enroll only its own personal node without p
       expect(described.payload?.commands).not.toContain("system.run");
       expect(described.payload?.commands).not.toContain("worker.launch.v1");
     });
-    expect((await getPairedDevice(identity.deviceId))?.tokens?.operator?.scopes).not.toContain(
-      "operator.admin",
-    );
-    expect((await getPairedDevice(identity.deviceId))?.tokens?.operator?.scopes).not.toContain(
-      "operator.pairing",
-    );
+    const operatorScopes = (await getPairedDevice(identity.deviceId))?.tokens?.operator?.scopes;
+    expect(operatorScopes).not.toContain("operator.admin");
+    expect(operatorScopes).not.toContain("operator.pairing");
   });
 });
 

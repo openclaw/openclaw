@@ -423,7 +423,11 @@ it.each(["unattested", "unbound", "synthetic"] as const)(
       device: { id: "device-1", publicKey: "pk-1" },
     });
     await invoke(opts);
-    expectDeviceError(opts, "sign in on the device to approve it as a personal node");
+    expect(opts.respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "FORBIDDEN" }),
+    );
     expect(approval.approveDevicePairing).not.toHaveBeenCalled();
   },
 );

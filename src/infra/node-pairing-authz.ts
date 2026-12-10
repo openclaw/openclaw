@@ -4,6 +4,9 @@ import {
   NODE_EXEC_APPROVALS_COMMANDS,
   NODE_SYSTEM_RUN_COMMANDS,
   isAdminOnlyNodeInvokeCommand,
+  NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
+  NODE_MCP_TOOLS_CALL_COMMAND,
+  isPrivateNodeInvokeCommand,
 } from "./node-commands.js";
 
 /** Operator scopes required to approve a pending node pairing surface. */
@@ -40,4 +43,13 @@ export function resolveNodePairApprovalScopes(
     return ["operator.pairing", "operator.write"];
   }
   return ["operator.pairing"];
+}
+
+export function isPersonalNodeCommand(command: string): boolean {
+  return (
+    command !== NODE_AGENT_CLI_CLAUDE_RUN_COMMAND &&
+    command !== NODE_MCP_TOOLS_CALL_COMMAND &&
+    !isPrivateNodeInvokeCommand(command) &&
+    !resolveNodePairApprovalScopes([command]).includes("operator.admin")
+  );
 }

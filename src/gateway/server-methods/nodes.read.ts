@@ -21,13 +21,12 @@ import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../skills/runtim
 import { readKnownNodeCatalog } from "../node-catalog-read.js";
 import { updateNodeRunnerInventory } from "../node-registry-private.js";
 import type { NodeSession } from "../node-registry.js";
-import { canAccessPersonalNode } from "../personal-node.js";
 import {
   hasAuthorizedClientPluginNodeCapabilityUrl,
   pluginNodeCapabilityScopedHostUrlsConflict,
   refreshClientPluginNodeCapability,
 } from "../plugin-node-capability.js";
-import { nodeInvokePolicy } from "./nodes-policy.js";
+import { nodeInvokePolicy, canAccessPersonalNode } from "./nodes-policy.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./shared-types.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";

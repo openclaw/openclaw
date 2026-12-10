@@ -14,7 +14,7 @@ import {
   type NodePendingWorkType,
 } from "../node-pending-work.js";
 import { captureNodeWakeLifecycle, releaseNodeWakeLifecycle } from "../node-wake-state.js";
-import { canAccessPersonalNode } from "../personal-node.js";
+import { canAccessPersonalNode } from "./nodes-policy.js";
 import { isNodePairingWorkCurrent, respondPairingChanged } from "./nodes.shared.js";
 import { wakeNodeForReconnect } from "./nodes.wake-reconnect.js";
 import { maybeSendNodeWakeNudge } from "./nodes.wake.js";

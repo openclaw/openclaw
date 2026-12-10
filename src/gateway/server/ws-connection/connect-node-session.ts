@@ -5,6 +5,7 @@ import {
   requestNodePairing,
 } from "../../../infra/device-pairing-node.js";
 import { getPairedDevice } from "../../../infra/device-pairing.js";
+import { isPersonalNodeCommand } from "../../../infra/node-pairing-authz.js";
 import { normalizeNodeApprovalSurfaceList } from "../../../infra/node-pairing-surface.js";
 import { AUTH_RATE_LIMIT_SCOPE_NODE_PAIRING } from "../../auth-rate-limit.js";
 import { ADMIN_SCOPE, PAIRING_SCOPE, WRITE_SCOPE } from "../../method-scopes.js";
@@ -12,7 +13,6 @@ import { resolveEffectiveComputerUseDescriptor } from "../../node-computer-use-d
 import { reconcileNodePairingOnConnect } from "../../node-connect-reconcile.js";
 import { filterLegacyNodeProtocolFeatures } from "../../node-legacy-protocol-filter.js";
 import type { NodeSessionConnectParams } from "../../node-registry.js";
-import { isPersonalNodeCommand, personalNodeOwnerProfileId } from "../../personal-node.js";
 import { withSerializedRateLimitAttempt } from "../../rate-limit-attempt-serialization.js";
 import type {
   DeviceAuthorizedGatewayConnect,
@@ -58,7 +58,7 @@ export async function prepareGatewayNodeConnect(
     device && devicePublicKey ? await getPairedDevice(device.id) : null;
   state.personalNodeOwnerProfileId =
     pairedDeviceForSurface?.publicKey === devicePublicKey
-      ? personalNodeOwnerProfileId(pairedDeviceForSurface)
+      ? pairedDeviceForSurface?.tokens?.node?.personalOwnerProfileId
       : undefined;
   const deviceApprovedVia =
     pairedDeviceForSurface?.publicKey === devicePublicKey

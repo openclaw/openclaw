@@ -22,6 +22,13 @@ import { respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
+const PERSONAL_NODE_SESSION_METHODS = new Map([
+  ["agent.request", "chat.send"],
+  ["voice.transcript", "chat.send"],
+  ["chat.subscribe", "sessions.messages.subscribe"],
+  ["chat.unsubscribe", "sessions.messages.unsubscribe"],
+]);
+
 export const nodeEventHandlers: GatewayRequestHandlers = {
   "node.event": async ({
     params,
@@ -94,20 +101,13 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
           return;
         }
         const payload = asOptionalObjectRecord(safeParseJson(payloadJSON ?? ""));
-        const sessionEvent = [
-          "agent.request",
-          "voice.transcript",
-          "chat.subscribe",
-          "chat.unsubscribe",
-        ].includes(p.event);
+        const method = PERSONAL_NODE_SESSION_METHODS.get(p.event);
         let operator: GatewayClient | undefined;
-        if (sessionEvent) {
+        if (method) {
           context.getClientConnIds?.((candidate) => {
             if (
               !operator &&
-              !candidate.invalidated &&
               !candidate.connectionSignal?.aborted &&
-              candidate.connId &&
               resolveAuthenticatedPersonalGatewayProfileId(candidate) === personalOwner &&
               candidate.connect.device?.id === client?.connect.device?.id &&
               candidate.connect.device?.publicKey === client?.connect.device?.publicKey
@@ -117,7 +117,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
             return false;
           });
         }
-        if (!operator || !payload || typeof payload.sessionKey !== "string") {
+        if (!method || !operator || !payload || typeof payload.sessionKey !== "string") {
           respond(
             false,
             undefined,
@@ -129,11 +129,6 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
           return;
         }
         const subscription = p.event === "chat.subscribe" || p.event === "chat.unsubscribe";
-        const method = subscription
-          ? p.event === "chat.subscribe"
-            ? "sessions.messages.subscribe"
-            : "sessions.messages.unsubscribe"
-          : "chat.send";
         const requestParams = subscription
           ? { key: payload.sessionKey }
           : {

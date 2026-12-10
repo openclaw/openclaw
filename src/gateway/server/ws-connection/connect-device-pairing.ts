@@ -35,7 +35,6 @@ import { approveOpenClawIdNodePairing } from "../../openclaw-id/node-pairing.js"
 import { isNamedOperatorRoleEnforcementEnabled } from "../../operator-role-enforcement.js";
 import { normalizeChromeExtensionOrigin } from "../../origin-check.js";
 import { broadcastRejectedDevicePairing } from "../../pairing-events.js";
-import { personalNodeOwnerProfileId as readPersonalNodeOwner } from "../../personal-node.js";
 import { preparePublicationTransportAdmission } from "../../publication-reader.js";
 import { TICK_INTERVAL_MS } from "../../server-constants.js";
 import { formatForLog } from "../../ws-log.js";
@@ -643,7 +642,8 @@ export async function authorizeGatewayConnectDevice(
         return false;
       }
       cancelPairingWait();
-      personalNodeOwnerProfileId = role === "node" ? readPersonalNodeOwner(livePaired) : undefined;
+      personalNodeOwnerProfileId =
+        role === "node" ? livePaired?.tokens?.node?.personalOwnerProfileId : undefined;
       pairedClientId = livePaired?.clientId;
       pairedBrowserOrigin = livePaired?.browserOrigin;
       return true;
@@ -654,7 +654,7 @@ export async function authorizeGatewayConnectDevice(
     context.recordAttachTiming?.("deviceLookupMs", lookupStartedAt);
     const isPaired = paired?.publicKey === devicePublicKey;
     personalNodeOwnerProfileId =
-      role === "node" && isPaired ? readPersonalNodeOwner(paired) : undefined;
+      role === "node" && isPaired ? paired?.tokens?.node?.personalOwnerProfileId : undefined;
     if (paired && !isPaired && state.remoteIngressPrincipal) {
       failPairingHandshake({
         message:

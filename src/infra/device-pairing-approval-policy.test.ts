@@ -66,7 +66,10 @@ it.each(["owner", "bootstrap"] as const)("refuses stale %s approval", async (lan
 const owner = { profileId: "person-alice", deviceId: "phone", publicKey: "phone-key" };
 const callerScopes = ["operator.read", "operator.write"];
 
-async function requestNode(baseDir: string, overrides: Record<string, unknown> = {}) {
+async function requestNode(
+  baseDir: string,
+  overrides: Partial<Parameters<typeof requestDevicePairing>[0]> = {},
+) {
   return requestDevicePairing(
     {
       deviceId: owner.deviceId,
@@ -135,75 +138,43 @@ it.each([
         baseDir,
       ),
     ).toMatchObject({ status: "forbidden", reason: "personal-node-ownership-mismatch" });
-    expect((await listDevicePairing(baseDir)).pending.map((request) => request.requestId)).toEqual([
-      pending.request.requestId,
-    ]);
-    expect((await listDevicePairing(baseDir)).paired).toEqual([]);
+    const list = await listDevicePairing(baseDir);
+    expect(list.pending.map((request) => request.requestId)).toEqual([pending.request.requestId]);
+    expect(list.paired).toEqual([]);
   },
 );
 
-it("refuses another account even when it possesses the same device key", async () => {
-  const baseDir = await roots.make();
-  const initial = await requestNode(baseDir);
-  await approveDevicePairing(
-    initial.request.requestId,
-    { callerScopes, personalNode: owner },
-    baseDir,
-  );
-  const before = await getPairedDevice("phone", baseDir);
-  const pending = await requestNode(baseDir);
-  expect(
+it.each([
+  ["another account with the same key", false, "person-bob", false],
+  ["an existing shared node", true, owner.profileId, false],
+  ["a revoked personal node", false, owner.profileId, true],
+] as const)(
+  "refuses self-service for %s without changing the device or consuming its request",
+  async (_name, shared, profileId, revoked) => {
+    const baseDir = await roots.make();
+    const initial = await requestNode(baseDir);
     await approveDevicePairing(
-      pending.request.requestId,
-      {
-        callerScopes,
-        personalNode: { ...owner, profileId: "person-bob" },
-      },
+      initial.request.requestId,
+      shared ? { callerScopes: ["operator.admin"] } : { callerScopes, personalNode: owner },
       baseDir,
-    ),
-  ).toMatchObject({ status: "forbidden", reason: "personal-node-ownership-mismatch" });
-  expect(await getPairedDevice("phone", baseDir)).toEqual(before);
-});
-
-it("does not let self-service adopt an administrator's existing shared node", async () => {
-  const baseDir = await roots.make();
-  const initial = await requestNode(baseDir);
-  await approveDevicePairing(
-    initial.request.requestId,
-    { callerScopes: ["operator.admin"] },
-    baseDir,
-  );
-  const before = await getPairedDevice("phone", baseDir);
-  const pending = await requestNode(baseDir);
-  expect(
-    await approveDevicePairing(
+    );
+    if (revoked) {
+      expect(await revokeDeviceToken({ deviceId: "phone", role: "node", baseDir })).toMatchObject({
+        ok: true,
+      });
+    }
+    const before = await getPairedDevice("phone", baseDir);
+    const pending = await requestNode(baseDir);
+    expect(
+      await approveDevicePairing(
+        pending.request.requestId,
+        { callerScopes, personalNode: { ...owner, profileId } },
+        baseDir,
+      ),
+    ).toMatchObject({ status: "forbidden", reason: "personal-node-ownership-mismatch" });
+    expect(await getPairedDevice("phone", baseDir)).toEqual(before);
+    expect((await listDevicePairing(baseDir)).pending.map((request) => request.requestId)).toEqual([
       pending.request.requestId,
-      { callerScopes, personalNode: owner },
-      baseDir,
-    ),
-  ).toMatchObject({ status: "forbidden", reason: "personal-node-ownership-mismatch" });
-  expect(await getPairedDevice("phone", baseDir)).toEqual(before);
-});
-
-it("does not let self-service reactivate an administrator-revoked personal node", async () => {
-  const baseDir = await roots.make();
-  const initial = await requestNode(baseDir);
-  await approveDevicePairing(
-    initial.request.requestId,
-    { callerScopes, personalNode: owner },
-    baseDir,
-  );
-  expect(await revokeDeviceToken({ deviceId: "phone", role: "node", baseDir })).toMatchObject({
-    ok: true,
-  });
-  const before = await getPairedDevice("phone", baseDir);
-  const pending = await requestNode(baseDir);
-  expect(
-    await approveDevicePairing(
-      pending.request.requestId,
-      { callerScopes, personalNode: owner },
-      baseDir,
-    ),
-  ).toMatchObject({ status: "forbidden", reason: "personal-node-ownership-mismatch" });
-  expect(await getPairedDevice("phone", baseDir)).toEqual(before);
-});
+    ]);
+  },
+);

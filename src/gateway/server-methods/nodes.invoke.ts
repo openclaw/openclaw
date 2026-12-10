@@ -20,7 +20,6 @@ import { sanitizeNodeInvokeParamsForForwarding } from "../node-invoke-sanitize.j
 import { enqueuePendingNodeAction, removePendingNodeAction } from "../node-runtime-state.js";
 import { captureNodeWakeLifecycle, releaseNodeWakeLifecycle } from "../node-wake-state.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../operator-scopes.js";
-import { canAccessPersonalNode } from "../personal-node.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import {
   captureGatewayClientUploadCommitGuard,
@@ -28,7 +27,7 @@ import {
   GATEWAY_UPLOADS_DISABLED_MESSAGE,
 } from "../upload-policy.js";
 import { buildNodeCommandRejectionHint } from "./node-command-rejection-hint.js";
-import { nodeInvokePolicy } from "./nodes-policy.js";
+import { nodeInvokePolicy, canAccessPersonalNode } from "./nodes-policy.js";
 import { handleNodeInvokeProgress } from "./nodes.handlers.invoke-progress.js";
 import { handleNodeInvokeResult } from "./nodes.handlers.invoke-result.js";
 import {

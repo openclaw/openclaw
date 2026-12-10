@@ -4561,13 +4561,6 @@ extension NodeAppModel {
             if self.shouldPauseReconnectLoopInBackground(source: source) {
                 return .backgroundSuppression
             }
-            if owner == .node,
-               self.operatorGatewayTask != nil,
-               self.activeGatewayConnectConfig?.ingressAuthorization != nil,
-               !self.isGatewayConnected(.operator)
-            {
-                return .operatorSignIn
-            }
             guard self.isGatewayConnected(owner) else { return nil }
         }
         return !self.isBackgrounded && self.isGatewayConnected(owner) ? .foregroundConnection : .retry
@@ -5198,7 +5191,23 @@ extension NodeAppModel {
                         sessionBox: sessionBox,
                         extraHeadersProvider: {
                             if let ingressAuthorization = config.ingressAuthorization {
-                                return try await ingressAuthorization.headers(config.url)
+                                let headers = try await ingressAuthorization.headers(config.url)
+                                if let principal = ingressAuthorization.principal {
+                                    let currentNodeAuth = await Self.nodeDeviceAuthState(
+                                        gatewayID: deviceAuthGatewayID,
+                                        principal: principal,
+                                        profile: connectedOptions.deviceIdentityProfile,
+                                        fallbackAllowed: true)
+                                    if !currentNodeAuth.allowStoredDeviceAuth,
+                                       await self.operatorGatewayTask != nil
+                                    {
+                                        await self.waitForGatewayReconnectRecheck(owner: .node, wait: .operatorSignIn)
+                                        guard await self.isGatewayConnected(.operator),
+                                              await ingressAuthorization.isCurrent()
+                                        else { throw CancellationError() }
+                                    }
+                                }
+                                return headers
                             }
                             return GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: stableID)
                         },

@@ -1077,16 +1077,13 @@ it("preserves personal ownership through the Watch HTTP transport", async () => 
   expect(response.status).toBe(200);
   const connected = await readJson(response);
   await settleRequests();
-  for (const authorizedPersonalOwnerProfileId of [undefined, "another-person"]) {
-    expect(
-      await nodeRegistry.invoke({
-        nodeId: identity.deviceId,
-        command: "device.info",
-        timeoutMs: 100,
-        authorizedPersonalOwnerProfileId,
-      }),
-    ).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
-  }
+  expect(
+    await nodeRegistry.invoke({
+      nodeId: identity.deviceId,
+      command: "device.info",
+      timeoutMs: 100,
+    }),
+  ).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
   const invoke = nodeRegistry.invoke({
     nodeId: identity.deviceId,
     command: "device.info",

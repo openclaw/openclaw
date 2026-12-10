@@ -26,7 +26,6 @@ import {
   openclawIdSubjectRolePolicy,
 } from "./openclaw-id/tunnel-principal.js";
 import { operatorRefusalText } from "./operator-refusal.js";
-import type { GatewayOperatorRoleActor } from "./operator-role-actor.js";
 import {
   isNamedOperatorRoleEnforcementEnabled,
   isOperatorRoleEnforcedFor,
@@ -34,7 +33,7 @@ import {
   type OperatorRoleSubject,
 } from "./operator-role-enforcement.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
-import type { GatewayClient } from "./server-methods/client-types.js";
+import type { GatewayClient, GatewayOperatorRoleActor } from "./server-methods/shared-types.js";
 import { prepareSessionCreatorProfile } from "./session-creator.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 

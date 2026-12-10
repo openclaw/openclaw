@@ -15,6 +15,7 @@ import {
   approveDevicePairing,
   formatDevicePairingForbiddenMessage,
 } from "../../infra/device-pairing-approval.js";
+import type { DevicePairingApprovalOptions } from "../../infra/device-pairing-core.types.js";
 import {
   type RevokeDeviceTokenDenyReason,
   type RotateDeviceTokenDenyReason,
@@ -427,7 +428,6 @@ export type ManualDevicePairingDecision<Result> = {
   authz: DeviceSessionAuthz;
   /** The existing verified channel-owner flow may manage node roles without delegating admin scopes. */
   allowNonOperatorRoles?: boolean;
-  personalNode?: { profileId: string; deviceId: string; publicKey: string };
   assertCurrent?: () => void;
 };
 
@@ -468,7 +468,8 @@ export async function approveManualDevicePairing({
 }: ManualDevicePairingDecision<{
   requestId: string;
   device: RedactedPairedDevice;
-}>): Promise<void> {
+}> &
+  Pick<DevicePairingApprovalOptions, "personalNode">): Promise<void> {
   if (!authz.isAdminCaller && !personalNode) {
     const pending = await getPendingDevicePairing(requestId);
     if (
