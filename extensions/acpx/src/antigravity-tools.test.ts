@@ -89,7 +89,7 @@ describe("prepareAntigravityToolsTurn", () => {
       live = false;
       return {
         url: "http://127.0.0.1:4321/mcp",
-        headers: {},
+        headers: { Authorization: `Bearer ${"c".repeat(64)}` },
         bearer: "c".repeat(64),
         toolNames: [],
         catalogFingerprint: "catalog-1",
