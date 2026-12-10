@@ -701,7 +701,7 @@ export function rewrapToolWithBeforeToolCallHook(
   ) {
     return tool;
   }
-  metadataScope ??= sourceScope;
+  const scope = metadataScope ?? sourceScope;
   const preservedContext = getBeforeToolCallHookContext(tool);
   // Inspect owned views only for their preparer; execution keeps the bound source edge.
   let preparerOwner: object = tool;
@@ -720,12 +720,7 @@ export function rewrapToolWithBeforeToolCallHook(
   const preservedOptions = getBeforeToolCallDiagnosticOptions(tool);
   const wrapperOptions = { ...preservedOptions, ...options };
   if (sourceTool === tool) {
-    return wrapToolWithBeforeToolCallHook(
-      tool,
-      ctx ?? preservedContext,
-      wrapperOptions,
-      metadataScope,
-    );
+    return wrapToolWithBeforeToolCallHook(tool, ctx ?? preservedContext, wrapperOptions, scope);
   }
   // Preserve post-wrap schema/metadata while restoring the source execute function.
   const rewrapSource: AnyAgentTool = {
@@ -740,7 +735,7 @@ export function rewrapToolWithBeforeToolCallHook(
     rewrapSource,
     ctx ?? preservedContext,
     wrapperOptions,
-    metadataScope,
+    scope,
   );
   // Replace only the hook layer; caller authority and lifetime guards still enclose it.
   for (const wrapExecution of getBeforeToolCallExecutionWrappers(tool)) {
