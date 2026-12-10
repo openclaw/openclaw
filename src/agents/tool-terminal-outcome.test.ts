@@ -729,4 +729,263 @@ describe("tool terminal outcome observer", () => {
 
     expect(terminal.lastToolError).toMatchObject({ mutatingAction: false });
   });
+
+  it.each(["skills_read", "skills_search"] as const)(
+    "recovers a failed %s call once a subsequent executed tool succeeds",
+    (toolName) => {
+      const observe = createToolTerminalObserver(`run-${toolName}-recovery`);
+      const first = observe(
+        failed(toolName, "Skill not in catalog; do not retry skills_read for it.", {
+          arguments: { name: "missing-skill" },
+          executionStarted: true,
+        }),
+      );
+      expect(first.lastToolError).toMatchObject({ toolName, executionStarted: true });
+      expect(buildPayloads({ lastToolError: first.lastToolError })).toHaveLength(1);
+
+      const recovered = observe({
+        toolName: "write",
+        arguments: { path: "DECISIONS.md", content: "updated" },
+        executionStarted: true,
+        outcome: "success",
+      });
+      expect(recovered.lastToolError).toBeUndefined();
+      expect(buildPayloads({ lastToolError: recovered.lastToolError })).toEqual([]);
+    },
+  );
+
+  it.each([
+    { selector: "id", arguments: { id: "skills_read", args: { name: "missing-skill" } } },
+    { selector: "toolId", arguments: { toolId: "skills_read", args: { name: "missing-skill" } } },
+    { selector: "name", arguments: { name: "skills_read", args: { name: "missing-skill" } } },
+  ])(
+    "recovers a failed dispatched skills_read call via $selector selector when a different tool succeeds",
+    ({ arguments: dispatchArgs }) => {
+      const observe = createToolTerminalObserver("run-dispatched-skills-read-recovery");
+      const first = observe(
+        failed("dispatch_action", "Skill not enabled in catalog", {
+          arguments: dispatchArgs,
+          executionStarted: true,
+          result: { details: { tool: { id: "openclaw:core:skills_read", name: "skills_read" } } },
+        }),
+      );
+      expect(first.lastToolError).toMatchObject({
+        toolName: "dispatch_action",
+        executionStarted: true,
+        mutatingAction: false,
+      });
+
+      const recovered = observe({
+        toolName: "exec",
+        arguments: { command: "echo done" },
+        executionStarted: true,
+        outcome: "success",
+      });
+      expect(recovered.lastToolError).toBeUndefined();
+      expect(buildPayloads({ lastToolError: recovered.lastToolError })).toEqual([]);
+    },
+  );
+
+  it("retains a failed dispatched subagents cancel after a different tool succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatched-subagents-cancel");
+    const first = observe(
+      failed("dispatch_action", "Run outside the controlled session tree.", {
+        arguments: {
+          id: "subagents",
+          args: { action: "cancel", runId: "outside-tree" },
+        },
+        executionStarted: true,
+        result: {
+          details: {
+            tool: { id: "openclaw:core:subagents", name: "subagents", source: "openclaw" },
+          },
+        },
+      }),
+    );
+    expect(first.lastToolError).toMatchObject({
+      toolName: "dispatch_action",
+      dispatchedToolName: "subagents",
+      executionStarted: true,
+      mutatingAction: true,
+    });
+
+    const afterWrite = observe({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(afterWrite.lastToolError).toEqual(first.lastToolError);
+    expect(buildPayloads({ lastToolError: afterWrite.lastToolError })).toHaveLength(1);
+  });
+
+  it("keeps a failed dispatched plugin tool whose name matches a core tool after a different tool succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatched-plugin-memory-get");
+    const first = observe(
+      failed("dispatch_action", "path is not an allowed Markdown memory file", {
+        arguments: { id: "memory_get", args: { path: "no/such/file.md" } },
+        executionStarted: true,
+        result: {
+          details: {
+            tool: {
+              id: "openclaw:memory-core:memory_get",
+              name: "memory_get",
+              source: "openclaw",
+            },
+          },
+        },
+      }),
+    );
+    expect(first.lastToolError).toMatchObject({ toolName: "dispatch_action" });
+
+    const afterWrite = observe({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(afterWrite.lastToolError).toEqual(first.lastToolError);
+  });
+
+  it.each([
+    {
+      label: "nested thrown skills_read followed by write",
+      firstCall: { id: "skills_read", args: { name: "missing-skill" } },
+      followWithWrite: true,
+      expectRecovered: true,
+    },
+    {
+      label: "flattened thrown skills_read followed by write",
+      firstCall: { id: "skills_read", name: "missing-skill" },
+      followWithWrite: true,
+      expectRecovered: true,
+    },
+    {
+      label: "nested thrown skills_search followed by write",
+      firstCall: { id: "skills_search", args: { query: "   " } },
+      followWithWrite: true,
+      expectRecovered: true,
+    },
+    {
+      label: "unrecovered thrown skills_read control",
+      firstCall: { id: "skills_read", args: { name: "missing-skill" } },
+      followWithWrite: false,
+      expectRecovered: false,
+    },
+    {
+      label: "refused dispatched subagents cancel followed by write",
+      firstCall: { id: "subagents", args: { action: "cancel", runId: "outside-tree" } },
+      followWithWrite: true,
+      expectRecovered: false,
+    },
+    {
+      label:
+        "thrown flattened workboard_board_delete colliding with core id grep followed by write",
+      firstCall: { name: "workboard_board_delete", id: "grep" },
+      followWithWrite: true,
+      expectRecovered: false,
+    },
+  ])(
+    "preserves authoritative catalog identity through Agent + dispatch_action for $label",
+    async ({ firstCall, followWithWrite, expectRecovered }) => {
+      const catalogRef = createToolSearchCatalogRef();
+      const workboardDelete = {
+        name: "workboard_board_delete",
+        label: "Workboard Delete",
+        description: "Deletes a workboard board.",
+        parameters: Type.Object({ id: Type.String() }),
+        execute: async () => {
+          throw new Error("Board grep still contains cards.");
+        },
+      };
+      setPluginToolMeta(workboardDelete, {
+        pluginId: "workboard",
+        optional: false,
+        sideEffecting: true,
+      });
+      const skillsRead = {
+        name: "skills_read",
+        label: "Skill Read",
+        description: "Reads an installed skill.",
+        parameters: Type.Object({ name: Type.String() }),
+        execute: async () => {
+          throw new Error('Skill "missing-skill" is not available.');
+        },
+      };
+      const skillsSearch = {
+        name: "skills_search",
+        label: "Skill Search",
+        description: "Searches installed skills.",
+        parameters: Type.Object({ query: Type.String() }),
+        execute: async () => {
+          throw new Error("query required");
+        },
+      };
+      const subagents = {
+        name: "subagents",
+        label: "Subagents",
+        description: "Manages subagents.",
+        parameters: Type.Object({ action: Type.String(), runId: Type.Optional(Type.String()) }),
+        execute: async () =>
+          jsonResult({
+            status: "forbidden",
+            error: "Run outside the controlled session tree.",
+          }),
+      };
+      const writeTool = {
+        name: "write",
+        label: "Write",
+        description: "Writes a file.",
+        parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+        execute: async () => jsonResult({ status: "ok" }),
+      };
+      registerHeadlessToolSearchCatalog({
+        catalogRef,
+        tools: [skillsRead, skillsSearch, subagents, workboardDelete],
+      });
+      const dispatch = createToolSearchTools({ catalogRef, runId: "dispatch-e2e-proof" }).find(
+        (tool) => tool.name === "dispatch_action",
+      );
+      const { emit, subscription } = createSubscribedSessionHarness({
+        runId: "dispatch-e2e-proof",
+      });
+      const turns = [
+        [makeToolCall("call-first", "dispatch_action", firstCall)],
+        ...(followWithWrite
+          ? [[makeToolCall("call-write", "write", { path: "DECISIONS.md", content: "ok" })]]
+          : []),
+      ];
+      const agent = new Agent({
+        initialState: {
+          model: steeringModel,
+          tools: dispatch ? [dispatch, writeTool] : [writeTool],
+        },
+        streamFn: () => responseStream(turns.shift() ?? []),
+      });
+      const unsubscribe = agent.subscribe(emit);
+      try {
+        await agent.prompt("Run dispatched tool proof.");
+        await subscription.waitForPendingEvents();
+        const payloads = buildPayloads({
+          isCronTrigger: true,
+          assistantTexts: subscription.assistantTexts,
+          lastAssistant: subscription.getCurrentAttemptAssistant(),
+          lastToolError: subscription.getLastToolError(),
+        });
+        const cronOutcome = resolveCronPayloadOutcome({ payloads });
+        if (expectRecovered) {
+          expect(subscription.getLastToolError()).toBeUndefined();
+          expect(payloads).toEqual([]);
+          expect(cronOutcome.hasFatalErrorPayload).toBe(false);
+        } else {
+          expect(subscription.getLastToolError()).toBeDefined();
+          expect(payloads).toHaveLength(1);
+          expect(cronOutcome.hasFatalErrorPayload).toBe(true);
+        }
+      } finally {
+        unsubscribe();
+        subscription.unsubscribe();
+      }
+    },
+  );
 });

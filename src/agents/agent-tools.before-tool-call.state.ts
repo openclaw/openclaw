@@ -1,9 +1,18 @@
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 
 /** Detached execution facts; internal readers borrow the same snapshot. */
+export type DispatchedToolExecutionTarget = {
+  id: string;
+  name: string;
+  source: string;
+  input: unknown;
+  sideEffectPluginId?: string;
+};
+
 const adjustedParamsByToolCallId = new Map<string, unknown>();
 export const preExecutionBlockedToolCallIds = new Set<string>();
 export const structuredReplaySafeToolCallIds = new Set<string>();
+const dispatchedTargetsByToolCallId = new Map<string, DispatchedToolExecutionTarget>();
 // A tracked call starts pending (false), then crosses the implementation boundary (true).
 const trackedToolCallIds = new Map<string, boolean>();
 
@@ -95,9 +104,40 @@ export function consumeStructuredReplaySafeToolCall(toolCallId: string, runId?: 
   return structuredReplaySafeToolCallIds.delete(buildAdjustedParamsKey({ runId, toolCallId }));
 }
 
+export function recordDispatchedTargetForToolCall(
+  toolCallId: string | undefined,
+  target: DispatchedToolExecutionTarget,
+  runId?: string,
+): void {
+  if (!toolCallId) {
+    return;
+  }
+  dispatchedTargetsByToolCallId.set(buildAdjustedParamsKey({ runId, toolCallId }), target);
+  pruneMapToMaxSize(dispatchedTargetsByToolCallId, 1024);
+}
+
+export function consumeDispatchedTargetForToolCall(
+  toolCallId: string,
+  runId?: string,
+): DispatchedToolExecutionTarget | undefined {
+  const key = buildAdjustedParamsKey({ runId, toolCallId });
+  const target = dispatchedTargetsByToolCallId.get(key);
+  if (target !== undefined) {
+    dispatchedTargetsByToolCallId.delete(key);
+    return target;
+  }
+  if (key !== toolCallId) {
+    const fallback = dispatchedTargetsByToolCallId.get(toolCallId);
+    dispatchedTargetsByToolCallId.delete(toolCallId);
+    return fallback;
+  }
+  return undefined;
+}
+
 export function resetAdjustedParamsByToolCallIdForTests(): void {
   adjustedParamsByToolCallId.clear();
   preExecutionBlockedToolCallIds.clear();
   trackedToolCallIds.clear();
   structuredReplaySafeToolCallIds.clear();
+  dispatchedTargetsByToolCallId.clear();
 }
