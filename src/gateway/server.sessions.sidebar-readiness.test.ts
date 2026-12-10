@@ -57,11 +57,8 @@ it("serves unchanged sidebar rows while another agent's SQLite read is held", as
 
     const entered = createDeferred();
     const delayed: Array<() => void> = [];
-    const postMessage = Worker.prototype.postMessage;
-    const post = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
-      this: Worker,
-      ...args
-    ) {
+    const post = vi.spyOn(Worker.prototype, "postMessage");
+    Worker.prototype.postMessage = function (this: Worker, ...args) {
       const request: unknown = args[0];
       if (
         isRecord(request) &&
@@ -70,12 +67,12 @@ it("serves unchanged sidebar rows while another agent's SQLite read is held", as
         Array.isArray(request.input.sessionKeys) &&
         request.input.sessionKeys.includes(otherKey)
       ) {
-        delayed.push(() => postMessage.apply(this, args));
+        delayed.push(() => this.postMessage(...args));
         entered.resolve();
         return;
       }
-      postMessage.apply(this, args);
-    });
+      Reflect.apply(post, this, args);
+    };
     let otherRead: Promise<unknown> | undefined;
     try {
       sessionChanges.emit({
