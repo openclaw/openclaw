@@ -769,6 +769,18 @@ final class ChatReadingPosition {
         self.policy.readerSettled(geometry, topRow: self.topRow(in: collection, geometry))
     }
 
+    func imageWillResize() {
+        guard self.mode == nil, self.policy.prepend == nil, self.policy.disclosure == nil,
+              let collection = self.scroller, !self.readerOwnsScroll(collection),
+              let geometry = self.geometry(collection), !geometry.isAtBottom else { return }
+        let visible = self.rows.compactMap { key, entry -> ChatReadingRow? in
+            guard let marker = entry.marker, let row = Self.row(of: marker, key: key, in: collection),
+                  row.frame.minY >= geometry.visibleMinY, row.frame.maxY <= geometry.visibleMaxY else { return nil }
+            return row
+        }.min { $0.frame.minY < $1.frame.minY }
+        if let visible { self.policy.readerSettled(geometry, topRow: visible) }
+    }
+
     func disclosureWillToggle() {
         guard let collection = self.scroller, let geometry = self.geometry(collection) else { return }
         self.policy.disclosureWillToggle(geometry, topRow: self.topRow(in: collection, geometry))

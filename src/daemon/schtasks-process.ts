@@ -142,6 +142,7 @@ async function resolveScheduledTaskGatewayOwnership(
   const starts = new Map<number, number | null>();
   const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
   const changed = new Error("Gateway owner changed before terminating the captured process");
+  const exited = new Error("Captured Gateway task process exited before termination");
   const matchesOwner = (current: NonNullable<typeof owner>, pid?: number) =>
     owner &&
     (pid !== owner.pid || hasCurrentProcessIdentity(current)) &&
@@ -161,13 +162,15 @@ async function resolveScheduledTaskGatewayOwnership(
       }
       return;
     }
-    if (
-      pid !== undefined &&
-      starts.has(pid) &&
-      (starts.get(pid) === null ||
-        readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv) !== starts.get(pid))
-    ) {
-      throw changed;
+    if (pid !== undefined && starts.has(pid)) {
+      const capturedStart = starts.get(pid);
+      const currentStart = readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv);
+      if (currentStart === null && probeWindowsTasklistProcessState(pid) === "missing") {
+        throw exited;
+      }
+      if (currentStart === null || currentStart !== capturedStart) {
+        throw changed;
+      }
     }
   };
   return {
@@ -176,6 +179,7 @@ async function resolveScheduledTaskGatewayOwnership(
     port,
     env: ownerEnv,
     changed,
+    exited,
     assertProcessCurrent,
     acquireTerminationExclusion() {
       if (process.platform === "win32" && starts.size === 0) {
@@ -521,14 +525,20 @@ export async function terminateScheduledTaskGatewayListeners(
         if (stop && windows && (await waitForProcessExit(pid, 0))) {
           continue;
         }
-        await terminateGatewayProcessTree(
-          pid,
-          () => {
-            assertCurrent?.();
-            ownership.assertProcessCurrent(pid);
-          },
-          () => retryScheduledTaskLeaseRead(() => ownership.assertOwnerCurrent(pid)),
-        );
+        try {
+          await terminateGatewayProcessTree(
+            pid,
+            () => {
+              assertCurrent?.();
+              ownership.assertProcessCurrent(pid);
+            },
+            () => retryScheduledTaskLeaseRead(() => ownership.assertOwnerCurrent(pid)),
+          );
+        } catch (error) {
+          if (!stop || error !== ownership.exited) {
+            throw error;
+          }
+        }
       }
       if (stop && !exclusion) {
         await retryScheduledTaskLeaseRead(ownership.assertOwnerCurrent);

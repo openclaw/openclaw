@@ -172,7 +172,7 @@ it("uses the scoped quota once for a single login, retaining the collapsed summa
   expect(text(container.querySelector(".model-providers__account-limits"))).toContain("55% left");
 });
 
-it("uses catalog evidence for short-lived OAuth without treating expiry alone as sign-out", () => {
+it("reports nonrenewable OAuth expiry even when the catalog accepted the account", () => {
   const oauth = {
     profileId: "example:account",
     type: "oauth" as const,
@@ -190,11 +190,9 @@ it("uses catalog evidence for short-lived OAuth without treating expiry alone as
   const viewProps = props({ cards: [providerCard], configuredModels: [], modelRequired: true });
   const container = mount(viewProps);
   const status = () => text(container.querySelector(".provider-row__status"));
-  expect(status()).toBe("Ready");
-  expect(text(container.querySelector("[data-model-readiness]"))).toContain("no usable models");
+  expect(status()).toBe("Expiring");
   mount({ ...viewProps, cards: [{ ...providerCard, catalogStatus: undefined }] }, container);
-  // Unverified credentials report nothing; the row's own meta line names them.
-  expect(status()).toBe("");
+  expect(status()).toBe("Expiring");
   mount({ ...viewProps, cards: [{ ...providerCard, catalogStatus: "auth-rejected" }] }, container);
   expect(status()).toBe("Can’t access the provider’s model list");
   mount(
