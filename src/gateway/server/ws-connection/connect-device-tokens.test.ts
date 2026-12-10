@@ -41,7 +41,7 @@ it("fences person-bound credential publication when the profile row ends", async
   const context: Parameters<typeof createGatewayConnectDeviceTokenPreparation>[0] = {
     configSnapshot: { gateway: { openclawId: { enabled: true }, roles: { definitions: {} } } },
     hasBrowserOriginHeader: false,
-    handler: { ingressAttribution: { kind: "direct" } },
+    handler: { ingressAttribution: { kind: "direct" }, clients: [] },
   };
   const issue = vi.spyOn(tokens, "ensureDeviceToken").mockImplementation(async (params) => {
     expect(params.isIssuanceCurrent?.()).toBe(true);

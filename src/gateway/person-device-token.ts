@@ -6,16 +6,16 @@ import type { DeviceAuthToken } from "../infra/device-pairing.types.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 
-export type PersonDeviceAccess = {
-  authPolicy: NonNullable<DeviceAuthToken["person"]>["authPolicy"];
+export type PairedDeviceAccess = {
+  authPolicy?: NonNullable<DeviceAuthToken["person"]>["authPolicy"];
   identity: Readonly<PairedDeviceTokenIdentity>;
   scopes: string[];
 };
 
-export function isPersonDeviceAccessCurrent(access: PersonDeviceAccess): boolean {
+export function isPairedDeviceAccessCurrent(access: PairedDeviceAccess): boolean {
   try {
     return (
-      isGatewayAuthPolicyCurrent(access.authPolicy) &&
+      (!access.authPolicy || isGatewayAuthPolicyCurrent(access.authPolicy)) &&
       isPublishedPairedDeviceTokenExact(access.identity, "operator", access.scopes)
     );
   } catch {
@@ -23,9 +23,9 @@ export function isPersonDeviceAccessCurrent(access: PersonDeviceAccess): boolean
   }
 }
 
-export async function preparePersonDeviceAccess(access: PersonDeviceAccess): Promise<boolean> {
+export async function preparePairedDeviceAccess(access: PairedDeviceAccess): Promise<boolean> {
   await loadPairedDevicePairingStoreRecordReadOnly(access.identity.deviceId);
-  return isPersonDeviceAccessCurrent(access);
+  return isPairedDeviceAccessCurrent(access);
 }
 
 export async function verifyGatewayDeviceToken(

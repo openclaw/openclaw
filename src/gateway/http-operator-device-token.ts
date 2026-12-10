@@ -8,7 +8,7 @@ import type { DeviceAuthToken } from "../infra/device-pairing.types.js";
 import { verifyPairingToken } from "../infra/pairing-token.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { checkDeviceTokenPeer } from "./openclaw-id/device-token-binding.js";
-import { verifyGatewayDeviceToken, type PersonDeviceAccess } from "./person-device-token.js";
+import { verifyGatewayDeviceToken, type PairedDeviceAccess } from "./person-device-token.js";
 
 const CONTROL_UI_OPERATOR_READ_SCOPE = "operator.read";
 const CONTROL_UI_OPERATOR_ROLE = "operator";
@@ -18,7 +18,7 @@ export type HttpOperatorDeviceToken = {
   identity: Readonly<PairedDeviceTokenIdentity>;
   scopes: string[];
   person?: DeviceAuthToken["person"];
-  personDeviceAccess?: PersonDeviceAccess;
+  pairedDeviceAccess?: PairedDeviceAccess;
 };
 
 /**
@@ -70,15 +70,11 @@ export async function verifyHttpOperatorDeviceToken(
           identity: accepted,
           scopes: [...operatorToken.scopes],
           ...(verified.person ? { person: verified.person } : {}),
-          ...(verified.person
-            ? {
-                personDeviceAccess: {
-                  authPolicy: verified.person.authPolicy,
-                  identity: accepted,
-                  scopes: [...operatorToken.scopes],
-                },
-              }
-            : {}),
+          pairedDeviceAccess: {
+            ...(verified.person ? { authPolicy: verified.person.authPolicy } : {}),
+            identity: accepted,
+            scopes: [...operatorToken.scopes],
+          },
         }
       : null;
   }

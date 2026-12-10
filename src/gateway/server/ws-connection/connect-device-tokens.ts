@@ -5,6 +5,7 @@ import { getPairedDevice } from "../../../infra/device-pairing.js";
 import type { DeviceAuthToken } from "../../../infra/device-pairing.types.js";
 import { resolveBootstrapProfileScopesForRole } from "../../../shared/device-bootstrap-profile.js";
 import { captureGatewayCredentialAuthPolicy } from "../../auth-policy.js";
+import { retireSupersededDeviceTokenClients } from "../../device-token-client-lifecycle.js";
 import {
   openclawIdPeerKeyOf,
   recordDeviceTokenPeer,
@@ -15,6 +16,7 @@ import {
   operatorRoleSubject,
   type OperatorRoleSubject,
 } from "../../operator-role-enforcement.js";
+import type { GatewayWsClient } from "../ws-types.js";
 import type {
   GatewayConnectPhaseContext,
   AuthenticatedGatewayConnect,
@@ -44,7 +46,10 @@ type DeviceTokenContext = Pick<
   GatewayConnectPhaseContext,
   "configSnapshot" | "hasBrowserOriginHeader" | "recordAttachTiming"
 > & {
-  handler: { ingressAttribution: Parameters<typeof openclawIdPeerKeyOf>[0] };
+  handler: {
+    ingressAttribution: Parameters<typeof openclawIdPeerKeyOf>[0];
+    clients: Iterable<GatewayWsClient>;
+  };
 };
 
 async function issueGatewayConnectDeviceTokens(params: {
@@ -55,6 +60,7 @@ async function issueGatewayConnectDeviceTokens(params: {
   /** Opt-in: a non-browser operator UI (the TUI) behind the trusted proxy keeps a device token. */
   issueToTrustedProxyCliUi: boolean;
   isIssuanceCurrent: () => boolean;
+  onTokensRetired: NonNullable<Parameters<typeof ensureDeviceToken>[0]["onTokensRetired"]>;
 }): Promise<Pick<DeviceAuthorizedGatewayConnect, "deviceToken" | "bootstrapDeviceTokens">> {
   const { state, scopes, hasApprovedDeviceBaseline } = params;
   const {
@@ -102,6 +108,7 @@ async function issueGatewayConnectDeviceTokens(params: {
                 }
               : undefined,
           isIssuanceCurrent: params.isIssuanceCurrent,
+          onTokensRetired: params.onTokensRetired,
         })
       : null;
   const bootstrapDeviceTokens: DeviceAuthorizedGatewayConnect["bootstrapDeviceTokens"] = [];
@@ -163,6 +170,9 @@ export function createGatewayConnectDeviceTokenPreparation(
 ) {
   const { role, authResult, scopes, handoffBootstrapProfile } = state;
   const { configSnapshot } = context;
+  const onTokensRetired: NonNullable<Parameters<typeof ensureDeviceToken>[0]["onTokensRetired"]> = (
+    tokens,
+  ) => retireSupersededDeviceTokenClients(context.handler.clients, tokens);
   // Ingress authenticates exclusively from its live principal grant and signed
   // device proof. Never mint a reusable credential that can outlive that grant.
   return async (
@@ -189,7 +199,7 @@ export function createGatewayConnectDeviceTokenPreparation(
         authResult.user?.trim()),
     );
     if (personal && tokenless && state.device) {
-      await revokeDeviceToken({ deviceId: state.device.id, role });
+      await revokeDeviceToken({ deviceId: state.device.id, role, onTokensRetired });
     }
     const person =
       personal && !tokenless && subject.profileId
@@ -213,6 +223,7 @@ export function createGatewayConnectDeviceTokenPreparation(
               configSnapshot.gateway?.auth?.trustedProxy?.narrowToDeviceGrant === true &&
               !context.hasBrowserOriginHeader,
             isIssuanceCurrent: isSubjectCurrent,
+            onTokensRetired,
           });
 
     // A token issued over the OpenClaw ID tunnel belongs to the device key that obtained it.

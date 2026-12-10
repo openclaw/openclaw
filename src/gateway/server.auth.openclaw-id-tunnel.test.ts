@@ -46,7 +46,12 @@ import {
 } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
-import { BROWSER_ORIGIN, CONTROL_UI_CLIENT, openWs } from "./server.auth.test-helpers.js";
+import {
+  BROWSER_ORIGIN,
+  CONTROL_UI_CLIENT,
+  openWs,
+  waitForWsClose,
+} from "./server.auth.test-helpers.js";
 import {
   connectReq,
   createGatewaySuiteHarness,
@@ -226,6 +231,54 @@ function grantedScopes(res: Awaited<ReturnType<typeof connectReq>>): string[] {
 }
 
 describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
+  test("retires only the legacy token socket when a member cutover becomes tokenless", async () => {
+    const identityPath = makeIdentityPath(`openclaw-tokenless-cutover-${randomUUID()}.sqlite`);
+    const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+    const shared = await connectTunnel(undefined, {
+      token: TOKEN,
+      identityPath,
+      scopes: ["operator.read"],
+    });
+    const token = helloAuth(shared.res)?.deviceToken;
+    expect(shared.res.ok).toBe(true);
+    if (!token) {
+      throw new Error("expected legacy device credential");
+    }
+    const old = await connectTunnel(undefined, {
+      deviceToken: token,
+      identityPath,
+      scopes: ["operator.read"],
+    });
+    expect(old.res.ok).toBe(true);
+    expect((await rpcReq(old.ws, "status")).ok).toBe(true);
+    const member = await connectTunnel(OPERATOR_KEY, { identityPath, scopes: ["operator.read"] });
+    try {
+      expect(member.res.ok).toBe(true);
+      expect(helloAuth(member.res)?.deviceToken).toBeUndefined();
+      expect(
+        (await getPairedDevice(identity.deviceId))?.tokens?.operator?.revokedAtMs,
+      ).toBeDefined();
+      const fresh = await connectTunnel(undefined, {
+        deviceToken: token,
+        identityPath,
+        scopes: ["operator.read"],
+      });
+      expect(fresh.res.ok).toBe(false);
+      fresh.ws.close();
+      const closed = await waitForWsClose(old.ws, 1_000);
+      if (!closed) {
+        expect.soft((await rpcReq(old.ws, "status")).ok).toBe(false);
+      }
+      expect.soft(closed).toBe(true);
+      expect((await rpcReq(member.ws, "status")).ok).toBe(true);
+      expect((await rpcReq(shared.ws, "status")).ok).toBe(true);
+    } finally {
+      old.ws.close();
+      shared.ws.close();
+      member.ws.close();
+    }
+  });
+
   test("an owner device connects without the token and keeps owner/admin scopes", async () => {
     const { ws, res } = await connectTunnel(OWNER_KEY);
     try {

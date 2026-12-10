@@ -26,7 +26,7 @@ import {
 } from "./ingress-attribution.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 import { normalizeOperatorScopeList } from "./operator-scopes.js";
-import { isPersonDeviceAccessCurrent, preparePersonDeviceAccess } from "./person-device-token.js";
+import { isPairedDeviceAccessCurrent, preparePairedDeviceAccess } from "./person-device-token.js";
 import { hasGatewayDelegationClaim } from "./trusted-proxy-delegation.js";
 
 const preparedCookieIdentities = new WeakMap<IncomingMessage, string | null>();
@@ -77,7 +77,7 @@ function readControlUiPluginCookieRequest(
   if (grants.some((grant) => grant.profileId !== profileId)) {
     return null;
   }
-  const personalIngress = grants.some((grant) => grant.personDeviceAccess)
+  const personalIngress = grants.some((grant) => grant.pairedDeviceAccess?.authPolicy)
     ? prepareGatewayIngressAttribution({
         req,
         trustedProxies: cfg.gateway?.trustedProxies,
@@ -118,7 +118,7 @@ export async function prepareControlUiPluginCookieRequest(
     );
   }
   for (const grant of selected?.grants ?? []) {
-    if (grant.personDeviceAccess && !(await preparePersonDeviceAccess(grant.personDeviceAccess))) {
+    if (grant.pairedDeviceAccess && !(await preparePairedDeviceAccess(grant.pairedDeviceAccess))) {
       return null;
     }
   }
@@ -150,10 +150,10 @@ export function authorizeControlUiPluginCookieRequest(
       !identity ||
       grants.some(
         (grant) =>
-          grant.personDeviceAccess &&
-          (!grant.personDeviceAccess.authPolicy.verifiedIdentity ||
+          grant.pairedDeviceAccess?.authPolicy &&
+          (!grant.pairedDeviceAccess.authPolicy.verifiedIdentity ||
             !matchesVerifiedIdentity(
-              grant.personDeviceAccess.authPolicy.verifiedIdentity,
+              grant.pairedDeviceAccess.authPolicy.verifiedIdentity,
               identity,
             )),
       )
@@ -163,7 +163,7 @@ export function authorizeControlUiPluginCookieRequest(
   }
   if (
     grants.some(
-      (grant) => grant.personDeviceAccess && !isPersonDeviceAccessCurrent(grant.personDeviceAccess),
+      (grant) => grant.pairedDeviceAccess && !isPairedDeviceAccessCurrent(grant.pairedDeviceAccess),
     )
   ) {
     return null;
@@ -194,7 +194,7 @@ export function authorizeControlUiPluginCookieRequest(
   }
   const authenticatedProfile = profileAuth.profile;
   if (
-    grants.some((grant) => grant.personDeviceAccess) &&
+    grants.some((grant) => grant.pairedDeviceAccess?.authPolicy) &&
     authenticatedProfile.authenticatedUserProfile?.profileId !== profileId
   ) {
     return null;

@@ -478,8 +478,8 @@ export async function authorizeControlUiReadRequestOrReply(
     authMethod,
     operatorScopes,
     ...authenticatedProfile,
-    ...(deviceToken?.personDeviceAccess
-      ? { personDeviceAccess: deviceToken.personDeviceAccess }
+    ...(deviceToken?.pairedDeviceAccess
+      ? { pairedDeviceAccess: deviceToken.pairedDeviceAccess }
       : {}),
   };
   params.onPluginFrameGrants?.(
@@ -490,7 +490,7 @@ export async function authorizeControlUiReadRequestOrReply(
       cfg,
       operatorScopes,
       authenticatedProfile.authenticatedUserProfile?.profileId,
-      deviceToken?.personDeviceAccess,
+      deviceToken?.pairedDeviceAccess,
     ),
   );
   return requestAuth;
@@ -571,7 +571,7 @@ export function setControlUiPluginAuthCookieForRequest(
   cfg: OpenClawConfig,
   authenticatedScopes: readonly string[],
   authenticatedProfileId?: string,
-  personDeviceAccess?: import("./person-device-token.js").PersonDeviceAccess,
+  pairedDeviceAccess?: import("./person-device-token.js").PairedDeviceAccess,
 ): ControlUiPluginTabAuthGrant[] {
   if (hasGatewayDelegationClaim(req, cfg.gateway?.auth?.trustedProxy?.userHeader)) {
     // OCE must authorize every request; do not export an ambient native grant.
@@ -584,7 +584,7 @@ export function setControlUiPluginAuthCookieForRequest(
       basePath: cfg.gateway?.controlUi?.basePath,
       request: req,
       ...(authenticatedProfileId ? { profileId: authenticatedProfileId } : {}),
-      ...(personDeviceAccess ? { personDeviceAccess } : {}),
+      ...(pairedDeviceAccess ? { pairedDeviceAccess } : {}),
     });
   }
   return [];
@@ -695,8 +695,8 @@ export async function checkGatewayHttpRequestAuth(
               authenticatedProfile,
             ),
             operatorDeviceTokenIdentity: deviceToken.identity,
-            ...(deviceToken.personDeviceAccess
-              ? { personDeviceAccess: deviceToken.personDeviceAccess }
+            ...(deviceToken.pairedDeviceAccess
+              ? { pairedDeviceAccess: deviceToken.pairedDeviceAccess }
               : {}),
           }
         : {}),

@@ -21,8 +21,17 @@ import {
   loadOriginDeviceToken,
   storeOriginDeviceToken as seedOriginDeviceToken,
 } from "../infra/device-auth-store.js";
-import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
-import { getPairedDevice, listDevicePairing } from "../infra/device-pairing.js";
+import {
+  loadOrCreateDeviceIdentity,
+  publicKeyRawBase64UrlFromPem,
+} from "../infra/device-identity.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
+import {
+  getPairedDevice,
+  listDevicePairing,
+  requestDevicePairing,
+} from "../infra/device-pairing.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
@@ -59,6 +68,7 @@ import {
   withGatewayServer,
 } from "./server.auth.test-helpers.js";
 import { onGatewayPolicyClientInvalidated } from "./server/ws-policy-close.js";
+import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 import { getTestPluginRegistry, setTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 
@@ -838,6 +848,111 @@ test.each<[string, string | undefined, boolean]>([
     await expectProfile(ws, usePerson ? profileId : GATEWAY_OWNER_PROFILE_ID);
     ws.close();
     expect(await waitForWsClose(ws, 1_000)).toBe(true);
+  });
+});
+
+test("retires only the superseded legacy socket during personal cutover", async () => {
+  await configureTailscale();
+  const login = "cutover@example.test";
+  testTailscaleWhois.value = { login, name: "Cutover Person" };
+  const entered = createDeferredCore();
+  const release = createDeferredCore();
+  const completed = createDeferredCore<boolean>();
+  let sourceRevoked = false;
+  const handler: GatewayRequestHandler = async ({ client, respond }) => {
+    if (!client) {
+      throw new Error("missing admitted client");
+    }
+    const unbind = onGatewayPolicyClientInvalidated(client as GatewayWsClient, () => {
+      sourceRevoked = true;
+    });
+    try {
+      entered.resolve();
+      await release.promise;
+      completed.resolve(!sourceRevoked);
+      respond(true, {});
+    } finally {
+      unbind();
+    }
+  };
+  const registry = createEmptyPluginRegistry();
+  registry.gatewayHandlers["cutover-proof.accepted"] = handler;
+  registry.gatewayMethodDescriptors.push(
+    createPluginGatewayMethodDescriptor({
+      pluginId: "cutover-proof",
+      name: "cutover-proof.accepted",
+      handler,
+      scope: "operator.read",
+    }),
+  );
+  setTestPluginRegistry(registry);
+  const identityPath = deviceIdentityPath("legacy-cutover");
+  const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+  const scopes = ["operator.read"];
+  const pending = await requestDevicePairing({
+    deviceId: identity.deviceId,
+    publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+    role: "operator",
+    scopes,
+    clientId: CONTROL_UI_CLIENT.id,
+    clientMode: CONTROL_UI_CLIENT.mode,
+  });
+  await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] });
+  const issue = {
+    deviceId: identity.deviceId,
+    role: "operator",
+    scopes,
+    issuer: {
+      kind: "shared-gateway-auth" as const,
+      generation: resolveSharedGatewaySessionGeneration(
+        { mode: "token", token: "secret", allowTailscale: true },
+        ["127.0.0.1"],
+      )!,
+    },
+  };
+  const legacy = await ensureDeviceToken(issue);
+  if (!legacy) {
+    throw new Error("missing legacy credential");
+  }
+  await withIdentityServer(async ({ connect, tailscale }) => {
+    const options = { deviceIdentityPath: identityPath, prePairDevice: false, scopes };
+    const old = await connect(
+      { ...options, deviceToken: legacy.token },
+      { origin: BROWSER_ORIGIN },
+    );
+    expectScopes(old.connected, scopes);
+    const shared = await connect({ ...options, token: "secret" }, { origin: BROWSER_ORIGIN });
+    expect(shared.connected.ok).toBe(true);
+    expect((await ensureDeviceToken(issue))?.token).toBe(legacy.token);
+    expect((await rpcReq(old.ws, "status")).ok).toBe(true);
+    const accepted = rpcReq(old.ws, "cutover-proof.accepted", {}).catch(() => undefined);
+    await Promise.race([
+      entered.promise,
+      accepted.then(() => {
+        throw new Error("work ended before admission");
+      }),
+    ]);
+    try {
+      const replacement = await tailscale(login, options);
+      expectScopes(replacement.connected, scopes);
+      expect(responseAuth(replacement.connected)?.deviceToken).toMatch(/^person\./);
+      expect(
+        (await connect({ ...options, deviceToken: legacy.token }, { origin: BROWSER_ORIGIN }))
+          .connected.ok,
+      ).toBe(false);
+      const closed = await waitForWsClose(old.ws, 1_000);
+      if (!closed) {
+        expect.soft((await rpcReq(old.ws, "status")).ok).toBe(false);
+      }
+      expect.soft(closed).toBe(true);
+      expect((await rpcReq(replacement.ws, "status")).ok).toBe(true);
+      expect((await rpcReq(shared.ws, "status")).ok).toBe(true);
+      release.resolve();
+      expect(await completed.promise).toBe(true);
+      await accepted;
+    } finally {
+      release.resolve();
+    }
   });
 });
 

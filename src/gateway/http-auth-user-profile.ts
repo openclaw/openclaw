@@ -64,7 +64,7 @@ export type AuthenticatedHttpUserProfile = {
   operatorRolePolicy?: GatewayOperatorRoleDefinition;
   operatorAccessAuthority?: GatewayOperatorAccessAuthority | null;
   operatorRoleActor?: GatewayOperatorRoleActor;
-  personDeviceAccess?: import("./person-device-token.js").PersonDeviceAccess;
+  pairedDeviceAccess?: import("./person-device-token.js").PairedDeviceAccess;
   hasCurrentProfileAuthority?: () => boolean;
 };
 

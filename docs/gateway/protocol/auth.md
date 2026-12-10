@@ -38,6 +38,8 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
   paired device. Its grant is the final sign-in decision, including approved
   device scopes, verified identity grants, and the person's role ceiling. HTTP
   and WebSocket requests use the same person and cannot expand that grant.
+  HTTP presents it as a bearer credential; WebSocket reconnects also require
+  the paired device's signed proof of possession.
   Changing the sign-in policy requires a fresh identity sign-in; committed role
   and access removals also apply to saved media links and plugin read cookies.
   The credential is opaque to clients. Older Gateways reject its wire form, so

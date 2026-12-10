@@ -7,6 +7,7 @@ import type {
   RevokeDeviceTokenResult,
   RotateDeviceTokenResult,
 } from "./device-pairing-core.types.js";
+import type { DevicePairingCommitReceipt } from "./device-pairing-read.types.js";
 import { readCurrentPairedDevice } from "./device-pairing-store-readonly.js";
 import {
   reusablePairedDeviceToken,
@@ -63,8 +64,9 @@ export async function ensureDeviceToken(params: {
   person?: DeviceAuthToken["person"];
   approval?: DeviceAuthToken["approval"];
   isIssuanceCurrent?: () => boolean;
+  onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
 }): Promise<DeviceAuthToken | null> {
-  const { isIssuanceCurrent, authenticatedToken, ...input } = params;
+  const { isIssuanceCurrent, authenticatedToken, onTokensRetired, ...input } = params;
   return readCurrentPairedDevice(input.deviceId, (device) => {
     if (isIssuanceCurrent?.() === false || !device) {
       return null;
@@ -77,6 +79,7 @@ export async function ensureDeviceToken(params: {
       { type: "devicePairing.ensureToken", input: { ...input, nowMs: Date.now() } },
       {
         onAuthorityRefused: () => null,
+        onTokensRetired,
         assertCurrent: () => {
           if (isIssuanceCurrent?.() === false) {
             throw new DevicePairingAuthorityRefusedError(
@@ -108,11 +111,12 @@ export async function revokeDeviceToken(params: {
   role: string;
   callerScopes?: readonly string[];
   baseDir?: string;
+  onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
 }): Promise<RevokeDeviceTokenResult> {
-  const { baseDir, ...input } = params;
+  const { baseDir, onTokensRetired, ...input } = params;
   return await executeDevicePairingMutation(
     { type: "devicePairing.revokeToken", input: { ...input, nowMs: Date.now() } },
-    { baseDir },
+    { baseDir, onTokensRetired },
   );
 }
 

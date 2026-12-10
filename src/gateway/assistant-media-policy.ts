@@ -27,7 +27,7 @@ import {
   prepareOpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
-import { isPersonDeviceAccessCurrent, preparePersonDeviceAccess } from "./person-device-token.js";
+import { isPairedDeviceAccessCurrent, preparePairedDeviceAccess } from "./person-device-token.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { prepareSessionSharingRead } from "./session-sharing-target-read.js";
 import { createProfileSessionEntryFilter } from "./session-sharing.js";
@@ -90,7 +90,7 @@ type AssistantMediaReader = Pick<
   "authMethod" | "operatorScopes" | "openclawIdPrincipal"
 > & {
   profileId?: string;
-  personDeviceAccess?: AuthorizedControlUiReadRequest["personDeviceAccess"];
+  pairedDeviceAccess?: AuthorizedControlUiReadRequest["pairedDeviceAccess"];
 };
 
 function resolveAssistantMediaReaderAuth(
@@ -100,7 +100,7 @@ function resolveAssistantMediaReaderAuth(
 ): AuthorizedControlUiReadRequest | undefined {
   try {
     if (
-      (reader.personDeviceAccess && !isPersonDeviceAccessCurrent(reader.personDeviceAccess)) ||
+      (reader.pairedDeviceAccess && !isPairedDeviceAccessCurrent(reader.pairedDeviceAccess)) ||
       (reader.openclawIdPrincipal &&
         !isOpenClawIdTunnelPrincipalCurrent(reader.openclawIdPrincipal)) ||
       // Member session visibility and access policies require a durable person.
@@ -116,7 +116,7 @@ function resolveAssistantMediaReaderAuth(
         )
       : undefined;
     if (
-      reader.personDeviceAccess &&
+      reader.pairedDeviceAccess?.authPolicy &&
       currentProfile?.authenticatedUserProfile.profileId !== reader.profileId
     ) {
       return undefined;
@@ -270,7 +270,7 @@ function resolvePreparedAssistantMediaPolicy(
       ? {
           authMethod: params.requestAuth.authMethod,
           operatorScopes: params.requestAuth.operatorScopes,
-          personDeviceAccess: params.requestAuth.personDeviceAccess,
+          pairedDeviceAccess: params.requestAuth.pairedDeviceAccess,
           // Tickets retain the device's membership ceiling independently of its linked profile.
           openclawIdPrincipal: params.requestAuth.openclawIdPrincipal,
           ...(params.requestAuth.authenticatedUserProfile
@@ -400,8 +400,8 @@ function resolvePreparedAssistantMediaPolicy(
 
 export async function resolveAssistantMediaPolicy(params: AssistantMediaPolicyParams) {
   if (
-    params.reader?.personDeviceAccess &&
-    !(await preparePersonDeviceAccess(params.reader.personDeviceAccess))
+    params.reader?.pairedDeviceAccess &&
+    !(await preparePairedDeviceAccess(params.reader.pairedDeviceAccess))
   ) {
     return undefined;
   }
