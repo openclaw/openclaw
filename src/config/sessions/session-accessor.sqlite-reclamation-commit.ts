@@ -14,15 +14,8 @@ const COMMITTING = 3;
 const SETTLED = 4;
 const REQUESTED = 5;
 
-export function createSqliteReclamationCommitGate(deadlineNs?: bigint): SharedArrayBuffer {
-  if (deadlineNs !== undefined && (deadlineNs <= 0n || deadlineNs > 9_223_372_036_854_775_807n)) {
-    throw new Error(
-      "SQLite reclamation commit deadline must be a positive signed 64-bit timestamp",
-    );
-  }
-  const buffer = new SharedArrayBuffer(DEADLINE_OFFSET + BigInt64Array.BYTES_PER_ELEMENT);
-  Atomics.store(new BigInt64Array(buffer, DEADLINE_OFFSET, 1), 0, deadlineNs ?? 0n);
-  return buffer;
+export function createSqliteReclamationCommitGate(): SharedArrayBuffer {
+  return new SharedArrayBuffer(DEADLINE_OFFSET + BigInt64Array.BYTES_PER_ELEMENT);
 }
 
 /** A refused request may reuse its connection only after native rollback is confirmed. */
@@ -108,16 +101,8 @@ export function waitForSqliteReclamationCommit(
 ): void {
   const shared = new Int32Array(buffer);
   const clock = new BigInt64Array(buffer, DEADLINE_OFFSET, 1);
-  const cap = Atomics.load(clock, 0);
-  const budget = process.hrtime.bigint() + COMMIT_DECISION_TIMEOUT_NS;
-  const deadline = cap > 0n && cap < budget ? cap : budget;
+  const deadline = process.hrtime.bigint() + COMMIT_DECISION_TIMEOUT_NS;
   Atomics.store(clock, 0, deadline);
-  if (deadline <= process.hrtime.bigint()) {
-    rejectCommit(shared);
-    throw new SqliteReclamationRequestRefusedError(
-      "SQLite session reclamation commit deadline expired",
-    );
-  }
   if (Atomics.compareExchange(shared, 0, WAITING, REQUESTED) !== WAITING) {
     throw new SqliteReclamationRequestRefusedError("SQLite session reclamation commit was revoked");
   }

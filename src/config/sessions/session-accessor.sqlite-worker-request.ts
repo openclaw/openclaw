@@ -55,7 +55,7 @@ export class SqliteMutationWorkerRetiredError extends Error {
 
 /** Register before the first await and drain through the parent's retained claim release. */
 export function withSqliteMutationWorkerLifetime<T>(
-  options: { agentId: string; path: string; env?: NodeJS.ProcessEnv; commitDeadlineNs?: bigint },
+  options: { agentId: string; path: string; env?: NodeJS.ProcessEnv },
   run: (request: {
     assertCurrent: () => void;
     commitGate: SharedArrayBuffer;
@@ -68,7 +68,7 @@ export function withSqliteMutationWorkerLifetime<T>(
   const state = captureOpenClawStateDatabaseReadAdmission(
     resolveOpenClawStateSqlitePath(options.env),
   );
-  const commitGate = createSqliteReclamationCommitGate(options.commitDeadlineNs);
+  const commitGate = createSqliteReclamationCommitGate();
   const controller = new AbortController();
   const revoke = (reason: unknown) => {
     revokeSqliteReclamationCommit(commitGate);

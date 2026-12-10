@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
-import { setImmediate, setTimeout as delay } from "node:timers/promises";
+import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { afterEach, expect, test, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -24,7 +24,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type CommitOptions = {
   holdAfterApproval?: boolean;
   decisionDelayMs?: number;
-  commitBudgetMs?: number;
   revokeBeforeDecision?: boolean;
   outcome?: "rollback" | "exit-before-commit";
 };
@@ -69,13 +68,6 @@ function createCommitFixture(options: CommitOptions = {}) {
           completion: "exit",
           dispatch: () => worker.postMessage("start", []),
           onCommitRequest: () => {
-            if (options.commitBudgetMs !== undefined) {
-              Atomics.store(
-                new BigInt64Array(gate, 8, 1),
-                0,
-                process.hrtime.bigint() + BigInt(options.commitBudgetMs) * 1_000_000n,
-              );
-            }
             if (options.revokeBeforeDecision) {
               revokeSqliteReclamationCommit(gate);
             }
@@ -102,7 +94,7 @@ function createCommitFixture(options: CommitOptions = {}) {
 }
 
 test("serves queued work during an accepted commit while retaining writer admission", async () => {
-  await using fixture = createCommitFixture({ holdAfterApproval: true, commitBudgetMs: 25 });
+  await using fixture = createCommitFixture({ holdAfterApproval: true });
   let settled = false;
   const operation = fixture.run().finally(() => {
     settled = true;
@@ -111,7 +103,6 @@ test("serves queued work during an accepted commit while retaining writer admiss
   await fixture.accepted;
   const queued = [1, 2].map((value) => fixture.nextWrite(() => writes.push(value)));
   await setImmediate();
-  await delay(40);
   expect.soft({ settled, value: fixture.value(), writes }).toEqual({
     settled: false,
     value: 1,
@@ -166,13 +157,11 @@ test("refuses a current-authority decision beyond the native five-second cap", a
   await using fixture = createCommitFixture({ decisionDelayMs: 6_000 });
   await expect(fixture.run()).rejects.toThrow("checkpoint expired");
   expect(fixture.value()).toBe(1);
+  await fixture.nextWrite(() => {
+    fixture.database.exec("BEGIN IMMEDIATE; UPDATE proof SET value = 3; COMMIT");
+  });
+  expect(fixture.value()).toBe(3);
 }, 20_000);
-
-test("refuses a parent decision after the request's remaining monotonic budget", async () => {
-  await using fixture = createCommitFixture({ decisionDelayMs: 100, commitBudgetMs: 25 });
-  await expect(fixture.run()).rejects.toThrow("checkpoint expired");
-  expect(fixture.value()).toBe(1);
-});
 
 test("does not authorize a cancelled request within the decision budget", async () => {
   await using fixture = createCommitFixture({ decisionDelayMs: 100, revokeBeforeDecision: true });
@@ -180,35 +169,7 @@ test("does not authorize a cancelled request within the decision budget", async 
   expect(fixture.value()).toBe(1);
 });
 
-test("keeps an absolute request cap through queued preparation and bounds the worker wait", () => {
-  const deadline = process.hrtime.bigint() + 80_000_000n;
-  const gate = createSqliteReclamationCommitGate(deadline);
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
-  const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
-  try {
-    expect(() => waitForSqliteReclamationCommit(gate, () => {})).toThrow("not authorized");
-    expect(Atomics.load(new BigInt64Array(gate, 8, 1), 0)).toBe(deadline);
-    expect(wait.mock.calls[0]?.[3]).toBeGreaterThan(0);
-    expect(wait.mock.calls[0]?.[3]).toBeLessThan(60);
-  } finally {
-    wait.mockRestore();
-  }
-});
-
-test("refuses an already expired cap without requesting or waiting for authority", () => {
-  const gate = createSqliteReclamationCommitGate(process.hrtime.bigint() - 1n);
-  const request = vi.fn();
-  const wait = vi.spyOn(Atomics, "wait");
-  try {
-    expect(() => waitForSqliteReclamationCommit(gate, request)).toThrow("deadline expired");
-    expect(request).not.toHaveBeenCalled();
-    expect(wait).not.toHaveBeenCalled();
-  } finally {
-    wait.mockRestore();
-  }
-});
-
-test("bounds an uncapped commit decision by one five-second shared monotonic deadline", () => {
+test("bounds a commit decision by one five-second shared monotonic deadline", () => {
   const gate = createSqliteReclamationCommitGate();
   const before = process.hrtime.bigint();
   const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
