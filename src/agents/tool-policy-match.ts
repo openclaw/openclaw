@@ -7,6 +7,7 @@ import type { SandboxToolPolicy } from "./sandbox/types.js";
  */
 import {
   expandToolGroups,
+  isExactToolAllowlist,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "./tool-policy-shared.js";
@@ -28,6 +29,11 @@ export function createMcpServerToolDenyMatcher(toolDenylist?: string[]) {
     );
 }
 
+function matchExactToolNames(names: readonly string[]): (name: string) => boolean {
+  const allowed = new Set(names.map((name) => name.trim().toLowerCase()));
+  return (name) => allowed.has(name.trim().toLowerCase());
+}
+
 /** Snapshot one synchronous filtering operation; execution checks must prepare current policy. */
 export function createToolPolicyMatcher(
   policy?: SandboxToolPolicy,
@@ -35,6 +41,11 @@ export function createToolPolicyMatcher(
 ): (name: string) => boolean {
   if (!policy) {
     return () => true;
+  }
+  if (policy.allow && isExactToolAllowlist(policy.allow)) {
+    const allowed = matchExactToolNames(policy.allow);
+    const notDenied = createToolPolicyMatcher({ deny: policy.deny });
+    return (name) => allowed(name) && notDenied(name);
   }
   const restrictions = policy.allow && readToolAllowlistIntersection(policy.allow);
   if (restrictions) {
@@ -104,6 +115,9 @@ export function createRuntimeToolMatcher(
   toolsAllow?: readonly string[],
   writeAllowsApplyPatch = true,
 ) {
+  if (toolsAllow && isExactToolAllowlist(toolsAllow)) {
+    return matchExactToolNames(toolsAllow);
+  }
   const matchers = (
     toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [[...toolsAllow]])
   ).map((allow) =>

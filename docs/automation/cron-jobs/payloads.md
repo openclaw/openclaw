@@ -81,12 +81,14 @@ whose creator captured Codex app authority store the creating turn's tools inste
 reach MCP only through servers their list names, and app authority is bound to that list.
 
 A Gateway client can set `payload.toolsAllowExact: true` next to a finite
-`payload.toolsAllow` to read each entry as one tool name. Each run then leaves
-out wildcards, tool groups, and any entry that is the id of a plugin with tools,
-so installing a plugin never widens the list. Replacing the list without the
-flag, or clearing it, clears the flag. Knowledge sets it on the scribes other
-plugins supply. Without the flag, a plugin id in the list still means every
-tool that plugin provides.
+`payload.toolsAllow` on an `agentTurn` job to read each entry as one tool name.
+Each run then admits only tools with exactly those names: wildcards, tool
+groups, plugin ids, aliases, and related tools such as `apply_patch` for `write`
+match nothing, so installing a plugin never widens the list. Sending the same
+names again without the flag keeps it; sending other names without it, or
+clearing the list, clears it. Knowledge sets it on the scribes other plugins
+supply. Without the flag, a plugin id in the list still means every tool that
+plugin provides.
 
 When authoring a finite `payload.toolsAllow` for Codex Gateway shell access, use
 the canonical capabilities `exec` and `process` (CLI: `--tools exec,process`).

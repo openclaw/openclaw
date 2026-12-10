@@ -590,8 +590,8 @@ code doesn't run for this, and the plugin name shown is the manifest `name`.
 - `tools` is optional: up to 16 exact tool names the skill needs beyond
   `knowledge_status` and `skills_read`, such as `exec` and the Knowledge tools
   the skill writes with, such as `knowledge_record`. Tool groups and `*` are
-  not allowed, and a name that is also the id of a plugin with tools is left
-  out of the runs.
+  not allowed, and each name admits only the tool with that exact name, never
+  a plugin's tools or a related tool such as `apply_patch` for `write`.
 - A scribe with a field Knowledge can't read, `null` included, is left out
   whole, and a recipe that is not version 1 is ignored.
 - Discovering a scribe grants nothing. **Set up** shows the plugin, the exact
@@ -610,7 +610,9 @@ still need the plugin:
   current recipe generates, for any reason, Knowledge keeps them. The scribe's
   detail shows its saved tools under **Can use**, and **New run instructions
   available** with **Replace with new…**, whose confirmation lists the new
-  tools. The run message and tools change only when an administrator chooses
+  tools. When the saved tools match but were changed outside Knowledge so runs
+  may use more than they list, the same notice says so, and replacing them
+  limits runs to the listed tools again. The run message and tools change only when an administrator chooses
   it; changing the schedule or settings keeps the saved tools.
 - When the plugin is turned off or removed, its scribe's
   automation stays and keeps its schedule and run message. The scribe is listed

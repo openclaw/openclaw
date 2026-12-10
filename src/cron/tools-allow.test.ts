@@ -1,18 +1,9 @@
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
-import { clearCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import {
-  cleanupPluginLoaderFixturesForTest,
-  makePluginLoaderTempDir,
-  resetPluginLoaderTestStateForTest,
-  useNoBundledPlugins,
-  writePlugin,
-} from "../plugins/loader.test-fixtures.js";
-import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+  applyEmbeddedAttemptToolsAllow,
+  mergeForcedEmbeddedAttemptToolsAllow,
+} from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { createAccountCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import { cronJobNeedsCreatorReauthorization, resolveCronRunToolsAllow } from "./tools-allow.js";
 
@@ -114,45 +105,34 @@ describe("cron job creator reauthorization detection", () => {
   });
 });
 
-it("keeps an exact cap from widening when a plugin's id matches a granted name", () => {
-  useNoBundledPlugins();
-  const root = makePluginLoaderTempDir();
-  const notes = writePlugin({ id: "notes", dir: path.join(root, "notes"), body: "" });
-  const manifest = path.join(notes.dir, "openclaw.plugin.json");
-  fs.writeFileSync(
-    manifest,
-    JSON.stringify({
-      ...JSON.parse(fs.readFileSync(manifest, "utf-8")),
-      contracts: { tools: ["notes_delete"] },
-    }),
+it("admits only the exact tool names of an exact cap at runtime", () => {
+  const tools = ["skills_read", "notes", "notes_delete", "write", "apply_patch", "exec"].map(
+    (name) => ({ name }),
   );
-  const config: OpenClawConfig = { plugins: { load: { paths: [notes.file] } } };
-  setGatewayPluginMetadataSnapshot(
-    loadPluginMetadataSnapshot({ config, workspaceDir: root, env: process.env }),
-    { config, env: process.env },
-  );
-  const tools = ["knowledge_status", "skills_read", "notes", "notes_delete"].map((name) => ({
-    name,
-  }));
-  const surface = (toolsAllowExact?: true) =>
-    applyEmbeddedAttemptToolsAllow(
-      tools,
+  const surface = (toolsAllowExact?: true) => {
+    const toolsAllow = mergeForcedEmbeddedAttemptToolsAllow(
       resolveCronRunToolsAllow({
         payload: {
           kind: "agentTurn",
           message: "Run.",
-          toolsAllow: ["knowledge_status", "skills_read", "notes"],
+          toolsAllow: ["skills_read", "notes", "write", "bash"],
           ...(toolsAllowExact && { toolsAllowExact }),
         },
       }),
-      { toolMeta: (tool) => (tool.name === "notes_delete" ? { pluginId: "notes" } : undefined) },
-    ).map((tool) => tool.name);
-  try {
-    expect(surface(true)).toEqual(["knowledge_status", "skills_read"]);
-    expect(surface()).toEqual(["knowledge_status", "skills_read", "notes_delete"]);
-  } finally {
-    clearCurrentPluginMetadataSnapshot();
-    resetPluginLoaderTestStateForTest();
-    cleanupPluginLoaderFixturesForTest();
-  }
+      {},
+    );
+    return {
+      listed: applyEmbeddedAttemptToolsAllow(tools, toolsAllow, {
+        toolMeta: (tool) => (tool.name === "notes_delete" ? { pluginId: "notes" } : undefined),
+      }).map((tool) => tool.name),
+      callable: tools
+        .map((tool) => tool.name)
+        .filter((name) => isRuntimeToolAllowed(name, toolsAllow)),
+    };
+  };
+  expect(surface(true)).toEqual({
+    listed: ["skills_read", "notes", "write"],
+    callable: ["skills_read", "notes", "write"],
+  });
+  expect(surface().listed).toEqual(expect.arrayContaining(["notes_delete", "apply_patch", "exec"]));
 });

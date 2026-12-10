@@ -22,6 +22,7 @@ import { captureRequesterOrigin } from "../requester-origin.js";
 import { SESSION_PERMISSION_BY_EXEC_MODE } from "../session-permission-exec-mode.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
 import { resolveStoredSessionPermissionPolicy } from "../tool-fs-policy.js";
+import { copyToolAllowlist } from "../tool-policy-shared.js";
 import type { RunCliAgentParams } from "./types.js";
 
 const cliMcpDelegationCapability = Symbol("cliMcpDelegationCapability");
@@ -53,7 +54,7 @@ export function finalizeCliMcpGrant(
   return {
     context: {
       ...context,
-      ...(toolsAllow !== undefined ? { toolsAllow: [...toolsAllow] } : {}),
+      ...(toolsAllow !== undefined ? { toolsAllow: copyToolAllowlist(toolsAllow) } : {}),
       // Only parent-observed native startup can fill this pending authority.
       ...(nativeAuthorityPending ? { nativeCronCreatorToolAllowlist: null } : {}),
     },

@@ -1,6 +1,7 @@
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import {
   attachToolAllowlistIntersection,
+  copyToolAllowlist,
   readToolAllowlistIntersection,
 } from "../../agents/tool-policy.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
@@ -11,7 +12,7 @@ export function captureReplyToolAuthorityInput(
   run: ReplyToolAuthorityInput,
 ): ReplyToolAuthorityInput {
   const handoff = run.run.trustedInternalHandoff;
-  const toolsAllow = run.toolsAllow ? [...run.toolsAllow] : undefined;
+  const toolsAllow = run.toolsAllow ? copyToolAllowlist(run.toolsAllow) : undefined;
   const intersection = run.toolsAllow
     ? readToolAllowlistIntersection(run.toolsAllow)?.map((restriction) => restriction.slice())
     : undefined;

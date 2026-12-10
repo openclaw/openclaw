@@ -3,7 +3,7 @@ import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import { changedLines, openConfirmDialog } from "./scribe-dialog.js";
 import { needsUpdate, updateScribe } from "./scribes-actions.js";
-import type { ScribeJob, ScribeSnapshot } from "./scribes-state.js";
+import { sameTools, type ScribeJob, type ScribeSnapshot } from "./scribes-state.js";
 
 /**
  * Per Gateway, by its Control UI base path (the page gets a new host on every reconnect): the
@@ -124,19 +124,24 @@ export function updateNotice(
   const { scribe } = snapshot;
   const saved = job.payload?.message ?? "";
   const granted = Array.isArray(job.payload?.toolsAllow) ? job.payload.toolsAllow.join(", ") : "";
+  const sameNames = next.toolsAllow && sameTools(job.payload?.toolsAllow, next.toolsAllow);
   const changes = [
     next.current !== saved &&
       `Later runs of ${scribe.title} follow the new run message. These lines change; the saved message is not kept.`,
     next.toolsAllow &&
-      `Later runs can use ${next.toolsAllow.join(", ")}${granted ? `, instead of ${granted}` : ""}.`,
+      (sameNames
+        ? `Later runs can use only ${next.toolsAllow.join(", ")}.`
+        : `Later runs can use ${next.toolsAllow.join(", ")}${granted ? `, instead of ${granted}` : ""}.`),
   ].filter(Boolean);
   const notice = el("div", undefined, "knowledge-notice scribe-update");
   notice.append(
     el(
       "span",
-      next.toolsAllow
-        ? `New run instructions available. The plugin that supplies ${scribe.title} changed the tools its runs can use; the saved ones are kept until you replace them.`
-        : `New run instructions available. The saved run message for ${scribe.title} differs from what this version of Knowledge generates, so it was kept.`,
+      sameNames
+        ? `New run instructions available. The tools saved for ${scribe.title} were changed outside Knowledge, so runs may use more than the ones listed; they are kept until you replace them.`
+        : next.toolsAllow
+          ? `New run instructions available. The plugin that supplies ${scribe.title} changed the tools its runs can use; the saved ones are kept until you replace them.`
+          : `New run instructions available. The saved run message for ${scribe.title} differs from what this version of Knowledge generates, so it was kept.`,
     ),
   );
   const diff = next.current === saved ? undefined : messageDiff(saved, next.current);

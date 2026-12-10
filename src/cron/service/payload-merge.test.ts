@@ -80,6 +80,18 @@ const mergeCases = [
     agent,
     { ...agent, ...defaultTools },
   ],
+  [
+    "keeps exact mode when the same tools are echoed without it",
+    { ...agent, toolsAllow: ["exec", "skills_read"], toolsAllowExact: true },
+    { kind: "agentTurn", toolsAllow: ["skills_read", "exec"] },
+    { ...agent, toolsAllow: ["skills_read", "exec"], toolsAllowExact: true },
+  ],
+  [
+    "drops exact mode when other tools are sent without it",
+    { ...agent, toolsAllow: ["exec"], toolsAllowExact: true },
+    { kind: "agentTurn", toolsAllow: ["exec", "web_fetch"] },
+    { ...agent, toolsAllow: ["exec", "web_fetch"] },
+  ],
 ] satisfies MergeCase[];
 
 it.each(mergeCases)("%s", (_label, existing, patch, expected) => {

@@ -1,5 +1,5 @@
 import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
+import { markExactToolAllowlist } from "../agents/tool-policy-shared.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
 import {
@@ -34,9 +34,8 @@ export function applyDefaultCronToolsAllow(job: CronToolRuntimeSpec): void {
  * tools the creator had. Such an agent turn runs like a `*` job, with its owner
  * conversation's tools. Condition triggers keep their list (scripts reach MCP only
  * through named servers), as do jobs without a valid owner policy or whose Codex app
- * authority is bound to the captured list. An exact cap keeps only plain tool names: a
- * wildcard, a tool group, or the id of a plugin that has tools is dropped, so installing
- * a plugin can never widen it.
+ * authority is bound to the captured list. An exact cap is marked so runtime admission
+ * matches its names literally, with no group, plugin, alias or compatibility expansion.
  */
 export function resolveCronRunToolsAllow(
   job: Pick<
@@ -63,20 +62,11 @@ export function resolveCronRunToolsAllow(
   ) {
     return ["*"];
   }
-  if (job.payload.toolsAllowExact !== true || !job.payload.toolsAllow) {
-    return job.payload.toolsAllow;
-  }
-  const selectors = new Set(
-    (getGatewayPluginMetadataSnapshot()?.plugins ?? [])
-      .filter((plugin) => plugin.contracts?.tools?.length)
-      .map((plugin) => plugin.id.toLowerCase()),
-  );
-  return job.payload.toolsAllow.filter(
-    (name) =>
-      !selectors.has(name.trim().toLowerCase()) &&
-      !name.includes("*") &&
-      !name.startsWith("group:"),
-  );
+  return job.payload.kind === "agentTurn" &&
+    job.payload.toolsAllowExact === true &&
+    job.payload.toolsAllow
+    ? markExactToolAllowlist([...job.payload.toolsAllow])
+    : job.payload.toolsAllow;
 }
 
 /** A script that never names `MCP` cannot reach it, so its evaluation starts no MCP server. */

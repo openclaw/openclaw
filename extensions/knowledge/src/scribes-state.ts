@@ -288,6 +288,14 @@ async function findSessions(host: ScribeReader, agentId: string, scribe: ScribeD
 
 const SESSION_TARGET = "session:";
 
+export function sameTools(saved: unknown, tools: readonly string[]): boolean {
+  return (
+    Array.isArray(saved) &&
+    saved.length === tools.length &&
+    tools.every((tool) => saved.includes(tool))
+  );
+}
+
 /**
  * The conversation a scribe automation belongs to: the session a `session:<key>` job runs in, or
  * the conversation a `current` job runs as a child of.
@@ -524,12 +532,9 @@ export async function loadScribes(
       if (job?.payload?.message !== undefined && !scribe.unavailable) {
         const check = checkRunMessage(scribe, job.payload.message, job.schedule);
         const tools = scribe.supplied?.tools;
-        const saved = job.payload.toolsAllow;
         snapshot.runMessage =
           !tools ||
-          (Array.isArray(saved) &&
-            saved.length === tools.length &&
-            tools.every((tool) => saved.includes(tool)))
+          (job.payload.toolsAllowExact === true && sameTools(job.payload.toolsAllow, tools))
             ? check
             : check.state === "current"
               ? {

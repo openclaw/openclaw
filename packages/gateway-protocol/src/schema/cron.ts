@@ -213,7 +213,6 @@ const CronSystemEventPayloadSchema = closedObject({
   text: NonEmptyString,
   toolsAllow: Type.Optional(Type.Array(Type.String())),
   toolsAllowIsDefault: Type.Optional(Type.Boolean()),
-  toolsAllowExact: Type.Optional(Type.Boolean()),
 });
 const CronAgentTurnPayloadSchema = cronAgentTurnPayloadSchema({
   message: NonEmptyString,
@@ -249,7 +248,6 @@ const CronPayloadPatchSchema = Type.Union([
     text: Type.Optional(NonEmptyString),
     toolsAllow: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])),
     toolsAllowIsDefault: Type.Optional(Type.Boolean()),
-    toolsAllowExact: Type.Optional(Type.Boolean()),
   }),
   cronAgentTurnPayloadSchema({
     message: Type.Optional(NonEmptyString),

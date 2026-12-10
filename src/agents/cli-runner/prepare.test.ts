@@ -131,6 +131,7 @@ import {
   captureRoutingDecisionWork,
   createModelRoutingTestAdmission,
 } from "../test-helpers/model-routing-decision-e2e-fixtures.js";
+import { isExactToolAllowlist, markExactToolAllowlist } from "../tool-policy.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
@@ -2594,6 +2595,32 @@ describe("prepareCliRunContext", () => {
     expect(resolveMcpLoopbackPolicyTools).toHaveBeenCalledWith(
       expect.objectContaining({ context: expect.objectContaining({ toolsAllow: ["write"] }) }),
     );
+  });
+
+  it("keeps an exact cap exact through CLI tool projection", async () => {
+    const resolveMcpLoopbackPolicyTools = vi.fn((_scope: McpProjectionParams) => ({
+      agentId: "main",
+      tools: [{ name: "write" }],
+    }));
+    setRawCliBackendForPrepareTest({
+      id: "selectable-cli",
+      pluginId: "selectable-plugin",
+      bundleMcp: false,
+      nativeToolMode: "selectable",
+      toolAvailabilityEnforcement: "execution-args",
+      resolveExecutionArgs: (context: { baseArgs: readonly string[] }) => [...context.baseArgs],
+      config: createJsonlStdinBackendConfig("selectable-cli"),
+    });
+    setCliRunnerPrepareTestDeps({ resolveMcpLoopbackPolicyTools });
+
+    await fixture.prepare({
+      provider: "selectable-cli",
+      sessionKey: "agent:main:main",
+      toolsAllow: markExactToolAllowlist(["write"]),
+    });
+
+    const scope = expectDefined(resolveMcpLoopbackPolicyTools.mock.calls[0], "policy scope")[0];
+    expect(isExactToolAllowlist(scope.context.toolsAllow)).toBe(true);
   });
 
   it.each([

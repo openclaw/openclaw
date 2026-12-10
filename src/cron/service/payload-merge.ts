@@ -1,14 +1,8 @@
 // Cron payload merge rules applied when cron.update patches an existing job.
 import type { CronPayload, CronPayloadPatch } from "../types.js";
 
-type CronPayloadToolAllow = Pick<
-  CronPayload,
-  "toolsAllow" | "toolsAllowIsDefault" | "toolsAllowExact"
->;
-type CronPayloadToolAllowPatch = Pick<
-  CronPayloadPatch,
-  "toolsAllow" | "toolsAllowIsDefault" | "toolsAllowExact"
->;
+type CronPayloadToolAllow = Pick<CronPayload, "toolsAllow" | "toolsAllowIsDefault">;
+type CronPayloadToolAllowPatch = Pick<CronPayloadPatch, "toolsAllow" | "toolsAllowIsDefault">;
 
 function applyToolsAllowPatch(
   payload: CronPayloadToolAllow,
@@ -38,15 +32,9 @@ function applyToolsAllowPatch(
     } else {
       delete payload.toolsAllowIsDefault;
     }
-    if (patch.toolsAllowExact === true) {
-      payload.toolsAllowExact = true;
-    } else {
-      delete payload.toolsAllowExact;
-    }
   } else if (patch.toolsAllow === null) {
     delete payload.toolsAllow;
     delete payload.toolsAllowIsDefault;
-    delete payload.toolsAllowExact;
   }
 }
 
@@ -59,9 +47,6 @@ export function mergeCronPayload(existing: CronPayload, patch: CronPayloadPatch)
       next.toolsAllow = [...existing.toolsAllow];
       if (existing.toolsAllowIsDefault === true) {
         next.toolsAllowIsDefault = true;
-      }
-      if (existing.toolsAllowExact === true) {
-        next.toolsAllowExact = true;
       }
     }
     return next;
@@ -128,6 +113,22 @@ function mergePayloadFields(existing: CronPayload, patch: CronPayloadPatch): Cro
     }
     if (typeof patch.allowUnsafeExternalContent === "boolean") {
       next.allowUnsafeExternalContent = patch.allowUnsafeExternalContent;
+    }
+    if (patch.toolsAllow !== undefined) {
+      const saved = next.toolsAllow;
+      const echoed =
+        Array.isArray(patch.toolsAllow) &&
+        saved?.length === patch.toolsAllow.length &&
+        patch.toolsAllow.every((name) => saved.includes(name));
+      if (
+        Array.isArray(patch.toolsAllow) &&
+        (patch.toolsAllowExact === true ||
+          (patch.toolsAllowExact === undefined && next.toolsAllowExact === true && echoed))
+      ) {
+        next.toolsAllowExact = true;
+      } else {
+        delete next.toolsAllowExact;
+      }
     }
   }
 

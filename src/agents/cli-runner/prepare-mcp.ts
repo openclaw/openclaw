@@ -7,7 +7,7 @@ import { prepareConversationCapabilityProfile } from "../conversation-capability
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
-import { normalizeToolPolicyName } from "../tool-policy.js";
+import { copyToolAllowlist, normalizeToolPolicyName } from "../tool-policy.js";
 import { finalizeCliMcpGrant } from "./mcp-grant-context.js";
 import { projectNativeMcpRunContext } from "./native-mcp-context.js";
 import { admitCliRunParams } from "./run-admission.js";
@@ -86,7 +86,7 @@ export async function prepareCliMcpToolProjection(
     options.runtimeToolsAllowPolicy ?? params.cliToolAvailability?.openClaw;
   const context =
     requestedToolsAllow !== undefined
-      ? { ...options.context, toolsAllow: [...requestedToolsAllow] }
+      ? { ...options.context, toolsAllow: copyToolAllowlist(requestedToolsAllow) }
       : options.context;
   const resolveTools =
     options.runtimeToolsAllowPolicy !== undefined

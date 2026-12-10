@@ -4,6 +4,7 @@
  * targets it needs. Leaf module: agent tools import it without cron's graph.
  */
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import { copyToolAllowlist } from "../agents/tool-policy-shared.js";
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { ScheduledMemoryParent } from "../plugins/memory-audience.js";
 import type {
@@ -103,7 +104,10 @@ export function readScheduledToolOptions(
   if (!scheduledToolTargets) {
     return {};
   }
-  return { scheduledToolTargets, ...(toolsAllow ? { runtimeToolAllowlist: [...toolsAllow] } : {}) };
+  return {
+    scheduledToolTargets,
+    ...(toolsAllow ? { runtimeToolAllowlist: copyToolAllowlist(toolsAllow) } : {}),
+  };
 }
 
 /**

@@ -23,7 +23,31 @@ type ToolAllowlistWithIntersection = readonly string[] & {
   [TOOL_ALLOWLIST_INTERSECTION]?: readonly string[][];
 };
 
+const EXACT_TOOL_ALLOWLIST = Symbol.for("openclaw.exactToolAllowlist");
+
 const TOOL_GROUPS: Record<string, string[]> = { ...CORE_TOOL_GROUPS };
+
+export function markExactToolAllowlist(toolsAllow: string[]): string[] {
+  Object.defineProperty(toolsAllow, EXACT_TOOL_ALLOWLIST, {
+    configurable: true,
+    enumerable: false,
+    value: true,
+  });
+  return toolsAllow;
+}
+
+export function copyToolAllowlist(toolsAllow: readonly string[]): string[] {
+  const copy = [...toolsAllow];
+  return isExactToolAllowlist(toolsAllow) ? markExactToolAllowlist(copy) : copy;
+}
+
+export function isExactToolAllowlist(toolsAllow: readonly string[] | undefined): boolean {
+  return (
+    (toolsAllow as (readonly string[] & { [EXACT_TOOL_ALLOWLIST]?: true }) | undefined)?.[
+      EXACT_TOOL_ALLOWLIST
+    ] === true
+  );
+}
 
 /**
  * Preserves independent allowlists until a concrete tool surface can evaluate

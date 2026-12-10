@@ -237,7 +237,11 @@ it("keeps each saved choice when two settings share a line and the instructions 
   expect(check.state === "differs" && check.current).toBe(runPrompt(ongoingSetup(next!, options)));
 });
 
-const savedJob = (saved: NonNullable<ReturnType<typeof parse>>, toolsAllow: string[]) => ({
+const savedJob = (
+  saved: NonNullable<ReturnType<typeof parse>>,
+  toolsAllow: string[],
+  toolsAllowExact = true,
+) => ({
   id: "job-a",
   name: "Knowledge scribe · Daily notes",
   declarationKey: scribeDeclarationKey(saved.id),
@@ -249,6 +253,7 @@ const savedJob = (saved: NonNullable<ReturnType<typeof parse>>, toolsAllow: stri
     kind: "agentTurn",
     message: runPrompt(ongoingSetup(saved, defaultOptions(saved))),
     toolsAllow,
+    ...(toolsAllowExact && { toolsAllowExact }),
   },
   state: {},
 });
@@ -261,6 +266,28 @@ it("keeps a saved grant current when the recipe lists the same tools in another 
   });
   world.ui.s.scribe = "notes-a:daily";
   expect((await world.render()).textContent).not.toContain("Replace with new");
+});
+
+it("asks to restore a saved grant that is no longer exact", async () => {
+  const saved = parse("Notes A", scribe())!;
+  const tools = [...saved.supplied!.tools];
+  const sessions = { "Scribe · Daily notes": { key: "s-a", displayName: "Scribe · Daily notes" } };
+  const world = fixture({
+    jobs: [savedJob(saved, tools, false)],
+    sessions,
+    supplied: recipes("Notes A", scribe()),
+  });
+  world.ui.s.scribe = "notes-a:daily";
+  buttonNamed(await world.render(), "Replace with new…").click();
+  const confirm = [...world.page.querySelectorAll("dialog")].at(-1)!;
+  expect(confirm.textContent).toContain(`Later runs can use only ${tools.join(", ")}.`);
+  buttonNamed(confirm, "Replace with new").click();
+  await flush();
+  const update = writes(world.calls).find(([method]) => method === "cron.update")![1]!;
+  expect((update.patch as { payload: unknown }).payload).toMatchObject({
+    toolsAllow: tools,
+    toolsAllowExact: true,
+  });
 });
 
 it.each([

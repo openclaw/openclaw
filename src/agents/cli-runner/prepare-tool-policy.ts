@@ -8,7 +8,12 @@ import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
-import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
+import {
+  copyToolAllowlist,
+  expandToolGroups,
+  isExactToolAllowlist,
+  normalizeToolPolicyName,
+} from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -48,9 +53,13 @@ export async function resolveCliRuntimeToolPolicy(input: {
     if (params.toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")) {
       params = { ...params, toolsAllow: undefined };
     } else {
-      runtimeToolsAllowPolicy = [...params.toolsAllow];
-      const fallbackOpenClawTools = expandToolGroups(params.toolsAllow);
+      runtimeToolsAllowPolicy = copyToolAllowlist(params.toolsAllow);
+      const exact = isExactToolAllowlist(params.toolsAllow);
+      const fallbackOpenClawTools = exact
+        ? [...params.toolsAllow]
+        : expandToolGroups(params.toolsAllow);
       if (
+        !exact &&
         fallbackOpenClawTools.includes("write") &&
         !fallbackOpenClawTools.includes("apply_patch")
       ) {
