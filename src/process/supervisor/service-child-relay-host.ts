@@ -3,16 +3,19 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Duplex, Readable } from "node:stream";
 import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
 import { joinProcessCompletionAndOutput } from "../decoded-output.js";
+import type { SpawnResult } from "../exec-result.js";
 import { pipeProcessOutput } from "../pipe-output.js";
 import {
   createServiceChildControlSender,
   spawnServiceChildRelay,
 } from "../spawn-broker/relay-integration.js";
 import { createProcessAdapterEvents } from "./adapters/process-events.js";
+import { getInheritedProcessLineageFds } from "./inherited-process-lineage.js";
 import {
   createCleanupExpiryError,
   createServiceChildCleanupDeadline,
@@ -39,17 +42,20 @@ import {
   retainServiceChildNativeCustody,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
-import type {
-  AwaitedStdoutConsumer,
-  CommandRelayControl,
-  CommandTreeSignal,
-  ProcessAdapterStartup,
-} from "./types.js";
+import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
 
-type CommandRelayStartup = ProcessAdapterStartup<ServiceChildRelayAdapter> & CommandRelayControl;
+type CommandTreeSignal = "SIGTERM" | "SIGKILL";
+type CommandCleanup = NonNullable<SpawnResult["cleanup"]>;
+type CommandRelayStartup = ProcessAdapterStartup<ServiceChildRelayAdapter> & {
+  stdout: Readable | null;
+  stderr: Readable | null;
+  readonly killed: boolean;
+  result: ReturnType<ServiceChildRelayAdapter["wait"]>;
+  cleanup: Promise<CommandCleanup>;
+};
 
 type CommandRelayOptions = {
-  attach: (owner: ChildProcess) => void;
+  bindOwner?: (owner: ChildProcess) => void;
   signal?: AbortSignal;
   killSignal: CommandTreeSignal;
   forceKillAfterDelay?: number;
@@ -70,10 +76,18 @@ export async function createServiceChildRelayAdapter(
   commandOptions?: CommandRelayOptions,
 ) {
   const generation = randomUUID();
+  if (commandOptions && getInheritedProcessLineageFds().length > 0) {
+    params = { ...params, retainNativeCustody: true, releaseOnRootExit: undefined };
+  }
   using preparation = prepareServiceChildRelay(params);
   const { useWindowsJobAnchor, useLinuxSubreaper, retainNativeCustody, controlFd, lineageFd } =
     preparation;
 
+  if (commandOptions && params.retainNativeCustody && !retainNativeCustody) {
+    throw new Error(
+      "Cannot start this command without a native Linux process owner to confirm descendant cleanup",
+    );
+  }
   assertServiceChildSpawn(params);
   const { child, cleanup, transportReady } = spawnServiceChildRelay({
     ...preparation.spawn,
@@ -120,7 +134,7 @@ export async function createServiceChildRelayAdapter(
     undefined,
     (error) => outputFailure("stderr", error),
   );
-  commandOptions?.attach(child);
+  commandOptions?.bindOwner?.(child);
   const unpipeStderr =
     child.stderr && params.stderrDestination
       ? pipeProcessOutput(child.stderr, params.stderrDestination, (error) =>
@@ -706,7 +720,13 @@ export async function createServiceChildRelayAdapter(
     hasCommand: () => Boolean(commandPid),
     sendControl: sendControlMessage,
     onControlError: recordControlError,
-    onInputError: (error) => events.emitError(error, "stdin"),
+    onInputError: (error) => {
+      events.emitError(error, "stdin");
+      if (commandOptions && !hasErrnoCode(error, "EPIPE")) {
+        resultError ??= error;
+        settleWait();
+      }
+    },
     retire: () => {
       void stdoutRelay.drain();
       unpipeStderr?.();
@@ -850,17 +870,13 @@ export async function createServiceChildRelayAdapter(
   if (commandOptions.signal?.aborted) {
     abortCommand();
   }
-  return {
-    adapter,
-    ready,
-    get killed() {
-      return killed;
-    },
-    get stopping() {
-      return requestedSignal !== undefined;
-    },
-    stop: (signal) => (!signal && requestedSignal ? false : kill(signal ?? "SIGKILL")),
-    async complete(cleanExit) {
+  const exited = ready.then(() => adapter.wait());
+  const completion = exited
+    .then(
+      ({ code, signal }) => code === 0 && !signal && stdoutRelay.ended && stderrRelay.ended,
+      () => false,
+    )
+    .then(async (cleanExit): Promise<CommandCleanup> => {
       try {
         if (!requestedSignal && state !== "closed") {
           if (cleanExit) {
@@ -881,6 +897,23 @@ export async function createServiceChildRelayAdapter(
       } finally {
         adapter.dispose();
       }
+    });
+  const result = exited.catch(async (error: unknown) => {
+    if ((rootResult || requestedSignal) && (await completion) === "uncertain") {
+      return rootResult ?? { code: null, signal: null };
+    }
+    throw error;
+  });
+  void result.catch(() => {});
+  return {
+    adapter,
+    ready,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    get killed() {
+      return killed;
     },
+    result,
+    cleanup: completion,
   } satisfies CommandRelayStartup;
 }

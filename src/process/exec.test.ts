@@ -457,9 +457,7 @@ describe("runCommandBuffered", () => {
           `child.once('message', () => process.exit(${exitCode}))`,
         ].join(";");
         const spawnSpy = vi.spyOn(execSpawn, "spawnCommandWithInvocation");
-        let parent:
-          | (NodeJS.EventEmitter & Pick<ChildProcess, "pid" | "stdout" | "stderr">)
-          | undefined;
+        let parent: ChildProcess | undefined;
         let descendantPid: number | undefined;
         let command: ReturnType<typeof runCommandBuffered> | undefined;
         // Freeze startup deadlines; receipts stay real. Final joins must also run

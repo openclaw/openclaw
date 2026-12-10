@@ -4,6 +4,7 @@ import { closeSync } from "node:fs";
 import { createRequire, flushCompileCache } from "node:module";
 import { Socket } from "node:net";
 import type { Readable } from "node:stream";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type * as lineageWriter from "../../node-host/node-worker-lineage-completion.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -188,13 +189,14 @@ export function runServiceChildGroupAnchor(): void {
     }
   };
 
-  const reportStartupFailure = async (error: string | Error, hardKill = false) => {
+  const reportStartupFailure = async (cause: unknown, hardKill = false) => {
+    const error = toErrorObject(cause, "Service child failed to start");
     closeInheritedLineage();
     await send({
       type: "startup-error",
       anchorPid: process.pid,
-      error: error instanceof Error ? error.message : error,
-      ...(error instanceof Error ? { errorDetails: serializeBrokerError(error) } : {}),
+      error: error.message,
+      errorDetails: serializeBrokerError(error),
     });
     // A write callback only proves kernel acceptance. Keep the exact anchor alive until the
     // host records the authoritative spawn failure and acknowledges it on this same channel.
@@ -599,7 +601,7 @@ export function runServiceChildGroupAnchor(): void {
         }
         subreaper = nativeOwner.acquireLinuxChildSubreaper();
       } catch (error) {
-        await reportStartupFailure(error instanceof Error ? error : String(error));
+        await reportStartupFailure(error);
         return;
       }
     }
@@ -660,7 +662,7 @@ export function runServiceChildGroupAnchor(): void {
       // Failed Bun spawns have no stdio. Preserve the spawn error before checking lineage.
       await once(command, "spawn");
     } catch (error) {
-      await reportStartupFailure(error instanceof Error ? error : String(error));
+      await reportStartupFailure(error);
       return;
     }
     const cleanupOnLineageEnd = !start.releaseOnRootExit && !start.detachedPayload;
@@ -778,7 +780,7 @@ export function runServiceChildGroupAnchor(): void {
     }
     command.once("error", (error) => {
       if (state === "starting") {
-        void reportStartupFailure(error.message);
+        void reportStartupFailure(error);
       }
     });
     if (start.ownedWorker) {

@@ -1,5 +1,4 @@
 import type { WindowsJobExtinction } from "../../../scripts/lib/managed-windows-job.mts";
-import type { SpawnResult } from "../exec-result.js";
 import type { ProcessExecutionIntent } from "../linux-exec-cgroup.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
 
@@ -128,15 +127,6 @@ export type SpawnProcessAdapter<WaitSignal = NodeJS.Signals | number | null> = {
 export type ProcessAdapterStartup<Adapter extends SpawnProcessAdapter> = {
   adapter: Adapter;
   ready: Promise<void>;
-};
-
-export type CommandTreeSignal = "SIGTERM" | "SIGKILL";
-
-export type CommandRelayControl = {
-  readonly killed: boolean;
-  readonly stopping: boolean;
-  stop: (signal?: CommandTreeSignal) => boolean;
-  complete: (cleanExit: boolean) => Promise<NonNullable<SpawnResult["cleanup"]>>;
 };
 
 type SpawnBaseInput = {

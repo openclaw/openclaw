@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { constants } from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { execa, type Options as ExecaOptions } from "execa";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
@@ -17,18 +19,15 @@ import {
   isChildProcessTreeAliveAsync,
   isProcessGroupGoneByKernel,
 } from "./child-process-tree.js";
-import type { CommandChild } from "./child-process.js";
 import type { CommandProcessCustody } from "./command-process-custody.types.js";
 import { readCommandProcessStartTime } from "./command-process-identity.js";
 import {
   CommandProcessCleanupError,
   hasCommandProcessCleanupError,
-  recordCommandProcessCleanup,
   type SpawnResult,
 } from "./exec-result.js";
 import type { CommandProcessInvocationPolicy, SpawnCommandOptions } from "./exec-spawn.types.js";
 import { killProcessTree } from "./kill-tree.js";
-import { LinuxRelayChild } from "./linux-command-relay.js";
 import { prepareAgentCoreDumpLimit } from "./linux-core-dump.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
 import {
@@ -45,7 +44,7 @@ import {
 } from "./spawn-broker/execa-protocol.js";
 import type { CommandSpawnOptions, CommandSubprocess } from "./spawn-broker/execa-types.js";
 import type { SpawnBrokerHost } from "./spawn-broker/host.js";
-import { recordChildProcessSpawn } from "./spawn-diagnostics.js";
+import { prepareChildProcessSpawnRecorder, recordChildProcessSpawn } from "./spawn-diagnostics.js";
 import { resolveSafeChildProcessInvocation } from "./windows-command.js";
 
 function spawnBrokerCommand(
@@ -90,14 +89,6 @@ function spawnBrokerCommand(
     })
     .finally(() => options.cancelSignal?.removeEventListener("abort", onAbort));
   void promise.catch(() => {});
-  return wrapCommandChild(child, promise, options.killSignal);
-}
-
-function wrapCommandChild<Child extends ChildProcess | LinuxRelayChild, T>(
-  child: Child,
-  promise: Promise<T>,
-  killSignal?: NodeJS.Signals | number,
-) {
   void once(child, "spawn").then(
     () => {
       setImmediate(() => {
@@ -124,7 +115,7 @@ function wrapCommandChild<Child extends ChildProcess | LinuxRelayChild, T>(
     get stderr() {
       return child.stderr;
     },
-    kill: (signal?: NodeJS.Signals | number) => child.kill(signal ?? killSignal),
+    kill: (signal?: NodeJS.Signals | number) => child.kill(signal ?? options.killSignal),
   };
   const command = Object.assign(promise, properties);
   // Restore the accessors: child handles arrive after the promise is constructed.
@@ -158,17 +149,13 @@ export async function waitForCommandProcessGroupExit(
   return "exited";
 }
 
-const commandAdmissions = new WeakMap<CommandChild, Promise<number | null>>();
+const commandAdmissions = new WeakMap<ChildProcess, Promise<number | null>>();
 
 /** Remote PID and pipes arrive together before admission or stream subscription. */
 export async function waitForCommandSpawn(
-  child: { nodeChildProcess: CommandChild } & PromiseLike<unknown>,
+  child: { nodeChildProcess: ChildProcess } & PromiseLike<unknown>,
   captureStartTime = false,
 ): Promise<number | null | void> {
-  if (child.nodeChildProcess instanceof LinuxRelayChild) {
-    await child.nodeChildProcess.ready;
-    return await commandAdmissions.get(child.nodeChildProcess);
-  }
   if (child.nodeChildProcess instanceof BrokerChild) {
     try {
       await child.nodeChildProcess.ready();
@@ -345,7 +332,7 @@ export async function withCommandProcessScope<T>(
 
 function retainCommandProcess(
   scope: CommandProcessScope,
-  child: { pid?: number; nodeChildProcess: CommandChild } & PromiseLike<unknown>,
+  child: { pid?: number; nodeChildProcess: ChildProcess } & PromiseLike<unknown>,
   inheritScopeCancellation: boolean,
   reservation?: ReturnType<CommandProcessCustody["reserve"]>,
 ): void {
@@ -370,7 +357,6 @@ function retainCommandProcess(
     }
   };
   const nativeChild = child.nodeChildProcess;
-  const relay = nativeChild instanceof LinuxRelayChild ? nativeChild : undefined;
   let observedExit = nativeChild.exitCode != null || nativeChild.signalCode != null;
   const onExit = () => {
     observedExit = true;
@@ -379,10 +365,6 @@ function retainCommandProcess(
   const closed = nativeChild instanceof BrokerChild ? nativeChild.waitForClose() : undefined;
   const stop = () => {
     stopRequested = true;
-    if (relay) {
-      relay.stopIfRunning();
-      return;
-    }
     if (stopped || pid === undefined || process.platform === "win32") {
       return;
     }
@@ -429,10 +411,8 @@ function retainCommandProcess(
       verifyAndSignal(getFileLockProcessStartTime(childPid));
     }
   };
-  const initialize = (
-    owner: CommandChild = nativeChild,
-  ): number | null | Promise<number | null> => {
-    pid = owner.pid;
+  const initialize = (): number | null | Promise<number | null> => {
+    pid = child.pid;
     if (pid === undefined) {
       return null;
     }
@@ -452,17 +432,15 @@ function retainCommandProcess(
       return startedAt;
     };
     const observed =
-      process.platform === "win32" || (relay && !reservation)
+      process.platform === "win32"
         ? null
-        : readCommandProcessStartTime(childPid, { child: owner });
+        : readCommandProcessStartTime(childPid, { child: nativeChild });
     return observed instanceof Promise ? observed.then(bind) : bind(observed);
   };
   let bindingError: { error: unknown } | undefined;
   let readiness: Promise<number | null>;
-  if (relay) {
-    readiness = relay.ownerReady.then((owner) => (owner ? initialize(owner) : null));
-  } else if (nativeChild instanceof BrokerChild && child.pid === undefined) {
-    readiness = nativeChild.ready().then(() => initialize());
+  if (nativeChild instanceof BrokerChild && child.pid === undefined) {
+    readiness = nativeChild.ready().then(initialize);
   } else {
     try {
       readiness = Promise.resolve(initialize());
@@ -495,11 +473,7 @@ function retainCommandProcess(
       await initialized;
       await completed;
       await stopping;
-      if (relay) {
-        if ((await relay.cleanup) === "uncertain") {
-          throw new CommandProcessCleanupError();
-        }
-      } else if (pid === undefined) {
+      if (pid === undefined) {
         if (nativeChild instanceof BrokerChild && !nativeChild.notStarted) {
           throw new CommandProcessCleanupError();
         }
@@ -530,18 +504,13 @@ function retainCommandProcess(
     const neverStarted =
       pid === undefined && (!(nativeChild instanceof BrokerChild) || nativeChild.notStarted);
     if (
-      relay ||
       neverStarted ||
       (pid !== undefined &&
         process.platform !== "win32" &&
         !(await isChildProcessTreeAliveAsync({ pid })))
     ) {
       try {
-        if (relay) {
-          await owned.settle();
-        } else {
-          settleCustody();
-        }
+        settleCustody();
         scope.children.delete(owned);
       } catch (error) {
         scope.failure ??= { error };
@@ -606,24 +575,121 @@ function commandCreatesChildPipes(
 
 export type HostBoundTree = "release-on-success" | "require-extinction";
 
-type RelayCommand = ReturnType<
-  typeof wrapCommandChild<LinuxRelayChild, Awaited<LinuxRelayChild["result"]>>
->;
-type LaunchedCommand<Options extends SpawnCommandOptions, Lifetime> =
-  | CommandSubprocess<Options>
-  | (Lifetime extends HostBoundTree ? RelayCommand : never);
+function launchSupervisedCommand(
+  command: string,
+  args: string[],
+  options: SpawnCommandOptions,
+  strict: boolean,
+  reservation: ReturnType<typeof reserveCommandProcessCustody>,
+  record: ReturnType<typeof prepareChildProcessSpawnRecorder>,
+) {
+  const { cancelSignal, cwd, env, input, executionIntent, executionScopeKey, forceKillAfterDelay } =
+    options;
+  let receipt: Promise<unknown> | undefined;
+  let binding: Promise<void> | undefined;
+  const startup = import("./supervisor/service-child-relay-host.js").then(
+    ({ createServiceChildRelayAdapter }) => {
+      const signal = options.killSignal ?? "SIGTERM";
+      const killSignal =
+        signal === constants.signals.SIGTERM
+          ? "SIGTERM"
+          : signal === constants.signals.SIGKILL
+            ? "SIGKILL"
+            : signal;
+      if (killSignal !== "SIGTERM" && killSignal !== "SIGKILL") {
+        throw new TypeError("Host-bound trees support SIGTERM and SIGKILL");
+      }
+      if (
+        options.stdinFile ||
+        (input === undefined
+          ? options.stdin !== "inherit"
+          : typeof input !== "string" || options.stdin !== "pipe")
+      ) {
+        throw new TypeError("Host-bound commands require inherited stdin or string input");
+      }
+      cancelSignal?.throwIfAborted();
+      return createServiceChildRelayAdapter(
+        {
+          command,
+          args,
+          executionIntent,
+          executionScopeKey,
+          env,
+          cwd: cwd instanceof URL ? fileURLToPath(cwd) : cwd,
+          input: typeof input === "string" ? input : undefined,
+          stdinMode: input === undefined ? "inherit" : "pipe-open",
+          ...(strict ? { retainNativeCustody: true } : { releaseOnRootExit: true }),
+          terminateOnHostLoss: true,
+          oomScoreWrapperSelected: false,
+          prepareTargetSpawn: () => binding ?? Promise.resolve(),
+          onSpawnCleanup: (cleanup) => {
+            receipt = cleanup;
+          },
+        },
+        {
+          signal: cancelSignal,
+          killSignal,
+          forceKillAfterDelay:
+            typeof forceKillAfterDelay === "number" ? forceKillAfterDelay : undefined,
+          bindOwner: (child) => {
+            const pid = child.pid;
+            if (reservation && pid !== undefined) {
+              binding = Promise.resolve(readCommandProcessStartTime(pid, { child })).then(
+                (startedAt) => reservation.spawned({ pid, startedAt }),
+              );
+              void binding.catch(() => {});
+            }
+          },
+        },
+      );
+    },
+  );
+  const ready = startup.then(async (owner) => {
+    await owner.ready;
+    record?.();
+  });
+  const cleanup = startup
+    .then(
+      (owner) => owner.cleanup,
+      async () => {
+        await receipt;
+        return "normal" as const;
+      },
+    )
+    .then(async (outcome) => {
+      await binding;
+      if (outcome !== "uncertain") {
+        reservation?.settled();
+      }
+      return outcome;
+    })
+    .catch(() => "uncertain" as const);
+  return { startup, ready, cleanup };
+}
 
+type NativeLaunch<Options extends SpawnCommandOptions> = {
+  child: CommandSubprocess<Options>;
+  invocation: ReturnType<typeof resolveSafeChildProcessInvocation>;
+};
+type SupervisedLaunch = {
+  supervised: ReturnType<typeof launchSupervisedCommand>;
+  invocation: ReturnType<typeof resolveSafeChildProcessInvocation>;
+};
+export function spawnCommandWithInvocation<Options extends SpawnCommandOptions>(
+  argv: string[],
+  options: Options,
+  hostBoundTree: HostBoundTree | undefined,
+): NativeLaunch<Options> | SupervisedLaunch;
+export function spawnCommandWithInvocation<
+  Options extends SpawnCommandOptions = SpawnCommandOptions,
+>(argv: string[], options?: Options): NativeLaunch<Options>;
 export function spawnCommandWithInvocation<
   OptionsType extends SpawnCommandOptions = SpawnCommandOptions,
-  Lifetime extends HostBoundTree | undefined = undefined,
 >(
   argv: string[],
   options: OptionsType = {} as OptionsType,
-  hostBoundTree?: Lifetime,
-): {
-  child: LaunchedCommand<OptionsType, Lifetime>;
-  invocation: ReturnType<typeof resolveSafeChildProcessInvocation>;
-} {
+  hostBoundTree?: HostBoundTree,
+): NativeLaunch<OptionsType> | SupervisedLaunch {
   if (
     options.stdinFile &&
     (options.input !== undefined || options.stdin !== undefined || options.stdio !== undefined)
@@ -691,65 +757,56 @@ export function spawnCommandWithInvocation<
     remoteOptions.executionDeadlineMs = executionTimeoutMs + 1_000;
   }
   const limited = prepareAgentCoreDumpLimit(invocation.command, invocation.args, executionIntent);
-  const useRelay = hostBoundTree && process.platform === "linux" && !broker;
-  const input = commandOptions.input;
-  if (
-    useRelay &&
-    (stdinFile ||
-      (input === undefined
-        ? commandOptions.stdin !== "inherit"
-        : typeof input !== "string" || commandOptions.stdin !== "pipe"))
-  ) {
-    throw new TypeError("Host-bound commands require inherited stdin or string input");
-  }
   const reservation = reserveCommandProcessCustody([invocation.command, ...invocation.args]);
   if (!scope) {
     recordUnobservedProcessExecution();
   }
-  let child: CommandSubprocess<CommandSpawnOptions> | RelayCommand;
-  if (useRelay) {
-    const relayChild = new LinuxRelayChild(
+  if (
+    hostBoundTree &&
+    process.platform === "linux" &&
+    (!broker || hostBoundTree === "require-extinction" || reservation)
+  ) {
+    const supervised = launchSupervisedCommand(
       limited.command,
       limited.args,
       {
-        cwd: commandOptions.cwd,
-        env: commandOptions.env,
-        cancelSignal: commandOptions.cancelSignal,
-        killSignal: commandOptions.killSignal,
-        forceKillAfterDelay: commandOptions.forceKillAfterDelay,
+        ...commandOptions,
         executionIntent,
         executionScopeKey,
-        input: typeof input === "string" ? input : undefined,
+        stdinFile,
       },
       hostBoundTree === "require-extinction" || Boolean(reservation),
+      reservation,
+      prepareChildProcessSpawnRecorder(
+        invocation.command,
+        invocation.args,
+        undefined,
+        broker ? "broker" : "native.no-broker",
+      ),
     );
-    child = recordCommandProcessCleanup(
-      wrapCommandChild(relayChild, relayChild.result, options.killSignal),
-      relayChild.cleanup,
-    );
-  } else {
-    child =
-      broker && remoteOptions
-        ? spawnBrokerCommand(
-            broker,
-            [limited.command, ...limited.args],
-            commandOptions,
-            remoteOptions,
-            executionIntent,
-            executionScopeKey,
-          )
-        : runWithMainThreadTask(
-            "process:spawn",
-            () =>
-              execa(
-                limited.command,
-                limited.args,
-                // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
-                stdinFile ? { ...commandOptions, stdin: stdinFile.fd as 0 } : commandOptions,
-              ),
-            "command",
-          );
+    return { supervised, invocation };
   }
+  const child: CommandSubprocess<CommandSpawnOptions> =
+    broker && remoteOptions
+      ? spawnBrokerCommand(
+          broker,
+          [limited.command, ...limited.args],
+          commandOptions,
+          remoteOptions,
+          executionIntent,
+          executionScopeKey,
+        )
+      : runWithMainThreadTask(
+          "process:spawn",
+          () =>
+            execa(
+              limited.command,
+              limited.args,
+              // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
+              stdinFile ? { ...commandOptions, stdin: stdinFile.fd as 0 } : commandOptions,
+            ),
+          "command",
+        );
   recordChildProcessSpawn(
     invocation.command,
     child.nodeChildProcess,
@@ -760,7 +817,7 @@ export function spawnCommandWithInvocation<
   if (scope) {
     retainCommandProcess(scope, child, inheritScopeCancellation, reservation);
   }
-  return { child: child as LaunchedCommand<OptionsType, Lifetime>, invocation };
+  return { child: child as CommandSubprocess<OptionsType>, invocation };
 }
 
 /** Spawn through the canonical argv, environment, and Windows safety boundary. */

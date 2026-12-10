@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import process from "node:process";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -5,7 +6,6 @@ import { getWindowsSystem32ExePath } from "../infra/windows-install-roots.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { sleep } from "../utils/sleep.js";
 import { isChildProcessTreeAliveAsync, isProcessGroupGoneByKernel } from "./child-process-tree.js";
-import type { CommandChild } from "./child-process.js";
 import { readCommandProcessStartTime } from "./command-process-identity.js";
 import {
   COMMAND_PROCESS_GROUP_EXIT_CONFIRMATION_MS,
@@ -15,12 +15,11 @@ import {
   waitForCommandProcessGroupExit,
 } from "./exec-spawn.js";
 import { killProcessTree as terminateProcessTree } from "./kill-tree.js";
-import { LinuxRelayChild } from "./linux-command-relay.js";
 import { scheduleAdoptedChildZombieReapAfterExit } from "./scoped-child-reaper.js";
 
 const WINDOWS_TASKKILL_TIMEOUT_MS = 5_000;
 
-type TerminationChild = Pick<CommandChild, "pid" | "exitCode" | "signalCode" | "once">;
+type TerminationChild = Pick<ChildProcess, "pid" | "exitCode" | "signalCode" | "once">;
 
 export function createCommandTerminationController(params: {
   child: TerminationChild;
@@ -39,14 +38,6 @@ export function createCommandTerminationController(params: {
   cancel: () => void;
   settle: () => Promise<"normal" | "cooperative" | "forced" | "uncertain">;
 } {
-  const child = params.child;
-  if (child instanceof LinuxRelayChild) {
-    return {
-      terminate: () => child.kill(params.killSignal ?? "SIGTERM"),
-      cancel: () => params.cancelController.abort(),
-      settle: () => child.cleanup,
-    };
-  }
   let processTreeSettlement: Promise<void> | undefined;
   let cleanup: "normal" | "cooperative" | "forced" | "uncertain" = "normal";
   const readOriginalStart = () =>

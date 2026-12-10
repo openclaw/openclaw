@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { access, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -24,6 +24,8 @@ import type { SpawnResult } from "../process/exec-result.js";
 import * as execSpawn from "../process/exec-spawn.js";
 import * as processExecution from "../process/exec.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
+import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
 import * as relayTransport from "../process/spawn-broker/relay-integration.js";
 import { captureChildProcessSpawnDiagnostics } from "../process/spawn-diagnostics.test-support.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../process/supervisor/cancellation-policy.js";
@@ -103,14 +105,21 @@ function runDeclaredBackup(argv: string[], abortSignal?: AbortSignal) {
   );
 }
 
-it.runIf(process.platform === "linux").for([
-  ["leaves a detached sleep running after a clean cron exit", "detached"],
-  ["stops a same-group sleep after a clean cron exit", "same-group"],
-  ["hands off a service launched by plain setsid", "setsid"],
-  ["hands off plain setsid with process-group ownership", "setsid", true],
-  ["stops a declared backup's detached sleep before releasing write custody", "backup"],
-] as const)("%s", async ([, mode, groupOnly], { signal }) => {
-  if (groupOnly) {
+it
+  .runIf(process.platform === "linux")
+  .for([
+    ["leaves a detached sleep running after a clean cron exit", "detached"],
+    ["stops a same-group sleep after a clean cron exit", "same-group"],
+    ["hands off a service launched by plain setsid", "setsid"],
+    ["hands off plain setsid with process-group ownership", "setsid", "group"],
+    ["stops a declared backup's detached sleep before releasing write custody", "backup"],
+    ...(!process.versions.bun
+      ? ([
+          ["stops a declared backup's detached sleep with a spawn broker", "backup", "broker"],
+        ] as const)
+      : []),
+  ] as const)("%s", async ([, mode, transport], { signal }) => {
+  if (transport === "group") {
     vi.stubGlobal("WORKER_DEPLOY_BUILD", true);
     onTestFinished(() => {
       vi.unstubAllGlobals();
@@ -138,8 +147,13 @@ it.runIf(process.platform === "linux").for([
     const stat = require("node:fs").readFileSync("/proc/" + child.pid + "/stat", "utf8");
     console.log(child.pid, stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);`,
         ];
+  const broker = transport === "broker" ? createSpawnBrokerHost() : undefined;
+  if (broker) {
+    onTestFinished(() => broker.close());
+    await broker.ready();
+  }
   const result = backup
-    ? await runDeclaredBackup(argv)
+    ? await runWithSpawnBroker(broker, () => runDeclaredBackup(argv))
     : await runCronCommandJob({
         job: makeCommandJob({ argv, ...(mode === "setsid" && { timeoutSeconds: 3 }) }),
       });
@@ -208,6 +222,23 @@ it.runIf(process.platform === "linux")(
           await receipts.close();
         }
       }
+    });
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "requires a whole-tree owner before starting a declared backup",
+  async () => {
+    vi.stubGlobal("WORKER_DEPLOY_BUILD", true);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    await withTempDir("cron-backup-admission-", async (dir) => {
+      const marker = path.join(dir, "started");
+      const result = await runDeclaredBackup(["/usr/bin/touch", marker]);
+      await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(result).toMatchObject({ status: "error", error: expect.stringContaining("native") });
+      expect(readLifecycleWriteCustody()).toEqual([]);
     });
   },
 );
