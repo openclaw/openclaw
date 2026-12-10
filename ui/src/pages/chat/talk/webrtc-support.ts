@@ -7,7 +7,7 @@ import type { RealtimeTalkVideoFrame } from "./video.ts";
 const REALTIME_WEBRTC_OFFER_TIMEOUT_MS = 30_000;
 const REALTIME_TALK_DEFAULT_MAX_MESSAGE_SIZE = 64 * 1024;
 const OPENAI_REALTIME_CALLS_URL = "https://api.openai.com/v1/realtime/calls";
-// Gateway offer route reads this header. Keep in step with
+// Advertised in offerHeaders by the Gateway offer route. Keep in step with
 // extensions/openai/realtime-quicksilver-offer-http.ts.
 const REALTIME_OFFER_TOKEN_HEADER = "X-OpenClaw-Realtime-Token";
 
@@ -184,49 +184,36 @@ function gatewayHttpBase(gatewayUrl: string): URL {
   return gateway;
 }
 
-function resolveRealtimeTalkOfferUrl(offerUrl: string | undefined, gatewayUrl: string): string {
-  const target = offerUrl ?? OPENAI_REALTIME_CALLS_URL;
-  try {
-    return new URL(target).toString();
-  } catch {
-    // Relative broker routes belong to the connected Gateway, which may not
-    // share the Control UI document origin.
-  }
-  return new URL(target, gatewayHttpBase(gatewayUrl)).toString();
-}
-
-function offerTargetsConnectedGateway(resolvedOfferUrl: string, gatewayUrl: string): boolean {
-  try {
-    return new URL(resolvedOfferUrl).origin === gatewayHttpBase(gatewayUrl).origin;
-  } catch {
-    return false;
-  }
-}
-
-function realtimeTalkOfferRequestHeaders(params: {
-  resolvedOfferUrl: string;
-  gatewayUrl: string;
-  clientSecret: string;
-  offerHeaders?: Record<string, string>;
-}): { headers: Record<string, string>; credentials?: RequestCredentials } {
-  const headers: Record<string, string> = {
-    ...params.offerHeaders,
-    "Content-Type": "application/sdp",
-  };
-  if (!offerTargetsConnectedGateway(params.resolvedOfferUrl, params.gatewayUrl)) {
-    headers.Authorization = `Bearer ${params.clientSecret}`;
-    return { headers };
-  }
-  // The proxy in front of the Gateway uses Authorization for HTTP basic auth.
-  // Leaving it unset lets the browser attach the cached password. The
-  // reservation travels in its own header.
-  for (const key of Object.keys(headers)) {
-    if (key.toLowerCase() === "authorization") {
-      delete headers[key];
+function realtimeTalkOfferRequest(
+  session: RealtimeTalkWebRtcSdpSessionResult,
+  gatewayUrl: string,
+): { url: string; init: Pick<RequestInit, "headers" | "redirect"> } {
+  // Relative broker routes belong to the connected Gateway, which may not
+  // share the Control UI document origin.
+  const gateway = gatewayHttpBase(gatewayUrl);
+  const url = new URL(session.offerUrl ?? OPENAI_REALTIME_CALLS_URL, gateway);
+  const headers: Record<string, string> = {};
+  let gatewayReadsTokenHeader = false;
+  for (const [name, value] of Object.entries(session.offerHeaders ?? {})) {
+    const lower = name.toLowerCase();
+    if (lower === REALTIME_OFFER_TOKEN_HEADER.toLowerCase()) {
+      gatewayReadsTokenHeader = true;
+    } else if (lower !== "authorization") {
+      headers[name] = value;
     }
   }
-  headers[REALTIME_OFFER_TOKEN_HEADER] = params.clientSecret;
-  return { headers, credentials: "include" };
+  headers["Content-Type"] = "application/sdp";
+  if (gatewayReadsTokenHeader && url.origin === gateway.origin) {
+    // A reverse proxy in front of the Gateway may own Authorization for HTTP
+    // basic auth. Leaving it unset lets the browser attach its cached
+    // credentials; the reservation travels in its own header and never
+    // follows a redirect.
+    headers[REALTIME_OFFER_TOKEN_HEADER] = session.clientSecret;
+    return { url: url.toString(), init: { headers, redirect: "error" } };
+  }
+  // Direct provider offers and Gateways that do not advertise the header.
+  headers.Authorization = `Bearer ${session.clientSecret}`;
+  return { url: url.toString(), init: { headers } };
 }
 
 export class RealtimeTalkWebRtcOfferExchange {
@@ -252,21 +239,11 @@ export class RealtimeTalkWebRtcOfferExchange {
     };
     this.pendingRequest = request;
     try {
-      const resolvedOfferUrl = resolveRealtimeTalkOfferUrl(
-        params.session.offerUrl,
-        params.gatewayUrl,
-      );
-      const offerRequest = realtimeTalkOfferRequestHeaders({
-        resolvedOfferUrl,
-        gatewayUrl: params.gatewayUrl,
-        clientSecret: params.session.clientSecret,
-        offerHeaders: params.session.offerHeaders,
-      });
-      const response = await fetch(resolvedOfferUrl, {
+      const offerRequest = realtimeTalkOfferRequest(params.session, params.gatewayUrl);
+      const response = await fetch(offerRequest.url, {
         method: "POST",
         body: params.offer.sdp,
-        headers: offerRequest.headers,
-        ...(offerRequest.credentials ? { credentials: offerRequest.credentials } : {}),
+        ...offerRequest.init,
         signal: request.controller.signal,
       });
       if (!params.isCurrent()) {

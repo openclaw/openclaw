@@ -256,6 +256,8 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
         transport: "webrtc",
         clientSecret: token,
         offerUrl: OPENAI_QUICKSILVER_OFFER_PATH,
+        // Advertises the dedicated header; older Gateways omit it, so clients keep Bearer.
+        offerHeaders: { [REALTIME_OFFER_TOKEN_HEADER]: token },
         offerResponseMaxBytes: 256 * 1024,
         ...(request.gaSideband ? {} : { model, voice }),
         expiresAt,

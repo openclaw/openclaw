@@ -337,8 +337,52 @@ describe("GPT-Live offer broker", () => {
         "Access-Control-Allow-Private-Network",
         "true",
       );
+      expect(preflight.setHeader).toHaveBeenCalledWith(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type, X-OpenClaw-Realtime-Token",
+      );
       expect(response.setHeader).toHaveBeenCalledWith("Access-Control-Allow-Origin", origin);
     }
+    // Same-origin browser fetches already send cached proxy credentials.
+    for (const { setHeader } of [preflight, response]) {
+      expect(setHeader).not.toHaveBeenCalledWith(
+        "Access-Control-Allow-Credentials",
+        expect.anything(),
+      );
+    }
+  });
+
+  it("reads the advertised reservation header before Authorization and never challenges", async () => {
+    const { realtime } = makeBroker();
+    const proxyBasic = "Basic cHJveHk6c3ludGhldGlj";
+    const noChallenge = (setHeader: ReturnType<typeof createResponseHarness>["setHeader"]) =>
+      expect(setHeader.mock.calls.map(([name]) => String(name).toLowerCase())).not.toContain(
+        "www-authenticate",
+      );
+
+    const basicOnly = await post(realtime, { headers: { authorization: proxyBasic } });
+    expect(basicOnly.res.statusCode).toBe(401);
+    expect(basicOnly.readBody()).toBe("Invalid or expired realtime session token");
+    noChallenge(basicOnly.setHeader);
+
+    const behindProxy = await reserveLiveSession(realtime);
+    const proxied = await post(realtime, {
+      origin: "https://control.example",
+      headers: {
+        authorization: proxyBasic,
+        "x-openclaw-realtime-token": behindProxy.clientSecret,
+      },
+    });
+    expect(proxied.res.statusCode).toBe(200);
+    expect(proxied.readBody()).toBe("v=answer\r\n");
+    noChallenge(proxied.setHeader);
+
+    const preferred = await reserveLiveSession(realtime);
+    const both = await post(realtime, {
+      token: "stale-bearer",
+      headers: { "x-openclaw-realtime-token": preferred.clientSecret },
+    });
+    expect(both.res.statusCode).toBe(200);
   });
 
   it("passes operator instructions through the client-owned WebRTC request", async () => {
@@ -362,6 +406,7 @@ describe("GPT-Live offer broker", () => {
     const reservation = await reserveLiveSession(realtime, { voice: "invalid" });
     expect(reservation).toMatchObject({
       offerUrl: OPENAI_QUICKSILVER_OFFER_PATH,
+      offerHeaders: { "X-OpenClaw-Realtime-Token": reservation.clientSecret },
       model: "gpt-live-test-canary",
       voice: "marin",
       expiresAt: expect.any(Number),
