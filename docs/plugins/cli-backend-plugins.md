@@ -447,6 +447,14 @@ managed denial rejects before capture. It never infers `write`, `edit`,
 no shell-disabled models; a custom model that disables its shell remains an
 unobservable exception because Codex does not expose that model capability.
 
+Backends may declare `nativeToolApprovalActionClasses`, an exact native-tool-name
+map to `read`, `write`, `run`, `spawn`, or `unknown`. This registration-owned
+metadata describes an existing policy-requested approval; it does not request
+approval, change tool availability, or confer authority. The host does not infer
+classes from tool arguments, name prefixes, or MCP descriptions. Unmapped tools
+remain `unknown`. A `read` label describes the operation, not its safety, and
+does not lower an explicit policy warning or critical severity.
+
 Previously saved empty automation caps remain restricted. Recreate the job or
 explicitly edit its tools from a fresh authorized creator turn; an old empty cap
 cannot safely be distinguished from an intentional denial.

@@ -51,6 +51,40 @@ requests, generic lookup and history, session events and replay, and approval
 notifications. Server-authenticated channel routes retain their separate
 reviewer custody checks; an invitation never lets an agent approve its own action.
 
+## Reading an approval card
+
+Updated approval clients show a short explanation alongside the operation:
+
+- **Agent says (not verified)** is the agent's optional purpose for an exec call.
+  It is untrusted text, not a safety assessment. Review the full command and any
+  host-generated warnings even when this line sounds reassuring. Missing purpose
+  does not hide the command or prevent you from deciding.
+- **Origin** describes the host-recorded initiating context: a scheduled task,
+  channel message, or parent-session request. If the host cannot establish that
+  context, the card says **Origin unavailable**. A session name, delivery target,
+  or the agent's explanation is not evidence of origin. This shared projection
+  does not disclose sender identities, private destinations, or parent-session
+  identifiers to another approval audience.
+- **Action** describes the operation as read, write, run, spawn, or unknown.
+  Shell commands remain **run**, including commands that look read-only. Unknown
+  operations are not labeled safe. The class is descriptive; it is not a grant
+  or a replacement for an owner's severity warning.
+- **If you deny** describes only the pending action. Denying a command prevents
+  that command from running. It does not undo previous work, cancel every other
+  operation, or guarantee that the whole task stops. Expiry and cancellation
+  remain distinct outcomes.
+
+Explanation text does not affect allowlist matching, automatic review inputs,
+execution bindings, available decisions, or the scope of **Allow always**.
+Changing the purpose does not change a remembered command grant.
+
+The Gateway sends explanation fields only to clients advertising the
+`approval-explanations` capability. Older clients and older stored cards retain
+their existing presentation; update a client to see the additional lines.
+Worker purpose transport is also negotiated: an older worker can omit purpose
+without losing the approval request. No policy migration or new setting is
+required.
+
 ## Where it applies
 
 Exec approvals are enforced locally on the execution host:
