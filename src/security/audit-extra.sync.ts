@@ -3,7 +3,7 @@ import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { listAgentEntries, listAgentIds } from "../agents/agent-scope-config.js";
 import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { isDangerousNetworkMode, normalizeNetworkMode } from "../agents/sandbox/network-mode.js";
@@ -23,8 +23,10 @@ import {
   resolveNodePairingCommandAllowlist,
 } from "../gateway/node-command-policy.js";
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
+import type { AuditExecScope } from "./audit-runtime.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { GATEWAY_CONTROL_PLANE_TOOLS } from "./dangerous-tools.js";
 
@@ -264,8 +266,12 @@ type AuditAgentToolContext = {
 };
 
 function listAuditAgentToolContexts(cfg: OpenClawConfig): AuditAgentToolContext[] {
-  const contexts: AuditAgentToolContext[] = [{ label: "agents.defaults" }];
-  for (const agent of listAgentEntries(cfg)) {
+  const agents = listAgentEntries(cfg);
+  const implicitAgentId = agents.length === 0 ? listAgentIds(cfg)[0] : undefined;
+  const contexts: AuditAgentToolContext[] = [
+    { label: "agents.defaults", agentId: implicitAgentId },
+  ];
+  for (const agent of agents) {
     if (!agent || typeof agent !== "object" || typeof agent.id !== "string") {
       continue;
     }
@@ -278,7 +284,10 @@ function listAuditAgentToolContexts(cfg: OpenClawConfig): AuditAgentToolContext[
   return contexts;
 }
 
-function collectToolExposureContexts(cfg: OpenClawConfig): {
+function collectToolExposureContexts(
+  cfg: OpenClawConfig,
+  execScopes: AuditExecScope[],
+): {
   riskyContexts: string[];
   hasRuntimeRisk: boolean;
   controlPlaneContexts: string[];
@@ -286,6 +295,9 @@ function collectToolExposureContexts(cfg: OpenClawConfig): {
   const riskyContexts: string[] = [];
   const controlPlaneContexts: string[] = [];
   let hasRuntimeRisk = false;
+  const execEnabledAgentIds = new Set(
+    execScopes.filter((scope) => scope.reachable).map((scope) => scope.id),
+  );
   for (const context of listAuditAgentToolContexts(cfg)) {
     const sandboxMode = resolveSandboxConfigForAgent(cfg, context.agentId).mode;
     const policies = resolveConfiguredToolPolicies({
@@ -303,9 +315,13 @@ function collectToolExposureContexts(cfg: OpenClawConfig): {
         `${context.label} (profile=${profile}; controlPlane=[${controlPlaneTools.join(", ")}])`,
       );
     }
-    const runtimeTools = ["exec", "process"].filter((tool) =>
-      isToolAllowedByPolicies(tool, policies),
-    );
+    const runtimeTools = [];
+    if (context.agentId && execEnabledAgentIds.has(normalizeAgentId(context.agentId))) {
+      runtimeTools.push("exec");
+    }
+    if (isToolAllowedByPolicies("process", policies)) {
+      runtimeTools.push("process");
+    }
     const fsTools = ["read", "write", "edit", "apply_patch"].filter((tool) =>
       isToolAllowedByPolicies(tool, policies),
     );
@@ -833,6 +849,7 @@ export function collectMinimalProfileOverrideFindings(cfg: OpenClawConfig): Secu
 
 export function collectExposureMatrixFindings(
   cfg: OpenClawConfig,
+  execScopes: AuditExecScope[],
   openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg),
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
@@ -854,7 +871,10 @@ export function collectExposureMatrixFindings(
     });
   }
 
-  const { riskyContexts, hasRuntimeRisk, controlPlaneContexts } = collectToolExposureContexts(cfg);
+  const { riskyContexts, hasRuntimeRisk, controlPlaneContexts } = collectToolExposureContexts(
+    cfg,
+    execScopes,
+  );
 
   if (riskyContexts.length > 0) {
     findings.push({
@@ -888,6 +908,7 @@ export function collectExposureMatrixFindings(
 
 export function collectLikelyMultiUserSetupFindings(
   cfg: OpenClawConfig,
+  execScopes: AuditExecScope[],
   openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg),
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
@@ -921,7 +942,7 @@ export function collectLikelyMultiUserSetupFindings(
     return findings;
   }
 
-  const { riskyContexts, hasRuntimeRisk } = collectToolExposureContexts(cfg);
+  const { riskyContexts, hasRuntimeRisk } = collectToolExposureContexts(cfg, execScopes);
   const impactLine = hasRuntimeRisk
     ? "Runtime/process tools are exposed without full sandboxing in at least one context."
     : "No unguarded runtime/process tools were detected by this heuristic.";

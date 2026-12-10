@@ -126,6 +126,57 @@ describe("security audit exec surface findings", () => {
     }
   });
 
+  it.each([
+    { name: "default", tools: {}, execSeverity: "critical", runtime: "exec, process" },
+    { name: "tool deny", tools: { deny: ["exec", "process"] }, runtime: "off" },
+    { name: "messaging profile", tools: { profile: "messaging" } },
+    { name: "exec security deny", tools: { exec: { security: "deny" } }, runtime: "process" },
+  ] satisfies {
+    name: string;
+    tools: NonNullable<OpenClawConfig["tools"]>;
+    execSeverity?: "critical";
+    runtime?: string;
+  }[])("audits open Telegram groups with $name", async ({ tools, execSeverity, runtime }) => {
+    const findings = await collectSecurityAuditFindings({
+      channels: { telegram: { groupPolicy: "open" } },
+      tools: { elevated: { enabled: false }, ...tools },
+    });
+    const execExposure = findings.find(
+      (f) => f.checkId === "security.exposure.open_channels_with_exec",
+    );
+    const runtimeExposure = findings.find(
+      (f) => f.checkId === "security.exposure.open_groups_with_runtime_or_fs",
+    );
+    expect(execExposure?.severity).toBe(execSeverity);
+    if (runtime === undefined) {
+      expect(runtimeExposure).toBeUndefined();
+    } else {
+      expect(runtimeExposure?.severity).toBe(runtime === "off" ? "warn" : "critical");
+      expect(runtimeExposure?.detail).toContain(`runtime=[${runtime}]`);
+      if (runtime === "process") {
+        expect(runtimeExposure?.detail).not.toContain("runtime=[exec");
+      }
+    }
+  });
+
+  it("rates only reachable exec scopes without suppressing configured full trust", async () => {
+    const findings = await collectSecurityAuditFindings({
+      channels: { telegram: { groupPolicy: "open" } },
+      agents: {
+        entries: {
+          full: { tools: { deny: ["exec"], exec: { mode: "full" } } },
+          restricted: { tools: { exec: { mode: "allowlist" } } },
+        },
+      },
+    });
+    const exposure = requireFinding(findings, "security.exposure.open_channels_with_exec", {
+      severity: "warn",
+    });
+    expect(exposure.detail).toContain("restricted: security=allowlist");
+    expect(exposure.detail).not.toContain("full: security=");
+    requireFinding(findings, "tools.exec.security_full_configured", { severity: "critical" });
+  });
+
   // The audit must judge host exec the way the runtime runs it. An
   // unsandboxed agent with unset security runs security=full, ask=off.
   const defaultFullAgents = (
@@ -217,6 +268,12 @@ describe("security audit exec surface findings", () => {
     expect(
       findings.some((finding) => finding.checkId === "tools.exec.security_full_configured"),
     ).toBe(false);
+    const broaderExposure = requireFinding(
+      findings,
+      "security.exposure.open_groups_with_runtime_or_fs",
+    );
+    expect(broaderExposure.detail).toContain("runtime=[process]");
+    expect(broaderExposure.detail).not.toContain("runtime=[exec");
   });
 
   it("uses configured plugin and selected channel policies throughout the audit", async () => {
