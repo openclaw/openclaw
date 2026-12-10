@@ -138,6 +138,13 @@ it.skipIf(process.platform !== "linux")(
 it.skipIf(process.platform !== "linux")(
   "keeps the standard runtime bin below the installer cwd",
   () => {
+    const safeBin = dirs.make("standard-runtime-bin-");
+    const stat = fs.statSync;
+    const metadata = vi
+      .spyOn(fs, "statSync")
+      .mockImplementation((target, options) =>
+        stat(target === "/usr/local/bin" ? safeBin : target, options),
+      );
     const cwd = vi.spyOn(process, "cwd").mockReturnValue("/usr/local");
     try {
       expect(
@@ -151,6 +158,7 @@ it.skipIf(process.platform !== "linux")(
       ).toBe("/usr/local/bin:/usr/bin");
     } finally {
       cwd.mockRestore();
+      metadata.mockRestore();
     }
   },
 );
