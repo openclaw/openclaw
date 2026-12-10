@@ -289,8 +289,15 @@ export async function runAgentHarnessAttempt(
   assertHarnessModelPolicySupport(harness, params);
   let nativePermissionsConsented = false;
   let allowDefaultConsent = true;
-  const readConsent = (config = params.config) =>
-    assertAgentHarnessExecutionEnvironment(harness, { ...params, config }, allowDefaultConsent);
+  const readConsent = (config?: typeof params.config) =>
+    assertAgentHarnessExecutionEnvironment(
+      harness,
+      params,
+      allowDefaultConsent,
+      config === undefined
+        ? undefined
+        : { config, provider: params.provider, modelId: params.modelId },
+    );
   const prepareConsent = async (policies?: ResolvedPluginHarnessToolPolicies) => {
     allowDefaultConsent = !policies || isUnrestrictedNativeToolPolicy(policies);
     nativePermissionsConsented = await readConsent();

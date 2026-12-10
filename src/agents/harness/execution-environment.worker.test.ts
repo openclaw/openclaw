@@ -33,8 +33,18 @@ async function createSession(
   const scope = { agentId: "main", sessionKey: `agent:main:${sessionId}` };
   const update = (value: Parameters<typeof upsertSessionEntryCore>[1]) =>
     upsertSessionEntryCore(scope, value);
-  await update({ sessionId, updatedAt: 1, sandboxMode: "off", permissionMode: "full", ...entry });
-  return { update, params: { ...scope, sessionId, permissionMode: "full" as const, config } };
+  const stored = await update({
+    sessionId,
+    updatedAt: 1,
+    sandboxMode: "off",
+    permissionMode: "full",
+    ...entry,
+  });
+  return {
+    entry: stored,
+    update,
+    params: { ...scope, sessionId, permissionMode: "full" as const, config },
+  };
 }
 
 it("reads native consent in the worker and observes a committed revocation", async () => {
@@ -77,7 +87,7 @@ it("evaluates agent-scoped remembered consent each turn without copying it into 
   });
 });
 
-it("resolves inherited consent for a model-selected host harness on the worker storage path", async () => {
+it("keeps model-selected worker consent within the active owner's native policy", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const model = { provider: "fixture", modelId: "selected" };
     const ref = model.provider + "/" + model.modelId;
@@ -92,24 +102,24 @@ it("resolves inherited consent for a model-selected host harness on the worker s
       },
     };
     setRuntimeConfigSnapshot(config);
-    const scope = { agentId: "main", sessionKey: "agent:main:model-selected" };
-    const sessionId = "model-selected";
-    const entry = await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
-    expect(entry?.sessionId).toBe(sessionId);
+    const { params, update, entry } = await createSession("inherited", config, {
+      permissionMode: undefined,
+      sandboxMode: undefined,
+    });
+    const owner = { ...params, ...model, permissionMode: undefined, senderIsOwner: true };
+    expect(entry?.sessionId).toBe(owner.sessionId);
     expect(entry?.agentRuntimeOverride).toBeUndefined();
     expect(
-      captureSessionActorStorageOwner(scope, { assertCurrent() {}, authorize() {} }),
+      captureSessionActorStorageOwner(owner, { assertCurrent() {}, authorize() {} }),
     ).toBeUndefined();
-    const owner = { ...scope, ...model, sessionId, config, senderIsOwner: true };
     expect(
       resolveAgentHarnessSessionExecutionRestriction({
-        ...scope,
-        ...model,
+        ...owner,
         cfg: config,
         harness,
         entry: entry!,
         callerCanConsent: true,
-        preparedSessionCapabilityEntry: { sessionKey: scope.sessionKey, entry: entry! },
+        preparedSessionCapabilityEntry: { sessionKey: owner.sessionKey, entry: entry! },
       }),
     ).toBeUndefined();
     await withoutMainThreadSql(() => check(owner).resolves.toBe(true));
@@ -120,21 +130,6 @@ it("resolves inherited consent for a model-selected host harness on the worker s
       ...owner,
       config: { ...config, tools: { fs: { workspaceOnly: true } } },
     }).rejects.toThrow("workspace-only");
-  });
-});
-
-it("keeps inherited consent within the active owner's native policy", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const config: OpenClawConfig = {
-      agents: { defaults: { nativeRuntimeConsent: [harness.id] }, entries: { main: {} } },
-    };
-    setRuntimeConfigSnapshot(config);
-    const { params, update } = await createSession("inherited", config, {
-      permissionMode: undefined,
-      sandboxMode: undefined,
-    });
-    const owner = { ...params, permissionMode: undefined, senderIsOwner: true };
-    await check(owner).resolves.toBe(true);
     await check({ ...owner, senderIsOwner: false }).resolves.toBe(false);
     await check({ ...owner, senderIsOwner: undefined }).resolves.toBe(false);
     for (const entryList of [[], ["other"]]) {
@@ -216,6 +211,22 @@ it("applies remembered consent to a scheduled owner run with no tool cap", async
       scheduledToolPolicy: { version: 1 as const, mode: "trusted" as const },
     };
     await check(scheduled).resolves.toBe(true);
+    const fleet = {
+      ...scheduled,
+      config: {
+        agents: { defaults: { nativeRuntimeConsent: [harness.id] }, entries: { main: {} } },
+      },
+    };
+    await check(fleet).resolves.toBe(false);
+    await check({ ...fleet, senderIsOwner: true }).resolves.toBe(true);
+    await check({
+      ...fleet,
+      senderIsOwner: true,
+      scheduledToolPolicy: {
+        ...scheduled.scheduledToolPolicy,
+        execTarget: { host: "gateway", ask: "always" },
+      },
+    }).resolves.toBe(false);
     for (const overrides of [
       { senderIsOwner: false },
       { toolsAllow: ["exec"] },
