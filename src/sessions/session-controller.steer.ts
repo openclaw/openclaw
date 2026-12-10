@@ -83,7 +83,31 @@ export function beginSessionControllerQueuedSteer(
           inboundAudio: params.options.inboundAudio,
         });
       } finally {
+        const input = params.input;
+        if (
+          outcome.status === "rejected" &&
+          !input.retirementRequested &&
+          !input.abortSignal.aborted
+        ) {
+          input.steerOutcome = { status: "queued", reason: queuedSteerRejectionReason(outcome) };
+        }
         await finish(outcome.status === "accepted" || outcome.status === "indeterminate");
+        if (
+          outcome.status === "rejected" &&
+          input.phase === "waiting" &&
+          input.custody.enqueued &&
+          !input.injection &&
+          !input.claim &&
+          !input.retirementRequested &&
+          !input.abortSignal.aborted
+        ) {
+          emitSessionLifecycleEvent({
+            sessionKey: input.mailbox.key,
+            agentId: input.mailbox.owner.target?.agentId,
+            reason: "agent.input.steering",
+            scope: "runtime",
+          });
+        }
       }
     },
   );
@@ -296,12 +320,7 @@ export async function sendSessionControllerSteer(
     if ("status" in attempt) {
       return queued(attempt.reason);
     }
-    settlement = attempt.outcome.then((outcome) => {
-      if (outcome.status === "rejected") {
-        queued(queuedSteerRejectionReason(outcome));
-      }
-      return outcome;
-    });
+    settlement = attempt.outcome;
     if (await attempt.acceptance) {
       return { status: "accepted" };
     }

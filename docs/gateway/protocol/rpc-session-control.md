@@ -252,8 +252,10 @@ It targets the exact run that accepted that input; a replaced session is rejecte
 This is the ordinary **Send now** intent. Omit `retryQueued` for this action.
 
 Its result is `{ status, tools }` (`ChatSteerNowResultSchema`). `interrupted` means
-safe tool cancellation was requested; tool cleanup and the recorded interruption result still precede
-steering delivery. `idle` means no running tool needed cancellation. `blocked`
+safe interruption was requested for the captured tool calls; their recorded
+interruption results still precede steering delivery. For `exec`, this ends the
+wait, not the command, which keeps running in the background. `idle` means no
+running tool needed interruption. `blocked`
 lists running tools that cannot safely be interrupted, and changes nothing.
 `unavailable` means the selected runtime cannot perform the action. `settled`
 means this input no longer has pending steering work. Repeated requests cannot
