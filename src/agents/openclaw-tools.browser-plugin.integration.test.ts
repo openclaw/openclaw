@@ -325,27 +325,47 @@ describe("createOpenClawTools browser plugin integration", () => {
     expect(resolveTools({ ...deliveryOptions, config: {} }).context.delivery).toBeUndefined();
   });
 
-  it("does not expose CLI message-only authority to plugin delivery", async () => {
-    const caller = { ...identity, runId: "cli-message-only", sessionId: "session-cli" };
+  it("forwards loopback turn delivery and nativeChannelId to plugins only on loopback", async () => {
+    const policySessionKey = "agent:main:telegram:work:direct:123";
+    const caller = {
+      ...identity,
+      sessionKey: "agent:main:main",
+      runId: "cli-loopback-delivery",
+      sessionId: "session-cli",
+    };
     const token = mintTurn({
       ...caller,
+      sessionKey: policySessionKey,
+      sourceReplySessionKey: caller.sessionKey,
       requesterAccountId: "work",
       requesterSenderId: "sender-1",
     });
     const cfg: OpenClawConfig = { tools: { allow: ["message"] } };
     setRuntimeConfigSnapshot(cfg);
-    setActivePluginRegistry(createEmptyPluginRegistry());
-    await resolveGatewayScopedTools({
+    installChannel(telegramPlugin(), ["work"]);
+    const baseScope = {
       ...caller,
+      runtimePolicySessionKey: policySessionKey,
       cfg,
-      surface: "loopback",
       messageProvider: "telegram",
       accountId: "work",
       currentChannelId: "123",
+      nativeChannelId: "native-123",
       senderIsOwner: false,
       messageActionTurnCapability: token,
+    } as const;
+    await resolveGatewayScopedTools({ ...baseScope, surface: "loopback" });
+    expect(firstResolvePluginToolsParams().context).toMatchObject({
+      sessionKey: "agent:main:main",
+      nativeChannelId: "native-123",
+      delivery: { send: expect.any(Function) },
     });
-    expect(firstResolvePluginToolsParams().context.delivery).toBeUndefined();
+
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...baseScope, surface: "http" });
+    const httpContext = firstResolvePluginToolsParams().context;
+    expect(httpContext.nativeChannelId).toBeUndefined();
+    expect(httpContext.delivery).toBeUndefined();
   });
 
   it.each(["scheduled", "delivery-only"] as const)(
