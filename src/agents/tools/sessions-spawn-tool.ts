@@ -304,6 +304,8 @@ export function createSessionsSpawnTool(
           ...opts,
           requesterAgentId,
           targetAgentId: requestedAgentId ? normalizeAgentId(requestedAgentId) : undefined,
+          // The ACP path gate normalizes strictly and resolves the harness itself.
+          acpRequestedAgentId: runtime === "acp" ? requestedAgentId : undefined,
           visible: params.visible === true,
           modelOverride,
           agentRuntime: runtime, // ACP does not enforce the rules

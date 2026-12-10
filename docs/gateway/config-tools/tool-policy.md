@@ -361,7 +361,8 @@ Semantics:
 - A child run must carry the requesting run's rules. The spawn gate compares both sets and refuses a
   child whose own provider does not cover every path the requester hides, so unrelated entries are
   not mistaken for protection. An ACP child is refused while rules are active, because that runtime
-  does not enforce them. The gate resolves the same effective config the run's own model and rules
+  does not enforce them - unless its agent id is listed in `acp.pathScopeEnforcingAgents` and
+  `tools.pathScopes.byModel["acp-<id>"]` covers every path the requester hides (see [ACP children under path rules](#acp-children-under-path-rules)). The gate resolves the same effective config the run's own model and rules
   come from, so it does not go unarmed merely because a call path hands the tool no pinned copy.
 - `sessions_send` to another session is **not** gated this way: that session keeps its own rules, so
   treat it as a known gap alongside search and the memory index.
@@ -379,6 +380,43 @@ Semantics:
 - The rules cover the filesystem tools, including `view_image` and `pdf`. **Search and the memory /
   skill index are not filtered yet**, and tool plugins or MCP filesystem servers carry their own
   path handling; treat those as a known gap rather than as covered.
+
+### ACP children under path rules
+
+OpenClaw cannot enforce path rules inside an external ACP harness, so a session with active rules is
+refused every ACP child by default. When a harness enforces the rules itself (for example a
+sandboxed launcher), the operator can attest that by listing its ACP agent id in
+`acp.pathScopeEnforcingAgents`. The spawn is then admitted only if the global
+`tools.pathScopes.byModel["acp-<id>"]` entries cover every path the requester hides, at least as
+strongly (`deny+conceal` needs `deny+conceal`).
+
+- The target is resolved the way the ACP spawn resolves it: the requested `agentId`, else
+  `acp.defaultAgent`. A config agent with `runtime.type: "acp"` maps to the harness in
+  `runtime.acp.agent`; then **both** the requested id and that harness id must be listed and
+  covered.
+- Ids are normalized strictly. A list entry that is not a valid agent id is ignored; it never
+  stands for another agent.
+- Use **absolute paths** (or `~/...`) in `acp-<id>` rules. The harness has no defined working
+  directory for a relative path, so a relative entry refuses the spawn.
+- `acp-` provider keys are reserved for ACP harness rules: a native child whose model names an
+  `acp-...` provider is refused.
+- A missed path refuses the spawn with a count, never the path. The attestation is a promise about
+  the harness that OpenClaw does not verify: list only harnesses whose launcher actually applies
+  the `acp-<id>` rules.
+
+```json5
+{
+  acp: { allowedAgents: ["sandboxed-harness"], pathScopeEnforcingAgents: ["sandboxed-harness"] },
+  tools: {
+    pathScopes: {
+      byModel: {
+        anthropic: { entries: [{ path: "/srv/private" }] },
+        "acp-sandboxed-harness": { entries: [{ path: "/srv/private" }] },
+      },
+    },
+  },
+}
+```
 
 ## `tools.toolsBySender`
 

@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isValidAgentId, normalizeAgentId } from "../../../routing/session-key.js";
 import { summarizeStringEntries } from "../../../shared/string-sample.js";
 import { resolveAgentConfig } from "../../agent-scope-config.js";
-import { resolveSenderRestrictedSpawnError } from "../../spawn-requester-policy.js";
+import { resolveSenderRestrictedSpawnError } from "../../spawn-sender-policy.js";
 
 // Normalized agent ids are at most 64 chars, so this count also bounds the listed bytes.
 const MAX_LISTED_TARGET_IDS = 20;

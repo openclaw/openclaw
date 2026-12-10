@@ -7,7 +7,7 @@ import {
 } from "../../agents/agent-tool-metadata.js";
 import { buildBlockedToolResult } from "../../agents/agent-tools.before-tool-call.wrapper.js";
 import { selectDelegatedToolPolicy } from "../../agents/delegated-tool-policy.js";
-import { resolveSenderRestrictedSpawnError } from "../../agents/spawn-requester-policy.js";
+import { resolveSenderRestrictedSpawnError } from "../../agents/spawn-sender-policy.js";
 import { buildSubagentExecutionSessionSpawnContext } from "../../agents/subagents/spawn/subagent-spawn-execution-identity.js";
 import { jsonResult, type AnyAgentTool } from "../../agents/tools/common.js";
 import {

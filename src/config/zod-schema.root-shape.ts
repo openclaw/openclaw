@@ -398,6 +398,8 @@ export const OpenClawSchemaShape = {
       fallbacks: z.array(z.string()).optional(),
       defaultAgent: z.string().optional(),
       allowedAgents: z.array(z.string()).optional(),
+      /** ACP agent ids whose harness enforces tools.pathScopes itself (operator attestation). */
+      pathScopeEnforcingAgents: z.array(z.string()).optional(),
       stream: z
         .strictObject({
           repeatSuppression: z.boolean().optional(),

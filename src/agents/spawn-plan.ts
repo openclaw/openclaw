@@ -22,7 +22,7 @@ import type {
   listSessionBindingsBySessionAsync,
 } from "../infra/outbound/session-binding-service.js";
 import { resolveChildAdmission, type ChildAdmissionCap } from "./child-admission.js";
-import { resolveSenderRestrictedSpawnError } from "./spawn-requester-policy.js";
+import { resolveSenderRestrictedSpawnError } from "./spawn-sender-policy.js";
 import { countActiveRunsForSession } from "./subagents/registry/subagent-registry.js";
 import { resolveSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { getSubagentDepthFromSessionStore } from "./subagents/spawn/subagent-depth.js";

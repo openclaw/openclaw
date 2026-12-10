@@ -370,6 +370,8 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Fallback ACP target agent id used when ACP spawns do not specify an explicit target.",
   "acp.allowedAgents":
     "Allowlist of ACP target agent ids permitted for ACP runtime sessions. Empty means no additional allowlist restriction.",
+  "acp.pathScopeEnforcingAgents":
+    'ACP agent ids whose own harness enforces the requester\'s tools.pathScopes (for example a sandboxed launcher). A session with active path rules may start these ACP children only when tools.pathScopes.byModel["acp-<id>"] covers every path it hides; other ACP children stay refused.',
   "acp.stream":
     "ACP streaming projection controls for chunk sizing, metadata visibility, and deduped delivery behavior.",
   "acp.stream.repeatSuppression":

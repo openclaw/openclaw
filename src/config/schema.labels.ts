@@ -394,6 +394,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "acp.fallbacks": "ACP Fallback Backends",
   "acp.defaultAgent": "ACP Default Agent",
   "acp.allowedAgents": "ACP Allowed Agents",
+  "acp.pathScopeEnforcingAgents": "ACP Agents Enforcing Path Rules",
   "acp.stream": "ACP Stream",
   "acp.stream.repeatSuppression": "ACP Stream Repeat Suppression",
   "acp.stream.deliveryMode": "ACP Stream Delivery Mode",

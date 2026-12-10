@@ -2,7 +2,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveUserPath } from "../../../utils.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../sandbox/runtime-status.js";
 import { resolveSpawnSandboxError } from "../../spawn-plan.js";
-import { resolveSenderRestrictedSpawnError } from "../../spawn-requester-policy.js";
+import { resolveSenderRestrictedSpawnError } from "../../spawn-sender-policy.js";
 import type { SpawnedToolContext } from "../../spawned-context.js";
 
 export async function resolveAcpSpawnRuntimePolicyError(params: {

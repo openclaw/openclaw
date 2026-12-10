@@ -36,7 +36,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { listAgentIds } from "../agent-scope.js";
 import { resolveNestedAgentLaneForSession } from "../lanes.js";
-import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
+import { resolveSenderRestrictedSpawnError } from "../spawn-sender-policy.js";
 import { jsonResult } from "./common.js";
 import {
   getGatewayToolCallerIdentity,
