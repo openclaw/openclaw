@@ -103,7 +103,7 @@ export async function executePendingInputAction(
     const { registerChatCommandResultsEnglish } = await retryControlUiImport(
       () => import("../../i18n/locales/en-chat-command-results.ts"),
     ).catch((cause: unknown) => {
-      throw new UserFacingError(t("chat.queue.steerLoadFailed"), { cause });
+      throw new UserFacingError(t("chat.pendingInputs.steerLoadFailed"), { cause });
     });
     if (!current()) {
       return;
