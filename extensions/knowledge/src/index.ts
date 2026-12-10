@@ -31,20 +31,20 @@ function prepareMemoryImportInput(input: unknown) {
   }
   const result = input.result;
   if (isRecord(result) && Array.isArray(result.items)) {
-    // Preserve an explicitly unknown occurrence through argument validation, including for rows
-    // whose saved timestamp is the default only when the Scribe omits the field.
-    const malformed = (item: unknown) =>
-      isRecord(item) && item.occurred_at !== undefined && typeof item.occurred_at !== "string";
-    if (result.items.some(malformed)) {
-      return {
-        ...input,
-        result: {
-          ...result,
-          items: result.items.map((item) =>
-            malformed(item) ? { ...item, occurred_at: "" } : item,
-          ),
-        },
-      };
+    let items: unknown[] | undefined;
+    for (const [index, item] of result.items.entries()) {
+      if (
+        isRecord(item) &&
+        item.occurred_at !== undefined &&
+        typeof item.occurred_at !== "string"
+      ) {
+        // Omitting a saved row’s occurrence selects its creation time. An invalid value is undated.
+        items ??= [...result.items];
+        items[index] = { ...item, occurred_at: "" };
+      }
+    }
+    if (items) {
+      return { ...input, result: { ...result, items } };
     }
   }
   return input;

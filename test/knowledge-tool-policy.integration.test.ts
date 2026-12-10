@@ -299,7 +299,7 @@ it("keeps workspace checkpoints usable while LanceDB is pending or unavailable",
   ).not.toHaveProperty("nextCall");
 });
 
-it.each(["TBD", "unknown", "12:00"])(
+it.each(["TBD", "unknown", "12:00", null])(
   "saves an event undated on the first call for %s",
   async (occurred_at) => {
     const { f, checkpoints, check, run, hits, key } = await registerMemoryImport(() => ({

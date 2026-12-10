@@ -73,13 +73,13 @@ const passageNumber = Type.String({ pattern: "^#[1-9][0-9]*$" });
 const claim = items.items;
 export type MemoryImportClaim = Static<typeof claim>;
 export function importClaimOccurrence(
-  { occurred_at, ...claim }: MemoryImportClaim,
+  { occurred_at, ...fields }: MemoryImportClaim,
   savedAt?: string,
 ): MemoryImportClaim {
-  const date = occurred_at ?? savedAt;
+  const date = occurred_at === undefined ? savedAt : occurred_at;
   return date && (validSourceDate(date) || isOccurrencePeriod(date))
-    ? { ...claim, occurred_at: date }
-    : claim;
+    ? { ...fields, occurred_at: date }
+    : fields;
 }
 const occurrenceDateHint =
   "Use the source’s stated year, year and month, calendar date or offset timestamp. Omit this field if the source gives no calendar date. Keep any time of day in the claim text.";
