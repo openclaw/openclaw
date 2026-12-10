@@ -3,6 +3,7 @@ import {
   GATEWAY_CLIENT_IDS,
   isNativeAppUiClient,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { resolveAgentMentionTargets } from "../../agents/agent-mention-instructions.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { bindRequesterProfile } from "../../auto-reply/requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../../auto-reply/templating.js";
@@ -158,6 +159,7 @@ function buildChatSendPromptMedia(
 export function prepareChatSendUserTurn(params: {
   request: Pick<
     NormalizedChatSendRequest,
+    | "agentMentions"
     | "clientInfo"
     | "participating"
     | "inboundMessage"
@@ -294,6 +296,13 @@ export function prepareChatSendUserTurn(params: {
     GatewayRunToolBindings: request.toolBindings,
     TurnGrant: admission.operatorAuthority?.grant,
     GatewayUiCommandTarget: gatewayUiCommandTarget,
+    ...(request.agentMentions?.length
+      ? {
+          AgentMentions: session.cfg
+            ? resolveAgentMentionTargets(session.cfg, request.agentMentions)
+            : request.agentMentions.map(({ agentId }) => ({ agentId })),
+        }
+      : {}),
   };
   if (request.participating) {
     delete ctx.ApprovalReviewerDeviceId;

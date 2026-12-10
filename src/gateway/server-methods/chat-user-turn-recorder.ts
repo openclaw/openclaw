@@ -137,6 +137,9 @@ export function createGatewayChatUserTurnController(params: {
       : params.client;
   const selectedMentions =
     recoveredInput?.target.message["__openclaw"]?.humanMentions ?? request.mentions;
+  // Recovery replays the admitted agent selections, not a client's resubmission.
+  const selectedAgentMentions =
+    recoveredInput?.target.message["__openclaw"]?.agentMentions ?? request.agentMentions;
   const humanInput =
     !mentionClient?.internal?.syntheticClient &&
     (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user");
@@ -157,6 +160,7 @@ export function createGatewayChatUserTurnController(params: {
     ...(request.workContext ? { workContext: request.workContext } : {}),
     ...(request.appContext ? { appContext: request.appContext } : {}),
     ...(request.mentions ? { mentions: request.mentions } : {}),
+    ...(selectedAgentMentions?.length ? { agentMentions: selectedAgentMentions } : {}),
     ...(request.humanAddressed ? { humanAddressed: true } : {}),
     timestamp: recoveredInput?.target.message.timestamp ?? session.now,
     idempotencyKey: sourceId,
