@@ -480,6 +480,57 @@ async function captureCache(runtime = "openclaw") {
   return { dir, publish, request, response, read, inspect, stop };
 }
 
+it("projects native sampled metadata without hiding later history rewrites", async () => {
+  const c = await captureCache("codex");
+  const user = { role: "user", content: "Start" };
+  const content = [{ type: "output_text", text: "READY", annotations: [], logprobs: [] }];
+  const output = {
+    type: "message",
+    id: "msg_ready",
+    role: "assistant",
+    status: "completed",
+    phase: "final_answer",
+    content,
+    metadata: { source: "synthetic-provider" },
+    internal_chat_message_metadata_passthrough: { turn_id: "turn", content_token_count: 5 },
+  };
+  const replay = {
+    type: "message",
+    id: output.id,
+    role: output.role,
+    status: output.status,
+    phase: output.phase,
+    content,
+    internal_chat_message_metadata_passthrough: {
+      turn_id: "turn",
+      content_item_kinds: ["unknown"],
+    },
+  };
+  c.request("first", [user]);
+  c.publish({
+    kind: "response",
+    id: "first",
+    body: JSON.stringify({ type: "response.output_item.done", item: output }),
+  });
+  c.response("first");
+  c.request("next", [user, replay, user]);
+  c.response("next");
+  expect(await c.inspect()).toEqual(completeEvidence);
+  c.request("rewritten", [
+    user,
+    {
+      ...replay,
+      internal_chat_message_metadata_passthrough: {
+        ...replay.internal_chat_message_metadata_passthrough,
+        content_item_kinds: ["user.text"],
+      },
+    },
+    user,
+  ]);
+  c.response("rewritten");
+  expect((await c.inspect()).failures).toEqual(["Previous provider history was rewritten."]);
+});
+
 it.skipIf(process.platform === "win32")(
   "creates cache evidence with owner-only permissions",
   async () => {

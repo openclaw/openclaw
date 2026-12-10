@@ -118,6 +118,15 @@ function nativeItemHash(value) {
 
 function nativeOutputHash(value) {
   const item = asOptionalRecord(value);
+  if (item?.type === "message") {
+    const { metadata, ...replay } = item;
+    const passthrough = asOptionalRecord(item.internal_chat_message_metadata_passthrough);
+    if (passthrough) {
+      const { content_token_count, ...retained } = passthrough;
+      replay.internal_chat_message_metadata_passthrough = retained;
+    }
+    return nativeItemHash(replay);
+  }
   if (item?.type !== "reasoning") return nativeItemHash(value);
   if (item.content == null) return nativeItemHash({ ...item, content: null });
   if (Array.isArray(item.content) && !item.content.some((part) => asOptionalRecord(part)?.type === "reasoning_text")) {
@@ -222,7 +231,18 @@ export function startQaCacheObserver(file) {
         : {}),
     });
     if (attempt?.nativeInput) {
-      record({ kind: "replay", id, nativeReplay: true, replayInput: attempt.nativeInput, replayOutput: outputItems.map(nativeOutputHash) });
+      const replayAliases = Object.fromEntries(outputItems.flatMap((item) => {
+        const metadata = asOptionalRecord(item?.internal_chat_message_metadata_passthrough);
+        if (item?.type !== "message" || !Array.isArray(item.content) || metadata?.content_item_kinds !== undefined) return [];
+        return [[nativeOutputHash(item), nativeOutputHash({
+          ...item,
+          internal_chat_message_metadata_passthrough: {
+            ...metadata,
+            content_item_kinds: item.content.map(() => "unknown"),
+          },
+        })]];
+      }));
+      record({ kind: "replay", id, nativeReplay: true, replayInput: attempt.nativeInput, replayOutput: outputItems.map(nativeOutputHash), replayAliases });
     }
   };
   const receive = (value) => {
