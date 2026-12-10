@@ -25,9 +25,6 @@ import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js"
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
 const loadSlackMediaModule = createLazyRuntimeModule(() => import("../media.js"));
-const loadSessionTranscriptRuntime = createLazyRuntimeModule(
-  () => import("openclaw/plugin-sdk/session-transcript-runtime"),
-);
 
 const SLACK_THREAD_CONTEXT_USER_LOOKUP_CONCURRENCY = 4;
 
@@ -350,7 +347,9 @@ export async function resolveSlackThreadContextData(params: {
             });
       let filteredThreadHistory = visibleThreadHistory;
       if (params.forceInitialHistory && !shouldSeedInitialThreadContext) {
-        const { filterAnsweredChannelHistory } = await loadSessionTranscriptRuntime();
+        const { filterAnsweredChannelHistory } = await import(
+          "openclaw/plugin-sdk/session-transcript-runtime"
+        );
         const remaining = await filterAnsweredChannelHistory({
           agentId: params.agentId,
           sessionKey: params.sessionKey,
