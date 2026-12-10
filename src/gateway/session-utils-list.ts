@@ -5,7 +5,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
-import { listAgentIds, withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
@@ -48,6 +48,7 @@ import {
   retainCurrentSessionListPartitions,
 } from "./session-list-view-cache.js";
 import { projectSessionOwnerRunningCounts } from "./session-owner-running-counts.js";
+import { awaitSessionProjectionPreparation } from "./session-projection-work.js";
 import type { SessionRowGeneration } from "./session-row-identity.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import {
@@ -97,7 +98,9 @@ export function selectSessionEntries(
     !params.opts.includePeople &&
     !params.opts.involvingProfileId;
   const rank =
-    (params.opts.sortBy ?? "updatedAt") === "updatedAt" ? params.personalPinRank : undefined;
+    (params.opts.sortBy ?? "updatedAt") === "updatedAt"
+      ? (params.personalPinRank ?? params.sharedPinRank)
+      : undefined;
   let filteredResult: SessionListFilteredEntries;
   if (incremental) {
     retainCurrentSessionListPartitions(params.retained!, params.partitions!, params.invited);
@@ -346,9 +349,12 @@ export function prepareSessionRowSelection(
     now,
     modelCatalog,
     entries,
+    createdEntries: selection.createdEntries,
     partitions: retained ? selected.partitions : undefined,
     configuredAgentIds: selected.configuredAgentIds,
     involvementKeys: selected.involvementKeys,
+    sharedPinRank: selected.sharedPinRank,
+    agentScoped: selectedScope.agentId !== undefined,
     storePath: selectedScope.path,
     userProfileIdentityById: rowContext.userProfileIdentityById,
     getRowContext: () => rowContext,
@@ -381,27 +387,19 @@ export function filterAndSortSessionEntries(params: SessionListFilterParams): Se
 export async function prepareSessionSearchIdentityNames(
   projection: SessionRowProjection,
   opts: SessionsListParams,
-  metadataPrepared = false,
 ) {
-  const prepared = prepareSessionRowSelection(projection, opts, {
-    metadataPrepared,
-    ordered: true,
-  });
-  const scope = projection.state.scope(opts);
-  const agentIds = new Set(scope.agentId ? [scope.agentId] : listAgentIds(prepared.cfg));
-  for (const [key] of prepared.entries("all")) {
-    const agentId = prepared.getTarget(key)?.agentId;
-    if (agentId) {
-      agentIds.add(agentId);
-    }
-  }
+  const { cfg, scope } = projection.state;
+  const { agentId: scopedAgentId, ownerAgentIds } = scope(opts);
+  const agentIds = scopedAgentId
+    ? [scopedAgentId]
+    : new Set([...ownerAgentIds, ...projection.residentAgentIds()]);
   const identities = await pMap(
-    [...agentIds],
-    (agentId) => resolveAssistantIdentityName({ cfg: prepared.cfg, agentId }),
+    agentIds,
+    (agentId) => resolveAssistantIdentityName({ cfg, agentId }),
     { concurrency: 4 },
   );
   return {
-    cfg: prepared.cfg,
+    cfg,
     names: new Map(identities.map(({ agentId, name }) => [agentId, name])),
   };
 }
@@ -450,8 +448,10 @@ export function prepareProjectedSessionList(params: {
       : undefined,
   });
   const identity = gatewayClientSessionCreator(client ?? null)?.id;
-  // Invitations can change without replacing the entry retained across yields.
-  const visibility = presentation.sharing.sessionCap === "invited" ? undefined : params.visibility;
+  const disclose = client === undefined ? undefined : presentation.sharing.entryFilter;
+  const invited = presentation.sharing.sessionCap === "invited";
+  const invitee = invited ? presentation.sharing.identity?.id : undefined;
+  const visibility = disclose && !invited ? params.visibility : undefined;
   const filters: SessionListFilterParams = {
     ...prepared,
     subagentViewFor: opts.subagentView
@@ -503,34 +503,26 @@ export function prepareProjectedSessionList(params: {
       ? (key) => presentation.active(prepared.getTarget(key)!)!
       : undefined,
     entryFilter:
-      (client === undefined || !presentation.sharing.entryFilter) &&
-      opts.hasBoard === undefined &&
-      !opts.activeOnly
+      !disclose && opts.hasBoard === undefined && !opts.activeOnly
         ? undefined
         : (key, entry, row) => {
-            const storeKey = row.storeKey ?? key;
             let visible = visibility?.get(entry);
-            if (visible === undefined) {
-              visible =
-                client === undefined ||
-                (presentation.sharing.entryFilter?.(
-                  storeKey,
-                  entry,
-                  Boolean(
-                    presentation.sharing.sessionCap === "invited" &&
-                    presentation.sharing.identity &&
-                    projection.hasMembership(
-                      prepared.getTarget(key)!.storeTarget.storePath,
-                      storeKey,
-                      presentation.sharing.identity.id,
-                    ),
+            if (visible === undefined && disclose) {
+              const storeKey = row.storeKey ?? key;
+              visible = disclose(
+                storeKey,
+                entry,
+                invitee !== undefined &&
+                  projection.hasMembership(
+                    prepared.getTarget(key)!.storeTarget.storePath,
+                    storeKey,
+                    invitee,
                   ),
-                ) ??
-                  true);
+              );
               visibility?.set(entry, visible);
             }
             return (
-              visible &&
+              visible !== false &&
               (opts.hasBoard === undefined || row.hasBoard === opts.hasBoard) &&
               (!opts.activeOnly || Boolean(presentation.active(prepared.getTarget(key)!)?.active))
             );
@@ -572,11 +564,19 @@ export async function listProjectedSessions(params: {
   const { projection, opts, key: exactKey, context, client, diagnostics } = params;
   const search = opts.search?.trim();
   // Search and Board filters inspect full row facts; ordinary paging selects from metadata.
+  const metadataOnly = !search && opts.hasBoard === undefined;
   const selectionPreparation = {
-    metadataOnly: !search && opts.hasBoard === undefined,
+    metadataOnly,
     includeCatalog: true,
-    requireCurrentCatalog: true,
-    catalogSignal: client?.connectionSignal,
+    scope:
+      metadataOnly &&
+      opts.rowMode === "sidebar" &&
+      (opts.agentId || opts.configuredAgentsOnly) &&
+      !opts.includeOwnerSessionCounts &&
+      !opts.activeOnly &&
+      !opts.subagentView
+        ? { agentId: opts.agentId, configuredAgentsOnly: opts.configuredAgentsOnly }
+        : undefined,
   };
   return projection.withSelectionPreparation(async () => {
     const dirtyRowCount = projection.dirtyRowCount;
@@ -585,15 +585,21 @@ export async function listProjectedSessions(params: {
     const waitStarted = performance.now();
     let yieldCount = 0;
     let searchIdentities: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>> | undefined;
+    // Join the in-flight preparation, then at most one covering this request's start, and
+    // serve what is published; writes made meanwhile reach the next request.
     do {
       yieldCount++;
-      await projection.prepareSelection({ ...selectionPreparation, yieldForCatalog: true });
+      await awaitSessionProjectionPreparation(
+        projection.prepareSelection({ ...selectionPreparation, yieldForCatalog: true }),
+        () => !projection.membershipPublished,
+      );
       if (search && !opts.searchTitlesOnly) {
-        searchIdentities = await prepareSessionSearchIdentityNames(projection, opts, true);
+        searchIdentities = await prepareSessionSearchIdentityNames(projection, opts);
       }
     } while (
-      projection.needsSelectionPreparation(selectionPreparation) ||
-      (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
+      yieldCount < 2 &&
+      (projection.needsSelectionPreparation(selectionPreparation) ||
+        (searchIdentities && searchIdentities.cfg !== projection.state.cfg))
     );
     let prepareSyncMs = 0;
     const selectPage = () => {

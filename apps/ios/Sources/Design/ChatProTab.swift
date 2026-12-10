@@ -29,7 +29,7 @@ struct ChatProTab: View {
             toolCalls: self.showsToolCalls,
             commentary: self.keepsCommentary,
             legacyTrace: self.showsAssistantTrace,
-            reasoningVisible: self.viewModel?.currentSessionReasoningVisible == true)
+            reasoningVisible: self.appModel.chatPresentation.activeSessionPresentation?.reasoningVisible == true)
     }
 
     private var viewModel: OpenClawChatViewModel? {
@@ -49,15 +49,15 @@ struct ChatProTab: View {
     private var checkoutRead: ChatInfoCheckoutRead? {
         guard self.childKey == nil, !self.isMainChat, !self.isGatewayTransitionPending,
               self.appModel.chatPresentation.ownerID == self.appModel.chatViewModelOwnerID,
-              let model = self.viewModel, !model.isNewChatDraft, let entry = model.currentSessionEntry(),
-              entry.worktree != nil || entry.repository != nil else { return nil }
+              let model = self.viewModel, !model.isNewChatDraft,
+              let checkout = self.appModel.chatPresentation.activeSessionPresentation?.checkout else { return nil }
         let branch = OpenClawChatInfoPullRequests.checkoutBranch(for: model)
         guard branch?.additions == nil, branch?.deletions == nil else { return nil }
         return ChatInfoCheckoutRead(
             target: model.currentSessionTarget,
             gatewayID: self.appModel.chatTranscriptCacheGatewayID,
             presentationID: self.appModel.chatPresentation.presentationID,
-            branch: entry.worktree?.branch ?? entry.repository?["branch"]?.value as? String)
+            branch: checkout.branch)
     }
 
     @State private var showsNewSessionOptions = false
@@ -476,7 +476,7 @@ struct ChatProTab: View {
     }
 
     private var isMainChat: Bool {
-        self.viewModel?.currentSessionEntry()?.isMain == true ||
+        self.appModel.chatPresentation.activeSessionPresentation?.isMain == true ||
             OpenClawChatSessionKey.matchesIncludingDefaultMainAlias(
                 self.viewModel?.sessionKey ?? self.appModel.chatSessionKey,
                 self.appModel.mainSessionKey)
@@ -623,32 +623,25 @@ struct ChatProTab: View {
         .multilineTextAlignment(.leading)
     }
 
-    /// The chat's own row, or the list row that opened it while the chat's row has no title yet.
-    /// Early events can create a row that carries only the key.
-    private var headerSessionEntry: OpenClawChatSessionEntry? {
-        let live = self.viewModel?.activeSessionEntry()
-        if let live, SessionPresentation.title(live, includesRoutingFallback: false) != nil { return live }
-        return self.appModel.chatSessionPreview(for: self.viewModel?.sessionKey ?? self.appModel.chatSessionKey) ?? live
+    /// Use the tapped row while the chat's own facts have no title yet.
+    private var headerNonMainSession: IOSChatViewModelOwner.ActiveSessionPresentation.Header? {
+        let key = self.viewModel?.sessionKey ?? self.appModel.chatSessionKey
+        guard !OpenClawChatSessionKey.matchesIncludingDefaultMainAlias(key, self.appModel.mainSessionKey) else {
+            return nil
+        }
+        let live = self.appModel.chatPresentation.activeSessionPresentation?.header
+        let header = live?.title != nil ? live :
+            self.appModel.chatSessionPreview(for: key)
+            .map(IOSChatViewModelOwner.ActiveSessionPresentation.Header.init) ?? live
+        return header?.isMain == true ? nil : header
     }
 
-    private var headerNonMainSession: OpenClawChatSessionEntry? {
-        guard let session = self.headerSessionEntry,
-              session.isMain != true,
-              !OpenClawChatSessionKey.matchesIncludingDefaultMainAlias(
-                  self.viewModel?.sessionKey ?? self.appModel.chatSessionKey,
-                  self.appModel.mainSessionKey)
-        else { return nil }
-        return session
-    }
-
-    /// Use the same title as the sidebar and keep opaque routing keys out of the header.
     private var headerSessionTitle: String? {
-        guard let session = headerNonMainSession else { return nil }
-        return SessionPresentation.title(session, includesRoutingFallback: false)
+        self.headerNonMainSession?.title
     }
 
     private var headerProjectName: String? {
-        self.headerNonMainSession.flatMap { ChatSessionSidebarModel.projectName(for: $0) }
+        self.headerNonMainSession?.project
     }
 
     private var headerAgentAccessibilityLabel: String {

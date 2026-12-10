@@ -22,7 +22,9 @@ const PortalSummaryMetadataFields = {
   description: Type.Optional(Type.String()),
   origin: Type.Optional(Type.String()),
   /** Present when `gateway.portals.permanent` declares this portal; `name` is its config key. */
-  permanent: Type.Optional(closedObject({ name: NonEmptyString })),
+  permanent: Type.Optional(
+    closedObject({ name: NonEmptyString, icon: Type.Optional(NonEmptyString) }),
+  ),
   createdAtMs: Type.Integer({ minimum: 0 }),
 };
 
@@ -42,6 +44,7 @@ export const ClosedPermanentPortalSchema = closedObject({
   title: NonEmptyString,
   port: Type.Integer({ minimum: 1, maximum: 65_535 }),
   description: Type.Optional(Type.String()),
+  icon: Type.Optional(NonEmptyString),
 });
 
 export const PortalListResultSchema = closedObject({

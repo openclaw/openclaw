@@ -6,8 +6,12 @@ const require = createRequire(import.meta.url);
 process.argv.splice(1, 1);
 const childProcess = require("node:child_process");
 const MAX_WORKSPACE_HASH_MEMO_BYTES = 8388608;
+const manifestFilesystem = require("node:fs");
 const crypto = require("node:crypto");
-const fs = require("node:fs");
+const fs = manifestFilesystem;
+const captureDiagnostics = require("node:diagnostics_channel").channel(
+  "openclaw.workspace.capture.step",
+);
 const path = require("node:path");
 
 const STAGED_INPUT_DIRECTORY_PREFIX = "media/inbound/openclaw-staged-";
@@ -917,7 +921,15 @@ async function main() {
   }
   const entries = [...entriesByPath.values()];
   assertSerializedManifestBudget(requestedBaseCommit, entries);
+  const hashStartedAt = captureDiagnostics.hasSubscribers ? performance.now() : 0;
   await hashFiles(entries);
+  if (captureDiagnostics.hasSubscribers)
+    captureDiagnostics.publish({
+      step: "content hash pass",
+      elapsedMs: performance.now() - hashStartedAt,
+      contentHashCount: metrics.contentHashCount,
+      memoHitCount: metrics.memoHitCount,
+    });
   preserveWindowsFileModes(entries, manifestRoot);
   const manifest = serializeManifest(requestedBaseCommit, entries);
   assertManifestCurrent();

@@ -13,7 +13,6 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
-import { dashboardSessionListQuery } from "../../lib/sessions/session-requests.ts";
 import { sessionChanged } from "../../lib/sessions/session-rpc.test-support.ts";
 import { createNavigationPreferencesFixture } from "../../test-helpers/application-context-fixtures.ts";
 import {
@@ -158,10 +157,11 @@ it("keeps the gallery skeleton through a held first read and an error retry", as
     }),
   );
   pending = Promise.withResolvers<SessionsListResult>();
-  const retry = sessions.refreshList({ ...dashboardSessionListQuery(), force: true });
+  const retry = mounted.container.querySelector<HTMLButtonElement>('[role="alert"] button');
+  expect(retry?.textContent).toBe("Retry");
+  retry?.click();
   await waitForSolid(() => expect(mounted.status()).toMatchObject({ busy: true, error: null }));
   pending.resolve(sessionsResult([]));
-  await retry;
   await waitForSolid(() => expect(mounted.status()).toMatchObject({ empty: true, busy: false }));
 });
 
@@ -174,7 +174,7 @@ it("preserves owner rows through agent-scope and route updates", async () => {
     ["writer", snapshot(null)],
   ]);
   const queryKey = (options: SessionListOptions) => options.agentId ?? "all";
-  const refreshList = async () => undefined;
+  const refreshList = vi.fn(async () => undefined);
   const subscribeList = (
     query: SessionListOptions,
     listener: (snapshot: SessionListSnapshot) => void,
@@ -236,7 +236,12 @@ it("preserves owner rows through agent-scope and route updates", async () => {
   publishWriter("Writer dashboard", "Writer refresh failed");
   expect(element.textContent).toContain("Writer dashboard");
   await waitForSolid(() => expect(mounted.status().error).toContain("Writer refresh failed"));
-  expect(element.querySelector('[role="alert"] button')).toBeNull();
+  const retry = element.querySelector<HTMLButtonElement>('[role="alert"] button');
+  expect(retry?.textContent).toBe("Retry");
+  retry?.click();
+  expect(refreshList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ agentId: "writer", hasBoard: true, force: true }),
+  );
   publishWriter("Recovered dashboard");
   await waitForSolid(() => expect(element.textContent).toContain("Recovered dashboard"));
   expect(mounted.status().error).toBeNull();

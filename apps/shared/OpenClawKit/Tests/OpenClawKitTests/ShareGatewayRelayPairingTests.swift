@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import OpenClawKit
 
@@ -13,6 +14,11 @@ struct ShareGatewayRelayPairingTests {
         let shareSocket = FakeGatewayWebSocketSession(helloAuth: [
             "role": "node", "scopes": [], "deviceToken": "share-device-token",
         ])
+        let sessionBoxCreations = Mutex(0)
+        let makeSessionBox: @Sendable () -> WebSocketSessionBox = {
+            sessionBoxCreations.withLock { $0 += 1 }
+            return WebSocketSessionBox(session: shareSocket)
+        }
         let owner = GatewayNodeSession()
         try await self.connectOwner(owner, url: url, gatewayID: gatewayID, session: ownerSocket)
         let identity = try #require(DeviceIdentityStore.loadOrCreatePersisted(profile: .shareExtension))
@@ -28,10 +34,11 @@ struct ShareGatewayRelayPairingTests {
             operatorGateway: owner,
             url: url,
             gatewayStableID: gatewayID,
-            sessionBox: WebSocketSessionBox(session: shareSocket),
+            sessionBox: makeSessionBox(),
             extraHeadersProvider: { ["X-Service": "share-service-credential"] })
         let ownerTask = try #require(ownerSocket.latestTask())
         await ownerTask.waitForSentRequests(method: "device.pair.setupCode", count: 1)
+        #expect(sessionBoxCreations.withLock { $0 } == 0)
         let request = try #require(ownerTask.sentRequests(method: "device.pair.setupCode").first)
         let params = try #require(request["params"] as? [String: Any])
         #expect(params["bootstrapProfile"] as? String == "node")
@@ -42,6 +49,7 @@ struct ShareGatewayRelayPairingTests {
             "setupCode": #"{"url":"wss://other.example.invalid","bootstrapToken":"node-bootstrap"}"#,
         ])
         try await preparation
+        #expect(sessionBoxCreations.withLock { $0 } == 1)
 
         let nodeToken = try #require(DeviceAuthStore.loadToken(
             deviceId: identity.deviceId,
@@ -72,7 +80,8 @@ struct ShareGatewayRelayPairingTests {
             operatorGateway: owner,
             url: url,
             gatewayStableID: gatewayID,
-            sessionBox: WebSocketSessionBox(session: shareSocket))
+            sessionBox: makeSessionBox())
+        #expect(sessionBoxCreations.withLock { $0 } == 1)
         #expect(ownerTask.sentRequestCount(method: "device.pair.setupCode") == 1)
         #expect(shareSocket.snapshotMakeCount() == 1)
         await owner.disconnect()
@@ -86,11 +95,17 @@ struct ShareGatewayRelayPairingTests {
         ])
         let owner = GatewayNodeSession()
         try await self.connectOwner(owner, url: url, gatewayID: "limited-gateway", session: socket)
+        let sessionBoxCreations = Mutex(0)
+        let makeSessionBox: @Sendable () -> WebSocketSessionBox = {
+            sessionBoxCreations.withLock { $0 += 1 }
+            return ShareGatewayRelaySettings.webSocketSessionBox(tlsFingerprintSHA256: nil)
+        }
         try await ShareGatewayRelaySettings.prepareDeviceAuth(
             operatorGateway: owner,
             url: url,
             gatewayStableID: "limited-gateway",
-            sessionBox: nil)
+            sessionBox: makeSessionBox())
+        #expect(sessionBoxCreations.withLock { $0 } == 0)
         #expect(socket.latestTask()?.sentRequestCount(method: "device.pair.setupCode") == 0)
         await owner.disconnect()
     }
@@ -104,12 +119,17 @@ struct ShareGatewayRelayPairingTests {
         let shareSocket = FakeGatewayWebSocketSession()
         let owner = GatewayNodeSession()
         try await self.connectOwner(owner, url: url, gatewayID: "old-gateway", session: socket)
+        let sessionBoxCreations = Mutex(0)
+        let makeSessionBox: @Sendable () -> WebSocketSessionBox = {
+            sessionBoxCreations.withLock { $0 += 1 }
+            return WebSocketSessionBox(session: shareSocket)
+        }
         let preparation = Task {
             try await ShareGatewayRelaySettings.prepareDeviceAuth(
                 operatorGateway: owner,
                 url: url,
                 gatewayStableID: "old-gateway",
-                sessionBox: WebSocketSessionBox(session: shareSocket))
+                sessionBox: makeSessionBox())
         }
         let task = try #require(socket.latestTask())
         await task.waitForSentRequests(method: "device.pair.setupCode", count: 1)
@@ -126,6 +146,7 @@ struct ShareGatewayRelayPairingTests {
             try await preparation.value
             Issue.record("Sharing setup should fail after cancellation or disconnect")
         } catch {
+            #expect(sessionBoxCreations.withLock { $0 } == 0)
             #expect(shareSocket.snapshotMakeCount() == 0)
             let identity = try #require(DeviceIdentityStore.loadOrCreatePersisted(profile: .shareExtension))
             #expect(DeviceAuthStore.loadToken(

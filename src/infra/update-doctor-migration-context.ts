@@ -12,8 +12,7 @@ import { resolveUpdateSqlitePath } from "./update-database-path.js";
 export type UpdateDoctorMigrationCapture = {
   /** Only paired worker observations within this Doctor capture exchange verified file digests. */
   verifiedDatabases?: Map<string, string>;
-  /** Physical-fingerprint updaters can keep their shared ledger open while waiting for Doctor. */
-  legacyLedger?: { path: string; readerPinned: boolean };
+  sharedLedger?: { path: string; readerPinned: boolean };
   /** Captured SQLite sources admitted by this Doctor session. */
   openedSqlitePaths?: Set<string>;
   expected(pathname: string): string | null | undefined;

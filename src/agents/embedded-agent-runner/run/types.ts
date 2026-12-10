@@ -16,7 +16,6 @@ import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.j
 import type { PreparedAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import type { AgentTerminalSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileStore } from "../../auth-profiles/types.js";
-import type { ContextPressure } from "../../context-pressure.js";
 import type { ContextWindowInfo } from "../../context-window-guard.js";
 import type { DelegationCapability } from "../../delegation-capability.js";
 import type {
@@ -45,7 +44,6 @@ import type {
   EmbeddedAttemptDeferredLifecycleOwner,
 } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
-import type { PreemptiveCompactionRoute } from "./preemptive-compaction.types.js";
 
 export type StreamRunState = {
   aborted: boolean;
@@ -112,7 +110,7 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
 export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   /** The detached source prefix; unlike a side question this never replays a prepared transport. */
   memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
-    needsDispatcher: boolean;
+    dispatcher?: "tool-search" | "code-mode";
   };
   /** Resume an admitted turn's history without re-admitting its original input after steering. */
   replayCurrentTranscript?: true;
@@ -283,6 +281,7 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   permissionChange?: {
     readonly owner: object;
     readonly baseExecOverrides: Readonly<NonNullable<RunEmbeddedAgentParams["execOverrides"]>>;
+    readonly fullAccessConsentSessionId?: string;
     readonly notice?: string;
     request: (
       mode: NonNullable<RunEmbeddedAgentParams["permissionMode"]> | null,
@@ -304,6 +303,8 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   toolAuthProfileStore?: AuthProfileStore;
   modelRegistry: ModelRegistry;
   thinkLevel: ThinkLevel;
+  /** On host-prepared plugin routes, the admitted effort before host defaults or retry adjustments. */
+  requestedThinkLevel?: ThinkLevel;
   fastMode?: EmbeddedRunFastModeParam;
   /** True when this attempt is running the auto fast-mode policy. */
   fastModeAuto?: boolean;
@@ -342,15 +343,10 @@ export type EmbeddedRunAttemptResult = {
   assistantTranscriptIdempotencyKey?: string;
   /** Host-private terminal identity used to close the accepted transcript turn. */
   contextEngineTerminalAnchor?: import("../../../config/sessions/transcript-entry-anchor.js").TranscriptEntryAnchor;
-  preflightRecovery?: {
-    route: Exclude<PreemptiveCompactionRoute, "fits">;
-    /** Only "overflow" may fail the turn; "maintenance" always continues it. */
-    pressure: ContextPressure;
-    source?: "mid-turn";
-    estimatedPromptTokens?: number;
-    promptBudgetBeforeReserve?: number;
-    overflowTokens?: number;
-  } & ({ handled: true; truncatedCount?: number } | { handled?: false });
+  /** The request boundary committed a compaction and stopped the attempt to continue from it. */
+  requestBoundaryCompacted?: true;
+  /** The context engine asked for a compaction at that boundary; recovery runs it before continuing. */
+  engineCompactionRequested?: true;
   sessionIdUsed: string;
   sessionFileUsed?: string;
   diagnosticTrace?: DiagnosticTraceContext;

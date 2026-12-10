@@ -232,6 +232,7 @@ describe("native Codex plugin bundle MCP policy", () => {
         ...params.config,
         tools: { ...params.config.tools, ...tools },
         plugins: {
+          allow: ["codex", "tracker-bundle"],
           load: { paths: [bundleRoot] },
           entries: { "tracker-bundle": { enabled: true } },
         },

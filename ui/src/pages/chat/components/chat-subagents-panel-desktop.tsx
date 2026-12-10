@@ -50,7 +50,7 @@ export type ChatSubagentsPanelDesktopProps = {
   nextPageViews: readonly ChildView[];
   canShowEmpty: boolean;
   formatCount: (count: number) => string;
-  pageNotice: JSX.Element;
+  pageNotice: (scrollPort: () => HTMLDivElement) => JSX.Element;
   moreLabel: (view: ChildView) => string;
   loadingMore: boolean;
   onLoadMore: (view: ChildView) => Promise<void>;
@@ -87,6 +87,7 @@ export function pausedSubagentStatus(row: GatewaySessionRow): string | undefined
 
 function DesktopRow(props: {
   row: SubagentsPanelRow;
+  familyPosition?: "first" | "middle" | "last";
   branch?: { hasChildren: boolean; rails: readonly number[] };
   onOpen: (row: SubagentsPanelRow, source: HTMLButtonElement) => void;
   createStop: ReturnType<typeof createSubagentsPresentation>["createStop"];
@@ -123,6 +124,7 @@ function DesktopRow(props: {
       class="subagents-desktop__row"
       data-session-key={props.row.session.key}
       data-depth={depth()}
+      data-family={props.familyPosition}
       data-has-children={props.branch?.hasChildren ? "" : undefined}
       data-branch-continues={props.branch?.rails.includes(depth()) ? "" : undefined}
       style={{ "--subagent-depth": depth() }}
@@ -440,9 +442,18 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
                     >
                       {(family) => (
                         <For each={family()} keyed={(row) => row.session.key}>
-                          {(row) => (
+                          {(row, index) => (
                             <DesktopRow
                               row={row()}
+                              familyPosition={
+                                family().length === 1
+                                  ? undefined
+                                  : index() === 0
+                                    ? "first"
+                                    : index() === family().length - 1
+                                      ? "last"
+                                      : "middle"
+                              }
                               branch={branchLayout().get(row().session.key)}
                               onOpen={open}
                               createStop={props.createStop}
@@ -459,7 +470,7 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
             )}
           </For>
         </Show>
-        {props.pageNotice}
+        {props.pageNotice(() => content)}
         <For each={["working", "finished"] as const}>
           {(view) => (
             <Show

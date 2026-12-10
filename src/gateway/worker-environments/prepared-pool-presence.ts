@@ -8,6 +8,7 @@ import {
   workerPreparationSourceKey,
 } from "./preparation-identity.schema.js";
 import type { PreparedPoolPresenceDemand } from "./prepared-pool-presence.types.js";
+import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { RepositoryWorkerProjectSnapshot } from "./repository-project-source.schema.js";
 import { deriveEnvironmentIntent } from "./service-contract.js";
 import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
@@ -67,11 +68,17 @@ export type PreparedPoolPresenceOptions = {
       projectRepository?: RepositoryWorkerProjectSnapshot;
       repository?: { agentId: string; url: string; ref?: string };
       executionMode?: "worker-turn" | "remote-exec";
+      reusePreparedSetup?: true;
       assertCurrent?: () => void;
       signal?: AbortSignal;
     },
   ) => Promise<WorkerProviderPreparedIntent>;
   assertIntentCurrent: (profileId: string, intent: WorkerProviderPreparedIntent) => void;
+  refreshIdle?: (
+    record: WorkerEnvironmentRecord,
+    intent: WorkerProviderPreparedIntent,
+    assertCurrent: () => void,
+  ) => Promise<void>;
   resolveHumanPresenceDemand?: () =>
     | {
         profileId: string;
@@ -350,6 +357,7 @@ export function createPreparedPoolPresence(
       ...(retained && previous
         ? { projectRepository: previous.project }
         : { repository: source.repository }),
+      reusePreparedSetup: true,
       executionMode: source.executionMode,
       signal,
     });
@@ -357,7 +365,9 @@ export function createPreparedPoolPresence(
     const admittedProject = intent.profileSnapshot.project;
     const preparation = admittedProject?.preparation;
     if (!admittedProject || !("source" in admittedProject) || !preparation) {
-      throw new Error("Human-presence demand requires an admitted repository preparation");
+      throw new Error(
+        "Presence could not admit repository preparation. Start a session as an administrator to authorize the current setup recipe.",
+      );
     }
     const { preparation: _preparation, ...project } = admittedProject;
     state = {
@@ -378,6 +388,28 @@ export function createPreparedPoolPresence(
         throw new Error("Authenticated human presence changed before reserve admission");
       }
     });
+    const active = state;
+    for (const record of store.list()) {
+      if (!humanPresent) {
+        break;
+      }
+      if (
+        options.refreshIdle &&
+        limits.target > 0 &&
+        limits.maxTotal > 0 &&
+        record.state === "ready" &&
+        record.preparation?.purpose === "reserve" &&
+        record.preparation.consumedAtMs === null &&
+        record.destroyRequestedAtMs === null &&
+        matchingPreparedPoolPresenceDemand(record, active) &&
+        readWorkerProjectSnapshot(record.profileSnapshot.project)?.baseCommit !== project.baseCommit
+      ) {
+        await options.refreshIdle(record, intent, () => {
+          current();
+          options.assertIntentCurrent(active.profileId, intent);
+        });
+      }
+    }
     return state;
   };
 

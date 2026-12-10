@@ -91,11 +91,11 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.openclaw":
     "Approval policy for persistent changes delegated to the OpenClaw system agent.",
   "tools.openclaw.autoApproveChanges":
-    "Standing authorization for permitted delegated administration, including configuration that can execute code on the Gateway host. True authorizes changes without individual approval, even when direct execution tools are denied; false always requires approval. Omitted uses explicit Full Access or independently proven unrestricted Gateway execution. Filesystem, sandbox, operation, and current-run restrictions still apply.",
+    "Standing authorization for permitted delegated administration, including configuration that can execute code on the Gateway host. True authorizes changes without individual approval, even when direct execution tools are denied; false requires approval unless the operator selects Full access for the session. Omitted uses explicit Full Access or independently proven unrestricted Gateway execution. Filesystem, sandbox, operation, and current-run restrictions still apply.",
   "agents.entries.*.tools.openclaw":
     "Per-agent approval policy for changes delegated to the OpenClaw system agent.",
   "agents.entries.*.tools.openclaw.autoApproveChanges":
-    "Overrides tools.openclaw.autoApproveChanges for this agent. True is a standing delegated-administration grant that can enable Gateway-host code execution; false requires individual approval, including in Full Access. Omitted inherits the global setting, then the requesting run's effective authority. Filesystem, sandbox, and operation restrictions still apply.",
+    "Overrides tools.openclaw.autoApproveChanges for this agent. True is a standing delegated-administration grant that can enable Gateway-host code execution; false requires individual approval unless the operator selects Full access for the session. Omitted inherits the global setting, then the requesting run's effective authority. Filesystem, sandbox, and operation restrictions still apply.",
   "tools.github":
     "Managed local GitHub CLI profile and optional Git author for agent tools. Omit this object to preserve the Gateway runtime user's native account and author; repository remote credentials are never overridden.",
   "tools.github.profileId":
@@ -277,6 +277,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "gateway.portals.permanent.*.title": "Title shown on the Portals page. Defaults to the port.",
   "gateway.portals.permanent.*.description": "Operator guidance shown beside the portal.",
   "gateway.portals.permanent.*.path": "Initial URL path. It must begin with /.",
+  "gateway.portals.permanent.*.icon":
+    "Base64 data URI (SVG, PNG or WebP, up to 32 KB) shown on the portal's rail pin and in the Pages menu instead of its first letter; usually the app's favicon.",
   "gateway.publicOrigin":
     "Externally reachable HTTPS origin of the Gateway. Also the default browser origin when gateway.controlUi.allowedOrigins is omitted. HTTP is allowed only for localhost, 127.0.0.1, or [::1]. Per-requester MCP OAuth uses it to build the callback URL at /oauth/mcp/callback; channel session links and plugin-generated viewer links use it to reach the web app and Gateway routes.",
   "mcp.apps":

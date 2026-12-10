@@ -62,7 +62,7 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
     expect(
       formatUserFacingAssistantErrorText({ ...message, rejectedEarlierItem: "messages.1" }),
     ).toBe(
-      `${plain}\n\nThe provider rejected an earlier message in this conversation. Run /compact to summarize it, or /reset to start fresh.`,
+      `${plain}\n\nThe provider rejected an earlier message in this conversation, so every new message fails the same way. Use /reset to start fresh.`,
     );
     expect(plain).toMatch(/tool\\?_result/u);
   });

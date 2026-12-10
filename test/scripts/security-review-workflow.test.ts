@@ -823,7 +823,6 @@ describe("security review ownership", () => {
       "scripts/github/security-review-policy.mjs",
       "scripts/github/security-review-event.mjs",
       "scripts/github/security-review.mjs",
-      "scripts/github/security-review-rollout.mjs",
       "scripts/github/guard-review.mjs",
       "scripts/github/dependency-manifests.mjs",
       "scripts/github/guard-shared.mjs",

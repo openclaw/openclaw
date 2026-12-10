@@ -254,6 +254,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     delete record.deltaSentAt;
     delete record.assistantScope;
     delete record.assistantScopeOffset;
+    delete record.assistantSnapshot;
     delete record.assistantOccurrenceId;
     delete record.managedMediaUrls;
     clearPendingLiveTextFlushes(record);
@@ -420,7 +421,8 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       runId: string,
       input: Parameters<typeof assistantText.updateBuffer>[1],
       source?: AgentAssistantSourceReceipt,
-    ) => assistantText.updateBuffer(store.getOrCreate(runId), input, source),
+      appendBase?: string,
+    ) => assistantText.updateBuffer(store.getOrCreate(runId), input, source, appendBase),
     retireBuffer: (runId: string, itemIds: readonly string[]) =>
       assistantText.retireBuffer(store.getOrCreate(runId), itemIds),
     retireSource: (runId: string, source: AgentAssistantSourceReceipt) =>
