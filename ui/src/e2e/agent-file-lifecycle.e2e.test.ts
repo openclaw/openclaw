@@ -6,7 +6,7 @@ import {
   takeControlUiScreenshotFrame,
   waitForControlUiProofSurface,
 } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { selectAgentFileWorkspace } from "./agent-file-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -217,6 +217,7 @@ suite.define(() => {
         expect(await focused(save)).toBe(true);
         await write(originalHash);
         await page.keyboard.press("Enter");
+        await save.click({ force: true });
         expect(await gateway.getRequests("agents.files.set")).toHaveLength(1);
         await gateway.rejectDeferred("agents.files.set", {
           message: "Synthetic write refused",
@@ -323,6 +324,38 @@ suite.define(() => {
           },
         },
       },
+    );
+  });
+
+  it("keeps the pending file draft across agent navigation and reconnect", async () => {
+    const original = "Original instructions";
+    const draft = "Unsaved instructions";
+    await withFilePage(
+      original,
+      async ({ page, gateway, editor, save }) => {
+        await expect.poll(() => editor.inputValue()).toBe(original);
+        await editor.fill(draft);
+        const match = { agentId: "main", name: "AGENTS.md" };
+        const after = await gateway.deferNext("agents.files.set", match);
+        await save.click();
+        const pending = page.getByRole("button", { name: /^Saving/ });
+        await expect.poll(() => pending.getAttribute("aria-disabled")).toBe("true");
+        expect(
+          (await gateway.waitForRequest("agents.files.set", { after, match })).params,
+        ).toMatchObject({ ...match, content: draft });
+
+        await selectAgentFileWorkspace(page, "Writer");
+        expect(new URL(page.url()).pathname).toMatch(/\/agents\/writer\/files$/);
+        await expect.poll(() => editor.inputValue()).toBe("# Writer instructions\n");
+        await selectAgentFileWorkspace(page, "Main");
+        await expect.poll(() => editor.inputValue()).toBe(draft);
+
+        await reconnectMockGateway(page, gateway);
+        await expect.poll(() => editor.inputValue()).toBe(draft);
+        await expect.poll(() => save.isEnabled()).toBe(true);
+        expect(await gateway.getRequests("agents.files.set")).toHaveLength(after + 1);
+      },
+      { writer: true },
     );
   });
 

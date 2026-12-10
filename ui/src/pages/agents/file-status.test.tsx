@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -9,7 +9,7 @@ import { createAgentViewTestProps } from "./agents-view.test-helpers.ts";
 import type { AgentFileOutcome } from "./files.ts";
 import { AgentFiles } from "./panels-files.tsx";
 
-function mountFiles(onSave?: () => Promise<boolean>) {
+function mountFiles(onSave?: (name: string) => Promise<boolean>) {
   const fixture = createAgentViewTestProps();
   let state!: ReturnType<typeof fixture.readData>;
   const view = mountSolid(() => {
@@ -72,16 +72,20 @@ describe("agent file native status", () => {
   it("shows the admitted save immediately, retains editable drafts and exposes its failed outcome", async () => {
     const outcome = createDeferred<AgentFileOutcome>();
     const write = createDeferred<boolean>();
-    const mounted = mountFiles(() => {
+    const saveFile = vi.fn<(name: string) => Promise<boolean>>(() => {
       mounted.state.agentFileSaving = true;
       mounted.state.agentFileOutcome = outcome.promise;
       return write.promise.finally(() => {
         mounted.state.agentFileSaving = false;
       });
     });
+    const mounted = mountFiles(saveFile);
     const editor = mounted.view.container.querySelector("textarea");
     mounted.view.getByRole("button", { name: /^Save$/ }).click();
-    await waitForSolid(() => mounted.button(/^Saving/, true));
+    const saving = await waitForSolid(() => mounted.view.getByRole("button", { name: /^Saving/ }));
+    expect(saving.getAttribute("aria-disabled")).toBe("true");
+    saving.click();
+    expect(saveFile).toHaveBeenCalledExactlyOnceWith("AGENTS.md");
     expect(editor).toHaveProperty("disabled", false);
     mounted.state.agentFileEditors = {
       "AGENTS.md": { content: "Original", draft: "A newer edit" },
