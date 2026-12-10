@@ -365,6 +365,46 @@ describe("chat pane connection lifecycle", () => {
     expect(h.state.chatSessionMessageSubscription).toBeNull();
   });
 
+  it("uses bundled history when reconnecting during an ordinary refresh", async () => {
+    const interrupted = createDeferred<ChatHistoryResult>();
+    const acceptedHello = createDeferred<void>();
+    const history = {
+      messages: [{ role: "assistant", content: "Saved reply" }],
+      sessionId: "retained",
+    };
+    const { pane, state, request } = reconnectPane(
+      { messages: [] },
+      {
+        "chat.history": interrupted.promise,
+        "sessions.messages.subscribe": ({
+          key,
+          initialHistory,
+        }: {
+          key: string;
+          initialHistory?: unknown;
+        }) =>
+          initialHistory
+            ? acceptedHello.promise.then(() => ({
+                key,
+                initialHistory: { ok: true, payload: history },
+              }))
+            : { key },
+      },
+    );
+    const connected = pane.context.gateway.snapshot;
+    const reading = loadChatHistory(state);
+    await waitForSolid(() => expect(requestCalls(request, "chat.history")).toHaveLength(1));
+    disconnect(pane);
+    interrupted.resolve({ messages: [] });
+    await reading;
+    pane.applyGatewaySnapshot(connected);
+    acceptedHello.resolve();
+    await waitForSolid(() => expect(state.chatMessages).toEqual(history.messages));
+    expect(requestCalls(request, "chat.history")).toHaveLength(1);
+    expect(requestCalls(request, "chat.startup")).toHaveLength(0);
+    expect(state.chatLoading).toBe(false);
+  });
+
   it("uses a snapshot hydrated during connect preparation for the pipelined delta", async () => {
     const h = openingPane();
     const snapshot = {
