@@ -514,9 +514,9 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     cancelled = outcome.terminalStatus === "cancelled";
-    if (!cancelled || text || reasoning) {
-      // The final partial-reply callback can abort after the stream has settled.
-      assertActive();
+    // The final text flush can outlive host authority even without an assistant row.
+    assertActive();
+    if (!cancelled || text.trim() || reasoning.trim()) {
       const usage = (await runtime.getStatus({ handle, signal })).usage?.perRequest?.[requestId];
       assertActive();
       let finalText = text;
@@ -588,13 +588,20 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
-  const abortReason = signal.aborted ? signal.reason : failure;
-  const restartAborted = isAgentRunRestartAbortReason(abortReason);
+  const restartAbort = isAgentRunRestartAbortReason(signal.reason)
+    ? signal.reason
+    : isAgentRunRestartAbortReason(failure)
+      ? failure
+      : undefined;
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
-      : restartAborted
-        ? { kind: "aborted", source: "external", failure: { source: "prompt", error: abortReason } }
+      : restartAbort
+        ? {
+            kind: "aborted",
+            source: "external",
+            failure: { source: "prompt", error: restartAbort },
+          }
         : signal.aborted || cancelled
           ? { kind: "aborted", source: "external" }
           : failure

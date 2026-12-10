@@ -433,6 +433,52 @@ describe("ACP tool-only turn settlement", () => {
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
+  it("preserves a host restart during empty cancellation settlement", async () => {
+    const input = makeInput();
+    const reason = createAgentRunRestartAbortError();
+    const assertActive = vi.spyOn(input.hostCapabilities, "assertActive");
+    streamMock.consume.mockImplementation(async () => {
+      // The post-stream check passes; the host restarts during the awaited text flush.
+      assertActive
+        .mockImplementationOnce(() => {})
+        .mockImplementation(() => {
+          throw reason;
+        });
+      return { terminalStatus: "cancelled" };
+    });
+    const result = await runAttempt(input);
+    expect(result.terminal.kind === "aborted" && result.terminal.failure?.error).toBe(reason);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it.each(["failure", "signal", "both"] as const)(
+    "keeps the restart marker from the %s when cancellation and failure coincide",
+    async (source) => {
+      const controller = new AbortController();
+      const signalReason = source === "failure" ? undefined : createAgentRunRestartAbortError();
+      const failure =
+        source === "signal" ? new Error("Backend stopped") : createAgentRunRestartAbortError();
+      streamMock.consume.mockImplementation(async () => {
+        controller.abort(signalReason);
+        throw failure;
+      });
+      const result = await runAttempt(makeInput({ abortSignal: controller.signal }));
+      expect(result.terminal.kind === "aborted" && result.terminal.failure?.error).toBe(
+        signalReason ?? failure,
+      );
+    },
+  );
+
+  it.each(["output", "thought"] as const)("skips whitespace-only cancelled %s", async (stream) => {
+    streamMock.consume.mockImplementation(async ({ onOutputEvent }) => {
+      await onOutputEvent({ type: "text_delta", stream, text: " \n\t" });
+      return { terminalStatus: "cancelled" };
+    });
+    const result = await runAttempt(makeInput());
+    expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
   it("does not read final usage after a restart during the last partial reply", async () => {
     const runtime = makeRuntime();
     const controller = new AbortController();
