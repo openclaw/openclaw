@@ -841,7 +841,11 @@ async function prepareCliRunContextWithinReadFence(
       },
     };
   }
-  params = capCliToolAvailability(params, promptBuildToolsAllow);
+  params = capCliToolAvailability(
+    params,
+    promptBuildToolsAllow,
+    backendResolved.projectNativeToolAuthority,
+  );
   const projectedTools = applyEmbeddedAttemptToolsAllow(
     hookFilteredProjectedTools,
     params.cliToolAvailability?.openClaw,

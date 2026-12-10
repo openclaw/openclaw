@@ -10,6 +10,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import type { CliBackendPlugin } from "../../plugins/cli-backend.types.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createClaudeMcpCliBackend,
@@ -25,6 +26,10 @@ import {
   resetCliRunnerPrepareTestDeps,
   setCliRunnerPrepareTestDeps,
 } from "./prepare.test-support.js";
+
+vi.mock("../../plugins/hook-runner-global.js", () => ({
+  getGlobalHookRunner: vi.fn(() => null),
+}));
 
 const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
   buildAnthropicCliBackend: () => CliBackendPlugin;
@@ -70,6 +75,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.mocked(getGlobalHookRunner).mockReturnValue(null);
   await fixture.settle();
   clearRuntimeConfigSnapshot();
   resetCliRunnerPrepareTestDeps();
@@ -182,5 +188,22 @@ it.each<[string, OpenClawConfig, string[], boolean]>([
   });
   expect(context.params.cliToolAvailability?.native).toEqual(native);
   expect(context.params.cliToolAvailability?.openClaw.includes("web_search")).toBe(managed);
+  await context.preparedBackend.cleanup?.();
+});
+
+it("a before_prompt_build web_search cap keeps native WebSearch", async () => {
+  vi.mocked(getGlobalHookRunner).mockReturnValue({
+    hasHooks: (name: string) => name === "before_prompt_build",
+    runBeforePromptBuild: async () => ({ toolsAllow: ["web_search"] }),
+  } as never);
+  const { sessionTarget } = fixture.session;
+  const context = await fixture.prepare({
+    sessionKey: sessionTarget.sessionKey,
+    sessionId: sessionTarget.sessionId,
+    provider: "claude-cli",
+    model: "opus",
+    config: { session: { store: sessionTarget.storePath }, ...googleModelKey },
+  });
+  expect(context.params.cliToolAvailability?.native).toEqual(["WebSearch"]);
   await context.preparedBackend.cleanup?.();
 });

@@ -211,25 +211,30 @@ export function resolveCliBootstrapFileAccess(input: {
   );
 }
 
-/** Apply a `before_prompt_build` tool cap to both native and mediated CLI tools. */
+/** Apply a `before_prompt_build` tool cap to native tools (by name or conferred capability) and mediated tools. */
 export function capCliToolAvailability(
   params: RunCliAgentParams,
   toolsAllow: string[] | undefined,
+  projectNativeToolAuthority?: ResolvedCliBackend["projectNativeToolAuthority"],
 ): RunCliAgentParams {
   const availability = params.cliToolAvailability;
   if (!availability || toolsAllow === undefined) {
     return params;
   }
-  const cap = (names: string[]) =>
+  const cap = (names: string[], aliases?: (tool: { name: string }) => readonly string[]) =>
     applyEmbeddedAttemptToolsAllow(
       names.map((name) => ({ name })),
       toolsAllow,
+      { toolAliases: aliases },
     ).map((tool) => tool.name);
   return {
     ...params,
     cliToolAvailability: {
       ...availability,
-      native: cap(availability.native),
+      native: cap(
+        availability.native,
+        projectNativeToolAuthority && ((tool) => projectNativeToolAuthority([tool.name])),
+      ),
       openClaw: cap(availability.openClaw),
     },
   };
