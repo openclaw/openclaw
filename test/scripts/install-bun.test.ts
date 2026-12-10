@@ -61,8 +61,14 @@ case "$1" in
     printf 'cli:%s\\n' "$*" >> "$FIXTURE_ROOT/effects"
     case "$1" in
       --version) echo "OpenClaw \${CLI_VERSION:-${version}}" ;;
-      daemon) printf '{"service":{"loaded":%s,"runtime":{"state":"active"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_LOADED:-false}" ;;
-      gateway) printf '%s' "\${TMPDIR-unset}" > "$FIXTURE_ROOT/service-tmpdir" ;;
+      config) echo "$HOME/.openclaw/openclaw.json" ;;
+      daemon) printf '{"service":{"loaded":%s,"runtime":{"state":"%s","subState":"%s"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_LOADED:-false}" "\${SERVICE_STATE:-active}" "\${SERVICE_SUBSTATE:-running}" ;;
+      gateway)
+        if [[ "$*" == *"--update-executor check" ]]; then exit 0; fi
+        if [[ "$2" == install && -n "\${SERVICE_ERROR:-}" ]]; then
+          printf '%s\\n' "$SERVICE_ERROR" >&2; exit 1
+        fi
+        printf '%s' "\${TMPDIR-unset}" > "$FIXTURE_ROOT/service-tmpdir" ;;
     esac
     ;;
   *) exit 78 ;;
@@ -355,6 +361,23 @@ describe("install.sh Bun runtime", () => {
       ]);
       expect(result.status, output(result)).toBe(0);
       expect(existsSync(join(f.root, "requests"))).toBe(false);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "leaves a stopped custom-config service alone without failure guidance",
+    () => {
+      const f = fixture();
+      const result = f.run(["--runtime", "bun", "--no-onboard"], {
+        SERVICE_LOADED: "true",
+        SERVICE_STATE: "inactive",
+        SERVICE_ERROR:
+          "Gateway install blocked: Error: service management skipped: non-default state dir or config path.",
+      });
+      expect(result.status, output(result)).toBe(0);
+      expect(output(result)).toContain("nothing needs fixing");
+      expect(output(result)).not.toContain("Could not refresh");
+      expect(existsSync(join(f.root, "service-tmpdir"))).toBe(false);
     },
   );
 

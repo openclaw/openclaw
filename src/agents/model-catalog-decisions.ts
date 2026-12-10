@@ -51,6 +51,7 @@ import {
   createModelCatalogIdentityKeyResolver,
   openAIModelCatalogRoutePolicy,
 } from "./openai-model-routes.js";
+import { getPreparedModelFullCatalogAuth } from "./prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { isPreparedModelCatalogFull } from "./prepared-model-runtime.full-catalog.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
@@ -285,6 +286,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       workspaceDir,
       metadataSnapshot,
       pluginRegistry: params.pluginRegistry,
+      oauthRefreshProviders: getPreparedModelFullCatalogAuth(params.snapshot)
+        ?.oauthRefreshProviders,
     }),
     cfg: params.cfg,
     agentId: params.agentId,

@@ -1,7 +1,9 @@
 /** Compact current-turn snapshots; instructions belong in the stable system prompt. */
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildTemporalContextText, TEMPORAL_CONTEXT_HEADING } from "./date-time.js";
 import {
+  getOpenClawSystemUpdateKind,
   readRuntimeContextConversationData,
   type RuntimeContextFragment,
 } from "./internal-runtime-context.js";
@@ -37,8 +39,8 @@ function snapshotSlot(text: string): number {
 
 /**
  * Builds this turn's state snapshots, keeping only those that differ from the latest copy the
- * request already carries in `sentHistory`. A snapshot the request does not carry (new session,
- * compacted away, or cleared by the route) is sent in full, its empty form included.
+ * request already carries in `sentHistory`. A snapshot the request does not carry (new session or
+ * compacted away) is sent in full, its empty form included.
  */
 export async function buildRuntimeFactsContext(
   params: Omit<ExecutionHostRuntimeFactsParams, "includeEmptySnapshots"> & {
@@ -80,6 +82,12 @@ export async function buildRuntimeFactsContext(
   });
   const sent = new Map<number, string>();
   for (const message of params.sentHistory.toReversed()) {
+    if (
+      getOpenClawSystemUpdateKind(message) === "runtime-context" &&
+      asOptionalRecord(asOptionalRecord(message)?.details)?.turnScoped === true
+    ) {
+      continue;
+    }
     for (const text of readRuntimeContextConversationData(message)) {
       const slot = snapshotSlot(text);
       if (slot >= 0 && !sent.has(slot)) {

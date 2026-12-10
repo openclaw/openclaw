@@ -96,6 +96,7 @@ const enDevices = {
       deviceToken: "Device token",
       capabilities: "Capabilities",
       commands: "Commands",
+      permissions: "Permissions",
       offline: "Disconnected",
       approve: "Approve",
       approveName: "Approve {name}",

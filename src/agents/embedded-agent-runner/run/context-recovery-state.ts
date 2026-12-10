@@ -39,6 +39,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
       } else if (event.kind === "model" && event.successful) {
         state.overflowCompactionAttempts = 0;
         state.toolResultTruncationAttempted = false;
+        state.degenerateOutputRetryAttempted = false;
       }
     },
     retainTimeoutRecoveryMarker(marker: EmbeddedRunTimeoutRecoveryMarker) {

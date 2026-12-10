@@ -19,13 +19,18 @@ export type ProviderReplayPolicy = {
   duplicateToolCallIdStyle?: "openai";
   preserveNativeAnthropicToolUseIds?: boolean;
   preserveSignatures?: boolean;
-  /** Keep per-turn runtime context in place to preserve signed thinking prefixes. */
+  /** @deprecated Ignored. Runtime context always stays in history. */
   appendOnlyRuntimeContext?: boolean;
-  /** Append system-authority updates instead of rewriting the stable prompt prefix. */
+  /** @deprecated Ignored. Transports choose prompt-update roles. */
   inHistorySystemUpdates?: boolean;
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
     includeCamelCase?: boolean;
+    /**
+     * Keep serialized `reasoning.encrypted` details, which Chat Completions routes replay as
+     * `reasoning_details` rather than as a Gemini thought signature.
+     */
+    keepEncryptedReasoningDetails?: boolean;
   };
   dropThinkingBlocks?: boolean;
   dropReasoningFromHistory?: boolean;
@@ -51,7 +56,7 @@ export type ProviderReplayPolicyContext = {
   modelId?: string;
   modelApi?: string | null;
   model?: ProviderRuntimeModel;
-  /** Host-resolved model, endpoint, and authentication eligibility. */
+  /** @deprecated No longer supplied. Transports choose prompt-update roles. */
   inHistorySystemUpdates?: boolean;
 };
 

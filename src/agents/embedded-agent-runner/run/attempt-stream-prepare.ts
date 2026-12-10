@@ -536,7 +536,7 @@ function prepareStream(
         questionAuthority(assertCurrent, authorityKind, toolAuthorityPreparation),
         prepareCurrent,
         supportsUserReplyPromotion ? () => recordUserReply(options) : undefined,
-        admission.closedSignal,
+        admission,
       );
     } finally {
       activeQueueAdmissions--;
@@ -717,5 +717,6 @@ function prepareStream(
         ? finalPresentationCandidate.presentation
         : undefined,
     stopAcceptingSteerMessages: admission.stop,
+    withdrawnYieldMail: admission.withdrawnYieldMail,
   };
 }

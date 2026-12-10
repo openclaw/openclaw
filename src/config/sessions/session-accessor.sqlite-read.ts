@@ -39,7 +39,6 @@ import {
   toDatabaseOptions,
   type ResolvedTranscriptReadScope,
 } from "./session-accessor.sqlite-scope.js";
-import { loadTranscriptEventRowsAfterSeqInDatabase } from "./session-accessor.sqlite-transcript-incremental-read.js";
 import {
   findTranscriptEventInRows,
   readLatestAssistantTextFromDatabase,
@@ -256,16 +255,6 @@ export function loadTranscriptHeaderSync(scope: SessionTranscriptReadScope): unk
   const resolved = resolveSqliteTranscriptReadScope(scope);
   const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
   return readTranscriptHeaderFromDatabase(database, resolved.sessionId);
-}
-
-/** Loads additive transcript rows after one durable sequence checkpoint. */
-export function loadTranscriptEventRowsAfterSeqSync(
-  scope: SessionTranscriptReadScope,
-  afterSeq: number,
-): SessionTranscriptEventRow[] {
-  const resolved = resolveSqliteTranscriptReadScope(scope);
-  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
-  return loadTranscriptEventRowsAfterSeqInDatabase(database, resolved.sessionId, afterSeq);
 }
 
 /** Reads one checkpoint row so incremental consumers can reject transcript rewrites. */

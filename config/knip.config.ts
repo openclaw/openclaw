@@ -46,6 +46,7 @@ const repositoryScriptEntries = [
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
   "scripts/build-iroh.mjs!",
+  "scripts/generate-model-profile-base.mjs!",
   // The macOS packager verifies the staged app before signing.
   "scripts/lib/mac-runtime-portability.mjs!",
   "scripts/lib/tsdown-memory-admission.mts!",
@@ -198,7 +199,8 @@ const repositoryScriptEntries = [
   ".github/actions/setup-node-env/dependency-fingerprint.mjs!",
   ".github/actions/setup-node-env/seed-bun-from-image.mjs!",
   ".github/actions/setup-node-env/transform-fingerprint.mjs!",
-  // setup-pnpm-store-cache invokes this helper from composite-action YAML.
+  // setup-pnpm-store-cache invokes these helpers from composite-action YAML.
+  ".github/actions/setup-pnpm-store-cache/check-pnpm-version.mjs!",
   ".github/actions/setup-pnpm-store-cache/seed-pnpm-from-image.mjs!",
   "apps/android/scripts/build-release-artifacts.ts!",
   // scripts/README.md invokes this warm-interaction benchmark CLI by path.

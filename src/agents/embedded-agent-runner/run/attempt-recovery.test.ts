@@ -18,6 +18,7 @@ import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
@@ -39,6 +40,7 @@ import {
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./superseded-runtime-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
@@ -48,6 +50,8 @@ vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
 
 const tempDirs = createTempDirTracker();
 const requireRecord = createRequireRecord("record", "expected-label-object-capitalized");
+const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
+  new PreparedModelRuntimePublicationSupersededError().code;
 beforeEach(() => vi.mocked(sleepWithAbort).mockClear());
 afterEach(() => tempDirs.cleanup());
 
@@ -1105,4 +1109,106 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
     expect(failoverRetryController.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      name: "mid-turn settled tools via assistant errorCode",
+      scenario: {
+        errorCode: PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
+        errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        content: [],
+        diagnostics: [],
+      },
+    },
+    {
+      name: "mid-turn settled tools via canonical superseded message without errorCode",
+      scenario: {
+        errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        content: [],
+        diagnostics: [],
+      },
+    },
+    {
+      name: "mid-turn settled tools via wrapped promptError",
+      scenario: {
+        terminal: {
+          kind: "failed" as const,
+          source: "prompt" as const,
+          error: new Error("lane task error", {
+            cause: new PreparedModelRuntimePublicationSupersededError(
+              "prepared model runtime publication was superseded for /tmp/agent",
+            ),
+          }),
+        },
+        content: [],
+        diagnostics: [],
+      },
+    },
+    {
+      name: "replay-safe pre-tool call",
+      scenario: {
+        noTools: true,
+        replaySafe: true,
+        errorCode: PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
+        errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        content: [],
+        diagnostics: [],
+      },
+    },
+  ])(
+    "requests a prepared runtime refresh when publication is superseded ($name)",
+    async ({ scenario }) => {
+      const { recovery } = await recoverAfterTransportDrop(scenario);
+      expect(recovery).toEqual({ action: "refresh_runtime" });
+    },
+  );
+
+  it.each([
+    {
+      name: "active unsettled tools",
+      scenario: {
+        activeCount: 1,
+        errorCode: PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
+        errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        content: [],
+        diagnostics: [],
+      },
+    },
+    {
+      name: "missing tool result",
+      scenario: {
+        missingToolResult: true,
+        errorCode: PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
+        errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        content: [],
+        diagnostics: [],
+      },
+    },
+    {
+      name: "external abort",
+      scenario: {
+        terminal: { kind: "aborted" as const, source: "external" as const },
+        errorCode: PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
+        errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        content: [],
+        diagnostics: [],
+      },
+    },
+    {
+      name: "retry cap exhausted",
+      scenario: {
+        preparedRuntimeSupersededRetries: MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
+        errorCode: PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
+        errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        content: [],
+        diagnostics: [],
+      },
+    },
+  ])(
+    "does not refresh a superseded prepared runtime when unsafe or exhausted ($name)",
+    async ({ scenario }) => {
+      const { recovery } = await recoverAfterTransportDrop(scenario);
+      expect(recovery).toEqual({ action: "proceed" });
+    },
+  );
 });

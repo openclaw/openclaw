@@ -16,6 +16,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeAntigravityModelId, normalizeGoogleModelId } from "./model-id.js";
+import { GEMINI_3_5_FLASH_DEFAULT_THINKING_LEVEL } from "./model-profiles/gemini-3-5-flash.generated.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import {
   isGoogleGenerativeAiApi,
@@ -146,8 +147,11 @@ export function normalizeGoogleProviderConfig(
 }
 
 export function resolveGoogleThinkingProfile({
+  provider,
   modelId,
+  agentRuntime,
   reasoning,
+  thinkingLevelMap,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
   const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
@@ -165,8 +169,16 @@ export function resolveGoogleThinkingProfile({
     { id: "high" },
   ];
 
+  const defaultLevel = GEMINI_3_5_FLASH_DEFAULT_THINKING_LEVEL;
+  const useProfileDefault =
+    provider === "google" &&
+    normalizedModelId === "gemini-3.5-flash" &&
+    (!agentRuntime || agentRuntime === "openclaw" || agentRuntime === "auto") &&
+    reasoning === true &&
+    thinkingLevelMap?.[defaultLevel] !== null;
   return {
     levels,
+    ...(useProfileDefault ? { defaultLevel } : {}),
     ...(isGemini3ThinkingModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }

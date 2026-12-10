@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackMessageEvent } from "../types.js";
+import { resolveSlackMessageText } from "./block-text.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
 import { createInboundSlackTestContext } from "./message-handler/prepare.test-helpers.js";
@@ -77,6 +78,7 @@ const lifecycle = () => ({
 });
 
 let useRealDebouncer = false;
+let realDebouncer: ReturnType<DebouncerFactory>["debouncer"] | undefined;
 const enqueueMock = vi.fn(async (_entry: Record<string, unknown>) => {});
 const flushKeyMock = vi.fn(async (_key: string) => {});
 type DebouncerFactory =
@@ -86,6 +88,7 @@ type DebouncerFactory =
 const onFlushCallbacks: Array<Parameters<DebouncerFactory>[0]["onFlush"]> = [];
 const prepareMock = vi.fn(
   async (_params?: {
+    message: SlackMessageEvent;
     ctx: HandlerParams["ctx"];
     opts: { onVisibleDrop?: () => void };
   }): Promise<{
@@ -111,7 +114,9 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
     ) => {
       onFlushCallbacks.push(params.onFlush);
       if (useRealDebouncer) {
-        return actual.createChannelInboundDebouncer(params);
+        const result = actual.createChannelInboundDebouncer(params);
+        realDebouncer = result.debouncer;
+        return result;
       }
       return {
         debounceMs: 10,
@@ -159,6 +164,7 @@ function createContext(overrides?: HandlerOverrides) {
     accountId: "default",
     app: { client: {} },
     runtime: {},
+    isSlackAgentView: async () => false,
     rememberSlackChannelType: (
       channel: string | null | undefined,
       channelType: string | null | undefined,
@@ -171,6 +177,7 @@ function createContext(overrides?: HandlerOverrides) {
 describe("createSlackMessageHandler", () => {
   beforeEach(() => {
     useRealDebouncer = false;
+    realDebouncer = undefined;
     clearRuntimeConfigSnapshot();
     enqueueMock.mockClear();
     flushKeyMock.mockClear();
@@ -248,6 +255,51 @@ describe("createSlackMessageHandler", () => {
     await handled;
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { scenario: "ordinary DMs", channel: "D12345678", agentView: false, followup: false },
+    { scenario: "Agent View roots", channel: "D12345679", agentView: true, followup: false },
+    { scenario: "Agent View followups", channel: "D12345680", agentView: true, followup: true },
+  ])(
+    "preserves conversation boundaries for $scenario",
+    async ({ channel, agentView, followup }) => {
+      useRealDebouncer = true;
+      const ctx = createContext({ cfg: debouncedConfig });
+      ctx.isSlackAgentView = async () => agentView;
+      const handler = testHandler({ ctx });
+      const dm = {
+        channel,
+        channel_type: "im" as const,
+        ...(followup ? { thread_ts: "800.000", parent_user_id: "U111" } : {}),
+      };
+
+      vi.useFakeTimers();
+      try {
+        await handler(makeMessage("800.001", "first", dm));
+        await handler(makeMessage("800.002", "second", dm));
+        await vi.advanceTimersByTimeAsync(10);
+        await realDebouncer!.drain();
+
+        if (agentView && !followup) {
+          expect(
+            prepareMock.mock.calls.map(([params]) => [params?.message.ts, params?.message.text]),
+          ).toEqual([
+            ["800.001", "first"],
+            ["800.002", "second"],
+          ]);
+          expect(dispatchMock).toHaveBeenCalledTimes(2);
+        } else {
+          expectPrepared(
+            { text: "first\nsecond", ...dm },
+            { sourceMessageIds: ["800.001", "800.002"] },
+          );
+          expect(dispatchMock).toHaveBeenCalledOnce();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("flushes buffered text before a table-bearing message", async () => {
     const handler = testHandler({ cfg: debouncedConfig });
@@ -431,6 +483,37 @@ describe("createSlackMessageHandler", () => {
         MessageSidFirst: messages[0].ts,
         MessageSidLast: messages[1].ts,
       });
+    },
+  );
+
+  it.each(["rich-first", "rich-last"])(
+    "keeps complete text from both batched DMs (%s)",
+    async (order) => {
+      const fullText = `First paragraph ${"keeps going ".repeat(14)}\nSecond paragraph should still reach the agent after Slack's preview cutoff.`;
+      const plain = "Scope: staging only.";
+      const rich = {
+        text: `${fullText.slice(0, 200).replace(/\n/g, " ")}...`,
+        blocks: [
+          {
+            type: "rich_text",
+            elements: [{ type: "rich_text_section", elements: [{ type: "text", text: fullText }] }],
+          },
+        ],
+      };
+      const messages = order === "rich-first" ? [rich, { text: plain }] : [{ text: plain }, rich];
+      const handler = testHandler();
+      for (const [index, message] of messages.entries()) {
+        await handler(
+          makeMessage(`1.51${index}`, message.text, {
+            ...message,
+            channel: order === "rich-first" ? "D121" : "D122",
+          }),
+        );
+      }
+      await runOnFlush();
+      expect(resolveSlackMessageText(prepareMock.mock.calls[0]![0]!.message)).toBe(
+        (order === "rich-first" ? [fullText, plain] : [plain, fullText]).join("\n"),
+      );
     },
   );
 

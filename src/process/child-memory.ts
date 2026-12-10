@@ -144,12 +144,12 @@ const owner = resolveGlobalSingleton(
   }),
 );
 
-/** Keep one automatic budget for this Gateway owner. */
+/**
+ * Resolve when each exec starts, so the Gateway reserve follows its current RSS
+ * rather than a startup peak. The sampler checks the latest resolved budget.
+ */
 export function getHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
-  if (process.platform !== "linux") {
-    return undefined;
-  }
-  return (owner.budget ??= resolveHostExecMemoryBudget());
+  return (owner.budget = resolveHostExecMemoryBudget());
 }
 
 function formatLimit(observed: HostExecMemoryUsage, budget: HostExecMemoryBudget): string {
@@ -345,7 +345,7 @@ function assess() {
   owner.assessmentPending = true;
   queueMicrotask(() => {
     owner.assessmentPending = false;
-    const budget = getHostExecMemoryBudget();
+    const budget = owner.budget;
     if (!budget) {
       return;
     }

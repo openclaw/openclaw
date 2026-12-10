@@ -210,6 +210,7 @@ beforeEach(() => {
   timeoutExit = undefined;
   releaseAware = false;
   vi.stubEnv("OPENCLAW_E2E_COMMAND_TIMEOUT", "");
+  vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", undefined);
   available = 1;
   installed = 0;
   enabled = true;
@@ -328,6 +329,15 @@ it.each(["extended-stable", "frozen"])(
     if (host === "extended-stable") {
       expect(tagUpdates.map((args) => args.includes("--channel"))).toEqual([true, false]);
       expect(tagUpdates[0]?.slice(1, 3)).toEqual(["--channel", "stable"]);
+      const updateSpawns = adapters.spawn.mock.calls.filter(([, args]) => args.includes("--tag"));
+      expect(updateSpawns.map((call) => call[2].env.OPENCLAW_UPDATE_PACKAGE_SPEC)).toEqual(
+        tagUpdates.map((args) => args[args.indexOf("--tag") + 1]),
+      );
+      const repairSpawns = adapters.spawn.mock.calls.filter(([, args]) => args.includes("repair"));
+      expect(repairSpawns.length).toBeGreaterThan(0);
+      for (const call of repairSpawns) {
+        expect(call[2].env.OPENCLAW_UPDATE_PACKAGE_SPEC).toBeUndefined();
+      }
     } else if (host === "frozen") {
       expect(adapters.future).not.toHaveBeenCalled();
       expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"core-update-consent"'));
@@ -358,6 +368,10 @@ it("requires a fresh explicit consent run after release-aware boot", async () =>
   expect(installed).toBe(3);
   expect(tagUpdates).toHaveLength(3);
   expect(tagUpdates[2]).toEqual(tagUpdates[1]);
+  const updateSpawns = adapters.spawn.mock.calls.filter(([, args]) => args.includes("--tag"));
+  expect(updateSpawns.map((call) => call[2].env.OPENCLAW_UPDATE_PACKAGE_SPEC)).toEqual(
+    tagUpdates.map((args) => args[args.indexOf("--tag") + 1]),
+  );
 });
 
 it.each(["another plugin", "update widening", "repair widening", "restart"])(

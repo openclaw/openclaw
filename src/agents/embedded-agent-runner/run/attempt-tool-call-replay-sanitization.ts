@@ -309,11 +309,7 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
   allowedToolNames?: Set<string>,
   transcriptPolicy?: Pick<
     TranscriptPolicy,
-    | "validateGeminiTurns"
-    | "validateAnthropicTurns"
-    | "preserveSignatures"
-    | "dropThinkingBlocks"
-    | "appendOnlyRuntimeContext"
+    "validateGeminiTurns" | "validateAnthropicTurns" | "preserveSignatures" | "dropThinkingBlocks"
   >,
   provider?: string | null,
 ): StreamFn {
@@ -364,17 +360,14 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
       }
       if (transcriptPolicy?.validateAnthropicTurns) {
         nextMessages = validateAnthropicTurns(nextMessages, {
-          mergeConsecutiveTurns: shouldMergeConsecutiveTurns(transcriptPolicy, modelApi),
+          mergeConsecutiveTurns: shouldMergeConsecutiveTurns(modelApi),
           mergeConsecutiveUserTurns: false,
         });
       }
     }
     // Merge after prompt replacement and projection, without rewriting stored rows
     // or revalidating unchanged signed tools.
-    if (
-      transcriptPolicy?.validateAnthropicTurns &&
-      shouldMergeConsecutiveTurns(transcriptPolicy, modelApi)
-    ) {
+    if (transcriptPolicy?.validateAnthropicTurns && shouldMergeConsecutiveTurns(modelApi)) {
       nextMessages = mergeConsecutiveUserMessages(nextMessages, {
         preserveContextBoundaries: modelApi !== "bedrock-converse-stream",
       });

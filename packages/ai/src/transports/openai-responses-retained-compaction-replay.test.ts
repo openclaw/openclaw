@@ -391,7 +391,8 @@ describe("Responses retained-user compaction replay", () => {
       runtimeContext: {},
     } satisfies Context["messages"][number];
     const prefix = convert({ messages });
-    let input = convert({ messages: [...messages, carrier] });
+    messages.push(carrier);
+    let input = convert({ messages });
     expect(input.slice(0, prefix.length)).toEqual(prefix);
     expect(input.at(-1)).toMatchObject({
       role: "developer",
@@ -407,7 +408,7 @@ describe("Responses retained-user compaction replay", () => {
         ]),
         makeTextToolResult(`${callId}|${itemId}`, "lookup", `result ${round}`, false, round + 3),
       );
-      const nextInput = convert({ messages: [...messages, carrier] });
+      const nextInput = convert({ messages });
       const continued = resolveResponsesContinuationRequest(
         {
           lastRequest: { model: model.id, store: true, input },
