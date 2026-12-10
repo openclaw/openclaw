@@ -64,6 +64,8 @@ it.each(
       }),
     );
     vi.stubGlobal("fetch", fetch);
+    // Cold module compilation is outside this response-key contract's request deadline.
+    await import("../extensions/subq/src/runtime.js");
     const context: Parameters<DecisionProviderV1["evaluate"]>[1] = {
       model: "synthetic-decision-model",
       signal: new AbortController().signal,
