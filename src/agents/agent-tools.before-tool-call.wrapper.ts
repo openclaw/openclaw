@@ -76,8 +76,10 @@ import {
   getBeforeToolCallDiagnosticOptions,
   getBeforeToolCallExecutionWrappers,
   getBeforeToolCallHookContext,
+  getBeforeToolCallMetadataScope,
   getBeforeToolCallSourceTool,
   type BeforeToolCallDiagnosticOptions,
+  type BeforeToolCallMetadataScope,
 } from "./before-tool-call-metadata.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import {
@@ -239,8 +241,12 @@ export function wrapToolWithBeforeToolCallHook(
   tool: AnyAgentTool,
   inputContext?: HookContext,
   options: Partial<BeforeToolCallDiagnosticOptions> = {},
+  metadataScope = getBeforeToolCallMetadataScope(tool),
 ): AnyAgentTool {
-  if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+  if (
+    (metadataScope && !metadataScope.entries) ||
+    readToolExecutionRefusal(tool.execute)?.pureGate === true
+  ) {
     return tool;
   }
   const execute = tool.execute;
@@ -673,11 +679,11 @@ export function wrapToolWithBeforeToolCallHook(
     }
   };
   copyBeforeToolCallWrapperMetadata(tool, wrappedTool);
-  bindBeforeToolCallMetadata(wrappedTool, {
-    options: hookOptions,
-    sourceTool: tool,
-    hookContext: inputContext,
-  });
+  bindBeforeToolCallMetadata(
+    wrappedTool,
+    { options: hookOptions, sourceTool: tool, hookContext: inputContext },
+    metadataScope,
+  );
   return wrappedTool;
 }
 
@@ -686,10 +692,16 @@ export function rewrapToolWithBeforeToolCallHook(
   tool: AnyAgentTool,
   ctx?: HookContext,
   options: Partial<BeforeToolCallDiagnosticOptions> = {},
+  metadataScope?: BeforeToolCallMetadataScope,
 ): AnyAgentTool {
-  if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+  const sourceScope = getBeforeToolCallMetadataScope(tool);
+  if (
+    (sourceScope && !sourceScope.entries) ||
+    readToolExecutionRefusal(tool.execute)?.pureGate === true
+  ) {
     return tool;
   }
+  const scope = metadataScope ?? sourceScope;
   const preservedContext = getBeforeToolCallHookContext(tool);
   // Inspect owned views only for their preparer; execution keeps the bound source edge.
   let preparerOwner: object = tool;
@@ -708,7 +720,7 @@ export function rewrapToolWithBeforeToolCallHook(
   const preservedOptions = getBeforeToolCallDiagnosticOptions(tool);
   const wrapperOptions = { ...preservedOptions, ...options };
   if (sourceTool === tool) {
-    return wrapToolWithBeforeToolCallHook(tool, ctx ?? preservedContext, wrapperOptions);
+    return wrapToolWithBeforeToolCallHook(tool, ctx ?? preservedContext, wrapperOptions, scope);
   }
   // Preserve post-wrap schema/metadata while restoring the source execute function.
   const rewrapSource: AnyAgentTool = {
@@ -723,6 +735,7 @@ export function rewrapToolWithBeforeToolCallHook(
     rewrapSource,
     ctx ?? preservedContext,
     wrapperOptions,
+    scope,
   );
   // Replace only the hook layer; caller authority and lifetime guards still enclose it.
   for (const wrapExecution of getBeforeToolCallExecutionWrappers(tool)) {

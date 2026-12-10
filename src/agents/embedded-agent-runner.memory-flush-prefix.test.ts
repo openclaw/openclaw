@@ -25,6 +25,7 @@ import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.j
 
 it.each([
   "file",
+  "code-mode",
   "scheduled-personal-plugin",
   "scheduled-unprofiled-write-only",
   "scheduled-different-profile",
@@ -35,6 +36,7 @@ it.each([
   { timeout: 180_000 },
   async (arm) => {
     const pluginPlan = arm === "scheduled-personal-plugin";
+    const codeMode = arm === "code-mode";
     const cold =
       arm === "overflow" || arm === "different-model" || arm === "scheduled-different-profile";
     await withOpenClawTestState({ label: "flush-wire" }, async (state) => {
@@ -92,6 +94,9 @@ it.each([
         const models = config.models!.providers!.openai!.models;
         models.push({ ...models[0]!, id: "other-flush-model", name: "Other" });
       }
+      if (codeMode) {
+        config.tools!.codeMode = true;
+      }
       if (arm !== "overflow") {
         delete config.tools!.toolSearch; // Use the built-in discovery profile.
       }
@@ -128,23 +133,35 @@ it.each([
           const payload = await new Request(input, init).json();
           requests.push(payload);
           const index = requests.length;
-          const calls = [
-            arm === "overflow"
-              ? { name: "read", args: { path: "USER.md" } }
-              : { name: "tool_search", args: { query: "read file" } },
-            undefined,
-            cold
-              ? undefined
-              : !pluginPlan
-                ? { name: "exec", args: { command: "pwd" } }
-                : {
-                    name: "dispatch_action",
-                    args: { id: "write", args: { path: "other.md", content: "not a note" } },
+          const calls = codeMode
+            ? [
+                { name: "exec", args: { code: 'return await read({ path: "USER.md" });' } },
+                undefined,
+                { name: "exec", args: { code: 'return await exec({ command: "pwd" });' } },
+                {
+                  name: "exec",
+                  args: {
+                    code: `return await write({ path: ${JSON.stringify(relativePath)}, content: "Cedar" });`,
                   },
-            !pluginPlan
-              ? { name: "write", args: { path: relativePath, content: "Cedar" } }
-              : { name: "dispatch_action", args: { id: "note_save", args: {} } },
-          ];
+                },
+              ]
+            : [
+                arm === "overflow"
+                  ? { name: "read", args: { path: "USER.md" } }
+                  : { name: "tool_search", args: { query: "read file" } },
+                undefined,
+                cold
+                  ? undefined
+                  : !pluginPlan
+                    ? { name: "exec", args: { command: "pwd" } }
+                    : {
+                        name: "dispatch_action",
+                        args: { id: "write", args: { path: "other.md", content: "not a note" } },
+                      },
+                !pluginPlan
+                  ? { name: "write", args: { path: relativePath, content: "Cedar" } }
+                  : { name: "dispatch_action", args: { id: "note_save", args: {} } },
+              ];
           const call = calls[index - 1];
           return providerResponse({
             api,
@@ -243,7 +260,10 @@ it.each([
         assert.isDefined(flush, "expected a first memory-flush provider request");
         expect(source!.messages.some((m) => m.role === "tool")).toBe(true);
         const sourceToolNames = source!.tools.map((tool) => tool.function.name);
-        if (arm === "overflow") {
+        if (codeMode) {
+          expect(sourceToolNames).toEqual(expect.arrayContaining(["exec", "wait"]));
+          expect(sourceToolNames).not.toContain("write");
+        } else if (arm === "overflow") {
           expect(sourceToolNames).toContain("exec");
         } else {
           expect(sourceToolNames).toContain("dispatch_action");
@@ -266,7 +286,11 @@ it.each([
         );
         expect(requests).toHaveLength(5);
         expect(JSON.stringify(refusal!.messages.findLast((m) => m.role === "tool"))).toMatch(
-          !pluginPlan ? /not available/ : /[Uu]nknown|not found|not available/,
+          codeMode
+            ? /exec is not defined/
+            : !pluginPlan
+              ? /not available/
+              : /[Uu]nknown|not found|not available/,
         );
         await expect(fs.access(path.join(state.workspaceDir, "other.md"))).rejects.toMatchObject({
           code: "ENOENT",

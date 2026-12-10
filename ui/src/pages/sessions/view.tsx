@@ -472,7 +472,7 @@ function SessionsListArea(
     return (
       <>
         {!props.result && isPending(props.readRoster) ? (
-          <SessionSkeletonRows />
+          <SessionSkeletonRows grouped={props.groupBy !== "none"} />
         ) : !props.readRoster().ok || props.error || !props.result || !empty() ? undefined : (
           <div class="sessions-empty" role="status" aria-live="polite">
             <div class="sessions-empty__message">
@@ -491,7 +491,9 @@ function SessionsListArea(
   }
   return (
     <>
-      <Loading fallback={!props.result ? <SessionSkeletonRows /> : null}>
+      <Loading
+        fallback={!props.result ? <SessionSkeletonRows grouped={props.groupBy !== "none"} /> : null}
+      >
         <ListStatus />
       </Loading>
       <SessionList {...props} />

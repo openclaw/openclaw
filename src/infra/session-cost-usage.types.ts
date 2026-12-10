@@ -130,10 +130,10 @@ export type SessionLatencyStats = {
   count: number;
   avgMs: number;
   /**
-   * Report-wide: p95 of 10,000 timed turns from the most recently active sessions in the
+   * Detail report: p95 of 10,000 timed turns from the most recently active sessions in the
    * range, exact when the range has fewer; with more than one agent, the highest per-agent p95.
-   * Per session: exact p95 of its turns in the range. Without any timed transcript turn
-   * (all cold-stored or deleted), the largest stored quarter p95.
+   * Per session: exact p95 of its turns in the range. The overview, and a detail range without
+   * any timed transcript turn (all cold-stored or deleted), keep the largest stored quarter p95.
    */
   p95Ms: number;
   minMs: number;
