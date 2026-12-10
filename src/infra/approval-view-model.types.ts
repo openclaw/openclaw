@@ -25,10 +25,6 @@ type ApprovalViewBase = {
   title: string;
   description?: string | null;
   metadata: ApprovalMetadataView[];
-  /**
-   * Replacement card text supplied by an `approval_render` plugin. Channels that
-   * render native approval cards show it instead of their default text.
-   */
   renderedText?: string;
 };
 

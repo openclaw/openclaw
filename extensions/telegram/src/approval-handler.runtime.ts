@@ -156,7 +156,6 @@ function buildPendingPayload(params: {
           nowMs: params.nowMs,
         } satisfies ExecApprovalPendingReplyParams);
   return {
-    // An approval_render plugin may replace the card text; buttons keep core actions.
     text: params.view.renderedText ?? payload.text ?? "",
     buttons: resolveTelegramInlineButtons({
       presentation: buildApprovalPresentationFromActionDescriptors(params.view.actions),

@@ -446,7 +446,10 @@ The event carries reviewer-safe facts only: `approvalId`, `approvalKind`,
 `commandPreview`, `warningText`, `host`, `nodeId`, `cwd`) or the plugin request
 (`title`, `description`, `severity`, `pluginId`, `toolName`), and per phase
 `expiresAtMs` with the pending `actions`, or the recorded `decision` and
-`resolvedBy`.
+`resolvedBy`. When the approval declares a `scope` (payment amount and
+recipient, message recipients, external post, standing grant), the event carries
+it too. Replacement text replaces the whole card, so include the scope facts the
+default card shows; otherwise the reviewer loses them.
 
 Return `{ text?, actionLabels? }`. `actionLabels` maps `allow-once`,
 `allow-always`, and `deny` to button labels; it changes only what people read.

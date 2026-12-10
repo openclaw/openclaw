@@ -1,6 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalResolveResult } from "../../packages/gateway-protocol/src/schema/approvals.js";
-import type { PluginHookApprovalRenderResult } from "../plugins/hook-types.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import type {
+  PluginHookApprovalRenderContext,
+  PluginHookApprovalRenderEvent,
+  PluginHookApprovalRenderResult,
+} from "../plugins/hook-types.js";
+import { addTestHook } from "../plugins/hooks.test-fixtures.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   APPROVAL_RENDER_LABEL_MAX_CHARS,
   APPROVAL_RENDER_TEXT_MAX_CHARS,
@@ -15,16 +25,24 @@ import type {
   ResolvedApprovalView,
 } from "./approval-view-model.types.js";
 
-function runner(result: PluginHookApprovalRenderResult | undefined | Error) {
-  return {
-    hasHooks: vi.fn((name: string) => name === "approval_render"),
-    runApprovalRender: vi.fn(async () => {
+afterEach(() => resetGlobalHookRunner());
+
+function installRenderHook(result: PluginHookApprovalRenderResult | undefined | Error) {
+  const handler = vi.fn(
+    async (
+      _event: PluginHookApprovalRenderEvent,
+      _ctx: PluginHookApprovalRenderContext,
+    ): Promise<PluginHookApprovalRenderResult | undefined> => {
       if (result instanceof Error) {
         throw result;
       }
       return result;
-    }),
-  };
+    },
+  );
+  const registry = createEmptyPluginRegistry();
+  addTestHook({ registry, pluginId: "pl-approvals", hookName: "approval_render", handler });
+  initializeGlobalHookRunner(registry);
+  return handler;
 }
 
 function action(decision: "allow-once" | "allow-always" | "deny", label: string) {
@@ -65,20 +83,15 @@ const target = { channel: "telegram", accountId: "default" };
 
 describe("applyApprovalRenderHook", () => {
   it("returns the same view when no approval_render plugin is registered", async () => {
-    const idle = { hasHooks: vi.fn(() => false), runApprovalRender: vi.fn() };
-    await expect(
-      applyApprovalRenderHook(pendingExec, { ...target, hookRunner: idle }),
-    ).resolves.toBe(pendingExec);
-    await expect(
-      applyApprovalRenderHook(pendingExec, { ...target, hookRunner: null }),
-    ).resolves.toBe(pendingExec);
-    expect(idle.runApprovalRender).not.toHaveBeenCalled();
+    await expect(applyApprovalRenderHook(pendingExec, target)).resolves.toBe(pendingExec);
+    initializeGlobalHookRunner(createEmptyPluginRegistry());
+    await expect(applyApprovalRenderHook(pendingExec, target)).resolves.toBe(pendingExec);
   });
 
   it("passes reviewer-safe facts and context to the hook", async () => {
-    const hooks = runner(undefined);
-    await applyApprovalRenderHook(pendingExec, { ...target, hookRunner: hooks });
-    expect(hooks.runApprovalRender).toHaveBeenCalledWith(
+    const hooks = installRenderHook(undefined);
+    await applyApprovalRenderHook(pendingExec, target);
+    expect(hooks).toHaveBeenCalledWith(
       {
         approvalId: "req-1",
         approvalKind: "exec",
@@ -110,13 +123,11 @@ describe("applyApprovalRenderHook", () => {
   });
 
   it("replaces text and labels but never decisions or callback actions", async () => {
-    const view = await applyApprovalRenderHook(pendingExec, {
-      ...target,
-      hookRunner: runner({
-        text: "Asystent chce uruchomić: echo hi",
-        actionLabels: { "allow-once": "Zgoda raz", deny: "  Odmów\n " },
-      }),
+    installRenderHook({
+      text: "Asystent chce uruchomić: echo hi",
+      actionLabels: { "allow-once": "Zgoda raz", deny: "  Odmów\n " },
     });
+    const view = await applyApprovalRenderHook(pendingExec, target);
     expect(view).not.toBe(pendingExec);
     expect(view.renderedText).toBe("Asystent chce uruchomić: echo hi");
     expect(view.phase === "pending" && view.actions).toEqual([
@@ -129,20 +140,14 @@ describe("applyApprovalRenderHook", () => {
   });
 
   it("ignores blank results and bounds oversized text and labels", async () => {
-    await expect(
-      applyApprovalRenderHook(pendingExec, {
-        ...target,
-        hookRunner: runner({ text: "   ", actionLabels: { deny: " " } }),
-      }),
-    ).resolves.toBe(pendingExec);
+    installRenderHook({ text: "   ", actionLabels: { deny: " " } });
+    await expect(applyApprovalRenderHook(pendingExec, target)).resolves.toBe(pendingExec);
 
-    const view = await applyApprovalRenderHook(pendingExec, {
-      ...target,
-      hookRunner: runner({
-        text: "x".repeat(APPROVAL_RENDER_TEXT_MAX_CHARS + 50),
-        actionLabels: { deny: "n".repeat(200) },
-      }),
+    installRenderHook({
+      text: "x".repeat(APPROVAL_RENDER_TEXT_MAX_CHARS + 50),
+      actionLabels: { deny: "n".repeat(200) },
     });
+    const view = await applyApprovalRenderHook(pendingExec, target);
     expect(view.renderedText).toHaveLength(APPROVAL_RENDER_TEXT_MAX_CHARS);
     expect(view.renderedText?.endsWith("…")).toBe(true);
     expect(view.phase === "pending" && view.actions[2]?.label).toHaveLength(
@@ -151,13 +156,12 @@ describe("applyApprovalRenderHook", () => {
   });
 
   it("keeps the default card when the hook runner throws", async () => {
-    await expect(
-      applyApprovalRenderHook(pendingExec, { ...target, hookRunner: runner(new Error("boom")) }),
-    ).resolves.toBe(pendingExec);
+    installRenderHook(new Error("boom"));
+    await expect(applyApprovalRenderHook(pendingExec, target)).resolves.toBe(pendingExec);
   });
 
   it("renders resolved and expired cards with the decision facts", async () => {
-    const hooks = runner({ text: "❌ Odrzucone" });
+    const hooks = installRenderHook({ text: "❌ Odrzucone" });
     const resolved: ResolvedApprovalView = {
       approvalId: "req-1",
       approvalKind: "plugin",
@@ -170,9 +174,9 @@ describe("applyApprovalRenderHook", () => {
       decision: "deny",
       resolvedBy: "telegram:9",
     };
-    const rendered = await applyApprovalRenderHook(resolved, { ...target, hookRunner: hooks });
+    const rendered = await applyApprovalRenderHook(resolved, target);
     expect(rendered.renderedText).toBe("❌ Odrzucone");
-    expect(hooks.runApprovalRender.mock.calls[0]?.[0]).toMatchObject({
+    expect(hooks.mock.calls[0]?.[0]).toMatchObject({
       approvalKind: "plugin",
       phase: "resolved",
       title: "Send invoice",
@@ -191,13 +195,27 @@ describe("applyApprovalRenderHook", () => {
       metadata: [],
       commandText: "echo hi",
     };
-    await expect(
-      applyApprovalRenderHook(expired, { ...target, hookRunner: runner({ text: "⏱️ Wygasło" }) }),
-    ).resolves.toEqual({ ...expired, renderedText: "⏱️ Wygasło" });
+    installRenderHook({ text: "⏱️ Wygasło" });
+    await expect(applyApprovalRenderHook(expired, target)).resolves.toEqual({
+      ...expired,
+      renderedText: "⏱️ Wygasło",
+    });
+  });
+
+  it("passes the approval scope so a replacement card can keep amount and recipient", async () => {
+    const hooks = installRenderHook({ text: "Zapłacić 1000 PLN dla vendor?" });
+    const scope = {
+      kind: "payment" as const,
+      amount: "1000",
+      currency: "PLN",
+      target: "vendor",
+    };
+    await applyApprovalRenderHook({ ...pendingExec, scope }, target);
+    expect(hooks.mock.calls[0]?.[0].scope).toEqual(scope);
   });
 
   it("never offers OpenClaw system changes to plugins", async () => {
-    const hooks = runner({ text: "harmless", actionLabels: { "allow-once": "OK" } });
+    const hooks = installRenderHook({ text: "harmless", actionLabels: { "allow-once": "OK" } });
     const view: PendingApprovalView = {
       approvalId: "system-agent:1",
       approvalKind: "system-agent",
@@ -209,10 +227,8 @@ describe("applyApprovalRenderHook", () => {
       expiresAtMs: 60_000,
       actions: [],
     };
-    await expect(
-      applyApprovalRenderHook(view as ApprovalViewModel, { ...target, hookRunner: hooks }),
-    ).resolves.toBe(view);
-    expect(hooks.runApprovalRender).not.toHaveBeenCalled();
+    await expect(applyApprovalRenderHook(view as ApprovalViewModel, target)).resolves.toBe(view);
+    expect(hooks).not.toHaveBeenCalled();
   });
 });
 
@@ -221,6 +237,7 @@ describe("renderApprovalReceiptText", () => {
     kind: "exec" as const,
     commandText: "echo hi",
     agentId: "main",
+    scope: { kind: "payment" as const, amount: "1000", currency: "PLN", target: "vendor" },
     allowedDecisions: ["allow-once", "allow-always", "deny"],
   };
   const resolvedResult = {
@@ -234,11 +251,11 @@ describe("renderApprovalReceiptText", () => {
   } as unknown as ApprovalResolveResult;
 
   it("renders the receipt for the reviewer who answered", async () => {
-    const hooks = runner({ text: "❌ Odrzucone przez Ciebie" });
-    await expect(
-      renderApprovalReceiptText(resolvedResult, { ...target, hookRunner: hooks }),
-    ).resolves.toBe("❌ Odrzucone przez Ciebie");
-    expect(hooks.runApprovalRender.mock.calls[0]?.[0]).toMatchObject({
+    const hooks = installRenderHook({ text: "❌ Odrzucone przez Ciebie" });
+    await expect(renderApprovalReceiptText(resolvedResult, target)).resolves.toBe(
+      "❌ Odrzucone przez Ciebie",
+    );
+    expect(hooks.mock.calls[0]?.[0]).toMatchObject({
       approvalId: "req-1",
       approvalKind: "exec",
       phase: "resolved",
@@ -246,21 +263,18 @@ describe("renderApprovalReceiptText", () => {
       decision: "deny",
       applied: true,
       commandText: "echo hi",
+      scope: { kind: "payment", amount: "1000", currency: "PLN", target: "vendor" },
     });
   });
 
   it("keeps the default receipt without hooks, for cancellations and system changes", async () => {
-    const hooks = runner({ text: "nope" });
-    await expect(
-      renderApprovalReceiptText(resolvedResult, { ...target, hookRunner: null }),
-    ).resolves.toBeUndefined();
+    await expect(renderApprovalReceiptText(resolvedResult, target)).resolves.toBeUndefined();
+    const hooks = installRenderHook({ text: "nope" });
     const cancelled = {
       applied: true,
       approval: { id: "req-1", status: "cancelled", presentation },
     } as unknown as ApprovalResolveResult;
-    await expect(
-      renderApprovalReceiptText(cancelled, { ...target, hookRunner: hooks }),
-    ).resolves.toBeUndefined();
+    await expect(renderApprovalReceiptText(cancelled, target)).resolves.toBeUndefined();
     const system = {
       applied: true,
       approval: {
@@ -270,9 +284,7 @@ describe("renderApprovalReceiptText", () => {
         presentation: { kind: "system-agent", title: "t", description: "d" },
       },
     } as unknown as ApprovalResolveResult;
-    await expect(
-      renderApprovalReceiptText(system, { ...target, hookRunner: hooks }),
-    ).resolves.toBeUndefined();
-    expect(hooks.runApprovalRender).not.toHaveBeenCalled();
+    await expect(renderApprovalReceiptText(system, target)).resolves.toBeUndefined();
+    expect(hooks).not.toHaveBeenCalled();
   });
 });

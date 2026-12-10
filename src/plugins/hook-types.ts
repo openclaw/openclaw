@@ -161,8 +161,6 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   message_sending: { modifyingTimeoutMs: 15_000 },
   reply_payload_sending: { modifyingTimeoutMs: 15_000 },
   message_sent: {},
-  // Approval rendering sits on the reviewer's delivery path. A hung handler must
-  // not delay the approval card; timeout fail-opens with the default text.
   approval_render: { modifyingTimeoutMs: 5_000 },
   // Policy hooks fail closed in the global runner. A bounded timeout turns a
   // stalled policy process into a denial instead of freezing the operation.

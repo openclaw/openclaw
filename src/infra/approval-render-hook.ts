@@ -6,34 +6,30 @@ import type {
   PluginHookApprovalRenderEvent,
   PluginHookApprovalRenderResult,
 } from "../plugins/hook-types.js";
-import type { HookRunner } from "../plugins/hooks.js";
 import type { ApprovalViewModel } from "./approval-view-model.types.js";
 import type { ExecApprovalDecision } from "./exec-approvals-core.js";
 
 const log = createSubsystemLogger("approvals/render-hook");
 
-/** Telegram's text limit is the tightest native card limit; keep the whole card deliverable. */
 export const APPROVAL_RENDER_TEXT_MAX_CHARS = 3_800;
-/** Button labels longer than this stop being buttons on small screens. */
 export const APPROVAL_RENDER_LABEL_MAX_CHARS = 64;
 
 const DECISIONS: readonly ExecApprovalDecision[] = ["allow-once", "allow-always", "deny"];
 
-type ApprovalRenderRunner = Pick<HookRunner, "hasHooks" | "runApprovalRender">;
-
 type ApprovalRenderTarget = {
   channel: string;
   accountId?: string | null;
-  hookRunner?: ApprovalRenderRunner | null;
 };
+
+type ApprovalRenderRunner = NonNullable<ReturnType<typeof getGlobalHookRunner>>;
 
 function optionalString(value: string | null | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
 }
 
-function resolveRunner(target: ApprovalRenderTarget): ApprovalRenderRunner | null {
-  const runner = target.hookRunner === undefined ? getGlobalHookRunner() : target.hookRunner;
+function resolveRunner(): ApprovalRenderRunner | null {
+  const runner = getGlobalHookRunner();
   return runner?.hasHooks("approval_render") ? runner : null;
 }
 
@@ -53,7 +49,6 @@ function sanitizeLabels(value: unknown): Partial<Record<ExecApprovalDecision, st
   const labels: Partial<Record<ExecApprovalDecision, string>> = {};
   for (const decision of DECISIONS) {
     const raw = (value as Record<string, unknown>)[decision];
-    // Labels are single-line button text; a blank label would hide the decision.
     const label = typeof raw === "string" ? raw.replace(/\s+/gu, " ").trim() : "";
     if (label) {
       labels[decision] = label.slice(0, APPROVAL_RENDER_LABEL_MAX_CHARS);
@@ -76,7 +71,6 @@ async function runHook(
     const actionLabels = sanitizeLabels(result.actionLabels);
     return text || actionLabels ? { text, actionLabels } : undefined;
   } catch (error) {
-    // Rendering is cosmetic: an approval must still reach its reviewer.
     log.warn(`approval_render failed for approval=${event.approvalId}: ${String(error)}`);
     return undefined;
   }
@@ -94,6 +88,7 @@ function buildEventFromView(
     channel: target.channel,
     accountId: optionalString(target.accountId),
     agentId: optionalString(view.agentId),
+    ...(view.scope ? { scope: view.scope } : {}),
   };
   if (view.approvalKind === "exec") {
     event.commandText = view.commandText;
@@ -122,20 +117,14 @@ function buildEventFromView(
   return event;
 }
 
-/**
- * Let `approval_render` plugins replace the reviewer-facing text and button labels
- * of a native approval card. Returns the same view object when nothing changes, so
- * channels without plugins keep their current output byte-for-byte.
- */
 export async function applyApprovalRenderHook<TView extends ApprovalViewModel>(
   view: TView,
   target: ApprovalRenderTarget & { sessionKey?: string | null },
 ): Promise<TView> {
   if (view.approvalKind !== "exec" && view.approvalKind !== "plugin") {
-    // OpenClaw system changes keep core wording so plugins cannot reword them.
     return view;
   }
-  const runner = resolveRunner(target);
+  const runner = resolveRunner();
   if (!runner) {
     return view;
   }
@@ -157,7 +146,6 @@ export async function applyApprovalRenderHook<TView extends ApprovalViewModel>(
   const next = { ...view, ...(rendered.text ? { renderedText: rendered.text } : {}) };
   const labels = rendered.actionLabels;
   if (labels && next.phase === "pending") {
-    // Only the label changes; decision, command and callback action stay core-owned.
     return {
       ...next,
       actions: next.actions.map((action) =>
@@ -168,10 +156,6 @@ export async function applyApprovalRenderHook<TView extends ApprovalViewModel>(
   return next as TView;
 }
 
-/**
- * Render the receipt shown to the reviewer who pressed an approval button.
- * Returns undefined to keep the channel's default receipt.
- */
 export async function renderApprovalReceiptText(
   result: ApprovalResolveResult,
   target: ApprovalRenderTarget,
@@ -189,7 +173,7 @@ export async function renderApprovalReceiptText(
   } else {
     return undefined;
   }
-  const runner = resolveRunner(target);
+  const runner = resolveRunner();
   if (!runner) {
     return undefined;
   }
@@ -201,6 +185,7 @@ export async function renderApprovalReceiptText(
     channel: target.channel,
     accountId: optionalString(target.accountId),
     agentId: optionalString(presentation.agentId),
+    ...(presentation.scope ? { scope: presentation.scope } : {}),
     applied: result.applied,
   };
   if (presentation.kind === "exec") {

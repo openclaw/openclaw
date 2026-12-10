@@ -986,7 +986,6 @@ export function createHookRunner(
     return result ?? {};
   }
 
-  /** Higher-priority handlers win per field; each handler sees its own copy of the facts. */
   async function runApprovalRender(
     event: PluginHookApprovalRenderEvent,
     ctx: PluginHookApprovalRenderContext,
