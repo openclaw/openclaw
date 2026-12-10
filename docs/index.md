@@ -104,7 +104,7 @@ OpenClaw is a **self-hosted gateway** that connects your favorite chat apps — 
 
 The full architecture case — a trusted gateway, untrusted execution, policy enforced by code, and how one product spans personal and team use — is in [Why OpenClaw](/start/why-openclaw).
 
-**What do you need?** Node 26 (recommended), or another supported release: Node 24.22.1+ or Node 26.12.1+. You also need an API key from your chosen provider and 5 minutes. For best quality and security, use the strongest latest-generation model available.
+**What do you need?** Node 26 (recommended), or another supported release: Node 24.16.0+ on 24.x or 26.1.0+. Use Node 24.22.1+ or 26.12.1+ for the latest security fixes. You also need an API key from your chosen provider and 5 minutes. For best quality and security, use the strongest latest-generation model available.
 
 ## How it works
 

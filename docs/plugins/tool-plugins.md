@@ -20,7 +20,8 @@ or [Provider Plugins](/plugins/sdk-provider-plugins) instead.
 
 ## Requirements
 
-- Node 24.22.1+ or Node 26.12.1+.
+- Node 24.16.0+ on 24.x or 26.1.0+ (24.22.1+ or 26.12.1+ recommended for
+  security fixes).
 - TypeScript ESM package output.
 - `typebox` in `dependencies` (not just `devDependencies` - the generated
   plugin imports it at runtime).
