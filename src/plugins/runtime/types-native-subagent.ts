@@ -57,7 +57,7 @@ type NativeSubagentCollectParams = {
   ids: string[];
   /** Zero reads current status. Omit to use the native bounded wait. */
   timeoutSeconds?: number;
-  /** Join all results without polling; mutually exclusive with timeoutSeconds. */
+  /** Join all results without polling, bounded by timeoutSeconds when given. */
   awaitResults?: boolean;
 };
 

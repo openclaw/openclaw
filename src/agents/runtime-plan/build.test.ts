@@ -14,7 +14,8 @@ import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-
 import * as providerRuntime from "../../plugins/provider-runtime.js";
 import type { ProviderSystemPromptContributionContext } from "../../plugins/types.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
-import { prepareOpenClawModelProfiles, type PreparedModelProfile } from "../model-profile.js";
+import { prepareOpenClawModelProfiles } from "../model-profile.js";
+import type { PreparedModelProfile } from "../model-profile.types.js";
 import * as modelProfiles from "../model-profiles/built-in.js";
 import { buildAgentRuntimePlan } from "./build.js";
 

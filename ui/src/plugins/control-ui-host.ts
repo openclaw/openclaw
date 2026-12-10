@@ -23,6 +23,7 @@ import {
   normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
 } from "../lib/sessions/session-key.ts";
+import { showToast } from "../lib/toast.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 import { createPluginRecoveryStorage } from "./control-ui-recovery-storage.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
@@ -324,6 +325,15 @@ export function createControlUiPluginHost(
       },
     },
     ui: {
+      showToast({ message, severity, placement, signal }) {
+        current();
+        showToast({
+          message,
+          severity,
+          placement: placement === "background" ? "top-right" : "top-center",
+          signal: signal ? AbortSignal.any([owner.abort.signal, signal]) : owner.abort.signal,
+        });
+      },
       invalidate: () => runtime.invalidate(owner),
       registerPage: (value) => runtime.register(owner, "pages", value),
       registerNavigation: (value) => runtime.register(owner, "navigation", value),
@@ -391,6 +401,12 @@ export function createControlUiPluginHost(
           throw new Error("Inline view version must be an integer from 1 to 65535.");
         }
         return runtime.register(owner, "inlineViews", value, value.id + "@" + value.version);
+      },
+      registerNoticeView: (value) => {
+        if (!isPluginInlineViewVersion(value.version)) {
+          throw new Error("Invalid plugin notice view version.");
+        }
+        return runtime.register(owner, "noticeViews", value, value.id + "@" + value.version);
       },
       registerReplacement: (value) => runtime.register(owner, "replacements", value),
       selectReplacement(surface, id) {

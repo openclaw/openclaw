@@ -84,7 +84,8 @@ export async function continueSessionQueuedInputs(
     const message = parseSessionPendingInputMessage(row.message_json);
     const owedKind = readOwedKind(row.message_json);
     const owedText = message.content;
-    const owedSource = asOptionalRecord(asOptionalRecord(message)?.originFacts)?.operatorSource;
+    const originFacts = asOptionalRecord(asOptionalRecord(message)?.originFacts);
+    const owedSource = originFacts?.operatorSource;
     if (
       isOwedExecOutputForRetirement(message) &&
       typeof owedText === "string" &&
@@ -115,6 +116,7 @@ export async function continueSessionQueuedInputs(
           to: chatRef(target),
           kind: owedKind,
           text: owedText,
+          originFacts: { sourceRunId: normalizeOptionalString(originFacts?.sourceRunId) },
         };
         await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
           const requester = await captureOwedRequesterTarget(
@@ -212,6 +214,7 @@ export async function continueSessionQueuedInputs(
                 ...(message["__openclaw"]?.suppressCommandInterpretation === true
                   ? { suppressCommandInterpretation: true }
                   : {}),
+                ...(message["__openclaw"]?.widgetPrompt === true ? { widgetPrompt: true } : {}),
                 queueMode: "followup",
               },
               {

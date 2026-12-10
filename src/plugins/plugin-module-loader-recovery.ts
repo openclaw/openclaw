@@ -11,6 +11,7 @@ import type {
 } from "./plugin-instance.types.js";
 import type { PluginNativeRecovery } from "./plugin-native-admission.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-fingerprint.js";
 import type { PluginSdkResolutionPreference } from "./sdk-alias.js";
 
 export type PluginInstanceModuleLoaderParams = {
@@ -39,6 +40,7 @@ export type PluginInstanceModuleLoaderParams = {
    * operation modules are never captured for it.
    */
   stateOperations?: false;
+  preparedBundledIdentity?: BundledPluginRuntimeIdentity;
   preparedArtifact?: {
     artifact: PluginGenerationArtifact;
     attachModuleSource: (resolve: (filename: string) => string) => void;
@@ -123,7 +125,7 @@ export function preparePluginModuleLoaderRecovery(
       bindInstance,
     ),
   );
-  return (load, hasSource) => {
+  return (load, hasSource, resolveSource) => {
     const mapSource = params.recoverySourceMap;
     params.instance.bindModuleLoader(
       mapSource ? (source) => load(mapSource(source)) : load,
@@ -138,6 +140,17 @@ export function preparePluginModuleLoaderRecovery(
             return hasSource(mapped);
           }
         : hasSource,
+      mapSource && resolveSource
+        ? (source) => {
+            let mapped: string;
+            try {
+              mapped = mapSource(source);
+            } catch {
+              return undefined;
+            }
+            return resolveSource(mapped);
+          }
+        : resolveSource,
     );
   };
 }

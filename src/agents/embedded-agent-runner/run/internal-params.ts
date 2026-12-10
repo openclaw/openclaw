@@ -9,7 +9,7 @@ import type { SessionControllerWatchdogAttempt } from "../../../sessions/session
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
 import type { AgentExecutionAuthBinding } from "../../execution-auth-binding.js";
 import type { ModelFallbackRouteResolution } from "../../model-fallback.types.js";
-import type { PreparedCandidateModelProfile } from "../../model-profile-selection.js";
+import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import type { PreparedModelRuntimePluginGeneration } from "../../prepared-model-runtime.types.js";
 import type { ReplyDeliveryFactsObserver } from "../../reply-completion.js";
 import type { BoundAgentRunSessionTarget } from "../../run-session-target.types.js";
@@ -21,7 +21,7 @@ import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
+import type { EmbeddedRunAttemptParams, NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
 export type CompactionAccountingTarget = Readonly<
   SessionTranscriptRuntimeTarget &
@@ -128,7 +128,9 @@ export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
   confirmSourceProgress?: true;
 };
 
-export type EmbeddedRunAttemptInternalParams = EmbeddedRunAttemptParams &
+export type EmbeddedRunAttemptInternalParams<
+  TAttempt extends NativeAwareEmbeddedRunAttemptParams = EmbeddedRunAttemptParams,
+> = TAttempt &
   Pick<
     RunEmbeddedAgentInternalParams,
     | "onContextAccountingEvent"
@@ -137,6 +139,7 @@ export type EmbeddedRunAttemptInternalParams = EmbeddedRunAttemptParams &
     | "joinObservation"
     | "onMemoryFlushModelProgress"
   > & {
+    resumeAfterEngineCompaction?: true;
     /** Spawn preference from the exact session entry already captured by run admission. */
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     /** Best-effort, attempt-owned accumulator; never forwarded to other harnesses. */

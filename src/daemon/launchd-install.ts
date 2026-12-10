@@ -1,6 +1,8 @@
 /** Transactional LaunchAgent installation, staging, rollback, and removal. */
 import fs from "node:fs/promises";
 import path from "node:path";
+import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
+import { NODE_SERVICE_KIND } from "./constants.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
 import {
   execLaunchctl,
@@ -9,6 +11,7 @@ import {
 } from "./launchd-exec.js";
 import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "./launchd-label.js";
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
+import { decodeLaunchdPlistMetadata, launchAgentStartupPolicyKeys } from "./launchd-plist.js";
 import {
   bootstrapLaunchAgentOrThrow,
   isLaunchAgentEnabled,
@@ -135,7 +138,7 @@ export async function installLaunchAgent(
   const label = resolveLaunchAgentLabel(args.env);
   const domain = resolveLaunchAgentGuiDomain();
   const serviceTarget = `${domain}/${label}`;
-  const { publication, loaded, previousPid, restoreLoaded, enabled } =
+  const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap } =
     await withGatewayServiceInstallationRecovery(
       async () => {
         await assertExternalLaunchAgentMutation(args.env, "install");
@@ -157,6 +160,20 @@ export async function installLaunchAgent(
         }
         const wasLoaded = probe.state !== "not-loaded";
         const wasRestorable = wasLoaded && previous !== null;
+        let customRunAtLoad = false;
+        if (
+          wasRestorable &&
+          captured.kind === "local" &&
+          args.env.OPENCLAW_SERVICE_KIND !== NODE_SERVICE_KIND
+        ) {
+          // A forced install can also repair an unparseable plist with the install defaults.
+          const plist = await decodeLaunchdPlistMetadata(previous.contents).catch(
+            ignoreNonCleanupCommandError,
+          );
+          const keys = launchAgentStartupPolicyKeys(plist ?? undefined);
+          captured.files.hooks.preservePolicy = keys;
+          customRunAtLoad = keys.includes("RunAtLoad");
+        }
         if (wasLoaded && !wasRestorable) {
           args.warn?.(
             `LaunchAgent ${serviceTarget} plist is missing; replacing the registration without a previous definition to restore.`,
@@ -164,25 +181,43 @@ export async function installLaunchAgent(
         }
         return {
           publication: captured,
-          loaded: wasLoaded,
-          previousPid: probe.state === "running" ? probe.runtime.pid : undefined,
+          previousJob: wasLoaded ? probe : null,
           restoreLoaded: wasRestorable,
           enabled: wasEnabled,
+          startAfterBootstrap: probe.state === "running" && customRunAtLoad,
         };
       },
       async () => false,
     );
-  const bootstrap = (plistPath: string, actionHint: string) =>
-    bootstrapLaunchAgentOrThrow({
+  const bootstrap = async (
+    plistPath: string,
+    actionHint: string,
+    replacedJob?: typeof previousJob,
+  ) => {
+    await bootstrapLaunchAgentOrThrow({
       domain,
       serviceTarget,
       plistPath,
       actionHint,
       retryPendingTeardown: true,
+      replacement: replacedJob?.programArguments && {
+        previousArguments: replacedJob.programArguments,
+        previousRuns: replacedJob.runs,
+        install: args,
+      },
       assertCurrent: assertGatewayServiceUpdateCurrent,
       preserveAutoStart: args.preserveAutoStart,
       preservedEnabled: enabled,
     });
+    if (startAfterBootstrap) {
+      // A plain kickstart resumes a demand-only job without replacing an already-running process.
+      assertGatewayServiceUpdateCurrent();
+      const kick = await execLaunchctl(["kickstart", serviceTarget]);
+      if (kick.code !== 0) {
+        throw new Error(`launchctl kickstart failed: ${formatLaunchctlResultDetail(kick)}`);
+      }
+    }
+  };
   let activationAttempted = false;
   const install = async () => {
     const published = await writeLaunchAgentPlist(
@@ -196,10 +231,10 @@ export async function installLaunchAgent(
     await assertNoSystemLaunchDaemonOwnership(label);
     assertGatewayServiceUpdateCurrent();
     activationAttempted = true;
-    if (loaded) {
+    if (previousJob) {
       await bootoutLaunchAgent(serviceTarget);
     }
-    await bootstrap(published.plistPath, "openclaw gateway install --force");
+    await bootstrap(published.plistPath, "openclaw gateway install --force", previousJob);
     assertGatewayServiceUpdateCurrent();
     return published;
   };
@@ -226,7 +261,10 @@ export async function installLaunchAgent(
             // bootout can return while a booted-out job's processes, the replacement's or the
             // previous agent's, are still exiting, and the hook may change files they run from,
             // so it runs only once they are gone.
-            const pids = [previousPid, current.state === "running" ? current.runtime.pid : 0];
+            const pids = [
+              previousJob?.runtime.pid,
+              current.state === "running" ? current.runtime.pid : 0,
+            ];
             failure = await waitForLaunchAgentUnloaded(
               serviceTarget,
               pids.filter((pid): pid is number => pid !== undefined && pid > 1),
@@ -258,9 +296,6 @@ export async function installLaunchAgent(
   if (!args.preserveAutoStart && !isUpdateOwnedGatewayServiceCommand()) {
     await clearLaunchAgentOperatorDisable(args.env);
   }
-  // `bootstrap` already loads RunAtLoad agents. Avoid `kickstart -k` here:
-  // on slow macOS guests it SIGTERMs the freshly booted gateway and pushes the
-  // real listener startup past setup's health deadline.
   writeFormattedLines(args.stdout, [
     { label: "Installed LaunchAgent", value: plistPath },
     { label: "Logs", value: stdoutPath },

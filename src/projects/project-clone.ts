@@ -32,7 +32,7 @@ import {
   prepareProjectRegistration,
   registerPreparedProjectRegistry,
 } from "./project-registration.js";
-import { listProjectRegistry } from "./project-registry.js";
+import { findProjectsByCanonicalGitUrl } from "./project-registry.js";
 import type { ProjectRegistryIdentity, ProjectRegistryRecord } from "./project-registry.types.js";
 
 const PROJECT_CLONE_LEASE_MS = 30_000;
@@ -41,6 +41,7 @@ const PROJECT_CLONE_WAIT_MS = 30_000;
 type ProjectCloneOperationOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
   signal?: AbortSignal;
   timeoutMs?: number;
+  leaseWaitMs?: number;
   token?: string;
   assertCurrent?: () => void;
   startRun?: GitOperationStarter;
@@ -64,29 +65,10 @@ function projectLeaseStarter(
   };
 }
 
-async function existingCanonicalProject(
-  cfg: OpenClawConfig,
-  canonicalUrl: string,
-  options: OpenClawStateDatabaseOptions,
-): Promise<ProjectRegistryRecord | undefined> {
-  return (await listProjectRegistry(cfg, options)).find((project) => {
-    const origin = project.originUrl
-      ? parseProjectGitUrl(project.originUrl, resolveConfiguredGitHubHost(cfg))
-      : null;
-    return origin?.url === canonicalUrl;
-  });
-}
-
 /** Materializes and registers a project from an accepted GitHub remote. */
 export async function materializeProjectClone(
   input: { cfg: OpenClawConfig; gitUrl: string; name?: string; requiredCommit?: string },
-  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
-    signal?: AbortSignal;
-    timeoutMs?: number;
-    token?: string;
-    assertCurrent?: () => void;
-    startRun?: GitOperationStarter;
-  } = {},
+  options: ProjectCloneOperationOptions = {},
 ): Promise<ProjectRegistryRecord> {
   const { cfg, gitUrl, name, requiredCommit } = input;
   const { signal, timeoutMs, token, assertCurrent, startRun } = options;
@@ -106,7 +88,7 @@ export async function materializeProjectClone(
       scope: "projects.clone",
       key: fingerprint,
       leaseMs: PROJECT_CLONE_LEASE_MS,
-      waitMs: PROJECT_CLONE_WAIT_MS,
+      waitMs: options.leaseWaitMs ?? PROJECT_CLONE_WAIT_MS,
       ...(signal ? { signal } : {}),
       leaseLabel: "project clone lease",
       operationLabel: "projects.clone.lease",
@@ -121,7 +103,9 @@ export async function materializeProjectClone(
       // Keep clone as the outer lease and take one candidate checkout lease at a time. A row that
       // moves roots while we wait must be retried under its new root instead of returned stale.
       while (true) {
-        const candidate = await existingCanonicalProject(cfg, parsed.url, databaseOptions);
+        const candidate = (
+          await findProjectsByCanonicalGitUrl(cfg, parsed.url, databaseOptions)
+        )[0];
         assertCloneCurrent();
         if (!candidate) {
           break;
@@ -130,7 +114,9 @@ export async function materializeProjectClone(
           candidate.repoRoot,
           { context, signal: lease.signal },
           async (checkoutLease) => {
-            const current = await existingCanonicalProject(cfg, parsed.url, databaseOptions);
+            const current = (
+              await findProjectsByCanonicalGitUrl(cfg, parsed.url, databaseOptions)
+            )[0];
             assertCloneCurrent();
             await checkoutLease.assertOwned();
             if (current?.repoRoot !== candidate.repoRoot) {

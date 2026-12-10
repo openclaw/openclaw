@@ -89,11 +89,7 @@ export function createCodexDynamicToolSpecs(params: {
       specs.push(functionSpec);
       continue;
     }
-    // Codex has no on-demand promotion; on-demand tools keep their direct contract here.
-    if (
-      (entry.tool.catalogMode === "direct-only" || entry.tool.catalogMode === "on-demand") &&
-      !params.functionToolsOnly
-    ) {
+    if (entry.tool.catalogMode === "direct-only" && !params.functionToolsOnly) {
       directOnlyNamespaceTools.push(functionSpec);
       continue;
     }

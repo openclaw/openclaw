@@ -19,6 +19,7 @@ import { shortHash } from "../utils/hash.js";
 import { headersToRecord } from "../utils/headers.js";
 import { repairJson } from "../utils/json-parse.js";
 import {
+  LOCAL_SERVICE_ERROR_CODE,
   projectProviderError,
   readTransportDiagnosticLabel,
   type ProviderErrorProjection,
@@ -29,15 +30,10 @@ import { createZeroUsage } from "../utils/usage.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
 
 /** A single synchronous scanner per stream; undefined requests the next reader result. */
-export function* decodeSseFrames(limit?: {
-  max: number;
-  unit: "characters" | "bytes";
-  message: string;
-}): Generator<
-  { frame: string; terminated: boolean } | undefined,
-  void,
-  ReadableStreamReadResult<Uint8Array>
-> {
+export function* decodeSseFrames<T>(
+  projectFrame: (frame: string, terminated: boolean) => T,
+  limit?: { max: number; unit: "characters" | "bytes"; message: string },
+): Generator<T | undefined, void, ReadableStreamReadResult<Uint8Array>> {
   const decoder = new TextDecoder();
   const streaming = { stream: true };
   const parts: string[] = [];
@@ -95,7 +91,7 @@ export function* decodeSseFrames(limit?: {
         partsLength = 0;
       }
       start = boundaryEnd < 0 ? buffer.length : boundaryEnd;
-      yield { frame, terminated: boundaryEnd >= 0 };
+      yield projectFrame(frame, boundaryEnd >= 0);
       if (boundaryEnd < 0) {
         break;
       }
@@ -132,9 +128,9 @@ export function* decodeSseFrames(limit?: {
 /** Decodes frame boundaries; callers retain reader lifetime and protocol admission. */
 export async function* iterateSseFrames(
   read: () => Promise<ReadableStreamReadResult<Uint8Array>>,
-  limit?: Parameters<typeof decodeSseFrames>[0],
+  limit?: Parameters<typeof decodeSseFrames>[1],
 ): AsyncGenerator<{ frame: string; terminated: boolean }> {
-  const decoder = decodeSseFrames(limit);
+  const decoder = decodeSseFrames((frame, terminated) => ({ frame, terminated }), limit);
   for (let next = decoder.next(); !next.done;) {
     if (next.value === undefined) {
       next = decoder.next(await read());
@@ -670,6 +666,12 @@ export function assignTransportErrorDetails(
   }
   const projection = projectProviderError(error, signal);
   Object.assign(output, projection);
+  if (projection.stopReason === "error" && projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
+    appendAssistantMessageDiagnostic(
+      output,
+      createAssistantMessageDiagnostic(LOCAL_SERVICE_ERROR_CODE, projection.errorMessage),
+    );
+  }
   // A failure after terminal accounting cannot erase it. Earlier cumulative
   // snapshots and initial zeros never establish a complete response total.
   if (output.usage.usageReport?.state !== "available") {

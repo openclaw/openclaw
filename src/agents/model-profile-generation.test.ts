@@ -1,10 +1,10 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import type { ProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   resolveExtraParams,
   resolvePreparedExtraParams,
 } from "./embedded-agent-runner/extra-params.js";
+import type { ProviderModelProfilePolicy } from "./model-profile.types.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { buildAgentRuntimePlan } from "./runtime-plan/build.js";
 
@@ -29,6 +29,20 @@ const handle = {
 };
 
 describe("profile generation defaults", () => {
+  it("gives later GPT generations the OpenAI defaults without the GPT-5 prompt", () => {
+    const profile = resolveBuiltInModelProfile(
+      { ...context, canonicalModelId: "gpt-6.2-sol" },
+      undefined,
+      policy,
+    );
+    expect(profile.resolved.profileId).toBe("openclaw/openai");
+    expect(profile.resolved.common?.behavior?.chat?.prompt?.instructions).toBeUndefined();
+    expect(profile.resolved.common?.behavior?.chat?.defaults).toEqual({
+      tools: { parallelCalls: true },
+      generation: { verbosity: "low" },
+    });
+  });
+
   it("selects one leaf while inheriting the shared GPT prompt and unrelated classes", () => {
     const profile = resolveBuiltInModelProfile(
       { ...context, classes: ["caller-class"] },

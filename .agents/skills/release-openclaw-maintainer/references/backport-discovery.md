@@ -190,6 +190,20 @@ existing backport ledger. Missing or unverified rows keep the group blocked.
 Do not silence a candidate merely because it is not a dependency, and do not
 automatically cherry-pick it.
 
+That audit is frozen when the pick is made. At freeze, read main again for
+commits that name a pick's source after it was picked, such as an undo:
+
+```bash
+pnpm release:backport-companions -- \
+  --candidate <final-candidate-sha> \
+  --scan-end <pinned-main-sha>
+```
+
+Publication preflight reports references as advisory leads. Neither commit
+wording nor shared files establish a correction. Review relevant leads and
+record the decision and evidence in the backport ledger or release handoff,
+not in candidate commits. The scan does not gate publication.
+
 Read callers and sibling consumers too. For an IPC-readiness consumer, check
 that the baseline's fixture producer emits the expected receipt and preserves
 any shell/file-readiness callers. For an imported fixture helper, check the

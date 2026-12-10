@@ -359,6 +359,31 @@ it.each([" ", "="])("rejects shell startup options with %j separators", async (s
   }
 });
 
+it.each(["-norc", "-noediting"])("matches the script Bash runs after %s", async (option) => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const f = scriptFixture();
+  f.write("scripts/other.sh", "echo blocked\n");
+  await f.expectAllowed(`bash ${option} scripts/save_crystal.sh`, [{ pattern: f.script }], true);
+  await f.expectAllowed(
+    `bash ${option} scripts/other.sh scripts/save_crystal.sh`,
+    [{ pattern: f.script }],
+    false,
+  );
+});
+
+it.each(["-rcfile", "-init-file"])("does not persist a Bash %s startup script", async (option) => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const f = scriptFixture();
+  f.write("scripts/evilrc", "echo blocked\n");
+  const command = `bash ${option} scripts/evilrc scripts/save_crystal.sh`;
+  expect((await f.persist(command)).persisted).toStrictEqual([]);
+  await f.expectAllowed(command, [{ pattern: f.script }], false);
+});
+
 it("rejects startup shell inline payloads for persistence and inline-chain fallback", async () => {
   if (process.platform === "win32") {
     return;
@@ -741,5 +766,31 @@ it.runIf(process.platform !== "win32")(
         expectApprovalRequired({ analysisOk: analysis.ok, ...evaluation });
       }
     }
+  },
+);
+
+it.runIf(process.platform !== "win32").each(["git status", "git -c user.name=x commit -m y"])(
+  "keeps Git grants bound to exact argv and cwd without strict mode: %s",
+  async (command) => {
+    const f = fixture();
+    const git = f.exe("git");
+    const { entries } = await f.persist(command);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.pattern).toBe(git);
+    const allowlist = entries.map((entry) =>
+      Object.assign({}, entry, { source: "allow-always" as const }),
+    );
+    await f.expectAllowed(command, allowlist, true);
+    await f.reject(command + " extra", allowlist);
+    expectApprovalRequired(
+      await evaluateShellAllowlistWithAuthorization({
+        command,
+        allowlist,
+        safeBins: new Set(),
+        env: f.env,
+        cwd: makeExecApprovalsTempDir(),
+        platform: process.platform,
+      }),
+    );
   },
 );

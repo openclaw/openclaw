@@ -25,6 +25,8 @@ import {
   sendRequest,
   withGatewayServer,
 } from "./server-http.test-harness.js";
+import { deviceHandlers } from "./server-methods/devices.js";
+import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import { createGatewayTestRegistry } from "./server/__tests__/test-utils.js";
 import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
@@ -115,6 +117,71 @@ it.each(["operator.admin", "operator.read"])(
     });
   },
 );
+
+it("keeps a paired device token self-scoped for device.pair.list on plugin routes", async () => {
+  await withOpenClawTestState({ label: "plugin-device-self-scope" }, async () => {
+    const token = await pairBrowser(["operator.pairing", "operator.read"]);
+    const admin = await requestDevicePairing({
+      deviceId: "admin-phone",
+      role: "operator",
+      scopes: ["operator.admin"],
+      publicKey: "admin-key",
+    });
+    await approveDevicePairing(admin.request.requestId, { callerScopes: ["operator.admin"] });
+    const registry = createGatewayTestRegistry();
+    registry.httpRoutes.push({
+      pluginId: "admin",
+      source: "fixture",
+      path: "/admin",
+      match: "exact",
+      auth: "gateway",
+      gatewayRuntimeScopeSurface: "trusted-operator",
+      handler: async (_req, res) => {
+        let listed: unknown;
+        await deviceHandlers["device.pair.list"]!({
+          req: { type: "req", id: "list", method: "device.pair.list", params: {} },
+          params: {},
+          client: getPluginRuntimeGatewayRequestScope()?.client ?? null,
+          respond: (_ok: boolean, payload: unknown) => {
+            listed = payload;
+          },
+          context: {},
+          isWebchatConnect: () => false,
+        } as unknown as GatewayRequestHandlerOptions);
+        res.end(JSON.stringify(listed));
+        return true;
+      },
+    });
+    const handlePluginRequest = createGatewayPluginRequestHandler({
+      registry,
+      log: createSubsystemLogger("test/plugin-device-self-scope"),
+    });
+    await withGatewayServer({
+      prefix: "plugin-device-self-scope-",
+      resolvedAuth: AUTH_TOKEN,
+      overrides: {
+        handlePluginRequest,
+        shouldEnforcePluginGatewayAuth: (path) => path.pathname === "/admin",
+      },
+      run: async (server) => {
+        const listedBy = async (credential: string) => {
+          const response = await sendRequest(server, {
+            path: "/admin",
+            method: "POST",
+            authorization: `Bearer ${credential}`,
+          });
+          expect(response.res.statusCode).toBe(200);
+          const listed = JSON.parse(response.getBody());
+          return listed.paired.map((device: { deviceId: string }) => device.deviceId).toSorted();
+        };
+        // Same answer as the device's WebSocket session: its own entry only.
+        expect(await listedBy(token)).toEqual(["browser"]);
+        // The shared secret is not a device and still sees every pairing.
+        expect(await listedBy(AUTH_TOKEN.token!)).toEqual(["admin-phone", "browser"]);
+      },
+    });
+  });
+});
 
 afterEach(() => {
   vi.restoreAllMocks();

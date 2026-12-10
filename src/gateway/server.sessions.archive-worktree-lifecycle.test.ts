@@ -805,7 +805,7 @@ test.each([
 
 test("automatic archive snapshots the checkout and restores its conversation", async () => {
   const fixture = await archiveFixture();
-  const { storePath, worktree, cleanupWorktrees } = fixture;
+  const { storePath, worktree } = fixture;
   await fixture.age();
   const transcript = await fixture.transcript();
   await fixture.write("draft.txt", "automatic archive keeps work\n");
@@ -864,7 +864,7 @@ test("automatic archive snapshots the checkout and restores its conversation", a
 
   expect(result.archived).toBe(1);
   await fs.access(worktree.path);
-  await cleanupWorktrees();
+  await fixture.tickWorktreeMaintenance();
   const cleanupGrants = grants;
   expect(cleanupGrants).toBeGreaterThan(0);
   await fixture.expectSnapshot();

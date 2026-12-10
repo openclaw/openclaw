@@ -37,10 +37,7 @@ import {
   getModelProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../plugins/provider-hook-runtime.js";
-import {
-  resolveProviderModelProfilePolicy,
-  type ProviderModelProfilePolicy,
-} from "../../plugins/provider-model-profiles.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import type { ProviderPrepareExtraParamsContext } from "../../plugins/provider-runtime.types.js";
 import {
@@ -48,7 +45,7 @@ import {
   resolveModelExtraParamSources,
   sanitizeExtraParamsRecord,
 } from "../model-extra-params.js";
-import type { PreparedModelProfile } from "../model-profile.js";
+import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
 import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
@@ -666,12 +663,8 @@ export function applyExtraParamsToAgent(
     agent.streamFn = createGoogleThinkingPayloadWrapper(agent.streamFn, thinkingLevel);
 
     // Work around upstream shared model runtime hardcoding `store: false` for Responses API.
-    // Force `store=true` for direct OpenAI Responses models and auto-enable
-    // server-side compaction for compatible Responses payloads.
-    agent.streamFn = createOpenAIResponsesContextManagementWrapper(
-      agent.streamFn,
-      effectiveExtraParams,
-    );
+    // Force `store=true` for direct OpenAI Responses models.
+    agent.streamFn = createOpenAIResponsesContextManagementWrapper(agent.streamFn);
   }
 
   // MiniMax's Anthropic-compatible stream can leak reasoning_content into the

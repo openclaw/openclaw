@@ -9,7 +9,6 @@ import {
   parseJsonObjectBody,
 } from "./mock-openai-contracts.js";
 import {
-  catalogToolResult,
   extractExactMarkerDirective,
   extractExactReplyDirective,
   findNamedToolDefinition,
@@ -27,6 +26,7 @@ import {
   extractToolOutputCallId,
   extractToolOutputStructuredError,
   isResponsesToolCallOutput,
+  parseCodeModeOutput,
   parseToolOutputJson,
 } from "./mock-openai-input.js";
 import { missingReadError } from "./mock-openai-scenario-task.js";
@@ -283,33 +283,13 @@ export function unwrapScenarioCatalogOutput(
   output = extractToolOutput(input),
   projection: "details" | "content" = "details",
 ) {
+  // dispatch_action returns the target's own output; only a target failure gets the status a
+  // direct call's details would carry.
   const call = findToolCallByCallId(input, extractToolOutputCallId(input));
-  if (call?.name !== "dispatch_action") {
-    return output;
-  }
-  const envelope = parseToolOutputJson(output);
-  const id = parseToolCallArguments(call)?.id;
-  const result = catalogToolResult(envelope, id);
-  if (!result) {
-    return output;
-  }
-  // Keep target failures and receipt fields at the same level as direct calls.
-  if (projection === "details") {
-    if (extractToolOutputStructuredError(input) === true) {
-      return stringifyScenarioToolOutput({
-        ...(isRecord(result.details) ? result.details : {}),
-        status: "error",
-      });
-    }
-    if (Object.hasOwn(result, "details")) {
-      return stringifyScenarioToolOutput(result.details);
-    }
-  }
-  return Array.isArray(result.content)
-    ? result.content
-        .filter((part) => isRecord(part) && part.type === "text" && typeof part.text === "string")
-        .map((part) => part.text)
-        .join("\n")
+  return call?.name === "dispatch_action" &&
+    projection === "details" &&
+    extractToolOutputStructuredError(input) === true
+    ? stringifyScenarioToolOutput({ status: "error" })
     : output;
 }
 
@@ -396,7 +376,7 @@ export function readScenarioToolCompletion(
   const codeModeControlJson = hasCodeModeControlOutput
     ? codeModeSurface === "native"
       ? parseNativeCodeModeOutput(extractToolOutputValue(input))
-      : parseToolOutputJson(rawToolOutput)
+      : parseCodeModeOutput(rawToolOutput)
     : null;
   const toolOutput =
     codeModeControlJson?.status === "completed" && Object.hasOwn(codeModeControlJson, "value")

@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { buildAgentRuntimePlan } from "../../plugin-sdk/agent-harness-runtime.js";
-import type { PreparedCandidateModelProfile } from "../model-profile-selection.js";
+import type { PreparedCandidateModelProfile } from "../model-profile.types.js";
 
 const TYPES_PATH = fileURLToPath(new URL("./types.ts", import.meta.url));
 

@@ -248,6 +248,32 @@ describe("harness runtime plugins", () => {
     expect(error).toContain("The owner plugin did not register.");
   });
 
+  it.each([undefined, "", " \t "])(
+    "explains a registered CLI backend missing modelProvider (%j)",
+    async (modelProvider) => {
+      const pluginRegistry = preparedRegistry();
+      pluginRegistry.cliBackends.push({
+        pluginId: "cli-owner",
+        source: "/plugins/cli-owner/index.ts",
+        backend: { id: "Custom-CLI", modelProvider, config: { command: "echo" } },
+      });
+      const error = await unavailable({
+        agentHarnessRuntimeOverride: " CUSTOM-CLI ",
+        pluginRegistry,
+      });
+      expect(error).toBe(
+        "The “cli-owner” plugin can’t run this request because it doesn’t say which model provider it uses. Contact the plugin’s author.",
+      );
+
+      const absentError = await unavailable({
+        agentHarnessRuntimeOverride: "unknown-harness",
+        pluginRegistry,
+      });
+      expect(absentError).toContain("reason=owner-plugin-not-activatable");
+      expect(absentError).toContain("Enable or reinstall the plugin that provides this runtime");
+    },
+  );
+
   it("gives an unknown harness without owner metadata a stable reason", async () => {
     const error = await unavailable({
       agentHarnessRuntimeOverride: "unknown-harness",

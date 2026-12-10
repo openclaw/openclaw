@@ -73,6 +73,7 @@ import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../operator-model-policy.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
+import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import {
   normalizeThinkingCatalogProviders,
   resolveEffectiveAgentRuntime,
@@ -359,6 +360,21 @@ export async function resolveEmbeddedModelSelection(params: {
     provider = normalizedChannelOverride.provider;
     model = normalizedChannelOverride.model;
   }
+  // A subagent completion continues on its spawning run's model where only the agent default
+  // applied. The registry answers only for a child this session spawned.
+  const producingRunModel = subagentRuns.getCompletionProducingRunModel(
+    params.sessionKey,
+    params.opts,
+  );
+  if (
+    producingRunModel &&
+    !normalizedChannelOverride &&
+    !hasEffectiveStoredOverride &&
+    !isModelSelectionLocked(sessionEntry)
+  ) {
+    provider = producingRunModel.provider;
+    model = producingRunModel.model;
+  }
   if (storedModelOverride) {
     const candidateProvider = storedProviderOverride || defaultProvider;
     const storedRouteCataloged = modelCatalog.some(
@@ -638,10 +654,12 @@ export async function resolveEmbeddedModelSelection(params: {
     }
   }
   const thinkingCatalog = catalogForThinking.length > 0 ? catalogForThinking : undefined;
+  const thinkingModel = findModelInCatalog(catalogForThinking, provider, model);
   const preparedModelProfile = prepareCandidateModelProfile({
     provider,
     modelId: model,
-    wireModelId: findModelInCatalog(thinkingCatalog ?? [], provider, model)?.id,
+    wireModelId: thinkingModel?.id,
+    modelParams: thinkingModel?.params,
     runtime: thinkingRuntime,
     policy: resolveProviderModelProfilePolicy({ provider }),
   });
@@ -653,6 +671,7 @@ export async function resolveEmbeddedModelSelection(params: {
     level: primaryConfiguredThinkLevel,
     catalog: thinkingCatalog,
     agentRuntime: thinkingRuntime,
+    preparedModelProfile,
   });
   if (!primaryThinking.supported) {
     const explicitThink = Boolean(params.thinkOnce || params.thinkOverride);

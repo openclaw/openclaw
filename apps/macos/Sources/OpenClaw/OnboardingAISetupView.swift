@@ -951,13 +951,10 @@ struct OnboardingErrorCard: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                     }
-                    Button("Open help…") {
-                        if let url = URL(string: "https://docs.openclaw.ai/\(docsSlug)") {
-                            AppActivation.shared.open(url)
-                        }
+                    if let url = URL(string: "https://docs.openclaw.ai/\(docsSlug)") {
+                        StatusHelpLink(title: Text("Open help…"), destination: url)
+                            .font(.caption)
                     }
-                    .buttonStyle(.link)
-                    .font(.caption)
                     if details == nil {
                         Button("Copy error") {
                             OnboardingErrorDetails.copy(self.message)

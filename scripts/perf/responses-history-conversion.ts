@@ -13,7 +13,7 @@
  * exact-byte replay costs separately (wire hashes intentionally change after the fix).
  * --conversion-only omits post-conversion image sanitation; default measures both.
  * --context-usage --messages 600 measures admission followed by the managed OpenAI
- * request builder, including the saved compaction/usage prefix. Verify identical
+ * request builder, including the saved usage prefix. Verify identical
  * wire/pressure hashes and 2 -> 1 conversions; compare CPU/allocation against A/A.
  * Run at least five alternating base/candidate arms per workload and mode. Accept
  * identical wireSha256 and consistent CPU/allocation reductions without material
@@ -37,10 +37,6 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { getHeapSnapshot } from "node:v8";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  captureOpenAIResponsesCompaction,
-} from "../../packages/ai/src/transports/openai-responses-compaction-replay.js";
 import { cloneResponsesInputForPayloadHook } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { resolveCompletedResponsesToolCall } from "../../packages/ai/src/transports/openai-responses-stream-terminal-internal.js";
 import { sanitizeResponsesImagePayload } from "../../packages/ai/src/transports/responses-image-payload-sanitizer.js";
@@ -303,19 +299,10 @@ if (contextUsage) {
   await createOpenAIResponsesContextManagementWrapper((_model, _context, preparedOptions) => {
     options = preparedOptions;
     return createAssistantMessageEventStream();
-  }, undefined)(model, context, { ...initialOptions, ...identity });
+  })(model, context, { ...initialOptions, ...identity });
   const assistant = messages.find((message) => message.role === "assistant");
   assert(assistant?.role === "assistant");
   assert(assistant.usage.cost, "Synthetic live fixture has recorded cost");
-  const checkpoint = { ...assistant, content: [] };
-  captureOpenAIResponsesCompaction(
-    checkpoint,
-    { type: "compaction", encrypted_content: "synthetic-checkpoint" },
-    0,
-    model,
-    buildOpenAIResponsesReasoningReplayMetadata(model, identity),
-  );
-  messages.unshift(checkpoint);
   const measured = {
     ...assistant,
     content: [{ type: "text" as const, text: "Completed inspection" }],
@@ -346,7 +333,7 @@ const request = () => {
       context: requestContext,
       contextTokenBudget: 1_000_000,
       reserveTokens: 0,
-      replay: { model, ...identity },
+      model,
     });
   }
   const params = buildOpenAIResponsesParams(model, requestContext, options);

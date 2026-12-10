@@ -48,6 +48,12 @@ persisted assistant text can retain generated-attachment Markdown that delivery
 consumes. The private `qa-runtime` facade exposes the production media owner for
 this comparison; transcript collection preserves the stored text.
 
+The two live Gateway restart scenarios record a content-free `restartTrace` in
+`qa-suite-summary.json`: read `.scenarios[].restartTrace` for an unpaired run or
+`.scenarios[].runtimeParity.cells[].restartTrace` for paired runs. It names the first failed step and its one-based YAML action path. The restart count uses distinct boots
+observed by the connected Gateway client; an unavailable count is null, not zero.
+Share the trace, not the surrounding transcript or error details.
+
 ## Confined repository checkpoint commands
 
 `scripts/qa/repository-checkpoint-admission.ts` adapts the product-owned checkpoint

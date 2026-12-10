@@ -92,6 +92,8 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
   }
   const stop = abortSessionRunTargetWithOutcome({
     capture,
+    commandTarget: capture,
+    onTargetStopped: params.opts?.isCommandTargetCurrent?.onTargetStopped,
     retirements,
     assertCurrent,
     hookContext: {

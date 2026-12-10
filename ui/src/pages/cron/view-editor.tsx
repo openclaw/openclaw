@@ -68,6 +68,7 @@ function createSubmitState(props: CronProps) {
 /** Save or create, with Cancel. Edit puts these in the header; create ends the form with them. */
 export function EditorActions(props: EditorProps & { onCancel: () => void }) {
   const { submitDisabledReason } = createSubmitState(props);
+  const keepSaveFocus = () => props.mode === "job" && props.busy;
   return (
     <div class={["cron-editor-actions", `cron-editor-actions--${props.mode}`]}>
       {submitDisabledReason() ? (
@@ -90,8 +91,13 @@ export function EditorActions(props: EditorProps & { onCancel: () => void }) {
             type="button"
             class="btn primary"
             data-test-id="cron-submit"
-            disabled={props.busy || !props.canSubmit}
-            onClick={() => props.onSubmit()}
+            disabled={!props.canSubmit || (props.busy && !keepSaveFocus())}
+            aria-disabled={keepSaveFocus() ? "true" : undefined}
+            onClick={() => {
+              if (!props.busy && props.canSubmit) {
+                props.onSubmit();
+              }
+            }}
           >
             {props.busy
               ? t("cron.form.saving")
@@ -218,14 +224,14 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
             </div>
           ) : undefined}
         </fieldset>
+        {props.editingJob && props.canManage ? (
+          <CronScratchEditor
+            jobId={props.editingJob.id}
+            gateway={props.gateway}
+            getRetired={props.getActionRetired}
+          />
+        ) : undefined}
       </div>
-      {props.editingJob && props.canManage ? (
-        <CronScratchEditor
-          jobId={props.editingJob.id}
-          gateway={props.gateway}
-          getRetired={props.getActionRetired}
-        />
-      ) : undefined}
       {props.mode === "create" && props.canManage ? (
         <EditorActions {...props} onCancel={() => props.onClosePanel()} />
       ) : props.mode === "job" && props.phoneLayout && props.editingJob ? (
@@ -330,7 +336,7 @@ function PromptBlock(
   return (
     <div class="cron-prompt cron-prompt--editing">
       <div class="cron-prompt__sheet">
-        <Show when={props.mode === "job" || props.cloning}>
+        <Show when={(props.mode === "job" && props.canManage) || props.cloning}>
           <textarea
             id={inputIdForField("name")}
             class="cron-prompt__name"

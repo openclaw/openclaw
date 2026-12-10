@@ -516,9 +516,11 @@ function createSharedStateWorkerOwner() {
       }
       try {
         if (!entry.bound) {
+          const actor = getSqliteWorkerActorIdentity(store);
           publishOpenClawStateDatabaseWorkerAdmission(
             entry.context.admission,
-            getSqliteWorkerActorIdentity(store).identity,
+            actor.identity,
+            actor.createdIdentity,
           );
           entry.bound = true;
         }

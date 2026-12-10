@@ -133,10 +133,7 @@ export async function previewUpdateCommand(params: {
         preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
     }
-    const mode =
-      target.updateInstallKind === "git"
-        ? "git"
-        : (target.packageInstallTarget?.manager ?? "unknown");
+    const mode = target.mode;
 
     const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
     const actions: string[] = [];
@@ -146,7 +143,9 @@ export async function previewUpdateCommand(params: {
     if (target.switchToGit) {
       actions.push("Switch install mode from package to git checkout (dev channel)");
     } else if (target.switchToPackage) {
-      actions.push(`Switch install mode from git to package manager (${mode})`);
+      actions.push(
+        `Switch from Git to a separate package release (${target.packageInstallSpec ?? target.tag})`,
+      );
     } else if (target.updateInstallKind === "git") {
       actions.push(`Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`);
     } else if (currentRelease) {

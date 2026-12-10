@@ -6,6 +6,7 @@ import {
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
@@ -70,8 +71,8 @@ const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
   "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
 const READ_ONLY_TOOL_CONTINUATION_INSTRUCTION =
   "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.";
-const OUTPUT_LIMIT_FINALIZATION_INSTRUCTION =
-  "Your previous turn was cut off at the output token limit before it finished, so the task may be incomplete. Report only what the tool results show was done, and say plainly what was not finished. Do not describe unfinished steps as done.";
+const LENGTH_LIMIT_FINALIZATION_INSTRUCTION =
+  "Your previous turn reached a length limit, so the task may be incomplete. Report only what the tool results show was done, and say plainly what was not finished. Do not describe unfinished steps as done.";
 
 type IncompleteTurnRecoveryParams = {
   provider?: string;
@@ -372,8 +373,8 @@ export function resolveSettledToolBatchEvidence(
   };
 }
 
-/** True when the settled turn ended at the output token limit rather than by choice. */
-export function isSettledTurnCutOffByOutputLimit(
+/** A length stop does not distinguish a full context window from an output cap. */
+export function isSettledTurnCutOffByLengthLimit(
   attempt: Pick<
     EmbeddedRunAttemptResult,
     "currentAttemptAssistant" | "currentAttemptCompletedAssistant"
@@ -437,6 +438,8 @@ export function resolveSettledToolTerminalContinuation(
     intentionalTermination ||
     parkedCodeModeRun ||
     hasUnsettledToolError ||
+    // The caller needs a fresh skill selection; retain the actionable failure.
+    isSkillReadRecoveryMessage(attempt.lastToolError?.error) ||
     // A denied action must not reopen tools after an empty stop. Settled execution
     // failures retain their existing continuation and text-only summary contracts.
     (attempt.lastToolError?.executionStarted === false &&
@@ -464,7 +467,7 @@ export function resolveSettledToolTerminalContinuation(
     ? `${READ_ONLY_TOOL_CONTINUATION_INSTRUCTION}${resultRequired ? " NO_REPLY is not allowed." : ""}`
     : `${resultRequired ? REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION : SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION}${
         // A tool-free summary of a cut-off turn cannot finish the work, so it must not certify it.
-        isSettledTurnCutOffByOutputLimit(attempt) ? ` ${OUTPUT_LIMIT_FINALIZATION_INSTRUCTION}` : ""
+        isSettledTurnCutOffByLengthLimit(attempt) ? ` ${LENGTH_LIMIT_FINALIZATION_INSTRUCTION}` : ""
       }`;
   return {
     // An earlier failure the turn never recovered from may not block the summary,
@@ -547,7 +550,7 @@ function resolveEmptyResponseRetryInstruction(
   }
 
   if (params.attempt.textToolCallAttempt) {
-    return TEXT_TOOL_CALL_RETRY_INSTRUCTION;
+    return params.attempt.textToolCallName ? TEXT_TOOL_CALL_RETRY_INSTRUCTION : null;
   }
 
   // A tool-use stop with no structured call executed nothing; its text is not an answer.

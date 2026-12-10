@@ -257,6 +257,7 @@ describe("private subagent completion processing receipts", () => {
           frame.event === "chat" &&
           frame.payload?.runId === successorRunId &&
           ["final", "error", "aborted"].includes(String(frame.payload?.state)),
+        signal,
       );
       void terminal.catch(() => undefined);
       try {
@@ -274,7 +275,7 @@ describe("private subagent completion processing receipts", () => {
           terminal,
           "Successor terminated before reaching the real runner's embedded-agent boundary",
         );
-        const final = await withinTest(terminal, signal);
+        const final = await terminal;
         expect(final.payload?.state).toBe("final");
         await withinTest(
           withPluginRuntimeGatewayContextResolver(resolveGatewayContext(), () =>

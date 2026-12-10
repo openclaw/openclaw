@@ -23,18 +23,20 @@ import {
   resolvePluginNpmGenerationProjectDir,
   resolvePluginNpmProjectDir,
 } from "./install-paths.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-reader.js";
 import { inspectPersistedInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-state.js";
 import {
   clearLoadInstalledPluginIndexInstallRecordsCache,
   loadInstalledPluginIndexInstallRecords,
-  loadInstalledPluginIndexInstallRecordsSync,
   readPersistedInstalledPluginIndexInstallRecordsAsync,
   recordPluginInstallInRecords,
   removePluginInstallRecordFromRecords,
   withoutPluginInstallRecords,
+  writePersistedInstalledPluginIndexInstallRecordsWithLease,
 } from "./installed-plugin-index-records.js";
 import { resolveInstalledPluginIndexStorePath } from "./installed-plugin-index-store-path.js";
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
+import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
 import * as metadataWorker from "./plugin-metadata-state-worker.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 import { writeManagedNpmPlugin } from "./test-helpers/managed-npm-plugin.js";
@@ -168,11 +170,17 @@ describe("plugin index install records store", () => {
         installPath: "plugins/npm/@openclaw/plugin-twitch",
       },
     };
-    await seedInstalledPluginIndex(records, {
-      stateDir,
-      candidates: [candidate],
-      now: () => new Date(1777118400000),
-    });
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    expect(loadInstalledPluginIndexInstallRecordsSync({ env }).twitch).toBeUndefined();
+    await withPluginLifecycleLease({ env }, (lease) =>
+      writePersistedInstalledPluginIndexInstallRecordsWithLease(records, {
+        env,
+        lease,
+        candidates: [candidate],
+        now: () => new Date(1777118400000),
+      }),
+    );
+    expect(loadInstalledPluginIndexInstallRecordsSync({ env }).twitch).toEqual(records.twitch);
 
     expect(resolveInstalledPluginIndexStorePath({ stateDir })).toBe(
       path.join(stateDir, "state", "openclaw.sqlite"),
