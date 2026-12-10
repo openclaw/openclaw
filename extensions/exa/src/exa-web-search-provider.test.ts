@@ -90,6 +90,21 @@ it("shares cached answers only with the same resolved credential", async () => {
   ).toEqual(["fixture-exa-a", "fixture-exa-b"]);
 });
 
+it("sends each category and caches it separately from general web search", async () => {
+  respondWith([]);
+  const tool = requireExaTool();
+  const query = "Exa category cache";
+  for (const args of [{ query }, { query, category: "people" }, { query, category: "company" }]) {
+    const result = await tool.execute(args);
+    expect(await tool.execute(args)).toEqual({ ...result, cached: true });
+  }
+
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(requestBody(0)).not.toHaveProperty("category");
+  expect(requestBody(1)).toHaveProperty("category", "people");
+  expect(requestBody(2)).toHaveProperty("category", "company");
+});
+
 it.each(["before", "during"])("preserves cancellation %s transport", async (timing) => {
   const controller = new AbortController();
   const reason = new Error(`Exa canceled ${timing} transport`);
@@ -192,13 +207,19 @@ it("applies scoped auth, endpoint, contents, freshness, and result normalization
 
 it.each([
   ["invalid_contents", { contents: { highlights: { numSentences: 0 } } }],
+  ["invalid_category", { category: "news" }],
+  ["unsupported_date_filter", { category: "people", freshness: "day" }],
+  ["unsupported_date_filter", { category: "company", date_after: "2026-03-01" }],
+  ["unsupported_date_filter", { category: "company", date_before: "2026-03-01" }],
   ["conflicting_time_filters", { freshness: "day", date_after: "2026-03-01" }],
   ["invalid_date", { date_after: "2026-02-31" }],
 ] as const)("returns %s", async (error, args) => {
+  respondWith([]);
   await expect(requireExaTool().execute({ query: "validation", ...args })).resolves.toHaveProperty(
     "error",
     error,
   );
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it.each([
