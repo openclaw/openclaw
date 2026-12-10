@@ -337,7 +337,6 @@ export function sanitizeTriageUpdateFailure(
       (step) =>
         latest.has(step) ||
         (preserveFindings && step.doctorLintFindings !== undefined) ||
-        (format === "artifact" && step.advisory) ||
         // Stored receipt steps no longer carry the producer’s findings array.
         format === "stored",
     ),

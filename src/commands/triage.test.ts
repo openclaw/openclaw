@@ -403,6 +403,56 @@ describe("triageCommand", () => {
     },
   );
 
+  it.each(["rewritten", "symlinked"] as const)(
+    "copies a %s support failure instead of advertising it as the sanitized export",
+    async (kind) => {
+      const runtime = createTriageRuntime();
+      const supportDir = path.join(stateDir, "logs", "support");
+      const saved = await writeTriageUpdateFailure(
+        { result: { ...failedUpdate, runId: "1637005f-77f3-429c-bb3f-56909201eb1b" } },
+        {
+          env: process.env,
+          outputPath: path.join(
+            supportDir,
+            "openclaw-update-failure-1637005f-77f3-429c-bb3f-56909201eb1b.json",
+          ),
+        },
+      );
+      const sanitized = await fs.readFile(saved, "utf8");
+      const updateResult = path.join(
+        supportDir,
+        "openclaw-update-failure-2637005f-77f3-429c-bb3f-56909201eb1b.json",
+      );
+      if (kind === "rewritten") {
+        // Same record and a matching name, but not the bytes the sanitizer writes.
+        await fs.writeFile(updateResult, JSON.stringify(JSON.parse(sanitized), null, 2));
+      } else {
+        const target = path.join(stateDir, "handoff.json");
+        await fs.rename(saved, target);
+        await fs.symlink(target, updateResult);
+      }
+      const before = await fs.readFile(updateResult, "utf8");
+      const existing = new Set(await fs.readdir(supportDir));
+
+      await withTriageTerminal(false, async () => {
+        await triageCommand(runtime, { updateResult, nonInteractive: true, noExport: true });
+      });
+
+      const created = (await fs.readdir(supportDir)).filter(
+        (name) => name.startsWith("openclaw-update-failure-") && !existing.has(name),
+      );
+      expect(created).toHaveLength(1);
+      const copy = path.join(supportDir, created[0] ?? "");
+      expect((await fs.lstat(copy)).isFile()).toBe(true);
+      expect(await fs.readFile(copy, "utf8")).toBe(sanitized);
+      expect(await fs.readFile(updateResult, "utf8")).toBe(before);
+      expect((await fs.lstat(updateResult)).isSymbolicLink()).toBe(kind === "symlinked");
+      const output = runtime.log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain(`--update-result ${copy}`);
+      expect(output).not.toContain(`--update-result ${updateResult}`);
+    },
+  );
+
   it("keeps separate-installation diagnostics without inspecting the host service", async () => {
     const { writeDiagnosticSupportExport } = await vi.importActual<
       typeof import("../logging/diagnostic-support-export.js")
