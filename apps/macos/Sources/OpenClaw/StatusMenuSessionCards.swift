@@ -118,7 +118,7 @@ struct StatusApprovalCard: View {
                 Text(verbatim: warning).font(.caption).foregroundStyle(.orange)
             }
             if let explanation = self.request.explanation {
-                OpenClawApprovalExplanationView(explanation: explanation, isPending: true, font: .caption)
+                OpenClawApprovalExplanationView(explanation: explanation, isPending: true)
             }
 
             HStack(spacing: 8) {

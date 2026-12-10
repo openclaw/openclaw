@@ -264,8 +264,7 @@ extension SettingsProTab {
                         .fixedSize(horizontal: false, vertical: true)
                     OpenClawApprovalExplanationView(
                         explanation: explanation,
-                        isPending: self.appModel.pendingExecApprovalPromptResolvedText == nil,
-                        font: OpenClawType.caption)
+                        isPending: self.appModel.pendingExecApprovalPromptResolvedText == nil)
                 }
                 if let errorText = self.appModel.pendingExecApprovalPromptErrorText {
                     Text(errorText)
