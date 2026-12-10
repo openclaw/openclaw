@@ -117,7 +117,7 @@ whitespace. For example, `SearXNG` selects the existing `searxng` provider.
     Key-free provider. No API key needed. Unofficial HTML-based integration.
   </Card>
   <Card title="Exa" icon="brain" href="/tools/exa-search">
-    Neural + keyword search with content extraction (highlights, text, summaries).
+    Agent-optimized search with query-relevant highlights. The Exa Search API also supports people and company search.
   </Card>
   <Card title="Firecrawl" icon="flame" href="/tools/firecrawl">
     Structured results. Best paired with `firecrawl_search` and `firecrawl_scrape` for deep extraction.
