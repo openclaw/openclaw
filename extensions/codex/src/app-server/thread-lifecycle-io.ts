@@ -64,7 +64,11 @@ import type {
   CodexThreadResumePreparation,
 } from "./thread-lifecycle-types.js";
 import { resolveCodexAppServerModelProvider } from "./thread-model-selection.js";
-import { CodexThreadPolicyHandoffError, refreshCodexThreadPolicy } from "./thread-policy.js";
+import {
+  CodexThreadPolicyHandoffError,
+  fingerprintCodexThreadPolicy,
+  refreshCodexThreadPolicy,
+} from "./thread-policy.js";
 import { buildCodexThreadGenericInstructions, buildThreadStartParams } from "./thread-requests.js";
 import {
   buildRestrictedThreadConfigFingerprint,
@@ -293,17 +297,25 @@ export async function resumeExistingCodexThread(
       withCurrent: params.authority?.withCurrent,
     });
     throwIfAborted();
-    await refreshCodexThreadPolicy({
-      client: params.client,
-      threadId: resumeBinding.threadId,
+    const managedCollaboration =
+      resumeBinding.connectionScope !== "supervision" && params.params.trigger !== "cron";
+    const threadPolicyFingerprint = fingerprintCodexThreadPolicy({
       developerInstructions: resumeParams.developerInstructions,
-      managedCollaboration:
-        resumeBinding.connectionScope !== "supervision" && params.params.trigger !== "cron",
-      timeoutMs: params.appServer.requestTimeoutMs,
-      signal: params.signal,
-      assertCurrent: assertHandoffCurrent,
-      withCurrent: params.authority?.withCurrent,
+      managedCollaboration,
     });
+    // Native history keeps the policy it already holds; only a change needs a handoff.
+    if (resumeBinding.threadPolicyFingerprint !== threadPolicyFingerprint) {
+      await refreshCodexThreadPolicy({
+        client: params.client,
+        threadId: resumeBinding.threadId,
+        developerInstructions: resumeParams.developerInstructions,
+        managedCollaboration,
+        timeoutMs: params.appServer.requestTimeoutMs,
+        signal: params.signal,
+        assertCurrent: assertHandoffCurrent,
+        withCurrent: params.authority?.withCurrent,
+      });
+    }
     policyOutcome = "acknowledged";
     assertHandoffCurrent();
     const resumePatch = {
@@ -311,6 +323,7 @@ export async function resumeExistingCodexThread(
       // Keeping its previous client id disables warm reuse after every restart.
       clientId: params.client.getInstanceId(),
       pendingResumeConfiguration: undefined,
+      threadPolicyFingerprint,
       ...(params.agentWorkspaceDeveloperInstructions !== undefined
         ? { agentWorkspaceDeveloperInstructions: params.agentWorkspaceDeveloperInstructions }
         : {}),
@@ -639,6 +652,11 @@ export async function startFreshCodexThread(
         }
       : {}),
     restrictedThreadConfigFingerprint,
+    // Started threads hold this policy as their initial developer message.
+    threadPolicyFingerprint: fingerprintCodexThreadPolicy({
+      developerInstructions: startParams.developerInstructions,
+      managedCollaboration: params.params.trigger !== "cron",
+    }),
     mcpServersFingerprint: nextMcpServersFingerprint,
     ringZeroConfigFingerprint,
     ringZeroClientInstanceId,

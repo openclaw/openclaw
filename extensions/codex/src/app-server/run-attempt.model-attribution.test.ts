@@ -311,12 +311,13 @@ it("attributes completed models and refreshes their selection on warm reuse", as
     expect(resumes[1]!.params).toMatchObject({
       baseInstructions: expect.not.stringContaining("<execution_policy>"),
     });
+    // The base travels in thread/resume; the unchanged generic policy is not handed off again.
     expect(
       requests.filter(
         ({ method, params: requestParams }) =>
           method === "thread/inject_items" && !isCodexTurnContextHandoff(requestParams),
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
   } finally {
     abort.abort("test cleanup");
     try {

@@ -477,9 +477,7 @@ describe("Codex app inventory across physical process restart", () => {
           .slice(requestBoundary)
           .map(([method]) => method)
           .filter((method) => method.startsWith("thread/")),
-      ).toEqual(
-        lifecycle === "warm" ? [] : ["thread/read", "thread/resume", "thread/inject_items"],
-      );
+      ).toEqual(lifecycle === "warm" ? [] : ["thread/read", "thread/resume"]);
       expect(second.threadId).toBe(first.threadId);
       if (lifecycle === "warm") {
         expect(f.calls.slice(boundary).some((call) => call.method === "thread/resume")).toBe(false);

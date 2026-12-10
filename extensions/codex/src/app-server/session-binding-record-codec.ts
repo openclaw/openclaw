@@ -176,6 +176,8 @@ const threadBindingSchema = z
     nativeToolPolicyRestricted: z.literal(true).optional().catch(undefined),
     // Optional creation-policy attestation; legacy bindings remain readable.
     restrictedThreadConfigFingerprint: optionalNonBlankStringSchema,
+    // Generic policy this thread already holds; legacy bindings get one handoff on resume.
+    threadPolicyFingerprint: optionalNonBlankStringSchema,
     nativeHookRelayGeneration: optionalNonBlankStringSchema,
     appServerRuntimeFingerprint: optionalStringSchema,
     pluginAppsFingerprint: optionalStringSchema,

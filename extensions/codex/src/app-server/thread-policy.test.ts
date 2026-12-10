@@ -8,6 +8,7 @@ import {
 import {
   assertAdoptedCodexThreadResumeAllowed,
   assertReviewedThread,
+  fingerprintCodexThreadPolicy,
   refreshCodexThreadPolicy,
 } from "./thread-policy.js";
 import { buildThreadResumeParams, buildThreadStartParams } from "./thread-requests.js";
@@ -161,6 +162,29 @@ describe("provider review thread", () => {
       expect(() => assertReviewedThread(acknowledgment("reviewed-thread"), replaced)).toThrow(
         "This chat's Codex thread isn't the one the provider reviewed. Reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
       );
+    }
+  });
+});
+
+describe("fingerprintCodexThreadPolicy", () => {
+  it("treats a withdrawn policy or a collaboration change as a new policy", () => {
+    const held = fingerprintCodexThreadPolicy({
+      developerInstructions: "policy A",
+      managedCollaboration: true,
+    });
+    expect(
+      fingerprintCodexThreadPolicy({
+        developerInstructions: "policy A",
+        managedCollaboration: true,
+      }),
+    ).toBe(held);
+    for (const changed of [
+      { developerInstructions: "", managedCollaboration: true },
+      { developerInstructions: undefined, managedCollaboration: true },
+      { developerInstructions: "policy B", managedCollaboration: true },
+      { developerInstructions: "policy A", managedCollaboration: false },
+    ]) {
+      expect(fingerprintCodexThreadPolicy(changed)).not.toBe(held);
     }
   });
 });

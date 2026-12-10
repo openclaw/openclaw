@@ -995,13 +995,11 @@ describe("Codex plugin binding recovery", () => {
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
       "thread/unsubscribe",
       "config/read",
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
     ]);
   });
 
@@ -1129,7 +1127,6 @@ describe("Codex plugin binding recovery", () => {
       "thread/read",
       "thread/resume",
       "app/installed",
-      "thread/inject_items",
     ]);
     expect(threadStarts).toHaveLength(3);
     expect(threadStarts[1]?.config).toMatchObject({
