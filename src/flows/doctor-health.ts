@@ -249,10 +249,9 @@ async function runDoctorHealthFlowWithResult(
           runtime: repairRuntime,
           writeAuthority,
           rehearsalRoot: preCaptureRehearsalRoot,
-          json: options.json,
+          options,
           reportFindings,
           recovery,
-          fullIntegrityCheck: options.fullIntegrityCheck,
         }),
       }),
     );
@@ -364,6 +363,7 @@ async function runDoctorHealthFlowWithResult(
           check: options.fullIntegrityCheck ? "full" : "quick",
           verifiedSnapshots,
           automaticRepair,
+          skipRecoveryBackups: options.skipRecoveryBackups,
           runtime: effectiveRuntime,
           measure,
         });
