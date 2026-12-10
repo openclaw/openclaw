@@ -173,15 +173,9 @@ async function firecrawlEndpointTargetsPrivateNetwork(url: URL): Promise<boolean
     });
     return pinned.addresses.every((address) => isPrivateIpAddress(address));
   } catch (error) {
-    // Distinguish a host that cannot be resolved (empty DNS answer or lookup
-    // rejection such as ENOTFOUND) from one that resolves to a blocked or
-    // non-private address. Swallowing resolution failures previously reported
-    // unresolvable hosts as privateness policy violations (#135333).
-    // SsrFBlockedError is an SSRF result and still falls through to the
-    // caller's policy error for non-private targets.
-    if (error instanceof SsrFBlockedError) {
-      return false;
-    }
+    // With allowPrivateNetwork and no host lists, the resolver only fails when
+    // DNS does (empty answer or a lookup rejection such as ENOTFOUND). Report
+    // that directly instead of as a private-endpoint policy violation.
     throw firecrawlUnresolvableHostError(url.hostname, error);
   }
 }
