@@ -25,6 +25,7 @@ import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { AgentSession, SessionManager, SettingsManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withPreparedSessionCapabilityRead } from "../../subagents/spawn/subagent-session-store.js";
 import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
 import { hasNonzeroUsage, normalizeUsage } from "../../usage.js";
@@ -246,7 +247,7 @@ export async function settleEmbeddedAttemptStream(input: {
         : resolvePromptCacheLifetimeMs({
             model: attempt.model,
             route: { provider: attempt.provider, model: attempt.modelId },
-            branch: sessionManager.getBranch(),
+            readBranch: () => sessionManager[sessionManagerReadTranscriptBranch](),
             retention: input.cache.retention,
             promptCacheTtl: input.cache.promptCacheTtl,
           });

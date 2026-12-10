@@ -406,6 +406,11 @@ describe("executeSlashCommand directives", () => {
       "usage",
     );
     expect(warm.content?.split("\n").at(-1)).toMatch(/^Prompt cache: warm for \*\*4:3[01]\*\*$/);
+    const long = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() + 12 * 3_600_000 - 500 }),
+      "usage",
+    );
+    expect(long.content?.split("\n").at(-1)).toBe("Prompt cache: warm for **12:00:00**");
     const expired = await runCommand(
       mockSession({ ...base, promptCacheExpiresAt: Date.now() - 1 }),
       "usage",

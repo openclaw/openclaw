@@ -156,12 +156,13 @@ export function ContextNotice(props: ContextNoticeProps) {
                 const remaining = () => formatCountdown(expiresAt(), readVisibleTime(1_000));
                 return (
                   <span
-                    class="context-usage__cache"
+                    class="context-usage__cache agent-chat__goal-elapsed"
+                    style="display:inline-flex;align-items:center;gap:3px"
                     role="timer"
                     aria-label={t("chat.composer.contextUsage.cacheWarmFor", { time: remaining() })}
                     title={t("chat.composer.contextUsage.cacheWarmHint")}
                   >
-                    <Icon name="clock" />
+                    <Icon name="clock" style="width:12px;height:12px" />
                     {remaining()}
                   </span>
                 );

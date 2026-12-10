@@ -865,6 +865,11 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if (row.slot === "ping" && !("pending" in row)) {
+          expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheExpiresAt).toBe(
+            replyTs + 28 * 60_000 + 1_000 + 30 * 60_000,
+          );
+        }
         if (foregroundPath) {
           const other = { ...target, storePath: fixtureState.statePath("alternate.sqlite") };
           await upsertSessionEntryCore(other, { sessionId: target.sessionId, updatedAt: replyTs });

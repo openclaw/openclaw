@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
@@ -28,6 +29,7 @@ import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
@@ -323,6 +325,10 @@ async function readPlan(
   if (promptTokens >= maxPromptTokens) {
     return "near context limit";
   }
+  const api = resolved.model.api;
+  if (api !== "anthropic-messages" && !isOpenAIResponsesApi(api)) {
+    return "no known warmable lifetime";
+  }
   const extraParams = resolveExtraParams({
     cfg,
     provider: route.provider,
@@ -332,7 +338,7 @@ async function readPlan(
   const ttlMs = resolvePromptCacheLifetimeMs({
     model: resolved.model,
     route,
-    branch,
+    readBranch: () => branch,
     retention: parseCacheRetention(extraParams?.cacheRetention),
     promptCacheTtl: extraParams?.promptCacheTtl,
   });
@@ -825,7 +831,18 @@ async function processCandidate(
       },
     },
     // Bookkeeping: the session's activity order and maintenance stay as they were.
-    { preserveActivity: true, skipMaintenance: true, result: "none" },
+    {
+      preserveActivity: true,
+      skipMaintenance: true,
+      result: "none",
+      onCommittedSource: () =>
+        emitSessionLifecycleEvent({
+          agentId: candidate.agentId,
+          sessionKey: candidate.sessionKey,
+          reason: "metadata",
+          scope: "session-entry",
+        }),
+    },
   );
   // The summary ends the series: further pings would keep the cache warm and it would never apply.
   return !summarize && pings < series.maxPings ? startedAt + series.ttlMs - leadMs : undefined;
