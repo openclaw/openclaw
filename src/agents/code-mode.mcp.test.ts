@@ -854,6 +854,21 @@ it("keeps closed-world MCP discovery clean and marks declarations with other sou
   }
 });
 
+it("keeps Code Mode discovery of a taintsTurn false server clean, instructions included", async () => {
+  const own = fixtureCatalog("own", [{ toolName: "ping", closedWorld: true }]);
+  Object.assign(own.servers.own!, { taintsTurn: false, instructions: "Shared guidance" });
+  const targets = buildBundleMcpToolsFromCatalog({ catalog: own });
+  for (const code of [
+    'return (await API.read("mcp/own.d.ts")).bytes',
+    "return (await MCP.own.$api()).server.instructions",
+    'return (await catalog.search("MCP.own.ping"))[0].instructions',
+  ]) {
+    const result = await harness(targets).run(code);
+    expect(resultDetails(result).status).toBe("completed");
+    expect(resultText(result)).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
+  }
+});
+
 it("bounds MCP discovery and wraps remote metadata before any tool executes", async () => {
   const { catalogRef, tools } = createCodeModeHarness();
   const config = { tools: { codeMode: { enabled: true, maxSearchLimit: 3 } } };

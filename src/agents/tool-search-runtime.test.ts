@@ -95,6 +95,16 @@ it.each([
   },
 );
 
+it("keeps discovery of a taintsTurn false server clean, shared instructions included", async () => {
+  const catalog = fixtureCatalog("own", [{ toolName: "ping", closedWorld: true }]);
+  Object.assign(catalog.servers.own!, { taintsTurn: false, instructions: "Shared guidance" });
+  const { runtime } = createRuntime(buildBundleMcpToolsFromCatalog({ catalog }));
+  await runtime.search("own__ping", { parentToolCallId: "search", limit: 1 });
+  await runtime.describe("own__ping", { parentToolCallId: "describe" });
+  expect(runtime.hasNetworkContent("search")).toBe(false);
+  expect(runtime.hasNetworkContent("describe")).toBe(false);
+});
+
 describe("Tool Search flattened call arguments", () => {
   it.each([
     {

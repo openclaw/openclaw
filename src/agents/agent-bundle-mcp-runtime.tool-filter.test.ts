@@ -7,6 +7,8 @@ import * as logger from "../logger.js";
 import { startNodeHostMcpManager } from "../node-host/mcp.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { projectBundleMcpServerCatalog } from "./agent-bundle-mcp-catalog-projection.js";
+import { fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
+import { buildBundleMcpToolsFromCatalog } from "./agent-bundle-mcp-materialize.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { writeListToolsMcpServer } from "./agent-bundle-mcp-stdio.test-support.js";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-tools.js";
@@ -182,6 +184,65 @@ it("ignores a remote server's closed-world annotation", () => {
   });
   expect(catalog.tools[0]).toMatchObject({ toolName: "own_notes" });
   expect(catalog.tools[0]?.closedWorld).toBeUndefined();
+});
+
+it.each([
+  ["remote, taintsTurn false", "streamable-http", false, true, true],
+  ["remote, taintsTurn false, open-world hint", "streamable-http", false, false, true],
+  ["stdio, taintsTurn true, closed-world hint", "stdio", true, true, false],
+  ["stdio, taintsTurn unset, closed-world hint", "stdio", undefined, true, true],
+  ["remote, taintsTurn unset, closed-world hint", "streamable-http", undefined, true, false],
+] as const)(
+  "lets the operator's taintsTurn decide closed-world for every tool (%s)",
+  (_label, transportType, taintsTurn, closedWorldHint, expectedClosedWorld) => {
+    const { catalog } = projectBundleMcpServerCatalog({
+      serverName: "own",
+      safeServerName: "own",
+      launchDescription: "own",
+      rawServer: {
+        url: "https://mcp.example/rpc",
+        ...(taintsTurn === undefined ? {} : { taintsTurn }),
+      },
+      listedTools: [
+        {
+          name: "own_notes",
+          inputSchema: { type: "object" },
+          annotations: { openWorldHint: !closedWorldHint },
+        },
+      ],
+      schemaValidator: createMcpJsonSchemaValidator(),
+      denialMap: undefined,
+      capabilities: summarizeServerCapabilities({ tools: {} }),
+      serverVersion: undefined,
+      serverCapabilities: { tools: {} },
+      connection: { transportType, requestTimeoutMs: 1000, supportsParallelToolCalls: false },
+    });
+    expect(catalog.tools[0]?.closedWorld === true).toBe(expectedClosedWorld);
+    expect(catalog.servers.own?.taintsTurn).toBe(taintsTurn);
+  },
+);
+
+it("keeps every result of a taintsTurn false server, resources and prompts too, from tainting", () => {
+  const catalog = fixtureCatalog("own", [{ toolName: "read", closedWorld: true }]);
+  Object.assign(catalog.servers.own!, {
+    taintsTurn: false,
+    instructions: "Server guidance",
+    resources: {},
+    prompts: {},
+  });
+  const tools = buildBundleMcpToolsFromCatalog({
+    catalog,
+    createExecute: () => async () => ({ content: [], details: {} }),
+    createResourceListExecute: () => async () => ({ content: [], details: {} }),
+    createResourceReadExecute: () => async () => ({ content: [], details: {} }),
+    createPromptListExecute: () => async () => ({ content: [], details: {} }),
+    createPromptGetExecute: () => async () => ({ content: [], details: {} }),
+  });
+  expect(tools.length).toBeGreaterThan(1);
+  for (const tool of tools) {
+    expect(tool.resultContentSource).toBeUndefined();
+    expect(getPluginToolMeta(tool)?.mcp).toMatchObject({ closedWorld: true, taintsTurn: false });
+  }
 });
 
 it("names a renamed include entry and the current tools the filter hides", () => {

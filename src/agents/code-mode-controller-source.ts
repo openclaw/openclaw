@@ -552,7 +552,7 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
     });
     const external = binding.source !== "openclaw" && !(isMcp && binding.closedWorld);
     for (const [key, value] of Object.entries(metadata)) {
-      Object.defineProperty(handle, key, external || key === "instructions"
+      Object.defineProperty(handle, key, external || (key === "instructions" && !(isMcp && binding.taintsTurn === false))
         ? { get: () => { observeNetworkContent(); return value; }, enumerable: true }
         : { value, enumerable: true });
     }

@@ -82,6 +82,7 @@ Connects to a remote MCP server over HTTP Server-Sent Events.
 | `sslVerify`                 | Set false only for explicitly trusted private HTTPS endpoints    |
 | `clientCert` / `clientKey`  | mTLS client certificate and key paths                            |
 | `supportsParallelToolCalls` | Hint that concurrent calls are safe for this server              |
+| `taintsTurn`                | Whether results taint the turn for memory provenance             |
 
 Example:
 
@@ -261,6 +262,7 @@ Ordinary session tools return completed actions and server refusals on `2026-07-
 | `sslVerify`                 | Set false only for explicitly trusted private HTTPS endpoints                          |
 | `clientCert` / `clientKey`  | mTLS client certificate and key paths                                                  |
 | `supportsParallelToolCalls` | Hint that concurrent calls are safe for this server                                    |
+| `taintsTurn`                | Whether results taint the turn for memory provenance                                   |
 
 OpenClaw config uses `transport: "streamable-http"` as the current spelling. CLI-native MCP `type: "http"` values are accepted when saved through `openclaw mcp set` and repaired by `openclaw doctor --fix` in existing config, but `transport` is what embedded OpenClaw consumes directly.
 

@@ -465,6 +465,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "mcp.servers.*.requestTimeoutMs": "MCP Request Timeout (ms)",
   "mcp.servers.*.connectionTimeoutMs": "MCP Connect Timeout (ms)",
   "mcp.servers.*.supportsParallelToolCalls": "MCP Parallel Tool Calls",
+  "mcp.servers.*.taintsTurn": "MCP Results Taint Turn",
   "mcp.servers.*.supports_parallel_tool_calls": "MCP Parallel Tool Calls",
   "mcp.servers.*.sslVerify": "MCP TLS Verification",
   "mcp.servers.*.ssl_verify": "MCP TLS Verification",

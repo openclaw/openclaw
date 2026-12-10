@@ -69,6 +69,12 @@ requires [`uv`/`uvx`](https://docs.astral.sh/uv/getting-started/installation/).
 - `mcp.servers.<name>.connectionTimeoutMs`: per-server connection timeout in milliseconds.
 - `mcp.servers.<name>.supportsParallelToolCalls`: optional concurrency hint for
   adapters that can choose whether to issue parallel MCP tool calls.
+- `mcp.servers.<name>.taintsTurn`: whether this server's results taint the turn for
+  [memory provenance](/concepts/memory-provenance). Unset keeps the default (every
+  result taints, except a stdio server's `openWorldHint: false` tools). `false`
+  keeps every result, resource, prompt and discovery entry of this server from
+  tainting, on any transport; set it only for a server that cannot relay content
+  others wrote. `true` taints every result.
 - `mcp.servers.<name>.auth`: set `"oauth"` for HTTP MCP servers that require
   OAuth. Run `openclaw mcp login <name>` to store tokens under OpenClaw state.
 - `mcp.servers.<name>.oauth`: optional OAuth scope, redirect URL, and client

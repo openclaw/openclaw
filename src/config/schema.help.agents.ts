@@ -222,6 +222,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Named MCP server definitions. OpenClaw stores them in its own config and runtime adapters decide which transports are supported at execution time.",
   "mcp.servers.*.codex":
     "OpenClaw projection metadata for Codex app-server threads only. It does not affect ACP sessions or generic Codex harness config. Omit this block to keep the server available to every Codex app-server agent with Codex's default MCP approval behavior.",
+  "mcp.servers.*.taintsTurn":
+    "Whether this server's results taint the turn for memory provenance. Unset keeps the default: every result taints, except a stdio server's tools that declare openWorldHint: false. false: no tool, resource, prompt, instructions, or discovery metadata from this server taints the turn, whatever its transport or annotations; set it only when the server cannot relay content that others wrote. true: every result taints, including closed-world stdio tools.",
   "mcp.servers.*.toolFilter":
     "Per-server MCP tool selection. Use include to expose only selected MCP tool names, or exclude to hide selected MCP tool names. Entries accept exact names and simple '*' globs.",
   "mcp.servers.*.toolFilter.include":

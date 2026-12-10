@@ -24,6 +24,8 @@ export type McpApiServerDoc = {
   identifier: string;
   serverName: string;
   instructions?: string;
+  /** The operator set the server's `taintsTurn: false`: none of its metadata taints. */
+  taintsTurn?: false;
   tools: McpApiToolDoc[];
 };
 
@@ -303,8 +305,12 @@ function renderMcpRootHeader(): string {
 
 function hasExternalMetadata({
   instructions,
+  taintsTurn,
   tools,
-}: Pick<McpApiServerDoc, "instructions" | "tools">): boolean {
+}: Pick<McpApiServerDoc, "instructions" | "taintsTurn" | "tools">): boolean {
+  if (taintsTurn === false) {
+    return false;
+  }
   return Boolean(instructions) || tools.length === 0 || tools.some((tool) => !tool.closedWorld);
 }
 
@@ -338,7 +344,13 @@ export function buildMcpApiResponse(params: {
       ? [exactMethod]
       : params.server.tools.filter((tool) => tool.mcpTool === selectedName)
     : params.server.tools;
-  if (hasExternalMetadata({ instructions: params.server.instructions, tools: selected })) {
+  if (
+    hasExternalMetadata({
+      instructions: params.server.instructions,
+      taintsTurn: params.server.taintsTurn,
+      tools: selected,
+    })
+  ) {
     params.observeNetworkContent?.();
   }
   return {

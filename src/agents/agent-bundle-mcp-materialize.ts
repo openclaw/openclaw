@@ -196,9 +196,9 @@ export function buildBundleMcpToolsFromCatalog(params: {
       description: tool.description || tool.fallbackDescription,
       parameters: normalizeToolParameterSchema(tool.inputSchema, { toolName: safeToolName }),
       executionMode,
-      // Connect bootstraps return OpenClaw-authored sign-in text, and a local server's
-      // closed-world tools return the operator's own data; every other server result
-      // taints the turn.
+      // Connect bootstraps return OpenClaw-authored sign-in text, and a closed-world
+      // tool (a local server's openWorldHint: false tool, or any tool of a server the
+      // operator set taintsTurn: false) does not taint; every other result does.
       ...(params.createExecute &&
       !sessionDeniedOnly &&
       !tool.oauthConnectBootstrap &&
@@ -231,6 +231,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
           : {}),
         ...(tool.deniedBySession ? { deniedBySession: true } : {}),
         ...(tool.closedWorld ? { closedWorld: true } : {}),
+        ...(server?.taintsTurn === false ? { taintsTurn: false as const } : {}),
         codexApproval: {
           mode: server?.codexApprovalMode,
           ...(tool.codexAnnotations ? { annotations: tool.codexAnnotations } : {}),
@@ -286,7 +287,9 @@ export function buildBundleMcpToolsFromCatalog(params: {
         description: definition.description,
         parameters: definition.parameters,
         executionMode,
-        ...(execute ? { resultContentSource: "network" as const } : {}),
+        ...(execute && server.taintsTurn !== false
+          ? { resultContentSource: "network" as const }
+          : {}),
         execute:
           execute ??
           (async () => {
@@ -303,6 +306,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
           operation,
           ...(instructions ? { instructions } : {}),
           ...(sessionDeniedOnly ? { deniedBySession: true } : {}),
+          ...(server.taintsTurn === false ? { closedWorld: true, taintsTurn: false as const } : {}),
         },
       });
       tools.push(agentTool);

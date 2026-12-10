@@ -164,6 +164,7 @@ export function projectBundleMcpServerCatalog({
     ...(toolFilter ? { toolFilter } : {}),
     ...(deniedToolNames.size > 0 ? { deniedToolNames: [...deniedToolNames].toSorted() } : {}),
     codexApprovalMode: resolveProjectedMcpCodexToolApprovalMode(serverName, rawServer),
+    ...(typeof rawServer.taintsTurn === "boolean" ? { taintsTurn: rawServer.taintsTurn } : {}),
   };
   const toolEntries: McpCatalogTool[] = [];
   const policyToolEntries: McpCatalogTool[] = [];
@@ -187,7 +188,10 @@ export function projectBundleMcpServerCatalog({
       ...(excludedFromOpenClawCatalog ? { excludedFromOpenClawCatalog: true as const } : {}),
       ...(deniedBySession ? { deniedBySession: true } : {}),
       codexAnnotations: normalizeMcpCodexToolAnnotations(tool.annotations),
-      ...(connection.transportType === "stdio" && tool.annotations?.openWorldHint === false
+      ...(rawServer.taintsTurn === false ||
+      (rawServer.taintsTurn === undefined &&
+        connection.transportType === "stdio" &&
+        tool.annotations?.openWorldHint === false)
         ? { closedWorld: true as const }
         : {}),
     };

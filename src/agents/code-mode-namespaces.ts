@@ -99,6 +99,8 @@ type CodeModeMcpCatalogBinding = {
   path: string[];
   apiPath: string;
   closedWorld: boolean;
+  /** The operator set the server's `taintsTurn: false`: its instructions do not taint. */
+  taintsTurn?: false;
 };
 
 export type CodeModeNamespaceRuntime = {
@@ -314,6 +316,7 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
           identifier: serverIdentifier,
           serverName: mcp.serverName,
           ...(mcp.instructions ? { instructions: mcp.instructions } : {}),
+          ...(mcp.taintsTurn === false ? { taintsTurn: false as const } : {}),
           tools: [],
         },
       };
@@ -340,6 +343,7 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       path: [serverIdentifier, ...path],
       apiPath: `mcp/${serverIdentifier}.d.ts`,
       closedWorld: mcp.closedWorld === true,
+      ...(mcp.taintsTurn === false ? { taintsTurn: false as const } : {}),
     });
     const catalogId = entry.id.trim();
     const toolName = entry.name.trim();

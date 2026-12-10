@@ -195,6 +195,9 @@ function sanitizeToolCallIdPart(value: string): string {
 }
 
 function entryTaintsDiscovery(entry: ToolSearchCatalogEntry): boolean {
+  if (entry.source === "mcp" && entry.mcp?.taintsTurn === false) {
+    return false;
+  }
   if (entry.source === "mcp" && entry.mcp?.closedWorld) {
     return Boolean(entry.mcp.instructions);
   }
