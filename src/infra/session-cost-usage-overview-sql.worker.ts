@@ -15,6 +15,7 @@ import {
   hasSessionUsageTables,
   SESSION_NODE_USAGE_FACT_FIELDS,
   sessionNodeUsageFactsQuery,
+  type UsageTablesDatabase,
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
@@ -34,7 +35,6 @@ import {
   readSessionUsageGroupedRowsInDatabase,
   type SessionUsageGroupedRows,
   type SessionUsageSourceSelection,
-  type UsageTablesDatabase,
 } from "./session-cost-usage-partitions.worker.js";
 import { createUsageOverviewFold } from "./session-cost-usage-quarters-fold.js";
 import {
@@ -528,7 +528,9 @@ function readUsageOverviewSqlInDatabase(
       ? sql`0`
       : evenDays
         ? engineLeast(db, [
+            /* kysely-allow-raw: day index of a bound timestamp, a number by construction. */
             sql<number>`CAST((${column} - ${dayStarts[0]}) / ${dayStep} AS INTEGER)`,
+            /* kysely-allow-raw: the last day index, a bound number. */
             sql<number>`${dayStarts.length - 1}`,
           ])
         : sql`CASE ${sql.join(
@@ -736,7 +738,7 @@ filt AS MATERIALIZED (
 -- they count and the refresh recounts them. State 2: no such rows yet, nothing to count.
 pop AS MATERIALIZED (
   SELECT a.row_id, w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
-    CASE WHEN s.source_id IS NULL OR NOT ${countedRules("s")} THEN 2
+    CASE WHEN s.source_id IS NULL OR NOT ${COUNTED_RULES} THEN 2
       WHEN s.checkpoint_generation IS NOT rw.generation THEN 1
       WHEN w.transcript_updated_at > coalesce(s.scanned_at, 0) AND s.applied_seq <
         (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
@@ -751,7 +753,7 @@ pop AS MATERIALIZED (
   FROM kmem k JOIN session_usage_sources s ON s.source_id = k.source_id
   UNION ALL
   SELECT f.row_id, NULL, f.mtime_ms, s.source_id,
-    CASE WHEN s.source_id IS NULL OR NOT ${countedRules("s")} THEN 2 ELSE 0 END,
+    CASE WHEN s.source_id IS NULL OR NOT ${COUNTED_RULES} THEN 2 ELSE 0 END,
     coalesce(s.scanned_at, 0), f.file_idx
   FROM fmem f LEFT JOIN session_usage_sources s ON s.rollup_key = f.rollup_key
 ),
@@ -838,7 +840,7 @@ tq AS MATERIALIZED (
       ? sql`SELECT DISTINCT source_id FROM pop WHERE state < 2 AND source_id IS NOT NULL`
       : sql`SELECT r.source_id FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q WHERE ${quarterRange}) r
     JOIN session_usage_sources s ON s.source_id = r.source_id
-    WHERE ${countedRules("s")}
+    WHERE ${COUNTED_RULES}
       AND coalesce(s.session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal}), 0) = 0
       AND s.rollup_key NOT IN ${sqliteStringSet(coveredFiles)}`
   }) r CROSS JOIN session_usage_tools t ON t.source_id = r.source_id
@@ -1047,7 +1049,7 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
     sql`SELECT s.source_id FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q
         WHERE ${quarterRange}) r
       JOIN session_usage_sources s ON s.source_id = r.source_id
-      WHERE NOT ${countedRules("s")}
+      WHERE NOT ${COUNTED_RULES}
         OR s.session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal})
         OR s.rollup_key IN ${sqliteStringSet(coveredFiles)}`,
   ).map((row) => row.source_id);
@@ -1074,15 +1076,12 @@ function runStatement<T>(db: EngineConnection, query: RawBuilder<T>): T[] {
 }
 
 /**
- * Whether a source's rows follow this build's counting rules: its facts carry a read
- * version, or the append write-through created it (`applied_seq` without facts yet). Rows
- * of other rules are rebuilt by the refresh, never summed.
+ * Whether source `s` follows this build's counting rules: its facts carry a read version, or
+ * the append write-through created it (`applied_seq` without facts yet). Rows of other rules
+ * are rebuilt by the refresh, never summed.
  */
-function countedRules(source: string) {
-  const ref = sql.ref(source);
-  return sql`((${ref}.rollup_facts IS NULL AND ${ref}.applied_seq IS NOT NULL)
-    OR coalesce(substr(${ref}.rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length}) IN (${sql.join(USAGE_COST_ROLLUP_FACTS_PREFIXES)}), 0))`;
-}
+const COUNTED_RULES = sql`((s.rollup_facts IS NULL AND s.applied_seq IS NOT NULL)
+  OR coalesce(substr(s.rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length}) IN (${sql.join(USAGE_COST_ROLLUP_FACTS_PREFIXES)}), 0))`;
 
 /**
  * Sources of deleted sessions with usage in the range, with their stored creator and privacy:
@@ -1121,7 +1120,7 @@ export function readKeptUsageSourcesInDatabase(
       FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q
         WHERE q.quarter_time > ${range.startMs - QUARTER_MS} AND q.quarter_time <= ${range.endMs}) r
       JOIN session_usage_sources s ON s.source_id = r.source_id
-      WHERE s.session_id IS NOT NULL AND s.rollup_key LIKE 'sqlite:%' AND ${countedRules("s")}
+      WHERE s.session_id IS NOT NULL AND s.rollup_key LIKE 'sqlite:%' AND ${COUNTED_RULES}
         AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id)`,
   ).filter((source) => {
     const marker = parseSqliteSessionFileMarker(source.rollup_key);

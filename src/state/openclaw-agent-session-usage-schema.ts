@@ -1,3 +1,4 @@
+import type { Generated } from "kysely";
 import { sql } from "kysely";
 import {
   getNodeSqliteKysely,
@@ -47,6 +48,7 @@ export const SESSION_NODE_USAGE_FACT_FIELDS = [
  * stores it, so the overview reads it without the entry; a reader must use this exact text.
  */
 const SESSION_NODE_USAGE_FACTS_SQL = `CASE WHEN json_valid(entry_json) AND json_type(entry_json, '$.sessionId') = 'text' AND json_type(entry_json, '$.updatedAt') IN ('integer', 'real') AND entry_json ->> '$.sessionId' = current_session_id AND entry_json ->> '$.updatedAt' = updated_at THEN json_array(${SESSION_NODE_USAGE_FACT_FIELDS.map((field) => `entry_json -> '$.${field}'`).join(", ")}) END`;
+const SESSION_NODE_USAGE_FACTS = sql.raw(SESSION_NODE_USAGE_FACTS_SQL); // kysely-allow-raw: schema constant
 
 /** The entry record of one `SESSION_NODE_USAGE_FACTS_SQL` value, before canonical admission. */
 export function decodeSessionNodeUsageFacts(
@@ -72,9 +74,11 @@ export function sessionNodeUsageFactsQuery(sessionIds: "history" | readonly stri
     sessionIds === "history"
       ? sql`json_type(facts, ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("usageFamilySessionIds")}]`}) = 'array'`
       : sql`facts ->> ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("sessionId")}]`} IN ${sqliteStringSet(sessionIds)}`;
-  /* kysely-allow-raw: the indexed facts expression is a schema constant. */
-  return sql<{ session_key: string; facts: string }>`SELECT session_key, facts
-    FROM (SELECT session_key, ${sql.raw(SESSION_NODE_USAGE_FACTS_SQL)} AS facts FROM session_nodes)
+  return /* kysely-allow-raw: the indexed facts expression is a schema constant. */ sql<{
+    session_key: string;
+    facts: string;
+  }>`SELECT session_key, facts
+    FROM (SELECT session_key, ${SESSION_NODE_USAGE_FACTS} AS facts FROM session_nodes)
     WHERE ${where}`;
 }
 
@@ -207,8 +211,7 @@ export function readSessionUsageIndexInputs(db: EngineConnection): void {
     return;
   }
   const kysely = getNodeSqliteKysely<DB>(db);
-  /* kysely-allow-raw: the indexed facts expression is a schema constant. */
-  const facts = sql`(SELECT count(${sql.raw(SESSION_NODE_USAGE_FACTS_SQL)}) FROM session_nodes)`;
+  const facts = sql`(SELECT count(${SESSION_NODE_USAGE_FACTS}) FROM session_nodes)`;
   executeSqliteQuerySync(db, kysely.selectFrom(facts.as("q")).selectAll());
 }
 
@@ -261,6 +264,32 @@ export type SessionUsageSourceFacts = {
   private: 0 | 1;
   family_key: string;
 };
+
+type Owned<T> = T & { source_id: number };
+/** First-use SQLite tables outside the generated agent schema (`ensureSessionUsageTables`). */
+export type UsageTablesDatabase = Pick<DB, "cache_entries"> & {
+  session_usage_sources: {
+    source_id: Generated<number>;
+    rollup_key: string;
+    pricing_fingerprint: string;
+    rollup_updated_at: number;
+    rollup_facts: string | null;
+  } & SourceFactColumns;
+  session_usage_quarters: Owned<SessionUsageRows["quarters"][number]>;
+  session_usage_models: Owned<SessionUsageRows["models"][number]>;
+  session_usage_tools: Owned<SessionUsageRows["tools"][number]>;
+};
+/** Fact columns (`ensureSessionUsageTables`). This build's writer sets the rollup facts with
+ * every row write and the session facts once, from the session's entry. */
+type SourceFactColumns = {
+  facts_updated_at: number | null;
+  session_id: string | null;
+  checkpoint_mtime_ms: number | null;
+  checkpoint_generation: string | null;
+  applied_seq: number | null;
+  timed: number | null;
+  scanned_at: number | null;
+} & { [Column in keyof SessionUsageSourceFacts]: SessionUsageSourceFacts[Column] | null };
 
 type SourceFactsDatabase = Pick<DB, "session_windows"> & {
   session_usage_sources: Partial<SessionUsageSourceFacts> & { session_id: string | null };

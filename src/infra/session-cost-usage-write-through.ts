@@ -13,6 +13,7 @@ import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   hasSessionUsageTables,
   type SessionUsageSourceFacts,
+  type UsageTablesDatabase,
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { engineGreatest, engineLeast } from "./database-engine/scalar.js";
@@ -22,7 +23,6 @@ import {
   prepareSqliteQuerySync,
 } from "./kysely-sync.js";
 import { quarterUsageBucket } from "./session-cost-usage-partitions.js";
-import type { UsageTablesDatabase } from "./session-cost-usage-partitions.worker.js";
 import {
   needsUsageCostEstimate,
   usageCostEstimateUsesPricing,

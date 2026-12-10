@@ -1,6 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ExpressionBuilder, Generated } from "kysely";
+import type { ExpressionBuilder } from "kysely";
 import { sql } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
@@ -8,7 +8,7 @@ import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   ensureSessionUsageTables,
   hasSessionUsageTables,
-  type SessionUsageSourceFacts,
+  type UsageTablesDatabase,
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
@@ -49,31 +49,6 @@ import { repairTranscriptUsageTailInTransaction } from "./session-cost-usage-wri
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
-type Owned<T> = T & { source_id: number };
-/** First-use SQLite tables outside the generated agent schema (`ensureSessionUsageTables`). */
-export type UsageTablesDatabase = CacheDatabase & {
-  session_usage_sources: {
-    source_id: Generated<number>;
-    rollup_key: string;
-    pricing_fingerprint: string;
-    rollup_updated_at: number;
-    rollup_facts: string | null;
-  } & SourceFactColumns;
-  session_usage_quarters: Owned<SessionUsageRows["quarters"][number]>;
-  session_usage_models: Owned<SessionUsageRows["models"][number]>;
-  session_usage_tools: Owned<SessionUsageRows["tools"][number]>;
-};
-/** Fact columns (`ensureSessionUsageTables`). This build's writer sets the rollup facts with
- * every row write and the session facts once, from the session's entry. */
-type SourceFactColumns = {
-  facts_updated_at: number | null;
-  session_id: string | null;
-  checkpoint_mtime_ms: number | null;
-  checkpoint_generation: string | null;
-  applied_seq: number | null;
-  timed: number | null;
-  scanned_at: number | null;
-} & { [Column in keyof SessionUsageSourceFacts]: SessionUsageSourceFacts[Column] | null };
 
 /** Rollup fact columns of one source row; a SQLite transcript key names its session. */
 function sourceFactColumns(rollupKey: string, facts: string | null, updatedAt: number) {
