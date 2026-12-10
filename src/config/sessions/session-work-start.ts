@@ -1,3 +1,4 @@
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   assertProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
@@ -6,6 +7,7 @@ import {
   resolveIncognitoSessionExpiresAt,
   isIncognitoSessionKey,
 } from "../../shared/incognito-session-key.js";
+import { isRecoverableOrphanedTemplateInitialization } from "./template-initialization-state.js";
 import type { InternalSessionEntry } from "./types.js";
 
 type SessionWorkStartEntry = Pick<
@@ -105,11 +107,17 @@ export function resolveSessionWorkStartBlock(
     );
   }
   if (entry?.initializationPending === true) {
-    return new SessionWorkStartError(
-      "initialization_pending",
-      `Session "${sessionKey}" is still initializing. Retry after initialization completes.`,
-      true,
-    );
+    // A pending row with no continuation and no live Add owner is residue from a
+    // previous process. Work proceeds and the session owner clears it; blocking
+    // here would keep the conversation dead forever.
+    const agentId = parseAgentSessionKey(sessionKey)?.agentId;
+    if (!agentId || !isRecoverableOrphanedTemplateInitialization(entry, agentId)) {
+      return new SessionWorkStartError(
+        "initialization_pending",
+        `Session "${sessionKey}" is still initializing. Retry after initialization completes.`,
+        true,
+      );
+    }
   }
   if (entry?.providerReview && !options?.purpose) {
     try {

@@ -3,11 +3,20 @@ import { resolveAgentMainSessionKey } from "./main-session.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { SessionWorkStartError } from "./session-work-start.js";
+import { recoverOrphanedAgentInitializationInWorker } from "./template-initialization-recovery.js";
+import { isRecoverableOrphanedTemplateInitialization } from "./template-initialization-state.js";
 import type { InternalSessionEntry } from "./types.js";
 
 /** The canonical Template admission, not an arbitrary session, owns agent readiness. */
-export function assertAgentInitializationComplete(entry: InternalSessionEntry | undefined): void {
-  if (entry?.initializationPending && entry.templateInitialization) {
+export function assertAgentInitializationComplete(
+  entry: InternalSessionEntry | undefined,
+  agentId?: string,
+): void {
+  if (
+    entry?.initializationPending &&
+    entry.templateInitialization &&
+    !(agentId && isRecoverableOrphanedTemplateInitialization(entry, agentId))
+  ) {
     throw new SessionWorkStartError(
       "initialization_pending",
       "This agent's Template setup is still initializing. Retry setup before starting a conversation.",
@@ -31,5 +40,12 @@ export async function assertAgentInitializationCompleteInWorker(
     assertCurrent,
   );
   assertCurrent();
-  assertAgentInitializationComplete(entry);
+  // A pending row from a previous Gateway process has no continuation left. The
+  // recovery clears it under the same writer custody, then admission continues.
+  const recovered =
+    entry && isRecoverableOrphanedTemplateInitialization(entry, agentId)
+      ? await recoverOrphanedAgentInitializationInWorker(cfg, agentId, assertCurrent)
+      : entry;
+  assertCurrent();
+  assertAgentInitializationComplete(recovered ?? entry, agentId);
 }

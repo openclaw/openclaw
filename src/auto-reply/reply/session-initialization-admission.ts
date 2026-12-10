@@ -71,7 +71,7 @@ export async function loadReplySessionInitializationForAttempt(
     includeLifecycle: true,
     assertCurrent: () => params.signal?.throwIfAborted(),
   });
-  assertAgentInitializationComplete(snapshot.readEntry(mainSessionKey));
+  assertAgentInitializationComplete(snapshot.readEntry(mainSessionKey), attemptContext.agentId);
   return snapshot;
 }
 

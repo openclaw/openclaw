@@ -166,6 +166,35 @@ it("prepares Template chat without a canned assistant greeting or model run", as
   });
 });
 
+it("settles a failed pending Template admission without inventing a continuation", async () => {
+  await withOpenClawTestState({ label: "template-pending-settlement" }, async () => {
+    const prospective: OpenClawConfig = {
+      ...cfg,
+      agents: { entries: { main: {}, scout: {} } },
+    };
+    const receipt = await completeAgentOnboarding(invocation(), "scout", {
+      config: prospective,
+      initializationPending: true,
+      templateInitialization: {
+        source: { packageName: "@fixture/template", version: "1.0.0" },
+        agentConfig: prospective.agents!.entries!.scout!,
+        workspaceIdentity: "fixture-workspace",
+      },
+    });
+    expect(receipt.status).toBe("completed");
+    const pending = loadSessionEntryReadOnly({ agentId: "scout", sessionKey: receipt.sessionKey });
+    expect(pending?.initializationPending).toBe(true);
+    expect(pending?.templateInitialization).toBeTruthy();
+
+    await receipt.rollback!.settle!();
+
+    const settled = loadSessionEntryReadOnly({ agentId: "scout", sessionKey: receipt.sessionKey });
+    expect(settled?.initializationPending).toBeUndefined();
+    expect(settled?.templateInitialization).toBeUndefined();
+    expect(settled?.templateSetup).toBeUndefined();
+  });
+});
+
 it("dispatches the four-role onboarding question without tools", async () => {
   const release = vi.fn();
   const work = new AsyncWorkScope();

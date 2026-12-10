@@ -77,7 +77,10 @@ function withoutAgent(config: OpenClawConfig, agentId: string): OpenClawConfig {
 
 /** The installer settled with the agent kept; its own result already says why. */
 class KeptTemplateAgentError extends Error {
-  constructor(readonly failure: { code: string; message: string }) {
+  constructor(
+    readonly failure: { code: string; message: string },
+    readonly configCommitted = false,
+  ) {
     super(failure.message);
     this.name = "KeptTemplateAgentError";
   }
@@ -252,6 +255,7 @@ export async function createTemplateAgentFromChat(
     if (core.status !== "complete") {
       throw new KeptTemplateAgentError(
         core.error ?? { code: "add_failed", message: "Template Add did not finish." },
+        core.configCommitted,
       );
     }
     return options;
@@ -260,6 +264,25 @@ export async function createTemplateAgentFromChat(
   let preparedSource: VerifiedTemplateSource | undefined;
   let configured = false;
   let finished = false;
+  const persistSetupContinuation = async (): Promise<boolean> => {
+    try {
+      await admitted.chat.complete?.({
+        source: input.source,
+        ...(preparedSource
+          ? {
+              requiredAutomationIds: preparedSource.manifest.automations.map(({ id }) => id),
+            }
+          : {}),
+        report,
+        dependenciesPending: true,
+        ...(admitted.deviceTimeZone ? { deviceTimeZone: admitted.deviceTimeZone } : {}),
+      });
+      return true;
+    } catch {
+      // The pending row and its active owner remain; session start recovers it.
+      return false;
+    }
+  };
   try {
     await withResolvedClawHubSource({
       coordinate: input.source,
@@ -313,11 +336,36 @@ export async function createTemplateAgentFromChat(
     });
   } catch (error) {
     if (error instanceof KeptTemplateAgentError) {
+      if (error.configCommitted) {
+        // The workspace and agent are committed, so the only safe settlement is a
+        // resumable setup receipt. Retry then continues instead of finding a bare
+        // initializationPending row with nothing to resume.
+        await persistSetupContinuation();
+      } else if (admitted.createdByRequest) {
+        // Nothing resumable was installed by this request; release the barrier as
+        // an ordinary chat.
+        try {
+          await admitted.chat.settle?.();
+          initialized = true;
+        } catch {
+          // Leave the pending row to session-start recovery.
+        }
+      }
       return kept(error.failure);
     }
     if (finished) {
       defaultRuntime.log("Template source cleanup failed after Add; cached files may remain.");
     } else if (configured || !admitted.createdByRequest) {
+      if (configured) {
+        await persistSetupContinuation();
+      } else if (admitted.createdByRequest) {
+        try {
+          await admitted.chat.settle?.();
+          initialized = true;
+        } catch {
+          // Leave the pending row to session-start recovery.
+        }
+      }
       return kept({
         code: error instanceof TemplateAddMutationError ? error.code : "template_setup_failed",
         message: configured
@@ -362,6 +410,8 @@ export async function createTemplateAgentFromChat(
       await rmdir(admitted.workspace).catch(() => {});
       throw error;
     }
+  } finally {
+    admitted.chat.releaseInitialization?.();
   }
   return (
     (await continueTemplateSetup(input, agentId, stateContext, preparedSource)) ??
