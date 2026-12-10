@@ -54,9 +54,7 @@ function buildSessionsSpawnToolSchema(params: {
           "Child run timeout in seconds; overrides the configured subagent default and is preserved on native continuations. Zero disables the timeout; requester wake turns use their own budget.",
       }),
     ),
-    thinking: Type.Optional(
-      Type.String({ description: "Thinking override; unavailable with visible=true." }),
-    ),
+    thinking: Type.Optional(Type.String({ description: "Thinking override." })),
     cyberAccessProgram: SESSIONS_SPAWN_CYBER_ACCESS_PROGRAM_SCHEMA,
     cwd: Type.Optional(
       Type.String({
