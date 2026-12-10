@@ -1,7 +1,6 @@
 import SwiftUI
 
 enum WatchClawStyle {
-    /// Foreground accent stays readable on the near-black watch surfaces.
     static let accent = Color(red: 1.0, green: 0.36, blue: 0.34)
     static let accentFill = Color(red: 0.776, green: 0.18, blue: 0.173)
     static let accentDeep = Color(red: 0.494, green: 0.063, blue: 0.082)
@@ -15,7 +14,6 @@ enum WatchClawStyle {
     static let success = Color(red: 0.29, green: 0.85, blue: 0.46)
     static let warningFill = Color(red: 0.541, green: 0.294, blue: 0.0)
     static let successFill = Color(red: 0.118, green: 0.478, blue: 0.235)
-    // Legacy aliases kept so untouched call sites stay on the same palette.
     static let raised = surfaceRaised
     static let border = stroke
     static let brandGradient = LinearGradient(
@@ -85,8 +83,6 @@ private struct WatchPanelModifier: ViewModifier {
             }
     }
 
-    /// Materials are reserved for the few large surfaces; list rows stay flat
-    /// so small watches do not pay for stacked backdrop blur.
     private var usesMaterial: Bool {
         (self.kind == .hero || self.kind == .pill) && !self.flattens
     }

@@ -15,6 +15,7 @@ private final class WatchNotificationPresentationDelegate: NSObject, UNUserNotif
 }
 
 enum WatchScreenshotMode {
+    #if DEBUG
     private static let defaultsKey = "openclaw.watch.screenshotMode"
     static let approvals = ProcessInfo.processInfo.arguments.contains(
         "--openclaw-watch-approval-screenshot-mode")
@@ -23,13 +24,20 @@ enum WatchScreenshotMode {
         || ProcessInfo.processInfo.environment["OPENCLAW_WATCH_SCREENSHOT_MODE"] == "1"
         || UserDefaults.standard.bool(forKey: WatchScreenshotMode.defaultsKey)
         || WatchScreenshotMode.approvals
-    static let empty = ProcessInfo.processInfo.arguments.contains(
-        "--openclaw-watch-empty-screenshot-mode")
-        || ProcessInfo.processInfo.environment["OPENCLAW_WATCH_EMPTY_SCREENSHOT_MODE"] == "1"
+    static let skipsNotificationPrompt = ProcessInfo.processInfo.arguments.contains(
+        "--openclaw-watch-skip-notification-prompt")
+        || ProcessInfo.processInfo.environment["OPENCLAW_WATCH_SKIP_NOTIFICATION_PROMPT"] == "1"
     static let stack = ProcessInfo.processInfo.arguments.contains(
         "--openclaw-watch-stack-screenshot-mode")
         || ProcessInfo.processInfo.environment["OPENCLAW_WATCH_STACK_SCREENSHOT_MODE"] == "1"
-    static let skipsNotificationAuthorization = enabled || empty || stack
+    static let skipsNotificationAuthorization = enabled || skipsNotificationPrompt || stack
+    #else
+    static let approvals = false
+    static let enabled = false
+    static let skipsNotificationPrompt = false
+    static let stack = false
+    static let skipsNotificationAuthorization = false
+    #endif
 }
 
 enum WatchDestination: Hashable {
@@ -38,8 +46,25 @@ enum WatchDestination: Hashable {
 
 @main
 struct OpenClawWatchApp: App {
+    private static let fixtureDefaultsSuite = "openclaw.watch.screenshot-fixture"
+
+    private static var launchDefaults: UserDefaults {
+        #if DEBUG
+        guard WatchScreenshotMode.enabled,
+              let defaults = UserDefaults(suiteName: OpenClawWatchApp.fixtureDefaultsSuite)
+        else {
+            return .standard
+        }
+        defaults.removePersistentDomain(forName: OpenClawWatchApp.fixtureDefaultsSuite)
+        return defaults
+        #else
+        return .standard
+        #endif
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @State private var inboxStore = WatchInboxStore(
+        defaults: OpenClawWatchApp.launchDefaults,
         requestNotificationAuthorization: !WatchScreenshotMode.skipsNotificationAuthorization)
     @State private var directNode = WatchDirectNode()
     @State private var navigationPath: [WatchDestination] = []

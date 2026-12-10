@@ -718,7 +718,6 @@ private struct WatchFaceHeader: View {
                     .font(WatchClawType.title(size: 19))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                // Error and status lines from the Gateway must stay readable in full.
                 self.subtitle.text
                     .font(WatchClawType.caption2)
                     .foregroundStyle(.secondary)
@@ -1001,7 +1000,6 @@ private struct WatchTinyStatus: View {
     }
 }
 
-/// Full-width failure text: never truncates, so the whole error stays readable.
 private struct WatchErrorText: View {
     let text: String
 
