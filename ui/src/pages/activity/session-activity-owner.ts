@@ -12,7 +12,6 @@ import { createSessionEventRefreshCoordinator } from "../../lib/sessions/event-r
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { requestSessionListParams } from "../../lib/sessions/session-requests.ts";
 import { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
-import { activityPulseBoundaries } from "./activity-pulse-window.ts";
 import {
   readCurrentWorkChange,
   readCurrentWorkChanges,
@@ -80,7 +79,6 @@ export function createSessionActivity(notify: () => void) {
   const summaryRetries = new Set<string>();
   let summariesAllowed = false;
   let currentFilters: ActivityQuery | null = null;
-  let bucketRollover: ReturnType<typeof setTimeout> | undefined;
   const pendingChanges: CurrentWorkChange[] = [];
   let changesOverflowed = false;
   const historyRows = createSessionRowProvenance();
@@ -121,8 +119,6 @@ export function createSessionActivity(notify: () => void) {
   }
 
   function suspendRequests(): void {
-    clearTimeout(bucketRollover);
-    bucketRollover = undefined;
     eventRefresh.reset();
     pendingRequest?.presentation.resolve();
     pendingRequest?.controller.abort();
@@ -435,13 +431,6 @@ export function createSessionActivity(notify: () => void) {
       notify();
       return Promise.resolve();
     }
-    const now = new Date();
-    const boundaries =
-      filters === "current" || filters.personId
-        ? undefined
-        : activityPulseBoundaries(filters.time, now.getTime());
-    clearTimeout(bucketRollover);
-    bucketRollover = undefined;
     const request = {
       source: "activity",
       excludeDock: true,
@@ -455,16 +444,13 @@ export function createSessionActivity(notify: () => void) {
         ? { activeOnly: true }
         : {
             includePeople: true,
-            ...(boundaries ? { activityPulseBoundaries: boundaries } : {}),
             excludeSubagents: true,
             excludeSystem: true,
             includeActivitySummary: true,
             sortBy: "activity" as const,
             ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
             ...(filters.query ? { search: filters.query } : {}),
-            ...(filters.time === "all"
-              ? {}
-              : { activeMinutes: (timeFilterDays(filters.time) ?? 1) * 1440 }),
+            activeMinutes: timeFilterDays(filters.time) * 1440,
           }),
     } as const;
     const queryKey = JSON.stringify(request);
@@ -498,11 +484,6 @@ export function createSessionActivity(notify: () => void) {
     connected = true;
     if (sameFilters && forbidden && wasConnected && reason !== "retry" && reason !== "authority") {
       return Promise.resolve();
-    }
-    if (boundaries && typeof setTimeout === "function") {
-      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
-      const rollover = Math.min(boundaries.at(-1)!, midnight);
-      bucketRollover = setTimeout(() => eventRefresh.schedule(), rollover - now.getTime() + 1_000);
     }
     if (sameQuery && pendingRequest && reason !== "retry" && reason !== "authority") {
       if (reason === "refresh") {
@@ -572,8 +553,6 @@ export function createSessionActivity(notify: () => void) {
         if (pendingRequest === pending && !pending.controller.signal.aborted) {
           if (error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN") {
             forbidden = true;
-            clearTimeout(bucketRollover);
-            bucketRollover = undefined;
             eventRefresh.absorb();
             currentResult = undefined;
             historyRows.reset();

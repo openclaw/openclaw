@@ -36,7 +36,7 @@ import {
 } from "./person-usage.ts";
 import {
   ACTIVITY_PHONE_QUERY,
-  PROFILE_TIME_FILTERS,
+  ACTIVITY_TIME_FILTERS,
   TIME_LABELS,
   timeFilterDays,
   type ActivityTimeFilter,
@@ -478,7 +478,7 @@ export function PersonUsageBlock(props: {
         )
       : undefined;
   });
-  const days = () => timeFilterDays(props.time) ?? 30;
+  const days = () => timeFilterDays(props.time);
   const usage = createMemo(() => {
     const result = report();
     return result
@@ -552,30 +552,30 @@ export function PeriodMenu(props: {
   time: ActivityTimeFilter;
   onChange: (time: ActivityTimeFilter) => void;
 }) {
-  const days = () => String(timeFilterDays(props.time) ?? 30);
+  const days = () => String(timeFilterDays(props.time));
   return (
     <Menu
-      id="activity-profile-period"
+      id="activity-period"
       label={t("activity.profile.period")}
-      class="activity-profile__period"
-      triggerClass="activity-profile__period-trigger"
+      class="activity-feed__period"
+      triggerClass="activity-feed__period-trigger"
       placement="bottom-end"
-      items={PROFILE_TIME_FILTERS.map((time) => ({
+      items={ACTIVITY_TIME_FILTERS.map((time) => ({
         id: time,
         label: t(TIME_LABELS[time]),
         type: "radio" as const,
         checked: time === props.time,
       }))}
       onSelect={(item) => {
-        const time = PROFILE_TIME_FILTERS.find((value) => value === item.id);
+        const time = ACTIVITY_TIME_FILTERS.find((value) => value === item.id);
         if (time) {
           props.onChange(time);
         }
       }}
       trigger={
         <>
-          <span class="activity-profile__period-full">{t(TIME_LABELS[props.time])}</span>
-          <span class="activity-profile__period-compact">
+          <span class="activity-feed__period-full">{t(TIME_LABELS[props.time])}</span>
+          <span class="activity-feed__period-compact">
             {t("activity.profile.days", { count: days() })}
           </span>
           <Icon name="chevronDown" />

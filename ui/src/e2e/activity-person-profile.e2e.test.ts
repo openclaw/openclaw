@@ -142,7 +142,7 @@ function fixture(now: number) {
   };
 }
 
-async function openProfile(page: Page, personId: string, themeMode: "light" | "dark") {
+async function openProfile(page: Page, personId: string | null, themeMode: "light" | "dark") {
   const now = Date.now();
   const data = fixture(now);
   const listing = (personRows: typeof data.sessions, involvingProfileId?: string) => ({
@@ -179,20 +179,24 @@ async function openProfile(page: Page, personId: string, themeMode: "light" | "d
     ],
     methodResponses: {
       "sessions.list": {
-        cases: [maya, priya].map((person) => ({
-          match: { involvingProfileId: person.id },
-          response: listing(
-            data.sessions.filter((row) => row.createdActor.id === person.id),
-            person.id,
-          ),
-        })),
+        cases: [
+          ...[maya, priya].map((person) => ({
+            match: { involvingProfileId: person.id },
+            response: listing(
+              data.sessions.filter((row) => row.createdActor.id === person.id),
+              person.id,
+            ),
+          })),
+          { response: listing(data.sessions) },
+        ],
       },
       "sessions.usage": data.usage,
       "users.list": { profiles: data.profiles },
     },
   });
-  await page.goto(`${suite.server.baseUrl}activity/${personId}`);
-  await waitForControlUiRoute(page, { pathname: `/activity/${personId}`, routeId: "activity" });
+  const pathname = personId ? `/activity/${personId}` : "/activity";
+  await page.goto(new URL(pathname.slice(1), suite.server.baseUrl).href);
+  await waitForControlUiRoute(page, { pathname, routeId: "activity" });
   await page.locator(`[data-activity-session]`).first().waitFor();
   return gateway;
 }
@@ -213,6 +217,70 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it("shows Activity as a title, the search row and Running and Recent groups", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "dark");
+        const activity = page.locator("openclaw-activity-page");
+        expect(await activity.locator(".page-title").textContent()).toBe("Activity");
+        expect(await activity.locator(".page-subtitle").isVisible()).toBe(false);
+        expect(await activity.locator(".activity-pulse").count()).toBe(0);
+        expect(await activity.locator(".activity-feed__people-trigger").textContent()).toBe(
+          "All sessions",
+        );
+        expect(await activity.locator(".activity-feed__period-full").textContent()).toBe(
+          "Last 7 days",
+        );
+        expect(await activity.locator(".activity-feed__day > h3").allTextContents()).toEqual([
+          "Running",
+          "Recent",
+        ]);
+        const running = activity.locator('[data-activity-session="agent:main:inventory"]');
+        expect(await running.locator(".session-row__spinner").count()).toBe(1);
+        expect(await running.locator(".session-row__time").count()).toBe(0);
+        const recent = activity.locator('[data-activity-session="agent:main:changelog"]');
+        expect(await recent.locator(".session-row__time").textContent()).toBe("40m");
+        const list = await gateway.getRequests("sessions.list", { includePeople: true });
+        expect(list.at(-1)?.params).toMatchObject({ activeMinutes: 10_080 });
+        expect(list.at(-1)?.params).not.toHaveProperty("activityPulseBoundaries");
+        await activity.locator(".activity-feed__period-trigger").click();
+        await page.locator('[data-value="30d"]').click();
+        await waitForControlUiRoute(page, {
+          pathname: "/activity",
+          routeId: "activity",
+          search: "?time=30d",
+        });
+        await activity.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await waitForControlUiRoute(page, {
+          pathname: `/activity/${priya.id}`,
+          routeId: "activity",
+        });
+      },
+    ));
+
+  for (const themeMode of ["light", "dark"] as const) {
+    for (const [layout, viewport] of [
+      ["desktop", { width: 1280, height: 900 }],
+      ["phone", { width: 390, height: 844 }],
+    ] as const) {
+      it(`captures Activity on ${layout} in ${themeMode} mode`, () =>
+        suite.withPage({ locale: "en-US", serviceWorkers: "block", viewport }, async ({ page }) => {
+          await openProfile(page, null, themeMode);
+          await page.mouse.move(2, 2);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          ).toBe(true);
+          await capture(page, `activity-${layout}-${themeMode}`);
+          if (layout === "desktop" && themeMode === "dark") {
+            await page.locator('[data-activity-recap="agent:main:changelog"]').hover();
+            await capture(page, "activity-desktop-dark-row-hover");
+          }
+        }));
+    }
+  }
+
   it("shows the person's header, usage curve, period and Running and Recent groups", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
@@ -258,7 +326,7 @@ suite.define(() => {
           .toMatch(/day, \w+ \d+/);
         await capture(page, `${maya.id}-desktop-dark-hover`);
 
-        await profile.locator(".activity-profile__period-trigger").click();
+        await profile.locator(".activity-feed__period-trigger").click();
         await page.locator('[data-value="7d"]').click();
         await waitForControlUiRoute(page, {
           pathname: `/activity/${maya.id}`,
