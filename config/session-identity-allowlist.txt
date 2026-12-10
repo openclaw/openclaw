@@ -725,7 +725,6 @@ src/daemon/launchd-foreign-jobs.ts	1
 src/daemon/runtime-pin-state.ts	1
 src/daemon/schtasks-control.ts	2
 src/daemon/schtasks-install.ts	1
-src/daemon/schtasks-process.ts	1
 src/daemon/service-rebind.ts	2
 src/daemon/service-stage.ts	1
 src/gateway/agent-runtime-execution-lineage.ts	4
