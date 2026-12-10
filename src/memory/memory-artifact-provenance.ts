@@ -10,10 +10,12 @@ import {
 } from "../agents/agent-scope-config.js";
 import { getAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
+import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isMissingPathError, readErrorCause } from "../infra/errors.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 
 const MEMORY_ARTIFACT_PROVENANCE_OWNER_ID = "core:memory-artifact-provenance";
 const MEMORY_ARTIFACT_PROVENANCE_NAMESPACE = "workspace-files";
@@ -71,12 +73,18 @@ export function resolveAgentMemoryProvenanceMode(
   );
 }
 
-const enforcingAgentsByConfig = new WeakMap<OpenClawConfig, ReadonlyMap<string, string[]>>();
+const enforcingAgentsByConfig = new WeakMap<
+  OpenClawConfig,
+  { publication: object | undefined; enforcing: ReadonlyMap<string, string[]> }
+>();
 
 function resolveEnforcingAgentsByWorkspaceKey(cfg: OpenClawConfig): ReadonlyMap<string, string[]> {
-  const cached = enforcingAgentsByConfig.get(cfg);
-  if (cached) {
-    return cached;
+  const current = runtimeConfigPublication.current;
+  const publication = current?.config === cfg ? current.revision : undefined;
+  const cacheable = publication !== undefined || isDeeplyFrozenPlainData(cfg);
+  const cached = cacheable ? enforcingAgentsByConfig.get(cfg) : undefined;
+  if (cached && cached.publication === publication) {
+    return cached.enforcing;
   }
   const enforcing = new Map<string, string[]>();
   for (const agentId of listAgentIds(cfg)) {
@@ -87,7 +95,9 @@ function resolveEnforcingAgentsByWorkspaceKey(cfg: OpenClawConfig): ReadonlyMap<
     }
     enforcing.set(key, agents);
   }
-  enforcingAgentsByConfig.set(cfg, enforcing);
+  if (cacheable) {
+    enforcingAgentsByConfig.set(cfg, { publication, enforcing });
+  }
   return enforcing;
 }
 

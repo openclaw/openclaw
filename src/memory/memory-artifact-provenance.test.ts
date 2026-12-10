@@ -16,6 +16,7 @@ import {
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import {
   clearMemoryArtifactProvenance as clear,
+  isMemoryProvenanceOffForWorkspace,
   listMemoryArtifactProvenance as list,
   normalizeMemoryArtifactRelativePath as normalizePath,
   readMemoryArtifactProvenance as read,
@@ -342,4 +343,19 @@ test("a workspace shared with an enforcing agent stays enforced", async ({ tempR
   await expect(read({ workspaceDir, relativePath: "memory/2026-11-30.md" })).resolves.toMatchObject(
     { originClass: "untrusted" },
   );
+});
+
+it("follows a same-object config republication both ways", () => {
+  const cfg = config({ main: "/w/main" }, {});
+  const entry = expectDefined(cfg.agents?.entries?.main, "main entry");
+  setRuntimeConfigSnapshot(cfg);
+  expect(isMemoryProvenanceOffForWorkspace("/w/main")).toBe(false);
+
+  entry.memoryProvenance = "off";
+  setRuntimeConfigSnapshot(cfg);
+  expect(isMemoryProvenanceOffForWorkspace("/w/main")).toBe(true);
+
+  entry.memoryProvenance = "enforce";
+  setRuntimeConfigSnapshot(cfg);
+  expect(isMemoryProvenanceOffForWorkspace("/w/main")).toBe(false);
 });
