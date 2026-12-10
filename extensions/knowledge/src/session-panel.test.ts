@@ -3,7 +3,7 @@ import type { ControlUiHost, ControlUiPanel } from "openclaw/plugin-sdk/control-
 import { expect, it, onTestFinished, vi } from "vitest";
 import { registerSessionPanel } from "./session-panel.js";
 
-function mountPanel() {
+function mountPanel({ activityFails = false } = {}) {
   const sessionKey = "agent:main:main";
   const detail = Promise.withResolvers<unknown>();
   const events = [3, 2, 1].map((sequence) => ({
@@ -19,7 +19,9 @@ function mountPanel() {
       case "status":
         return { ok: true, result: { store: "ready", vault: "test" } };
       case "session_activity":
-        return { ok: true, result: { items: events, upper: 3, nextBefore: null } };
+        return activityFails
+          ? { ok: false, error: "Synthetic activity read failure" }
+          : { ok: true, result: { items: events, upper: 3, nextBefore: null } };
       case "record_detail":
         return { ok: true, result: await detail.promise };
       default:
@@ -94,6 +96,15 @@ it("reuses the mounted session on render updates and loads its replacement on re
     }),
   );
   expect(readRows).toHaveBeenCalledOnce();
+});
+
+it("describes the failed activity read without prescribing a recovery action", async () => {
+  mountPanel({ activityFails: true });
+  await vi.waitFor(() =>
+    expect(document.querySelector('.knowledge-session-panel [role="status"]')?.textContent).toBe(
+      "OpenClaw couldn’t load the requested session activity.",
+    ),
+  );
 });
 
 it("returns from an unavailable preview to the activity event that opened it, not the first matching record", async () => {
