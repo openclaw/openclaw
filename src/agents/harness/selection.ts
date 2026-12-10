@@ -47,8 +47,9 @@ import { beginContextEngineLogicalTurn } from "./context-engine-turn-begin.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
-  type NativePermissionConsent,
   isSystemAgentOnlyAllowlist,
+  isUnrestrictedNativeToolPolicy,
+  type ResolvedPluginHarnessToolPolicies,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
 } from "./execution-environment.js";
@@ -286,7 +287,15 @@ export async function runAgentHarnessAttempt(
   const nativeOwnsModel = nativeSessionRuntime?.auth === "native";
   const nativeModelPolicySupported = harness.nativeModelPolicySupport === "exact";
   assertHarnessModelPolicySupport(harness, params);
-  let nativePermissionsConsented: NativePermissionConsent = false;
+  let nativePermissionsConsented = false;
+  let allowDefaultConsent = true;
+  const readConsent = (config = params.config) =>
+    assertAgentHarnessExecutionEnvironment(harness, { ...params, config }, allowDefaultConsent);
+  const prepareConsent = async (policies?: ResolvedPluginHarnessToolPolicies) => {
+    allowDefaultConsent = !policies || isUnrestrictedNativeToolPolicy(policies);
+    nativePermissionsConsented = await readConsent();
+    return nativePermissionsConsented;
+  };
   const runPreparedAttempt = async (
     prepared: Parameters<typeof runAgentHarnessLifecycleAttempt>[1],
   ) => {
@@ -326,11 +335,8 @@ export async function runAgentHarnessAttempt(
           if (harness.executionEnvironment === "host-only") {
             // Prepared turns can outlive agent consent; the live config owner
             // must still authorize native work after all asynchronous setup.
-            const currentConsent = await assertAgentHarnessExecutionEnvironment(harness, {
-              ...params,
-              config: readRuntimeConfig(),
-            });
-            if (nativePermissionsConsented && currentConsent !== nativePermissionsConsented) {
+            const currentConsent = await readConsent(readRuntimeConfig());
+            if (nativePermissionsConsented && !currentConsent) {
               const message =
                 "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
               throw new AgentHarnessPreflightError(message, { desktopMessage: message });
@@ -443,16 +449,15 @@ export async function runAgentHarnessAttempt(
           const hostOpenClawAuthority =
             isHostScopedAgentToolActive("openclaw") &&
             isSystemAgentOnlyAllowlist(pluginAttempt.params.toolsAllow);
-          nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
-            harness,
-            params,
-          );
+          if (selection.builtIn) {
+            await prepareConsent();
+          }
           const preparedParams = selection.builtIn
             ? pluginAttempt.params
             : await preparePluginHarnessParams(
                 pluginAttempt.params,
                 harness,
-                nativePermissionsConsented,
+                prepareConsent,
                 pluginAttempt.setInputAttachmentReadAllowed,
                 attemptParams.runtimePluginToolGrant !== undefined,
                 // Pending native supervision has no model identity to prepare against yet.
@@ -468,7 +473,7 @@ export async function runAgentHarnessAttempt(
           assertPluginHarnessConversationToolPolicySupport(
             harness,
             effectiveAttemptParams.pluginHarnessToolPolicyRestricted === true &&
-              nativePermissionsConsented !== true,
+              !nativePermissionsConsented,
           );
           // Load the calculator only after admission and final host policy preparation.
           return import("./tool-authority.runtime.js").then(

@@ -12,8 +12,6 @@ import {
   isSystemAgentOnlyAllowlist,
   preparePluginHarnessToolPolicies,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
-  assertDefaultNativeRuntimeToolPolicy,
-  type NativePermissionConsent,
   type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "./support.js";
@@ -24,7 +22,7 @@ export async function preparePluginHarnessParams<
 >(
   params: T,
   harness: AgentHarnessImplementation,
-  nativePermissionsConsented: NativePermissionConsent,
+  getNativePermissionsConsent: (policies: ResolvedPluginHarnessToolPolicies) => Promise<boolean>,
   setInputAttachmentReadAllowed: (allowed: boolean) => void,
   hasRuntimePluginToolGrant: boolean,
   webSearchModel?: ModelRef | null,
@@ -55,9 +53,6 @@ export async function preparePluginHarnessParams<
         }
       : webSearchModel,
   );
-  if (nativePermissionsConsented === "defaults") {
-    assertDefaultNativeRuntimeToolPolicy(harness, policies);
-  }
   if (policies.requiresLiveToolAuthority) {
     // Native-runtime consent does not waive a separate revocable delegation grant.
     assertPluginHarnessConversationToolPolicySupport(harness, true);
@@ -72,7 +67,7 @@ export async function preparePluginHarnessParams<
   };
   // Consent means the user accepted that the native runtime runs unrestricted;
   // native harnesses pick their own approval mode from permissionMode.
-  const effectiveParams = nativePermissionsConsented
+  const effectiveParams = (await getNativePermissionsConsent(policies))
     ? { ...policyParams, permissionMode: "full" as const }
     : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
   setToolPolicyScope?.(effectiveParams.pluginHarnessToolPolicyScope);

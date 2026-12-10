@@ -79,16 +79,39 @@ it("keeps inherited consent within the active owner's native policy", async () =
       agents: { defaults: { nativeRuntimeConsent: [harness.id] }, entries: { main: {} } },
     };
     setRuntimeConfigSnapshot(config);
-    const { params } = await createSession("inherited", config, {
+    const { params, update } = await createSession("inherited", config, {
       permissionMode: undefined,
       sandboxMode: undefined,
     });
     const owner = { ...params, permissionMode: undefined, senderIsOwner: true };
-    await check(owner).resolves.toBe("defaults");
-    await check({ ...owner, senderIsOwner: false }).rejects.toThrow("owner turn");
-    await check({ ...owner, toolsAllow: ["read"] }).rejects.toThrow("owner turn");
+    await check(owner).resolves.toBe(true);
+    await check({ ...owner, senderIsOwner: false }).resolves.toBe(false);
+    await check({ ...owner, senderIsOwner: undefined }).resolves.toBe(false);
+    for (const entryList of [[], ["other"]]) {
+      await check({
+        ...owner,
+        config: {
+          agents: { ...config.agents, entries: { main: { nativeRuntimeConsent: entryList } } },
+        },
+      }).resolves.toBe(false);
+    }
+    await update({ permissionMode: "workspace" });
+    await check(owner).resolves.toBe(false);
+    await update({
+      permissionMode: "full",
+      sandboxMode: "off",
+      agentRuntimeOverride: harness.id,
+      nativeRuntimeConsent: harness.id,
+    });
+    await check({ ...owner, senderIsOwner: false }).resolves.toBe(true);
+    await update({
+      permissionMode: undefined,
+      sandboxMode: undefined,
+      nativeRuntimeConsent: undefined,
+    });
+    await check({ ...owner, toolsAllow: ["read"] }).resolves.toBe(false);
     for (const tools of [{ deny: ["exec"] }, { allow: ["read"] }, { profile: "coding" as const }]) {
-      await check({ ...owner, config: { ...config, tools } }).rejects.toThrow("tool policy");
+      await check({ ...owner, config: { ...config, tools } }).resolves.toBe(false);
     }
     await check({
       ...owner,
@@ -102,9 +125,9 @@ it("keeps inherited consent within the active owner's native policy", async () =
       spawnedBy: owner.sessionKey,
       spawnDepth: 1,
     });
-    await check(hidden).rejects.toThrow("tool policy");
+    await check(hidden).resolves.toBe(false);
     const scoped = { ...owner, conversationToolPolicy: { deny: ["exec"] } };
-    await check(scoped).rejects.toThrow("tool policy");
+    await check(scoped).resolves.toBe(false);
     await check({
       ...owner,
       config: { agents: { defaults: { nativeRuntimeConsent: ["different"] } } },

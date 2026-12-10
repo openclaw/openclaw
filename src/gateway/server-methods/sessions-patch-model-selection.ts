@@ -34,7 +34,7 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
 import { prepareModelSelectionRuntime } from "../../auto-reply/reply/model-runtime-normalization.js";
 import { refreshQueuedFollowupSession } from "../../auto-reply/reply/queue.js";
-import { resolveRememberedNativeRuntimeConsent } from "../../config/native-runtime-consent.js";
+import { hasRememberedNativeRuntimeConsent } from "../../config/native-runtime-consent.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
@@ -436,11 +436,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         choice.runtime.kind === "set" &&
         choice.runtime.runtime !== "openclaw" &&
         params.callerCanConsent === true &&
-        resolveRememberedNativeRuntimeConsent(
-          params.cfg,
-          params.agentId,
-          choice.runtime.runtime,
-        ) === "agent"
+        hasRememberedNativeRuntimeConsent(params.cfg, params.agentId, choice.runtime.runtime)
       ) {
         params.entry.permissionMode = "full";
         params.entry.sandboxMode = "off";

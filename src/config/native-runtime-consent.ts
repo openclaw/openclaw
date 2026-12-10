@@ -28,7 +28,7 @@ export function hasRememberedNativeRuntimeConsent(
   agentId: string,
   harnessId: string,
 ): boolean {
-  return resolveRememberedNativeRuntimeConsent(config, agentId, harnessId) !== undefined;
+  return resolveRememberedNativeRuntimeConsent(config, agentId, harnessId) === "agent";
 }
 
 /** Stages explicit operator consent in the same config commit as agent setup. */

@@ -160,40 +160,52 @@ export function resolveAgentHarnessSessionExecutionRestriction(params: {
   });
   const exec = resolveExecConfigState({ cfg, agentId, sessionKey, sessionEntry: entry });
   const modes = withOwnerNativeConsentModes(entry, params.callerCanConsent, sandbox.sandboxed);
-  const nativeRuntimeConsent =
-    modes.permissionMode === "full" && modes.sandboxMode === "off"
-      ? (entry.nativeRuntimeConsent ??
-        (resolveRememberedNativeRuntimeConsent(cfg, agentId, harness.id) === "agent"
-          ? harness.id
-          : undefined))
+  const remembered = resolveRememberedNativeRuntimeConsent(cfg, agentId, harness.id);
+  const fullAccess = modes.permissionMode === "full" && modes.sandboxMode === "off";
+  const explicit =
+    fullAccess &&
+    (entry.nativeRuntimeConsent ?? (remembered === "agent" ? harness.id : undefined)) ===
+      harness.id;
+  const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId });
+  const eligibleDefault =
+    !explicit &&
+    remembered === "defaults" &&
+    params.callerCanConsent === true &&
+    fullAccess &&
+    !sandbox.sandboxed &&
+    !workspaceOnly;
+  const policies =
+    !explicit && (eligibleDefault || harness.conversationToolPolicySupport !== "exact")
+      ? resolvePluginHarnessToolPolicies(
+          {
+            config: cfg,
+            agentId,
+            sessionKey,
+            sessionId: entry.sessionId,
+            preparedSessionEntry: entry,
+            preparedSessionCapabilityEntry: params.preparedSessionCapabilityEntry,
+            provider: params.provider,
+            modelId: params.modelId,
+          },
+          undefined,
+          harness.conversationToolPolicyNativeTools,
+          sandbox,
+        )
       : undefined;
   return resolveAgentHarnessExecutionRestriction(harness, {
     sandboxed: sandbox.sandboxed || exec.host === "sandbox",
     sandboxRequired: sandbox.sandboxRequired || exec.host === "sandbox",
-    workspaceOnly: resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId }),
+    workspaceOnly,
     permissionMode: entry.permissionMode,
-    nativeRuntimeConsent,
+    nativeRuntimeConsent:
+      explicit || (eligibleDefault && policies && isUnrestrictedNativeToolPolicy(policies))
+        ? harness.id
+        : undefined,
     remoteExecution: exec.host === "node",
     toolPolicyRestricted:
-      nativeRuntimeConsent !== harness.id &&
-      harness.conversationToolPolicySupport !== "exact" &&
-      resolveAgentHarnessNativeToolPolicyRestricted(
-        {
-          config: cfg,
-          agentId,
-          sessionKey,
-          sessionId: entry.sessionId,
-          preparedSessionEntry: entry,
-          preparedSessionCapabilityEntry: params.preparedSessionCapabilityEntry,
-          provider: params.provider,
-          modelId: params.modelId,
-        },
-        harness,
-      ),
+      harness.conversationToolPolicySupport !== "exact" && policies?.toolPolicyRestricted,
   });
 }
-
-export type NativePermissionConsent = boolean | "defaults";
 
 type ExecutionEnvironmentParams = Pick<
   EmbeddedRunAttemptParams,
@@ -211,13 +223,15 @@ type ExecutionEnvironmentParams = Pick<
   | "disableTools"
   | "swarmCollector"
   | "senderIsOwner"
->;
+> &
+  Partial<Pick<EmbeddedRunAttemptParams, "provider" | "modelId">>;
 
 /** Revalidates execution policy and returns whether this run has native permission consent. */
 export async function assertAgentHarnessExecutionEnvironment(
   harness: AgentHarnessExecutionMetadata,
   params: ExecutionEnvironmentParams,
-): Promise<NativePermissionConsent> {
+  allowDefaults = true,
+): Promise<boolean> {
   if (harness.executionEnvironment !== "host-only") {
     return false;
   }
@@ -265,6 +279,7 @@ export async function assertAgentHarnessExecutionEnvironment(
       entry,
       source !== undefined,
       resolveSandboxRuntimeStatus({ ...runtimeParams, preparedSessionEntry: entry ?? null }),
+      allowDefaults,
     );
   }
   return withSandboxRuntimeStatusInWorker(
@@ -278,6 +293,7 @@ export async function assertAgentHarnessExecutionEnvironment(
         entry,
         source !== undefined,
         runtime,
+        allowDefaults,
       ),
   );
 }
@@ -303,7 +319,8 @@ async function assertPreparedAgentHarnessExecutionEnvironment(
     | undefined,
   nativeSource: boolean,
   runtime: ReturnType<typeof resolveSandboxRuntimeStatus>,
-): Promise<NativePermissionConsent> {
+  allowDefaults: boolean,
+): Promise<boolean> {
   const remembered = resolveRememberedNativeRuntimeConsent(params.config, agentId, harness.id);
   // Per-chat consent belongs to this incarnation; agent consent authorizes the selected harness.
   // Only a live owner sender counts; a stored spawn receipt is not current authority.
@@ -358,14 +375,14 @@ async function assertPreparedAgentHarnessExecutionEnvironment(
   if (nativeRuntimeConsent === harness.id) {
     return true;
   }
-  if (remembered !== "defaults") {
+  if (
+    !allowDefaults ||
+    remembered !== "defaults" ||
+    !eligible ||
+    params.senderIsOwner !== true ||
+    runtime.sandboxed
+  ) {
     return false;
-  }
-  if (!eligible || params.senderIsOwner !== true || runtime.sandboxed) {
-    throw new AgentHarnessPreflightError(
-      "Default native permissions require an unrestricted owner turn.",
-      { scope: "harness" },
-    );
   }
   const policies = await withPreparedSessionCapabilityRead(() =>
     resolvePluginHarnessToolPolicies(
@@ -375,8 +392,7 @@ async function assertPreparedAgentHarnessExecutionEnvironment(
       runtime,
     ),
   );
-  assertDefaultNativeRuntimeToolPolicy(harness, policies);
-  return "defaults";
+  return isUnrestrictedNativeToolPolicy(policies);
 }
 
 const PLUGIN_HARNESS_SENDER_DENY_ALL_PROMPT =
@@ -442,17 +458,10 @@ export type ResolvedPluginHarnessToolPolicies = {
   toolPolicyRestricted: boolean;
 };
 
-export function assertDefaultNativeRuntimeToolPolicy(
-  harness: Pick<AgentHarness, "label">,
+export function isUnrestrictedNativeToolPolicy(
   policies: ResolvedPluginHarnessToolPolicies,
-): void {
-  if (policies.toolPolicyRestricted || resolvePluginHarnessPolicyToolsAllow(policies)) {
-    throw new AgentHarnessPreflightError(
-      harness.label +
-        " cannot use default native permissions under this conversation's tool policy.",
-      { scope: "harness" },
-    );
-  }
+): boolean {
+  return !policies.toolPolicyRestricted && !resolvePluginHarnessPolicyToolsAllow(policies);
 }
 
 export function resolvePluginHarnessPolicyToolsAllow(
@@ -552,20 +561,6 @@ export async function preparePluginHarnessToolPolicies(
     { env: process.env, cwd: process.cwd(), assertCurrent() {} },
     consume,
   );
-}
-
-/** Resolves whether a harness operation must remove its ambient native tool surface. */
-function resolveAgentHarnessNativeToolPolicyRestricted(
-  params: PluginHarnessToolPolicyContext,
-  harness: AgentHarnessExecutionMetadata,
-): boolean {
-  return resolvePluginHarnessToolPolicies(
-    params,
-    harness.conversationToolPolicySupport === "exact"
-      ? harness.conversationToolPolicySafeDenyTools
-      : undefined,
-    harness.conversationToolPolicyNativeTools,
-  ).toolPolicyRestricted;
 }
 
 export function resolvePluginHarnessDenyAllToolPolicyPrompt(
