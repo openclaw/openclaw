@@ -368,15 +368,15 @@ Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
 
 ### Idle summary
 
-Idle summaries are off by default. Turn them on in the Control UI under
+Idle summaries are on by default. To turn them off, use the Control UI under
 **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**
-(or search Settings for "idle compaction"), or in config:
+(or search Settings for "idle compaction"), or set in config:
 
 ```json5
 {
   agents: {
     defaults: {
-      compaction: { idle: true },
+      compaction: { idle: false },
     },
   },
 }
@@ -396,6 +396,11 @@ check holds nothing. A cache miss stops the prewarm series, but a valid
 summary is kept. A miss or missing usage does not extend the previous cache
 deadline. If generation needed a second response, the deadline follows the
 last response that actually reported a cache hit.
+
+Right after the summary, while the cache is still warm, the session runs its
+[memory flush](/concepts/compaction#memory-flush) as background maintenance on
+the same cached prefix, so durable notes are saved before history is
+compacted. A message that arrives meanwhile takes priority over the flush.
 
 The Gateway keeps the summary in memory and sends no more prewarms. When the
 session's next request starts:
@@ -425,7 +430,8 @@ Edges to know:
 - A Gateway restart loses the held summary. If the cache is still warm at the
   next slot, a new summary is generated from the stored prewarm count;
   otherwise the next request runs on the full history.
-- Idle compaction skips the [memory flush](/concepts/compaction#memory-flush).
+- On a warm return the summary is discarded, and the memory flush runs again
+  before the session's next threshold compaction.
 - A provider that evicts the cache early makes the warm-cache case cost a full
   uncached request, the same as without idle summaries.
 
@@ -433,7 +439,11 @@ Turning `agents.defaults.compaction.idle` off discards a summary already held.
 Idle summaries also follow the same off switches as compaction before
 requests: `agents.defaults.promptCacheKeepWarm: false`,
 `agents.defaults.compaction.enabled: false`, or a selected
-[context engine](/concepts/context-engine) turns them off.
+[context engine](/concepts/context-engine) turns them off. Direct chats skip
+idle summaries while a memory plugin with its own provider (such as Knowledge)
+holds the memory slot, because a background flush cannot save to the owner's
+private memory; those sessions keep the prewarm series and their normal
+threshold flush.
 
 ## Primary knobs
 

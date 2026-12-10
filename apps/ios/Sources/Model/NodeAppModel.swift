@@ -204,6 +204,15 @@ final class NodeAppModel {
             self.allowedDecisions.contains(ApprovalDecision.deny.rawValue)
         }
 
+        /// The chat card answers once; a permanent rule takes the extra step of the review.
+        var cardDecisions: [ApprovalDecision] {
+            [.deny, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
+        }
+
+        var reviewDecisions: [ApprovalDecision] {
+            [.deny, .allowAlways, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
+        }
+
         func matches(approvalID: String, gatewayStableID: String) -> Bool {
             ExecApprovalIdentifier.matches(self.id, approvalID) &&
                 GatewayStableIdentifier.matches(self.gatewayStableID, gatewayStableID)
@@ -899,6 +908,12 @@ final class NodeAppModel {
             globalAgentId: self.chatDeliveryAgentId,
             outboxGatewayID: outboxGatewayID,
             mediaArtifactLoader: IOSMediaArtifactLoader(connectionProvider: connectionProvider),
+            imageCacheProvider: { [weak self] in
+                guard let self, let cache = await self.prepareClientDatabases()?.mediaCache,
+                      let gatewayID = self.chatTranscriptCacheGatewayID,
+                      let binding = self.sidebarCredentialBinding else { return nil }
+                return (cache, gatewayID, binding)
+            },
             sourceResourceLoader: IOSSourceResourceLoader(
                 gateway: self.operatorSession, connectionProvider: connectionProvider),
             subscriptions: self.chatMessageSubscriptions,
@@ -1111,21 +1126,21 @@ final class NodeAppModel {
         await cache.storeSessions(sessions, agentID: agentID)
     }
 
-    func localChatCacheUsage() async throws -> OpenClawClientDatabases.GatewayCacheUsage {
-        try await self.requireChatCacheDatabases().gatewayCacheUsage()
+    func localMediaCacheBytes() async throws -> Int64 {
+        try await self.requireMediaCache().byteCount()
     }
 
-    func clearLocalChatCache() async throws -> OpenClawClientDatabases.GatewayCacheUsage {
-        let usage = try await self.requireChatCacheDatabases().clearGatewayCache()
-        await self.clearShareDestinations()
-        self.settingsAccountDiskMemo = nil
-        self.liveSettingsAccount = nil
-        return usage
+    func clearLocalMediaCache() async throws -> Int64 {
+        try await self.requireMediaCache().clear()
     }
 
-    private func requireChatCacheDatabases() async throws -> OpenClawClientDatabases {
-        guard let databases = await self.prepareClientDatabases() else { throw CocoaError(.fileReadUnknown) }
-        return databases
+    private func requireMediaCache() async throws -> OpenClawChatMediaCache {
+        guard let cache = await self.prepareClientDatabases()?.mediaCache else { throw CocoaError(.fileReadUnknown) }
+        return cache
+    }
+
+    nonisolated static var chatMediaCacheDirectory: URL {
+        URL.cachesDirectory.appending(path: "OpenClaw/media", directoryHint: .isDirectory)
     }
 
     /// Delete one forgotten gateway's cache and durable state, or both
@@ -1278,6 +1293,9 @@ final class NodeAppModel {
             return
         }
         #endif
+        if FileManager.default.fileExists(atPath: Self.chatMediaCacheDirectory.path) {
+            try FileManager.default.removeItem(at: Self.chatMediaCacheDirectory)
+        }
         if let directoryURL = Self.chatDatabaseDirectoryURL() {
             try OpenClawClientDatabases.removeDatabaseFiles(in: directoryURL)
         }
@@ -1338,6 +1356,7 @@ final class NodeAppModel {
         do {
             return try OpenClawClientDatabases(
                 directoryURL: directoryURL,
+                mediaCacheDirectoryURL: Self.chatMediaCacheDirectory,
                 legacyDirectoryURLs: legacyDirectories,
                 registeredGatewayIDs: registeredGatewayIDs)
         } catch {
@@ -9138,6 +9157,15 @@ extension NodeAppModel {
 
     func dismissPendingExecApprovalPrompt(approvalId: String) {
         self.clearPendingExecApprovalPromptIfMatches(approvalId)
+    }
+
+    /// Any pending approval of the current operator can be reviewed; a system-agent change also needs admin.
+    func approvalReviewItem(for prompt: ExecApprovalPrompt) -> ExecApprovalInboxItem? {
+        if prompt.kind == ApprovalKind.systemAgent.rawValue {
+            return self.systemApprovalReviewItem(for: prompt)
+        }
+        guard self.currentApprovalSource(for: prompt) != nil else { return nil }
+        return self.pendingExecApprovalInboxItems.first { $0.prompt == prompt }
     }
 
     func systemApprovalReviewItem(for prompt: ExecApprovalPrompt) -> ExecApprovalInboxItem? {

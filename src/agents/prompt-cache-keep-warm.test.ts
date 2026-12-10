@@ -10,6 +10,7 @@ import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session
 import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import * as hostMemory from "../infra/host-memory.js";
+import * as memoryState from "../plugins/memory-state.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import {
@@ -24,6 +25,7 @@ import {
   runPromptCacheKeepWarm,
 } from "./prompt-cache-keep-warm.js";
 import * as sessionForkRun from "./session-fork-run.js";
+import * as sessionMaintenance from "./session-maintenance/run.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "./sessions/compaction/checkpoint.js";
 import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
@@ -120,6 +122,12 @@ describe("resolvePromptCacheKeepWarmMaxPings", () => {
         30 * 60_000,
       ),
     ).toBe(5);
+  });
+
+  it("prices an unknown write as input", () => {
+    expect(
+      resolvePromptCacheKeepWarmMaxPings({ input: 2, cacheRead: 0.2, cacheWrite: 0 }, 5 * 60_000),
+    ).toBe(4);
   });
 
   it("bounds unpriced and nearly free reads", () => {
@@ -224,6 +232,7 @@ describe("keep-warm eligibility", () => {
     automation?: true;
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
+    direct?: true;
   }) {
     const scope = {
       agentId: "main",
@@ -240,6 +249,7 @@ describe("keep-warm eligibility", () => {
       ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
       ...(params.agentRuntimeOverride ? { agentRuntimeOverride: params.agentRuntimeOverride } : {}),
       ...(params.fastMode ? { fastMode: params.fastMode } : {}),
+      ...(params.direct ? { chatType: "direct" as const } : {}),
       ...(params.pings
         ? {
             promptCacheKeepWarm: {
@@ -387,7 +397,7 @@ describe("keep-warm eligibility", () => {
     {
       name: "the pending transcript through a store alias",
       pending: "alias",
-      idleUnset: true,
+      idleOff: true,
       promptTokens: 160_000,
       pings: 2,
       slot: "none",
@@ -451,27 +461,42 @@ describe("keep-warm eligibility", () => {
       slot: "none",
     },
     { name: "compaction off", promptTokens: 160_000, pings: 2, compactionOff: true, slot: "ping" },
-    // Idle compaction is opt-in: unset keeps today's prewarm series and interactive gate.
     {
-      name: "idle compaction unset",
+      name: "a direct chat with a native memory provider",
       promptTokens: 160_000,
       pings: 2,
-      idleUnset: true,
+      nativeMemory: true,
       slot: "ping",
     },
     {
-      name: "an automation session with idle compaction unset",
+      name: "a group chat with a native memory provider",
+      promptTokens: 160_000,
+      pings: 2,
+      nativeMemory: true,
+      group: true,
+      slot: "summary",
+    },
+    // Turned off, keep-warm sends today's prewarm series and keeps the interactive gate.
+    {
+      name: "idle compaction off",
+      promptTokens: 160_000,
+      pings: 2,
+      idleOff: true,
+      slot: "ping",
+    },
+    {
+      name: "an automation session with idle compaction off",
       promptTokens: 160_000,
       pings: 2,
       automation: true,
-      idleUnset: true,
+      idleOff: true,
       slot: "none",
     },
     {
       name: "a summary held before idle compaction was turned off",
       promptTokens: 160_000,
       pings: 2,
-      idleUnset: true,
+      idleOff: true,
       heldBefore: true,
       slot: "ping",
     },
@@ -569,7 +594,11 @@ describe("keep-warm eligibility", () => {
           replyTimestamp: replyTs,
           pings: row.pings,
           ...("automation" in row ? { automation: true as const } : {}),
+          ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
         });
+        if ("nativeMemory" in row) {
+          vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
+        }
         let foregroundPath: string | undefined;
         if ("receipt" in row) {
           const source = await readActiveTranscriptEntryAnchorAsync({
@@ -686,7 +715,7 @@ describe("keep-warm eligibility", () => {
               model: { primary: "openai/gpt-5.6" },
               compaction: {
                 keepRecentTokens: 100,
-                ...("idleUnset" in row ? {} : { idle: true }),
+                ...("idleOff" in row ? { idle: false } : {}),
                 ...("compactionOff" in row ? { enabled: false } : {}),
               },
             },
@@ -704,6 +733,12 @@ describe("keep-warm eligibility", () => {
           prefix: "stable system",
           tools: [],
         });
+        const maintenanceRequest = vi
+          .spyOn(sessionMaintenance, "prepareSessionMaintenanceRequest")
+          .mockImplementation(async (request) => request as never);
+        const scheduled = vi
+          .spyOn(sessionMaintenance, "scheduleSessionMaintenance")
+          .mockImplementation(() => {});
         let secondAppend: string | null | undefined;
         let summaryCall = 0;
         const controller = new AbortController();
@@ -953,8 +988,20 @@ describe("keep-warm eligibility", () => {
               ? lateAt
               : replyTs + 28 * 60_000 + 1_000 + ("retryHit" in row ? 20_000 : 0),
           );
+          if ("append" in row) {
+            expect(scheduled).not.toHaveBeenCalled();
+          } else {
+            expect(scheduled).toHaveBeenCalledTimes(1);
+            expect(maintenanceRequest.mock.calls[0]?.[0]).toMatchObject({
+              compactionPending: true,
+              followupRun: { run: { provider: "openai", model: "gpt-5.6" } },
+            });
+          }
         } else if (!("pending" in row && row.pending === "alias")) {
           expect(held).toBeUndefined();
+          if (row.slot !== "summary") {
+            expect(scheduled).not.toHaveBeenCalled();
+          }
         }
         if ("rotate" in row) {
           if (!held) {
