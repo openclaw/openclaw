@@ -11,6 +11,10 @@ describe("MCP relay configuration", () => {
       relayUrl: "https://relay.example:8443",
       agentId: "work",
     });
+    expect(parseMcpRelayConfig({ agentInstructions: "Prefer concise replies." })).toEqual({
+      relayUrl: "https://mcp.openclaw.ai",
+      agentInstructions: "Prefer concise replies.",
+    });
   });
 
   it.each(["http://localhost:8787", "http://127.0.0.1:8787"])(
@@ -39,12 +43,19 @@ describe("MCP relay configuration", () => {
     expect(() => parseMcpRelayConfig({ relayUrl })).toThrow("relayUrl");
   });
 
-  it.each([null, [], { enabled: true }, { relayUrl: 1 }, { agentId: " " }, { agentId: 1 }])(
-    "rejects unsupported config %j",
-    (config) => {
-      expect(() => parseMcpRelayConfig(config)).toThrow();
-    },
-  );
+  it.each([
+    null,
+    [],
+    { enabled: true },
+    { relayUrl: 1 },
+    { agentId: " " },
+    { agentId: 1 },
+    { agentInstructions: " " },
+    { agentInstructions: 1 },
+    { agentInstructions: "x".repeat(8_001) },
+  ])("rejects unsupported config %j", (config) => {
+    expect(() => parseMcpRelayConfig(config)).toThrow();
+  });
 
   it.each([
     "https://relay.example\\",

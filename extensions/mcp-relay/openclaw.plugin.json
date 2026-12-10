@@ -31,6 +31,11 @@
       "agentId": {
         "type": "string",
         "minLength": 1
+      },
+      "agentInstructions": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 8000
       }
     }
   },
@@ -42,6 +47,11 @@
     "agentId": {
       "label": "Default agent",
       "help": "The agent for new sessions from connected apps. Leave blank to use the Gateway default."
+    },
+    "agentInstructions": {
+      "label": "Agent instructions",
+      "help": "Optional guidance added only to turns sent by connected MCP apps. It does not change app permissions.",
+      "multiline": true
     }
   },
   "controlUi": {
