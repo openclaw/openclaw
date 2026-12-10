@@ -1181,8 +1181,9 @@ final class NodeAppModel {
         else { return false }
         defer { self.activeChatOfflineRemovals.remove(gatewayKey) }
         do {
-            try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID, replacingPairing: replacingPairing)
-            self.watchReplyCoordinator?.retire(gatewayStableID: gatewayID)
+            try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID, replacingPairing: replacingPairing) {
+                self.watchReplyCoordinator?.retire(gatewayStableID: $0)
+            }
             self.quarantinedChatOfflineGatewayIDs.remove(gatewayKey)
             self.chatTranscriptCachesByGatewayID.removeValue(forKey: gatewayKey)
             self.chatTranscriptCacheGeneration &+= 1
@@ -1209,6 +1210,9 @@ final class NodeAppModel {
         clientDatabases.resolvePendingGatewayRemovals(
             registeredGatewayIDs: registeredGatewayIDs,
             excludingActiveGatewayIDs: self.activeChatOfflineRemovals.map(\.rawValue))
+        {
+            self.watchReplyCoordinator?.retire(gatewayStableID: $0)
+        }
         let recoveredGatewayIDs = self.quarantinedChatOfflineGatewayIDs.filter {
             !clientDatabases.hasPendingGatewayRemoval(gatewayID: $0.rawValue)
         }

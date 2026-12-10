@@ -212,9 +212,11 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             ])
     }
 
-    /// Commits a staged forget after the registry owner has removed pairing
-    /// metadata. A failed commit remains staged for startup reconciliation.
-    public func commitGatewayRemoval(gatewayID: String, replacingPairing: Bool = false) throws {
+    public func commitGatewayRemoval(
+        gatewayID: String,
+        replacingPairing: Bool = false,
+        onClientStateErased: (String) -> Void = { _ in }) throws
+    {
         let gatewayHash = Self.gatewayIdentityHash(gatewayID)
         if replacingPairing { try self.rejectPreservedSharedLegacyDatabase() }
         let existingPhase = try self.gatewayRemovalPhase(gatewayHash: gatewayHash)
@@ -280,6 +282,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 sql: "DELETE FROM gateway_routing_identity WHERE gateway_id = ?",
                 arguments: [gatewayID])
         }
+        onClientStateErased(gatewayID)
         try self.cacheQueue.write { db in
             try db.execute(
                 sql: "DELETE FROM cached_agent_sessions WHERE gateway_id = ?",
@@ -358,15 +361,20 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     /// Without an authoritative registry, only irreversible commits advance;
     /// cancelable stages remain untouched.
     public func resolvePendingGatewayRemovals(
-        registeredGatewayIDs: [String]? = nil, excludingActiveGatewayIDs: [String] = [])
+        registeredGatewayIDs: [String]? = nil,
+        excludingActiveGatewayIDs: [String] = [],
+        onClientStateErased: (String) -> Void = { _ in })
     {
         self.resolvePendingGatewayRemovals(
             registeredGatewayIDs: registeredGatewayIDs.map(RegisteredGatewayIDs.init),
-            active: RegisteredGatewayIDs(excludingActiveGatewayIDs))
+            active: RegisteredGatewayIDs(excludingActiveGatewayIDs),
+            onClientStateErased: onClientStateErased)
     }
 
     private func resolvePendingGatewayRemovals(
-        registeredGatewayIDs: RegisteredGatewayIDs?, active: RegisteredGatewayIDs = RegisteredGatewayIDs([]))
+        registeredGatewayIDs: RegisteredGatewayIDs?,
+        active: RegisteredGatewayIDs = RegisteredGatewayIDs([]),
+        onClientStateErased: (String) -> Void = { _ in })
     {
         let pending: [Row]
         do {
@@ -393,12 +401,12 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 if phase == GatewayRemovalPhase.scrubbing.rawValue {
                     try self.finishGatewayRemovalScrub(gatewayHash: gatewayHash)
                 } else if phase == GatewayRemovalPhase.committing.rawValue, let gatewayID {
-                    try self.commitGatewayRemoval(gatewayID: gatewayID)
+                    try self.commitGatewayRemoval(gatewayID: gatewayID, onClientStateErased: onClientStateErased)
                 } else if let gatewayID, let registeredGatewayIDs {
                     if registeredGatewayIDs.contains(gatewayID) {
                         try self.cancelGatewayRemoval(gatewayID: gatewayID)
                     } else {
-                        try self.commitGatewayRemoval(gatewayID: gatewayID)
+                        try self.commitGatewayRemoval(gatewayID: gatewayID, onClientStateErased: onClientStateErased)
                     }
                 }
             } catch {

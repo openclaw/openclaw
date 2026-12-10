@@ -7457,6 +7457,75 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(defaults.object(forKey: queueKey) == nil)
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func `committed removal retires Watch transfers before cache cleanup can fail`(recovering: Bool) async throws {
+        let (messaging, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        let gatewayID = "watch-erasure-\(UUID())"
+        let databases = try #require(await model.prepareClientDatabases())
+        let gate = WatchMessageSendGate()
+        defer {
+            gate.release()
+            messaging.sendChatDeliveryReceiptHandler = nil
+            try? databases.cacheQueue.write { try $0.execute(sql: "DROP TRIGGER IF EXISTS reject_watch_cleanup") }
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+            model.disconnectGateway()
+        }
+        let identity = try #require(OpenClawChatSessionRoutingIdentity(contract: "per-sender|main|main"))
+        await databases.store(gatewayID: gatewayID).storeSessionRoutingIdentity(identity)
+        let journal = try await model.watchMessageJournal()
+        let route = try #require(try await journal.route(gatewayStableID: gatewayID))
+        let context = try OpenClawWatchChatDeliveryContext(
+            gatewayStableID: gatewayID,
+            routeGeneration: #require(route.owner.routeGeneration),
+            agentId: "main",
+            sessionKey: "main",
+            deliverySessionKey: "agent:main:main",
+            sessionRoutingContract: identity.contract)
+        let command = OpenClawWatchChatDeliveryCommand(
+            context: context,
+            commandId: UUID().uuidString,
+            submittedAtMs: WatchMessagingPayloadCodec.nowMs(),
+            body: .chat(text: "Pending Watch message"))
+        let retirement = Mutex((cancelled: false, atCacheDelete: Bool?.none))
+        let result = messaging.nextSendResult
+        messaging.sendChatDeliveryReceiptHandler = { receipt in
+            await withTaskCancellationHandler {
+                _ = await gate.holdFirstSend(commandID: receipt.commandId)
+                return result
+            } onCancel: {
+                retirement.withLock { $0.cancelled = true }
+            }
+        }
+        try await model.admitWatchChatDelivery(command)
+        try #require(try await gate.waitForFirstSend() == command.commandId)
+        try await databases.cacheQueue.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO cached_sessions(gateway_id, session_key, position, updated_at, payload_json)
+                VALUES (?, 'watch-cleanup-test', 0, 0, '{}')
+                """,
+                arguments: [gatewayID])
+            db.add(function: DatabaseFunction("fail_watch_cleanup", argumentCount: 0) { _ in
+                retirement.withLock { $0.atCacheDelete = $0.cancelled }
+                throw DatabaseError(message: "cache cleanup failed")
+            })
+            try db.execute(sql: """
+            CREATE TEMP TRIGGER reject_watch_cleanup BEFORE DELETE ON cached_sessions
+            WHEN OLD.session_key = 'watch-cleanup-test'
+            BEGIN SELECT fail_watch_cleanup(); END
+            """)
+        }
+        if recovering {
+            try databases.stageGatewayRemoval(gatewayID: gatewayID)
+            model.setScenePhase(.active)
+        } else {
+            #expect(await model.purgeChatTranscriptCache(gatewayID: gatewayID) == false)
+        }
+        #expect(databases.hasPendingGatewayRemoval(gatewayID: gatewayID))
+        #expect(try await journal.entries(owner: route.owner).isEmpty)
+        #expect(retirement.withLock { $0.atCacheDelete } == true)
+    }
+
     @Test(arguments: [true, false])
     @MainActor func `interrupted bootstrap preserves offline work`(registered: Bool) async throws {
         let registry = await GatewayRegistryTestIsolation()
