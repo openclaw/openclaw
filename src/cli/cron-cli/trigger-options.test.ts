@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -98,11 +99,11 @@ afterEach(() => vi.restoreAllMocks());
 describe.each(["add", "edit"] as const)("%s timeout flags", (action) => {
   it.each(["agentTurn", "systemEvent", "command"] as const)("%s", async (kind) => {
     callGatewayFromCli.mockImplementation(async (method, _opts, params) => {
-      if (method === "cron.add") {
-        return normalizeCronJobCreate(JSON.parse(JSON.stringify(params)));
-      }
-      if (method === "cron.update") {
-        return normalizeCronJobPatch(JSON.parse(JSON.stringify(params.patch)));
+      if (method === "cron.add" || method === "cron.update") {
+        const wireParams = safeParseJsonRecord(JSON.stringify(params));
+        return method === "cron.add"
+          ? normalizeCronJobCreate(wireParams)
+          : normalizeCronJobPatch(wireParams?.patch);
       }
       return gatewayReply(method);
     });

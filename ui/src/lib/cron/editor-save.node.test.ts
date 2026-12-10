@@ -116,7 +116,7 @@ describe("automation save editor ownership", () => {
         name: "Renamed",
         payload: { message: "after", timeoutSeconds },
       });
-      const request = vi.mocked(state.client!.request).mockClear();
+      const request = vi.spyOn(state.client!, "request").mockClear();
       state.cronForm.timeoutSeconds = "119";
       expect(await addCronJob(state)).toEqual({ saved: false });
       expect(state.cronFieldErrors.timeoutSeconds).toBe("cron.errors.timeoutInvalid");
