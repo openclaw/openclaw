@@ -8,7 +8,6 @@ import {
   reorderChatQueueItems,
 } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -18,7 +17,6 @@ import {
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
-import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
@@ -296,33 +294,20 @@ export async function retryQueuedChatMessage(
   }
   const outbox = retried.scope;
   const explicitAdmission = retry.queueMode || retriesFailedDelivery || retriesAttempted;
-  const options: QueuedChatSendOptions | undefined = explicitAdmission
-    ? {
-        routingSessionKey: host.sessionKey,
-        canDispatch,
-        ...(retriesFailedDelivery ? { allowActiveRunSend: true } : {}),
-      }
-    : undefined;
+  const routingSessionKey = host.sessionKey;
   const connectionIsCurrent = captureChatConnectionOwner(host);
-  const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } = await retryControlUiImport(
+  const { drainRetriedChatQueueItem } = await retryControlUiImport(
     () => import("./chat-send-delivery.runtime.ts"),
   );
   if (!connectionIsCurrent() || (canDispatch && !canDispatch())) {
     return;
   }
-  const drain = scheduleStoredChatOutboxDrain(
+  await drainRetriedChatQueueItem(
     host,
     outbox,
-    chatOutboxDrainDependencies,
     explicitAdmission ? retry.id : undefined,
-    options,
+    routingSessionKey,
+    retriesFailedDelivery,
+    canDispatch,
   );
-  if (host.chatSending && host.chatSendingScopeKey === storedChatOutboxScopeKey(outbox)) {
-    void drain;
-    return;
-  }
-  await drain;
-  if (!host.chatRunId) {
-    void flushChatQueueForEvent(host);
-  }
 }

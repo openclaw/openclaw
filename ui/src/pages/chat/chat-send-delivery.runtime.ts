@@ -6,7 +6,11 @@ import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
-import { chatOutboxDeliveryKey, storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
+import {
+  chatOutboxDeliveryKey,
+  storedChatOutboxScopeKey,
+  type StoredChatOutboxScope,
+} from "../../lib/chat/outbox-store.ts";
 import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -18,11 +22,13 @@ import { loadChatHistory } from "./chat-history.ts";
 import { captureChatNativeRuntimeRecovery } from "./chat-model-recovery.runtime.ts";
 import {
   flushStoredChatOutbox,
+  scheduleStoredChatOutboxDrain,
   scheduleStoredChatOutboxRetry,
   type QueuedChatSendOptions,
   type QueuedChatSendResult,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { excludeComposerAttachments, readQueuedMessageById } from "./chat-queue.ts";
 import { formatTerminalChatSendAckError, isTerminalFailureChatSendAck } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
@@ -58,12 +64,40 @@ import { resetToolStream } from "./tool-stream-state.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 // The transport already depends on the drain. Outbox wakeups load them through one entry.
-export {
-  flushStoredChatOutbox,
-  resumeStoredChatOutboxes,
-  scheduleStoredChatOutboxDrain,
-} from "./chat-outbox-drain.ts";
+export { flushStoredChatOutbox, resumeStoredChatOutboxes } from "./chat-outbox-drain.ts";
 export { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
+
+export async function drainRetriedChatQueueItem(
+  host: ChatHost,
+  outbox: StoredChatOutboxScope,
+  itemId: string | undefined,
+  routingSessionKey: string,
+  retriesFailedDelivery: boolean,
+  canDispatch?: () => boolean,
+): Promise<void> {
+  const options: QueuedChatSendOptions | undefined = itemId
+    ? {
+        routingSessionKey,
+        canDispatch,
+        ...(retriesFailedDelivery ? { allowActiveRunSend: true } : {}),
+      }
+    : undefined;
+  const drain = scheduleStoredChatOutboxDrain(
+    host,
+    outbox,
+    chatOutboxDrainDependencies,
+    itemId,
+    options,
+  );
+  if (host.chatSending && host.chatSendingScopeKey === storedChatOutboxScopeKey(outbox)) {
+    void drain;
+    return;
+  }
+  await drain;
+  if (!host.chatRunId) {
+    void flushChatQueueForEvent(host);
+  }
+}
 
 export async function sendPreparedChatQueueItem(
   host: ChatHost,
