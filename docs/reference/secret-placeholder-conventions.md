@@ -15,6 +15,9 @@ Use placeholders that are human-readable but do not resemble real secrets.
 - Prefer descriptive values like `example-openai-key-not-real` or `example-discord-bot-token`.
 - For shell snippets, prefer `${OPENAI_API_KEY}` over inline token-like strings.
 - Keep examples obviously fake and scoped to purpose (provider, channel, auth type).
+- For literal Gateway auth examples, use `your-token` or `your-password`. Gateway
+  startup rejects these markers, and CI checks literal auth values in JSON/JSON5
+  config examples against the startup list.
 
 ## Avoid these patterns in docs
 

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { REDACTED_SENTINEL } from "../config/redact-sentinel.js";
@@ -196,6 +197,27 @@ describe("ensureGatewayStartupAuth", () => {
     [authInput({ mode: "token", token: "" }), /blank/],
   ])("rejects invalid startup credentials %j", async (input, error) => {
     await expect(run(input)).rejects.toThrow(error);
+  });
+
+  it.each([
+    ["token", "gateway-token"],
+    ["token", "replace-me"],
+    ["token", "your-token"],
+    ["token", "replace-with-long-random-token"],
+    ["token", "your-long-random-token"],
+    ["token", "replace-with-a-long-random-token"],
+    ["password", "replace-me"],
+    ["password", "your-password"],
+  ] as const)("rejects the published %s example %s", async (mode, value) => {
+    await expect(run(authInput({ mode, [mode]: value }))).rejects.toThrow(
+      /published example placeholder/,
+    );
+  });
+
+  it("allows a short generated token", async () => {
+    const token = randomBytes(8).toString("hex");
+    const result = await run(authInput({ mode: "token", token }));
+    expect(result.auth.token).toBe(token);
   });
 
   it("does not generate in explicit none mode", async () => {
