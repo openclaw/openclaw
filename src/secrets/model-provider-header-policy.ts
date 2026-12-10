@@ -4,8 +4,10 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 // Substring matching catches provider-specific auth headers without forcing every plugin to
 // register its own spelling in the shared plaintext-secret audit.
 const SENSITIVE_MODEL_PROVIDER_HEADER_NAME_FRAGMENTS = [
+  "authorization",
   "api-key",
   "apikey",
+  "subscription-key",
   "token",
   "secret",
   "password",
@@ -18,9 +20,7 @@ const SENSITIVE_MODEL_PROVIDER_HEADER_NAME_FRAGMENTS = [
  */
 export function isLikelySensitiveModelProviderHeaderName(value: string): boolean {
   const normalized = normalizeLowercaseStringOrEmpty(value);
-  return (
-    normalized === "authorization" ||
-    normalized === "proxy-authorization" ||
-    SENSITIVE_MODEL_PROVIDER_HEADER_NAME_FRAGMENTS.some((fragment) => normalized.includes(fragment))
+  return SENSITIVE_MODEL_PROVIDER_HEADER_NAME_FRAGMENTS.some((fragment) =>
+    normalized.includes(fragment),
   );
 }

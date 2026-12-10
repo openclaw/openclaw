@@ -500,17 +500,28 @@ describe("secrets audit", () => {
     expect(report.filesScanned).not.toContain(resolveAuthProfileDatabasePath(ambientAgentDir));
   });
 
-  it("exempts direct routing headers but audits request headers in openclaw config", async () => {
+  it("audits credential headers but exempts direct routing headers in openclaw config", async () => {
     await writeConfig(
       modelsConfig(
         modelProvider(ENV_REF, {
-          headers: { "X-Proxy-Region": "us-west" },
+          headers: {
+            "cf-aig-authorization": "Bearer synthetic-cloudflare-token",
+            "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
+            "X-Proxy-Region": "us-west",
+          },
           request: { headers: { "X-Proxy-Region": "us-west" } },
         }),
       ),
     );
 
     const report = await audit();
+    for (const name of ["cf-aig-authorization", "Ocp-Apim-Subscription-Key"]) {
+      expectFinding(report, {
+        code: "PLAINTEXT_FOUND",
+        file: fixture.configPath,
+        jsonPath: `models.providers.openai.headers.${name}`,
+      });
+    }
     expectFinding(
       report,
       {
