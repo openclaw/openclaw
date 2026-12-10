@@ -25,6 +25,9 @@ function hasPastaHostAccess(options: string[]): boolean {
   let noMapGateway = false;
   let mapsLoopback = false;
   let forwardsTcp = false;
+  let disablesTcp = false;
+  let missingArgument = false;
+  const automaticTcp = args.includes("-T") || args.includes("--tcp-ns");
   let unclassifiedOption = false;
   for (let index = 0; index < args.length; index += 1) {
     const option = args[index] ?? "";
@@ -50,6 +53,7 @@ function hasPastaHostAccess(options: string[]): boolean {
         } else if (!unclassifiedOption || name === "map-host-loopback" || name === "tcp-ns") {
           value = args[++index];
         }
+        missingArgument ||= equals === -1 && value === undefined && index >= args.length - 1;
       }
     } else if (option.startsWith("-") && option !== "-") {
       for (let offset = 1; offset < option.length; offset += 1) {
@@ -59,6 +63,7 @@ function hasPastaHostAccess(options: string[]): boolean {
           value =
             option.slice(offset + 1) ||
             (!unclassifiedOption || name === "tcp-ns" ? args[++index] : undefined);
+          missingArgument ||= value === undefined && index >= args.length - 1;
           break;
         }
         if (!"dqfeh461".includes(flag)) {
@@ -79,9 +84,16 @@ function hasPastaHostAccess(options: string[]): boolean {
       }
     } else if (name === "tcp-ns") {
       forwardsTcp ||= value !== "none";
+      disablesTcp ||= value === "none" && !unclassifiedOption;
     }
   }
-  return (mapGateway && !noMapGateway) || mapsLoopback || forwardsTcp;
+  return (
+    (mapGateway && !noMapGateway) ||
+    mapsLoopback ||
+    forwardsTcp ||
+    (automaticTcp && !disablesTcp) ||
+    (missingArgument && (!noMapGateway || !disablesTcp))
+  );
 }
 
 export function getBlockedNetworkModeReason(params: {
@@ -111,7 +123,9 @@ export function getBlockedNetworkModeReason(params: {
   const mode = network.slice(0, colon).toLowerCase();
   const options = network.slice(colon + 1).split(",");
   if (
-    (mode === "slirp4netns" && options.includes("allow_host_loopback=true")) ||
+    (mode === "slirp4netns" &&
+      options.findLast((option) => option.startsWith("allow_host_loopback=")) ===
+        "allow_host_loopback=true") ||
     (mode === "pasta" && hasPastaHostAccess(options))
   ) {
     return "podman_host_loopback";

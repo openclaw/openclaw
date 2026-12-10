@@ -65,6 +65,9 @@ try {
   run(cli, ["config", "set", "agents.defaults.sandbox.docker.network", network]);
   run(cli, ["config", "validate"]);
   assert.equal(get("agents.defaults.sandbox.docker.network"), network);
+  const savedSandbox = get("agents.defaults.sandbox");
+  assert.equal(savedSandbox.mode, "all");
+  assert.equal(savedSandbox.dangerous_network_mode, undefined);
   const updatedOutput = execFileSync(
     cli,
     ["update", "--channel", "stable", "--tag", `file:${target}`, "--yes", "--no-restart", "--json"],
@@ -183,7 +186,7 @@ try {
     JSON.parse(readFileSync(path.join(packageRoot, "dist/build-info.json"), "utf8")),
     expected,
   );
-  assert.equal(get("agents.defaults.sandbox.docker.network"), network);
+  assert.deepEqual(get("agents.defaults.sandbox"), savedSandbox);
   run(cli, ["config", "validate"]);
   run(cli, ["config", "set", "gateway.mode", "local"]);
   const beforeConsent = JSON.parse(
