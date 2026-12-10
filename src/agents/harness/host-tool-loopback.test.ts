@@ -172,8 +172,8 @@ describe("openHarnessToolLoopback", () => {
     expect(loopback.url).toBe("http://127.0.0.1:4321/mcp");
     expect(loopback.headers.Authorization).toBe(`Bearer ${bearer}`);
     expect(loopback.headers["x-openclaw-cli-capture-key"]).toMatch(/^[0-9a-f]{64}$/u);
-    expect(loopback.toolNames).toEqual(["message"]);
-    expect(state.grantToolsAllow).toEqual(["message"]);
+    expect(loopback.toolNames).toEqual(["message", "web_fetch"]);
+    expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
     await loopback.close();
     const next = await open({
       bearer,
@@ -237,8 +237,8 @@ describe("openHarnessToolLoopback", () => {
       hostOwnedTools: ["exec"],
       excludedTools: ["sessions_yield"],
     });
-    expect(state.grantToolsAllow).toEqual(["message"]);
-    expect(loopback.toolNames).toEqual(["message"]);
+    expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
+    expect(loopback.toolNames).toEqual(["message", "web_fetch"]);
   });
 
   it("builds tools for the attempt's policy session and question authority", async () => {
