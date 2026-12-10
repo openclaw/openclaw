@@ -91,20 +91,19 @@ public struct OpenClawApprovalExplanation: Codable, Equatable, Sendable {
 public struct OpenClawApprovalExplanationView: View {
     private let explanation: OpenClawApprovalExplanation
     private let isPending: Bool
-    private let font: Font
 
-    public init(explanation: OpenClawApprovalExplanation, isPending: Bool, font: Font) {
+    public init(explanation: OpenClawApprovalExplanation, isPending: Bool) {
         self.explanation = explanation
         self.isPending = isPending
-        self.font = font
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let purpose = self.explanation.agentPurpose {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Agent says (not verified)").font(self.font)
-                    Text(verbatim: OpenClawApprovalExplanation.displayText(purpose)).font(self.font)
+                    Text("Agent says (not verified)").font(OpenClawChatTypography.caption)
+                    Text(verbatim: OpenClawApprovalExplanation.displayText(purpose))
+                        .font(OpenClawChatTypography.caption)
                 }
                 .foregroundStyle(.secondary)
             }
@@ -120,8 +119,8 @@ public struct OpenClawApprovalExplanationView: View {
 
     private func line(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(verbatim: label).font(self.font).foregroundStyle(.secondary)
-            Text(verbatim: OpenClawApprovalExplanation.displayText(value)).font(self.font)
+            Text(verbatim: label).font(OpenClawChatTypography.caption).foregroundStyle(.secondary)
+            Text(verbatim: OpenClawApprovalExplanation.displayText(value)).font(OpenClawChatTypography.caption)
         }
     }
 }

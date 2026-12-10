@@ -112,7 +112,7 @@ private struct SessionApprovalCard: View {
                 }
                 if let explanation = self.prompt.explanation {
                     OpenClawApprovalExplanationView(
-                        explanation: explanation, isPending: self.outcome == nil, font: OpenClawType.footnote)
+                        explanation: explanation, isPending: self.outcome == nil)
                         .padding(.horizontal, 2)
                 }
                 if let outcome = self.outcome {
