@@ -1,5 +1,5 @@
 import { createSignal, flush } from "solid-js";
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { PluginCredentialInspection } from "../../../../packages/gateway-protocol/src/schema/plugin-credentials.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
@@ -12,6 +12,10 @@ import {
   PluginCredentialEditor,
   type PluginCredentialEditorContext as Context,
 } from "./credential-editor.tsx";
+
+beforeAll(async () => {
+  await import("../../lib/toast-view.tsx");
+});
 
 const path = ["plugins", "entries", "example", "config", "key"];
 const inspectParams = { pluginId: "example", path, baseHash: "revision" };
