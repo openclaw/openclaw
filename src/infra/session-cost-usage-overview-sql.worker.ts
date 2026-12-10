@@ -6,6 +6,7 @@ import {
 } from "../config/sessions/legacy-sqlite-marker.js";
 import { admitCanonicalSessionEntry } from "../config/sessions/session-entry-json.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import { buildUsageSessionOwners, usageSessionIdentity } from "../sessions/usage-session-owners.js";
 import { createUsageCalendar } from "../shared/usage-calendar.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -44,7 +45,6 @@ import { USAGE_COST_ROLLUP_FACTS_PREFIXES } from "./session-cost-usage-rollup-co
 import { TOTAL_COLUMNS, type UsageTotalsColumns } from "./session-cost-usage-rows.js";
 import type { UsageDailyBucket } from "./session-cost-usage.types.js";
 import type { EngineConnection } from "./sql-connection.js";
-import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
 type OverviewDatabase = UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">;
 
@@ -305,6 +305,7 @@ function readUsageOverviewSqlInDatabase(
   const internal = internalKey();
   const windows = sql`session_windows w WHERE w.transcript_updated_at >= ${params.startMs} AND NOT ${internal}`;
   const agentPrefix = `agent:${params.agentId}:`;
+  const sourcePrefix = `sqlite:${normalizeAgentId(params.agentId)}:`;
   /* kysely-allow-raw: eligibility counts over the usage discovery population. */
   const refusals: Array<[UsageOverviewSqlRefusal, RawBuilder<{ count: number }>]> = [
     [
@@ -643,13 +644,6 @@ filt AS MATERIALIZED (
     substr(value, instr(value, ':') + 1) AS value
   FROM ${entries(filters)}
 ),
--- session_usage_sources has no session_id index, and a session's source may be keyed by its
--- SQLite transcript or by an archive file; a materialized copy gets an automatic index.
-srcs AS MATERIALIZED (
-  SELECT session_id, source_id, scanned_at, checkpoint_generation, applied_seq,
-    ${countedRules("session_usage_sources")} AS counted
-  FROM session_usage_sources WHERE session_id IS NOT NULL
-),
 -- Every source of this build's counting rules counts with its stored rows, whatever its
 -- refresh state: appends add to them in their transaction, and the refresh repairs a broken
 -- chain from its tail. State 1: the transcript was rewritten since the rows were counted, or a
@@ -657,14 +651,15 @@ srcs AS MATERIALIZED (
 -- refresh recounts them. State 2: no such rows yet, nothing to count.
 pop AS MATERIALIZED (
   SELECT a.row_id, w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
-    CASE WHEN s.source_id IS NULL OR NOT s.counted THEN 2
+    CASE WHEN s.source_id IS NULL OR NOT ${countedRules("s")} THEN 2
       WHEN s.checkpoint_generation IS NOT rw.generation THEN 1
       WHEN w.transcript_updated_at >= ${Date.now() - RECENT_APPEND_MS} AND s.applied_seq <
         (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
       ELSE 0 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at, NULL AS file_idx
   FROM attr a CROSS JOIN session_windows w ON w.session_id = a.session_id
-  LEFT JOIN srcs s ON s.session_id = w.session_id
+  LEFT JOIN session_usage_sources s ON s.rollup_key >= ${sourcePrefix} || w.session_id || ':'
+    AND s.rollup_key < ${sourcePrefix} || w.session_id || ';' AND s.session_id = w.session_id
   LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
   UNION ALL
   SELECT k.row_id, s.session_id, NULL, k.source_id, 0, coalesce(s.scanned_at, 0), NULL
@@ -966,9 +961,12 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
   // The sums cover every stored source but internal effect sessions and archives whose
   // session's SQLite rows count instead. Sources of deleted sessions keep their rows (and count).
   const excluded = run<{ source_id: number }>(
-    sql`SELECT source_id FROM session_usage_sources s WHERE NOT ${countedRules("s")}
-      OR session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal})
-      OR rollup_key IN ${sqliteStringSet(coveredFiles)}`,
+    sql`SELECT s.source_id FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q
+        WHERE ${quarterRange}) r
+      JOIN session_usage_sources s ON s.source_id = r.source_id
+      WHERE NOT ${countedRules("s")}
+        OR s.session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal})
+        OR s.rollup_key IN ${sqliteStringSet(coveredFiles)}`,
   ).map((row) => row.source_id);
   return { report, tools, sources: { exclude: excluded } };
 }
@@ -1168,33 +1166,32 @@ export async function readUsageOverviewSqlInWorker(params: {
   });
   const files = await params.listFiles();
   const read = await params.readCache(
-    (db) =>
-      runSqliteReadSnapshotSync(db, () => {
-        const overview = readUsageOverviewSqlInDatabase(db, {
-          agentId: params.agentId,
+    (db) => {
+      const overview = readUsageOverviewSqlInDatabase(db, {
+        agentId: params.agentId,
+        startMs: operation.startMs,
+        endMs: operation.endMs,
+        dayStarts,
+        ...(selectedDays ? { selectedDays } : {}),
+        grouping: operation.grouping,
+        page: operation.page,
+        files,
+        ...(operation.viewer ? { viewer: operation.viewer } : {}),
+        isCacheStore: params.isCacheStore,
+        sessionFileOf: params.sessionFileOf,
+      });
+      if (typeof overview === "string") {
+        return overview;
+      }
+      const grouped =
+        overview.sources &&
+        readSessionUsageGroupedRowsInDatabase(db, {
+          sources: overview.sources,
           startMs: operation.startMs,
           endMs: operation.endMs,
-          dayStarts,
-          ...(selectedDays ? { selectedDays } : {}),
-          grouping: operation.grouping,
-          page: operation.page,
-          files,
-          ...(operation.viewer ? { viewer: operation.viewer } : {}),
-          isCacheStore: params.isCacheStore,
-          sessionFileOf: params.sessionFileOf,
         });
-        if (typeof overview === "string") {
-          return overview;
-        }
-        const grouped =
-          overview.sources &&
-          readSessionUsageGroupedRowsInDatabase(db, {
-            sources: overview.sources,
-            startMs: operation.startMs,
-            endMs: operation.endMs,
-          });
-        return { report: overview.report, grouped, tools: overview.tools };
-      }),
+      return { report: overview.report, grouped, tools: overview.tools };
+    },
     () => "busy" as const,
   );
   if (typeof read === "string") {

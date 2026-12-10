@@ -25,6 +25,7 @@ import {
   needsUsageCostEstimate,
   usageCostEstimateUsesPricing,
   parseUsageCostTranscriptRecord,
+  readLargeUsageCostTranscriptRecord,
 } from "./session-cost-usage-pricing.js";
 import { usageEntryTotals } from "./session-cost-usage-rollup-scan.js";
 import {
@@ -243,6 +244,23 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
           parameter((params) => params.sourceId),
         ),
     ),
+    carry: prepareSqliteQuerySync<{ sourceId: number; previous: string; next: string }>(
+      db,
+      (parameter) =>
+        kysely
+          .updateTable("session_usage_sources")
+          .set({ checkpoint_generation: parameter((params) => params.next) })
+          .where(
+            "source_id",
+            "=",
+            parameter((params) => params.sourceId),
+          )
+          .where(
+            "checkpoint_generation",
+            "=",
+            parameter((params) => params.previous),
+          ),
+    ),
     createSource: prepareSqliteQuerySync<
       {
         rollupKey: string;
@@ -458,6 +476,41 @@ export function applyTranscriptEventUsageInTransaction(
     // The event commits without its usage; the broken chain sends the source to the refresh.
     log.warn(`usage write for session ${scope.sessionId} at seq ${seq} failed: ${String(error)}`);
   }
+}
+
+/**
+ * Keeps a source current across an in-place rewrite of its transcript, in the rewrite's
+ * transaction, when no event the rows already count changes what usage reads from it (its
+ * accounting and navigation fields). Rewritten events after `applied_seq` are not counted
+ * yet: the chain counts them as rewritten. Any other rewrite leaves the source on the old
+ * generation, and the refresh recounts it.
+ */
+export function carryTranscriptUsageAcrossRewriteInTransaction(
+  db: EngineConnection,
+  scope: { agentId: string; sessionId: string },
+  generations: { previous: string; next: string },
+  rows: readonly { seq: number; expectedEventJson: string; eventJson: string }[],
+): void {
+  if (!writeThroughReady(db)) {
+    return;
+  }
+  const prefix = `sqlite:${normalizeAgentId(scope.agentId)}:${scope.sessionId}:`;
+  const queries = usageWriteQueries(db);
+  const sources = queries.sources({ from: prefix, to: `${prefix.slice(0, -1)};` }).rows;
+  const source = sources.length === 1 ? sources[0]! : undefined;
+  if (
+    source?.applied_seq == null ||
+    source.checkpoint_generation !== generations.previous ||
+    rows.some(
+      (row) =>
+        row.seq <= source.applied_seq! &&
+        JSON.stringify(readLargeUsageCostTranscriptRecord(row.expectedEventJson)) !==
+          JSON.stringify(readLargeUsageCostTranscriptRecord(row.eventJson)),
+    )
+  ) {
+    return;
+  }
+  queries.carry({ sourceId: source.source_id, ...generations });
 }
 
 /** Adds one event's usage to the source whose rows hold every event through `previous`. */
