@@ -51,6 +51,8 @@ const SENTENCES = {
     "I did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
   "automation-agent-admin-only":
     "I did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
+  "automation-agent-create-admin-only":
+    "I did not start this request. An automation created from a chat always runs on the agent you are talking to, even for an administrator. Create it on the Automations page, or with `openclaw automations add`, and choose the agent there.",
   "automation-account-missing":
     "I did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   "automation-owner-unrecorded":
