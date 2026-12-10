@@ -57,7 +57,10 @@ export function bindPluginToolCallbacks(
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const instance = record && getPluginInstance(record);
-  const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
+  const authority = capturePluginLifecycleAuthority(registry, record, {
+    scopedRuntime: true,
+    admittedRuntime: true,
+  });
   const invoke = <T>(run: () => T): T => {
     if (!authority?.()) {
       throw new Error(`Plugin "${entry.pluginId}" tool runtime is no longer active.`);

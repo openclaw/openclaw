@@ -15,7 +15,9 @@ import {
 import {
   getPluginInstance,
   getPluginInstanceOwner,
+  isAdmittedPluginToolCall,
   pluginInstanceState,
+  pluginInvocationContext,
   resolvePluginInstanceOwner,
   type PluginInstanceOwner,
 } from "./plugin-instance-scope.js";
@@ -552,7 +554,13 @@ export function capturePluginLifecycleAuthority(
         record.status === "loaded" &&
         ((options?.admittedRuntime === true &&
           owner.registry.plugins.includes(record) &&
-          owner.instance?.hasActiveCall === true) ||
+          (owner.instance?.hasActiveCall === true ||
+            (isAdmittedPluginToolCall() &&
+              owner.instance !== undefined &&
+              pluginInvocationContext.getStore()?.retainedInstances?.includes(owner.instance) ===
+                true &&
+              !owner.instance.disposing &&
+              !owner.instance.lifecycle.signal.aborted))) ||
           isPluginRecordActive(registry, record) ||
           (isPluginRegistryPreparing(registry) && registry.plugins.includes(record)) ||
           // Synchronous registration owns calls before its completed record enters the registry.
