@@ -239,6 +239,8 @@ try {
         $folder = $scheduler.GetFolder('\')
         $originalTaskXml = [string]$task.Xml
         $originalLauncherBytes = [IO.File]::ReadAllBytes($launcher)
+        $authoredHeap = [regex]::Match([IO.File]::ReadAllText($launcher),'--max-old-space-size=([0-9]+)').Groups[1].Value
+        if (-not $authoredHeap -or $authoredHeap -eq '1024') { throw 'Authored heap does not provide the required native contrast' }
         $definition = $task.Definition
         $extra = $definition.Actions.Create(0)
         $extra.Path = $env:ComSpec
@@ -252,6 +254,7 @@ try {
         Capture 'custom-after-diagnostic'
         $output = [IO.File]::ReadAllText((Join-Path $root 'doctor-diagnostic.stdout.txt')) + [IO.File]::ReadAllText((Join-Path $root 'doctor-diagnostic.stderr.txt'))
         Assert 'diagnostic.customActions' ($output -match 'Scheduled Task Actions.Exec contains an unrecognized setting') 'Ordinary Doctor must report the duplicate native action'
+        Assert 'diagnostic.authoredHeapReported' ($output -match ('service (NODE_OPTIONS|argv):[^\r\n]*--max-old-space-size=' + $authoredHeap)) "Readable authored heap=$authoredHeap is reported despite failed loaded inspection"
         Assert 'diagnostic.inspectionFailure' ($output -match 'SERVICE_DEFINITION_UNKNOWN|Effective Scheduled Task service command could not be inspected') 'Inspection failure must remain visible'
         Assert 'diagnostic.taskUnchanged' (([string](NativeTask).Xml) -ceq $beforeXml) 'Native XML unchanged by ordinary Doctor'
         Assert 'diagnostic.launcherUnchanged' ((Hash $launcher) -ceq $beforeHash) 'Authored launcher bytes unchanged by ordinary Doctor'
@@ -285,8 +288,6 @@ echo diagnostic-private-canary
 
         [IO.File]::WriteAllBytes($launcher,$originalLauncherBytes)
         if ((Hash $launcher) -cne $beforeHash) { throw 'Authored launcher was not restored for the successful-inspection contrast' }
-        $authoredHeap = [regex]::Match([IO.File]::ReadAllText($launcher),'--max-old-space-size=([0-9]+)').Groups[1].Value
-        if (-not $authoredHeap -or $authoredHeap -eq '1024') { throw 'Authored heap does not provide the required native contrast' }
         $definition = (NativeTask).Definition
         $action = $definition.Actions.Item(1)
         $action.Path = $nodeExe
