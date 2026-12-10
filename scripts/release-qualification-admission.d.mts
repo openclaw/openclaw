@@ -69,6 +69,7 @@ export type QualificationAdmission = {
   };
   coverage: QualificationCoverage;
   coverageDigest: string;
+  browserRelayAvailability?: import("./lib/qualification-admission-browser-relay.mjs").BrowserRelayAvailability;
 };
 export type QualificationAdmissionGh = (args: string[]) => string | Buffer;
 export function runQualificationAdmissionGh(args: string[]): string | Buffer;
@@ -107,6 +108,11 @@ export function produceQualificationAdmission(params: {
   request: QualificationAdmissionRequest;
   producer: QualificationAdmissionProducer;
   runGh?: QualificationAdmissionGh;
+  downloadArchive?: (args: string[]) => Uint8Array;
+  browserRelayClients?: Omit<
+    import("./lib/qualification-admission-browser-relay.mjs").BrowserRelayAvailability,
+    "observedAt"
+  >;
 }): QualificationAdmission;
 export function resolveQualificationAdmissionDescriptor(params: {
   repository: string;
@@ -132,6 +138,10 @@ export function verifyQualificationAdmission(params: {
   runGh?: QualificationAdmissionGh;
   downloadArchive?: (args: string[]) => Uint8Array;
 }): QualificationAdmission;
+
+export function resolveQualifiedBrowserRelayAuth(
+  params: Parameters<typeof verifyQualificationAdmission>[0],
+): import("../extensions/browser/scripts/relay-auth-release.mjs").RelayAuthRelease;
 
 /** Authenticate the admission receipt for evidence acquisition, not admission. */
 export function qualificationAdmissionSupportingEvidence(

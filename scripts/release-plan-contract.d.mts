@@ -6,6 +6,21 @@ import type {
 
 export type ReleasePlanPurpose = ReleaseValidationPurpose;
 
+export type BrowserRelayAuthRecord = {
+  phase: "grace" | "strict";
+  extension: { version: string; crxSha256: string };
+  mcporter: { version: string; integrity: string };
+  v2ExpiresAt: string;
+  availabilityAdmission?: {
+    candidateSha: string;
+    qualificationSha: string;
+    workflowRef: string;
+    descriptor: unknown;
+  };
+};
+export const BROWSER_RELAY_AUTH_ROLLOUT_PATH: string;
+export function validateBrowserRelayAuthRecord(value: unknown): BrowserRelayAuthRecord;
+
 export type ReleasePlan = {
   schema: "openclaw.release-plan.v1";
   release_id: string;
@@ -26,6 +41,7 @@ export type ReleasePlan = {
     soak: boolean;
     allowed_groups: string[];
   };
+  browser_relay_auth?: BrowserRelayAuthRecord;
   inventory: {
     packages: Array<{ name: string; version: string; targets: Array<"clawhub" | "npm"> }>;
     platforms: Array<{ id: string; source: string }>;

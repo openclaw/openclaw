@@ -16,6 +16,8 @@ import {
 } from "./lib/release-plan-source.mts";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
 import {
+  BROWSER_RELAY_AUTH_ROLLOUT_PATH,
+  validateBrowserRelayAuthRecord,
   canonicalReleasePlanJson,
   canonicalReleasePlanLockJson,
   createReleasePlanLock,
@@ -675,6 +677,13 @@ function produceReleasePlan(params: ReleasePlanSource, runtime: ReleasePlanRunti
       allowed_groups: collectAllowedGroups(candidate.validationDocument),
     },
     inventory: candidate.inventory,
+    ...(gitPathExists(repoRoot, candidateSha, BROWSER_RELAY_AUTH_ROLLOUT_PATH)
+      ? {
+          browser_relay_auth: validateBrowserRelayAuthRecord(
+            JSON.parse(readGitText(repoRoot, candidateSha, BROWSER_RELAY_AUTH_ROLLOUT_PATH)),
+          ),
+        }
+      : {}),
   });
 }
 

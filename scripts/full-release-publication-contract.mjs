@@ -79,6 +79,7 @@ const coverageInputs = {
   plugin_prerelease_node_exclude_patterns_json: "pluginPrereleaseNodeExcludePatternsJson",
   extension_test_exclude_patterns_json: "extensionTestExcludePatternsJson",
   qualification_baselines_json: "qualificationBaselinesJson",
+  browser_relay_auth_plan_lock_json: "browserRelayAuthPlanLockJson",
   publication_artifact_source_json: "publicationArtifactSourceJson",
   skip_package_telegram_e2e: "skipPackageTelegramE2e",
   allow_unreleased_changelog: "allowUnreleasedChangelog",
@@ -129,7 +130,11 @@ export function publicationSourceRequest(env) {
     "fail_fast",
     "dispatch_release_evidence",
   ]) {
-    coverage[key] = text(String(coverageSource[key] ?? ""), key);
+    coverage[key] = text(
+      String(coverageSource[key] ?? ""),
+      key,
+      key === "browser_relay_auth_plan_lock_json" ? 36 * 1024 : 4096,
+    );
   }
   coverage.live_suite_filter = env.PUBLICATION_LIVE_FILTER ?? coverage.live_suite_filter;
   coverage.cross_os_suite_filter =
@@ -257,14 +262,19 @@ function validatePublicationSourceFact(value, expected = {}) {
         ![
           "extension_test_exclude_patterns_json",
           "qualification_baselines_json",
+          "browser_relay_auth_plan_lock_json",
           "publication_artifact_source_json",
         ].includes(key) && !Object.hasOwn(value.coverage, key),
     )
   ) {
     throw new Error("source admission coverage is incomplete");
   }
-  for (const entry of Object.values(value.coverage)) {
-    text(entry, "source admission coverage");
+  for (const [key, entry] of Object.entries(value.coverage)) {
+    text(
+      entry,
+      "source admission coverage",
+      key === "browser_relay_auth_plan_lock_json" ? 36 * 1024 : 4096,
+    );
   }
   const artifactSource = value.coverage.publication_artifact_source_json;
   if (
@@ -1057,6 +1067,22 @@ if (invokedAsMain) {
           "Fresh publication qualification requires an independently admitted candidate-owned request",
         );
       }
+      const relayPlan = envelope.laneInputs?.browser_relay_auth_plan_lock_json;
+      if (relayPlan && !envelope.qualificationAdmission) {
+        throw new Error("Browser relay rollout requires admitted qualification");
+      }
+      const relayQualified = relayPlan
+        ? publicationSourceJson({
+            descriptor: envelope.qualificationAdmission,
+            inputs: JSON.parse(process.env.PUBLICATION_INPUTS_JSON),
+            qualificationSha: process.env.GITHUB_SHA,
+            workflowRef: process.env.GITHUB_REF_NAME,
+          })
+        : "";
+      appendFileSync(
+        process.env.GITHUB_OUTPUT,
+        `browser_relay_auth_qualified_json=${relayQualified}\n`,
+      );
       const identity =
         envelope.trustedWorkflow === null ? "" : publicationSourceJson(envelope.trustedWorkflow);
       appendFileSync(process.env.GITHUB_OUTPUT, `trusted_workflow_json=${identity}\n`);

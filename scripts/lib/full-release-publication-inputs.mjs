@@ -1,3 +1,7 @@
+import {
+  parseReleasePlanLockJson,
+  canonicalReleasePlanLockJson,
+} from "../release-plan-contract.mjs";
 // One owner normalizes release intent, frozen lane inputs, and the dispatch envelope.
 import { canonicalizeJsonValue, compareAscii } from "./canonical-json.mjs";
 import { validateQualificationBaselines } from "./release-upgrade-baseline.mjs";
@@ -185,6 +189,7 @@ export function normalizePublicationLaneInputs(value) {
     [
       "extension_test_exclude_patterns_json",
       "qualification_baselines_json",
+      "browser_relay_auth_plan_lock_json",
       "publication_artifact_source_json",
       "preflight_first",
     ],
@@ -192,7 +197,10 @@ export function normalizePublicationLaneInputs(value) {
   );
   return Object.fromEntries(
     Object.entries(value).map(([key, raw]) => {
-      if (typeof raw !== "string" || raw.length > 4096) {
+      if (
+        typeof raw !== "string" ||
+        raw.length > (key === "browser_relay_auth_plan_lock_json" ? 36 * 1024 : 4096)
+      ) {
         throw new Error(`invalid ${key}`);
       }
       if (key === "preflight_first") {
@@ -200,6 +208,9 @@ export function normalizePublicationLaneInputs(value) {
           throw new Error("preflight_first must be true when present");
         }
         return [key, raw];
+      }
+      if (key === "browser_relay_auth_plan_lock_json") {
+        return [key, canonicalReleasePlanLockJson(parseReleasePlanLockJson(raw + "\n")).trimEnd()];
       }
       const entries = JSON.parse(raw);
       if (key === "publication_artifact_source_json") {

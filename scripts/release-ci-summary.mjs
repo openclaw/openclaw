@@ -3637,6 +3637,8 @@ async function validateReleaseEvidenceGraph(
     if (
       (admittedIntent.laneInputs?.publication_artifact_source_json ?? "") !==
         (manifest.sourceAdmission.coverage.publication_artifact_source_json ?? "") ||
+      (admittedIntent.laneInputs?.browser_relay_auth_plan_lock_json ?? "") !==
+        (manifest.sourceAdmission.coverage.browser_relay_auth_plan_lock_json ?? "") ||
       admittedIntent.validationPurpose !== manifest.sourceAdmission.validationPurpose ||
       !isDeepStrictEqual(
         admittedIntent.publicationSelection,

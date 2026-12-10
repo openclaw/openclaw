@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { DtsOptions, TsdownPlugin, UserConfig } from "tsdown";
+import { resolveBrowserRelayAuthBuild } from "./scripts/browser-relay-auth-build.mjs";
 import {
   collectBundledPluginBuildEntries,
   collectRetainedDoctorBuildEntries,
@@ -97,6 +98,7 @@ type ExternalOptionFunction = (
   isResolved: boolean,
 ) => boolean | null | undefined;
 
+const browserRelayAuthRelease = resolveBrowserRelayAuthBuild();
 const repoRoot = resolveRepoRoot(import.meta.url);
 
 const env = {
@@ -337,7 +339,11 @@ function nodeBuildConfig(
       config.plugins,
     ],
     env,
-    define: { WORKER_DEPLOY_BUILD: "false", ...config.define },
+    define: {
+      WORKER_DEPLOY_BUILD: "false",
+      BROWSER_RELAY_AUTH_RELEASE: JSON.stringify(browserRelayAuthRelease),
+      ...config.define,
+    },
     outExtensions: () => ({ js: ".js", dts: ".d.ts" }),
     fixedExtension: false,
     sourcemap: OUTPUT_SOURCE_MAPS,
@@ -358,6 +364,7 @@ function workerDeployBuildConfig(
     dts: false,
     env,
     define: {
+      BROWSER_RELAY_AUTH_RELEASE: JSON.stringify(browserRelayAuthRelease),
       WORKER_DEPLOY_BUILD: "true",
       SEALED_RUNTIME_BUILD: "true",
       WORKER_DEPLOY_VERSION: JSON.stringify(workerDeployVersion),

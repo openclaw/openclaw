@@ -19,12 +19,21 @@ import {
   qualificationBaselinePolicy,
   validateQualificationBaselinePolicy,
 } from "./lib/qualification-admission-baselines.mjs";
+import {
+  observeBrowserRelayAvailability,
+  validateBrowserRelayAvailability,
+} from "./lib/qualification-admission-browser-relay.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import {
   readReleaseValidationWaivers,
   releaseQualificationExemptions,
   validateQualificationExemptions,
 } from "./lib/release-validation-waivers.mjs";
+import {
+  BROWSER_RELAY_AUTH_ROLLOUT_PATH,
+  parseReleasePlanLockJson,
+  validateBrowserRelayAuthRecord,
+} from "./release-plan-contract.mjs";
 import {
   QUALIFICATION_COVERAGE_PATH,
   resolveQualificationCoverage,
@@ -620,10 +629,30 @@ function validateQualificationExemptionEvidence(exemption, runGh, downloadArchiv
   requireValue(current.conclusion === "failure", "Historical exemption attempt changed");
 }
 
+function browserRelayRecord(request) {
+  const envelope = JSON.parse(request.inputs.trusted_workflow_json);
+  const raw = envelope.laneInputs?.browser_relay_auth_plan_lock_json;
+  if (!raw) {
+    return undefined;
+  }
+  const { plan } = parseReleasePlanLockJson(raw + "\n");
+  requireValue(
+    envelope.validationPurpose === "publish" &&
+      plan.candidate_sha === request.candidateSha &&
+      plan.tooling.sha === request.qualificationSha &&
+      ["beta-publish", "stable-publish"].includes(plan.purpose) &&
+      plan.browser_relay_auth,
+    "Browser relay admission requires the exact publish release plan",
+  );
+  return plan.browser_relay_auth;
+}
+
 export function produceQualificationAdmission({
   request,
   producer,
   runGh = runQualificationAdmissionGh,
+  downloadArchive,
+  browserRelayClients,
 }) {
   validateQualificationAdmissionRequest(request);
   producerIdentity(producer);
@@ -658,6 +687,59 @@ export function produceQualificationAdmission({
     readSource(request.repository, request.candidateSha, "package.json", runGh),
     readSource(request.repository, request.candidateSha, QUALIFICATION_BASELINE_POLICY_PATH, runGh),
   );
+  const relayRecord = browserRelayRecord(request);
+  let browserRelayAvailability;
+  if (relayRecord) {
+    requireValue(
+      isDeepStrictEqual(
+        relayRecord,
+        validateBrowserRelayAuthRecord(
+          json(
+            readSource(
+              request.repository,
+              request.candidateSha,
+              BROWSER_RELAY_AUTH_ROLLOUT_PATH,
+              runGh,
+            ),
+            "candidate relay rollout",
+          ),
+        ),
+      ),
+      "Browser relay rollout differs from candidate-owned policy",
+    );
+    if (relayRecord.availabilityAdmission) {
+      const prior = verifyQualificationAdmission({
+        repository: REPOSITORY,
+        ...relayRecord.availabilityAdmission,
+        runGh,
+        ...(downloadArchive ? { downloadArchive } : {}),
+      });
+      const previousRecord = browserRelayRecord(prior.request);
+      requireValue(
+        previousRecord?.phase === "grace" &&
+          previousRecord.v2ExpiresAt === relayRecord.v2ExpiresAt &&
+          isDeepStrictEqual(previousRecord.extension, relayRecord.extension) &&
+          isDeepStrictEqual(previousRecord.mcporter, relayRecord.mcporter),
+        "Prior browser relay availability does not bind these clients and deadline",
+      );
+      browserRelayAvailability = prior.browserRelayAvailability;
+    } else {
+      requireValue(
+        relayRecord.phase === "grace" && browserRelayClients,
+        "Browser relay public clients must be observed before admission",
+      );
+      browserRelayAvailability = validateBrowserRelayAvailability(relayRecord, {
+        ...browserRelayClients,
+        observedAt: new Date().toISOString(),
+      });
+    }
+    requireValue(
+      relayRecord.phase !== "strict" || Date.now() >= Date.parse(relayRecord.v2ExpiresAt),
+      "Strict browser relay admission precedes the v2 deadline",
+    );
+  } else {
+    requireValue(browserRelayClients === undefined, "Unexpected browser relay observation");
+  }
   const waiverPolicy = readReleaseValidationWaivers((sourcePath) =>
     readSource(request.repository, request.qualificationSha, sourcePath, runGh).toString("utf8"),
   );
@@ -700,6 +782,7 @@ export function produceQualificationAdmission({
     workflowSourceDigest: digest(workflow),
     policySourceDigest: digest(policyBytes),
     baselinePolicy,
+    ...(browserRelayAvailability ? { browserRelayAvailability } : {}),
     coverage,
     coverageDigest: qualificationCoverageSha256(coverage),
   };
@@ -720,6 +803,7 @@ function validateReceipt(receipt) {
       "baselinePolicy",
       "coverage",
       "coverageDigest",
+      ...(receipt?.browserRelayAvailability === undefined ? [] : ["browserRelayAvailability"]),
     ],
     "admission receipt",
   );
@@ -727,6 +811,15 @@ function validateReceipt(receipt) {
   validateQualificationAdmissionRequest(receipt.request);
   producerIdentity(receipt.producer);
   validateQualificationBaselinePolicy(receipt.request, receipt.baselinePolicy);
+  const relayRecord = browserRelayRecord(receipt.request);
+  if (relayRecord) {
+    validateBrowserRelayAvailability(relayRecord, receipt.browserRelayAvailability);
+  } else {
+    requireValue(
+      receipt.browserRelayAvailability === undefined,
+      "Unexpected browser relay availability receipt",
+    );
+  }
   const coverage = validateQualificationCoverage(receipt.coverage);
   requireValue(
     receipt.inputsDigest === digest(canonical(receipt.request.inputs)) &&
@@ -995,7 +1088,19 @@ export function verifyQualificationAdmission(params) {
   return readQualificationAdmission(params, true);
 }
 
-function main() {
+export function resolveQualifiedBrowserRelayAuth(params) {
+  const admitted = verifyQualificationAdmission(params);
+  const record = browserRelayRecord(admitted.request);
+  requireValue(record, "Browser relay build requires an admitted publish record");
+  return {
+    minimumAuthVersion: record.phase === "grace" ? 2 : 3,
+    v2ExpiresAt: record.v2ExpiresAt,
+    phase: record.phase,
+    rehearsal: false,
+  };
+}
+
+async function main() {
   requireValue(
     process.argv.length === 2,
     "Qualification admission reads only its authenticated workflow event",
@@ -1038,7 +1143,12 @@ function main() {
       REPOSITORY + "/" + QUALIFICATION_ADMISSION_WORKFLOW + "@" + producer.workflowFullRef,
     "Wrong admission workflow entry point",
   );
-  const receipt = produceQualificationAdmission({ request, producer });
+  const relayRecord = browserRelayRecord(request);
+  const browserRelayClients =
+    relayRecord && !relayRecord.availabilityAdmission
+      ? await observeBrowserRelayAvailability(relayRecord)
+      : undefined;
+  const receipt = produceQualificationAdmission({ request, producer, browserRelayClients });
   const directory = join(env.RUNNER_TEMP, "qualification-admission");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   writeFileSync(join(directory, QUALIFICATION_ADMISSION_FILE), canonical(receipt) + "\n", {
@@ -1054,10 +1164,8 @@ function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    main();
-  } catch (error) {
+  void main().catch((/** @type {unknown} */ error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
-  }
+  });
 }

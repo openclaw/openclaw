@@ -3542,6 +3542,7 @@ function runFullReleaseChildDispatch(
     ALLOW_UNRELEASED_CHANGELOG: "false",
     ARTIFACT_STAGE: child.kind.replace("artifact-", ""),
     ARTIFACT_DISPATCH_ID: `full-release-validation-77-2-${child.kind}`,
+    BROWSER_RELAY_AUTH_QUALIFIED_JSON: "",
     CANDIDATE_ARTIFACT_JSON: "",
     CANDIDATE_REQUEST_JSON: '{"targetSha":"' + "b".repeat(40) + '"}',
     CHILD_WORKFLOW_KIND: child.kind,

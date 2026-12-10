@@ -309,6 +309,56 @@ Native signing/publication may finish separately from npm, Docker, and GitHub.
 Check platform assets/announcements: a published Gateway, pending app build,
 or accepted request does not prove app publication. Extended-stable excludes apps.
 
+### Browser relay authentication rollout
+
+Release tooling can prepare a browser relay authentication rollout without
+changing the current host protocol. Activating v3 enforcement requires a separate
+runtime change. The release owner approves compatible client bytes and commits
+the single canonical
+`scripts/lib/browser-relay-auth-rollout.json` selection: `phase`,
+`extension: { version, crxSha256 }`,
+`mcporter: { version, integrity }`, and an absolute UTC `v2ExpiresAt`. SHA-256
+values use `sha256:<hex>`; npm integrity uses canonical `sha512-<base64>`.
+The verified plan producer carries this value in `ReleasePlan.browser_relay_auth`.
+Put its compact canonical plan lock, without its trailing LF, in
+`laneInputs.browser_relay_auth_plan_lock_json` of the existing authenticated
+qualification request.
+
+The existing qualification-admission producer reads the fixed official Chrome
+Store item `kcdjddhmeafeomebliikmbpblkmkfoig`, checks the served CRX and manifest
+against the approved version/CRX digest, records the manifest digest, and uses the existing npm readback owner to
+check the exact public MCPorter version, tarball, and integrity. It records its
+own observation time in the immutable qualification receipt. This proves those
+bytes were publicly served when observed, not that every Chrome profile has
+already updated. Store publication remains browser-only through the existing
+OpenClaw Services account; this read creates no publisher, API/OIDC credential,
+or new public compatibility marker. A GitHub ZIP is not Store-delivery evidence.
+
+The first grace deadline must be at least 30 days after that conservative public
+client observation. Later grace builds and the strict build retain the original
+window by setting `availabilityAdmission` to the earlier grace admission’s exact
+`{ candidateSha, qualificationSha, workflowRef, descriptor }`. The existing
+artifact verifier authenticates that receipt; the approved clients and deadline
+must be unchanged. The admission artifact’s existing 90-day retention/recovery
+contract applies. Strict cannot be admitted before the deadline. The recorded
+phase and deadline are immutable build inputs for the enforcing runtime.
+
+The package builder authenticates the existing admission and exact publish
+intent, then consumes its retained availability evidence; it does not query the
+public stores again. The verifier still reads authenticated GitHub admission
+artifacts using `actions: read` and `contents: read`; it needs no write credential.
+Without a rollout selection, build metadata defaults to strict. The current v2
+host does not consume this metadata, and no rollout selection, publication, or
+availability receipt is manufactured by this source change.
+
+For an unpublished controlled-clock proof, private runtime builds may set
+`OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` to a JSON object
+with `phase: "rehearsal"`, `effectivePhase`, `clockAt`, and (for grace)
+`v2ExpiresAt`, then run `pnpm build:runtime`. This does not enable unrelated
+private-QA entrypoints. Release builds reject this input; package rehearsals only
+through the canonical private `--runtime-only` lifecycle. Runtime enforcement
+and controlled-clock end-to-end proof belong to the separate activation change.
+
 ## Release notes and verification
 
 [Release notes](/releases) describe user changes; GitHub carries validation,

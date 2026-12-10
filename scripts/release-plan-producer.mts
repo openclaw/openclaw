@@ -43,6 +43,7 @@ const TOOLING_MODULE_PATHS = [
   "scripts/lib/plugin-publication-target.mjs",
   "scripts/lib/pnpm-lockfile-documents.mjs",
   "scripts/lib/qualification-admission-baselines.mjs",
+  "scripts/lib/qualification-admission-browser-relay.mjs",
   "scripts/lib/record-shared.mjs",
   "scripts/lib/release-plan-source.mts",
   "scripts/lib/release-upgrade-baseline.mjs",
