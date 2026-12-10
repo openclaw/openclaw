@@ -141,7 +141,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private gatewayConnectionRevision = 0;
   private gatewayClient: GatewayBrowserClient | null = null;
   private gatewayConnected = false;
+  private hasConnectedOnce = false;
+  private pendingOtherAgentUnreadReconnect = false;
   private gatewayAvailable = false;
+  private otherAgentUnreadReconcileGeneration = 0;
   private readonly mutations = new SessionMutationOwner();
   private readonly lineage = new SessionLineageOwner(
     this,
@@ -182,6 +185,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
           this.otherAgentUnread.pruneAgents(
             new Set(roster.agents.map((agent) => normalizeAgentId(agent.id))),
           );
+          this.maybeReconcileOtherAgentUnreadAfterReconnect();
         }
         this.requestSessionDataUpdate();
       }),
@@ -368,7 +372,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.gatewaySource = null;
     this.gatewayClient = null;
     this.gatewayConnected = false;
+    this.hasConnectedOnce = false;
+    this.pendingOtherAgentUnreadReconnect = false;
     this.gatewayAvailable = false;
+    this.otherAgentUnreadReconcileGeneration += 1;
     this.agentSelectionSource = undefined;
     this.agentSelectionIntentRevision = undefined;
     this.sessionsLoading = false;
@@ -549,6 +556,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.observedCanonicalListError = undefined;
     }
     this.updateSessions(sessions);
+    this.maybeReconcileOtherAgentUnreadAfterReconnect();
     if (this.context.gateway.snapshot.phase === "connected") {
       if (sourceChanged && hasSidebarListFilter(this.inputs)) {
         void this.scheduleSidebarSessions();
@@ -570,6 +578,11 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const clientChanged = client !== this.gatewayClient;
     const sourceOrClientChanged = sessionSourceChanged || clientChanged;
     const connectionChanged = connected !== this.gatewayConnected;
+    const sameGatewayReconnected =
+      connected &&
+      !this.gatewayConnected &&
+      this.hasConnectedOnce &&
+      gateway === this.gatewaySource;
     const available = isGatewayAvailable(gateway.snapshot);
     const becameAvailable = available && !this.gatewayAvailable;
     this.gatewayAvailable = available;
@@ -590,6 +603,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.mutations.retireDrafts();
     }
     this.ownerCounts.dispose();
+    this.otherAgentUnreadReconcileGeneration += 1;
     this.otherAgentUnread.clear();
     if (this.sessionsAgentId) {
       const activeAgentId = normalizeAgentId(this.sessionsAgentId);
@@ -599,10 +613,19 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.sessionResultsByAgent = {};
     }
     this.resetChildSessionState(true);
+    const gatewayObjectChanged = gateway !== this.gatewaySource;
     this.gatewaySource = gateway;
     this.gatewayConnectionRevision = gateway.connectionRevision;
     this.gatewayClient = client;
     this.gatewayConnected = connected;
+    if (gatewayObjectChanged) {
+      this.hasConnectedOnce = connected;
+      this.pendingOtherAgentUnreadReconnect = false;
+    } else if (!connected) {
+      this.pendingOtherAgentUnreadReconnect = false;
+    } else {
+      this.hasConnectedOnce = true;
+    }
     this.presenceInstanceId = client?.instanceId;
     if (!connected) {
       this.presencePayload = undefined;
@@ -623,6 +646,62 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (connected && this.sessionsSource && hasSidebarListFilter(this.inputs)) {
       void this.scheduleSidebarSessions();
     }
+    if (sameGatewayReconnected) {
+      this.pendingOtherAgentUnreadReconnect = true;
+      this.maybeReconcileOtherAgentUnreadAfterReconnect();
+    }
+  }
+
+  private maybeReconcileOtherAgentUnreadAfterReconnect(): void {
+    if (
+      !this.pendingOtherAgentUnreadReconnect ||
+      !this.active ||
+      !this.gatewayConnected ||
+      this.inputs.sidebarAgentsMode !== "chip"
+    ) {
+      return;
+    }
+    const roster = this.context.agents.state.agentsList;
+    if (!roster || !this.context.sessions.captureConnectionScope()) {
+      return;
+    }
+    this.pendingOtherAgentUnreadReconnect = false;
+    void this.reconcileOtherAgentUnreadAfterReconnect(roster.agents);
+  }
+
+  private async reconcileOtherAgentUnreadAfterReconnect(
+    agents: ReadonlyArray<{ id: string }>,
+  ): Promise<void> {
+    const sessions = this.context.sessions;
+    const generation = ++this.otherAgentUnreadReconcileGeneration;
+    const activeAgentId = normalizeAgentId(this.inputs.expandedAgentId());
+    const inactiveAgentIds = agents
+      .map((agent) => normalizeAgentId(agent.id))
+      .filter((id, index, all) => id !== activeAgentId && all.indexOf(id) === index);
+    if (inactiveAgentIds.length === 0) {
+      return;
+    }
+    await Promise.all(
+      inactiveAgentIds.map(async (agentId) => {
+        try {
+          const result = await sessions.list(this.sessionListQuery(agentId));
+          if (
+            !result ||
+            !this.active ||
+            !this.gatewayConnected ||
+            this.otherAgentUnreadReconcileGeneration !== generation ||
+            this.context.sessions !== sessions ||
+            this.inputs.sidebarAgentsMode !== "chip"
+          ) {
+            return;
+          }
+          this.otherAgentUnread.observeAgentList(agentId, result);
+          this.requestSessionDataUpdate();
+        } catch {
+          // Ignore transient reconnect read failures; live events still reconcile.
+        }
+      }),
+    );
   }
 
   private clearSessionCache(): void {

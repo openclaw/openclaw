@@ -302,7 +302,7 @@ it("ignores Dock sessions when tracking inactive agent unread rows", async () =>
   }
 });
 
-it("clears cached inactive agent unread rows across a same-client disconnect and reconnect", async () => {
+it("reconciles inactive agent unread rows after a same-client disconnect and reconnect", async () => {
   const rowsByKey = new Map<string, GatewaySessionRow>([
     ["agent:main:main", homeRow("main", { updatedAt: 100, unread: false })],
     ["agent:scout:main", homeRow("scout", { updatedAt: 110, unread: true })],
@@ -329,7 +329,27 @@ it("clears cached inactive agent unread rows across a same-client disconnect and
       expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
     });
 
-    // Simulate Scout being read on another client while this client disconnects and reconnects.
+    // 1. Reconnect while Scout is STILL unread: dot must reconcile back on closed and open pickers.
+    gateway.publish({ phase: "reconnecting" });
+    await sidebar.updateComplete;
+    gateway.publish({ phase: "connected" });
+    await sidebar.updateComplete;
+
+    await vi.waitFor(() => {
+      expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
+    });
+    expect(sidebar.querySelectorAll(".sidebar-recent-session")).toHaveLength(0);
+    find<HTMLButtonElement>(".sidebar-agent-card__main")?.click();
+    await sidebar.updateComplete;
+    expect(
+      find<HTMLElement>('[data-value="agent:scout"]')?.querySelector(
+        ".sidebar-agent-menu__agent-status .session-unread-dot",
+      ),
+    ).not.toBeNull();
+    find<HTMLButtonElement>(".sidebar-agent-card__main")?.click();
+    await sidebar.updateComplete;
+
+    // 2. Reconnect after Scout was read on another client while offline: dot must clear.
     rowsByKey.set("agent:scout:main", homeRow("scout", { updatedAt: 300, unread: false }));
     gateway.publish({ phase: "reconnecting" });
     await sidebar.updateComplete;
@@ -339,6 +359,13 @@ it("clears cached inactive agent unread rows across a same-client disconnect and
     await vi.waitFor(() => {
       expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).toBeNull();
     });
+    find<HTMLButtonElement>(".sidebar-agent-card__main")?.click();
+    await sidebar.updateComplete;
+    expect(
+      find<HTMLElement>('[data-value="agent:scout"]')?.querySelector(
+        ".sidebar-agent-menu__agent-status .session-unread-dot",
+      ),
+    ).toBeNull();
   } finally {
     sessions.dispose();
   }
