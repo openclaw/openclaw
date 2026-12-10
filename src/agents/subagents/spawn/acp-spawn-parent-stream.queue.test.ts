@@ -12,7 +12,8 @@ import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.j
 import { startAcpSpawnParentStreamRelay } from "./acp-spawn-parent-stream.js";
 
 const dispatchMock = vi.hoisted(() => vi.fn(() => new Promise<never>(() => {})));
-vi.mock("../../../auto-reply/dispatch.js", () => ({
+vi.mock("../../../auto-reply/dispatch.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../auto-reply/dispatch.js")>()),
   dispatchInboundMessageWithRoutedChannelDispatcher: dispatchMock,
 }));
 
