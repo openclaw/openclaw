@@ -19,7 +19,7 @@ import {
 import { getSlackRuntime } from "../runtime.js";
 import { parseSlackMessageEvent } from "../types.js";
 import type { SlackIngressTurnLifecycle } from "./ingress.types.js";
-import { buildTopLevelSlackConversationKey } from "./message-handler/debounce-key.js";
+import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
 import { isNonRecoverableSlackAuthError } from "./reconnect-policy.js";
 import { isTransientSlackApiError } from "./transient-api-error.js";
 
@@ -288,7 +288,7 @@ export function createSlackDurableIngress(
       const message = parseSlackMessageEvent(event);
       const dmKey =
         message?.channel.startsWith("D") && !message.subtype && !message.bot_id && message.user
-          ? buildTopLevelSlackConversationKey(message, options.accountId)
+          ? buildSlackDebounceKey(message, options.accountId)
           : null;
       let releaseBuffer: ((ready: boolean) => void) | undefined;
       let releaseSession: (() => void) | undefined;

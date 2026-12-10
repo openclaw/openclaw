@@ -91,6 +91,7 @@ function useSaveIndicatorProps(host: () => ShellViewHost) {
       onRetry: () => context.runtimeConfig.retry(),
       onSave: () => context.runtimeConfig.save(),
       onReload: () => context.runtimeConfig.discardDraft(),
+      onRefresh: () => context.runtimeConfig.refresh(),
       onApply: () => context.runtimeConfig.apply(),
     };
   });
@@ -163,7 +164,7 @@ export function ShellSettingsSidebar(props: {
       nativeDeviceSettings: context.nativeDeviceSettings,
     };
   });
-  const sidebarProps = createMemo<SettingsSidebarProps>(() => {
+  const sidebarProps = createMemo<Omit<SettingsSidebarProps, "searchQuery">>(() => {
     const host = props.host;
     host.shellRevision();
     const context = host.context!;
@@ -185,7 +186,6 @@ export function ShellSettingsSidebar(props: {
       activeHash: host.routeState.location?.hash ?? "",
       lastError: gatewaySnapshot.lastError,
       gatewayVersion: config.serverVersion ?? gatewaySnapshot.hello?.server?.version ?? "",
-      searchQuery: host.settingsSearchQuery,
       searchSchemaReady,
       onRetrySearchSchema: () => {
         // The receipt presents failure; consume unexpected activation rejection here too.
@@ -212,6 +212,7 @@ export function ShellSettingsSidebar(props: {
   return (
     <SettingsSidebar
       {...sidebarProps()}
+      searchQuery={props.host.settingsSearchQuery}
       searchParams={searchParams()}
       searchSchemaRequest={schemaReceipt().result}
     />

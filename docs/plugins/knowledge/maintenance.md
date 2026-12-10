@@ -123,17 +123,16 @@ retired `maintenance.reviewJobId` setting fails validation; run
 `openclaw doctor --fix` to remove it.
 
 The review edits private knowledge, so its automation must run in a session
-with the owner's private access. Turn on **Knowledge Consolidation** from the
-[Scribes](/plugins/knowledge/scribes) tab of the Knowledge page. To start it
-without the Control UI, start a session in the owner’s direct chat and
-send the prompt the Scribes tab would send; the
-[example prompt](/plugins/knowledge/scribes#example-prompt) shows it. Its
-settings are plain bullets, so set your schedule (`45 3 * * 0` weekly or
-`45 3 * * *` nightly) and IANA time zone there.
+with the owner's private access. As a Gateway administrator, turn on
+**Knowledge Consolidation** from the [Scribes](/plugins/knowledge/scribes) tab
+of the Knowledge page. The page creates the automation with your administrator
+access and requests its first run. Each run starts in a fresh session under
+the scribe's session and receives the
+[example run message](/plugins/knowledge/scribes#example-run-message).
 
-The agent creates the automation, which opens a fresh session for each run, and ends with a `Scribe status: on — …` line.
-Each scheduled run receives the automation's run message, which you can edit on
-the Automations page. To fix a broken setup,
+To change the schedule and time zone, use **Change…** next to **Schedule** in
+the scribe's detail. To change what later runs do, edit the run message on the
+Automations page. To fix a broken setup,
 use **Repair** on the Scribes tab. If the scribe’s session is reset or
 removed, it loses access: start the scribe again from a new session.
 The scribe doesn’t review knowledge kept separately for individual sessions.

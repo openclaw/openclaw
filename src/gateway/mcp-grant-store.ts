@@ -9,6 +9,7 @@ import type { ExecElevatedDefaults } from "../agents/bash-tools.exec-types.js";
 import type { DelegationCapability } from "../agents/delegation-capability.js";
 import type { ExecPolicyOverrides, ExecSessionDefaults } from "../agents/exec-defaults.js";
 import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
+import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "../agents/subagents/announce/subagent-announce-handoff.js";
@@ -40,6 +41,7 @@ import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { ReplyTurnParticipants } from "../sessions/session-controller.contracts.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillSnapshot } from "../skills/types.js";
 import type { CronCreatorAuthorityGrant } from "./cron-creator-authority-grant.types.js";
 
 /** Set by MCP authentication; caller-token conversation headers cannot select a binding. */
@@ -111,10 +113,10 @@ export type McpLoopbackRequestContext = {
   /** Canonical observed native authority; null awaits this turn's initialization. */
   nativeCronCreatorToolAllowlist?: string[] | null;
   /**
-   * Host-minted for native control operations (manual compaction): the grant lists the
-   * session's tools so the request prefix matches its turns, but no tool call runs.
+   * Host-minted for native control operations (manual compaction, session forks): the grant
+   * lists the session's tools so the request prefix matches its turns, but only these run.
    */
-  toolCallsRefused?: true;
+  toolExecutionAllow?: string[];
   /**
    * Attempt-local authority to start or redirect delegated work, stamped into
    * the grant so a fallback completion-report turn running on a CLI backend
@@ -196,6 +198,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   messageActionTurnCapability?: string;
   /** Host-minted memory audience for the admitted CLI turn; its owner releases it at run end. */
   memoryAudience?: MemoryAudience;
+  observeMemoryImport?: MemoryScribeWork["observe"];
   /** Original native creator scope, kept outside all child-visible context. */
   cronRequesterGrantIssuer?: (
     authority: AgentRunDelegatedAuthority,
@@ -209,6 +212,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   /** Original CLI policy, rebound only to this stored row's exact lifetime. */
   bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+  skillsSnapshot?: SkillSnapshot;
   /** Configured MCP tools owned by the minting CLI run; disposed with that run. */
   bundledTools?: readonly AnyAgentTool[];
   activeCaptureKey?: string;
@@ -325,6 +329,7 @@ export function mintMcpLoopbackClientGrant(
     | "assertCaptureCurrent"
     | "toolPolicyConfig"
     | "withExecRequestTurn"
+    | "skillsSnapshot"
   > & { toolPolicyConfig?: OpenClawConfig },
 ): McpLoopbackClientGrant {
   const sessionKey = params.context.sessionKey.trim();
@@ -349,6 +354,7 @@ export function mintMcpLoopbackClientGrant(
     withExecRequestTurn: bindExecRequestTurn(params.context),
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
     memoryAudience: params.memoryAudience,
+    observeMemoryImport: params.observeMemoryImport,
     cronRequesterGrantIssuer: params.cronRequesterGrantIssuer,
     withCronManagementToolConstruction: params.withCronManagementToolConstruction,
     abortSignal: params.abortSignal,
@@ -399,6 +405,7 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
   token: string;
   runtimeOwnerToken: string;
   admittedRunContext: AdmittedRunContext;
+  skillsSnapshot?: SkillSnapshot;
 }): boolean {
   const grant = clientGrantsByToken.get(params.token);
   if (
@@ -408,7 +415,11 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
   ) {
     return false;
   }
-  replaceMcpLoopbackClientGrant({ ...grant, admittedRunContext: params.admittedRunContext });
+  replaceMcpLoopbackClientGrant({
+    ...grant,
+    admittedRunContext: params.admittedRunContext,
+    skillsSnapshot: params.skillsSnapshot,
+  });
   return true;
 }
 
@@ -556,11 +567,13 @@ export function resolveMcpLoopbackClientGrant(params: {
       withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
       messageActionTurnCapability?: string;
       memoryAudience?: MemoryAudience;
+      observeMemoryImport?: MemoryScribeWork["observe"];
       mintCronRequesterGrant?: (signal?: AbortSignal) => CronCreatorAuthorityGrant;
       abortSignal?: AbortSignal;
       withCronManagementToolConstruction?: <T>(run: () => T) => T;
       questionAnswerAuthority?: PreparedQuestionAnswerAuthority;
       skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+      skillsSnapshot?: SkillSnapshot;
       bundledTools?: readonly AnyAgentTool[];
       isCurrent: () => boolean;
       toolAuth?: McpLoopbackToolAuth;
@@ -614,6 +627,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       : undefined,
     messageActionTurnCapability: grant.messageActionTurnCapability || undefined,
     memoryAudience: grant.memoryAudience,
+    observeMemoryImport: grant.observeMemoryImport,
     abortSignal: grant.abortSignal,
     withCronManagementToolConstruction: withCronManagementToolConstruction
       ? <T>(run: () => T): T => {
@@ -633,6 +647,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       : undefined,
     questionAnswerAuthority,
     skillLibraryAuthoring: grant.skillLibraryAuthoring,
+    skillsSnapshot: grant.skillsSnapshot,
     ...(grant.bundledTools ? { bundledTools: grant.bundledTools } : {}),
     isCurrent,
 

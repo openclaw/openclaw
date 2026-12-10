@@ -57,7 +57,7 @@ export function readSessionsSendTimeout(
   }
   return mode === "steer" || mode === "resume"
     ? 0
-    : (readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 30);
+    : (readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 0);
 }
 
 export function readSessionsSendMode(params: Record<string, unknown>) {

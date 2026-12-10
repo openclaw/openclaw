@@ -155,7 +155,9 @@ describe("saved requester start grant", () => {
         restoreScheduledAutomationOperator({ ...queued(fixture), executionHost: "gateway" });
       (await command()).release();
       setRole("sandboxWriter");
-      await expect(command()).rejects.toMatchObject({ refusal: "sandbox-required" });
+      await expect(command()).rejects.toMatchObject({
+        refusal: "automation-host-sandbox-required",
+      });
       // Other scheduled work retains its admitted policy for its execution owner.
       const scheduled = await automationStart(fixture);
       try {

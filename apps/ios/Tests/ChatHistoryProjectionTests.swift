@@ -72,6 +72,47 @@ final class ChatHistoryProjectionTests: XCTestCase {
         return actual
     }
 
+    func testHistoricalTextRowRebuildsForEditedTextAndNewSession() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let original = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "Before")], timestamp: 1)
+        func inputs(_ message: OpenClawChatMessage, generation: UInt64 = 0) -> ChatHistoricalTextRowInputs {
+            ChatHistoricalTextRowInputs(
+                scope: .init(
+                    modelID: ObjectIdentifier(model),
+                    sessionTarget: model.currentSessionTarget,
+                    sessionGeneration: generation),
+                message: message,
+                metadata: nil,
+                sources: [],
+                calls: [],
+                reply: nil,
+                tokens: nil,
+                variant: .standard,
+                options: [],
+                showsAvatar: false,
+                footerState: nil,
+                speech: nil,
+                onboarding: false,
+                showsActions: true,
+                showsComposer: true,
+                assistantName: nil)
+        }
+        XCTAssertTrue(ChatHistoricalTextRowInputs.accepts(original))
+        XCTAssertEqual(inputs(original), inputs(original))
+        var edited = original
+        edited.content = [.init(type: "text", text: "After")]
+        XCTAssertEqual(edited.id, original.id)
+        XCTAssertNotEqual(inputs(edited), inputs(original))
+        XCTAssertNotEqual(inputs(original, generation: 1), inputs(original))
+        edited.presentationBlockIndex = 0
+        XCTAssertFalse(ChatHistoricalTextRowInputs.accepts(edited))
+        edited = original
+        edited.content.append(.init(type: "image"))
+        XCTAssertFalse(ChatHistoricalTextRowInputs.accepts(edited))
+    }
+
     func testStreamingWordsStayInTailUntilToolSealsNarration() throws {
         let model = self.model()
         defer { model.detachTransport() }
@@ -126,6 +167,38 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(ChatMessageVisibleText.visibleText(in: answer), "The route is ready.")
         XCTAssertTrue(answer.hasWorkReplyContent)
         XCTAssertEqual(answer.workRunID, "route")
+    }
+
+    func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "nested-tool-stretches", withExtension: "json"))
+        let wire = try JSONDecoder().decode([AnyCodable].self, from: Data(contentsOf: url))
+        let model = self.model()
+        defer { model.detachTransport() }
+        model.replaceMessages(await OpenClawChatViewModel.decodeMessages(wire))
+        model.adoptRun(runId: "sample-run", bufferedText: "Writing the summary.")
+        XCTAssertEqual(model.streamingAssistantRunID, "sample-run")
+        XCTAssertFalse(model.toolActivities.contains { !$0.isComplete })
+
+        let transcript = self.checked(self.inputs(model))
+        let groups = transcript.rows.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+            guard case let .completedWork(work) = row, work.isActivityRun else { return nil }
+            return work
+        }
+        let steps = groups.map { transcript.toolItems(in: $0.messages, live: model.toolActivities) }
+        XCTAssertEqual(steps.map { $0.map(\.id) }, [
+            ["batch-a", "command-a", "file-1", "file-2", "file-3", "file-4", "chat-1", "chat-2", "chat-3",
+             "search-1", "search-2", "search-3"],
+            ["batch-b", "batch-c", "command-b"],
+            ["batch-d", "lookup-1", "lookup-2", "command-c"],
+        ])
+        XCTAssertEqual(steps.flatMap { $0 }.filter(\.isError).map(\.id), ["batch-b"])
+        XCTAssertEqual(transcript.rows.map { row in
+            row.workMessage.map { ChatMessageVisibleText.visibleText(in: $0) } ?? "[activity]"
+        }, [
+            "Check the sample files.", "[activity]", "The file checks are finished. I’ll check the index.",
+            "[activity]", "The index is ready. I’ll review the two records.", "[activity]",
+            "The records are ready. I’ll write the summary.",
+        ])
     }
 
     func testLiveRunTransitionsReusePreparedHistoryUntilMessagesChange() {

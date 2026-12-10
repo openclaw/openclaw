@@ -1,8 +1,10 @@
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
+  normalizeOptionalStringifiedId,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveModelResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
+import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { isScheduledMessageWriteAction } from "../../channels/plugins/message-action-dispatch.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { resolveCommandSecretRefsViaGateway } from "../../cli/command-secret-gateway.js";
@@ -36,6 +38,7 @@ import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
+import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam } from "./common.js";
@@ -697,11 +700,30 @@ function* createMessageToolSteps(
             result,
             currentSourceReply,
           );
+          const creationReplyTransport =
+            result.kind === "action" &&
+            isMessageToolConversationCreateActionName(result.action) &&
+            messageDelivery?.primaryPlatformMessageId
+              ? getChannelPlugin(result.channel)?.threading?.resolveReplyTransport?.({
+                  cfg,
+                  accountId: result.accountId ?? accountId,
+                  sessionKey: options?.agentSessionKey,
+                  currentMessageId: normalizeOptionalStringifiedId(toolContext?.currentMessageId),
+                  to: toolContext?.currentMessagingTarget ?? toolContext?.currentChannelId,
+                })
+              : undefined;
+          const adoptedThreadId = stringifyRouteThreadId(creationReplyTransport?.threadId);
           groupThread.record(result, sourceReply, currentSourceReply, sourceReplyFinal);
           embeddedMessageDelivery.recordSourceReplySettlement({
             result,
             delivery: messageDelivery,
-            currentSourceReply,
+            requestedText:
+              typeof actionParams.message === "string" ? actionParams.message : undefined,
+            currentSourceReply:
+              currentSourceReply ||
+              (adoptedThreadId !== undefined &&
+                messageDelivery?.deliveredTargets?.length === 1 &&
+                messageDelivery.deliveredTargets[0] === adoptedThreadId),
             final: sourceReplyFinal,
             operation: sourceReplyOperation,
             progress: sourceReplyProgress,

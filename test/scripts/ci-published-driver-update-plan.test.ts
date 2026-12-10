@@ -130,6 +130,29 @@ it("keeps candidate execution read-only with permissions granted by its caller",
   expect(download.with["github-token"]).toBe("${{ github.token }}");
 });
 
+it("passes the candidate companion registry through the native installer job", () => {
+  const registry = {
+    prepublishPluginRegistryArtifactId: "987654",
+    prepublishPluginRegistryArtifactRunId: "123456",
+    prepublishPluginRegistryManifestSha256: "a".repeat(64),
+  };
+  const registryJson = JSON.stringify(registry);
+  const caller = readWorkflow(".github/workflows/openclaw-cross-os-release-checks-reusable.yml")
+    .jobs.linux_shell_installer;
+  const forwarded = evaluateWorkflowExpression(caller.with.prepublish_plugin_registry_json, {
+    ...baseContext,
+    additionalNeeds: { prepare: { outputs: { prepublish_plugin_registry_json: registryJson } } },
+  });
+  expect(forwarded).toBe(registryJson);
+  const context = { ...baseContext, inputs: { prepublish_plugin_registry_json: forwarded } };
+  const steps = updateWorkflow.jobs["shell-installer"].steps;
+  const download = requiredWorkflowStep(steps, "Download matching prerelease companion registry");
+  expect(evaluateWorkflowExpression(download.with["artifact-ids"], context)).toBe("987654");
+  expect(evaluateWorkflowExpression(download.with["run-id"], context)).toBe("123456");
+  const run = requiredWorkflowStep(steps, "Upgrade running and stopped systemd snapshots");
+  expect(evaluateWorkflowExpression(run.env.REGISTRY_IDENTITY_JSON, context)).toBe(registryJson);
+});
+
 it.each(["", "123456"])("downloads the selected candidate run %j", (candidateRunId) => {
   const download = actionStep("actions/download-artifact@");
   expect(

@@ -6,6 +6,7 @@ import {
   type NativeDeviceSettingsSnapshot,
 } from "../../app/native-device-settings.ts";
 import { projectNativeDeviceSettings } from "../../lib/reactive/application-native.ts";
+import * as toasts from "../../lib/toast.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createNativeDeviceSettingsSnapshot } from "../../test-helpers/native-device-settings.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -151,43 +152,56 @@ it("keeps native controls editable and mounted through overlapping writes", asyn
   expect(capability.snapshot?.revision).toBe(4);
 });
 
-it("shows rejected native edits and retries the desired value without replacing controls", async () => {
-  const snapshot = createNativeDeviceSettingsSnapshot();
-  const { capability, post } = installBridge(snapshot);
-  const failed = Promise.withResolvers<unknown>();
-  const retry = Promise.withResolvers<unknown>();
-  post.mockReturnValueOnce(failed.promise).mockReturnValueOnce(retry.promise);
-  const { container } = mountDevice(capability);
-  const microphone = container.querySelector<HTMLSelectElement>('select[aria-label="Microphone"]')!;
-  change(microphone, "builtin", true);
-  await waitForSolid(() => expect(container.textContent).toContain("Saving"));
-  expect(microphone.value).toBe("builtin");
-  failed.reject(new Error("Synthetic microphone unavailable"));
-  await waitForSolid(() =>
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Synthetic microphone unavailable",
-    ),
-  );
-  expect(microphone.value).toBe("");
-  expect(container.querySelector('select[aria-label="Microphone"]')).toBe(microphone);
-  container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
-  await waitForSolid(() => {
+it.each([
+  ["rejected", "Synthetic microphone unavailable"],
+  ["unacknowledged", "Native settings returned an invalid edit result"],
+] as const)(
+  "toasts %s microphone edits and keeps the ordinary control",
+  async (outcome, message) => {
+    const snapshot = createNativeDeviceSettingsSnapshot();
+    const { capability, post } = installBridge(snapshot);
+    const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
+    const failed = Promise.withResolvers<unknown>();
+    const retry = Promise.withResolvers<unknown>();
+    post.mockReturnValueOnce(failed.promise).mockReturnValueOnce(retry.promise);
+    const { container } = mountDevice(capability);
+    const microphone = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Microphone"]',
+    )!;
+    change(microphone, "builtin", true);
+    await waitForSolid(() => expect(container.textContent).toContain("Saving"));
     expect(microphone.value).toBe("builtin");
-    expect(container.textContent).toContain("Saving");
+    if (outcome === "rejected") {
+      failed.reject(new Error(message));
+    } else {
+      failed.resolve({ contract: 0 });
+    }
+    await waitForSolid(() =>
+      expect(notify).toHaveBeenCalledExactlyOnceWith({ severity: "error", message }),
+    );
     expect(container.querySelector('[role="alert"]')).toBeNull();
-  });
-  const accepted = structuredClone(snapshot);
-  accepted.voice.microphone.selectedId = "builtin";
-  retry.resolve(accepted);
-  await waitForSolid(() => expect(container.textContent).not.toContain("Saving"));
-  expect(container.querySelector('[role="alert"]')).toBeNull();
-  expect(container.querySelector('select[aria-label="Microphone"]')).toBe(microphone);
-  expect(microphone.value).toBe("builtin");
-});
+    expect(microphone.value).toBe("");
+    expect(container.querySelector('select[aria-label="Microphone"]')).toBe(microphone);
+    change(microphone, "builtin", true);
+    await waitForSolid(() => {
+      expect(microphone.value).toBe("builtin");
+      expect(container.textContent).toContain("Saving");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    });
+    const accepted = structuredClone(snapshot);
+    accepted.voice.microphone.selectedId = "builtin";
+    retry.resolve(accepted);
+    await waitForSolid(() => expect(container.textContent).not.toContain("Saving"));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('select[aria-label="Microphone"]')).toBe(microphone);
+    expect(microphone.value).toBe("builtin");
+  },
+);
 
-it("retains a rejected native language edit and retries it visibly", async () => {
+it("keeps recovery for a rejected native language edit through a read", async () => {
   const snapshot = createNativeDeviceSettingsSnapshot();
   const { capability, post } = installBridge(snapshot);
+  const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
   post.mockResolvedValue(snapshot);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const { container: page } = mountDevice(capability);
@@ -201,24 +215,27 @@ it("retains a rejected native language edit and retries it visibly", async () =>
   change(primary, "de-DE");
   failed.reject(new Error("Native language write unavailable"));
   await waitForSolid(() => {
-    expect(page.querySelector('[role="alert"]')?.textContent).toContain(
-      "Native language write unavailable",
-    );
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Native language write unavailable",
+    });
     expect(primary.value).toBe("de-DE");
   });
+  expect(page.querySelector('[role="alert"]')).toBeNull();
   expect(capability.snapshot?.voice.locale?.primary).toBe("en-US");
-  const accepted = createNativeDeviceSettingsSnapshot();
-  accepted.voice.locale.primary = "de-DE";
-  post.mockResolvedValueOnce(accepted);
-  page.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
-  await waitForSolid(() => {
-    expect(capability.snapshot?.voice.locale?.primary).toBe("de-DE");
-    expect(primary.value).toBe("de-DE");
-    expect(page.querySelector('[role="alert"]')).toBeNull();
-  });
+  capability.refresh();
+  publish(snapshot);
+  flush();
+  expect(post).toHaveBeenLastCalledWith({ type: "status" });
+  expect(primary.value).toBe("de-DE");
+  expect(page.querySelector('[role="note"]')?.textContent).toContain(
+    "Native language write unavailable",
+  );
+  expect(notify).toHaveBeenCalledTimes(1);
 });
 
 it("preserves pending language additions across an older native acknowledgment and the next edit", async () => {
+  const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
   const snapshot = createNativeDeviceSettingsSnapshot();
   snapshot.voice.locale.available.push(
     { id: "fr-FR", name: "French" },
@@ -274,11 +291,15 @@ it("preserves pending language additions across an older native acknowledgment a
   settle(completions.length - 1, new Error("Native edit failed"));
   publishSnapshot();
   await waitForSolid(() => {
-    expect(page.querySelector('[role="alert"]')?.textContent).toContain("Native edit failed");
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Native edit failed",
+    });
+    expect(page.querySelector('[role="alert"]')).toBeNull();
     expect(page.querySelector('button[aria-label="Remove Spanish"]')).not.toBeNull();
     expect(page.querySelector('button[aria-label="Remove Italian"]')).not.toBeNull();
   });
-  page.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
-  expectAdditional("de-DE", "es-ES", "it-IT");
+  page.querySelector<HTMLButtonElement>('button[aria-label="Remove Italian"]')!.click();
+  expectAdditional("de-DE", "es-ES");
   completions.forEach((complete) => complete());
 });

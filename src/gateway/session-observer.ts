@@ -364,9 +364,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
               headline: modelDigest.headline,
               ...(modelDigest.assessment ? { assessment: modelDigest.assessment } : {}),
               health: final ? (state.terminalHealth ?? modelDigest.health) : modelDigest.health,
-              ...((state.planProgress ?? modelDigest.planProgress)
-                ? { planProgress: state.planProgress ?? modelDigest.planProgress }
-                : {}),
+              ...(state.planProgress ? { planProgress: state.planProgress } : {}),
             };
             const previous = state.previousDigest?.health;
             const next = digest.health;
@@ -626,6 +624,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       state = lifecycle.admit(event, sessionKey, agentId, session);
       state.reader = reader;
       state.sessionPrimary = admissionRoute.sessionPrimary;
+      state.sessionSelection = admissionRoute.sessionSelection;
       utilityModelRef = admissionRoute.utilityModelRef;
     } else if (state && watchesModel && !state.terminalHealth) {
       utilityModelRef = lifecycle.claimModel(state);
