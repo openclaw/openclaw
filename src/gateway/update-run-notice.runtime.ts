@@ -144,7 +144,7 @@ export async function createUpdateRunNotifier(
         if (kind !== "finished") {
           await recordNoticeStep("skipped", currentTarget.reason);
         }
-        return { delivered: false, owned: kind === "finished" };
+        return { delivered: false, owned: kind === "finished", skipped: true };
       }
       // Admission, the watcher, and successor startup share permanent delivery
       // ownership. A repeated phase or sentinel revision cannot send a fifth message.

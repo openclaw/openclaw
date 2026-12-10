@@ -316,6 +316,7 @@ export const UpdateRunResultSchema = closedObject({
   ackQueued: Type.Optional(Type.Boolean()),
   acknowledgement: Type.Optional(Type.String()),
   noticeInApp: Type.Optional(Type.Boolean()),
+  noticeSkipped: Type.Optional(Type.Boolean()),
   code: Type.Optional(Type.String()),
   message: Type.Optional(Type.String()),
   handoff: Type.Optional(Type.Unknown()),

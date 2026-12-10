@@ -343,3 +343,6 @@ export function renderUpdateRunNotice(
   }
   return "🔁 Checking that OpenClaw is ready…";
 }
+
+export const UPDATE_RUN_UNNOTIFIED_ACKNOWLEDGEMENT =
+  "⬆️ Updating OpenClaw… This chat doesn't receive update messages. Open Settings → Updates in the Control UI or run `openclaw update status` to review the result.";

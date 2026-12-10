@@ -20,6 +20,7 @@ import {
   createGatewayUpdateLifecycle,
   type UpdateCheckLifecycle,
 } from "../../infra/update-check-lifecycle.js";
+import { UPDATE_RUN_UNNOTIFIED_ACKNOWLEDGEMENT } from "../../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../../infra/update-run-reader.js";
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
@@ -604,6 +605,39 @@ it.each(["slack", "discord"] as const)(
     });
   },
 );
+
+it("does not promise update messages to a chat that cannot receive them", async () => {
+  const notifier = await preparePolicyCase({ commands: { ownerAllowFrom: ["discord:owner"] } });
+  notifier.mockRestore();
+  const tool = createGatewayTool({ senderIsOwner: true, requesterSenderId: "owner" });
+  const result = await withGatewayToolCallerIdentity(
+    {
+      agentId: "main",
+      sessionKey: "agent:main:discord:channel:general",
+      turnSourceChannel: "discord",
+      turnSourceAccountId: "primary",
+      turnSourceTo: "channel:general",
+    },
+    () => tool.execute("update", { action: "update.run" }),
+  );
+  const payload = policyHost.payload as { runId: string };
+  expect(payload).toMatchObject({
+    ok: true,
+    noticeSkipped: true,
+    acknowledgement: UPDATE_RUN_UNNOTIFIED_ACKNOWLEDGEMENT,
+  });
+  expect(result.details).toMatchObject({
+    ok: true,
+    noticeSkipped: true,
+    acknowledgement: UPDATE_RUN_UNNOTIFIED_ACKNOWLEDGEMENT,
+    next: expect.stringContaining("do not promise or wait for a completion message"),
+  });
+  expect(JSON.stringify(result.details)).not.toMatch(/get a message here|final notices/u);
+  expect((await getUpdateRunAsync(payload.runId))?.steps).toContainEqual(
+    expect.objectContaining({ step: "notice:ack", status: "skipped" }),
+  );
+  await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
+});
 
 it.each([
   { source: "chat", restart: true },

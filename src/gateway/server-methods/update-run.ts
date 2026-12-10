@@ -18,7 +18,10 @@ import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.
 import { devUpdateTargetFromGitTarget } from "../../infra/update-dev-target.js";
 import { resolveStartupInstallStatus } from "../../infra/update-install-status.js";
 import type { StartupInstallStatus } from "../../infra/update-install-status.types.js";
-import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
+import {
+  renderUpdateRunNotice,
+  UPDATE_RUN_UNNOTIFIED_ACKNOWLEDGEMENT,
+} from "../../infra/update-run-notice.js";
 import {
   createUpdateRunAsync,
   recordUpdateRunPhaseAsync,
@@ -178,7 +181,9 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     ackQueued: ack.owned,
     ...(publishAppUpdate
       ? { noticeInApp: true }
-      : { acknowledgement: renderUpdateRunNotice(run, "ack") ?? undefined }),
+      : ack.skipped
+        ? { noticeSkipped: true, acknowledgement: UPDATE_RUN_UNNOTIFIED_ACKNOWLEDGEMENT }
+        : { acknowledgement: renderUpdateRunNotice(run, "ack") ?? undefined }),
     result: { status: "ok", mode: "unknown", steps: [], durationMs: 0 },
   });
   wakeUpdateRunWatcher(run.runId);
