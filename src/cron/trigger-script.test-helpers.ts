@@ -13,6 +13,7 @@ type ScriptFixture = Omit<
 > & {
   script: string;
   state: unknown;
+  toolsAllowExact?: true;
   streamBatch?: string;
   timeoutSeconds?: number;
   toolBudget?: number;
@@ -49,7 +50,11 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
       runtime.evaluateTrigger({
         occurrence: params.occurrence ?? TEST_SCHEDULED_OCCURRENCE,
         deliveryAttemptFence: params.deliveryAttemptFence ?? null,
-        job: job(params, { kind: "agentTurn", message: "condition payload" }),
+        job: job(params, {
+          kind: "agentTurn",
+          message: "condition payload",
+          toolsAllowExact: params.toolsAllowExact,
+        }),
         script: params.script,
         state: params.state,
         streamBatch: params.streamBatch,

@@ -585,6 +585,8 @@ export function applyDeclarativeJobSpec(
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
   const previousToolsAllow = job.payload.toolsAllow;
   const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;
+  const previousToolsAllowExact =
+    job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true;
   // Name, session routing, owner, and retention remain outside declaration
   // convergence; changing those uses cron.update and cannot retarget an identity.
   const displayName = normalizeDeclarativeLabel(input.displayName, "displayName");
@@ -641,6 +643,15 @@ export function applyDeclarativeJobSpec(
       // A declaration that newly becomes tool-bearing adopts current explicit semantics.
       applyDefaultCronToolsAllow(job);
     }
+  }
+  if (
+    previousToolsAllowExact &&
+    job.payload.kind === "agentTurn" &&
+    job.payload.toolsAllowExact === undefined &&
+    job.payload.toolsAllow?.length === previousToolsAllow?.length &&
+    job.payload.toolsAllow?.every((name) => previousToolsAllow?.includes(name))
+  ) {
+    job.payload.toolsAllowExact = true;
   }
   reconcileToolsAllowAuthority({
     job,

@@ -82,11 +82,12 @@ reach MCP only through servers their list names, and app authority is bound to t
 
 A Gateway client can set `payload.toolsAllowExact: true` next to a finite
 `payload.toolsAllow` on an `agentTurn` job to read each entry as one tool name.
-Each run then admits only tools with exactly those names: wildcards, tool
-groups, plugin ids, aliases, and related tools such as `apply_patch` for `write`
-match nothing, so installing a plugin never widens the list. Sending the same
-names again without the flag keeps it; sending other names without it, or
-clearing the list, clears it. Knowledge sets it on the scribes other plugins
+Each run, including the job's condition script, then admits only tools with
+exactly those names: wildcards, tool groups, plugin ids, aliases, and related
+tools such as `apply_patch` for `write` match nothing, so installing a plugin
+never widens the list. Sending the same names again without the flag, copying the
+job, or a declaration that omits the list keeps it; sending other names without
+it, or clearing the list, clears it. Knowledge sets it on the scribes other plugins
 supply. Without the flag, a plugin id in the list still means every tool that
 plugin provides.
 

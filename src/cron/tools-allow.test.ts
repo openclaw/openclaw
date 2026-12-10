@@ -136,3 +136,17 @@ it("admits only the exact tool names of an exact cap at runtime", () => {
   });
   expect(surface().listed).toEqual(expect.arrayContaining(["notes_delete", "apply_patch", "exec"]));
 });
+
+it("resolves an exact cap to its concrete names before the default shortcut", () => {
+  const toolsAllow = resolveCronRunToolsAllow({
+    payload: {
+      kind: "agentTurn",
+      message: "Run.",
+      toolsAllow: ["Write", "*", "GrOuP:fs"],
+      toolsAllowExact: true,
+      toolsAllowIsDefault: true,
+    },
+    scheduledToolPolicy: { version: 1, mode: "trusted" },
+  });
+  expect(toolsAllow).toEqual(["write"]);
+});

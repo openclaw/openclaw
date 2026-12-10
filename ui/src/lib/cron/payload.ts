@@ -67,6 +67,7 @@ export function buildCronPayload(
       ? { skipIfScratchEmpty: form.payloadSkipIfScratchEmpty }
       : {}),
     ...restrictions,
+    ...(toolsAllow && cloned?.toolsAllowExact ? { toolsAllowExact: true } : {}),
     ...(cloned?.fallbacks ? { fallbacks: [...cloned.fallbacks] } : {}),
     ...(cloned?.allowUnsafeExternalContent !== undefined
       ? { allowUnsafeExternalContent: cloned.allowUnsafeExternalContent }

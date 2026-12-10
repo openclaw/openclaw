@@ -34,8 +34,9 @@ export function applyDefaultCronToolsAllow(job: CronToolRuntimeSpec): void {
  * tools the creator had. Such an agent turn runs like a `*` job, with its owner
  * conversation's tools. Condition triggers keep their list (scripts reach MCP only
  * through named servers), as do jobs without a valid owner policy or whose Codex app
- * authority is bound to the captured list. An exact cap is marked so runtime admission
- * matches its names literally, with no group, plugin, alias or compatibility expansion.
+ * authority is bound to the captured list. An exact cap resolves first, to its concrete
+ * names only, and is marked so every runtime path matches those names literally, with no
+ * wildcard, group, plugin, alias or compatibility expansion.
  */
 export function resolveCronRunToolsAllow(
   job: Pick<
@@ -48,6 +49,13 @@ export function resolveCronRunToolsAllow(
     | "runtimeAuthorityRecoveryRequired"
   >,
 ): string[] | undefined {
+  if (job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true) {
+    return markExactToolAllowlist(
+      (job.payload.toolsAllow ?? [])
+        .map((name) => name.trim().toLowerCase())
+        .filter((name) => name && !name.includes("*") && !name.startsWith("group:")),
+    );
+  }
   if (
     job.payload.kind === "agentTurn" &&
     job.payload.toolsAllowIsDefault === true &&
@@ -62,11 +70,7 @@ export function resolveCronRunToolsAllow(
   ) {
     return ["*"];
   }
-  return job.payload.kind === "agentTurn" &&
-    job.payload.toolsAllowExact === true &&
-    job.payload.toolsAllow
-    ? markExactToolAllowlist([...job.payload.toolsAllow])
-    : job.payload.toolsAllow;
+  return job.payload.toolsAllow;
 }
 
 /** A script that never names `MCP` cannot reach it, so its evaluation starts no MCP server. */

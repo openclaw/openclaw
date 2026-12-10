@@ -465,6 +465,12 @@ it("copies the saved script and its limits without inheriting its authority", as
   expect(create).not.toHaveProperty("owner");
 });
 
+it("keeps exact mode on a copied agent turn", async () => {
+  const payload = agentPayload({ toolsAllow: ["write"], toolsAllowExact: true });
+  const { submit } = cloneJob(makeJob({ payload }));
+  expect((await submit()).payload).toMatchObject({ toolsAllow: ["write"], toolsAllowExact: true });
+});
+
 it.each([
   ["systemEvent", agentPayload(hiddenPolicy), undefined],
   [

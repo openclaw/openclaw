@@ -7,6 +7,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { runCodeModeScriptHeadless, type CodeModeHeadlessResult } from "../agents/code-mode.js";
+import { isExactToolAllowlist } from "../agents/tool-policy-shared.js";
 import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -596,6 +597,13 @@ it("lets a script payload prepare for its whole budget", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("prepares a condition of an exact job with only its concrete tool names", async () => {
+  const { evaluate, prepareRuntime } = createEvaluator();
+  await evaluate({ toolsAllow: ["*", "GrOuP:fs", "Probe"], toolsAllowExact: true });
+  const toolsAllow = prepareRuntime.mock.calls[0]?.[0].toolsAllow;
+  expect([toolsAllow, isExactToolAllowlist(toolsAllow)]).toEqual([["probe"], true]);
 });
 
 it("forwards scheduled provenance and invalidates cached authority when it changes", async () => {

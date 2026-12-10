@@ -34,6 +34,7 @@ import {
   resolveScheduledToolPolicyContext,
   type ScheduledToolPolicyContext,
 } from "../agents/scheduled-tool-policy.js";
+import { isExactToolAllowlist } from "../agents/tool-policy-shared.js";
 import {
   clearToolSearchCatalog,
   createToolSearchCatalogRef,
@@ -78,7 +79,7 @@ import {
 import type { CronServiceDeps } from "./service/state.js";
 import { observePrAutoFix, prAutoFixFailureCode } from "./session-pr-auto-fix.js";
 import { resolveCronAuthenticatedChannelRequester } from "./tools-allow-provenance.js";
-import { cronScriptReferencesMcp } from "./tools-allow.js";
+import { cronScriptReferencesMcp, resolveCronRunToolsAllow } from "./tools-allow.js";
 import { createCronScriptToolExecutor, triggerStateNamespace } from "./trigger-script-headless.js";
 import { acquireCronScriptMcpTools, type CronScriptMcpTools } from "./trigger-script-mcp.js";
 import {
@@ -398,6 +399,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     const agentId = resolveTriggerAgentId(request.runtimeConfig, request.agentId);
     const toolsAllowKey = JSON.stringify([
       request.toolsAllow ?? null,
+      isExactToolAllowlist(request.toolsAllow),
       request.scheduledToolPolicy ?? null,
       request.callerOrigin ?? null,
       request.execTarget ?? null,
@@ -517,11 +519,12 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         params.deliveryAttemptFence,
       );
       const { job } = params;
+      const toolsAllow = resolveCronRunToolsAllow(job);
       if (operator && !job.requiresOperatorSource) {
-        assertCronScriptToolScopes(operator.authority, job.payload.toolsAllow);
+        assertCronScriptToolScopes(operator.authority, toolsAllow);
       }
       const activation = job.requiresOperatorSource
-        ? authorizeCronScriptTools(operator?.authority, job.payload.toolsAllow)
+        ? authorizeCronScriptTools(operator?.authority, toolsAllow)
         : undefined;
       // Scripts have no sandbox placement; a child of a sandbox-required session never runs on the host.
       if (params.occurrence.childParent?.sandbox === "required") {
@@ -534,11 +537,11 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         jobId: job.id,
         agentId: job.agentId,
         // A missing cap means all tools. Make it explicit when building a fresh scheduled grant.
-        toolsAllow: job.payload.toolsAllow ?? (activation ? ["*"] : undefined),
+        toolsAllow: toolsAllow ?? (activation ? ["*"] : undefined),
         scheduledToolPolicy: activation
           ? activation.scheduledToolPolicy
           : resolveCronScheduledToolPolicy({
-              toolsAllow: job.payload.toolsAllow,
+              toolsAllow,
               scheduledToolPolicy: job.scheduledToolPolicy,
               owner: job.owner,
             }),
