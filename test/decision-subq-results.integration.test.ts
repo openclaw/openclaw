@@ -64,8 +64,15 @@ it.each(
       }),
     );
     vi.stubGlobal("fetch", fetch);
-    // Cold module compilation is outside this response-key contract's request deadline.
-    await import("../extensions/subq/src/runtime.js");
+    // Load the authentic adapter through its public provider before starting the request.
+    expect(
+      await provider.evaluate(batch, {
+        model: "",
+        signal: new AbortController().signal,
+        deadlineMonotonicMs: performance.now() + 30_000,
+      }),
+    ).toEqual({ status: "unavailable", reason: "unsupported-input" });
+    expect(fetch).not.toHaveBeenCalled();
     const context: Parameters<DecisionProviderV1["evaluate"]>[1] = {
       model: "synthetic-decision-model",
       signal: new AbortController().signal,
