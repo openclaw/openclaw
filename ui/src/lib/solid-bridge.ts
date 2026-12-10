@@ -1,5 +1,5 @@
 import { insert, render, spread } from "@solidjs/web";
-import { createRoot, createSignal, onCleanup } from "solid-js";
+import { createRoot, createSignal, onCleanup, onSettled } from "solid-js";
 import { applicationContext, type ApplicationContext } from "../app/context.ts";
 import { registerRouteElement } from "../app/route-elements.ts";
 import { shellLayoutOwnerForHost } from "../app/shell-layout-owner.ts";
@@ -330,6 +330,7 @@ export function defineSolidBridge<Props extends object, Methods extends object =
         true,
       );
       host.#mount(() => props.children);
+      onSettled(() => () => host.#disposeRoot());
       onCleanup(() => host.#disposeRoot());
       return host;
     }

@@ -84,7 +84,6 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
-import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
@@ -135,7 +134,7 @@ import {
   unsupportedIsolatedCompletionError,
 } from "./execution-target.js";
 import { isClaudeCliBackendId } from "./helpers.js";
-import { admitCliHistoryAccount } from "./history-boundary.js";
+import { admitCliHistoryAccount, CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import { prepareCliLoopbackBundleMcp } from "./loopback-bundle-mcp.js";
 import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
@@ -168,7 +167,7 @@ import {
 } from "./prompt-context.js";
 import { admitCliRunParams, prepareCliRunModelAuthority } from "./run-admission.js";
 import {
-  buildCliSessionHistoryPrompt,
+  prepareCliSessionHistoryInput,
   hasCliSessionTranscript,
   loadCliSessionHistoryMessages,
   loadCliSessionPromptContext,
@@ -724,17 +723,25 @@ async function prepareCliRunContextWithinReadFence(
         ? { ...params.skillLibraryAuthoring, defaultTarget: "personal" }
         : params.skillLibraryAuthoring,
     );
+  const nativeWebSearchSelected =
+    resolveCliNativeWebSearchEnabled(params, backendResolved) &&
+    managedNativeTools.some((name) =>
+      backendResolved.projectNativeToolAuthority?.([name]).includes("web_search"),
+    );
   const mcpContextBase =
     mcpLoopbackRuntime || shouldMaterializeRuntimePolicy || nodeWorkshopEnabled
-      ? buildCliMcpGrantContext({
-          run: { ...params, workspaceDir },
-          config: runConfig,
-          requireExplicitMessageTarget,
-          agentId: sessionAgentId,
-          runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
-          modelProvider,
-          modelId,
-        })
+      ? {
+          ...buildCliMcpGrantContext({
+            run: { ...params, workspaceDir },
+            config: runConfig,
+            requireExplicitMessageTarget,
+            agentId: sessionAgentId,
+            runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
+            modelProvider,
+            modelId,
+          }),
+          ...(nativeWebSearchSelected ? { webSearchDisabled: true as const } : {}),
+        }
       : undefined;
   const mcpToolAuthAgentDir = mcpContextBase
     ? resolveRuntimeAuthProfileAgentDir(agentDir)
@@ -800,7 +807,7 @@ async function prepareCliRunContextWithinReadFence(
       })
     : { params, tools: [], grantAudience: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
-    mcpProjection,
+    mcpProjection.params,
     managedNativeTools,
     backendResolved,
     resolveNativeMcpCapabilityProfile,
@@ -834,7 +841,11 @@ async function prepareCliRunContextWithinReadFence(
       },
     };
   }
-  params = capCliToolAvailability(params, promptBuildToolsAllow);
+  params = capCliToolAvailability(
+    params,
+    promptBuildToolsAllow,
+    backendResolved.projectNativeToolAuthority,
+  );
   const projectedTools = applyEmbeddedAttemptToolsAllow(
     hookFilteredProjectedTools,
     params.cliToolAvailability?.openClaw,
@@ -1482,10 +1493,8 @@ async function prepareCliRunContextWithinReadFence(
     const cliHistoryAdmission = !isSideQuestion
       ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
       : undefined;
-    if (forkSource && !cliHistoryAdmission?.replaysHistory) {
-      throw new Error(
-        "The current Claude account cannot read the selected conversation. Ask the user to share the needed message or attachment in a new conversation.",
-      );
+    if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
+      throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }
     // Saved history replays unless another account already ran this session. Caller-owned
     // memory cannot authorize durable history; a session-less backend's only continuity is
@@ -1505,11 +1514,16 @@ async function prepareCliRunContextWithinReadFence(
             nativeSessionId: reusableCliSessionId,
             forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
             liveForkRequester: cliHistoryAdmission?.liveForkRequester,
+            recoverForkImages:
+              Boolean(forkSource) &&
+              !reusableCliSessionId &&
+              !cliHistoryAdmission?.forkRequesterUserEntryId &&
+              executionTarget.kind === "plugin",
             forkImageInput:
               (params.forkCliSessionOnResume ||
                 (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
               executionTarget.kind === "plugin"
-                ? { workspaceDir, ...resolveImageSanitizationLimits(runConfig) }
+                ? { workspaceDir, config: runConfig }
                 : undefined,
             tools: promptTools,
           });
@@ -1618,11 +1632,14 @@ async function prepareCliRunContextWithinReadFence(
         promptForHooks = current.renderPrompt(promptForHooks, preferResumableText);
       }
     }
-    const openClawHistoryPrompt = shouldPrepareOpenClawHistoryPrompt
-      ? buildCliSessionHistoryPrompt({
+    const historyInput = shouldPrepareOpenClawHistoryPrompt
+      ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],
           prompt: historyPromptCurrentTurn,
           maxHistoryChars: autoReseedHistoryChars,
+          workspaceDir,
+          config: runConfig,
+          abortSignal: params.abortSignal,
         })
       : undefined;
     systemPrompt = skipsSystemPromptBuild
@@ -1846,7 +1863,7 @@ async function prepareCliRunContextWithinReadFence(
       ...(promptContext ? { promptContext } : {}),
       ...(promptForHooks !== undefined ? { promptForHooks } : {}),
       ...(nodeSkillWorkshop ? { nodeSkillWorkshop } : {}),
-      ...(openClawHistoryPrompt ? { openClawHistoryPrompt } : {}),
+      ...historyInput,
     });
   } catch (err) {
     // Keep caller authority alive until the composed preparation cleanup settles.

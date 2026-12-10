@@ -589,7 +589,6 @@ export async function installSkillDependencies(
   }
 
   const envOverrides: NodeJS.ProcessEnv = {};
-  let installedGoBin: string | undefined;
   if (spec.kind === "node" && prefs.nodeManager === "npm") {
     const prefix = resolveDefaultNpmInstallPrefix();
     await fs.mkdir(prefix, { recursive: true, mode: 0o700 });
@@ -601,7 +600,7 @@ export async function installSkillDependencies(
       brewExe && !goWasAlreadyInstalled ? await resolveBrewBinDir(timeoutMs, brewExe) : undefined;
     // Skill dependencies use a restart-stable bin directory without changing
     // the operator's Go configuration.
-    installedGoBin = brewBin ?? path.join(os.homedir(), ".local", "bin");
+    const installedGoBin = brewBin ?? path.join(os.homedir(), ".local", "bin");
     envOverrides.GOBIN = installedGoBin;
     envOverrides.PATH = appendPathDirectory(process.env.PATH, installedGoBin);
   }
@@ -609,8 +608,14 @@ export async function installSkillDependencies(
 
   const result = await runCommandSafely(argv, { timeoutMs, env });
   if (result.code === 0) {
+    if (spec.kind === "uv") {
+      envOverrides.PATH = appendPathDirectory(
+        process.env.PATH,
+        path.join(os.homedir(), ".local", "bin"),
+      );
+    }
     // Keep the just-installed command discoverable without requiring a gateway restart.
-    if (installedGoBin && envOverrides.PATH) {
+    if (envOverrides.PATH) {
       process.env.PATH = envOverrides.PATH;
     }
     return {

@@ -41,12 +41,23 @@ suite.define(() => {
   it("closes the sign-in tab and explains a start the Gateway never answers", async () => {
     await withPage(async ({ page, context }) => {
       await page.clock.install();
-      const { closed, dialog } = await startSignIn(page, context, "openclaw.setup.auth.start");
+      const { gateway, closed, dialog } = await startSignIn(
+        page,
+        context,
+        "openclaw.setup.auth.start",
+      );
       await page.clock.runFor(30_000);
       await closed;
-      const error = "Couldn’t finish setup. Check that the Gateway is running, then try again.";
-      await dialog.getByRole("alert").getByText(error, { exact: true }).waitFor();
+      const error =
+        "OpenClaw couldn’t confirm within 30 seconds whether setup started. Close this dialog and choose Check again before starting over.";
+      await dialog.getByRole("alert").getByText(error, { exact: true }).waitFor({ timeout: 5_000 });
       expect(await dialog.locator("details").count()).toBe(0);
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await page
+        .locator(".model-setup__recovery")
+        .getByRole("button", { name: "Check again", exact: true })
+        .click();
+      await gateway.waitForRequest("openclaw.setup.detect", { after: 1 });
     });
   });
 

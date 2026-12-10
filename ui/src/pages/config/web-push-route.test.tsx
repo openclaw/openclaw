@@ -1,12 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { createRouter, definePage } from "@openclaw/uirouter";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import type { ApplicationContext } from "../../app/context.ts";
 import { mountRouterOutlet } from "../../app/router-outlet.test-support.tsx";
 import { createWebPushCapability } from "../../app/web-push.ts";
+import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
 import {
@@ -27,6 +28,8 @@ afterEach(() => {
 
 it("leaves the notifications route before an admitted Web Push command settles", async () => {
   const pending = createDeferred();
+  const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
+  onTestFinished(() => host.remove());
   const vapidKey = Uint8Array.from([4, 1, 2, 3]);
   const serializedSubscription = {
     endpoint: "https://push.example.test/subscription",
@@ -134,8 +137,12 @@ it("leaves the notifications route before an admitted Web Push command settles",
     });
     expect(capability.snapshot.loading).toBe(true);
 
-    pending.resolve();
-    await waitForSolid(() => expect(capability.snapshot.loading).toBe(false));
+    pending.reject(new Error("The push service returned a synthetic failure."));
+    await waitForSolid(() => {
+      expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      expect(host.textContent).toContain("Couldn’t send the test notification.");
+      expect(capability.snapshot.loading).toBe(false);
+    });
     expect(outlet.textContent).toContain("Usage destination");
     expect(outlet.querySelector("openclaw-config-page")).toBeNull();
   } finally {

@@ -15,7 +15,7 @@ const enSessionProgress = {
       label: "Refresh task progress",
       retry: "Retry progress refresh",
       pending: "Refreshing task progress…",
-      failed: "Couldn’t refresh progress. Try again. Your last update is saved.",
+      failed: "OpenClaw couldn’t confirm a progress update.",
       timeout: "No new update yet. The agent may still be working.",
       updated: "Task progress updated",
     },
@@ -40,7 +40,7 @@ const enSessionProgress = {
       working: "Working",
       idle: "No task running in this session",
       unknown: "Activity unavailable",
-      offline: "Disconnected · Activity may be outdated",
+      offline: "Not connected to the Gateway. Activity may be out of date.",
     },
     activity: {
       updated: "Updated {time}",

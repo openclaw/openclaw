@@ -260,6 +260,60 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun notificationChatSurvivesReconnectUntilRefreshOrPhoneAgentChange() =
+    withFlow { flow ->
+      val originalKey = "agent:main:notification"
+
+      fun openNotification() {
+        flow.vm.openNotificationSession(originalKey, "phone-a", "gateway-a")
+        flow.idle()
+      }
+
+      flow.offListSessionKey = originalKey
+      flow.phoneActiveChat = "other" to "agent:other:phone"
+      flow.sessionList = """[{"key":"agent:other:phone","agentId":"other"}]"""
+      flow.historyMessages = """[{"role":"assistant","content":"Reply from the notification's chat"}]"""
+      openNotification()
+      assertEquals(originalKey, flow.state.selectedSession?.key)
+      assertEquals("main", flow.state.draftTarget?.agentId)
+      assertEquals(
+        "Reply from the notification's chat",
+        flow.state.messages
+          .single()
+          .text,
+      )
+      flow.connection(false)
+      flow.connection(true)
+      assertEquals(originalKey, flow.state.selectedSession?.key)
+      flow.statusFails = true
+      flow.connection(true)
+      flow.observeApp()
+      flow.statusFails = false
+      flow.clickAppAction("Retry")
+      flow.idle()
+      assertEquals(originalKey, flow.state.selectedSession?.key)
+      flow.vm.refreshFromControls()
+      flow.idle()
+      assertEquals("agent:other:phone", flow.state.selectedSession?.key)
+
+      openNotification()
+      flow.gatewayConnected = false
+      flow.connection(false)
+      flow.vm.refreshFromControls()
+      flow.idle()
+      flow.gatewayConnected = true
+      flow.connection(true)
+      assertEquals("agent:other:phone", flow.state.selectedSession?.key)
+
+      openNotification()
+      flow.connection(false)
+      flow.phoneActiveChat = "third" to "agent:third:phone"
+      flow.sessionList = """[{"key":"agent:third:phone","agentId":"third"}]"""
+      flow.connection(true)
+      assertEquals("agent:third:phone", flow.state.selectedSession?.key)
+    }
+
+  @Test
   fun notificationOpenedOfflineRequiresItsOriginalChatOnReconnect() =
     withFlow { flow ->
       val chatB = "agent:main:chat-b"
@@ -3969,7 +4023,10 @@ class WearChatEventFlowTest {
                   buildJsonArray {
                     if (rejectAgentSelection) add("agent-controls")
                     if (sessionSearchList != null) add("session-search-pagination")
-                    if (offListSessionKey != null) add("scoped-session-selection-lookup")
+                    if (offListSessionKey != null) {
+                      add("scoped-session-selection-lookup")
+                      add("notification-session-selection-lookup")
+                    }
                   }
                 if (capabilities.isNotEmpty()) put("capabilities", capabilities)
                 phoneActiveChat?.let { (agent, chat) ->
@@ -3993,7 +4050,11 @@ class WearChatEventFlowTest {
             val sessions = if ("search" in request.params) checkNotNull(sessionSearchList) else sessionList
             buildJsonObject {
               put("sessions", Json.parseToJsonElement(sessions))
-              lookupKey?.let { put("selectedSessionValid", it == offListSessionKey) }
+              lookupKey?.let {
+                val valid = it == offListSessionKey && ((phoneActiveChat?.first ?: "main") == "main" || request.params["notification"]?.jsonPrimitive?.content == "true")
+                put("selectedSessionValid", valid)
+                if (valid) put("selectedSessionAgentId", "main")
+              }
               gatewayRoute?.let { put("gatewayRoute", it) }
             }.also { sessionsGate?.await() }
           }

@@ -2,9 +2,9 @@ import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
-import type { MediaUnderstandingModelConfig } from "../../config/types.tools.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
+import type { ResolveImageModelRequest } from "../../media-understanding/resolve.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { createEnumOptionParser } from "../../shared/enum-option.js";
@@ -235,7 +235,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const promptInput = opts.prompt as string | undefined;
           const timeoutMs = parseOptionalTimeoutMs(opts.timeoutMs);
           const agent = resolveCapabilityAgentOption(command, opts.agent);
-          const { MODEL_COMMAND_SECRET_TARGET_IDS } = await import("../model-secret-targets.js");
+          const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
           const { resolveAllowedImageFallbackCandidates, runWithImageModelFallback } =
             await import("../../agents/model-fallback-image.js");
           const {
@@ -245,13 +245,14 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           } = await import("../../media-understanding/runtime.js");
           const { cfg, agentId, agentDir } = await resolveLocalCapabilityAgent({
             commandName: `infer ${capability}`,
-            targetIds: new Set([
-              ...MODEL_COMMAND_SECRET_TARGET_IDS,
-              "tools.media.image.request.headers.*",
-            ]),
+            targetIds: getModelsCommandSecretTargetIds(),
             agent,
           });
-          const resolveModelRequest = async (entry: MediaUnderstandingModelConfig) => {
+          const resolveModelRequest: ResolveImageModelRequest = async (
+            entry,
+            headerNames,
+            useBearer,
+          ) => {
             const request = entry.request;
             const isImageDefault = request === cfg.tools?.media?.image?.request;
             const index = cfg.tools?.media?.models?.indexOf(entry) ?? -1;
@@ -262,14 +263,9 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
               ? "tools.media.image.request"
               : `tools.media.models[${index}].request`;
             const allowedPaths = new Set(
-              Object.entries(request.headers ?? {})
-                .filter(([, value]) => typeof value !== "string")
-                .map(([key]) => appendConfigPathSegment(`${prefix}.headers`, key)),
+              headerNames.map((name) => appendConfigPathSegment(`${prefix}.headers`, name)),
             );
-            if (
-              request.auth?.mode === "authorization-bearer" &&
-              typeof request.auth.token !== "string"
-            ) {
+            if (useBearer) {
               allowedPaths.add(`${prefix}.auth.token`);
             }
             if (allowedPaths.size === 0) {
