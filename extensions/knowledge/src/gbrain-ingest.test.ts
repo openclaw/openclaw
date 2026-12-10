@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { Check } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
+import { SourceCheckInput } from "./ingestion-contract.js";
 
 const script = (filename: string) =>
   readFileSync(
@@ -185,7 +187,11 @@ function world(brains: ReturnType<typeof brain>[]) {
       passed: requested.length,
     }),
     knowledge_attach: upload,
-    knowledge_source_check: ({ key, sha256 }: { key: string; sha256: string }) => {
+    knowledge_source_check: (identity: { provider: string; key: string; sha256: string }) => {
+      if (!Check(SourceCheckInput, identity)) {
+        throw new Error("Invalid source identity.");
+      }
+      const { key, sha256 } = identity;
       const prior = sourceReceipts.get(key);
       return {
         state: !prior ? "missing" : prior.sha256 === sha256 ? "unchanged" : "changed",
@@ -261,7 +267,7 @@ function world(brains: ReturnType<typeof brain>[]) {
   });
   const normalize: unknown = runInNewContext(normalizer + "\nnormalizePage");
   const run = (input: Settings | Step | Record<string, never>) => program(input, normalize);
-  return { run, status, options, tools, writes, records, newSession: () => state.clear() };
+  return { run, status, options, tools, writes, records, edit, newSession: () => state.clear() };
 }
 
 const setup = { brains: ["gbrain-team"], start: "all", share: 1 };
@@ -299,6 +305,60 @@ describe("bundled GBrain importer", () => {
     expect(w.records.get("checkpoint")?.body).not.toContain("Pending");
     expect(await w.run(setup)).toMatchObject({ ok: true, stop: "done" });
     expect(w.tools.knowledge_publish_batch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["Team Notes", "équipe", "Ops/Notes"])(
+    "imports and reloads exact configured server name %s",
+    async (name) => {
+      const selected = brain(name, [row], "selected");
+      const unselected = brain("other", [row], "other");
+      const w = world([selected, unselected]);
+      const settings = { ...setup, brains: [name] };
+      const first = await w.run(settings);
+      expect(first).toMatchObject({ ok: true, page: { text: "1: Ann chose SQLite." } });
+      w.newSession();
+      const next = await w.run(settings);
+      expect(next).toMatchObject({ ok: true, page: { text: "1: Ann chose SQLite." } });
+      expect(await w.run({ run: next.run, handout: next.page?.handout, claims: [] })).toMatchObject(
+        {
+          ok: true,
+          stop: "share",
+        },
+      );
+      expect((await w.run(settings)).stop).toBe("done");
+      expect(w.tools.knowledge_publish_batch).toHaveBeenCalledTimes(1);
+      expect(unselected.list_pages).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retains and deduplicates pages whose composed source keys exceed the Knowledge limit", async () => {
+    const name = "a".repeat(100);
+    const slug = "z".repeat(200);
+    const rows = [{ ...row, slug }];
+    const selected = brain(name, rows);
+    selected.get_page.mockReturnValue(text({ ...row, slug, revision: 1, content: note }));
+    const w = world([selected]);
+    const settings = { ...setup, brains: [name] };
+    const first = await w.run(settings);
+    expect(first).toMatchObject({ ok: true, page: { text: "1: Ann chose SQLite." } });
+    expect(w.tools.knowledge_publish_batch.mock.calls[0][0].source).toEqual({
+      provider: "gbrain",
+      key: "gbrain-sha256:" + hash(JSON.stringify([name, row.source_id, slug])),
+      sha256: hash(note),
+    });
+    expect(await w.run({ run: first.run, handout: first.page?.handout, claims: [] })).toMatchObject(
+      {
+        ok: true,
+        stop: "share",
+      },
+    );
+    rows[0].updated_at_iso = new Date(Date.parse(time) + 1000).toISOString();
+    w.newSession();
+    expect(await w.run(settings)).toMatchObject({
+      ok: true,
+      report: expect.stringContaining("unchanged 1"),
+    });
+    expect(w.tools.knowledge_publish_batch).toHaveBeenCalledTimes(1);
   });
 
   it("rejects identical server names in different callable namespaces", async () => {
@@ -460,6 +520,62 @@ describe("bundled GBrain importer", () => {
       expect(w.writes).toEqual(["batch", "checkpoint"]);
     },
   );
+
+  it("continues a standalone 0.1.4 checkpoint and resumes its accepted source receipt", async () => {
+    const matching = { ...row, slug: "later-page" };
+    const selected = brain("gbrain-team", [matching]);
+    selected.get_page.mockReturnValue(text({ ...matching, revision: 1, content: note }));
+    const w = world([selected]);
+    const legacyCursor = "2026-10-31T10:00:00.100000Z";
+    w.edit("checkpoint", {
+      title: "Knowledge scribe checkpoint · Learn from GBrain",
+      type: "note",
+      body: [
+        "Start: 2026-10-01",
+        "Cursor gbrain-team: " + legacyCursor + " earlier-page",
+        "Sources gbrain-team: notes",
+        "Canonical gbrain-team/notes: legacy-record",
+        "",
+      ].join("\n"),
+    });
+    const key = "gbrain:gbrain-team/notes/later-page";
+    const sha256 = hash(note);
+    // 0.1.4 used newline-joined UUID parts, without a predecessor for publish.
+    const digest = hash(["publish", key, sha256].join("\n"));
+    const requestId = digest.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+    w.options.interrupt = "accepted";
+    w.tools.knowledge_publish_batch({
+      requestId,
+      source: { key, sha256 },
+      items: [
+        {
+          key: "page",
+          input: {
+            title: "Standalone page",
+            type: "source",
+            body: "Standalone source record",
+            fields: { source_key: key },
+            attachments: [{ path: "artifacts/standalone/source.md", sha256 }],
+          },
+        },
+      ],
+    });
+    delete w.options.interrupt;
+    const resumed = await w.run(setup);
+    expect(resumed).toMatchObject({ ok: true, page: { text: "1: Ann chose SQLite." } });
+    expect(selected.list_pages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        updated_after: legacyCursor,
+        updated_after_slug: "earlier-page",
+      }),
+    );
+    expect(w.tools.knowledge_resume).toHaveBeenCalledExactlyOnceWith({ requestId });
+    expect(w.tools.knowledge_publish_batch).toHaveBeenCalledTimes(1);
+    expect(w.tools.knowledge_attach).not.toHaveBeenCalled();
+    expect(w.records.get("checkpoint")?.body).toContain(
+      "Cursor gbrain-team: " + time + " later-page",
+    );
+  });
 
   it("recovers an accepted checkpoint on the next scheduled session", async () => {
     const w = world([brain("gbrain-team")]);

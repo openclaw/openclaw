@@ -27,8 +27,11 @@ The reader removes GBrain's transcript quote wrappers and retains the page
 bytes as an original. It does not import deleted, quarantined, or unavailable
 content or remove anything from Knowledge based on a source response.
 
-Each retained source page uses `gbrain:<brain>/<source>/<slug>` as its identity
-and cites its revision. Source checks compare the digest of the retained bytes.
+Each retained source page keeps its existing `gbrain:<brain>/<source>/<slug>`
+identity when the key fits Knowledge's limit and the brain name can be used
+unambiguously. Longer or ambiguous keys use a deterministic `gbrain-sha256:`
+identity for the exact brain, source, and slug. Source checks compare the
+digest of the retained bytes, and each retained page cites its revision.
 An unchanged page is not republished. An updated page is recorded against its
 prior source receipt. A first-seen copy with the same source, slug, and bytes already verified in
 another selected brain counts as a duplicate. A source with its own earlier

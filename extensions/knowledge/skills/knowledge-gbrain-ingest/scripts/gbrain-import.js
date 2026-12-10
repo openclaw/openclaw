@@ -14,7 +14,14 @@ const CLAIM_KINDS = new Set(["fact", "decision", "commitment", "preference", "be
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const encoder = new TextEncoder();
 const encode = (text) => encoder.encode(text);
-const validBrain = (name) => typeof name === "string" && /^[A-Za-z0-9_.-]{1,100}$/.test(name);
+const validBrain = (name) => typeof name === "string" && name.length > 0;
+// Preserve standalone tokens; names containing separators use an explicit checkpoint escape.
+const brainToken = (name) =>
+  /^[^/\s\p{Cc}]+$/u.test(name) && name.isWellFormed()
+    ? name
+    : "encoded " + encodeURIComponent(JSON.stringify(name));
+const brainName = (token) =>
+  token.startsWith("encoded ") ? JSON.parse(decodeURIComponent(token.slice(8))) : token;
 const validSource = (name) => typeof name === "string" && /^[^/\s\p{Cc}]{1,100}$/u.test(name);
 const validSlug = (slug) => typeof slug === "string" && /^[^\s\p{Cc}]{1,250}$/u.test(slug);
 const timestamp = (at) =>
@@ -81,6 +88,20 @@ function sha256(bytes) {
   return [...state].map((word) => word.toString(16).padStart(8, "0")).join("");
 }
 
+function sourceKey(brain, source, slug) {
+  const legacy = PROVIDER + ":" + brain + "/" + source + "/" + slug;
+  if (legacy.length <= 300 && !/[/\p{Cc}]/u.test(brain) && brain.isWellFormed()) {
+    return legacy;
+  }
+  // The hash namespace cannot collide with an existing plain source key.
+  return PROVIDER + "-sha256:" + sha256(encode(JSON.stringify([brain, source, slug])));
+}
+
+function pendingSourceKey(key) {
+  const [token, source, ...slug] = key.split("/");
+  return sourceKey(brainName(token), source, slug.join("/"));
+}
+
 function uuid(...parts) {
   const hex = sha256(encode(JSON.stringify(parts)));
   return [
@@ -117,29 +138,32 @@ function parseCheckpoint(body) {
     let match;
     if ((match = /^Start: (\S+)$/.exec(line))) {
       cp.start = match[1];
-    } else if ((match = /^Start (\S+): (\S+)$/.exec(line))) {
-      if (!validBrain(match[1]) || !validStart(match[2])) {
+    } else if ((match = /^Start (encoded \S+|\S+): (\S+)$/.exec(line))) {
+      const name = brainName(match[1]);
+      if (!validBrain(name) || !validStart(match[2])) {
         throw new Error("Invalid checkpoint start");
       }
-      cp.starts.set(match[1], match[2]);
-    } else if ((match = /^Cursor (\S+): (\S+) (\S+)$/.exec(line))) {
-      if (!validBrain(match[1]) || !timestamp(match[2]) || !validSlug(match[3])) {
+      cp.starts.set(name, match[2]);
+    } else if ((match = /^Cursor (.+): (\S+) (\S+)$/.exec(line))) {
+      const name = brainName(match[1]);
+      if (!validBrain(name) || !timestamp(match[2]) || !validSlug(match[3])) {
         throw new Error("Invalid checkpoint cursor");
       }
-      cp.cursors.set(match[1], { at: match[2], slug: match[3] });
-    } else if ((match = /^Sources (\S+): (.+)$/.exec(line))) {
-      match[2].split(" ").forEach((source) => seen(match[1], source));
+      cp.cursors.set(name, { at: match[2], slug: match[3] });
+    } else if ((match = /^Sources (encoded \S+|\S+): (.+)$/.exec(line))) {
+      match[2].split(" ").forEach((source) => seen(brainName(match[1]), source));
     } else if ((match = /^Canonical ([^/\s]+)\/(\S+): \S+$/.exec(line))) {
       // An earlier version kept a page per source: only the source's name is still read.
       seen(match[1], match[2]);
-    } else if ((match = /^Pending ([^/\s]+\/[^/\s]+\/\S+): (.+)$/.exec(line))) {
+    } else if ((match = /^Pending ([^/]+\/[^/\s]+\/\S+): (.+)$/.exec(line))) {
       const tries = /^(.*) \(try (\d+)\)$/.exec(match[2]);
       const why = tries ? tries[1] : match[2];
       const enrich = /^enrich (\S+)(?: from (\d+))?(?: cursor ([A-Za-z0-9_-]{1,2000}))?$/.exec(why);
       const count = Number(tries?.[2] ?? 0);
-      const [brain, source, ...slug] = match[1].split("/");
+      const [token, source, ...slug] = match[1].split("/");
+      const name = brainName(token);
       if (
-        !validBrain(brain) ||
+        !validBrain(name) ||
         !validSource(source) ||
         !validSlug(slug.join("/")) ||
         !Number.isSafeInteger(count)
@@ -147,7 +171,7 @@ function parseCheckpoint(body) {
         throw new Error("Invalid checkpoint pending entry");
       }
       cp.pending.set(
-        match[1],
+        [brainToken(name), source, ...slug].join("/"),
         enrich
           ? {
               kind: "enrich",
@@ -171,13 +195,17 @@ function renderCheckpoint(cp) {
   return (
     [
       `Start: ${cp.start}`,
-      ...[...cp.starts].toSorted(byKey).map(([brain, start]) => `Start ${brain}: ${start}`),
-      ...[...cp.cursors].toSorted(byKey).map(([brain, c]) => `Cursor ${brain}: ${c.at} ${c.slug}`),
+      ...[...cp.starts]
+        .toSorted(byKey)
+        .map(([brain, start]) => `Start ${brainToken(brain)}: ${start}`),
+      ...[...cp.cursors]
+        .toSorted(byKey)
+        .map(([brain, c]) => `Cursor ${brainToken(brain)}: ${c.at} ${c.slug}`),
       ...[...cp.sources]
         .toSorted(byKey)
         .map(
           ([brain, sources]) =>
-            `Sources ${brain}: ${[...sources].toSorted((a, b) => byKey([a], [b])).join(" ")}`,
+            `Sources ${brainToken(brain)}: ${[...sources].toSorted((a, b) => byKey([a], [b])).join(" ")}`,
         ),
       ...[...cp.pending].toSorted(byKey).map(([key, p]) => `Pending ${key}: ${why(p)}`),
       ...cp.other,
@@ -416,16 +444,16 @@ async function attachOriginal(ctx, key, original) {
 
 // Resolve only within this exact source. Slugs are not globally unique within a brain.
 async function importedPage(ctx, brain, source, slug) {
-  const name = `${brain}/${source}/${slug}`;
-  if (!ctx.imported.has(name)) {
+  const key = sourceKey(brain, source, slug);
+  if (!ctx.imported.has(key)) {
     const check = await ctx.call("knowledge_source_check", {
       provider: PROVIDER,
-      key: `${PROVIDER}:${name}`,
+      key,
       sha256: "0".repeat(64),
     });
-    ctx.imported.set(name, published(check.receipt) ? check.receipt.items?.[0]?.id : undefined);
+    ctx.imported.set(key, published(check.receipt) ? check.receipt.items?.[0]?.id : undefined);
   }
-  return ctx.imported.get(name);
+  return ctx.imported.get(key);
 }
 
 // A body keeps the connection: a link to a page already imported becomes a link to its source
@@ -439,10 +467,14 @@ async function renderLinks(ctx, brain, source, text) {
     const label = (match[2] ?? slug).trim();
     const id =
       validSlug(slug) && lookups++ < 12 ? await importedPage(ctx, brain, source, slug) : undefined;
-    const citation = `${PROVIDER}:${brain}/${source}/${slug}`;
+    const citation = sourceKey(brain, source, slug);
     out +=
       text.slice(at, match.index) +
-      (id ? `[[${id}|${label}]]` : label === slug ? citation : `${label} (${citation})`);
+      (id
+        ? `[[${id}|${label}]]`
+        : label === slug && citation.startsWith(PROVIDER + ":")
+          ? citation
+          : `${label} (${citation})`);
     at = match.index + match[0].length;
   }
   return out + text.slice(at);
@@ -496,13 +528,13 @@ async function importPage(ctx, brain, row, revision) {
   if (!original.bytes.length) {
     return { outcome: "skipped" };
   }
-  const key = `${PROVIDER}:${brain}/${source}/${row.id}`;
+  const key = sourceKey(brain, source, row.id);
   const identity = { provider: PROVIDER, key, sha256: original.sha256 };
   const check = await ctx.call("knowledge_source_check", identity);
   for (const other of check.state === "missing"
     ? ctx.readBrains.filter((name) => name !== brain)
     : []) {
-    const otherKey = [PROVIDER + ":" + other, source, row.id].join("/");
+    const otherKey = sourceKey(other, source, row.id);
     const seen = await ctx.call("knowledge_source_check", {
       provider: PROVIDER,
       key: otherKey,
@@ -580,7 +612,7 @@ async function readPart(ctx, key, pending) {
   if (
     !evidence ||
     record.record?.id !== pending.page ||
-    record.record?.fields?.source_key !== `${PROVIDER}:${key}`
+    record.record?.fields?.source_key !== pendingSourceKey(key)
   ) {
     throw new Error("its source page has no retained original");
   }
@@ -635,7 +667,7 @@ async function publishClaims(ctx, asked, claims) {
     ...(asked.cursor ? [asked.cursor] : []),
   );
   const prior = (await ctx.call("knowledge_mutation", { requestId, includeFiles: false })).receipt;
-  const citation = `${PROVIDER}:${asked.key}`;
+  const citation = pendingSourceKey(asked.key);
   if (prior) {
     if (published(prior)) {
       // A previous run may already have finished this passage. Consolidation can edit or
@@ -933,7 +965,7 @@ async function readCheckpoint(ctx) {
   return { checkpoint: checkpoint.record, cp };
 }
 
-const targetKey = (brain, row) => `${brain}/${row.source_id}/${row.slug}`;
+const targetKey = (brain, row) => `${brainToken(brain)}/${row.source_id}/${row.slug}`;
 const withMicros = (at) =>
   at.replace(/(?:\.(\d+))?Z$/, (_, fraction = "") => `.${fraction.padEnd(6, "0")}Z`);
 const order = (a, b) =>
@@ -980,9 +1012,10 @@ async function importNext(ctx, brains, settings) {
       continue;
     }
     cp.starts.set(brain.name, start);
+    const pendingPrefix = brainToken(brain.name) + "/";
     const due = [...cp.pending].find(
       ([key, value]) =>
-        key.startsWith(brain.name + "/") && value.kind === "retry" && !ctx.failedReads.has(key),
+        key.startsWith(pendingPrefix) && value.kind === "retry" && !ctx.failedReads.has(key),
     );
     const listed = listing[0];
     const [key, previous] = due ?? [listed && targetKey(brain.name, listed), undefined];
@@ -1143,7 +1176,7 @@ async function run(given, normalizePage) {
   }
   const { checkpoint, cp } = await readCheckpoint(ctx);
   ctx.cp = cp;
-  const selected = (key) => ctx.readBrains.includes(key.split("/")[0]);
+  const selected = (key) => ctx.readBrains.includes(brainName(key.split("/")[0]));
   const deferredEnrichment = new Set(state.deferredEnrichment);
   const queue = () =>
     [...cp.pending].filter(
