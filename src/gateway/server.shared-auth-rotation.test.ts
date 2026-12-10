@@ -8,7 +8,7 @@ import {
   closeGatewayTestWebSocket,
   onceMessage,
 } from "../../test/helpers/gateway-websocket.js";
-import { withTestTimeout } from "../../test/helpers/promise.js";
+import { withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
@@ -446,7 +446,9 @@ describe("gateway shared auth rotation", () => {
     );
   });
 
-  it("retires a personal replay when its original sign-in origin is removed", async () => {
+  it("retires a personal replay when its original sign-in origin is removed", async ({
+    signal,
+  }) => {
     const originA = "https://first.example.test";
     const originB = "https://second.example.test";
     await startGateway(OLD_TOKEN, false, {
@@ -510,13 +512,10 @@ describe("gateway shared auth rotation", () => {
       replacePaths: ["gateway.controlUi.allowedOrigins"],
       restartDelayMs: 1_000,
     });
-    await expect(
-      withTestTimeout(
-        replay.closed,
-        10_000,
-        "original sign-in origin removal did not retire replay",
-      ),
-    ).resolves.toEqual({ code: 4001, reason: "gateway policy changed" });
+    await expect(withinTest(replay.closed, signal)).resolves.toEqual({
+      code: 4001,
+      reason: "gateway policy changed",
+    });
     await replay.client.stopAndWait();
   });
 
