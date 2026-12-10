@@ -2,12 +2,12 @@ import type { EventFrame, HelloOk } from "@openclaw/gateway-protocol";
 import {
   isGatewayEventFrame,
   isGatewayResponseFrame,
+  type GATEWAY_SERVER_CAPS,
 } from "@openclaw/gateway-protocol/frame-guards";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import { resolveSleepDelayMs, RetrySupervisor, sleepWithAbort } from "@openclaw/retry";
-import { GATEWAY_SERVER_CAPS } from "../../gateway-protocol/src/server-capabilities.js";
 import { GatewayEventListeners } from "./event-listeners.js";
 import { GatewayPendingRequests, type GatewayProtocolRequestTiming } from "./pending-request.js";
 import type {
@@ -42,6 +42,9 @@ export type {
   GatewayProtocolSocketHandlers,
   GatewayProtocolTiming,
 } from "./protocol-client-contract.js";
+
+const CHAT_CURSOR_SUBSCRIBE_PIPELINE: typeof GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE =
+  "chat-cursor-subscribe-pipeline-v1";
 
 const DEFAULT_CONNECT_FAILURE: Readonly<
   ReturnType<NonNullable<GatewayProtocolClientOptions<unknown>["onConnectPlanError"]>>
@@ -163,7 +166,7 @@ export class GatewayProtocolClient<TPlan> {
       this.connectRequestSent &&
       !this.pipelinedCursorSubscription &&
       method === "sessions.messages.subscribe" &&
-      this.serverCapabilities.includes(GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE) &&
+      this.serverCapabilities.includes(CHAT_CURSOR_SUBSCRIBE_PIPELINE) &&
       typeof asRecord(asRecord(params)?.initialHistory)?.cursor === "string";
     if (pipeline) {
       this.pipelinedCursorSubscription = true;
