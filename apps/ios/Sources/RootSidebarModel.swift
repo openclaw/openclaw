@@ -500,6 +500,21 @@ final class RootSidebarModel {
         }
     }
 
+    func restoreConfirmedSidebar(_ cached: IOSConfirmedSidebar?, appModel: NodeAppModel) {
+        guard let cached, !cached.snapshot.sessions.isEmpty, cached.owner.gatewayOwner == appModel.chatViewModelOwnerID,
+              cached.binding == appModel.sidebarCredentialBinding,
+              appModel.chatDeliveryAgentId == nil || cached.owner.agentID == appModel.chatDeliveryAgentId,
+              !appModel.isOperatorGatewayConnected || cached.owner.profileID == appModel.sidebarProfileID
+        else { return }
+        self.sessionChangesDuringLoad = [:]
+        appModel.cachedSidebarOwner = cached.owner
+        appModel.cachedSidebarCredentialBinding = cached.binding
+        appModel.personalSidebarPins = cached.pins
+        self.liveDrawerOwner = cached.owner
+        appModel.confirmedSidebarDrawer = self
+        self.applyRoster(cached.snapshot, activeAgentID: cached.owner.agentID)
+    }
+
     func refresh(
         appModel: NodeAppModel,
         readPins: @MainActor @Sendable (NodeAppModel) async
@@ -514,7 +529,8 @@ final class RootSidebarModel {
             self.liveDrawerOwner = nil
             self.loadedDrawerRosterAuthority = nil
             self.loadedDrawerPinsAuthority = nil
-            shouldRestoreCachedDrawer = !appModel.isOperatorGatewayConnected
+            shouldRestoreCachedDrawer = !appModel.isOperatorGatewayConnected ||
+                previous.gatewayOwner != appModel.chatViewModelOwnerID
         }
         if shouldRestoreCachedDrawer,
            self.cachedDrawerAttempt?.identity != sessionIdentity || self.cachedDrawerAttempt?.authority != authority
@@ -523,14 +539,7 @@ final class RootSidebarModel {
             guard !Task.isCancelled, authority == appModel.operatorAuthorityGeneration,
                   sessionIdentity == appModel.chatViewModelIdentityID else { return }
             self.cachedDrawerAttempt = (sessionIdentity, authority)
-            if let cached, !cached.snapshot.sessions.isEmpty {
-                appModel.cachedSidebarOwner = cached.owner
-                appModel.cachedSidebarCredentialBinding = cached.binding
-                appModel.personalSidebarPins = cached.pins
-                self.liveDrawerOwner = cached.owner
-                appModel.confirmedSidebarDrawer = self
-                self.applyRoster(cached.snapshot, activeAgentID: cached.owner.agentID)
-            }
+            self.restoreConfirmedSidebar(cached, appModel: appModel)
         }
         let owner = appModel.sidebarOwner
         if !appModel.isOperatorGatewayConnected, let owner, self.liveDrawerOwner == owner {

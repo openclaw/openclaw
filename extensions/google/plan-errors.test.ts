@@ -17,7 +17,7 @@ describe("Google AI Ultra plan errors", () => {
     expect(classifyGooglePlanError(ctx)).toBe("rate_limit");
     const copy = formatGooglePlanError(ctx);
     expect(copy).toBe(
-      "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours. Until then, use a Gemini API key.",
+      "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours.\nUntil then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect",
     );
     expect(copy).not.toContain("one.google.com");
   });
@@ -29,7 +29,7 @@ describe("Google AI Ultra plan errors", () => {
     "does not present an absent reset or short default retry as an allowance reset: %s",
     (errorMessage) => {
       expect(formatGooglePlanError({ ...allowance, errorMessage })).toBe(
-        "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.",
+        "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw.\nUntil then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect",
       );
     },
   );
@@ -50,7 +50,7 @@ describe("Google AI Ultra plan errors", () => {
     };
     expect(classifyGooglePlanError(plan)).toBe("billing");
     expect(formatGooglePlanError(plan)).toContain(
-      "Upgrade to Google AI Ultra: https://one.google.com/settings",
+      "Upgrade to Google AI Ultra: https://ai.dev/ultra",
     );
 
     const apiKey = {
@@ -99,9 +99,7 @@ describe("Google AI Ultra plan errors", () => {
     });
     expect(refusal?.split("\n")).toEqual([
       "This Google account has no eligible Google AI Ultra plan.",
-      expect.stringMatching(
-        /^Upgrade to Google AI Ultra: https:\/\/one\.google\.com\/settings\S+$/,
-      ),
+      "Upgrade to Google AI Ultra: https://ai.dev/ultra",
       "Or use a Gemini API key.",
     ]);
 

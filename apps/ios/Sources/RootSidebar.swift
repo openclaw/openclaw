@@ -517,8 +517,6 @@ struct RootSidebar: View {
         nodes.flatMap { [$0] + self.flattened($0.children) }
     }
 
-    /// The drawer lists families newest first, and stops before the family that would pass the cap, so a parent
-    /// never shows without the children it has open.
     static func sessionRows(
         in sections: [ChatSessionSidebarModel.Section],
         collapsedParents: Set<String>,
@@ -526,14 +524,8 @@ struct RootSidebar: View {
     {
         let roots = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) { _ in
             false
-        }.map(\.node)
-        var rows: [SessionFamilyRow] = []
-        for root in roots {
-            let family = SessionFamilyRows.rows([root], collapsed: collapsedParents, shownChildren: shownChildren)
-            guard rows.isEmpty || rows.count + family.count <= Self.recentSessionCap else { break }
-            rows += family
-        }
-        return rows
+        }.prefix(Self.recentSessionCap).map(\.node)
+        return SessionFamilyRows.rows(roots, collapsed: collapsedParents, shownChildren: shownChildren)
     }
 
     static let recentSessionCap = 15
