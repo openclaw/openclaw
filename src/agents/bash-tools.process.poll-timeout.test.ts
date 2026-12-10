@@ -517,7 +517,7 @@ test.each([
   ["rg needle reports", "/reports", -100, "match", true],
 ] as const)(
   "cron retry %s in %s (start delta %d, stdout=%j) fatal=%s",
-  async (command, cwd, delta, stdout, fatal, variant) => {
+  async (...[command, cwd, delta, stdout, fatal, variant]) => {
     const observe = createToolTerminalObserver("scheduled-report", "/reports");
     const first = finishedSearch(
       {
