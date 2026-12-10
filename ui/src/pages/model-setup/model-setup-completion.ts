@@ -70,6 +70,18 @@ export async function completeModelSetupWizard(
     firstRun.finishActivation(result, activationTarget, state.setupRefreshWarning);
     return;
   }
+  if (
+    prepareOption &&
+    state.pageState.phase === "ready" &&
+    findPreparedModelCandidate(state.pageState.result, prepareOption.id)
+  ) {
+    if (!(await detect())) {
+      wizard.fail(t("modelSetup.errors.requestFailed"));
+      return;
+    }
+    wizard.close();
+    return;
+  }
   let activation: ReturnType<typeof candidateActivation> | undefined;
   if (prepareOption && preparedModelRef) {
     activation = preparedModelActivation(prepareOption, preparedModelRef);

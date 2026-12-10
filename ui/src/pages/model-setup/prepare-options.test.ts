@@ -62,12 +62,12 @@ describe("model setup prepare options", () => {
   );
 
   it.each(["openai/gpt-5.5", "llama-cpp/muse"])(
-    "keeps setup for a managed install that can run it again (default %s)",
+    "keeps setup for the managed llama.cpp install (default %s)",
     (configured) => {
       const result = detection(
         [
           candidate("existing-model", configured, true),
-          { ...candidate("provider-auto:llama-cpp", "llama-cpp/muse", true), rerunSetup: true },
+          candidate("provider-auto:llama-cpp", "llama-cpp/muse", true),
         ],
         [{ id: "llama-cpp", brandId: "llama-cpp", label: "Managed local server" }],
       );

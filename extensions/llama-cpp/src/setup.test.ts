@@ -355,7 +355,6 @@ describe("llama.cpp managed setup", () => {
     await expect(detectLlamaCppSetup({ config: cfg, env: {} })).resolves.toEqual({
       modelRef: "llama-cpp/custom",
       detail: "Managed llama.cpp server ready",
-      rerunSetup: true,
     });
   });
 

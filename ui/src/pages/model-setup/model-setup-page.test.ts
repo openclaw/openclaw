@@ -160,6 +160,48 @@ describe("ModelSetupPage catalog icons", () => {
     );
   });
 
+  it.each([undefined, "llama-cpp/muse"])(
+    "keeps the selected model when an installed local model is set up again (prepared %s)",
+    async (preparedModelRef) => {
+      const installed = {
+        detection: {
+          ...detection,
+          configuredModel: "openai/gpt-5.5",
+          candidates: [candidate("provider-auto:llama-cpp", "llama-cpp/muse", true)],
+        },
+      };
+      const { context, client, request } = createContext();
+      request.mockImplementation(async (method: string) => {
+        if (method === "openclaw.setup.prepare.start") {
+          return { sessionId: "prepare-session", done: false, status: "running" };
+        }
+        if (method === "wizard.next") {
+          return { done: true, status: "done", ...(preparedModelRef ? { preparedModelRef } : {}) };
+        }
+        if (method === "openclaw.setup.detect") {
+          return installed.detection;
+        }
+        return {};
+      });
+      const { page } = await mountSettings(context, client, installed.detection);
+
+      pageButton(page, '[data-prepare-choice="llama-cpp"] button')?.click();
+
+      await waitForFast(() => {
+        expect(callsFor(request, "openclaw.setup.detect")).toHaveLength(1);
+      });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+      expect(page.querySelector('[data-candidate-kind="provider-auto:llama-cpp"]')).not.toBeNull();
+      expect(request).not.toHaveBeenCalledWith(
+        "openclaw.setup.activate.start",
+        expect.anything(),
+        expect.anything(),
+      );
+    },
+  );
+
   it("config.set flushes a pending config draft before activation review and refreshes afterward", async () => {
     vi.useFakeTimers();
     const { context, client, request, runtimeConfig } = createContext();

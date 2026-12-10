@@ -398,7 +398,7 @@ describe("llama.cpp provider plugin", () => {
       await fs.writeFile(companion, "GGUF");
       await fs.writeFile(
         preset,
-        `version = 1\n[${model.id}]\nmodel = ${target}\n; OpenClaw managed draft companion\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\nn-gpu-layers = all\n`,
+        `version = 1\n[${model.id}]\nmodel = ${target}\n; OpenClaw managed draft companion: ${companion}\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\nn-gpu-layers = all\n`,
       );
       model.params = { modelPath: target, contextSize: 4096 };
       providerConfig.params = { modelCacheDir: root };

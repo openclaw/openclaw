@@ -30,9 +30,7 @@ export function listModelSetupPrepareOptions(
 ): ModelSetupPrepareOption[] {
   return (result.prepareOptions ?? []).filter(
     (choice) =>
-      result.candidates.some(
-        (candidate) => candidate.rerunSetup && candidate.kind === providerAutoSetupKind(choice.id),
-      ) ||
+      (choice.id === "llama-cpp" && findPreparedModelCandidate(result, choice.id) !== undefined) ||
       !result.candidates.some(
         (candidate) =>
           candidate.credentials !== false &&

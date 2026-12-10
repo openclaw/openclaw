@@ -380,7 +380,6 @@ export async function detectSetupInference(agentId?: string): Promise<SetupInfer
                   },
                   choice.icon ? { icon: choice.icon } : {},
                   choice.website ? { website: choice.website } : {},
-                  candidate.rerunSetup ? { rerunSetup: true } : {},
                 );
               } catch (error) {
                 setupInferenceLog.debug(

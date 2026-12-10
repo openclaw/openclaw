@@ -1,4 +1,3 @@
-import path from "node:path";
 import {
   DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
@@ -171,23 +170,23 @@ function draftSettings(draft: LlamaCppDraftRecipe, draftPath: string): Record<st
 }
 
 function readSetting(section: string, name: string): string | undefined {
-  return [...section.matchAll(PRESET_SETTING_PATTERN)].find(([, key]) => key === name)?.[3]?.trim();
+  return [...section.matchAll(PRESET_SETTING_PATTERN)]
+    .find(([, key]) => (PRESET_KEY_ALIASES[key!] ?? key) === name)?.[3]
+    ?.trim();
 }
 
 function removeManagedDraft(section: string): string {
   const lines = section.split(/(?<=\n|\r(?!\n))/u);
   const text = (line: string) => line.replace(/\r?\n$|\r$/u, "");
-  const marker = lines.findIndex((line) => text(line) === CATALOG_DRAFT_MARKER);
+  const marker = lines.findIndex((line) => text(line).startsWith(CATALOG_DRAFT_MARKER));
   if (marker < 0) {
     return section;
   }
-  const model = readSetting(section, "model");
+  const draftPath = text(lines[marker]!).slice(`${CATALOG_DRAFT_MARKER}: `.length);
   const written = new Set(
     LLAMA_CPP_MODEL_RECIPES.flatMap(({ draft }) =>
-      draft && model
-        ? Object.entries(
-            draftSettings(draft, path.join(path.dirname(model), draft.artifact.fileName)),
-          ).map(([key, value]) => `${key} = ${value}`)
+      draft && draftPath
+        ? Object.entries(draftSettings(draft, draftPath)).map(([key, value]) => `${key} = ${value}`)
         : [],
     ),
   );
@@ -247,7 +246,7 @@ export function hasManagedLlamaCppDraft(preset: string | undefined, id: string):
     sections
       .get(resolveModelSectionName(sections, id))
       ?.split(/\r\n|\n|\r/u)
-      .includes(CATALOG_DRAFT_MARKER) === true
+      .some((line) => line.startsWith(CATALOG_DRAFT_MARKER)) === true
   );
 }
 
@@ -293,7 +292,7 @@ function updateModelSection(
   }
   if (draft) {
     contents += [
-      CATALOG_DRAFT_MARKER,
+      `${CATALOG_DRAFT_MARKER}: ${draft["spec-draft-model"]}`,
       ...Object.entries(draft).map(([key, value]) => `${key} = ${value}`),
     ]
       .map((line) => `${/[\r\n]$/u.test(contents) ? "" : newline}${line}${newline}`)

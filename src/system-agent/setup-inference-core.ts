@@ -94,7 +94,6 @@ export type SetupInferenceCandidate = {
   /** Highest-ranked usable primary-model candidate from passive discovery. */
   recommended: boolean;
   credentials?: boolean;
-  rerunSetup?: boolean;
   icon?: string;
   website?: string;
 };

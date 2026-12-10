@@ -3,7 +3,11 @@ import path from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildLlamaServerPreset, type LlamaServerPresetOptions } from "./llama-server-preset.js";
+import {
+  buildLlamaServerPreset,
+  removeManagedLlamaCppDraft,
+  type LlamaServerPresetOptions,
+} from "./llama-server-preset.js";
 import { prepareManagedLlamaServer } from "./managed-server.js";
 import { LLAMA_CPP_MODEL_RECIPES } from "./model-catalog.js";
 
@@ -55,6 +59,31 @@ it.each([
   expect(preset).toContain(`model = ${modelPath}`);
   expect(preset).toContain("ctx-size = 65536");
   expect(preset.slice(preset.indexOf(EMBEDDING))).toBe(initial.slice(initial.indexOf(EMBEDDING)));
+});
+
+it("removes or keeps the managed companion it wrote after the model key becomes m", () => {
+  const draft = LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.draft)!.draft!;
+  const chatModel = {
+    mode: "configure" as const,
+    id: "chat",
+    path: "/models/chat.gguf",
+    contextSize: 65536,
+  };
+  const edited = refreshEmbedding(undefined, {
+    chatModel: {
+      ...chatModel,
+      draft: { recipe: draft, path: path.join("/models", draft.artifact.fileName) },
+    },
+  }).replace("model = /models/chat.gguf", "m = /models/chat.gguf");
+
+  expect(removeManagedLlamaCppDraft(edited, "chat")).not.toMatch(
+    /spec-|n-gpu-layers|OpenClaw managed draft companion/u,
+  );
+  const kept = buildLlamaServerPreset(edited, {
+    chatModel: { ...chatModel, draft: { recipe: draft } },
+  });
+  expect(kept.match(/^spec-type = /gmu)).toHaveLength(1);
+  expect(kept).toContain("n-gpu-layers = all");
 });
 
 describe("managed embedding capacity defaults", () => {

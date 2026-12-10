@@ -64,11 +64,8 @@ it.each([
     });
     const ctx = authContext(scenario !== "declined");
     const confirm = vi.mocked(ctx.prompter.confirm);
-    if (scenario === "off") {
-      confirm.mockImplementation(
-        async ({ message }) => !message.startsWith("Also install the speed-up model?"),
-      );
-    }
+    const select = vi.fn(async (_input: unknown) => scenario !== "off");
+    ctx.prompter.select = select as typeof ctx.prompter.select;
     if (scenario !== "first-setup") {
       ctx.config.models!.providers!["llama-cpp"]!.localService = { command: "/test/llama-server" };
     }
@@ -136,9 +133,13 @@ it.each([
       expect(mocks.ensureModel.mock.calls.some(([input]) => input.download)).toBe(false);
       return;
     }
-    const question = confirm.mock.calls.find(([input]) =>
-      input.message.startsWith("Also install the speed-up model?"),
-    )?.[0];
+    const question = select.mock.calls[0]?.[0] as
+      | {
+          message: string;
+          options: { value: boolean; label: string; hint?: string }[];
+          initialValue: boolean;
+        }
+      | undefined;
     const enabled = ["qualified", "cached", "kept-on"].includes(scenario);
     expect(mocks.prepareServer.mock.calls.at(-1)![0].asset.backend).toBe(enabled ? "cuda" : "cpu");
     if (scenario === "first-setup") {
@@ -165,9 +166,19 @@ it.each([
       confirm.mock.calls.filter(([input]) => input !== question).map(([input]) => input.message),
     ).not.toContainEqual(expect.stringContaining("speed-up"));
     if (question) {
-      expect(question.message).toContain(
-        `runs on the NVIDIA graphics card instead of the CPU (${scenario === "cached" || wasOn ? "0.81" : "2.46"} GB download, uses up to 23 GiB graphics card memory)`,
-      );
+      expect(question.message).toContain(`The speed-up model is ${wasOn ? "on" : "off"}.`);
+      expect(question.options).toEqual([
+        {
+          value: true,
+          label: wasOn ? "Keep the speed-up model on" : "Turn on the speed-up model",
+          hint: `Runs on the NVIDIA graphics card instead of the CPU (${scenario === "cached" || wasOn ? "0.81" : "2.46"} GB download, uses up to 23 GiB graphics card memory)`,
+        },
+        {
+          value: false,
+          label: wasOn ? "Turn off the speed-up model" : "Leave the speed-up model off",
+          hint: "Runs on the CPU",
+        },
+      ]);
     }
     expect(preset.includes("spec-type = draft-dflash2")).toBe(enabled);
     expect(preset.includes("n-gpu-layers = all")).toBe(enabled);
@@ -238,16 +249,15 @@ it("turns the speed-up on and off in the activated preset without losing the use
   provider.localService = { command: "/test/llama-server", args: ["--models-preset", initial] };
   let presetPath = initial;
   const activate = async (speedUp: boolean) => {
-    vi.mocked(ctx.prompter.confirm).mockImplementation(
-      async ({ message }) => speedUp || !message.startsWith("Also install the speed-up model?"),
-    );
+    ctx.prompter.select = vi.fn(async () => speedUp) as typeof ctx.prompter.select;
     const result = await runLlamaCppSetup(ctx);
     provider.localService = result.configPatch!.models!.providers!["llama-cpp"]!.localService;
     const args = provider.localService!.args!;
     presetPath = args[args.indexOf("--models-preset") + 1]!;
     return await fs.readFile(presetPath, "utf8");
   };
-  const managed = /^(?:; OpenClaw managed draft companion|spec-[a-z-]+ = .*|n-gpu-layers = all)$/mu;
+  const managed =
+    /^(?:; OpenClaw managed draft companion.*|spec-[a-z-]+ = .*|n-gpu-layers = all)$/mu;
 
   expect(await activate(true)).toMatch(managed);
   await fs.appendFile(presetPath, "threads = 8\n");

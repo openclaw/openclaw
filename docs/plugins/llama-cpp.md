@@ -377,16 +377,18 @@ custom models remain subject to the source's checksum and runtime verification.
 
 Some catalog models have a small matching speed-up model that lets them finish
 answers faster. When the selected model and this machine qualify, managed setup
-first asks to install the model, then asks a separate yes/no question: "Also
-install the speed-up model?" It says that the model then runs on the NVIDIA
-graphics card instead of the CPU, what it still needs to download, and how much
-graphics card memory the model and helper use together. Answers can be worded
-slightly differently from the model running alone.
+first asks to install the model, then says whether the speed-up model is on or
+off and offers two choices: turn it on (or keep it on), or leave it off (or turn
+it off). The first choice says that the model then runs on the NVIDIA graphics
+card instead of the CPU, what it still needs to download, and how much graphics
+card memory the model and helper use together. Answers can be worded slightly
+differently from the model running alone.
 
-This is the only place to turn it on or off: run managed setup again and change
-the answer. In the Control UI, choose **Set up model** for the managed local
-server, which stays available while the managed llama.cpp server is installed.
-The question starts at the current choice. Both answers take effect when setup
+This is the only place to turn it on or off: run managed setup again and pick
+the other choice. In the Control UI, choose **Set up model** for the managed
+local server, which stays available while the managed llama.cpp server is
+installed. Running it again there does not change the model your agent uses.
+The current choice is selected first. Both choices take effect when setup
 finishes, without a manual restart, and the previous server, with its memory,
 stops by itself after 10 idle minutes. Setup keeps your own edits to the managed
 preset and removes only the lines it wrote; a line you changed counts as yours.

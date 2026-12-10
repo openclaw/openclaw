@@ -173,7 +173,6 @@ export type ProviderAppGuidedSetupCandidate = {
   modelRef: string;
   /** Optional provider-owned detail shown beside the auth-choice label. */
   detail?: string;
-  rerunSetup?: boolean;
 };
 
 export type ProviderAppGuidedSetup = {

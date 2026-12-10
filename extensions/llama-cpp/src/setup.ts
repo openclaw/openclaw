@@ -92,7 +92,7 @@ type LlamaCppSetupPlan =
   | { kind: "embedding-only" };
 
 type LlamaCppSetupContext = Pick<ProviderAuthContext, "config" | "signal"> & {
-  prompter: Pick<ProviderAuthContext["prompter"], "confirm" | "note" | "progress">;
+  prompter: Pick<ProviderAuthContext["prompter"], "confirm" | "select" | "note" | "progress">;
   embeddingOnly?: boolean;
 };
 
@@ -253,7 +253,6 @@ export async function detectLlamaCppSetup(ctx: ProviderAppGuidedSetupContext) {
       return {
         modelRef: `${LLAMA_CPP_PROVIDER_ID}/${candidate.model.id}`,
         detail: "Managed llama.cpp server ready",
-        rerunSetup: true,
       };
     }
   }
@@ -587,9 +586,22 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     return { profiles: [] };
   }
   if (plan.kind === "chat" && plan.draft) {
-    plan.draft.enabled = await ctx.prompter.confirm({
-      message: `Also install the speed-up model? ${plan.candidate.model.name} then runs on the NVIDIA graphics card instead of the CPU (${plan.draft.cost}).`,
-      initialValue: plan.draft.enabled,
+    const on = plan.draft.enabled;
+    plan.draft.enabled = await ctx.prompter.select({
+      message: `The speed-up model is ${on ? "on" : "off"}. It makes ${plan.candidate.model.name} reply faster.`,
+      options: [
+        {
+          value: true,
+          label: on ? "Keep the speed-up model on" : "Turn on the speed-up model",
+          hint: `Runs on the NVIDIA graphics card instead of the CPU (${plan.draft.cost})`,
+        },
+        {
+          value: false,
+          label: on ? "Turn off the speed-up model" : "Leave the speed-up model off",
+          hint: "Runs on the CPU",
+        },
+      ],
+      initialValue: on,
     });
   }
 
@@ -733,6 +745,9 @@ export async function configureLlamaCppNonInteractive(
     embeddingOnly: true,
     prompter: {
       async confirm() {
+        throw new Error("Non-interactive embedding-only setup cannot prompt.");
+      },
+      async select() {
         throw new Error("Non-interactive embedding-only setup cannot prompt.");
       },
       async note(message) {
