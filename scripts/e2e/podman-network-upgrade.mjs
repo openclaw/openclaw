@@ -190,9 +190,15 @@ try {
       reservation.listen(0, "127.0.0.1", resolve);
     });
     const port = reservation.address().port;
-    await new Promise((resolve, reject) =>
-      reservation.close((error) => (error ? reject(error) : resolve())),
-    );
+    await new Promise((resolve, reject) => {
+      reservation.close((error) => {
+        if (error) {
+          reject(new Error("Failed to release the test port", { cause: error }));
+        } else {
+          resolve();
+        }
+      });
+    });
     const token = randomUUID();
     const logPath = path.join(root, "activation.log");
     const log = openSync(logPath, "w", 0o600);
