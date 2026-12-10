@@ -62,11 +62,16 @@ export function updateQueuedGroupHistory(
     for (const source of followupQueueSources(queue)) {
       const run: InternalFollowupRun = source;
       const history = run.pendingGroupHistory;
+      const input = run.controllerInput;
       if (
         !history ||
         history.owner !== owner ||
         history.key !== key ||
-        queue.inFlight.has(run) ||
+        input?.retirementRequested ||
+        input?.custody.adopted ||
+        input?.custody.completed ||
+        input?.claim?.custody.adopted ||
+        input?.claim?.custody.completed ||
         isFollowupRunAborted(run)
       ) {
         continue;

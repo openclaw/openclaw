@@ -27,6 +27,7 @@ import {
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
+import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 
@@ -214,6 +215,7 @@ it("applies quiet corrections across preparation deferral without changing consu
     expect(queued.currentInboundContext?.text).not.toContain("Thursday");
     expect(input.mailbox.items).toEqual([queued]);
     const deferred = createDeferredCore<NonNullable<typeof input.claim>>();
+    const finishPreparation = createDeferredCore<void>();
     scheduleFollowupDrain(key, async (run) => {
       const claim = run.controllerInput?.claim;
       if (!claim) {
@@ -221,17 +223,31 @@ it("applies quiet corrections across preparation deferral without changing consu
       }
       expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
       deferred.resolve(claim);
+      await finishPreparation.promise;
       throw new AgentDatabaseExecutionAdmissionClosedError("Preparation temporarily unavailable");
     });
     operation.complete();
-    await (
-      await deferred.promise
-    ).settlement.promise;
+    const claim = await deferred.promise;
+    expect(input.mailbox.claim).toBe(claim);
+    expect(claim.retryBeforeExecution).toBe(true);
+    expect(claim.released).toBe(false);
+    try {
+      await correct("alice", "The delivery is Saturday.");
+      expect(queued.currentInboundContext?.text).toContain("Saturday");
+      expect(queued.currentInboundContext?.text).not.toContain("Friday");
+    } finally {
+      finishPreparation.resolve();
+    }
+    await claim.settlement.promise;
     expect(input.mailbox.items).toEqual([queued]);
-    await correct("alice", "The delivery is Saturday.");
-    expect(queued.currentInboundContext?.text).toContain("Saturday");
-    expect(queued.currentInboundContext?.text).not.toContain("Friday");
-    scheduleFollowupDrain(key, async () => {});
+    scheduleFollowupDrain(key, async (run) => {
+      expect(run.currentInboundContext?.text).toContain("Saturday");
+      await admitFollowupRunLifecycle(run);
+      const adopted = run.currentInboundContext?.text;
+      await correct("alice", "The delivery is Sunday.");
+      expect(run.currentInboundContext?.text).toBe(adopted);
+      expect(entry.body).toBe("The delivery is Saturday.");
+    });
     await input.settlement.promise;
     const consumed = queued.currentInboundContext?.text;
     await correct("alice", "The delivery is Sunday.");
