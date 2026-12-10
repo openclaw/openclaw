@@ -72,6 +72,12 @@ it("caps returned and cached results when Exa exceeds the requested count", asyn
   });
 });
 
+it.each(["lite", "deep-lite"])("sends Exa search mode %s", async (type) => {
+  respondWith([]);
+  await requireExaTool().execute({ query: "Exa search mode", type });
+  expect(requestBody()).toHaveProperty("type", type);
+});
+
 it("shares cached answers only with the same resolved credential", async () => {
   fetchMock.mockImplementation(async (_url, init) => {
     const account = new Headers(init?.headers).get("x-api-key") === "fixture-exa-a" ? "a" : "b";
