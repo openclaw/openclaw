@@ -71,6 +71,7 @@ type SubagentProgressOrigin = {
 };
 
 type SubagentExecutionState = SubagentRunReadRecord["execution"] & {
+  startedByPluginId?: string;
   /** Gateway lifecycle that owns child-session effects for this run. */
   lifecycleGeneration?: string;
   /** Sticky terminal policy: this run must never mutate its child session again. */

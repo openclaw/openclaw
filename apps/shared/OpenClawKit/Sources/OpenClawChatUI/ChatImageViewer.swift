@@ -306,6 +306,7 @@ final class ChatImageViewerController: UIViewController,
     private let stripLoad: StripLoad?
     private var loadedStripThumbnails: [String: UIImage] = [:]
     private var pages: [Int: ChatImageViewerPageController] = [:]
+    private var discardedImage: (index: Int, image: UIImage)?
     private(set) var currentIndex: Int
     /// The text view that had the keyboard when the viewer opened.
     fileprivate weak var restoresFirstResponder: UIResponder?
@@ -579,8 +580,14 @@ final class ChatImageViewerController: UIViewController,
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if self.isBeingDismissed {
+            self.discardedImage = nil
             self.restoresFirstResponder?.becomeFirstResponder()
         }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        self.discardedImage = nil
     }
 
     override func accessibilityPerformEscape() -> Bool {
@@ -722,6 +729,12 @@ final class ChatImageViewerController: UIViewController,
     }
 
     private func settle(on index: Int) {
+        if let discarded = self.pages.filter({ abs($0.key - index) > 1 }).min(by: {
+            abs($0.key - self.currentIndex) < abs($1.key - self.currentIndex)
+        }), let image = discarded.value.completedImage, let bitmap = image.cgImage,
+        bitmap.bytesPerRow * bitmap.height <= 32 * 1024 * 1024 {
+            self.discardedImage = (discarded.key, image)
+        }
         self.currentIndex = index
         // Pages farther than one swipe away are rebuilt on demand.
         self.pages = self.pages.filter { abs($0.key - index) <= 1 }
@@ -733,6 +746,8 @@ final class ChatImageViewerController: UIViewController,
         guard self.items.indices.contains(index) else { return nil }
         if let page = self.pages[index] { return page }
         let item = self.items[index]
+        let completedImage = self.discardedImage?.index == index ? self.discardedImage?.image : nil
+        if completedImage != nil { self.discardedImage = nil }
         let page = ChatImageViewerPageController(
             item: item,
             position: ChatImageViewerItem.positionText(index: index, count: self.items.count),
@@ -740,6 +755,7 @@ final class ChatImageViewerController: UIViewController,
             thumbnail: ChatMediaImageMemory.image(for: item.artifactId)
                 ?? ChatImageViewerSources.view(for: item.artifactId)?.image
                 ?? self.loadedStripThumbnails[item.artifactId],
+            completedImage: completedImage,
             load: self.load,
             host: self)
         page.setObstructedInsets(self.obstructedInsets, fitsBetween: self.chrome.commentOpen)
@@ -792,6 +808,11 @@ final class ChatImageViewerPageController: UIViewController {
     private weak var host: ChatImageViewerController?
     private(set) var image: UIImage?
     private(set) var shareImage: UIImage?
+    private var hasDecodedImage = false
+    fileprivate var completedImage: UIImage? {
+        self.hasDecodedImage ? self.image : nil
+    }
+
     fileprivate(set) var scrollView: ChatZoomableImageScrollView?
     private var loadTask: Task<Void, Never>?
 
@@ -804,6 +825,7 @@ final class ChatImageViewerPageController: UIViewController {
         item: ChatImageViewerItem,
         position: String?,
         thumbnail: UIImage?,
+        completedImage: UIImage? = nil,
         load: @escaping ChatImageViewerController.Load,
         host: ChatImageViewerController)
     {
@@ -811,8 +833,9 @@ final class ChatImageViewerPageController: UIViewController {
         self.position = position
         self.load = load
         self.host = host
-        self.image = thumbnail
-        self.shareImage = host.usesReducedThumbnails ? nil : thumbnail
+        self.image = completedImage ?? thumbnail
+        self.shareImage = completedImage ?? (host.usesReducedThumbnails ? nil : thumbnail)
+        self.hasDecodedImage = completedImage != nil
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -901,6 +924,7 @@ final class ChatImageViewerPageController: UIViewController {
     }
 
     private func loadFullImageIfNeeded() {
+        guard !self.hasDecodedImage else { return }
         if let image = self.shareImage,
            ChatImageViewerItem.thumbnailIsFullResolution(
                thumbnailPixelSize: CGSize(
@@ -933,6 +957,7 @@ final class ChatImageViewerPageController: UIViewController {
 
     private func show(_ decoded: UIImage) {
         let hadImage = self.image != nil
+        self.hasDecodedImage = true
         self.image = decoded
         self.shareImage = decoded
         if let scrollView {

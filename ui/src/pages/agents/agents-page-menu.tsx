@@ -1,8 +1,9 @@
-import { Show, createSignal, createUniqueId } from "solid-js";
+import { createSignal, createUniqueId, onSettled } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { Menu, type MenuEntry } from "../../components/solid/menu.tsx";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 
 // Holds the selected agent's actions. New agent and Refresh join them on the phone.
 export function AgentsPageMenu(props: {
@@ -26,7 +27,12 @@ export function AgentsPageMenu(props: {
   onRefresh: () => void;
 }) {
   const id = createUniqueId();
-  const [copyResult, setCopyResult] = createSignal<boolean | null>(null);
+  const [copied, setCopied] = createSignal(false);
+  let copyToastAnchor: HTMLDivElement | undefined;
+  let copyAttempt = 0;
+  onSettled(() => () => {
+    copyAttempt += 1;
+  });
   const items = (): MenuEntry[] => [
     ...(props.showPhoneActions && props.canCreateAgent
       ? [
@@ -42,17 +48,7 @@ export function AgentsPageMenu(props: {
           {
             id: "copy",
             label: t("agents.copyId"),
-            content: (
-              <span role="status">
-                <Show
-                  when={copyResult() === false}
-                  fallback={t(copyResult() ? "common.copied" : "agents.copyId")}
-                >
-                  <span class="sr-only">{t("common.copyFailed")}</span>
-                  <span aria-hidden="true">{t("common.retry")}</span>
-                </Show>
-              </span>
-            ),
+            content: <span role="status">{t(copied() ? "common.copied" : "agents.copyId")}</span>,
             closeOnSelect: false,
           },
           ...(props.canSetDefault
@@ -87,7 +83,10 @@ export function AgentsPageMenu(props: {
       triggerClass="btn btn--sm agents-page-menu__trigger"
       trigger={<Icon name="moreHorizontal" />}
       items={items()}
-      onBeforeShow={() => setCopyResult(null)}
+      onBeforeShow={() => {
+        copyAttempt += 1;
+        setCopied(false);
+      }}
       onSelect={(item) => {
         const agentId = props.agentId;
         if (item.id === "create") {
@@ -95,7 +94,27 @@ export function AgentsPageMenu(props: {
         } else if (item.id === "refresh") {
           props.onRefresh();
         } else if (agentId && item.id === "copy") {
-          void copyToClipboard(agentId).then(setCopyResult);
+          const attempt = ++copyAttempt;
+          const failureMessage = t("common.copyFailed");
+          const isCurrent = () => attempt === copyAttempt && props.agentId === agentId;
+          let failed = false;
+          void copyToClipboard(agentId, undefined, () => {
+            failed = true;
+          }).then((success) => {
+            if (!isCurrent()) {
+              return;
+            }
+            if (success) {
+              setCopied(true);
+            } else if (failed) {
+              setCopied(false);
+              showToast({
+                severity: "error",
+                message: failureMessage,
+                anchor: copyToastAnchor,
+              });
+            }
+          });
         } else if (agentId && item.id === "default") {
           props.onSetDefault(agentId);
         } else if (agentId && item.id === "pin") {
@@ -104,6 +123,14 @@ export function AgentsPageMenu(props: {
           props.onDelete(agentId);
         }
       }}
-    />
+    >
+      <div
+        aria-hidden="true"
+        class="agents-page-menu__toast-anchor"
+        ref={(element) => {
+          copyToastAnchor = element;
+        }}
+      />
+    </Menu>
   );
 }

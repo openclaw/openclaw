@@ -32,7 +32,7 @@ For creating recurring ingestion jobs, use `knowledge-automation` first.
 ## Procedure
 
 1. Inspect `knowledge_status` and `knowledge_ontology` for the intended vault scope and the `source` fields, then search Knowledge for the canonical source and prior snapshots by provider/source key. If an owner-private ingestion unexpectedly resolves to a conversation scope or an empty vault after a restart, stop before writing and restore the intended authorized scope; never infer that prior coverage is absent from the wrong scope.
-2. Acquire a bounded export with an approved reader. For Slack, normalize saved `read` results with `scripts/slack-read-normalize.mjs`. For Gmail, read only with `scripts/gmail-read.mjs`, which runs only read-only Composio Gmail tools, and normalize each thread with `scripts/gmail-normalize.mjs messages`. For Discrawl, run `scripts/discrawl-normalize.mjs` with its configured read-only archive, exact channel ID when known, and `[since,before)` RFC3339 bounds. The normalized payload includes stable author IDs plus archive-observed display fields. Preserve the raw JSONL, and create a separate line-stable readable transcript when human review or line citations are needed.
+2. Acquire a bounded export with an approved reader. For Slack, call the native `message` tool's `read` action with `output: "file"` and normalize the returned file with `scripts/slack-read-normalize.mjs`; never reconstruct source JSON from displayed text. For Gmail, read only with `scripts/gmail-read.mjs`, which runs only read-only Composio Gmail tools, and normalize each thread with `scripts/gmail-normalize.mjs messages`. For Discrawl, run `scripts/discrawl-normalize.mjs` with its configured read-only archive, exact channel ID when known, and `[since,before)` RFC3339 bounds. The normalized payload includes stable author IDs plus archive-observed display fields. Preserve the raw JSONL, and create a separate line-stable readable transcript when human review or line citations are needed.
 3. Generate a deterministic manifest with `scripts/source-manifest.mjs snapshot`. Attach it before publishing the snapshot page; record the returned SHA-256.
 4. Download all overlapping prior manifests and run `scripts/source-manifest.mjs plan`. Inspect covered/uncovered intervals and the added/changed/deleted/unchanged/unresolved lists.
 5. Test 3–5 substantive items or discussions, then ingest through `knowledge-ingest` (or `knowledge-meeting-ingest` for meetings). For chat, group related messages with their reply context; use `knowledge-entities` to enrich relevant people, companies, projects and concepts from their contributions. Carry supported developments into the State of the most specific existing page, rewritten in place, plus dated claims and source notes; not only a channel digest, and never a section per run or per channel. Use stable external IDs in source citations and the retained snapshot as a dependency. Reuse its originals rather than uploading one copy per discussion.
@@ -54,10 +54,16 @@ For creating recurring ingestion jobs, use `knowledge-automation` first.
 
 ## Slack example
 
-Save each Slack `read` result as JSON, then:
+Call `message` with `action: "read"`, `channel: "slack"`, the target channel,
+`readAs: "bot"` (or `"user"` only when authorized), and `output: "file"`.
+Use the returned `path` directly as `--input`; a thread read also passes
+`threadId`. The tool captures the complete structured result, including
+pagination, profiles and exact timestamp strings. Do not rewrite these files.
+If capture fails, stop before manifests or uploads. For example, with the
+returned history and thread paths:
 
     node scripts/slack-read-normalize.mjs --team T0123 --channel C0456 \
-      --input history-1.json --input thread-1.json --output messages.jsonl
+      --input /path/from/history-call.log --input /path/from/thread-call.log --output messages.jsonl
     node scripts/source-manifest.mjs snapshot --provider slack \
       --source-key slack:T0123/C0456 --completeness partial ...
 

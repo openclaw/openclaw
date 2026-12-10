@@ -135,13 +135,19 @@ suite.define(() => {
         await gateway.waitForRequest("config.set");
         await gateway.rejectDeferred("config.set", publicationError(rollbackStatus));
         const indicator = page.locator("openclaw-settings-save-indicator");
-        await expect
-          .poll(() => indicator.textContent())
-          .toContain(restored ? "Couldn’t save settings. Try again." : "Your draft is kept");
+        await expect.poll(() => indicator.textContent()).toContain("Settings save needs attention");
         expect(await indicator.getByRole("button", { name: "Reload", exact: true }).count()).toBe(
           0,
         );
         if (!restored) {
+          const recoverySummary =
+            rollbackStatus === "unknown"
+              ? "OpenClaw can’t confirm whether settings were restored."
+              : "Settings weren’t restored.";
+          const recoveryText = await indicator.textContent();
+          expect(recoveryText).toContain(recoverySummary);
+          expect(recoveryText).toContain("Any unsaved edits are still here.");
+          expect(await prefix.inputValue()).toBe("retained draft");
           const secondPage = await context.newPage();
           const secondGateway = await installMockGateway(secondPage, {
             ...scenario,
@@ -205,7 +211,7 @@ suite.define(() => {
           await gateway.setMethodResponse("config.get", { ...snapshot, hash: "recovered" });
           await recover.click();
           await discard.click();
-          await expect.poll(() => indicator.textContent()).not.toContain("Your draft is kept");
+          await expect.poll(() => indicator.textContent()).not.toContain(recoverySummary);
           await gateway.deferNext("config.set");
           await edit(prefix, finalDraft);
         } else {

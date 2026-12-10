@@ -424,6 +424,7 @@ function createRawOllamaStreamFn(
   providerBaseUrl: string,
   defaultHeaders?: ModelRequestHeaders,
   providerService?: OllamaLocalService,
+  allowCloudProviderHint = true,
 ): StreamFn {
   const providerChatUrl = resolveOllamaChatUrl(providerBaseUrl);
   return (model, context, options?: OllamaStreamOptions) => {
@@ -481,7 +482,12 @@ function createRawOllamaStreamFn(
                 baseUrl,
                 modelId: model.id,
               }) ?? model.params?.format);
-        const think = resolveOllamaThink(model, baseUrl, options?.reasoning);
+        const think = resolveOllamaThink(
+          model,
+          baseUrl,
+          options?.reasoning,
+          allowCloudProviderHint ? model.provider : undefined,
+        );
         const requestParams = {
           // OpenClaw owns history compaction. Ask local servers to reject overflow
           // instead of silently discarding messages or shifting the context window.
@@ -929,6 +935,7 @@ export function createConfiguredOllamaStreamFn(params: {
   model: Pick<Partial<ProviderRuntimeModel>, "baseUrl" | "headers">;
   localService?: OllamaLocalService;
   providerBaseUrl?: string;
+  allowCloudProviderHint?: boolean;
 }): StreamFn {
   const modelBaseUrl = readStringValue(params.model.baseUrl)?.trim();
   const baseUrl = resolveOllamaBaseUrlForRun({
@@ -941,6 +948,7 @@ export function createConfiguredOllamaStreamFn(params: {
         baseUrl,
         params.model.headers,
         params.providerBaseUrl?.trim() || !modelBaseUrl ? params.localService : undefined,
+        params.allowCloudProviderHint,
       ),
     ),
   );

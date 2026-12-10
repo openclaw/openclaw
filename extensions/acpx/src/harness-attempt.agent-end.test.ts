@@ -1,3 +1,6 @@
+import assert from "node:assert/strict";
+import type { AcpRuntimeEvent } from "acpx/runtime";
+import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import type {
   AgentHarnessAttemptParamsV2,
   AgentMessage,
@@ -136,11 +139,11 @@ function makeRuntime(): CompleteAcpRuntime {
   } as unknown as CompleteAcpRuntime;
 }
 
-async function runAttempt(input: AgentHarnessAttemptParamsV2) {
+async function runAttempt(input: AgentHarnessAttemptParamsV2, runtime = makeRuntime()) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
-      runtime: makeRuntime(),
+      runtime,
       agent: "fixture",
       harnessId: "acp-fixture",
       label: "Fixture ACP",
@@ -273,5 +276,214 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledTimes(1));
     const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
     expect(event).toMatchObject({ runId: "run-1", success: true });
+  });
+});
+
+it("sends saved images to a fresh native session without replaying them on continuation", async () => {
+  const historical: AgentMessage = { role: "user", content: "Earlier screenshot", timestamp: 1 };
+  const savedImage = { type: "image" as const, mimeType: "image/png", data: "saved-image" };
+  const currentImage = { ...savedImage, data: "current-image" };
+  const input = makeInput({
+    images: [currentImage],
+    model: { api: "acp", id: "test-model" },
+  });
+  input.hostCapabilities = {
+    ...input.hostCapabilities,
+    prepareBoundedSeed: async () => [historical],
+    prepareContextMedia: async ({ maxChars }) => {
+      assert(Number.isFinite(maxChars) && maxChars > 0);
+      return { text: "Saved screenshot", images: [savedImage] };
+    },
+  };
+  streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+  const runtime = makeRuntime();
+  await runAttempt(input, runtime);
+  const first = streamMock.consume.mock.calls[0]?.[0];
+  assert(first, "The first prompt must reach the ACP boundary");
+  expect(first.turn.attachments).toEqual([
+    { data: "saved-image", mediaType: "image/png" },
+    { data: "current-image", mediaType: "image/png" },
+  ]);
+  expect(first.turn.text).toContain("Earlier screenshot");
+
+  vi.mocked(runtime.getStatus).mockResolvedValue({
+    models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+    lastRequestId: "previous-user:acp:completed",
+  });
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () => [{ type: "message", id: "previous-user", message: historical }],
+    buildSessionContext: () => ({ messages: [historical] }),
+  });
+  await runAttempt(
+    { ...input, images: undefined, userTurnTranscriptRecorder: makeRecorder() },
+    runtime,
+  );
+  const continuation = streamMock.consume.mock.calls[1]?.[0];
+  assert(continuation, "The continuation must reach the ACP boundary");
+  expect(continuation.turn.attachments).toBeUndefined();
+});
+
+it("bounds restored attachments together without a host-bounded seed", async () => {
+  const history: AgentMessage[] = [
+    { role: "user", content: "Older document", timestamp: 1 },
+    { role: "user", content: "Newer document", timestamp: 2 },
+  ];
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () =>
+      history.map((message, index) => ({
+        type: "message",
+        id: `saved-${index}`,
+        parentId: index ? "saved-0" : null,
+        message,
+      })),
+    buildSessionContext: () => ({ messages: history }),
+  });
+  const input = makeInput({ contextTokenBudget: 4_000, prompt: "Question ".repeat(100) });
+  input.hostCapabilities = {
+    ...input.hostCapabilities,
+    prepareContextMedia: async ({ message, maxChars }) => ({
+      text: `FILE_CONTENT_${message.timestamp} `.repeat(300).slice(0, maxChars),
+      images: [{ type: "image", mimeType: "image/png", data: `image-${message.timestamp}` }],
+    }),
+  };
+  streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+  await runAttempt(input);
+  const first = streamMock.consume.mock.calls[0]?.[0];
+  assert(first, "The bounded prompt must reach the ACP boundary");
+  expect(
+    Buffer.byteLength(first.turn.text) + first.turn.attachments.length * IMAGE_BLOCK_TOKENS * 4,
+  ).toBeLessThanOrEqual(4_000 * 4);
+  expect(first.turn.text).toContain("FILE_CONTENT_2");
+  expect(first.turn.text).not.toContain("FILE_CONTENT_1");
+  expect(first.turn.text).toContain("Earlier attachment contents omitted");
+  expect(first.turn.attachments).toEqual([{ data: "image-2", mediaType: "image/png" }]);
+});
+
+describe("runAcpHarnessAttempt assistant segments", () => {
+  const chunk = (text: string, messageId?: string): AcpRuntimeEvent => ({
+    type: "text_delta",
+    stream: "output",
+    text,
+    ...(messageId ? { messageId } : {}),
+  });
+  const tool: AcpRuntimeEvent = {
+    type: "tool_call",
+    toolCallId: "read-1",
+    status: "completed",
+    text: "Read complete",
+  };
+  it.each([
+    {
+      name: "repeated silent segments",
+      events: [chunk("NO_REPLY"), tool, chunk("NO_REPLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "split silent segments",
+      events: [chunk("NO_"), chunk("REPLY"), tool, chunk("NO"), chunk("_REPLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "visible segments",
+      events: [chunk("First."), tool, chunk("Second.")],
+      text: "First.Second.",
+      visible: "First.Second.",
+    },
+    {
+      name: "literal repeated token",
+      events: [chunk("NO_REPLYNO_REPLY")],
+      text: "NO_REPLYNO_REPLY",
+      visible: "NO_REPLYNO_REPLY",
+    },
+    {
+      name: "punctuated token",
+      events: [chunk("NO_REPLY."), tool, chunk("Visible.")],
+      text: "NO_REPLY.Visible.",
+      visible: "NO_REPLY.Visible.",
+    },
+    {
+      name: "mixed text after a token",
+      events: [chunk("NO_REPLY"), tool, chunk("Visible.")],
+      text: "NO_REPLYVisible.",
+      visible: "NO_REPLYVisible.",
+    },
+    {
+      name: "mixed text before a token",
+      events: [chunk("Visible."), tool, chunk("NO_REPLY")],
+      text: "Visible.NO_REPLY",
+      visible: "Visible.NO_REPLY",
+    },
+    {
+      name: "punctuation after an anonymous interleaved tool update",
+      events: [chunk("NO_REPLY"), tool, chunk(".")],
+      text: "NO_REPLY.",
+      visible: "NO_REPLY.",
+    },
+    {
+      name: "identified message across a tool update",
+      events: [chunk("NO_REPLY", "one"), tool, chunk(" is literal.", "one")],
+      text: "NO_REPLY is literal.",
+      visible: "NO_REPLY is literal.",
+    },
+    {
+      name: "identified silent messages without tools",
+      events: [chunk("NO_REPLY", "one"), chunk("NO_REPLY", "two")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "partial token across anonymous tool updates",
+      events: [chunk("NO_"), tool, chunk("REPLY is literal.")],
+      text: "NO_REPLY is literal.",
+      visible: "NO_REPLY is literal.",
+    },
+  ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        for (const event of scenario.events) {
+          await params.onOutputEvent?.(event);
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onAgentEvent = vi.fn();
+    const onPartialReply = vi.fn();
+    const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual([scenario.text]);
+    expect(result.lastAssistant?.content).toEqual([{ type: "text", text: scenario.text }]);
+    expect(onAgentEvent.mock.calls.map(([event]) => event.data.delta).join("")).toBe(
+      scenario.visible,
+    );
+    expect(onPartialReply.mock.calls.at(-1)?.[0].text ?? "").toBe(scenario.visible);
+  });
+  it("does not flush a buffered prefix after Stop", async () => {
+    const controller = new AbortController();
+    const lateText: string[] = [];
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        await params.onOutputEvent(chunk("NO_"));
+        controller.abort();
+        return { sawOutput: true, terminalStatus: "cancelled" };
+      },
+    );
+    const result = await runAttempt(
+      makeInput({
+        abortSignal: controller.signal,
+        onAgentEvent: (event: { data: { text: string } }) => {
+          if (controller.signal.aborted) {
+            lateText.push(event.data.text);
+          }
+        },
+      }),
+    );
+    expect(result.terminal.kind).toBe("aborted");
+    expect(lateText).toEqual([]);
   });
 });

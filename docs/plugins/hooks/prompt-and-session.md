@@ -393,8 +393,7 @@ augmentation.
 - `ctx.completedTurn`: `{ sessionId, entryId }` of the transcript entry that
   ended the turn. Pass it as `through` to `api.runtime.subagent.runForkedTurn`
   to review the finished turn in the background. It is absent when the runtime
-  recorded no final entry, such as CLI backends or a turn superseded before it
-  finished.
+  recorded no final entry, such as a turn superseded before it finished.
 - `ctx.turnTainted` reports turn provenance on `agent_end`, `before_agent_finalize`,
   `before_prompt_build`, `llm_input`, `llm_output`, `before_compaction`, and `after_compaction`.
   `true` means the runtime observed a network-marked tool result or inherited taint;

@@ -177,6 +177,7 @@ try {
       reconcileOnce: async () => {},
       reconcileEnvironment: unexpected,
       ensureRetainedRunning: unexpected,
+      recoverDisconnectedNode: unexpected,
       fenceWorkerTurnForRecovery: unexpected,
       supportsProviderExecutionMode: (_providerId, mode) => mode === "remote-exec",
       startTunnel: unexpected,

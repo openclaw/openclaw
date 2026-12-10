@@ -4,6 +4,7 @@ import {
   parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
+import { selectSessionEntryFieldRows } from "../config/sessions/session-accessor.sqlite-entry-query.js";
 import { parseCanonicalSqliteSessionEntry } from "../config/sessions/session-entry-json.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { buildUsageSessionOwners, usageSessionIdentity } from "../sessions/usage-session-owners.js";
@@ -146,7 +147,7 @@ type UsageOverviewSqlReport = {
   /** Counted sessions per creator and set of active report days (comma-joined day indexes). */
   creatorActivity: Array<UsageOverviewSqlCreator & { days: string; sessions: number }>;
   filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
-  /** Sessions through the page end in table order, with every session tied with the last. */
+  /** Sessions through the page end in table order (`usageOverviewPage`). */
   page: UsageOverviewSqlPageRow[];
   /**
    * Recorded history of page rows that the agent's whole store gives to another owner, or
@@ -162,7 +163,6 @@ type UsageOverviewSqlReport = {
 /** Why a store keeps the per-session overview path. */
 type UsageOverviewSqlRefusal =
   | "no-fact-columns"
-  | "orphan-windows"
   | "foreign-keys"
   | "shared-session-ids"
   | "split-quarters"
@@ -193,6 +193,67 @@ type ReportRow = {
   duration_count: number;
 } & UsageTotalsColumns;
 
+/** Entry fields the overview and its ownership rule read; rows decode only these. */
+const OVERVIEW_ENTRY_FIELDS = [
+  "sessionId",
+  "updatedAt",
+  "usageFamilySessionIds",
+  "createdActor",
+  "delivery",
+  "modelProvider",
+  "providerOverride",
+  "model",
+] as const;
+
+type OverviewEntry = Pick<SessionEntry, (typeof OVERVIEW_ENTRY_FIELDS)[number]>;
+
+/**
+ * The stored sessions that can own a transcript of `sessionIds`, keyed by session key, or
+ * `undefined` when one needs migration. Ownership of those ids over these rows equals ownership
+ * over the whole store: every row recording history (`has_optional_references`, which its
+ * writer keeps for `usageFamilySessionIds`), and the rows whose current session is one of the
+ * ids or one that history claims. Each row decodes only the overview's fields through the
+ * canonical parser, as the resident projection reads them.
+ */
+function readOverviewEntries(
+  db: EngineConnection,
+  sessionIds: Iterable<string>,
+): Map<string, OverviewEntry> | undefined {
+  const entries = new Map<string, OverviewEntry>();
+  const rows = selectSessionEntryFieldRows({ db }, OVERVIEW_ENTRY_FIELDS);
+  const decode = (query: typeof rows) => {
+    for (const node of executeSqliteQuerySync(db, query).rows) {
+      let entry: OverviewEntry | null;
+      try {
+        entry = parseCanonicalSqliteSessionEntry(node);
+      } catch {
+        // Entries that need migration keep the per-session path and its own handling.
+        return false;
+      }
+      // The resident projection skips rows it cannot read; so does usage selection.
+      if (entry) {
+        entries.set(node.session_key, entry);
+      }
+    }
+    return true;
+  };
+  if (!decode(rows.where("has_optional_references", "=", 1))) {
+    return undefined;
+  }
+  const ids = new Set(sessionIds);
+  for (const entry of entries.values()) {
+    for (const id of entry.usageFamilySessionIds ?? []) {
+      ids.add(id);
+    }
+  }
+  const owned = rows
+    .where("has_optional_references", "=", 0)
+    .where(
+      /* kysely-allow-raw: indexed membership in one JSON-encoded id set. */ sql<boolean>`current_session_id IN ${sqliteStringSet([...ids])}`,
+    );
+  return decode(owned) ? entries : undefined;
+}
+
 /**
  * The unfiltered overview of `agentId` from report rows and session rows of this database in
  * the caller's read snapshot, or the reason the store needs per-session rows instead. The
@@ -201,6 +262,8 @@ type ReportRow = {
  * that owns it (`buildUsageSessionOwners`): its current session in instance grouping, also
  * its recorded history in family grouping, where a row also holds the owner's current
  * session. Session metadata comes from the stored entry, as the resident projection reads it.
+ * Session rows are read for the population's ids only, so the work follows the range rather
+ * than every session the store keeps.
  */
 function readUsageOverviewSqlInDatabase(
   db: EngineConnection,
@@ -218,13 +281,16 @@ function readUsageOverviewSqlInDatabase(
     viewer?: UsageOverviewSqlViewer;
     /** Whether a session marker's store is this database, so its window lives here. */
     isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
+    sessionFileOf: (sessionId: string) => string;
   },
 ):
-  | { report: UsageOverviewSqlReport; sources: SessionUsageSourceSelection }
+  | { report: UsageOverviewSqlReport; sources?: SessionUsageSourceSelection }
   | UsageOverviewSqlRefusal {
-  // `applied_seq` arrived with the last source fact columns; stores written before them get the
-  // columns on their next usage write.
-  if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "applied_seq")) {
+  // A store no usage refresh has written yet has no rows to count: the statement reads empty
+  // tables, and every source reads as pending. `applied_seq` arrived with the last source fact
+  // columns; stores written before them get the columns on their next usage write.
+  const hasRows = hasSessionUsageTables(db);
+  if (hasRows && !tableHasColumn(db, "session_usage_sources", "applied_seq")) {
     return "no-fact-columns";
   }
   const run = <T>(query: RawBuilder<T>) => runStatement(db, query);
@@ -240,44 +306,42 @@ function readUsageOverviewSqlInDatabase(
       "foreign-keys",
       sql`SELECT count(*) AS count FROM ${windows} AND w.session_key LIKE 'agent:%' AND substr(w.session_key, 1, ${agentPrefix.length}) != ${agentPrefix}`,
     ],
-    [
+  ];
+  // Aliases sharing a session id (a cron job and its run) resolve through
+  // `buildUsageSessionOwners`; a restricted view resolves them among its visible rows only.
+  if (params.viewer) {
+    refusals.push([
       "shared-session-ids",
       sql`SELECT count(*) - count(DISTINCT current_session_id) AS count FROM session_nodes`,
-    ],
-  ];
+    ]);
+  }
   for (const [refusal, query] of refusals) {
     if (one(query) > 0) {
       return refusal;
     }
   }
 
+  const windowRows = run<{ session_id: string; mtime_ms: number }>(
+    sql`SELECT w.session_id, w.transcript_updated_at AS mtime_ms FROM ${windows}`,
+  );
+  const windowIds = windowRows.map((row) => row.session_id);
+  // Sources of deleted sessions with usage in the range.
+  const keptSources = readKeptUsageSourcesInDatabase(db, params, params.isCacheStore);
+  const fileIds = params.files.flatMap((file) => (file.sessionId ? [file.sessionId] : []));
   // Stored entries decode in JS through the canonical entry parser, as the resident session
   // projection reads them; SQL groups transcripts by the small row ids assigned here.
-  const kysely = getNodeSqliteKysely<OverviewDatabase>(db);
-  const store: Record<string, SessionEntry> = {};
-  const targets = new Map<string, { agentId: string }>();
-  for (const node of executeSqliteQuerySync(
-    db,
-    kysely
-      .selectFrom("session_nodes")
-      .select(["session_key", "current_session_id", "entry_json", "updated_at"]),
-  ).rows) {
-    let entry: ReturnType<typeof parseCanonicalSqliteSessionEntry>;
-    try {
-      entry = parseCanonicalSqliteSessionEntry(node);
-    } catch {
-      // Entries that need migration keep the per-session path and its own handling.
-      return "unreadable-entries";
-    }
-    // The resident projection skips rows it cannot read; so does usage selection.
-    if (entry) {
-      store[node.session_key] = entry;
-      targets.set(node.session_key, { agentId: params.agentId });
-    }
+  const stored = readOverviewEntries(db, [
+    ...windowIds,
+    ...keptSources.map((source) => source.session_id),
+    ...fileIds,
+  ]);
+  if (!stored) {
+    return "unreadable-entries";
   }
-  const owners = buildUsageSessionOwners(store, targets)[
-    params.grouping === "family" ? "familyOwners" : "storeByIdentity"
-  ];
+  const store = Object.fromEntries(stored);
+  const targets = new Map([...stored.keys()].map((key) => [key, { agentId: params.agentId }]));
+  const { storeByIdentity, familyOwners } = buildUsageSessionOwners(store, targets);
+  const owners = params.grouping === "family" ? familyOwners : storeByIdentity;
   // Rows of every owner decide ownership; the operator's view keeps the rows it may see.
   const visible = params.viewer && new Set(params.viewer.visibleKeys);
   const rowIds = new Map<string, number>();
@@ -291,24 +355,31 @@ function readUsageOverviewSqlInDatabase(
     }
     return id;
   };
-  for (const { session_id } of run<{ session_id: string }>(
-    sql`SELECT w.session_id FROM ${windows}`,
-  )) {
-    const owner = owners.get(usageSessionIdentity(params.agentId, session_id));
-    if (!owner) {
-      // Unowned history is its own instance row with recorded attribution.
-      return "orphan-windows";
-    }
-    if (!visible || visible.has(owner.key)) {
-      memberRows.set(session_id, rowOf(owner.key));
+  const ownerless = new Map<
+    number,
+    { sessionId: string; mtimeMs: number; historyOwnerKey?: string; creator?: OverviewEntry }
+  >();
+  for (const { session_id, mtime_ms } of windowRows) {
+    const identity = usageSessionIdentity(params.agentId, session_id);
+    const owner = owners.get(identity);
+    if (owner) {
+      if (!visible || visible.has(owner.key)) {
+        memberRows.set(session_id, rowOf(owner.key));
+      }
+    } else if (!visible) {
+      const rowId = rowOf(`agent:${params.agentId}:${session_id}`);
+      const history = familyOwners.get(identity);
+      ownerless.set(rowId, {
+        sessionId: session_id,
+        mtimeMs: mtime_ms,
+        ...(history ? { historyOwnerKey: history.key, creator: history.entry } : {}),
+      });
+      memberRows.set(session_id, rowId);
     }
   }
-  // Sources of deleted sessions with usage in the range.
-  const keptSources = readKeptUsageSourcesInDatabase(db, params, params.isCacheStore);
   // Discovery drops a file whose session has a SQLite transcript. The kept SQLite rows of a
   // session (a deleted session keeps its own) cover its archive too, so that archive never
   // counts a second time.
-  const fileIds = params.files.flatMap((file) => (file.sessionId ? [file.sessionId] : []));
   const covered = new Set([
     ...keptSources.map((source) => source.session_id),
     ...(fileIds.length === 0
@@ -332,8 +403,10 @@ function readUsageOverviewSqlInDatabase(
   const keptSourceRows = keptSources.map((source) => ownerRowOf(source.session_id));
   if (params.grouping === "family") {
     // A family row always folds its owner's current session.
-    for (const key of rowKeys) {
-      memberRows.set(store[key]!.sessionId, rowIds.get(key)!);
+    for (const [rowId, key] of rowKeys.entries()) {
+      if (!ownerless.has(rowId)) {
+        memberRows.set(store[key]!.sessionId, rowId);
+      }
     }
   }
   const channelIds = new Map<string, number>();
@@ -352,7 +425,17 @@ function readUsageOverviewSqlInDatabase(
   // `<row>:<session id>`, and per entry filter value `<p|m><row>:<value>`.
   const rowAttributes: string[] = [];
   const filters: string[] = [];
+  const entryCreator = (entry: OverviewEntry | undefined): UsageOverviewSqlCreator => ({
+    actor: entry?.createdActor ? JSON.stringify(entry.createdActor) : null,
+    channel: (entry && sessionDeliveryChannel(entry)) ?? null,
+    accountId: (entry && sessionDeliveryOrigin(entry)?.accountId) ?? null,
+  });
   for (const [rowId, key] of rowKeys.entries()) {
+    const row = ownerless.get(rowId);
+    if (row) {
+      rowAttributes.push(`${rowId}:${row.mtimeMs}::${creatorFor(entryCreator(row.creator))}`);
+      continue;
+    }
     const entry = store[key]!;
     const channel = sessionDeliveryChannel(entry);
     const origin = sessionDeliveryOrigin(entry);
@@ -361,11 +444,7 @@ function readUsageOverviewSqlInDatabase(
       channelId = channelIds.get(channel) ?? channelIds.size;
       channelIds.set(channel, channelId);
     }
-    const creatorId = creatorFor({
-      actor: entry.createdActor ? JSON.stringify(entry.createdActor) : null,
-      channel: channel ?? null,
-      accountId: origin?.accountId ?? null,
-    });
+    const creatorId = creatorFor(entryCreator(entry));
     rowAttributes.push(`${rowId}:${entry.updatedAt}:${channelId ?? ""}:${creatorId}`);
     for (const [kind, value] of [
       ["p", entry.modelProvider],
@@ -421,6 +500,11 @@ function readUsageOverviewSqlInDatabase(
     const id = rowIds.get(key);
     return id === undefined ? [] : [String(id)];
   });
+  // The table's last order key: the session key, ascending in a descending table.
+  const ties = rowKeys
+    .map((key, rowId) => [key, rowId] as const)
+    .toSorted(([left], [right]) => (left < right ? 1 : left > right ? -1 : 0))
+    .map(([, rowId], tie) => `${rowId}:${tie}`);
   const entries = (values: readonly string[]) =>
     sqliteStringSetEntries(encodeSqliteStringSet(values));
   // TOTAL_COLUMNS is a closed tuple of report columns; `from` names a CTE of this statement.
@@ -471,9 +555,23 @@ function readUsageOverviewSqlInDatabase(
     errors: sql`ps.errors`,
   }[params.page.sort];
   const pageOrder = params.page.ascending ? sql`ASC` : sql`DESC`;
-  const pageBeyond = params.page.ascending ? sql`<` : sql`>`;
   const pageThrough = params.page.ascending ? sql`<=` : sql`>=`;
-  const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH
+  const noRows = (names: readonly string[]) =>
+    sql`SELECT ${sql.join(
+      names.map(
+        (name) =>
+          sql`NULL AS ${/* kysely-allow-raw: literal usage table column names of this statement. */ sql.ref(name)}`,
+      ),
+    )} LIMIT 0`;
+  const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH${
+    hasRows
+      ? sql``
+      : sql`
+session_usage_sources AS (${noRows(["source_id", "session_id", "rollup_key", "rollup_facts", "rollup_updated_at", "facts_updated_at", "pricing_fingerprint", "checkpoint_generation", "applied_seq", "timed", "scanned_at"])}),
+session_usage_quarters AS (${noRows(["source_id", "quarter_time", "messages_total", "errors", "first_offset_ms", "last_offset_ms", "missing_cost_entries", ...TOTAL_COLUMNS])}),
+session_usage_models AS (${noRows(["source_id", "quarter_time", "provider", "model", "missing_cost_entries"])}),
+session_usage_tools AS (${noRows(["source_id", "quarter_time", "tool"])}),`
+  }
 rowattr AS MATERIALIZED (
   SELECT CAST(substr(value, 1, p1 - 1) AS INTEGER) AS row_id,
     CAST(substr(r1, 1, instr(r1, ':') - 1) AS INTEGER) AS updated_at,
@@ -491,6 +589,11 @@ attr AS MATERIALIZED (
   SELECT CAST(substr(value, 1, instr(value, ':') - 1) AS INTEGER) AS row_id,
     substr(value, instr(value, ':') + 1) AS session_id
   FROM ${entries(members.map((member) => `${memberRows.get(member)}:${member}`))}
+),
+tie AS MATERIALIZED (
+  SELECT CAST(substr(value, 1, instr(value, ':') - 1) AS INTEGER) AS row_id,
+    CAST(substr(value, instr(value, ':') + 1) AS INTEGER) AS tie
+  FROM ${entries(ties)}
 ),
 kmem AS MATERIALIZED (
   SELECT CAST(substr(value, 1, instr(value, ':') - 1) AS INTEGER) AS row_id,
@@ -587,8 +690,9 @@ ps AS MATERIALIZED (
   HAVING count(state) > 0 AND count(creator_id) > 0
 ),
 bound AS MATERIALIZED (
-  SELECT ${pageMetric} AS metric, ps.updated_at FROM ps WHERE ${live}
-  ORDER BY 1 ${pageOrder}, ps.updated_at ${pageOrder} LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
+  SELECT ${pageMetric} AS metric, ps.updated_at, t.tie FROM ps JOIN tie t ON t.row_id = ps.row_id
+  WHERE ${live} ORDER BY 1 ${pageOrder}, 2 ${pageOrder}, 3 ${pageOrder}
+  LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
 ),
 models AS MATERIALIZED (
   SELECT DISTINCT pop.row_id, m.provider, m.model
@@ -690,9 +794,9 @@ UNION ALL SELECT ${columns({
     k3: sql`pop.file_idx`,
     num: sql`pop.mtime_ms`,
   })} FROM pop JOIN (
-    SELECT ps.row_id FROM ps LEFT JOIN bound ON 1
-    WHERE ${live} AND (bound.metric IS NULL OR ${pageMetric} ${pageBeyond} bound.metric
-      OR (${pageMetric} = bound.metric AND ps.updated_at ${pageThrough} bound.updated_at)
+    SELECT ps.row_id FROM ps JOIN tie t ON t.row_id = ps.row_id LEFT JOIN bound ON 1
+    WHERE ${live} AND (bound.metric IS NULL
+      OR (${pageMetric}, ps.updated_at, t.tie) ${pageThrough} (bound.metric, bound.updated_at, bound.tie)
       OR ps.row_id IN ${sqliteStringSet(selectedRows)})
   ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id, pop.file_idx
 UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx` })}
@@ -779,11 +883,14 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
     filters: { provider: filter("provider"), model: filter("model"), tool: filter("tool") },
     page: of("page").map((row) => {
       const file = row.k3 === null ? undefined : files[Number(row.k3)]!;
+      const rowId = Number(row.k2);
+      const unowned = ownerless.get(rowId);
       return {
         sessionId: file ? file.sessionId! : row.k1!,
-        sessionKey: rowKeys[Number(row.k2)]!,
+        sessionKey: rowKeys[rowId]!,
         mtimeMs: Number(row.num),
-        sessionFile: file?.sessionFile,
+        sessionFile: file?.sessionFile ?? (unowned && params.sessionFileOf(unowned.sessionId)),
+        historyOwnerKey: unowned?.historyOwnerKey,
       };
     }),
     pageHistoryElsewhere: [],
@@ -794,12 +901,15 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
   };
   if (params.grouping === "family") {
     for (const sessionKey of new Set(report.page.map((row) => row.sessionKey))) {
-      for (const sessionId of store[sessionKey]!.usageFamilySessionIds ?? []) {
+      for (const sessionId of store[sessionKey]?.usageFamilySessionIds ?? []) {
         if (owners.get(usageSessionIdentity(params.agentId, sessionId))?.key !== sessionKey) {
           report.pageHistoryElsewhere.push({ sessionKey, sessionId });
         }
       }
     }
+  }
+  if (!hasRows) {
+    return { report };
   }
   if (params.viewer) {
     // The operator's sums cover exactly the sources of the rows it sees.
@@ -903,13 +1013,14 @@ export type UsageOverviewSqlPageOrder = {
 
 /**
  * A transcript of a page row: the row's owner key and the transcript's last mutation, with
- * the file a retained transcript is read from.
+ * the file a retained or ownerless transcript is read from.
  */
 type UsageOverviewSqlPageRow = {
   sessionId: string;
   sessionKey: string;
   mtimeMs: number;
   sessionFile?: string;
+  historyOwnerKey?: string;
 };
 
 /**
@@ -1012,15 +1123,18 @@ export async function readUsageOverviewSqlInWorker(params: {
           files,
           ...(operation.viewer ? { viewer: operation.viewer } : {}),
           isCacheStore: params.isCacheStore,
+          sessionFileOf: params.sessionFileOf,
         });
         if (typeof overview === "string") {
           return overview;
         }
-        const grouped = readSessionUsageGroupedRowsInDatabase(db, {
-          sources: overview.sources,
-          startMs: operation.startMs,
-          endMs: operation.endMs,
-        });
+        const grouped =
+          overview.sources &&
+          readSessionUsageGroupedRowsInDatabase(db, {
+            sources: overview.sources,
+            startMs: operation.startMs,
+            endMs: operation.endMs,
+          });
         return { report: overview.report, grouped };
       }),
     () => "busy" as const,
@@ -1029,7 +1143,7 @@ export async function readUsageOverviewSqlInWorker(params: {
     return { kind: "overview-sql", refusal: read };
   }
   let aggregate: UsageOverviewBatch | undefined;
-  if (read.grouped.quarters.length > 0) {
+  if (read.grouped && read.grouped.quarters.length > 0) {
     const fold = createUsageOverviewFold(range);
     fold.addInstance({ computedAt: read.report.refreshedAt });
     const rows: Parameters<typeof fold.addSourceRows>[0] = {

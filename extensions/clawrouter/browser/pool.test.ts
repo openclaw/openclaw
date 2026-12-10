@@ -53,6 +53,7 @@ async function fixture() {
       return unused();
     },
     ui: {
+      showToast: unused,
       invalidate: unused,
       registerPage: (entry) => {
         page = entry;

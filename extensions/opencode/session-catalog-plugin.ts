@@ -241,6 +241,7 @@ export function registerOpenCodeSessionCatalog(api: OpenClawPluginApi): void {
     label: "OpenCode",
     supportsProcessHomeIsolation: true,
     ...provider,
+    sessionEntryScope: { pluginOwnerId: api.id },
   });
   const nodeHost = createOpenCodeNodeHostBindings();
   for (const command of nodeHost.commands) {

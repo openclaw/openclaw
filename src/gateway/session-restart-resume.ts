@@ -510,9 +510,6 @@ async function resumeRestartStore(
             const childResume =
               skip === "subagent" && Boolean(parked || selected.resumeAfterRestart || orphanedRun);
             stale = resolved.stale;
-            if (!marker && !stale && !selected.mainRestartRecovery && !orphanedRun) {
-              return { result: undefined };
-            }
             const entry = {
               ...selected,
               // Keep durable custody until the new turn accepts, including another
@@ -700,7 +697,10 @@ async function resumeRestartStore(
             await recordRestartResumeFailure({
               target: { ...target, agentId, sessionKey },
               entry,
-              runId: snapshotEntry.activeWriterRunId ?? snapshotEntry.lifecycleRunId,
+              runId:
+                snapshotEntry.activeWriterRunId ??
+                snapshotEntry.lifecycleRunId ??
+                marker.sourceRunId,
               admissionStage,
               error,
               signal,
@@ -712,6 +712,7 @@ async function resumeRestartStore(
             entry,
             marker,
             assertRecoveryCurrent,
+            failed,
           );
           if (failed) {
             await settleRestartRetainedSubagentRun(sessionKey);

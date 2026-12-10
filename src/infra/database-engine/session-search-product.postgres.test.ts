@@ -240,6 +240,31 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     }
   });
 
+  it("fills recall with distinct matches when messages arrive between pages", async () => {
+    const target = scope("crowded");
+    const query = "harbor beacon";
+    const params = { ...target, query, limit: 2 };
+    let appended = false;
+    const { hits } = await transcriptSearch.searchSessionTranscripts(
+      params,
+      undefined,
+      async (keys) => {
+        if (!appended) {
+          appended = true;
+          await appendSessionTranscriptMessagesByIdentity({
+            ...target,
+            messages: ["new-a", "new-b", "new-c"].map((eventId) => ({
+              eventId,
+              message: { role: "user", content: query },
+            })),
+          });
+        }
+        return keys.map(() => true);
+      },
+    );
+    expect(new Set(hits.map((hit) => hit.messageId)).size).toBe(params.limit);
+  });
+
   it("applies agent, session and role scope before the result cap", async () => {
     for (const order of ["relevance", "recent"] as const) {
       const selected = await search("harbor beacon", { role: "assistant", limit: 1, order });

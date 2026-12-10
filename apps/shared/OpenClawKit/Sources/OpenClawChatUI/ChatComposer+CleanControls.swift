@@ -42,7 +42,11 @@ extension OpenClawChatComposer {
     }
 
     private func cleanPhoneEditor(expandedLayout expanded: Bool) -> some View {
-        CleanComposerPhoneLayout(expanded: expanded) {
+        CleanComposerPhoneLayout(
+            expanded: expanded,
+            trailingControlsSpanRow: !self.isDictatingInComposer && self.cleanUsesStackedControls &&
+                !self.viewModel.isWaitingForComposerModelName)
+        {
             // Open, the field hugs its lines so the layout can place them; closed, it takes the
             // controls' full height, which centers the line on them and keeps the whole pill tappable.
             self.editorOverlay
@@ -185,7 +189,7 @@ extension OpenClawChatComposer {
     var cleanTrailingControls: some View {
         #if os(iOS)
         // Larger accessibility text gets its own row; at standard sizes only the name truncates.
-        if self.dynamicTypeSize.isAccessibilitySize, !self.cleanShowsCameraFlip {
+        if self.cleanUsesStackedControls {
             self.cleanStackedControls
         } else {
             self.cleanInlineControls(compactModel: false, showsSessionSettings: true)
@@ -200,6 +204,10 @@ extension OpenClawChatComposer {
     }
 
     #if os(iOS)
+    private var cleanUsesStackedControls: Bool {
+        self.dynamicTypeSize.isAccessibilitySize && !self.cleanShowsCameraFlip
+    }
+
     private var cleanStackedControls: some View {
         VStack(alignment: .trailing, spacing: 0) {
             HStack(spacing: 0) {
@@ -678,8 +686,9 @@ private struct CleanComposerModelChipLabel<Chevron: View>: View {
 }
 
 /// Lay out the same text view across focus changes so its responder, selection, and draft survive.
-private struct CleanComposerPhoneLayout: Layout {
+struct CleanComposerPhoneLayout: Layout {
     let expanded: Bool
+    let trailingControlsSpanRow: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let width = proposal.width ?? 320
@@ -716,10 +725,11 @@ private struct CleanComposerPhoneLayout: Layout {
         let top = self.expanded ? CleanChatComposerMetrics.expandedEditorTopInset : trailingEdge
         let leading = subviews[1].sizeThatFits(.unspecified)
         // The label can truncate up to the shield's target, never into it.
-        let trailingWidth = max(0, width - leadingEdge - trailingEdge - leading.width)
+        let leadingWidth = self.trailingControlsSpanRow ? 0 : leading.width
+        let trailingWidth = max(0, width - leadingEdge - trailingEdge - leadingWidth)
         var trailing = subviews[2].sizeThatFits(ProposedViewSize(
             width: self.expanded ? trailingWidth : nil, height: nil))
-        if self.expanded, trailing.height > leading.height * 1.5 {
+        if self.expanded, !self.trailingControlsSpanRow, trailing.height > leading.height * 1.5 {
             // Wrapped to two rows (large text): the model row sits above the shield, so it can span the row.
             trailing = subviews[2].sizeThatFits(ProposedViewSize(
                 width: max(0, width - leadingEdge - trailingEdge), height: nil))

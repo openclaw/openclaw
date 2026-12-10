@@ -64,7 +64,7 @@ type SessionActionContext = {
   initialSessionInput: string;
   initialSessionAgentId: string | null;
   resolveSessionSelection: (raw?: string, agentId?: string) => { key: string; agentId: string };
-  updateHeader: () => void;
+  updateHeader: (resolvedAlias?: boolean) => void;
   updateFooter: () => void;
   updateAutocompleteProvider: () => void;
   setActivityStatus: (text: string) => void;
@@ -196,7 +196,7 @@ export function createSessionActions(context: SessionActionContext) {
     }
   };
 
-  const adoptSessionKey = (key: string | undefined) => {
+  const adoptSessionKey = (key: string | undefined, resolvedAlias = false) => {
     if (!key || key === state.currentSessionKey) {
       return false;
     }
@@ -208,7 +208,7 @@ export function createSessionActions(context: SessionActionContext) {
       }
     }
     state.currentSessionKey = key;
-    updateHeader();
+    updateHeader(resolvedAlias);
     return true;
   };
 
@@ -400,7 +400,11 @@ export function createSessionActions(context: SessionActionContext) {
   ): boolean => {
     // A reset can legitimately return a replacement key. Reject results using
     // the request's original selection, not the key the response must adopt.
-    if (!result?.entry || !matchesTuiSessionSelection(state, requestSelection)) {
+    if (!matchesTuiSessionSelection(state, requestSelection)) {
+      return false;
+    }
+    onSessionSelection?.();
+    if (!result?.entry) {
       return false;
     }
     // Invalidate same-key history/session-info readers before adopting the replacement epoch.
@@ -477,7 +481,7 @@ export function createSessionActions(context: SessionActionContext) {
       };
       const sessionInfo = record.sessionInfo;
       const historyKey = sessionInfo?.key ?? read.legacyHistoryKey;
-      if (adoptSessionKey(historyKey)) {
+      if (adoptSessionKey(historyKey, Boolean(read.legacyHistoryKey))) {
         selection.sessionKey = state.currentSessionKey;
         selection.agentId = state.currentAgentId;
       }
@@ -642,9 +646,12 @@ export function createSessionActions(context: SessionActionContext) {
 
   const setSession = async (rawKey: string, agentId?: string) => {
     const changed = applySessionSelection(resolveSessionSelection(rawKey, agentId));
+    state.initialSessionApplied = true;
     onSessionSelection?.();
     if (changed || !state.historyLoaded) {
       await loadHistory();
+    } else {
+      void rememberSessionKey?.(state.currentSessionKey);
     }
   };
 

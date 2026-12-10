@@ -1,14 +1,17 @@
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import * as embeddedAgent from "./embedded-agent.js";
+import { registerAgentHarness } from "./harness/registry.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
 import { prepareSessionFork, runSessionFork } from "./session-fork-run.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
@@ -65,6 +68,42 @@ it("applies wildcard sender restrictions although a fork has no sender", async (
   await expect(
     prepareSessionFork({ config, source, tools, model, workspaceDir: state.workspaceDir }),
   ).resolves.toBeUndefined();
+});
+
+it("refuses a model only a plugin agent runtime serves, and keeps provider models", async () => {
+  const source = await groupSession();
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  onTestFinished(resetPluginRuntimeStateForTest);
+  // Shaped like an ACP agent harness: it owns its own provider id and nothing else.
+  registerAgentHarness({
+    id: "acp-antigravity",
+    label: "Antigravity",
+    supports: ({ provider }) =>
+      provider === "acp-antigravity" ? { supported: true, priority: 100 } : { supported: false },
+    runAttempt: vi.fn(),
+  });
+  const fork = (forkModel: { provider: string; model: string }, config: OpenClawConfig = {}) =>
+    prepareSessionFork({
+      config,
+      source,
+      tools,
+      model: forkModel,
+      workspaceDir: state.workspaceDir,
+    });
+
+  await expect(fork({ provider: "acp-antigravity", model: "gemini-4-neon" })).rejects.toThrow(
+    "acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime",
+  );
+  // A provider config gives the built-in runtime a route, whatever the harness.
+  await expect(
+    fork(
+      { provider: "acp-antigravity", model: "gemini-4-neon" },
+      {
+        models: { providers: { "acp-antigravity": { baseUrl: "http://127.0.0.1:1", models: [] } } },
+      },
+    ),
+  ).resolves.toEqual({ workspaceDir: state.workspaceDir });
+  await expect(fork(model)).resolves.toEqual({ workspaceDir: state.workspaceDir });
 });
 
 describe("assertSessionForkRunSucceeded", () => {

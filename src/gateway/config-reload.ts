@@ -367,6 +367,7 @@ export function startGatewayConfigReloader(
     };
     const ownership: GatewayConfigReloadTransactionOwnership = {
       isCurrent,
+      hasNewerSourceObservation: () => source.observation.revision > initialEpoch,
       checkpoint,
       withRestartPreparation: (run) => withRestartPreparation(ownership, checkpointOwned, run),
       assertInvokerOwned,
@@ -688,6 +689,7 @@ export function startGatewayConfigReloader(
     };
     const ownership: GatewayConfigReloadTransactionOwnership = {
       isCurrent: () => !stopped && source.observation.revision === transactionEpoch,
+      hasNewerSourceObservation: () => source.observation.revision > transactionEpoch,
       checkpoint: () => checkpointOwned(assertLeaseOwned),
       withRestartPreparation: (run) => withRestartPreparation(ownership, checkpointOwned, run),
       reapplyRuntimeOverlays: sourceOnly?.reapplyRuntimeOverlays ?? currentReapplyRuntimeOverlays,
@@ -1086,7 +1088,10 @@ export function startGatewayConfigReloader(
         // Refresh identity and bytes without inventing independent passive reload work.
         source.observe(undefined, false);
         const epoch = source.observation.revision;
-        const snapshot = await source.readSnapshot();
+        // Replacement defaults belong to the candidate manifests, not the running generation.
+        const snapshot = await source.readSnapshot(undefined, () =>
+          opts.readSnapshot(currentRuntimeEnvSourceConfig, { allowCurrentPluginMetadata: false }),
+        );
         params.assertInvokerOwned?.();
         if (!snapshot.valid || !snapshot.exists) {
           throw new Error("Plugin runtime application requires a valid persisted config.");

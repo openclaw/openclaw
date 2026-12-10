@@ -5,6 +5,7 @@ import {
   findLlamacppGbnfSchemaViolations,
   findOpenAIStrictSchemaViolations,
   GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS,
+  getPublishedRuntimeToolInputSchema,
   normalizeOpenAIStrictCompatSchema,
   inheritToolSchemaTruncation,
   SCHEMA_MAP_KEYS,
@@ -183,7 +184,10 @@ export function normalizeOpenAIToolSchemas(
     if (tool.parameters != null && typeof tool.parameters !== "object") {
       return tool;
     }
-    const parameters = normalizeOpenAIParameters(tool.parameters ?? {});
+    const source = tool.parameters ?? {};
+    const parameters = getPublishedRuntimeToolInputSchema(source)
+      ? normalizeOpenAIStrictCompatSchema(source, tool.name)
+      : normalizeOpenAIParameters(source);
     // Warnings belong to the current tool name, even when its frozen schema is shared.
     if (wasToolSchemaTruncated(parameters)) {
       reportToolSchemaTruncation(parameters, tool.name);

@@ -19,6 +19,29 @@ struct SessionFamilyRowsTests {
         rows.map(\.id)
     }
 
+    @Test func `flattened rows keep identity when a group moves or collapses`() {
+        let family = Self.family(children: 7)
+        let recent = SessionListSection.ID.group(.recent)
+        let category = SessionListSection.ID.category("parent")
+        func ids(group: SessionListSection.ID, closed: Bool) -> [SessionListItem.ID] {
+            let sections = [
+                SessionListSection(id: category, nodes: group == category ? family : []),
+                SessionListSection(id: recent, nodes: group == recent ? family : []),
+            ]
+            return SessionListItem.items(
+                in: sections,
+                isCollapsed: { closed && $0 == group },
+                collapsedParents: [],
+                shownChildren: [:],
+                keepsVisible: { $0.id == "child-7" }).map(\.id)
+        }
+        let rows: [SessionListItem.ID] = [.session("parent")] + (1...5).map { .session("child-\($0)") } +
+            [.session("child-7"), .showMore("parent")]
+        #expect(ids(group: recent, closed: false) == [.header(category), .header(recent)] + rows)
+        #expect(ids(group: category, closed: false) == [.header(category)] + rows + [.header(recent)])
+        #expect(ids(group: category, closed: true) == [.header(category), .header(recent)])
+    }
+
     @Test func `a parent lists five children, then Show more adds five at a time`() {
         #expect(SessionFamilyShowMoreButton.title == "Show more")
         let nodes = Self.family(children: 12)

@@ -7,6 +7,7 @@ import {
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import { WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { waitForExecScope } from "../agents/bash-process-registry.js";
 import type { ComputerContextEpoch } from "../agents/tools/computer-tool.js";
@@ -17,6 +18,7 @@ import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { supportsNodeWorkerProcessOwner } from "../process/supervisor/service-child-protocol.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { WorkerBrowserRuntime } from "./browser-runtime.js";
+import { prepareWorkerGitHubEnvironment } from "./github-binding.runtime.js";
 import { buildWorkerConnectParams, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
 import {
   assertNativeInferenceAssignment,
@@ -34,6 +36,7 @@ import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
 import { logWorkerStartupPhase } from "./worker-startup-timing.js";
+import { createWorkerToolAdmission } from "./worker-tool-admission.js";
 
 const WORKER_REMOTE_CANCEL_GRACE_MS = 1_000;
 const WORKER_TURN_ADMISSION_TIMEOUT_MS = 10 * 60_000;
@@ -190,9 +193,7 @@ export async function runWorkerDescriptor(
   let resultFenceAcked = false;
   let forcedStopTimer: NodeJS.Timeout | undefined;
   let githubGeneration: number | undefined;
-  let githubRefresh: Awaited<
-    ReturnType<typeof import("./github-binding.runtime.js").prepareWorkerGitHubEnvironment>
-  >;
+  let githubRefresh: Awaited<ReturnType<typeof prepareWorkerGitHubEnvironment>>;
   const connection = createWorkerConnection({
     endpoint: descriptor.connectionEndpoint,
     connectParams: buildWorkerConnectParams(descriptor),
@@ -276,13 +277,9 @@ export async function runWorkerDescriptor(
       }),
     ));
   };
+  let githubPreparation: Promise<typeof githubRefresh> | undefined;
   let wasAdmitted = false;
   const unsubscribeState = connection.onStateChange((state) => {
-    if (state.kind === "admitting" && !turnRuntime) {
-      // Queue hello first; rejected admission still joins these imports before cleanup.
-      turnRuntime = Promise.resolve().then(loadWorkerTurnRuntime);
-      void turnRuntime.catch(() => {});
-    }
     if (state.kind === "ready") {
       wasAdmitted = true;
     } else if (state.kind === "fenced") {
@@ -302,6 +299,20 @@ export async function runWorkerDescriptor(
   });
 
   try {
+    // Launch the fetch before turn imports can contend with its local setup.
+    // The Gateway-authorized assignment already owns this binding before hello.
+    options.assertWorkspaceCurrent?.();
+    if (descriptor.assignment.github) {
+      githubPreparation = prepareWorkerGitHubEnvironment({
+        binding: descriptor.assignment.github,
+        stateDir,
+        turnId: descriptor.assignment.turnId,
+        cwd: workspaceDir,
+        signal: abortController.signal,
+      });
+      void githubPreparation.catch(() => {});
+    }
+    const github = descriptor.assignment.github ? await githubPreparation : undefined;
     let hello: WorkerHelloOk;
     try {
       hello = await connection.start();
@@ -331,6 +342,14 @@ export async function runWorkerDescriptor(
     const observeToolAttempts =
       hello.observeToolAttempts === true &&
       hello.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE);
+    const admitToolCall =
+      hello.admitToolCalls === true &&
+      hello.protocolFeatures.includes(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE)
+        ? createWorkerToolAdmission(connection, {
+            runId: descriptor.assignment.runId,
+            toolNames: hello.admitToolCallNames,
+          })
+        : undefined;
     const [{ runWorkerEmbeddedTurn }, { createWorkerInferenceStreamAdapter }] =
       await (turnRuntime ??= loadWorkerTurnRuntime());
     logWorkerStartupPhase("turn-runtime-imported");
@@ -352,18 +371,10 @@ export async function runWorkerDescriptor(
             onCancelled: (reason) => abortController.abort(reason),
           });
     options.assertWorkspaceCurrent?.();
-    const github = descriptor.assignment.github
-      ? await import("./github-binding.runtime.js").then(({ prepareWorkerGitHubEnvironment }) => {
-          options.assertWorkspaceCurrent?.();
-          return prepareWorkerGitHubEnvironment({
-            binding: descriptor.assignment.github!,
-            stateDir,
-            turnId: descriptor.assignment.turnId,
-            cwd: workspaceDir,
-            signal: abortController.signal,
-          });
-        })
-      : undefined;
+    await github?.checkoutReady;
+    if (descriptor.assignment.github) {
+      logWorkerStartupPhase("github-ready");
+    }
     githubRefresh = github;
     if (github) {
       githubGeneration = 0;
@@ -398,6 +409,7 @@ export async function runWorkerDescriptor(
               {
                 ...assignment,
                 observeToolAttempts,
+                ...(admitToolCall ? { admitToolCall } : {}),
                 nativeInference,
                 cwd: workspaceDir,
                 workerContainmentRoot,
@@ -438,7 +450,7 @@ export async function runWorkerDescriptor(
                       }
                     : undefined,
                 admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
-                  ? async (event) => {
+                  ? async (event, onWritten) => {
                       logWorkerStartupPhase("turn-admit-sent");
                       const response = await connection.rpc.request(
                         "turn-admission",
@@ -447,6 +459,7 @@ export async function runWorkerDescriptor(
                         // Hooks run sequentially with their own Gateway-enforced deadlines (15 s each),
                         // so several plugins can exceed the 30 s RPC default; the Gateway always answers.
                         WORKER_TURN_ADMISSION_TIMEOUT_MS,
+                        onWritten,
                       );
                       if (!response.ok) {
                         throw new Error("Gateway rejected worker turn admission");
@@ -485,6 +498,7 @@ export async function runWorkerDescriptor(
         );
       };
       if (descriptor.assignment.inference === "runtime-local") {
+        logWorkerStartupPhase("native-runtime-start");
         const startup = options.nativeInference!;
         const { createNativeRuntime } = await import("./native-runtime.js");
         nativeRuntime = await createNativeRuntime(startup.config, startup.credentials);
@@ -500,6 +514,7 @@ export async function runWorkerDescriptor(
             },
           },
           async (native) => {
+            logWorkerStartupPhase("native-runtime-ready");
             if (native.workspacePath !== workspaceDir) {
               throw new Error("Node-local inference workspace binding changed");
             }
@@ -544,6 +559,9 @@ export async function runWorkerDescriptor(
       transcriptNextSeq: transcript.nextSeq,
     };
   } finally {
+    if (!turnStarted) {
+      abortController.abort();
+    }
     if (forcedStopTimer) {
       clearTimeout(forcedStopTimer);
     }
@@ -556,7 +574,10 @@ export async function runWorkerDescriptor(
     // The environment/command owner removes profiles after admitted background
     // commands settle; stop joins credential writes before handing cleanup back.
     await connection.stop();
-    await Promise.allSettled([turnRuntime]);
+    await Promise.allSettled([
+      turnRuntime,
+      githubPreparation?.then((github) => github?.checkoutReady),
+    ]);
     try {
       await preparation?.then(
         (value) => value.resources?.cleanup(),

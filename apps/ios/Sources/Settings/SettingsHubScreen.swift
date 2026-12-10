@@ -5,6 +5,7 @@ import SwiftUI
 import UIKit
 
 struct SettingsHubScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(NodeAppModel.self) private var appModel
     @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(GatewayConnectionController.self) private var gatewayController
@@ -29,9 +30,10 @@ struct SettingsHubScreen: View {
                 .background(SidebarNavigationMarginAnchor())
                 .navigationDestination(for: SettingsRoute.self) { route in
                     self.destination(route)
+                        .toolbarColorScheme(self.colorScheme, for: .navigationBar)
                 }
+                .toolbarColorScheme(self.colorScheme, for: .navigationBar)
         }
-        .preferredColorScheme(self.appearanceModel.preference.colorScheme)
         .tint(.primary)
         .sheet(isPresented: self.$showApprovalNotificationSettings) {
             DashboardPageScreen(
@@ -187,6 +189,7 @@ struct SettingsHubScreen: View {
         if let memo = self.appModel.settingsAccountDiskMemo, memo.request == request { return memo.profile }
         // When connected, a missing viewer is not evidence that the last signed-in user is still here.
         guard !request.isConnected || request.profileID != nil else { return nil }
+        guard self.appModel.hasPreparedClientDatabases else { return nil }
         let profile: SettingsAccount.Profile? = self.appModel.sidebarCredentialBinding.flatMap { binding in
             try? self.appModel.makeChatOfflineStore()?.settingsProfile(binding: binding, profileID: request.profileID)
         }
@@ -211,8 +214,9 @@ struct SettingsHubScreen: View {
         if let current = profile, current.id == known?.id, current.avatarRevision == known?.avatarRevision {
             profile?.avatar = known?.avatar
         }
+        let store = await self.appModel.prepareChatOfflineStore()
+        guard !Task.isCancelled, request == self.accountRequest else { return }
         let binding = self.appModel.sidebarCredentialBinding
-        let store = self.appModel.makeChatOfflineStore()
         self.appModel.liveSettingsAccount = SettingsAccount(request: request, profile: profile)
         SettingsAccount.remember(answer, gatewayID: request.gatewayID)
         if let binding, profile != known || profile == nil {
@@ -468,13 +472,13 @@ struct EmbeddedDashboardContent: View {
             storedOperatorToken: storedOperatorToken,
             authorizationRevision: authorization?.revision)
         Group {
-            if let httpErrorStatus = self.embedCompatibility?.httpErrorStatus {
-                self.httpErrorView(statusCode: httpErrorStatus)
+            if let loadError = self.embedCompatibility?.loadError {
+                self.loadErrorView(loadError)
             } else {
                 VStack(spacing: 0) {
                     self.gatewayUpgradeBanner
                     self.ingressSignInGuidance
-                    if let authorization {
+                    if let authorization, authorization.requiresForegroundSignIn {
                         if let cookie = authorization.dashboardCookie(self.url) {
                             if self.failedAccessBoundaryIdentity == webContentIdentity {
                                 self.accessUnavailable
@@ -491,10 +495,17 @@ struct EmbeddedDashboardContent: View {
                             self.accessUnavailable
                         }
                     } else {
-                        self.dashboardWebView(
-                            accessCookie: nil,
-                            authorization: nil,
-                            webContentIdentity: webContentIdentity)
+                        if self.failedAccessBoundaryIdentity == webContentIdentity {
+                            self.accessUnavailable
+                        } else {
+                            self.dashboardWebView(
+                                accessCookie: nil,
+                                authorization: authorization,
+                                webContentIdentity: webContentIdentity,
+                                onAccessCookieBoundaryFailure: {
+                                    self.failedAccessBoundaryIdentity = webContentIdentity
+                                })
+                        }
                     }
                 }
             }
@@ -549,6 +560,7 @@ struct EmbeddedDashboardContent: View {
             basicProxyCredentialProvider: {
                 AuthenticatedControlUI.basicProxyCredential(config: config)
             },
+            basicProxyDestination: config?.ingressAuthorization?.basicLogin?.destination,
             deviceSettingsBridge: self.bridge,
             usesNativeEmbed: true,
             embedCompatibility: self.embedCompatibility,
@@ -558,6 +570,14 @@ struct EmbeddedDashboardContent: View {
             onAccessCookieBoundaryFailure: onAccessCookieBoundaryFailure)
             .id(webContentIdentity)
             .accessibilityIdentifier("SettingsHub.Dashboard")
+            .toolbar {
+                if accessCookie != nil, let openGateway, self.embedCompatibility?.needsNativeSignInUpgrade != true {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: openGateway) { Image(systemName: "gearshape") }
+                            .accessibilityLabel("Open Gateway settings")
+                    }
+                }
+            }
     }
 
     private var accessUnavailable: some View {
@@ -577,7 +597,9 @@ struct EmbeddedDashboardContent: View {
     }
 
     @ViewBuilder private var ingressSignInGuidance: some View {
-        if self.config?.ingressAuthorization != nil {
+        if self.config?.ingressAuthorization?.requiresForegroundSignIn == true,
+           self.embedCompatibility?.needsNativeSignInUpgrade == true
+        {
             VStack(alignment: .leading, spacing: 8) {
                 Text(
                     "This page requires a Gateway web app that supports native app sign-in. " +
@@ -599,20 +621,19 @@ struct EmbeddedDashboardContent: View {
         }
     }
 
-    /// Replaces the web view so a Gateway error body never renders raw or reads as an outdated Dashboard;
-    /// Reload recreates the web view for a fresh load.
-    private func httpErrorView(statusCode: Int) -> some View {
-        let message = String(
-            format: String(localized: "The Gateway returned HTTP %ld (%@)."),
-            statusCode,
-            HTTPURLResponse.localizedString(forStatusCode: statusCode).capitalized)
-        return VStack(spacing: 12) {
+    private func loadErrorView(_ error: DashboardEmbedCompatibility.LoadError) -> some View {
+        VStack(spacing: 12) {
             Text("Web app unavailable")
                 .font(OpenClawType.subheadSemiBold)
-            Text(message)
-                .font(OpenClawType.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            if case let .http(statusCode) = error {
+                Text(String(
+                    format: String(localized: "The Gateway returned HTTP %ld (%@)."),
+                    statusCode,
+                    HTTPURLResponse.localizedString(forStatusCode: statusCode).capitalized))
+                    .font(OpenClawType.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             Button {
                 self.embedCompatibility?.reload()
             } label: {

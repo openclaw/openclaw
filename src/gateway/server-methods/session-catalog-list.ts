@@ -280,13 +280,17 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       let requestEntries: ReturnType<typeof createSessionCatalogRequestEntrySnapshot> | undefined;
       const finishPlanning = diagnostics?.startSync("planning");
       try {
-        requestEntries = selected.some((provider) => provider.audience !== "session-viewers")
-          ? createSessionCatalogRequestEntrySnapshot({
-              cfg: config,
-              fallbackAgentId: resolvedAgent.agentId,
-              projection,
-            })
-          : undefined;
+        const local = selected.filter((provider) => provider.audience !== "session-viewers");
+        const scopes = local.flatMap((provider) => provider.sessionEntryScope ?? []);
+        requestEntries =
+          local.length > 0
+            ? createSessionCatalogRequestEntrySnapshot({
+                cfg: config,
+                fallbackAgentId: resolvedAgent.agentId,
+                projection,
+                scopes: scopes.length === local.length ? scopes : undefined,
+              })
+            : undefined;
         requestEntries?.freeze();
       } finally {
         finishPlanning?.();

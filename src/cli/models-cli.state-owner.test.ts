@@ -139,6 +139,24 @@ it("delegates paste-api-key to the live owner without local credential admission
   expectNoLocalAdmission();
 });
 
+it("prints the live owner's billing-route notices once beside its profile line", async () => {
+  const notice =
+    "Billing route changed for agents.entries.main.model.primary (agent main): openai/gpt via subscription/OAuth profile openai:account -> openai/gpt via metered API-key profile openai:manual.";
+  mocks.gateway.mockResolvedValueOnce({
+    provider: "openai",
+    profileId: "openai:manual",
+    billingRouteWarnings: [notice],
+  } as never);
+  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+  await runAuth("auth paste-api-key --provider openai");
+
+  // The Gateway logged the notice in its own process; this terminal shows it exactly once.
+  expect(error.mock.calls).toEqual([[notice]]);
+  expect(log.mock.calls).toEqual([["Auth profile: openai:manual (openai/api_key)"]]);
+});
+
 it.each([
   [["login", "--provider", "fixture", "--method", "device"], "writer"],
   [["login-github-copilot"], "writer"],

@@ -132,7 +132,7 @@ it("shows the read-access denial without diagnostics calls", async () => {
   await tick(3_000);
   await tick();
   expect(h.alert()?.textContent).toContain(
-    "Couldn’t view Gateway diagnostics. Ask an admin to grant read access.",
+    "This connection doesn’t have read access to Gateway diagnostics. Ask the person who manages your access to grant it.",
   );
   expect(h.request).not.toHaveBeenCalled();
 });

@@ -15,6 +15,7 @@ import { SqliteTranscriptMutationConflictError } from "./session-mutation-confli
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import {
   parseSessionPendingInputMessage,
+  projectSessionPendingInputCustody,
   pendingInputWithStoredProjection,
   resolvePendingInputRelocation,
   withPendingInputContextExclusion,
@@ -177,7 +178,7 @@ export function createSessionActorMemoryMessages(
           }
         }
         state.hot.pendingInputs = [...state.pendingInputs.values()].map(
-          ({ message_json: _message, ...value }) => value,
+          projectSessionPendingInputCustody,
         );
       }
       return { transcriptInputId: relocatedId ?? facts.transcriptInputId, consumedInputIds: ids };

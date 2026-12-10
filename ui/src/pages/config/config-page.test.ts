@@ -747,7 +747,7 @@ it.each([
       },
     });
     const { container } = mountConfigPage(context, { pageId });
-    const message = "These settings are managed by Gateway operators.";
+    const message = "These settings require Gateway admin access. Ask an admin for help.";
     if (managed) {
       await waitForSolid(() => expect(container.textContent).toContain(message));
     } else {

@@ -338,6 +338,12 @@ export function resolveUpdateStatusCheckBanner(error: unknown): ApplicationStatu
   };
 }
 
+export function resolveKnownUpdateGuidance(reason: string | null): string | undefined {
+  return reason && Object.hasOwn(UPDATE_FAILURE_REASON_KEYS, reason)
+    ? t(UPDATE_FAILURE_REASON_KEYS[reason]!)
+    : undefined;
+}
+
 export function resolveUpdateStatusBanner(params: {
   status?: string;
   reason?: string;
@@ -345,10 +351,7 @@ export function resolveUpdateStatusBanner(params: {
 }): ApplicationStatusBanner {
   const status = (params.status ?? "error").trim() || "error";
   const reason = (params.reason ?? "unexpected-error").trim() || "unexpected-error";
-  const guidanceKey = Object.hasOwn(UPDATE_FAILURE_REASON_KEYS, reason)
-    ? UPDATE_FAILURE_REASON_KEYS[reason]
-    : undefined;
-  const guidance = t(guidanceKey ?? "updates.failureReasons.default");
+  const guidance = resolveKnownUpdateGuidance(reason) ?? t("updates.failureReasons.default");
   const cause = params.cause;
   return {
     tone: status === "skipped" ? "warn" : "danger",

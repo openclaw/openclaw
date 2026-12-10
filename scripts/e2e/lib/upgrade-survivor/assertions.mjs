@@ -288,6 +288,16 @@ async function seedLegacyCronScheduledAuthority(stateDir, packageRoot) {
       },
       payload: { kind: "agentTurn", message: "mismatch", toolsAllow: ["write"] },
     },
+    {
+      ...base,
+      id: "cron-paused-one-shot",
+      name: "Paused one-shot reminder",
+      enabled: false,
+      deleteAfterRun: false,
+      schedule: { kind: "at", at: "2026-07-02T10:00:00.000Z" },
+      payload: { kind: "agentTurn", message: "paused reminder" },
+      state: {},
+    },
   ];
   if (!usesCronOwnerAtBaseline(requireEnv("OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION"))) {
     for (const job of jobs) {
@@ -1024,7 +1034,7 @@ function assertCronScheduledAuthorityMigrated(stateDir, stage) {
     assert(fs.existsSync(databasePath), "legacy cron authority fixture missing before update");
     readDatabase(databasePath, (db) => {
       const rows = db.prepare("SELECT job_json FROM cron_jobs WHERE job_id LIKE 'cron-%'").all();
-      assert(rows.length === 5, "baseline cron authority fixture row count changed");
+      assert(rows.length === 6, "baseline cron authority fixture row count changed");
       assert(
         rows.every((row) => JSON.parse(row.job_json).scheduledToolPolicy === undefined),
         "baseline unexpectedly authored current scheduled authority provenance",
@@ -1042,7 +1052,12 @@ function assertCronScheduledAuthorityMigrated(stateDir, stage) {
         return [row.job_id, JSON.parse(row.job_json)];
       }),
     );
-    assert(jobs.size === 5, `cron authority fixture row count changed: ${jobs.size}`);
+    assert(jobs.size === 6, `cron authority fixture row count changed: ${jobs.size}`);
+    const paused = jobs.get("cron-paused-one-shot");
+    assert(paused?.enabled === false, "paused one-shot was enabled during update");
+    assert(paused?.deleteAfterRun === false, "paused one-shot retention changed during update");
+    assertStrict.deepEqual(paused?.schedule, { kind: "at", at: "2026-07-02T10:00:00.000Z" });
+    assertStrict.deepEqual(paused?.payload, { kind: "agentTurn", message: "paused reminder" });
     const persistedOwner = usesCronOwnerAtBaseline(
       requireEnv("OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION"),
     );
@@ -1069,6 +1084,7 @@ function assertCronScheduledAuthorityMigrated(stateDir, stage) {
       "cron-ownerless-cap",
       "cron-owner-session",
       "cron-agent-mismatch",
+      "cron-paused-one-shot",
     ]) {
       assert(
         jobs.get(id)?.scheduledToolPolicy === undefined,

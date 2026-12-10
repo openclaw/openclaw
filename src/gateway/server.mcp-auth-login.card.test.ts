@@ -91,6 +91,11 @@ describe("MCP sign-in from a chat card", () => {
     }
     const frames = collectSessionRowFrames(observer);
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    const sessionMessage = onceMessage(
+      observer,
+      (event) => event.event === "session.message",
+      signal,
+    );
     const [final, response] = await Promise.all([
       onceMessage(
         owner,
@@ -98,6 +103,7 @@ describe("MCP sign-in from a chat card", () => {
         signal,
       ),
       callback(card.state),
+      sessionMessage,
     ]);
     expect(response.status).toBe(200);
     expect(tokenAtDispatch).toBe("fixture-access");

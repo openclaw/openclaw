@@ -110,13 +110,15 @@ export function projectChatTranscript(
   const expandedAssistantMessages = transcript.expandedAssistantMessages;
   const recovery = projectTranscriptRecovery(expandedAssistantMessages, actionProps);
   const subagents = projectSubagentStatus(actionProps, searchFiltering);
-  const waitingForBackgroundProcess =
-    activeSession?.waitingForBackgroundProcess === true &&
+  const yieldWaitReasons =
+    activeSession &&
     !activeSession.archived &&
     !activeSession.hasActiveRun &&
     !props.runActive &&
     !props.runWorking &&
-    !searchFiltering;
+    !searchFiltering
+      ? activeSession.yieldWaitReasons
+      : undefined;
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -278,7 +280,7 @@ export function projectChatTranscript(
     transcriptItems.length === 0 &&
     !props.loading &&
     !subagents.wait &&
-    !waitingForBackgroundProcess &&
+    !yieldWaitReasons?.length &&
     !hasTypingActors &&
     !realtimeConversation.hasEntries() &&
     (!props.historyPagination?.hasMore || search.open);
@@ -553,11 +555,14 @@ export function projectChatTranscript(
       options: streamGroupOptions,
     });
   }
-  if (waitingForBackgroundProcess) {
+  if (yieldWaitReasons?.includes("background-command")) {
     appendContent("waiting-background-process", {
       kind: "status",
       label: t("sessionsView.waitingForBackgroundProcess"),
     });
+  }
+  if (yieldWaitReasons?.includes("message")) {
+    appendContent("waiting-message", { kind: "status", label: t("chat.waitingForMessage") });
   }
   if (props.typingActors?.length) {
     appendContent("presence:typing", {

@@ -14,6 +14,7 @@ import {
 import { readPresenceEntries } from "../../app/user-profile.ts";
 import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annotation-event.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
+import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
 import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/activity.js";
@@ -68,6 +69,7 @@ import { publishChatWorkContext } from "./chat-work-context.ts";
 import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 import { dismissConfirmedActionPopovers } from "./components/chat-message-confirmation-view.tsx";
+import { stageChatSelectionComment } from "./components/chat-selection-attachment.ts";
 import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts";
 import {
   getTranscriptState,
@@ -205,6 +207,17 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatInputOwnerForContext(this.context).claim(this.inputRegion);
     this.onFocusPane?.(this.paneId);
   };
+
+  stageSelectionComment(annotation: ChatSelectionAnnotation): boolean {
+    const state = this.state;
+    return Boolean(
+      state &&
+      stageChatSelectionComment(
+        { ...annotation, destinationSessionKey: state.sessionKey },
+        this.chatState.attachmentInputProps(state),
+      ),
+    );
+  }
 
   /** Receives one complete browser annotation without mixing generated context into the user's draft. */
   protected receiveBrowserAnnotation(event: Event): void {

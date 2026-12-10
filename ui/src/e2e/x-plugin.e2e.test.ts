@@ -162,7 +162,9 @@ suite.define(() => {
         });
         await expect
           .poll(() => surface.getByRole("alert").textContent())
-          .toContain("The X API budget is spent. Paid lookups can resume at ");
+          .toMatch(
+            /^This lookup would exceed the X API budget\. Select Refresh after .+ to check the budget\.$/,
+          );
 
         const added = snapshot();
         added.entries.push({

@@ -488,6 +488,8 @@ describe("agent harness host capability", () => {
   });
 
   it("closes prepared mutable-file approval revalidators with the admitted run", async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-host-binding-"));
     try {
       fs.writeFileSync(path.join(cwd, "script.sh"), "#!/bin/sh\necho approved\n");

@@ -281,6 +281,7 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   permissionChange?: {
     readonly owner: object;
     readonly baseExecOverrides: Readonly<NonNullable<RunEmbeddedAgentParams["execOverrides"]>>;
+    readonly fullAccessConsentSessionId?: string;
     readonly notice?: string;
     request: (
       mode: NonNullable<RunEmbeddedAgentParams["permissionMode"]> | null,

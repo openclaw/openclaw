@@ -110,7 +110,7 @@ export function createWorkerTaskHost(
           stackSizeMb: limits?.stackSizeMb,
         };
       }
-      // Lean: the first slot of a core kind is a logical endpoint of the shared host.
+      // Lean: every lane of a core kind is a logical endpoint of the shared host.
       if (!owner.nativeResource && claimsSharedHostSlot(url)) {
         const hosted = createHostedWorker(url, workerOptions, {
           ready: owner.retainedTransport === true,
@@ -218,7 +218,6 @@ export function createWorkerTaskHost(
     workerStarted(worker, pool, cap, options, policyOwner) {
       if (isHostedWorkerEndpoint(worker)) {
         // The physical host owns admission tracking and the worker census entry.
-        worker.pool = pool;
         return;
       }
       // Read-only connections also retain admission references until their worker exits.

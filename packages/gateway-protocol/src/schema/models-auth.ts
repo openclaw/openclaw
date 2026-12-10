@@ -33,6 +33,8 @@ export const ModelsAuthSetApiKeyResultSchema = closedObject({
   provider: NonEmptyString,
   profileId: NonEmptyString,
   warning: Type.Optional(Type.String()),
+  /** Billing-route moves this save caused; the save itself succeeded. */
+  billingRouteWarnings: Type.Optional(Type.Array(Type.String())),
 });
 
 /** Removes saved model-provider credentials from one agent; `revoke` first revokes one OAuth grant. */

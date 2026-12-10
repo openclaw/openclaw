@@ -18,7 +18,7 @@ import {
 } from "./session-row-prepared-read.js";
 import * as records from "./session-row-projection-record.js";
 import {
-  resolveStoredSessionKeyForAgentStore,
+  resolveIncognitoSessionStoreKey,
   selectStoredSessionLineage,
 } from "./session-store-key.js";
 import type { SessionChildLink } from "./session-utils-core.js";
@@ -296,13 +296,7 @@ export function createSessionRowAncestorReads(owner: {
                   targets.flatMap((query, index) => {
                     if (
                       !options?.selection &&
-                      isIncognitoSessionKey(
-                        resolveStoredSessionKeyForAgentStore({
-                          cfg: owner.state().cfg,
-                          sessionKey: query.key,
-                          agentId: query.agentId,
-                        }),
-                      )
+                      resolveIncognitoSessionStoreKey(owner.state().cfg, query.agentId, query.key)
                     ) {
                       return [];
                     }

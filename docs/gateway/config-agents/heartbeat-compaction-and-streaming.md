@@ -67,6 +67,7 @@ inherited credentials and `agents.defaults.sessionStore.agentId` for retired
     defaults: {
       compaction: {
         enabled: true, // compact before a request that would not fit (default: true)
+        idle: false, // summarize idle large sessions while warm, apply on a cold return (default: false)
         keepRecentTokens: 20000,
         timeoutSeconds: 180,
         postIndexSync: "async", // off | async | await
@@ -86,6 +87,7 @@ inherited credentials and `agents.defaults.sessionStore.agentId` for retired
 Compaction replaces older history with one checkpoint that has fixed sections, a stated budget, and the user's own messages quoted verbatim. It runs on the session's own model. See [Compaction](/concepts/compaction).
 
 - `enabled`: when `false`, disables compaction before model requests. Overflow-recovery compaction and manual `/compact` remain available. Default: `true`.
+- `idle`: when `true`, keep-warm precomputes a summary while an idle session's prompt cache is still warm, and the session compacts with it only if it returns after the cache expired. It applies to sessions of at least 150,000 prompt tokens, after two keep-warm prewarms. `promptCacheKeepWarm: false`, `enabled: false` or a context engine that owns compaction turn it off; turning `idle` off discards a summary already held. Idle compaction skips the pre-compaction memory flush. In the Control UI: **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**. Default: `false`. See [Idle summary](/reference/prompt-caching#idle-summary).
 - `keepRecentTokens`: how much of the most recent conversation stays verbatim after the checkpoint. Default: `20000`.
 - `timeoutSeconds`: how long a built-in compaction model request may go without progress. Each request start and each streamed output token refreshes the window, so a slow request that keeps streaming finishes while a silent one is aborted after one window. The complete compaction stops after 10 windows even if it keeps streaming. Plugin-owned compaction keeps one window unless the engine explicitly declares `"onProgress"` in `info.acceptedHostParams` and reports progress through the supplied callback. Default: `180`.
 - `postIndexSync`: post-compaction session-memory reindex mode. Default: `"async"`. Use `"await"` for strongest freshness, `"async"` for lower compaction latency, or `"off"` only when session-memory sync is handled elsewhere.

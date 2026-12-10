@@ -212,6 +212,57 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
     expect(taskAction("/End", "/Run")).toBe(false);
   });
 
+  test("cancels the captured supervisor before a forced child stop can restart it", async ({
+    env,
+    stdout,
+  }) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const alive = new Set([4242, 5151, 6262]);
+    let restarted = false;
+    readGatewayOwnerLease.mockImplementation(() => (alive.has(4242) ? GATEWAY_OWNER : undefined));
+    spawnSync.mockImplementation((exe, args) => {
+      if (args?.includes("-EncodedCommand")) {
+        if (taskAction("/End")) {
+          alive.delete(4242);
+          alive.delete(5151);
+        }
+        return scheduledTaskProbeResult(alive.has(5151) ? 4 : 3);
+      }
+      if (exe.endsWith("taskkill.exe")) {
+        const pid = Number(args?.[args.indexOf("/PID") + 1]);
+        if (pid === 4242 && alive.has(5151)) {
+          restarted = true;
+        }
+        alive.delete(pid);
+        if (pid === 5151) {
+          alive.delete(4242);
+        }
+        return spawnSyncResult("");
+      }
+      if (exe.endsWith("tasklist.exe")) {
+        const pid = Number(args?.[1]?.split(" ").at(-1));
+        return spawnSyncResult(alive.has(pid) ? processList(pid) : "No tasks");
+      }
+      return jsonResult([
+        {
+          ProcessId: 4242,
+          CommandLine: `${INSTALLED_GATEWAY_COMMAND_LINE} ${formatWindowsTaskSupervisorChildArgument(305419896)}`,
+        },
+        {
+          ProcessId: 5151,
+          CommandLine: `${INSTALLED_GATEWAY_COMMAND_LINE} --task-supervisor`,
+        },
+        { ProcessId: 6262, CommandLine: '"node.exe" "unrelated.js"' },
+      ]);
+    });
+
+    await stopScheduledTask({ env, stdout });
+
+    expect(restarted).toBe(false);
+    expect([...alive]).toEqual([6262]);
+    expect(taskAction("/End", "/Run")).toBe(false);
+  });
+
   test("preserves a reused legacy PID before native task termination", async ({ env, stdout }) => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     mockLingeringGatewayListener(4242);

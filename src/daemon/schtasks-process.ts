@@ -131,11 +131,13 @@ async function resolveScheduledTaskGatewayOwnership(
     pids.splice(0, pids.length, stalled.pid);
   }
   if (owner && pids.length > 0) {
-    pids.push(
-      ...(
-        await resolveLegacyScheduledTaskOwnedGatewayPids(env, command, port, context?.probeHosts)
-      ).filter((pid) => pid !== owner.pid),
+    const captured = await resolveLegacyScheduledTaskOwnedGatewayPids(
+      env,
+      command,
+      port,
+      context?.probeHosts,
     );
+    pids.splice(0, pids.length, ...new Set([...captured, ...pids]));
   }
   const starts = new Map<number, number | null>();
   const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
@@ -244,21 +246,21 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
   }
   const snapshot = readWindowsProcessSnapshot();
   if (process.platform === "win32" && snapshot) {
-    // Before a Gateway exists, capture its exact supervisor, which can outlive /End.
-    const gatewayPid = findInstalledGatewayChildPid(snapshot, port, installedArguments);
-    if (gatewayPid) {
-      // Capture only this snapshot; later discovery could adopt a replacement.
-      const children = snapshot
-        .filter((entry) => getSnapshotProcessId(entry) !== gatewayPid)
-        .flatMap((row) => findInstalledGatewayChildPid([row], port, installedArguments) ?? []);
-      return [gatewayPid, ...children];
-    }
+    // Cancel the captured supervisor before its child so an intentional stop cannot restart it.
     const supervisorPid = findInstalledProcessPid(
       snapshot,
       port,
       [...installedArguments, WINDOWS_TASK_SUPERVISOR_FLAG],
       () => true,
     );
+    const gatewayPid = findInstalledGatewayChildPid(snapshot, port, installedArguments);
+    if (gatewayPid) {
+      // Capture only this snapshot; later discovery could adopt a replacement.
+      const children = snapshot
+        .filter((entry) => getSnapshotProcessId(entry) !== gatewayPid)
+        .flatMap((row) => findInstalledGatewayChildPid([row], port, installedArguments) ?? []);
+      return [...(supervisorPid ? [supervisorPid] : []), gatewayPid, ...children];
+    }
     if (supervisorPid) {
       return [supervisorPid];
     }

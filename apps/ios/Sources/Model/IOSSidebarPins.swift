@@ -116,9 +116,9 @@ extension NodeAppModel {
         else { return nil }
         if let config, config.token != credentials.token || config.password != credentials.password { return nil }
         let ingress = config?.ingressAuthorization
-        if GatewaySettingsStore.loadGatewayRegistry().entries.contains(where: {
+        if ingress == nil, GatewaySettingsStore.loadGatewayRegistry().entries.contains(where: {
             GatewayStableIdentifier.matches($0.stableID, gatewayID) && $0.accessOrigin != nil
-        }), ingress == nil { return nil }
+        }) { return nil }
         if let ingress, !ingress.isCurrent() { return nil }
         let profile = config?.nodeOptions.deviceIdentityProfile ?? .primary
         let owner = config?.nodeOptions.deviceAuthGatewayID ?? GatewaySettingsStore.authenticationOwnerID(
@@ -134,7 +134,7 @@ extension NodeAppModel {
                   fallbackAllowed: true),
               let input = try? JSONEncoder().encode([
                   "ios-sidebar-pairing-v1", gatewayID, auth.deviceID, credentials.token, credentials.password,
-                  ingress?.principal.fingerprint,
+                  ingress?.principal?.fingerprint,
               ]) else { return nil }
         // Use the issued device token as the HMAC key; the cache does not contain a password verifier.
         let key = SymmetricKey(data: Data(auth.entry.token.utf8))
@@ -149,7 +149,7 @@ extension NodeAppModel {
         guard let agentID = self.chatDeliveryAgentId,
               !self.isOperatorGatewayConnected || self.sidebarProfileID != nil,
               let binding = self.sidebarCredentialBinding,
-              let store = self.makeChatOfflineStore(),
+              let store = await self.prepareChatOfflineStore(),
               let cached = await store.loadSidebarSessions(
                   agentID: agentID, credentialBinding: binding, profileID: self.sidebarProfileID),
               !Task.isCancelled, self.operatorAuthorityGeneration == generation,
@@ -165,8 +165,9 @@ extension NodeAppModel {
         pins: IOSSidebarPins,
         owner: IOSSidebarOwner) async
     {
-        guard self.sidebarOwner == owner, self.sidebarProfileID == owner.profileID,
-              let binding = self.sidebarCredentialBinding, let store = self.makeChatOfflineStore() else { return }
+        guard let store = await self.prepareChatOfflineStore(),
+              self.sidebarOwner == owner, self.sidebarProfileID == owner.profileID,
+              let binding = self.sidebarCredentialBinding else { return }
         let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
             profileID: owner.profileID, credentialBinding: binding, pinKeys: pins.orderedKeys)
         if let rows {

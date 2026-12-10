@@ -614,6 +614,25 @@ it("windows a large catalog while keeping keyboard choices and accessible positi
         ?.getAttribute("data-chat-model-option"),
     ).toBe("example/model-0"),
   );
+  search.value = "Mode";
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  const viewport = container.querySelector<HTMLElement>("[data-chat-model-window]")!;
+  viewport.scrollTop = 800;
+  await vi.waitFor(() =>
+    expect(option("example/model-0").getBoundingClientRect().bottom).toBeLessThan(
+      viewport.getBoundingClientRect().top,
+    ),
+  );
+  search.value = "Model";
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  await vi.waitFor(() => {
+    const bounds = option("example/model-0").getBoundingClientRect();
+    const clip = viewport.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(clip.top);
+    expect(bounds.bottom).toBeLessThanOrEqual(clip.bottom);
+  });
   search.value = "Model 0999";
   search.dispatchEvent(new InputEvent("input", { bubbles: true }));
   flush();

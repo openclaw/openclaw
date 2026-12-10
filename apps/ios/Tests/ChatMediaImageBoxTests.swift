@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OpenClawKit
 import SwiftUI
 import Testing
@@ -245,6 +246,112 @@ struct ChatMediaImageBoxTests {
         viewer.showPage(59)
         try await waitForThumbnail(57)
         #expect(viewer.chrome.strip[3] == nil)
+    }
+
+    @Test func `returning to a discarded page reuses its completed image`() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 2048, height: 1536), format: format).pngData { _ in }
+        let items = (0..<4).map {
+            ChatImageViewerItem(artifactId: "revisit-\($0)", label: "Photo", title: nil, pixelSize: nil)
+        }
+        let counter = Counter()
+        let viewer = try ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: #require(UIImage(data: Self.png)),
+            usesReducedThumbnails: true,
+            load: { id in
+                if id == items[0].artifactId { counter.loads += 1 }
+                return .data(.init(data: data, mimeType: "image/png"))
+            })
+        viewer.loadViewIfNeeded()
+        #expect(viewer.chrome.shareImage == nil)
+        let firstImage = try await Self.loadedImage(in: viewer)
+        let firstPage = try #require(viewer.pager.viewControllers?.first)
+        viewer.showPage(1)
+        _ = try await Self.loadedImage(in: viewer)
+        viewer.showPage(0)
+        #expect(viewer.chrome.shareImage === firstImage)
+        #expect(counter.loads == 1)
+        viewer.showPage(3)
+        _ = try await Self.loadedImage(in: viewer)
+
+        let otherCounter = Counter()
+        let other = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: nil,
+            usesReducedThumbnails: true,
+            load: { id in
+                if id == items[0].artifactId { otherCounter.loads += 1 }
+                return .data(.init(data: Self.png, mimeType: "image/png"))
+            })
+        other.loadViewIfNeeded()
+        let otherImage = try await Self.loadedImage(in: other)
+        other.showPage(3)
+        _ = try await Self.loadedImage(in: other)
+        viewer.showPage(0)
+        let returnedImage = try await Self.loadedImage(in: viewer)
+        print("Viewer revisit: page 0 loads=\(counter.loads), restoredBitmap=\(returnedImage === firstImage)")
+        #expect(viewer.pager.viewControllers?.first !== firstPage)
+        #expect(counter.loads == 1)
+        #expect(returnedImage === firstImage)
+        #expect(returnedImage.cgImage?.width == 2048)
+        other.showPage(0)
+        #expect(try await Self.loadedImage(in: other) === otherImage)
+        #expect(otherCounter.loads == 1)
+        #expect(otherImage.cgImage?.width == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func `discarded images reload after memory pressure or above the budget`(oversized: Bool) async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = oversized ? CGSize(width: 4096, height: 3072) : CGSize(width: 64, height: 48)
+        let data = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+            UIColor(red: 0.25, green: 0.5, blue: 0.75, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let items = (0..<4).map {
+            ChatImageViewerItem(artifactId: "eviction-\($0)", label: "Photo", title: nil, pixelSize: nil)
+        }
+        let counter = Counter()
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: nil,
+            usesReducedThumbnails: true,
+            load: { id in
+                if id == items[0].artifactId { counter.loads += 1 }
+                return .data(.init(data: data, mimeType: "image/png"))
+            })
+        viewer.loadViewIfNeeded()
+        let firstImage = try await Self.loadedImage(in: viewer)
+        let bitmap = try #require(firstImage.cgImage)
+        let decodedBytes = bitmap.bytesPerRow * bitmap.height
+        #expect((decodedBytes > 32 * 1024 * 1024) == oversized)
+        viewer.showPage(3)
+        _ = try await Self.loadedImage(in: viewer)
+        if !oversized { viewer.didReceiveMemoryWarning() }
+        viewer.showPage(0)
+        let returnedImage = try await Self.loadedImage(in: viewer)
+        print("Viewer discard: oversized=\(oversized), decodedBytes=\(decodedBytes), loads=\(counter.loads)")
+        #expect(counter.loads == 2)
+        #expect(returnedImage !== firstImage)
+        #expect(returnedImage.size == firstImage.size)
+    }
+
+    private static func loadedImage(in viewer: ChatImageViewerController) async throws -> UIImage {
+        if let image = viewer.chrome.shareImage { return image }
+        await withCheckedContinuation { continuation in
+            withObservationTracking {
+                _ = viewer.chrome.shareImage
+            } onChange: {
+                continuation.resume()
+            }
+        }
+        return try #require(viewer.chrome.shareImage)
     }
 
     @Test func `the row's selection follows a tap and a swipe`() throws {

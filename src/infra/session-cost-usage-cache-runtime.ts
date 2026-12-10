@@ -11,9 +11,11 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { isAbortError } from "./abort-signal.js";
 import { observeAgentRunActivity } from "./agent-run-activity.js";
 import { formatErrorMessage } from "./errors.js";
+import { LruCache } from "./lru-cache.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import { isSessionCostUsageRefreshRunning } from "./session-cost-usage-cache.sqlite.js";
+import { isUsageCostMemoryFailure } from "./session-cost-usage-expressions.js";
 import { isSessionActorUsageRefreshRunning } from "./session-cost-usage-memory.js";
 import {
   compactUsageOverviewFamilies,
@@ -47,6 +49,7 @@ const USAGE_COST_PUBLICATION_QUIET_MS = 30_000;
 const USAGE_COST_PUBLICATION_MAX_WAIT_MS = 5 * 60_000;
 const USAGE_COST_REFRESH_BATCH_SIZE = 50;
 const USAGE_COST_REFRESH_RETRY_MAX_MS = 5_000;
+const USAGE_COST_MEMORY_RETRY_MS = 5 * 60_000;
 // Reports wait this long for the refreshes they request; it stays inside the 15-second
 // usage request budget so a slow refresh still returns the report.
 const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
@@ -84,6 +87,15 @@ type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" 
 
 // Only active queues retain their scope; one owner cannot adopt another owner's work.
 const usageCostRefreshes = new Map<AbortSignal | undefined, Map<string, UsageCostRefreshState>>();
+const usageCostMemoryFailures = new LruCache<number>(256);
+
+function memoryFailureKey(
+  databasePath: string,
+  { agentId, storePath }: Pick<UsageCostRefreshRequest, "agentId" | "storePath">,
+  file?: string,
+): string {
+  return JSON.stringify([databasePath, normalizeAgentId(agentId), storePath, file]);
+}
 
 function isUsageCostRefreshQueued(databasePath: string): boolean {
   return usageCostRefreshes.get(getAsyncWorkSignal())?.has(databasePath) === true;
@@ -265,7 +277,7 @@ export async function runUsageReportAfterRefresh<
   const deadline = monotonicNow() + USAGE_REPORT_REFRESH_WAIT_MS;
   const remaining = () => Math.max(0, deadline - monotonicNow());
   const request = (result: T) =>
-    requestCostUsageCacheRefresh({
+    enqueueUsageCostCacheRefresh({
       config: params.config,
       agentId: params.agentId,
       storePath: prepared.location.storePath,
@@ -280,7 +292,9 @@ export async function runUsageReportAfterRefresh<
   if (first.staleSessionFiles.length === 0 && first.invalidRows.length === 0) {
     return first;
   }
-  request(first);
+  if (!request(first)) {
+    return first;
+  }
   await flushPendingUsageCostRefresh(prepared, first.staleSessionFiles, remaining());
   const second = await run();
   if (second.staleSessionFiles.length > 0 || second.invalidRows.length > 0) {
@@ -354,9 +368,10 @@ export async function loadCapturedSessionCostSummariesFromCache(
     throw new Error("Usage worker returned an invalid session summary");
   }
   const { cacheStatus, staleSessionFiles } = result;
-  const refreshRequested = params.requestRefresh !== false && staleSessionFiles.length > 0;
-  if (refreshRequested) {
-    requestCostUsageCacheRefresh({
+  const refreshRequested =
+    params.requestRefresh !== false &&
+    staleSessionFiles.length > 0 &&
+    enqueueUsageCostCacheRefresh({
       config: params.config,
       agentId: params.agentId,
       storePath,
@@ -366,7 +381,6 @@ export async function loadCapturedSessionCostSummariesFromCache(
       env: prepared.location.env,
       sessionActor: prepared.sessionActor,
     });
-  }
   if (
     staleSessionFiles.length > 0 &&
     (refreshRequested ||
@@ -432,9 +446,9 @@ export async function loadSessionUsageOverviewFromCache(params: {
     throw new Error("Usage worker returned an invalid overview");
   }
   const { batch, ...status } = result;
-  const refreshing = status.staleSessionFiles.length > 0 || status.invalidRows.length > 0;
-  if (refreshing) {
-    requestCostUsageCacheRefresh({
+  const refreshing =
+    (status.staleSessionFiles.length > 0 || status.invalidRows.length > 0) &&
+    enqueueUsageCostCacheRefresh({
       config: params.config,
       agentId: params.agentId,
       storePath: prepared.location.storePath,
@@ -443,6 +457,7 @@ export async function loadSessionUsageOverviewFromCache(params: {
       sessionFiles: status.staleSessionFiles,
       rebuildRows: status.invalidRows,
     });
+  if (refreshing) {
     status.cacheStatus.status = "refreshing";
   }
   return { ...status, usage: { kind: "packed", batch, refreshing } };
@@ -528,9 +543,13 @@ export async function loadUsageLatencyFromCache(params: {
 }
 
 export function requestCostUsageCacheRefresh(params: UsageCostRefreshRequest): void {
+  enqueueUsageCostCacheRefresh(params);
+}
+
+function enqueueUsageCostCacheRefresh(params: UsageCostRefreshRequest): boolean {
   const scopeSignal = getAsyncWorkSignal();
   if (scopeSignal?.aborted) {
-    return;
+    return false;
   }
   const databasePath =
     params.sessionActor?.path ??
@@ -539,13 +558,29 @@ export function requestCostUsageCacheRefresh(params: UsageCostRefreshRequest): v
       path: params.databasePath,
       env: params.env,
     });
+  const now = monotonicNow();
+  const scopeKey = memoryFailureKey(databasePath, params);
+  if (
+    (usageCostMemoryFailures.peek(scopeKey) ?? 0) > now ||
+    (!params.sessionFiles && (usageCostMemoryFailures.peek(`${scopeKey}:discovery`) ?? 0) > now)
+  ) {
+    return false;
+  }
+  const ready = (file?: string) =>
+    (usageCostMemoryFailures.peek(memoryFailureKey(databasePath, params, file)) ?? 0) <= now;
+  const sessionFiles = params.sessionFiles?.filter(ready);
+  const rebuildRows = params.rebuildRows?.filter(({ key }) => ready(key));
+  if (sessionFiles?.length === 0 && !rebuildRows?.length) {
+    return false;
+  }
+  const request = { ...params, sessionFiles, rebuildRows };
   const queueKey = databasePath;
   const refreshes = usageCostRefreshes.get(scopeSignal) ?? new Map<string, UsageCostRefreshState>();
   const existing = refreshes.get(queueKey);
   if (existing) {
-    mergeUsageCostRefreshRequest(existing, params);
+    mergeUsageCostRefreshRequest(existing, request);
     existing.resume?.();
-    return;
+    return true;
   }
 
   const state: UsageCostRefreshState = {
@@ -566,11 +601,12 @@ export function requestCostUsageCacheRefresh(params: UsageCostRefreshRequest): v
     agentBusy: false,
     idleAt: monotonicNow(),
   };
-  mergeUsageCostRefreshRequest(state, params);
+  mergeUsageCostRefreshRequest(state, request);
   usageCostRefreshes.set(scopeSignal, refreshes);
   // Register the initial timer and every retry now, not after a timer fires.
   refreshes.set(queueKey, state);
   void trackAsyncWork(() => runQueuedUsageCostRefresh(state, refreshes, scopeSignal));
+  return true;
 }
 
 function mergeUsageCostRefreshRequest(
@@ -687,6 +723,7 @@ async function runQueuedUsageCostRefresh(
         continue;
       }
       let partialBatch = false;
+      const sessionFiles: string[] = [];
       try {
         // Publications queued before deletion leave discovery before acquiring storage.
         if (
@@ -702,7 +739,6 @@ async function runQueuedUsageCostRefresh(
           const priorityFiles = [...state.readingSessionFiles.keys()];
           const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
           partialBatch = !fullRefreshRequested;
-          const sessionFiles: string[] = [];
           if (fullRefreshRequested) {
             // Keep dirty publications explicit: discovery may leave them beyond its batch.
             for (const file of state.pendingSessionFiles.keys()) {
@@ -796,6 +832,35 @@ async function runQueuedUsageCostRefresh(
           return;
         }
         logger.warn(`background refresh failed: ${formatErrorMessage(error)}`, { error });
+        if (isUsageCostMemoryFailure(error)) {
+          const retryAfter = monotonicNow() + USAGE_COST_MEMORY_RETRY_MS;
+          const scopeKey = memoryFailureKey(state.databasePath, state);
+          // Discovery would select the same failing transcript again.
+          state.fullRefreshRequested = false;
+          if (!partialBatch) {
+            usageCostMemoryFailures.set(scopeKey, retryAfter);
+            for (const completion of state.readingSessionFiles.values()) {
+              completion.resolve();
+            }
+            state.readingSessionFiles.clear();
+            return;
+          }
+          usageCostMemoryFailures.set(`${scopeKey}:discovery`, retryAfter);
+          for (const file of sessionFiles) {
+            usageCostMemoryFailures.set(
+              memoryFailureKey(state.databasePath, state, file),
+              retryAfter,
+            );
+            state.pendingSessionFiles.delete(file);
+            state.pendingRebuildRows.delete(file);
+            state.dirtySessionFiles.delete(file);
+            // Readers recheck committed totals and can return an incomplete report.
+            state.readingSessionFiles.get(file)?.resolve();
+            state.readingSessionFiles.delete(file);
+          }
+          state.runningSessionFiles = new Set();
+          continue;
+        }
         if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
           return;
         }

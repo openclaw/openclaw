@@ -141,6 +141,11 @@ export const AgentDefaultsBaseSchema = z.strictObject({
     .strictObject({
       /** Enable embedded proactive auto-compaction. Default: true. */
       enabled: z.boolean().optional(),
+      /**
+       * Precompute a summary while an idle session's prompt cache is still warm and apply it
+       * only if the session returns after the cache expired. Default: false.
+       */
+      idle: z.boolean().optional(),
       /** Embedded OpenClaw keepRecentTokens budget used for cut-point selection. */
       keepRecentTokens: z.number().int().positive().optional(),
       /** Post-compaction session memory index sync mode. */
