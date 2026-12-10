@@ -72,17 +72,6 @@ const UI_CAPABILITY_BY_CONTRIBUTION = {
 
 const CONTRIBUTION_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const ACTIVATION_TIMEOUT_MS = 15_000;
-const MAX_GRANT_RECOVERY_ATTEMPTS = 3;
-
-type PendingGrantRecovery = {
-  descriptor: PluginControlUiModule;
-  client: GatewayBrowserClient;
-  generation: number;
-  diagnosticMessage: string;
-  replacedDiagnostics: readonly PluginControlUiDiagnostic[];
-  attempts: number;
-  retrying: boolean;
-};
 
 export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private readonly inlineLabels = new Map<string, string>();
@@ -103,8 +92,8 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private readonly settingsLifetimes = new Set<AbortController>();
   private firstConnection = true;
   private diagnostics: PluginControlUiDiagnostic[] = [];
-  private readonly pendingGrantRecoveries = new Map<string, PendingGrantRecovery>();
   private grantTimer: ReturnType<typeof setInterval> | null = null;
+  private ungranted: PluginControlUiModule[] = [];
 
   constructor(private readonly getContext: () => ApplicationContext) {}
 
@@ -209,15 +198,26 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
 
   start(): void {
     const context = this.getContext();
-    const syncConfig = () => {
+    const preload = () => {
       this.preloads.sync(context.config.current, context.resourceBasePath, (id, error) =>
         this.reportError(id, error),
       );
-      this.recoverPendingGrantActivations();
+      if (
+        this.ungranted.some(
+          (descriptor) =>
+            !controlUiPluginAssetGrantError(
+              descriptor,
+              context.config.current,
+              context.resourceBasePath,
+            ),
+        )
+      ) {
+        void this.refresh(true);
+      }
     };
     // Owner publications drive asset preloads and revoke obsolete plugin activations synchronously.
     this.stops.push(
-      context.config.subscribe(syncConfig),
+      context.config.subscribe(preload),
       context.gateway.subscribe(() => this.syncConnection()),
       context.gateway.subscribeEvents((event) => {
         if (event.event === "plugins.controlUi.changed" || event.event === "plugins.changed") {
@@ -225,7 +225,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         }
       }),
     );
-    syncConfig();
+    preload();
     this.syncConnection();
   }
 
@@ -273,7 +273,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.disposeOwner(owner);
     }
     this.loadingOwners.clear();
-    this.pendingGrantRecoveries.clear();
     this.catalogStatus = "pending";
     this.loadingCatalog = "pending";
     this.inlineLabels.clear();
@@ -316,46 +315,24 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
       this.publish();
       const reports: PluginControlUiActivation[] = [];
-      const missingGrantRecoveries: PendingGrantRecovery[] = [];
+      this.ungranted = [];
       if (catalog.plugins.length) {
         const gatewayUrl = new URL(client.gatewayUrl, window.location.href);
         gatewayUrl.protocol = gatewayUrl.protocol.replace(/^ws/u, "http");
-        const liveConfig = context.config.current;
         for (const descriptor of catalog.plugins) {
           if (controlUiPluginDistribution(descriptor)) {
             continue;
           }
-          let grantError = !sameOrigin
+          const grantError = !sameOrigin
             ? `Native plugin UI requires the web app served by the connected Gateway. Open ${gatewayUrl.origin} and reconnect there.`
             : !bootstrap
               ? "Couldn’t authenticate native plugin assets. Reconnect and try again."
               : controlUiPluginAssetGrantError(descriptor, bootstrap, context.resourceBasePath);
-          if (
-            grantError &&
-            sameOrigin &&
-            bootstrap &&
-            liveConfig.pluginFrameGrants.length > 0 &&
-            !controlUiPluginAssetGrantError(descriptor, liveConfig, context.resourceBasePath)
-          ) {
-            grantError = null;
-          }
           if (grantError) {
-            const isRecoverableGrantMiss =
-              sameOrigin &&
-              window.isSecureContext &&
-              (!bootstrap || bootstrap.pluginAssetsRequireAuth);
-            if (
-              isRecoverableGrantMiss &&
-              this.owners.get(descriptor.pluginId)?.descriptor.revision === descriptor.revision
-            ) {
-              continue;
-            }
-            const replacedDiagnostics = isRecoverableGrantMiss
-              ? this.diagnostics.filter(
-                  (entry) => entry.pluginId === descriptor.pluginId && entry.message !== grantError,
-                )
-              : [];
             installed.delete(descriptor.pluginId);
+            if (sameOrigin) {
+              this.ungranted.push(descriptor);
+            }
             const error = new Error(grantError);
             this.reportError(descriptor.pluginId, error);
             reports.push({
@@ -364,20 +341,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
               status: "failed",
               error: truncateUtf16Safe(grantError, 512),
             });
-            if (isRecoverableGrantMiss) {
-              missingGrantRecoveries.push({
-                descriptor,
-                client,
-                generation,
-                diagnosticMessage: grantError,
-                replacedDiagnostics,
-                attempts: 0,
-                retrying: false,
-              });
-            }
           }
         }
-        if (sameOrigin && (bootstrap?.pluginAssetsRequireAuth ?? window.isSecureContext)) {
+        if (bootstrap?.pluginAssetsRequireAuth) {
           this.startGrantRenewal();
         }
       }
@@ -405,12 +371,21 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         }
       }
       this.publish();
-      await this.reportActivations(client, reports, current);
-      if (current() && missingGrantRecoveries.length) {
-        for (const pending of missingGrantRecoveries) {
-          this.pendingGrantRecoveries.set(pending.descriptor.pluginId, pending);
+      if (current() && reports.length) {
+        try {
+          await client.request("plugins.controlUi.report", { reports });
+        } catch (failure) {
+          if (current()) {
+            const rejected = asNullableRecord(
+              asNullableRecord(failure)?.details,
+            )?.rejectedPluginIds;
+            for (const report of reports) {
+              if (!Array.isArray(rejected) || rejected.includes(report.pluginId)) {
+                this.reportError(report.pluginId, failure);
+              }
+            }
+          }
         }
-        this.recoverPendingGrantActivations();
       }
     } catch (error) {
       if (current()) {
@@ -424,125 +399,12 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
   }
 
-  private async reportActivations(
-    client: GatewayBrowserClient,
-    reports: PluginControlUiActivation[],
-    current: () => boolean,
-  ): Promise<void> {
-    if (!current() || !reports.length) {
-      return;
-    }
-    try {
-      await client.request("plugins.controlUi.report", { reports });
-    } catch (failure) {
-      if (current()) {
-        const rejected = asNullableRecord(asNullableRecord(failure)?.details)?.rejectedPluginIds;
-        for (const report of reports) {
-          if (!Array.isArray(rejected) || rejected.includes(report.pluginId)) {
-            this.reportError(report.pluginId, failure);
-          }
-        }
-      }
-    }
-  }
-
-  private recoverPendingGrantActivations(): void {
-    if (this.disposed || !this.client || this.pendingGrantRecoveries.size === 0) {
-      return;
-    }
-    const context = this.getContext();
-    const config = context.config.current;
-    let startedAny = false;
-    for (const [pluginId, pending] of this.pendingGrantRecoveries) {
-      if (pending.retrying) {
-        continue;
-      }
-      const current = () =>
-        !this.disposed &&
-        this.client === pending.client &&
-        this.refreshGeneration === pending.generation;
-      if (!current()) {
-        if (this.pendingGrantRecoveries.get(pluginId) === pending) {
-          this.pendingGrantRecoveries.delete(pluginId);
-        }
-        continue;
-      }
-      if (this.owners.get(pluginId)?.descriptor.revision === pending.descriptor.revision) {
-        this.pendingGrantRecoveries.delete(pluginId);
-        continue;
-      }
-      if (!hasSameOriginGatewayTransport(pending.client.gatewayUrl)) {
-        this.pendingGrantRecoveries.delete(pluginId);
-        continue;
-      }
-      if (controlUiPluginAssetGrantError(pending.descriptor, config, context.resourceBasePath)) {
-        continue;
-      }
-      if (pending.attempts >= MAX_GRANT_RECOVERY_ATTEMPTS) {
-        this.pendingGrantRecoveries.delete(pluginId);
-        continue;
-      }
-      pending.retrying = true;
-      pending.attempts += 1;
-      startedAny = true;
-      void this.activate(pending.descriptor, pending.client, current)
-        .then(async (report) => {
-          pending.retrying = false;
-          if (!current()) {
-            if (this.pendingGrantRecoveries.get(pluginId) === pending) {
-              this.pendingGrantRecoveries.delete(pluginId);
-            }
-            return;
-          }
-          if (report?.status === "activated") {
-            if (this.pendingGrantRecoveries.get(pluginId) === pending) {
-              this.pendingGrantRecoveries.delete(pluginId);
-            }
-            if (
-              this.clearRecoveredGrantDiagnostic(
-                pluginId,
-                pending.diagnosticMessage,
-                pending.replacedDiagnostics,
-              )
-            ) {
-              this.publish();
-            }
-            await this.reportActivations(pending.client, [report], current);
-            return;
-          }
-          if (report?.status === "failed") {
-            if (this.pendingGrantRecoveries.get(pluginId) === pending) {
-              this.pendingGrantRecoveries.delete(pluginId);
-            }
-            await this.reportActivations(pending.client, [report], current);
-            return;
-          }
-          if (
-            pending.attempts >= MAX_GRANT_RECOVERY_ATTEMPTS &&
-            this.pendingGrantRecoveries.get(pluginId) === pending
-          ) {
-            this.pendingGrantRecoveries.delete(pluginId);
-          }
-          this.publish();
-        })
-        .catch((error: unknown) => {
-          pending.retrying = false;
-          if (current()) {
-            this.reportError(pluginId, error);
-          }
-        });
-    }
-    if (startedAny) {
-      this.publish();
-    }
-  }
-
   private startGrantRenewal(): void {
     if (this.grantTimer !== null) {
       return;
     }
     this.grantTimer = setInterval(() => {
-      if (this.client && (this.owners.size > 0 || this.pendingGrantRecoveries.size > 0)) {
+      if (this.client && (this.owners.size || this.ungranted.length)) {
         const context = this.getContext();
         void context.config
           .refresh({ signal: context.lifecycleAbortSignal })
@@ -796,31 +658,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     this.publish();
   }
 
-  private clearRecoveredGrantDiagnostic(
-    pluginId: string,
-    message: string,
-    replacedDiagnostics: readonly PluginControlUiDiagnostic[],
-  ): boolean {
-    const index = this.diagnostics.findIndex(
-      (entry) => entry.pluginId === pluginId && entry.message === message,
-    );
-    if (index === -1) {
-      return false;
-    }
-    const next = this.diagnostics.filter((_, entryIndex) => entryIndex !== index);
-    for (const restored of replacedDiagnostics) {
-      if (
-        !next.some(
-          (entry) => entry.pluginId === restored.pluginId && entry.message === restored.message,
-        )
-      ) {
-        next.push(restored);
-      }
-    }
-    this.diagnostics = next.slice(-20);
-    return true;
-  }
-
   private publish(): void {
     this.publicationRevision += 1;
     for (const listener of this.listeners) {
@@ -862,7 +699,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     const owners = [...this.owners.values(), ...this.loadingOwners];
     this.owners.clear();
     this.loadingOwners.clear();
-    this.pendingGrantRecoveries.clear();
     for (const owner of owners) {
       this.disposeOwner(owner);
     }
