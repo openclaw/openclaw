@@ -18,6 +18,7 @@ import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { HubTabs } from "../../components/solid/hub-tabs.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
+import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import { registerMeetingsEnglish } from "../../i18n/locales/en-meetings.ts";
 import { registerTranscriptsEnglish } from "../../i18n/locales/en-transcripts.ts";
@@ -266,24 +267,28 @@ function Library(props: TranscriptsViewProps) {
                   </For>
                 </section>
               ) : (
-                <div class="transcripts-notice" role="status">
-                  <h2>
-                    {t(
+                <div class="meetings-empty">
+                  <PanelEmptyState
+                    icon={<Icon name="meetings" />}
+                    heading={t(
                       TRANSCRIPT_FILTER_KEYS.some((key) =>
                         new URLSearchParams(props.search).has(key),
                       )
                         ? "meetings.noResults"
                         : "meetings.emptyTitle",
                     )}
-                  </h2>
-                  <p>{t("transcripts.emptyHint")}</p>
-                  <a
-                    href="https://docs.openclaw.ai/cli/transcripts"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {t("meetings.docs")}
-                  </a>
+                    description={t("transcripts.emptyHint")}
+                    action={
+                      <a
+                        class="btn primary btn--sm"
+                        href="https://docs.openclaw.ai/cli/transcripts"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t("meetings.docs")}
+                      </a>
+                    }
+                  />
                 </div>
               )}
               <nav class="transcripts-actions" aria-label={t("transcripts.pagination")}>
