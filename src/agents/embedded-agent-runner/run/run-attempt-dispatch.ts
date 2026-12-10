@@ -541,7 +541,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : {}),
     runtimePlan,
-    observeToolTerminal: createToolTerminalObserver(params.runId),
+    observeToolTerminal: createToolTerminalObserver(params.runId, params.trigger),
     model: applyAuthHeaderOverride(
       applyLocalNoAuthHeaderOverride(
         effectiveModel,

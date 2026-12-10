@@ -9,6 +9,7 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
+import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import { isPartialReadPoll } from "./shell-call-receipt.js";
 import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
 import {
@@ -21,6 +22,7 @@ import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 
+const checkpointTools = new Set(["write", "edit", "apply_patch"]);
 const knowledgeRememberOwner = buildPluginToolMetadataKey("knowledge", "knowledge_remember");
 
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
@@ -46,6 +48,7 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
 /** Build one attempt-scoped facts-in/state-out terminal observer for every harness. */
 export function createToolTerminalObserver(
   runId: string,
+  trigger?: EmbeddedRunTrigger,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
   // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
@@ -88,6 +91,7 @@ export function createToolTerminalObserver(
       !mutation.mutatingAction;
     const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
+    const fileCheckpoint = checkpointTools.has(observation.toolName);
     // Steering skips and handled message omissions neither fail nor recover earlier work.
     const preservesFailure =
       (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
@@ -158,11 +162,9 @@ export function createToolTerminalObserver(
           executionStarted &&
           !mutatingAction &&
           !failure.middlewareError &&
-          !isDispatch &&
-          (observation.toolName === "process"
-            ? executedArguments?.action === "poll" &&
-              isPartialReadPoll(observation.result, observation.toolCallId)
-            : replaySafe && mutation.replaySafe)
+          observation.toolName === "process" &&
+          executedArguments?.action === "poll" &&
+          isPartialReadPoll(observation.result, observation.toolCallId)
         ) {
           failure.readFailureOutput = "missing";
         }
@@ -187,7 +189,8 @@ export function createToolTerminalObserver(
           : lastToolError.executionStarted &&
               !lastToolError.mutatingAction &&
               isReplaySafeToolCall(lastToolError.toolName, {})
-            ? executionStarted
+            ? executionStarted &&
+              !(trigger === "cron" && lastToolError.toolName === "read" && fileCheckpoint)
             : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
               normalizeLowercaseStringOrEmpty(observation.toolName))
     ) {
@@ -196,7 +199,7 @@ export function createToolTerminalObserver(
       lastToolError?.readFailureOutput === "missing" &&
       executionStarted &&
       observation.outcome === "success" &&
-      observation.toolName === "write"
+      fileCheckpoint
     ) {
       lastToolError = { ...lastToolError, readFailureOutput: "written" };
     }

@@ -336,12 +336,13 @@ test.each([
 );
 
 test.each([
-  ["rg needle reports", true, true, "NO_REPLY", false],
-  ["rg needle reports", false, true, "NO_REPLY", false],
+  ["rg needle reports", true, "write", "NO_REPLY", false],
+  ["rg needle reports", false, "edit", "NO_REPLY", false],
+  ["rg needle reports", false, "apply_patch", "NO_REPLY", false],
   ["rg needle reports", false, false, "NO_REPLY", true],
   ["rg needle reports", true, false, "NO_REPLY", true],
-  ["npm run publish", true, true, "NO_REPLY", true],
-  ["rg needle reports", true, true, "Report ready", false],
+  ["npm run publish", true, "write", "NO_REPLY", true],
+  ["rg needle reports", true, "edit", "Report ready", false],
 ] as const)(
   "settles a cron timeout: %s, report=%s checkpoint=%s final=%s fatal=%s",
   async (command, report, checkpoint, final, fatal) => {
@@ -350,7 +351,7 @@ test.each([
     markExited(session, 1, null, "failed", "overall-timeout", false);
     const result = await poll();
     expect(isToolResultError(result)).toBe(true);
-    const observe = createToolTerminalObserver("scheduled-report");
+    const observe = createToolTerminalObserver("scheduled-report", "cron");
     let outcome = observe({
       toolName: "process",
       toolCallId: "poll",
@@ -368,8 +369,7 @@ test.each([
     }
     if (checkpoint) {
       outcome = observe({
-        toolName: "write",
-        arguments: { path: "checkpoint.md", content: "done" },
+        toolName: checkpoint,
         outcome: "success",
       });
     }
@@ -388,6 +388,27 @@ test.each([
     }
   },
 );
+
+test("a cron output write does not recover a missing input file", () => {
+  const observe = createToolTerminalObserver("missing-config", "cron");
+  observe({
+    toolName: "read",
+    arguments: { path: "config.json" },
+    outcome: "failure",
+    failure: { error: "ENOENT: no such file or directory, open 'config.json'" },
+  });
+  const { lastToolError } = observe({
+    toolName: "write",
+    arguments: { path: "error.log", content: "Missing config" },
+    outcome: "success",
+  });
+  const payloads = buildPayloads({
+    isCronTrigger: true,
+    assistantTexts: ["NO_REPLY"],
+    lastToolError,
+  });
+  expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+});
 
 test("poll rejects timeoutMs with a correction before consuming output", async () => {
   const { session, call, poll } = harness();
