@@ -4,6 +4,7 @@ import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
@@ -36,7 +37,7 @@ import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
-import { outsideExecutionCapacity } from "./execution-capacity.js";
+import { runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
 import {
   estimateProjectedRequestTokenPressure,
   estimateToolSchemaTokenPressure,
@@ -441,20 +442,17 @@ export function createRequestBoundaryCompaction(params: {
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
     const memoryCheckpoint = params.beforeBoundaryCompaction;
-    if (memoryCheckpoint) {
-      // Checkpoint before the summary rewrites the history; the reply owner's guard
-      // keeps this to one attempt per turn across boundary retries.
-      let outcome: string;
-      try {
-        outcome = await outsideExecutionCapacity(() => memoryCheckpoint());
-      } catch {
-        assertActive();
-        log.warn("Threshold memory checkpoint failed; continuing compaction");
-        outcome = "failed";
-      }
-      assertActive();
-      log.info(`[memory-flush] threshold checkpoint ${outcome}`);
-    }
+    // This attempt still holds the source transcript writer; the detached flush must not
+    // inherit it, and the reply owner's guard keeps this to one attempt per turn.
+    await runCompactionMemoryCheckpoint({
+      ...(memoryCheckpoint
+        ? {
+            checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => memoryCheckpoint()),
+          }
+        : {}),
+      label: "threshold",
+      assertActive,
+    });
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;

@@ -401,6 +401,30 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it("restores the running phase when the flush ends", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry({ totalTokens: 20_000 });
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const operation = createReplyOperation();
+    Object.assign(operation, { phase: "running" });
+    operation.setPhase.mockImplementation((next) => {
+      Object.assign(operation, { phase: next });
+    });
+    const result = await runDefaultMemoryFlush(sessionEntry, {
+      storePath,
+      replyOperation: operation,
+      compactionPending: true,
+    });
+    // A boundary turn continues in this attempt when the compaction commits nothing;
+    // a lingering memory_flushing phase would reject steering and read as compacting.
+    expect(result.outcome).toBe("completed");
+    expect(operation.setPhase.mock.calls.map(([next]) => next)).toEqual([
+      "memory_flushing",
+      "running",
+    ]);
+    expect(operation.phase).toBe("running");
+  });
+
   it.each([
     { failure: "error payload", outcome: "failed", initialFailures: 0 },
     // Caller cancellation must not consume a flush attempt.

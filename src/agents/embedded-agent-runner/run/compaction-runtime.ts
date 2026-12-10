@@ -47,9 +47,9 @@ import { mergeUsageIntoAccumulator, type UsageAccumulator } from "../usage-accum
 import { attachCompactionAccountingRecorder } from "./compaction-accounting-bridge.js";
 import type { resolveCompactionLiveModelSelection } from "./compaction-live-model-selection.js";
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
-import { outsideExecutionCapacity } from "./execution-capacity.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
+import { runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
 import { buildContextEngineCompactionSessionTarget } from "./session-bootstrap.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
@@ -125,26 +125,21 @@ export async function compactEmbeddedRunForRecovery(
   let end: Parameters<typeof emitProgress>[1] = { completed: false };
   emitProgress("start");
   try {
-    // The detached flush needs its own capacity ticket, while this source keeps custody.
-    let outcome: string;
-    try {
-      const checkpoint = input.runParams.beforeRecoveryCompaction;
-      outcome = checkpoint
-        ? await outsideExecutionCapacity(() =>
-            checkpoint({
-              sessionId: owner.session.id,
-              ...input.modelSelection,
-              contextTokenBudget: recovery.tokenBudget,
-            }),
-          )
-        : "skipped: no reply-owned memory checkpoint";
-    } catch {
-      owner.assertActive();
-      log.warn("Overflow memory checkpoint failed; continuing compaction");
-      outcome = "failed";
-    }
-    owner.assertActive();
-    log.info(`[memory-flush] overflow checkpoint ${outcome}`);
+    const checkpoint = input.runParams.beforeRecoveryCompaction;
+    await runCompactionMemoryCheckpoint({
+      ...(checkpoint
+        ? {
+            checkpoint: () =>
+              checkpoint({
+                sessionId: owner.session.id,
+                ...input.modelSelection,
+                contextTokenBudget: recovery.tokenBudget,
+              }),
+          }
+        : { skipped: "skipped: no reply-owned memory checkpoint" }),
+      label: "overflow",
+      assertActive: () => owner.assertActive(),
+    });
     const result = await executeRecoveryCompaction(input, recovery, owner);
     if (result.result.ok && result.result.compacted) {
       // Channel notices read the degraded/refused facts from this end event alone.
