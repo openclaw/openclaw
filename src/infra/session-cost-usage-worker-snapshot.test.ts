@@ -85,6 +85,16 @@ function cacheDatabase() {
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
   )`);
   db.exec(SESSION_NODES_SQL);
+  // The refresh finds lagging usage rows through the agent schema's windows and events.
+  db.exec(`CREATE TABLE session_windows (
+    session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
+  ) STRICT;
+  CREATE TABLE transcript_events (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session_id, seq)
+  ) STRICT;
+  CREATE TABLE transcript_rewrite_watermarks (
+    session_id TEXT NOT NULL PRIMARY KEY, generation TEXT NOT NULL
+  ) STRICT;`);
   ensureSessionUsageTables(db);
   return db;
 }
