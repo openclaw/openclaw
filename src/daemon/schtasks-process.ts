@@ -15,7 +15,10 @@ import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-c
 import { parseTcpPort, parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { getWindowsSystem32ExePath } from "../infra/windows-install-roots.js";
 import { readWindowsProcessArgsSync } from "../infra/windows-port-pids.js";
-import { readWindowsProcessStartTimeSync } from "../infra/windows-process-start.js";
+import {
+  isWindowsProcessDefinitelyExited,
+  readWindowsProcessStartTimeSync,
+} from "../infra/windows-process-start.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { killProcessTree } from "../process/kill-tree.js";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
@@ -165,7 +168,11 @@ async function resolveScheduledTaskGatewayOwnership(
     if (pid !== undefined && starts.has(pid)) {
       const capturedStart = starts.get(pid);
       const currentStart = readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv);
-      if (currentStart === null && probeWindowsTasklistProcessState(pid) === "missing") {
+      if (
+        currentStart === null &&
+        (isWindowsProcessDefinitelyExited(pid) ||
+          probeWindowsTasklistProcessState(pid) === "missing")
+      ) {
         throw exited;
       }
       if (currentStart === null || currentStart !== capturedStart) {
