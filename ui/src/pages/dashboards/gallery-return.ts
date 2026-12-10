@@ -1,7 +1,11 @@
 import { routeIdFromPath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
-import type { DashboardGalleryFilters } from "./gallery-filters.ts";
+
+export type DashboardReturnFilters = {
+  query: string;
+  ownerIds: string[];
+};
 
 export type DashboardReturnEntry = {
   key: string;
@@ -14,7 +18,7 @@ export type DashboardReturnRequest = DashboardReturnEntry | null;
 type GalleryReturn = {
   agentScope: string | null;
   gatewayScope: number;
-  filters: Pick<DashboardGalleryFilters, "query" | "ownerIds">;
+  filters: DashboardReturnFilters;
   entry?: { anchor: DashboardReturnEntry; dashboardHistoryKey: string };
 };
 
@@ -34,7 +38,7 @@ function returnMarker(state: unknown): string | undefined {
 
 export function rememberDashboardReturn(
   context: ApplicationContext,
-  filters: DashboardGalleryFilters,
+  filters: DashboardReturnFilters,
   key: string,
   link: HTMLAnchorElement,
 ): (() => void) | undefined {
@@ -91,7 +95,7 @@ export function rememberDashboardReturn(
 
 export function readDashboardReturn(
   context: ApplicationContext,
-): { filters: GalleryReturn["filters"]; entry?: DashboardReturnEntry } | undefined {
+): { filters: DashboardReturnFilters; entry?: DashboardReturnEntry } | undefined {
   const marker = returnMarker(globalThis.history?.state);
   const receipt = marker ? returns.get(context)?.get(marker) : undefined;
   if (
