@@ -171,6 +171,7 @@ Run `openclaw infer web providers` to see providers on this host.
 | `deepseek`       | [deepseek](/plugins/reference/deepseek)     | [Install separately](/plugins/reference/deepseek#distribution)   |
 | `duckduckgo`     | [duckduckgo](/plugins/reference/duckduckgo) | [Install separately](/plugins/reference/duckduckgo#distribution) |
 | `exa`            | [exa](/plugins/reference/exa)               | [Install separately](/plugins/reference/exa#distribution)        |
+| `exa-free`       | [exa](/plugins/reference/exa)               | [Install separately](/plugins/reference/exa#distribution)        |
 | `firecrawl`      | [firecrawl](/plugins/reference/firecrawl)   | [Install separately](/plugins/reference/firecrawl#distribution)  |
 | `firecrawl-free` | [firecrawl](/plugins/reference/firecrawl)   | [Install separately](/plugins/reference/firecrawl#distribution)  |
 | `gemini`         | [google](/plugins/reference/google)         | Included in OpenClaw                                             |

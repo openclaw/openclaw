@@ -1,4 +1,5 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { createExaFreeWebSearchProvider } from "./src/exa-free-web-search-provider.js";
 import { createExaWebSearchProvider } from "./src/exa-web-search-provider.js";
 
 export default definePluginEntry({
@@ -7,5 +8,6 @@ export default definePluginEntry({
   description: "Bundled Exa web search plugin",
   register(api) {
     api.registerWebSearchProvider(createExaWebSearchProvider());
+    api.registerWebSearchProvider(createExaFreeWebSearchProvider());
   },
 });
