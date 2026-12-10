@@ -11,8 +11,8 @@ import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../lib/keyboard-shortcut-contract.ts";
+import { focusProgrammatically } from "../lib/programmatic-focus.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { listen } from "../lib/reactive/listener.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { ApprovalAgentAvatar } from "./approval-agent.tsx";
@@ -27,8 +27,7 @@ import {
   resolveApprovalDecisions,
 } from "./exec-approval-card-solid.tsx";
 import { activeElement } from "./focus-navigation.ts";
-import type { OpenClawModalDialog } from "./modal-dialog.tsx";
-import "./modal-dialog.tsx";
+import { OpenClawModalDialog } from "./modal-dialog.tsx";
 
 export type ExecApprovalProps = {
   queue: readonly ExecApprovalRequest[];
@@ -46,7 +45,7 @@ function renderApprovalQueueList(params: {
   queue: readonly ExecApprovalRequest[];
   activeId: string;
   agentLabel: (id: string) => string;
-  onSelect: (approvalId: string) => void;
+  onSelect: (approvalId: string, row: HTMLButtonElement) => void;
 }) {
   const others = params.queue.filter((entry) => entry.id !== params.activeId);
   if (others.length === 0) {
@@ -66,7 +65,7 @@ function renderApprovalQueueList(params: {
               class="exec-approval-list__item"
               type="button"
               aria-label={t("execApproval.reviewRequest", { agent: agent(), command })}
-              onClick={() => params.onSelect(entry.id)}
+              onClick={(event) => params.onSelect(entry.id, event.currentTarget)}
             >
               <Show
                 when={agentId}
@@ -122,11 +121,15 @@ function shortcutDecision(event: KeyboardEvent): ExecApprovalDecision | null {
   return matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.denyApproval, event) ? "deny" : null;
 }
 
-type Methods = { show(): void };
+export type ExecApprovalFocusOrigin = {
+  opener: HTMLElement | null;
+  pane: HTMLElementTagNameMap["openclaw-chat-pane"] | null;
+};
+type Methods = { show(origin?: ExecApprovalFocusOrigin): void };
 export type ExecApprovalElement = SolidBridgeElement<{ props?: ExecApprovalProps }, Methods> & {
   readonly dialogOpen: boolean;
 };
-const controls = new WeakMap<HTMLElement, { show(): void }>();
+const controls = new WeakMap<HTMLElement, Methods>();
 
 export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Methods>(
   "openclaw-exec-approval",
@@ -137,10 +140,28 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
     const [selectedApprovalId, selectApproval] = createSignal<string | null>((previous) =>
       queue().some((entry) => entry.id === previous) ? previous! : (queue()[0]?.id ?? null),
     );
-    const [explicitlyOpen, setExplicitlyOpen] = createSignal<boolean>(
-      (previous) => queue().length > 0 && (previous ?? false),
+    const [focusOrigin, setFocusOrigin] = createSignal<ExecApprovalFocusOrigin | null>(
+      (previous) => (queue().length > 0 ? (previous ?? null) : null),
     );
     const active = () => queue().find((entry) => entry.id === selectedApprovalId()) ?? queue()[0];
+    let reviewHeading: HTMLDivElement | undefined;
+    const reviewApproval = (id: string, row: HTMLButtonElement) => {
+      const heading = activeElement(row) === row ? reviewHeading : undefined;
+      selectApproval(id);
+      if (!heading) {
+        return;
+      }
+      queueMicrotask(() => {
+        if (
+          heading.isConnected &&
+          !row.isConnected &&
+          heading.closest(".exec-approval-card")?.getAttribute("data-approval-id") === id &&
+          activeElement(heading) === heading.ownerDocument.body
+        ) {
+          focusProgrammatically(heading);
+        }
+      });
+    };
     const sourceSession = createMemo(() => {
       const key = active()?.sourceSessionKey ?? active()?.request.sessionKey;
       return key
@@ -150,16 +171,17 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
     let decide: ExecApprovalProps["onDecision"] | undefined;
     let deciding = () => false;
     controls.set(host, {
-      show() {
-        if (!queue().length) {
+      show(origin) {
+        if (!queue().length || focusOrigin()) {
           return;
         }
-        setExplicitlyOpen(true);
+        const opener = origin ? origin.opener : activeElement(host);
+        setFocusOrigin(origin ?? { opener, pane: opener?.closest("openclaw-chat-pane") ?? null });
       },
     });
     Object.defineProperty(host, "dialogOpen", {
       configurable: true,
-      get: () => explicitlyOpen() && queue().length > 0,
+      get: () => focusOrigin() !== null && queue().length > 0,
     });
     onSettled(() => () => controls.delete(host));
     const handleKeydown = (event: KeyboardEvent) => {
@@ -183,25 +205,33 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
       event.preventDefault();
       void decide?.(request.id, decision);
     };
-    const bindDismissal = (dialog: OpenClawModalDialog) => {
-      const opener = activeElement(host);
-      const pane = opener?.closest("openclaw-chat-pane");
-      listen(dialog, "modal-cancel", (event) => {
-        if (deciding() || bridgeProps.props?.busy) {
-          event.preventDefault();
-        } else {
-          const composer = pane?.composerElement;
-          if (!opener?.isConnected && composer) {
-            dialog.setReturnFocusTarget(composerInputFocusElement(composer));
-          }
-          // Dismissal closes the view; it never denies the pending request.
-          setExplicitlyOpen(false);
-        }
-      });
+    const handleCancel = (event: Event) => {
+      const dialog = event.currentTarget;
+      if (
+        !(dialog instanceof OpenClawModalDialog) ||
+        event.target !== dialog ||
+        event.defaultPrevented
+      ) {
+        return;
+      }
+      if (deciding() || bridgeProps.props?.busy) {
+        event.preventDefault();
+        return;
+      }
+      const origin = focusOrigin();
+      let target = origin?.opener;
+      if (!target?.isConnected && origin?.pane?.isConnected) {
+        const composer = origin.pane.composerElement;
+        target = composer ? composerInputFocusElement(composer) : null;
+      }
+      if (target?.isConnected) {
+        dialog.setReturnFocusTarget(target);
+      }
+      setFocusOrigin(null);
     };
     return (
       <>
-        {explicitlyOpen() && active() && bridgeProps.props ? (
+        {focusOrigin() && active() && bridgeProps.props ? (
           <openclaw-modal-dialog
             label={approvalTitle(active()!)}
             description={approvalRemainingLabel(
@@ -209,7 +239,7 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
               readApprovalTime(active()!.expiresAtMs),
             )}
             onKeyDown={handleKeydown}
-            ref={bindDismissal}
+            onModal-cancel={handleCancel}
           >
             <div class="exec-approval-modal-stack">
               <ExecApprovalCard
@@ -226,12 +256,13 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
                   error: bridgeProps.props!.errors.get(active()!.id) ?? null,
                   variant: "modal",
                   queueCount: queue().length,
+                  onReviewHeading: (element) => (reviewHeading = element),
                   renderPendingQueue: (agentLabel) =>
                     renderApprovalQueueList({
                       agentLabel,
                       queue: queue(),
                       activeId: active()!.id,
-                      onSelect: selectApproval,
+                      onSelect: reviewApproval,
                     }),
                   onDecision: bridgeProps.props!.onDecision,
                   onDecisionReady: (handler, busy) => {
@@ -248,6 +279,6 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
   },
   {
     properties: { props: { default: undefined, attribute: false } },
-    methods: { show: (host) => controls.get(host)?.show() },
+    methods: { show: (host, origin) => controls.get(host)?.show(origin) },
   },
 );
