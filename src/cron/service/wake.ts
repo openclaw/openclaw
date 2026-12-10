@@ -22,8 +22,7 @@ import {
 import {
   resolveCronNotificationQueueOwner,
   resolveCronFailureAlertSessionRoute,
-  type CronFailureAlertRoute,
-  type CronNotificationJob,
+  type CronNotificationIntent,
   type CronNotificationRouting,
 } from "./notification-intents.js";
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
@@ -69,25 +68,27 @@ export function resolveDeferredReceiverRunAt(
 /** Keeps safety notices with their creator and limits failure routes to explicit origins. */
 export async function enqueueCronNotification(
   state: CronServiceState,
-  job: CronNotificationJob,
-  text: string,
-  kind: "auto-disabled" | "failure-alert",
+  notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
   routing: CronNotificationRouting,
-  options?: { failedTransport?: true; failureAlertRoute: CronFailureAlertRoute },
+  options?: { failedTransport: true },
 ): Promise<void> {
+  const { job, kind } = notification;
+  const text = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
+  const failureRoute = kind === "failure-alert" ? notification.route : undefined;
   const owner = resolveCronNotificationQueueOwner(job, kind);
   const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
   if (!agentId) {
     throw new CronAgentSelectionRequiredError();
   }
   const alertSession =
-    options && resolveCronFailureAlertSessionRoute(job, agentId, options.failureAlertRoute);
+    failureRoute && resolveCronFailureAlertSessionRoute(job, agentId, failureRoute);
   const sessionKey = alertSession ? alertSession.sessionKey : owner.sessionKey;
   const privateFallback =
     options?.failedTransport &&
+    failureRoute &&
     (Boolean(alertSession?.conversationKey) ||
-      options.failureAlertRoute.target === "owner" ||
-      options.failureAlertRoute.directPolicy === "block");
+      failureRoute.target === "owner" ||
+      failureRoute.directPolicy === "block");
   const deliveryContext = privateFallback
     ? { channel: INTERNAL_MESSAGE_CHANNEL }
     : sessionKey || (kind === "auto-disabled" && agentId)
@@ -101,6 +102,9 @@ export async function enqueueCronNotification(
     sessionKey,
     contextKey: `cron:${job.id}:${kind}`,
     jobId: job.id,
+    ...(kind === "auto-disabled" && notification.skipRepairAfterPost
+      ? { skipRepairAfterPost: true as const }
+      : {}),
     ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
     ...(privateFallback ? { deliver: false as const } : {}),
     ...(sessionKey ? {} : { createIfMissing: true as const }),
