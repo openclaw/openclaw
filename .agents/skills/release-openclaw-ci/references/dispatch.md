@@ -56,7 +56,7 @@ With `reuse_evidence=true`:
 - Within **two minutes**, scan at most **100** recent runs, probe at most **40** target receipt inventories, and fully validate at most **five** matching receipts per role. Nonmatching inventories do not spend full-validation budget.
 - Empty-string inputs equal absent inputs (GitHub omits them from `github.event.inputs`); nonempty defaults and candidate descriptor bytes match exactly.
 - Raw successful children, or failed children accepted by current Q grants, may come from failed, cancelled, or active parents at the same Q or across Q. Independent Q requires authenticated tooling lineage; the original producer Q is not relabeled.
-- Logs identify reuse, evaluated rejections, skipped runs, and fresh dispatches. Current-parent adoption witness/immutable plan bind each selection.
+- A job- or step-scoped waiver does not prevent fresh dispatch on a reuse miss. A lookup or policy error is not a miss and blocks dispatch if no verified receipt was found. Logs distinguish reuse, rejected evidence, and fresh dispatch. The current-parent adoption witness and immutable plan bind each selection.
 - Admitted P evaluates retained evidence using the candidate and pinned Q grants. A whole-child waiver does not require any run. Frozen Q still supplies dispatch inputs.
 - Collectors/final verification recheck live attempt/conclusion, tooling lineage, inputs, artifact identity/digest/expiry, and successful trusted seal/upload. A newer attempt invalidates reuse; never rerun an adopted child to repair collection.
 - Current-parent source/publication admission, successful-parent changelog reuse, and artifact producers' sealed receipts are unchanged.

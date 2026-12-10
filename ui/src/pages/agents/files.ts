@@ -98,7 +98,12 @@ async function requestAgentFile(
   agentId: string,
   name: string,
   operation:
-    | { kind: "read"; force?: boolean; resolution?: "draft" | "hash" }
+    | {
+        kind: "read";
+        force?: boolean;
+        resolution?: "draft" | "hash";
+        onConflictResolved?: () => void;
+      }
     | { kind: "write"; content: string; canToastStartTimeout?: () => boolean },
 ): Promise<boolean> {
   const saving = operation.kind === "write";
@@ -185,6 +190,9 @@ async function requestAgentFile(
       };
       if (rebasesVersion && state.agentFileConflict === name) {
         state.agentFileConflict = null;
+        if (operation.kind === "read") {
+          operation.onConflictResolved?.();
+        }
       }
       state.agentFileOutcome = completion.promise;
       agents.recordFile(res);
@@ -263,6 +271,7 @@ async function overwriteAgentFile(
   agentId: string,
   name: string,
   content: string,
+  onConflictResolved?: () => void,
 ): Promise<boolean> {
   const client = state.client;
   const agents = state.agents;
@@ -271,6 +280,7 @@ async function overwriteAgentFile(
     kind: "read",
     force: true,
     resolution: "hash",
+    onConflictResolved,
   });
   // Publishing the read can retire its scope before this continuation dispatches a write.
   if (
@@ -365,14 +375,20 @@ export function createAgentFilePanel(
       state.agentFileWriteRevisions.clear();
     },
     forAgent(selectedAgentId: string | null) {
-      function save(name: string, overwrite = false) {
+      function save(name: string, overwrite?: { onConflictResolved?: () => void }) {
         if (!selectedAgentId || selectedAgentId !== state.agentsSelectedId || !options.canWrite()) {
           return undefined;
         }
         const content =
           state.agentFileEditors[name]?.draft ?? state.agentFileEditors[name]?.content ?? "";
         if (overwrite) {
-          return overwriteAgentFile(state, selectedAgentId, name, content);
+          return overwriteAgentFile(
+            state,
+            selectedAgentId,
+            name,
+            content,
+            overwrite.onConflictResolved,
+          );
         }
         return requestAgentFile(state, selectedAgentId, name, {
           kind: "write",
@@ -413,15 +429,17 @@ export function createAgentFilePanel(
           }
         },
         onFileSave: (name: string) => save(name),
-        onFileReload: (name: string) =>
+        onFileReload: (name: string, onConflictResolved?: () => void) =>
           selectedAgentId
             ? requestAgentFile(state, selectedAgentId, name, {
                 kind: "read",
                 force: true,
                 resolution: "draft",
+                onConflictResolved,
               })
             : undefined,
-        onFileOverwrite: (name: string) => save(name, true),
+        onFileOverwrite: (name: string, onConflictResolved?: () => void) =>
+          save(name, { onConflictResolved }),
       };
     },
   };

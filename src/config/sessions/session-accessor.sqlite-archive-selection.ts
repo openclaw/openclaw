@@ -13,6 +13,7 @@ import {
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../../infra/sqlite-database-admission.js";
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
 import {
   getTranscriptControlParent,
@@ -39,9 +40,9 @@ export async function withTranscriptSelectionScratch<T>(
     os.tmpdir(),
     "openclaw-archive-selection-",
   );
+  const filename = path.join(directory, "navigation.sqlite");
   let database: DatabaseSync | undefined;
   try {
-    const filename = path.join(directory, "navigation.sqlite");
     fs.closeSync(fs.openSync(filename, "wx", 0o600));
     database = openNodeSqliteDatabase(filename);
     // This private, disposable spool has no durability contract. Bound the page cache
@@ -55,11 +56,9 @@ export async function withTranscriptSelectionScratch<T>(
     `);
     return await run(database);
   } finally {
-    try {
-      database?.close();
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
+    database?.close();
+    retireSqliteDatabaseAdmissionForPath(filename);
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 

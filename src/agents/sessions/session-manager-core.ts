@@ -1,8 +1,12 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { observeSessionTranscriptDatabase } from "../../config/sessions/prepared-session-store.js";
+import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
 import type {
   SessionTranscriptBoundedActiveContext,
   SessionTranscriptContextVersion,
 } from "../../config/sessions/session-accessor.sqlite-contract.js";
+import { resolveSqliteTranscriptReadScope } from "../../config/sessions/session-accessor.sqlite-read-scope.js";
+import { loadTranscriptReadSnapshotSync } from "../../config/sessions/session-accessor.sqlite-read.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
@@ -27,6 +31,7 @@ import {
   prepareSessionManagerSync,
   captureSessionManagerIncognitoBinding,
   installSessionManagerIncognitoBinding,
+  observeSessionManagerMemoryTarget,
 } from "./session-manager-incognito-scope.js";
 import { SessionManagerNavigation } from "./session-manager-navigation.js";
 import { readSessionManagerReload } from "./session-manager-reload.kernel.js";
@@ -86,7 +91,7 @@ export const sessionManagerReleaseTranscript = Symbol.for(
 export class SessionManagerCore extends SessionManagerNavigation {
   protected sessionId = "";
   protected transcriptVersion: SessionTranscriptContextVersion | undefined;
-  private transcriptViewFailure: Error | undefined;
+  protected transcriptViewFailure: Error | undefined;
   protected hydrationRevision = 0;
   protected cwd: string;
   protected pendingWritableTranscriptEntries = new Set<object>();
@@ -139,22 +144,38 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.setSessionTargetSync(target);
   }
 
+  protected static prepareSyncRead(source: SessionTranscriptRuntimeTarget) {
+    const target = captureSessionTranscriptTargetBinding(source);
+    const resolvedScope = resolveSqliteTranscriptReadScope(target);
+    if (resolvedScope.path) {
+      observeSessionTranscriptDatabase(target, resolvedScope.path);
+    }
+    return {
+      target,
+      read: () => loadTranscriptReadSnapshotSync(target, { resolvedScope }),
+      readBounded: (limits: SessionManagerBoundedContextLimits) =>
+        readSessionTranscriptBoundedActiveContextCore(target, { ...limits, resolvedScope }),
+    };
+  }
+
   protected setSessionTargetSync(target: SessionTranscriptRuntimeTarget): void {
     this.assertTranscriptViewAvailable();
     this.hydrationRevision++;
-    const capturedTarget = captureSessionTranscriptTargetBinding(target);
-    const prepared = readSessionManagerReload(capturedTarget, this.boundedContextLimits, false);
-    const bounded = prepared.kind === "bounded" ? prepared.snapshot : undefined;
-    const entries = prepared.snapshot.events as FileEntry[];
+    const hydration = SessionManagerCore.prepareSyncRead(target);
+    const bounded = this.boundedContextLimits
+      ? hydration.readBounded(this.boundedContextLimits)
+      : undefined;
+    const snapshot = bounded ?? hydration.read();
+    const entries = snapshot.events as FileEntry[];
     this.boundedContextIncomplete = bounded !== undefined;
     this.persistedBoundaryCount = bounded?.boundaryCount;
     this.persistedSuffixStartSeq = bounded?.persistedSuffixStartSeq;
     this.transcriptMutationAt =
-      bounded !== undefined ? bounded.transcriptMutationAt : prepared.snapshot.version.updatedAt;
+      bounded !== undefined ? bounded.transcriptMutationAt : snapshot.version.updatedAt;
     const header = entries.find(
       (entry) => typeof entry === "object" && entry !== null && entry.type === "session",
     );
-    this.setLoadedSessionTarget(capturedTarget, entries, bounded, prepared.snapshot.version);
+    this.setLoadedSessionTarget(hydration.target, entries, bounded, snapshot.version);
     if (header?.cwd) {
       this.cwd = header.cwd;
     }
@@ -652,6 +673,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
 
   getSessionTarget(): SessionManagerPersistenceTarget | undefined {
     const target = this.persistenceTarget;
-    return target ? { ...target, ...(target.env ? { env: { ...target.env } } : {}) } : undefined;
+    if (!target) {
+      return undefined;
+    }
+    const selected = { ...target, ...(target.env ? { env: { ...target.env } } : {}) };
+    observeSessionManagerMemoryTarget(this, selected);
+    return selected;
   }
 }

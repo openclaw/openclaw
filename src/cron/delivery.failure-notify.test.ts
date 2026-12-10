@@ -5,6 +5,7 @@ import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
   type OutboundDeliveryResult,
+  type OutboundPayloadDeliveryOutcome,
 } from "../infra/outbound/deliver-types.js";
 import type { DeliverOutboundPayloadsParams } from "../infra/outbound/deliver.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
@@ -188,19 +189,79 @@ describe("sendCronAnnouncePayloadStrict", () => {
         return [delivered];
       },
     );
-    const onDeliveryAttempt = vi.fn();
+    const onDeliveryState = vi.fn();
     const delivery = send({
-      onDeliveryAttempt,
+      onDeliveryState,
     });
 
     await firstResult;
     try {
-      expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+      expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
     } finally {
       releaseDelivery();
       await delivery;
     }
-    expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+    expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
+  });
+
+  it.each([
+    { evidence: "complete", expected: "delivered" },
+    { evidence: "duplicate-index", expected: "unknown" },
+    { evidence: "wrong-destination", expected: "unknown" },
+    { evidence: "missing-identity", expected: "unknown" },
+    { evidence: "incomplete-send", expected: "unknown" },
+  ] as const)("keeps $evidence provider acknowledgment truthful after later failure", async ({
+    evidence,
+    expected,
+  }) => {
+    const failure = new Error("post-send bookkeeping failed");
+    const result: OutboundDeliveryResult = {
+      channel: "telegram",
+      messageId: evidence === "missing-identity" ? "" : "provider-ack",
+      target: { kind: "chat", id: evidence === "wrong-destination" ? "999" : "123" },
+    };
+    const outcome: OutboundPayloadDeliveryOutcome = {
+      index: 0,
+      status: "sent",
+      results: [result],
+      ...(evidence === "missing-identity"
+        ? {
+            reportedPlacement: {
+              channels: ["telegram"],
+              targets: ["123"],
+              threads: [],
+              invalid: false,
+            },
+          }
+        : {}),
+      ...(evidence === "incomplete-send"
+        ? { incompleteReason: "adapter_returned_no_identity" as const }
+        : {}),
+    };
+    mocks.deliverOutboundPayloads.mockImplementationOnce(
+      async (params: DeliverOutboundPayloadsParams) => {
+        params.onPayloadDeliveryOutcome?.(outcome);
+        if (evidence === "duplicate-index") {
+          params.onPayloadDeliveryOutcome?.(outcome);
+        }
+        throw failure;
+      },
+    );
+    const onDeliveryState = vi.fn();
+    await expect(
+      send({
+        target: { channel: "telegram", to: "123" },
+        payload:
+          evidence === "duplicate-index"
+            ? [{ text: "First result" }, { text: "Second result" }]
+            : { text: "Scheduled result" },
+        onDeliveryState,
+      }),
+    ).rejects.toThrow(failure.message);
+    expect(onDeliveryState).toHaveBeenLastCalledWith(expected);
+    if (expected === "unknown") {
+      expect(onDeliveryState).not.toHaveBeenCalledWith("delivered");
+    }
   });
 
   it.each([
@@ -218,15 +279,17 @@ describe("sendCronAnnouncePayloadStrict", () => {
           return [];
         },
       );
-      const onDeliveryAttempt = vi.fn();
+      const onDeliveryState = vi.fn();
 
       const result = await send({
         payload: { text: "Scheduled result" },
-        onDeliveryAttempt,
+        onDeliveryState,
       });
 
       expect(result).toEqual({ status: "suppressed", reason });
-      expect(onDeliveryAttempt).toHaveBeenCalledExactlyOnceWith(recipientReached);
+      expect(onDeliveryState).toHaveBeenCalledExactlyOnceWith(
+        recipientReached ? "unknown" : "not-delivered",
+      );
       expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
     },
   );
@@ -267,15 +330,15 @@ describe("sendCronAnnouncePayloadStrict", () => {
           return failureKind === "raw-partial" ? [firstChunk] : [];
         },
       );
-      const onDeliveryAttempt = vi.fn();
+      const onDeliveryState = vi.fn();
 
       await expect(
         send({
-          onDeliveryAttempt,
+          onDeliveryState,
         }),
       ).rejects.toThrow(deliveryError.message);
 
-      expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+      expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
       expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
     },
   );

@@ -33,12 +33,10 @@ Per-agent session counts and recent activity include only that agent's sessions,
 even when agents share a session store. Status counts each physical store
 once in its aggregate. The top-level health session summary represents the
 default agent, or the first configured agent when there is no default; it is not
-a fleet total. A running Gateway serves clean health and status session summaries
-from its resident session-row projection. Store hydration and exact dirty-row
-refreshes retain the existing read-only store fallback.
-These summaries wait for current selection metadata. Display preparation and
-background model catalog discovery can continue independently, so a large fleet's
-catalog warmup does not hold session counts and recent-activity summaries open.
+a fleet total. Health sampling and status use the resident session-row projection
+once the Gateway has current selection metadata. Store hydration and dirty-row
+refreshes can still use the read-only store. Model catalog discovery runs
+independently of session counts and recent activity.
 Startup prepares selection and database facts for the roster; full display rows
 for up to 100 recent unarchived sessions warm in the background while the remaining
 startup work continues. Connect does not wait for that page, and each client still
@@ -90,10 +88,14 @@ Health and status collection groups fast session-store reads into short work
 slices, keeping busy background preparation from delaying every individual read.
 Slow reads finish their transaction before yielding to other Gateway work.
 
-The `health` RPC includes live `coreReady` status, independent of cached health
-data and optional channel availability. The macOS app waits for this flag before
-reporting its Gateway ready. Older Gateways omit the flag; the app retains its
-successful-health-response compatibility behavior for those versions.
+The `health` RPC returns live core readiness and the latest completed diagnostic
+sample. The `ts` field records when the Gateway collected that sample. `ts: 0`
+indicates that the first sample is pending and the diagnostic fields are empty.
+Sampling continues in the background during passive health requests. Use
+`openclaw health --verbose` to request a live check.
+
+The macOS app waits for `coreReady` before reporting its Gateway ready. For older
+Gateways that omit the flag, the app accepts a successful health response.
 
 - Creds on disk: `ls -l ~/.openclaw/credentials/whatsapp/<accountId>/creds.json` (mtime should be recent).
 - Session store: `ls -l ~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. Count and recent recipients are surfaced via `status`.
@@ -201,6 +203,10 @@ a per-agent recovery predecessor. Database and model/plugin preparation still
 gate their own consumers.
 
 A default or system agent database with pending startup inspection/preparation or a confirmed admission failure keeps readiness false, with `failing: ["agent-database:<id>"]` and the exact admission reason and repair hint in `agentDatabases`. Pending startup inspection is reported there with code `agent-database-inspection-pending`. The HTTP listener, Control UI, and admitted agents remain available while readiness is false; pending optional agents do not hold readiness. Readiness does not wait for transcript maintenance or resumed agent work to finish. Agent-scoped `sessions.list`, plus `sessions.resolve`, `sessions.describe`, and `models.list`, wait up to 20 seconds for their selected agents to finish startup preparation, then recheck request authorization before reading. Requests targeting healthy agents proceed independently. Unscoped session lists continue returning admitted agents while other stores prepare. Writes still require completed admission. RPC requests refused for pending inspection return `UNAVAILABLE` with `retryable: true` and `retryAfterMs: 250`; callers can retry the same request after that delay. Inspection failures and ownership mismatches remain non-retryable. A refused optional agent can remain isolated while healthy agents serve requests. Gateway ready announcements use the same readiness decision.
+
+Once the selected stores are ready, the Sessions sidebar reads their published session data.
+The Gateway prepares display details for the requested page. The sidebar can read
+from ready stores while an update checks the current installation.
 
 Agents whose admission is closed by deletion appear separately in `agentDeletions`
 with code `agent-deletion`. Pending or completed deletion does not fail `ready` or
@@ -405,8 +411,8 @@ runners and PTY helper have fixed task labels; these measure
 the synchronous launch, not the child's running time. During active event-loop
 sampling on Node, Promise continuations retain their inherited code-owned task
 labels; their synchronous execution is measured without charging time awaiting I/O.
-The `http:provider:body` task tracks reads of managed model provider responses.
-It includes Undici byte stream enqueue continuations triggered by those reads.
+The `http:provider:body` task measures synchronous forwarding of managed model
+provider response chunks after each read completes.
 For an unattributed heartbeat gap, `promiseContinuations` counts V8 Promise
 jobs that ran in that interval. If outbound HTTP body metrics are active,
 `outboundHttp` gives the families, bytes, and parser chunks observed in the

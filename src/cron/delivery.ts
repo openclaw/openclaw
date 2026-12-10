@@ -1,7 +1,10 @@
 /** Channel notifications share outbound's durable send and conversation-write owner. */
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
-import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
+import {
+  createMessageReceiptFromOutboundResults,
+  resolveReceiptSourceId,
+} from "../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../channels/message/reply-transform.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
@@ -14,6 +17,7 @@ import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
+import type { OutboundPayloadDeliveryOutcome } from "../infra/outbound/deliver-types.js";
 import { hasConfirmedDeliveryEvidence } from "../infra/outbound/delivery-completion.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
@@ -35,7 +39,7 @@ import {
   normalizeDirectCronDeliveryPayloads,
 } from "./isolated-agent/delivery-payload-normalization.js";
 import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "./run-id.js";
-import type { CronDeliveryTrace, CronJob } from "./types.js";
+import type { CronDeliveryTrace, CronJob, CronWebhookDeliveryOutcome } from "./types.js";
 export { resolveCronDeliveryPlan } from "./delivery-plan.js";
 
 type CronAnnounceTarget = {
@@ -72,7 +76,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
     runStartedAt: number;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
   };
-  onDeliveryAttempt?: (reachedRecipient: boolean) => void;
+  onDeliveryState?: (status: CronWebhookDeliveryOutcome["status"]) => void;
   onDeliveryReceipt?: (receipt: NonNullable<CronDeliveryTrace["receipts"]>[number]) => void;
 }): Promise<CronAnnounceResult> {
   const delivery = params.target;
@@ -109,21 +113,28 @@ export async function sendCronAnnouncePayloadStrict(params: {
       }
     : undefined;
   let recipientReached = false;
+  const reachRecipient = () => {
+    if (!recipientReached) {
+      recipientReached = true;
+      params.onDeliveryState?.("unknown");
+    }
+  };
   const completedResult = (
     receipt: Awaited<ReturnType<typeof readDirectCronDeliveryReceipt>>,
   ): CronAnnounceResult => {
     fence?.assertCurrent();
-    if (!recipientReached) {
-      recipientReached = true;
-      params.onDeliveryAttempt?.(true);
-    }
-    return cronRunReceipt !== undefined &&
+    reachRecipient();
+    if (
+      cronRunReceipt !== undefined &&
       receipt.cronRunReceipt?.receiptId === cronRunReceipt.receiptId &&
       receipt.cronRunReceipt.storeKey === cronRunReceipt.storeKey &&
       receipt.cronRunReceipt.jobId === cronRunReceipt.jobId &&
       receipt.cronRunReceipt.startedAtMs === cronRunReceipt.startedAtMs
-      ? { status: "sent", payloads: [] }
-      : { status: "suppressed", reason: "adapter_returned_no_identity" };
+    ) {
+      params.onDeliveryState?.("delivered");
+      return { status: "sent", payloads: [] };
+    }
+    return { status: "suppressed", reason: "adapter_returned_no_identity" };
   };
   const id = params.completion
     ? buildDirectCronDeliveryIdempotencyKey({
@@ -177,6 +188,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
     shouldRetryError: () => !recipientReached,
     run: async () => {
       const deliveredPayloads: ReplyPayload[] = [];
+      const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
       await fence?.beforeAttempt();
       params.abortSignal.throwIfAborted();
       fence?.assertCurrent();
@@ -215,6 +227,32 @@ export async function sendCronAnnouncePayloadStrict(params: {
           deps: createOutboundSendDeps(params.deps),
           signal: params.abortSignal,
           assertDirectAdapterHandoff: fence?.assertCurrent,
+          onPlatformSendDispatch: async () => {
+            if (!recipientReached) {
+              params.onDeliveryState?.("unknown");
+            }
+          },
+          onPayloadDeliveryOutcome: (outcome) => {
+            payloadOutcomes.push(outcome);
+            if (outcome.status === "sent") {
+              reachRecipient();
+            }
+            if (payloadOutcomes.length !== payloads.length) {
+              return;
+            }
+            const results = payloadOutcomes.flatMap((entry) =>
+              entry.status === "sent" ? entry.results : [],
+            );
+            if (
+              results.every((entry) => Boolean(resolveReceiptSourceId(entry))) &&
+              hasConfirmedDeliveryEvidence(
+                { payloadCount: payloads.length, payloadOutcomes, results },
+                delivery,
+              )
+            ) {
+              params.onDeliveryState?.("delivered");
+            }
+          },
           onDeliveredPayload: ({ hookContent, ...payload }) =>
             deliveredPayloads.push({ ...payload, spokenText: hookContent }),
           onDeliveryResult: (deliveryResult) => {
@@ -232,10 +270,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
                 });
               }
             }
-            if (!recipientReached) {
-              recipientReached = true;
-              params.onDeliveryAttempt?.(true);
-            }
+            reachRecipient();
           },
         },
         undefined,
@@ -244,9 +279,10 @@ export async function sendCronAnnouncePayloadStrict(params: {
         params.admittedReasoning,
         cronRunReceipt,
       );
-      if (!recipientReached) {
-        recipientReached = durableMessageBatchMayHaveReachedRecipient(result);
-        params.onDeliveryAttempt?.(recipientReached);
+      if (durableMessageBatchMayHaveReachedRecipient(result)) {
+        reachRecipient();
+      } else if (!recipientReached) {
+        params.onDeliveryState?.("not-delivered");
       }
       if (result.status === "failed" && id) {
         const receipt = await waitForCompletedDirectCronDelivery({
