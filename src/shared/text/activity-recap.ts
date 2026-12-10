@@ -4,10 +4,12 @@ import {
 } from "../../../packages/markdown-core/src/reasoning-tags-batch.js";
 import {
   applyTextPartEdits,
+  type CodeRegion,
   findCodeRegions,
   indexTextParts,
   isInsideCode,
 } from "./code-ranges.js";
+import { createCodeRegionResolver } from "./code-regions.js";
 import type { TextFilter, TextProjector } from "./text-projection.js";
 
 export const ACTIVITY_RECAP_MAX_CHARS = 450;
@@ -35,11 +37,11 @@ function projectActivityRecap(
   source: string,
   partial: boolean,
   display?: { text: string; offset: (position: number, end?: boolean) => number },
+  annotation?: (start: number, from: number, close: number) => void,
+  resolveCodeRegions: (text: string) => CodeRegion[] = findCodeRegions,
 ) {
   const edits: RecapEdit[] = [];
-  let activityRecap: string | undefined;
-  let annotations = 0;
-  let regions: ReturnType<typeof findCodeRegions> | undefined;
+  let regions: CodeRegion[] | undefined;
   let from = 0;
   const reasoningTags = scanReasoningTags(source, !partial).tags;
   let reasoningIndex = 0;
@@ -47,7 +49,7 @@ function projectActivityRecap(
   const displayedSource = display?.text ?? source;
   const displayedOffset = (index: number, end = false) => display?.offset(index, end) ?? index;
   const codeAt = (index: number) =>
-    isInsideCode(displayedOffset(index), (regions ??= findCodeRegions(displayedSource)));
+    isInsideCode(displayedOffset(index), (regions ??= resolveCodeRegions(displayedSource)));
   for (;;) {
     const start = source.indexOf(ACTIVITY_RECAP_OPEN, from);
     if (start < 0) {
@@ -72,7 +74,6 @@ function projectActivityRecap(
     if (codeAt(start) || reasoningDepth > 0) {
       continue;
     }
-    annotations++;
     const tags = /<\/?openclaw_activity_recap>/gu;
     tags.lastIndex = from;
     let depth = 1;
@@ -84,9 +85,52 @@ function projectActivityRecap(
         break;
       }
     }
+    annotation?.(start, from, close);
     if (close < 0) {
       edits.push({ start, end: source.length, text: "" });
       break;
+    }
+    const end = close + ACTIVITY_RECAP_CLOSE.length;
+    edits.push({ start, end, text: "" });
+    from = end;
+  }
+  if (partial && !edits.some((edit) => edit.end === source.length)) {
+    for (
+      let length = Math.min(source.length, ACTIVITY_RECAP_OPEN.length - 1);
+      length > 0;
+      length--
+    ) {
+      if (source.endsWith(ACTIVITY_RECAP_OPEN.slice(0, length))) {
+        const start = source.length - length;
+        if (!codeAt(start)) {
+          edits.push({ start, end: source.length, text: "" });
+          break;
+        }
+      }
+    }
+  }
+  let text = "";
+  let cursor = 0;
+  for (const edit of edits) {
+    text += source.slice(cursor, edit.start);
+    cursor = edit.end;
+  }
+  text += source.slice(cursor);
+  return { text, edits };
+}
+
+function extractActivityRecap(
+  source: string,
+  display?: { text: string; offset: (position: number, end?: boolean) => number },
+) {
+  let activityRecap: string | undefined;
+  let annotations = 0;
+  const displayedSource = display?.text ?? source;
+  const displayedOffset = (index: number, end = false) => display?.offset(index, end) ?? index;
+  const result = projectActivityRecap(source, false, display, (start, from, close) => {
+    annotations++;
+    if (close < 0) {
+      return;
     }
     const end = close + ACTIVITY_RECAP_CLOSE.length;
     const displayedStart = displayedOffset(start);
@@ -111,30 +155,8 @@ function projectActivityRecap(
             )
           : normalized;
     }
-    edits.push({ start, end, text: "" });
-    from = end;
-  }
-  if (partial && !edits.some((edit) => edit.end === source.length)) {
-    for (
-      let length = Math.min(source.length, ACTIVITY_RECAP_OPEN.length - 1);
-      length > 0;
-      length--
-    ) {
-      if (source.endsWith(ACTIVITY_RECAP_OPEN.slice(0, length))) {
-        const start = source.length - length;
-        edits.push({ start, end: source.length, text: "" });
-        break;
-      }
-    }
-  }
-  let text = "";
-  let cursor = 0;
-  for (const edit of edits) {
-    text += source.slice(cursor, edit.start);
-    cursor = edit.end;
-  }
-  text += source.slice(cursor);
-  return { text, activityRecap: annotations === 1 ? activityRecap : undefined, edits };
+  });
+  return { ...result, activityRecap: annotations === 1 ? activityRecap : undefined };
 }
 
 export function parseAssistantActivityRecap(text: string): {
@@ -144,14 +166,16 @@ export function parseAssistantActivityRecap(text: string): {
   if (!text.includes(ACTIVITY_RECAP_OPEN)) {
     return { text };
   }
-  const result = projectActivityRecap(text, false);
+  const result = extractActivityRecap(text);
   return result.activityRecap
     ? { text: result.text, activityRecap: result.activityRecap }
     : { text: result.text };
 }
 
 export function stripAssistantActivityRecapText(text: string, partial = false): string {
-  return projectActivityRecap(text, partial).text;
+  return !partial && !text.includes(ACTIVITY_RECAP_OPEN)
+    ? text
+    : projectActivityRecap(text, partial).text;
 }
 
 export function stripAssistantActivityRecapSuffix(source: string, suffix: string): string {
@@ -179,7 +203,7 @@ export function parseAssistantActivityRecapParts(
     offset += span.end - span.start;
     return { ...span, rawStart };
   });
-  const result = projectActivityRecap(parts.join(""), false, {
+  const result = extractActivityRecap(parts.join(""), {
     text: display.text,
     offset(position, end) {
       const span = spans.findLast((candidate) =>
@@ -205,6 +229,7 @@ export function stripAssistantActivityRecapParts(parts: readonly string[]): stri
 export const activityRecapDisplayTextFilter: TextFilter = {
   transform: (text) => stripAssistantActivityRecapText(text),
   create: (): TextProjector => {
+    const resolveCodeRegions = createCodeRegionResolver();
     let visible = "";
     let hasAnnotation = false;
     let pendingPrefix = false;
@@ -214,7 +239,13 @@ export const activityRecapDisplayTextFilter: TextFilter = {
         return input;
       }
       const previous = visible;
-      const result = projectActivityRecap(input.text, true);
+      const result = projectActivityRecap(
+        input.text,
+        true,
+        undefined,
+        undefined,
+        resolveCodeRegions,
+      );
       visible = result.text;
       hasAnnotation = input.text.includes(ACTIVITY_RECAP_OPEN);
       pendingPrefix = result.edits.some((edit) => edit.end === input.text.length);

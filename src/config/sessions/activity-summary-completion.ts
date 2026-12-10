@@ -1,14 +1,16 @@
-import type { CompactionAccountingFact } from "../agents/embedded-agent-runner/run/internal-params.js";
-import type { RuntimeContextFragment } from "../agents/internal-runtime-context.js";
+import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
+import { normalizeActivityRecap } from "../../shared/text/activity-recap.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   type SessionActivitySummary,
-} from "../config/sessions/activity-summary.js";
-import type { SessionActorHotState } from "../config/sessions/session-actor-contract.js";
-import type { TranscriptTurnAdmission } from "../config/sessions/transcript-entry-anchor.js";
-import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
-import type { SessionEntry } from "../config/sessions/types.js";
-import { normalizeActivityRecap } from "../shared/text/activity-recap.js";
+} from "./activity-summary.js";
+import { patchSessionEntryCore } from "./session-accessor.js";
+import type { SessionActorHotState } from "./session-actor-contract.js";
+import { withSessionActor } from "./session-actor-scope.js";
+import type { TranscriptTurnAdmission } from "./transcript-entry-anchor.js";
+import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
+import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 export type SessionActivitySummaryCompletion = {
   context: RuntimeContextFragment[];
@@ -120,7 +122,7 @@ export function beginActivitySummaryCompletion(params: {
       if (!committedCompaction && params.leafEntryId) {
         try {
           const { readSessionTranscriptAnchorsAsync } =
-            await import("../config/sessions/session-transcript-anchor-read.js");
+            await import("./session-transcript-anchor-read.js");
           const facts = await readSessionTranscriptAnchorsAsync(
             {
               agentId: params.agentId,
@@ -166,4 +168,52 @@ export function beginActivitySummaryCompletion(params: {
       text = undefined;
     },
   };
+}
+
+export async function persistActivitySummaryCompletion(params: {
+  target: { agentId: string; storePath: string; sessionKey: string };
+  expected: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "activeWriterRunId">;
+  completion: SessionActivitySummaryCompletion;
+  compactions: readonly CompactionAccountingFact[];
+  assertCurrent: () => void;
+  onCommitted: (entry: InternalSessionEntry) => void;
+}) {
+  const { target, expected, completion, compactions, assertCurrent } = params;
+  const summary = await withSessionActor(
+    target,
+    { assertCurrent, assertReadable: assertCurrent },
+    async (actor) => {
+      const authority = { assertCurrent, authorize: assertCurrent };
+      const snapshot = actor.snapshot(authority) ?? (await actor.read(authority));
+      return completion.take(snapshot, compactions);
+    },
+  );
+  if (!summary) {
+    return;
+  }
+  await patchSessionEntryCore(
+    target,
+    (currentEntry, context) => {
+      if (
+        !context.existingEntry ||
+        currentEntry.sessionId !== expected.sessionId ||
+        currentEntry.lifecycleRevision !== expected.lifecycleRevision ||
+        currentEntry.activeWriterRunId !== expected.activeWriterRunId ||
+        currentEntry.sessionId !== summary.sessionId ||
+        currentEntry.lifecycleRevision !== summary.lifecycleRevision
+      ) {
+        return null;
+      }
+      return { activitySummary: summary };
+    },
+    {
+      workerGuard: { assertCurrent },
+      preserveActivity: true,
+      skipMaintenance: true,
+      onCommitted: (committed) => {
+        params.onCommitted(committed);
+        completion.committed();
+      },
+    },
+  );
 }

@@ -76,6 +76,7 @@ export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
     <openclaw-dashboards-page>
       <DashboardsView
         data={data()}
+        onRetry={() => void context.sessions.refreshList({ ...scope, force: true })}
         filters={filters}
         handlers={{
           onFilterChange: (filter) => {

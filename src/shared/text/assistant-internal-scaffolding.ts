@@ -1,4 +1,4 @@
-import { parseAssistantActivityRecap } from "./activity-recap.js";
+import { stripAssistantActivityRecapText } from "./activity-recap.js";
 import {
   stripRelevantMemoriesTags,
   stripAssistantInternalTraceLines,
@@ -20,7 +20,7 @@ const transforms = orderInternalScaffoldingStages<(text: string) => string>({
       trim: "none",
       recoverUnclosed: true,
     }),
-  recap: (text) => parseAssistantActivityRecap(text).text,
+  recap: stripAssistantActivityRecapText,
   modelTokens: stripModelSpecialTokens,
   memories: stripRelevantMemoriesTags,
   xml: stripToolCallXmlTags,

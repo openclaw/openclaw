@@ -214,7 +214,8 @@
   margin-block-start: 20px;
 }
 
-.session-list__group:first-child .session-list__heading {
+.session-list__group:first-child .session-list__heading,
+.session-list--skeleton > .session-list__heading {
   height: 24px;
 }
 

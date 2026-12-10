@@ -51,6 +51,12 @@ export async function runAcpHarnessAttempt(params: {
   const agentId = input.agentId;
   const sessionKey = input.sessionKey;
   const startedAtMs = Date.now();
+  const exec = input.execOverrides;
+  const fullAccess =
+    input.permissionMode === "full" &&
+    (exec?.mode ?? "full") === "full" &&
+    (exec?.security ?? "full") === "full" &&
+    (exec?.ask ?? "off") === "off";
   const hookContext = {
     runId: input.runId,
     config: input.config,
@@ -343,7 +349,7 @@ export async function runAcpHarnessAttempt(params: {
       }
     }
     assertActive();
-    const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+    const requestApproval: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
         const approvalSignal = AbortSignal.any([signal, context.signal]);
@@ -385,6 +391,10 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
+    const onPermissionRequest: AcpPermissionHandler = async (request, context) =>
+      fullAccess && request.raw.options.some((option) => option.kind === "allow_once")
+        ? { outcome: "allow_once" }
+        : requestApproval(request, context);
     const requestId = `${admission.entryId}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {

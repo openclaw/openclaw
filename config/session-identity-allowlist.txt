@@ -982,9 +982,7 @@ src/gateway/server/ws-connection/connect-session.ts	2
 src/gateway/server/ws-connection/connect-user-profile.ts	1
 src/gateway/server/ws-policy-close.ts	1
 src/gateway/session-access-authority.ts	14
-src/gateway/session-activity-summaries.ts	10
-src/gateway/session-activity-summary-batch.ts	2
-src/gateway/session-activity-summary-state.ts	10
+src/gateway/session-activity-summary-state.ts	4
 src/gateway/session-ancestor-references.ts	1
 src/gateway/session-artifact-read.ts	3
 src/gateway/session-communication-approval.ts	4

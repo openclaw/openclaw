@@ -3000,6 +3000,7 @@ src/shared/provider-login-command.ts
 src/shared/provider-names.generated.ts
 src/shared/provider-rejection-text.ts
 src/shared/session-list-visibility.ts
+src/shared/text/activity-recap.ts
 src/shared/text/assistant-internal-scaffolding.ts
 src/shared/text/assistant-text-transforms.ts
 src/shared/text/assistant-visible-text.ts

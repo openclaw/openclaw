@@ -274,8 +274,9 @@ export async function executeWorkerTurn(
       operationalRunInstance,
       runtimeIdentity,
       assertActive,
-      takeFinishingOutcome,
+      captureFinishingOutcome,
     } = turnOwner;
+    const takeCapturedFinishingOutcome = captureFinishingOutcome(credential.deliveryId);
     assertActive();
     const authority = runtimeIdentity.approvalAuthority;
     const authorityAbort = new AbortController();
@@ -735,7 +736,7 @@ export async function executeWorkerTurn(
         baseLeafId,
         promptContext,
         prepareReplyMedia,
-        takeFinishingOutcome: () => takeFinishingOutcome(credential.deliveryId),
+        takeCapturedFinishingOutcome,
         signal,
         startedAt,
       });

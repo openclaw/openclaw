@@ -165,14 +165,23 @@ describe("attempt result projection", () => {
     expect(completeFixture(fixture).cyberAccessProgram).toBe("daybreak_blue");
   });
 
-  it.each<[string[], string, number?]>([
+  it.each<[string[], string, number?, string?]>([
     [["First part.", "Second part."], "First part.\nSecond part."],
     [["NO_RE", "PLY\nFirst part.", "Second part."], "First part.\nSecond part."],
     [["First part.", "Second part.\n\nNO_REPLY"], "First part.\nSecond part."],
     [["First part.\n", "NO_", "REPLY"], "First part."],
     [["Legacy context.", "Signed answer."], "Legacy context.\nSigned answer.", 1],
     [["Legacy context.", "Signed answer.\n\nNO_REPLY"], "Signed answer.", 1],
-  ])("preserves native answer boundaries for %j", (parts, text, signedIndex) => {
+    [
+      [
+        "Legacy context.",
+        "Signed answer.\n\nNO_REPLY\n\n<openclaw_activity_recap>Completed the repair. Review remains pending.</openclaw_activity_recap>",
+      ],
+      "Signed answer.",
+      1,
+      "Completed the repair. Review remains pending.",
+    ],
+  ])("preserves native answer boundaries for %j", (parts, text, signedIndex, activityRecap) => {
     const finalPresentation = { blocks: [{ type: "text" as const, text: "Answer summary" }] };
     const assistant = makeAssistantMessageFixture({
       stopReason: "stop",
@@ -192,6 +201,7 @@ describe("attempt result projection", () => {
     });
     expect(result.finalPresentation).toEqual(finalPresentation);
     expect(result.preparedTerminalReply).toEqual({
+      ...(activityRecap ? { activityRecap } : {}),
       text,
       terminalReply: { disposition: "visible", text },
     });

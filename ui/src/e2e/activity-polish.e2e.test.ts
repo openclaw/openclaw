@@ -86,7 +86,7 @@ suite.define(() => {
     { width: 1440, height: 1100, colorScheme: "light" as const },
     { width: 390, height: 844, colorScheme: "dark" as const },
   ])(
-    "keeps Activity understandable during loading and refresh failure at $width px",
+    "keeps cached Activity recaps readable through loading and preview failure at $width px",
     async ({ width, height, colorScheme }) => {
       await suite.withPage(
         { viewport: { width, height }, colorScheme, locale: "en-US" },
@@ -129,14 +129,17 @@ suite.define(() => {
           expect(await currentRow.locator(".activity-feed__session-meta").textContent()).toContain(
             "Alex Morgan",
           );
-          const updating = recap(keys.updating);
-          expect(await updating.getAttribute("aria-busy")).toBe("true");
-          expect(await updating.locator("p").textContent()).toContain("Testing focus behavior");
-          expect(await updating.locator(".activity-feed__note").count()).toBe(0);
-          const unavailable = await recap(keys.unavailable).textContent();
-          expect(unavailable).toContain("Couldn’t refresh the recap. Try again.");
-          expect(unavailable).not.toContain("Recap unavailable");
-          await recap(keys.initial).getByText("Updating recap…", { exact: true }).waitFor();
+          const stale = recap(keys.updating);
+          expect(await stale.getAttribute("data-state")).toBe("stale");
+          expect(await stale.getAttribute("aria-busy")).toBeNull();
+          expect(await stale.locator("p").textContent()).toContain("Testing focus behavior");
+          expect(await stale.locator(".activity-feed__note").count()).toBe(0);
+          expect(await recap(keys.unavailable).locator("p").textContent()).toContain(
+            "Cache repair ready for review.",
+          );
+          expect(await recap(keys.initial).locator("p").count()).toBe(0);
+          expect(await recap(keys.initial).getAttribute("aria-busy")).toBeNull();
+          expect(await activity.getByRole("button", { name: /recap/i }).count()).toBe(0);
           expect(await gateway.getRequests("chat.history")).toEqual([]);
           await gateway.emitGatewayEvent(
             CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,

@@ -331,7 +331,7 @@ it.each([
 );
 
 it.each(["config", "static", "unowned-map", "empty-map"] as const)(
-  "reprocesses activity-summary policy during %s publication",
+  "keeps missing recaps unavailable during %s publication",
   (mode) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const fromConfig = mode === "config";
@@ -408,7 +408,7 @@ it.each(["config", "static", "unowned-map", "empty-map"] as const)(
               }),
       });
       await projection.ensureMaterialized();
-      expectSummary(projection, targets, "stale");
+      expectSummary(projection, targets, "unavailable");
       // Catalog publication and the following rows must share one synchronous slice.
       const clock = fromConfig ? undefined : vi.spyOn(performance, "now").mockReturnValue(0);
       try {
@@ -434,7 +434,7 @@ it.each(["config", "static", "unowned-map", "empty-map"] as const)(
       if (fromConfig) {
         publish(true);
         await projection.ensureMaterialized();
-        expectSummary(projection, targets, "stale");
+        expectSummary(projection, targets, "unavailable");
       }
     }),
 );

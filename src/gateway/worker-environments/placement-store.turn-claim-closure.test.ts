@@ -297,7 +297,7 @@ async function bindFinishingOwner() {
       { ...SESSION, storePath: path.join(root, "sessions.json") },
       () => abort.signal.throwIfAborted(),
     );
-  const { takeFinishingOutcome: take } = await bind();
+  const { takeFinishingOutcome: take, captureFinishingOutcome: capture } = await bind();
   const identity: WorkerConnectionIdentity = createWorkerConnectionIdentity(claim, {
     environmentId: active.environmentId,
     credentialHash: "finishing-credential-hash",
@@ -326,7 +326,7 @@ async function bindFinishingOwner() {
     }
     releaseAgentRunDelegatedAuthority(authority);
   };
-  return { abort, bind, take, identity, request, close };
+  return { abort, bind, take, capture, identity, request, close };
 }
 
 it.each([false, true])(
@@ -354,6 +354,32 @@ it.each([false, true])(
         replaced ? undefined : { error: "native close failed", replayInvalid: true },
       );
       expect(h.take(h.identity.credentialHash)).toBeUndefined();
+    } finally {
+      await h.close();
+    }
+  },
+);
+
+it.each(["before ACK", "after ACK", "credential replaced"] as const)(
+  "retains only acknowledged finishing facts for result settlement: %s",
+  async (closure) => {
+    const h = await bindFinishingOwner();
+    try {
+      const captured = h.capture(h.identity.credentialHash);
+      captureWorkerTurnFinishing(h.identity, h.request)?.();
+      let credentialCurrent = true;
+      if (closure === "before ACK") {
+        h.abort.abort(new Error("turn cancelled before ACK"));
+      }
+      acknowledgeWorkerTurnFinishing(h.identity, 2, () => credentialCurrent);
+      credentialCurrent = closure !== "credential replaced";
+      h.abort.abort(new Error("execution ended after ACK"));
+      expect(() => h.capture(h.identity.credentialHash)).toThrow();
+      expect(() => h.take(h.identity.credentialHash)).toThrow();
+      expect(captured()).toEqual(
+        closure === "after ACK" ? { error: "native close failed", replayInvalid: true } : undefined,
+      );
+      expect(captured()).toBeUndefined();
     } finally {
       await h.close();
     }

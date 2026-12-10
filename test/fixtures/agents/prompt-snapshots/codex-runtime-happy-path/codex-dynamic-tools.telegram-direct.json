@@ -25,6 +25,10 @@
           ],
           "type": "string"
         },
+        "activityRecap": {
+          "description": "With a terminal current-conversation reply, summarize cumulative session outcomes and unresolved work in one to three plain sentences, at most 450 characters. Host metadata, not delivered message text; invalid recaps are ignored.",
+          "type": "string"
+        },
         "asDocument": {
           "description": "Alias for forceDocument.",
           "type": "boolean"
