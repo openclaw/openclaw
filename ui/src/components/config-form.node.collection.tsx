@@ -461,6 +461,12 @@ function ConfigArrayRow(
       remove={remove}
     />
   );
+  const controls = () => (
+    <>
+      <div class="cfg-array__value">{props.renderNode(node)}</div>
+      {removeControl()}
+    </>
+  );
   return (
     <Show
       when={props.params.compact || !isObjectItem()}
@@ -485,15 +491,14 @@ function ConfigArrayRow(
           },
         ]}
       >
-        <Show when={bindingLabel()}>
-          {(label) => (
+        <Show when={bindingLabel() !== undefined} fallback={controls()}>
+          <div class="cfg-array__value cfg-collection-draft__controls">
             <span class="settings-row__title cfg-binding-row__identity" id={bindingLabelId}>
-              {label()}
+              {bindingLabel()}
             </span>
-          )}
+            <div class="settings-row cfg-array__item--row cfg-collection-row">{controls()}</div>
+          </div>
         </Show>
-        <div class="cfg-array__value">{props.renderNode(node)}</div>
-        {removeControl()}
       </div>
     </Show>
   );
