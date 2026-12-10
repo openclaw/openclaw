@@ -109,32 +109,39 @@ export async function describeOAuthExpiry(
   cfg: OpenClawConfig,
   now: number,
 ): Promise<{ message: string; requiresSignIn: boolean } | undefined> {
-  if (profile.expiringRefreshGrantAt !== undefined) {
-    return {
-      message: `Refresh grant expires in ${formatRemainingShort(profile.expiringRefreshGrantAt - now)}. Sign in again before then.`,
-      requiresSignIn: true,
-    };
-  }
   const credential = store.profiles[profile.profileId];
   if (profile.status !== "expiring" || profile.type !== "oauth" || credential?.type !== "oauth") {
     return undefined;
   }
-  const effective = resolveEffectiveOAuthCredential({
-    profileId: profile.profileId,
-    credential,
-    now,
-  });
-  if (!canRenewAccessToken(effective, now)) {
-    return undefined;
-  }
-  const { canRefreshOAuthCredential } =
-    await import("./auth-profiles/oauth-provider-operations.js");
+  const grantExpiry = profile.expiringRefreshGrantAt;
   if (
-    !(await canRefreshOAuthCredential(effective.provider, cfg, {
-      tokenEndpoint: effective.tokenEndpoint,
-    }).catch(() => false))
+    grantExpiry === undefined ||
+    profile.expiresAt === undefined ||
+    profile.expiresAt < grantExpiry
   ) {
-    return undefined;
+    const effective = resolveEffectiveOAuthCredential({
+      profileId: profile.profileId,
+      credential,
+      now,
+    });
+    if (!canRenewAccessToken(effective, now)) {
+      return undefined;
+    }
+    const { canRefreshOAuthCredential } =
+      await import("./auth-profiles/oauth-provider-operations.js");
+    if (
+      !(await canRefreshOAuthCredential(effective.provider, cfg, {
+        tokenEndpoint: effective.tokenEndpoint,
+      }).catch(() => false))
+    ) {
+      return undefined;
+    }
+  }
+  if (grantExpiry !== undefined) {
+    return {
+      message: `Refresh grant expires in ${formatRemainingShort(grantExpiry - now)}. Sign in again before then.`,
+      requiresSignIn: true,
+    };
   }
   return {
     message: `Access token expires in ${formatRemainingShort(profile.remainingMs)} (auto-refresh configured).`,

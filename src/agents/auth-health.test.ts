@@ -209,6 +209,32 @@ describe("buildAuthHealthSummary", () => {
     },
   );
 
+  it("only describes a later grant deadline for expiring OAuth that can refresh", async () => {
+    const store = createAuthProfileStoreFixture({
+      work: { ...oauth(now + 3_600_000), refreshExpiresAt: now + 7_200_000 },
+    });
+    const profile = health(store.profiles).profiles[0]!;
+    const capability = vi
+      .spyOn(
+        await import("./auth-profiles/oauth-provider-operations.js"),
+        "canRefreshOAuthCredential",
+      )
+      .mockResolvedValue(false);
+    const describeProfile = (overrides: Partial<typeof profile>) =>
+      describeOAuthExpiry({ ...profile, ...overrides }, store, {}, now);
+
+    expect
+      .soft(
+        await Promise.all([
+          describeProfile({ status: "ok" }),
+          describeProfile({ type: "token" }),
+          describeProfile({}),
+        ]),
+      )
+      .toEqual([undefined, undefined, undefined]);
+    expect(capability).toHaveBeenCalledOnce();
+  });
+
   it.each<[string, AuthProfileCredential, string, string?]>([
     [
       "unresolved sidecar",
