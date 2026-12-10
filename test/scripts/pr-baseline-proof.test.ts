@@ -637,6 +637,7 @@ describePosix("proof baseline with retained predecessor authority", () => {
     expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.published);
     const nextReview = structuredClone(f.sourceReview);
     nextReview.pr.headSha = candidate;
+    nextReview.simplification = validReview(candidate).simplification;
     nextReview.correction.proofPublication.headSha = candidate;
     nextReview.correction.proofPublication.treeOid = f.prepGit("rev-parse", "HEAD^{tree}");
     f.writeLocal("correction-review.json", JSON.stringify(nextReview));
@@ -1341,6 +1342,7 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
 
   it.each([
     "blocker",
+    "unfinished-simplification",
     "missing-proof",
     "wrong-version",
     "wrong-purpose",
@@ -1362,6 +1364,8 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
     const review = structuredClone(f.review);
     if (fault === "blocker") {
       review.findings[0]!.severity = "BLOCKER";
+    } else if (fault === "unfinished-simplification") {
+      review.simplification.performed = false;
     } else if (fault === "wrong-review") {
       f.writeLocal("source-review.json", JSON.stringify(review) + "\n");
     } else if (fault === "missing-proof") {
@@ -1433,19 +1437,21 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
     expect(result.status, result.stdout + result.stderr).not.toBe(0);
     const error = result.stdout + result.stderr;
     const expected =
-      fault === "blocker"
-        ? /BLOCKER findings remain blocking/u
-        : fault === "wrong-review"
-          ? /Selected proof source review changed/u
-          : fault === "wrong-proof-lease"
-            ? /Proof source hosted lease changed/u
-            : fault === "private-baseline"
-              ? /merge-base --is-ancestor/u
-              : fault.startsWith("unsigned")
-                ? /verify-commit/u
-                : fault === "stale-lease"
-                  ? /PR head changed|PR identity changed/u
-                  : /Proof publication requires|workflow continuation changed|does not exist/u;
+      fault === "unfinished-simplification"
+        ? /Incomplete simplification/u
+        : fault === "blocker"
+          ? /BLOCKER findings remain blocking/u
+          : fault === "wrong-review"
+            ? /Selected proof source review changed/u
+            : fault === "wrong-proof-lease"
+              ? /Proof source hosted lease changed/u
+              : fault === "private-baseline"
+                ? /merge-base --is-ancestor/u
+                : fault.startsWith("unsigned")
+                  ? /verify-commit/u
+                  : fault === "stale-lease"
+                    ? /PR head changed|PR identity changed/u
+                    : /Proof publication requires|workflow continuation changed|does not exist/u;
     expect(error).toMatch(expected);
     f.expectSnapshot(f.before);
     expect(existsSync(f.local("prepare-baseline.json"))).toBe(false);
