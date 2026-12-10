@@ -7,7 +7,7 @@ export { readPreparedActivity, hasVisiblePreparedActivity } from "./prepared-act
 
 registerChatToolLabelsEnglish();
 
-export type ToolGroupAction = "chatChecks" | "subagentLists" | "script";
+export type ToolGroupAction = "chatChecks" | "subagentLists" | "script" | "messages";
 
 type ToolGroupOptions = {
   /** Calls of launches that opened a session in its own right, not a subagent. */
@@ -125,7 +125,13 @@ export function describeToolGroup(
           Object.entries(summarizeAgentActivity([item], options).counts).find(
             ([, count]) => count > 0,
           )![0]);
-    groups.get(kind === "edits" || kind === "writes" ? "changes" : kind)!.push(item);
+    const group =
+      kind === "edits" || kind === "writes"
+        ? "changes"
+        : kind === "messages" && item.status === "completed" && action !== "messages"
+          ? "other"
+          : kind;
+    groups.get(group)!.push(item);
   }
   const isRunning = (item: AgentActivityItem) =>
     item.status === "running" || options.continuingExecutions?.has(item.toolCallId ?? item.itemId);
@@ -189,7 +195,6 @@ export function describeToolGroup(
     selected = [[focusedGroup[0], [focus]]];
   } else if (candidates.length > 2) {
     const reportsResult = ([kind, actions]: (typeof candidates)[number]) =>
-      kind === "interrupted" ||
       (kind === "reads" && combineFiles && phaseOf(fileChanges) === "Summary") ||
       (RESULT_GROUPS.has(kind) && actions.some(isCompleted)) ||
       (kind === "memory" &&
@@ -197,11 +202,10 @@ export function describeToolGroup(
           (item) =>
             isCompleted(item) && MEMORY_UPDATE_TOOLS.has(item.name?.trim().toLowerCase() ?? ""),
         ));
+    const priority = (group: (typeof candidates)[number]) =>
+      group[0] === "interrupted" ? 0 : reportsResult(group) ? 1 : 2;
     const chosen = new Set(
-      [
-        ...candidates.filter(reportsResult),
-        ...candidates.filter((group) => !reportsResult(group)),
-      ].slice(0, 2),
+      candidates.toSorted((left, right) => priority(left) - priority(right)).slice(0, 2),
     );
     selected = candidates.filter((group) => chosen.has(group));
   }

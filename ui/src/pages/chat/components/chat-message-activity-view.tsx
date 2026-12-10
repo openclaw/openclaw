@@ -31,7 +31,11 @@ import {
   ChatActivityHeadline,
   createActivityHeadlinePresentation,
 } from "./chat-activity-headline.solid.tsx";
-import { descendantCards, isExecutedCommandCard } from "./chat-activity-operations.ts";
+import {
+  descendantCards,
+  isExecutedCommandCard,
+  isScriptInput,
+} from "./chat-activity-operations.ts";
 import {
   segmentActivityGroup,
   collectRenderableActivityGroup,
@@ -53,6 +57,11 @@ import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts"
 import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
+import {
+  isSubagentListInput,
+  readConversationDeliveryReceipt,
+  readSessionSendAction,
+} from "./chat-tool-row-presentation.ts";
 
 function prepareActivityGroup(
   label: ReturnType<typeof createToolOperationCopy>["label"],
@@ -161,14 +170,16 @@ function prepareActivityGroup(
     const key = activityKeys.get(item)!;
     if (name === "session_status" && args && !normalizeOptionalString(args.model)) {
       actions.set(key, "chatChecks");
-    } else if (name === "subagents" && args?.action === "list") {
+    } else if (name === "subagents" && isSubagentListInput(args)) {
       actions.set(key, "subagentLists");
-    } else if (
-      name === "exec" &&
-      normalizeOptionalString(args?.code) &&
-      !normalizeOptionalString(args?.command)
-    ) {
+    } else if (isScriptInput(name, args)) {
       actions.set(key, "script");
+    } else if (
+      item.status === "completed" &&
+      ((name === "sessions_send" && readSessionSendAction(card, "succeeded") === "sent") ||
+        (name === "conversations_send" && readConversationDeliveryReceipt(card, name) === "sent"))
+    ) {
+      actions.set(key, "messages");
     }
     const runId = toolContexts.get(card)?.runId;
     if (

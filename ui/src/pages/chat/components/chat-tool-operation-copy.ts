@@ -12,7 +12,10 @@ import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { toolOperationLabel } from "./chat-tool-row-presentation.ts";
+import {
+  readConversationDeliveryReceipt,
+  toolOperationLabel,
+} from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolOperationsEnglish);
 
@@ -219,16 +222,7 @@ export function catalogToolOperation(
   }
   // A completed tool call is not a delivery receipt. A turn can also finish without a reply.
   if (outcome === "succeeded" && (name === "conversations_send" || name === "conversations_turn")) {
-    const status =
-      asNullableRecord(card.details)?.status ??
-      safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? ""))?.status;
-    const receipt =
-      status === "sent" ||
-      status === "queued" ||
-      status === "suppressed" ||
-      (name === "conversations_turn" && (status === "replied" || status === "timeout"))
-        ? status
-        : "unknown";
+    const receipt = readConversationDeliveryReceipt(card, name);
     return { label: t(`chat.toolCards.conversationDelivery.${receipt}`) };
   }
   let labelName = name;

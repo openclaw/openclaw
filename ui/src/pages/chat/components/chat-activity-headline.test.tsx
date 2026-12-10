@@ -71,6 +71,52 @@ function query(part: string) {
   return container.querySelector<HTMLElement>(`.chat-activity-group__${part}`);
 }
 
+it("uses the actual list, script input and send receipt to choose the summary", async () => {
+  const runId = "settled-run";
+  const render = async (status: "sent" | "suppressed", includeSubagents = false) => {
+    const operations = [
+      { name: "session_status", args: {}, result: { active: true } },
+      { name: "exec", args: { input: "return null;" }, result: { status: "completed" } },
+      { name: "conversations_send", args: { message: "Checked" }, result: { status } },
+      ...(includeSubagents ? [{ name: "subagents", args: {}, result: { status: "ok" } }] : []),
+    ];
+    const entries = [
+      createMessageEntry(
+        "calls",
+        createAssistantMessage(
+          operations.map(({ name, args }) => createToolCall(name, name, args)),
+          { runId },
+        ),
+      ),
+      ...operations.map(({ name, args, result }) =>
+        createMessageEntry(
+          name,
+          createToolResultMessage(name, name, JSON.stringify(result), {
+            runId,
+            details: result,
+            activity: [
+              projectAgentToolActivity({
+                toolCallId: name,
+                name,
+                args,
+                phase: "result",
+                status: "completed",
+              }),
+            ],
+          }),
+        ),
+      ),
+    ];
+    await renderActivityFixture([createToolGroup("settled", entries)], { showToolCalls: true });
+  };
+  await render("suppressed");
+  expect(label()).toBe("Checked chats");
+  await render("sent");
+  expect(label()).toBe("Checked chats, sent messages");
+  await render("suppressed", true);
+  expect(label()).toBe("Checked chats and listed subagents");
+});
+
 function entryGroup(
   key: string,
   message: Record<string, unknown>,

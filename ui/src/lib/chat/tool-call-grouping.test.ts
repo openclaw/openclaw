@@ -85,15 +85,34 @@ describe("summarizeToolGroup", () => {
 
   it("keeps a mixed summary to two phrases and makes room for a result", () => {
     expect(
-      summarizeToolGroup([
-        prepared("command", "Exec", { name: "exec" }),
-        prepared("search", "Skill Search", { name: "skills_search" }),
-        prepared("read", "Skill Read", { name: "skills_read" }),
-        prepared("wait", "Wait for Agents", { name: "agents_wait" }),
-        prepared("question", "Ask User", { name: "ask_user" }),
-        prepared("send", "Send to chat", { name: "sessions_send" }),
-      ]),
+      summarizeToolGroup(
+        [
+          prepared("command", "Exec", { name: "exec" }),
+          prepared("search", "Skill Search", { name: "skills_search" }),
+          prepared("read", "Skill Read", { name: "skills_read" }),
+          prepared("wait", "Wait for Agents", { name: "agents_wait" }),
+          prepared("question", "Ask User", { name: "ask_user" }),
+          prepared("send", "Send to chat", { name: "sessions_send" }),
+        ],
+        { actions: new Map([["send", "messages"]]) },
+      ),
     ).toBe("Read files, sent messages");
+  });
+
+  it("keeps a recorded interruption beside completed work", () => {
+    expect(
+      summarizeToolGroup(
+        [
+          prepared("change", "Write file", { name: "write" }),
+          prepared("send", "Send to chat", { name: "sessions_send" }),
+          prepared("command", "Exec", { name: "exec", status: undefined, unpairedCall: true }),
+        ],
+        {
+          actions: new Map([["send", "messages"]]),
+          interruptedCalls: new Set(["command"]),
+        },
+      ),
+    ).toBe("Changed files, interrupted actions");
   });
 
   it("leaves a support script in the details but can name a separate shell command", () => {
@@ -158,7 +177,10 @@ describe("summarizeToolGroup", () => {
       "knowledge_edit_body",
     ]);
     expect(
-      summarizeToolGroup([...memory, prepared("wait", "Wait", { name: "wait", status: "failed" })]),
+      summarizeToolGroup(
+        [...memory, prepared("wait", "Wait", { name: "wait", status: "failed" })],
+        { actions: new Map([[memory[0]!.itemId, "messages"]]) },
+      ),
     ).toBe("Read and updated memory, sent messages");
     expect(
       summarizeToolGroup([
