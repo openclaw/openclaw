@@ -1,4 +1,5 @@
 import { realpathSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { probePathSuffixAliasesSync, resolvePathPrefixSync } from "@openclaw/fs-safe/advanced";
@@ -377,11 +378,51 @@ function canonicalPathForRegistryBoundary(pathname: string): string {
     : path.join(identity.parentRealPath, ...unresolvedSegments);
 }
 
-/** Named import artifacts are offline archives, not durable runtime discovery state. */
+export const AUTH_PROBE_TEMP_DIR_PREFIX = "openclaw-auth-probe-";
+
+function resolveTempRoots(env: NodeJS.ProcessEnv): string[] {
+  const roots = new Set<string>([path.resolve(os.tmpdir())]);
+  for (const key of ["TMPDIR", "TMP", "TEMP"] as const) {
+    const value = env[key]?.trim();
+    if (value) {
+      roots.add(path.resolve(value));
+    }
+  }
+  return [...roots];
+}
+
+function isDirectAuthProbeTempDatabasePath(candidate: string, tempRoot: string): boolean {
+  const parentDir = path.dirname(candidate);
+  return (
+    path.basename(parentDir).startsWith(AUTH_PROBE_TEMP_DIR_PREFIX) &&
+    path.dirname(parentDir) === tempRoot
+  );
+}
+
+/** Ephemeral auth-probe directories under tmpdir hold transient credentials, not durable agents. */
+export function isAuthProbeAgentDatabasePath(
+  pathname: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const lexicalCandidate = path.resolve(pathname);
+  const lexicalRoots = resolveTempRoots(env);
+  if (lexicalRoots.some((root) => isDirectAuthProbeTempDatabasePath(lexicalCandidate, root))) {
+    return true;
+  }
+  const candidate = canonicalPathForRegistryBoundary(pathname);
+  return lexicalRoots.some((root) =>
+    isDirectAuthProbeTempDatabasePath(candidate, canonicalPathForRegistryBoundary(root)),
+  );
+}
+
+/** Named import artifacts and ephemeral auth-probe DBs are not durable runtime discovery state. */
 export function isPersistentOpenClawAgentDatabasePath(
   pathname: string,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  if (isAuthProbeAgentDatabasePath(pathname, env)) {
+    return false;
+  }
   const lexicalCandidate = path.resolve(pathname);
   const lexicalImportsDir = path.join(path.resolve(resolveStateDir(env)), "imports");
   if (isPathInside(lexicalImportsDir, lexicalCandidate)) {

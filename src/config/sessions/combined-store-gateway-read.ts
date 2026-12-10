@@ -7,7 +7,10 @@ import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-ke
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
 import { readAgentDatabaseReadAdmissionRefusal } from "../../state/agent-database-admission.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../../state/agent-deletion-journal.read.js";
-import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import {
+  isPersistentOpenClawAgentDatabasePath,
+  resolveOpenClawAgentSqlitePath,
+} from "../../state/openclaw-agent-db.paths.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { captureRuntimeConfig } from "../runtime-source-projection.js";
 import { resolveStateDir } from "../state-dir.js";
@@ -228,7 +231,9 @@ async function readCombinedSessionStoreTopology(
   const candidates = [
     ...inventory.candidates,
     ...(discovery.snapshot?.registeredAgentDatabases ?? []).flatMap(({ agentId, path }) =>
-      unavailable?.agentIds.includes(agentId) ? [] : captureSessionStoreReadCandidates(path),
+      unavailable?.agentIds.includes(agentId) || !isPersistentOpenClawAgentDatabasePath(path, env)
+        ? []
+        : captureSessionStoreReadCandidates(path),
     ),
   ].filter(
     (candidate) =>

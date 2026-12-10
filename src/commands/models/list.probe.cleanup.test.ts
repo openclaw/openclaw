@@ -2,14 +2,18 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { upsertAuthProfileWithLock } from "../../agents/auth-profiles.js";
 import { createAgentCleanupScope } from "../../agents/run-cleanup-timeout.js";
+import { prepareCombinedSessionStoreForGatewayAsync } from "../../config/sessions/combined-store-gateway-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import * as stateOwner from "../../infra/gateway-state-owner.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as agentDatabaseDisposal from "../../state/openclaw-agent-db-disposal.js";
+import { withAgentDatabaseCloseFence } from "../../state/openclaw-agent-db-resources.js";
 import * as agentDatabase from "../../state/openclaw-agent-db.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { runAuthProbes, withAuthProbeStateOwnership } from "./list.probe.js";
 
@@ -131,7 +135,7 @@ it("retains failed probe custody until disposal is explicitly settled", async ()
     expect(fs.existsSync(stagedDir!)).toBe(true);
     await expectOwnership(true);
     expect(cleanup.outcome).toBe("uncertain");
-    expect(() => agentDatabase.listOpenClawRegisteredAgentDatabases({ env: state.env })).toThrow(
+    expect(() => openOpenClawStateDatabase({ env: state.env })).toThrow(
       "maintenance ownership without an active schema lease or maintenance scope",
     );
     if (!retained) {
@@ -170,4 +174,78 @@ it("does not acquire probe state from a closed caller scope", async () => {
   ).rejects.toThrow("Async work scope is closed");
   expect(run).not.toHaveBeenCalled();
   await expectOwnership(false);
+});
+
+it("keeps ephemeral auth-probe databases out of registered discovery and concurrent combined session reads", async () => {
+  const params = await probeParams(1);
+  let stagedDir: string | undefined;
+  let registeredDuringProbe: string[] = [];
+  let concurrentReadSucceeded = false;
+  let staleSnapshotReadSucceeded = false;
+
+  runner.mockImplementation(async ({ agentDir }) => {
+    stagedDir = agentDir;
+    const probeDbPath = path.join(agentDir, "openclaw-agent.sqlite");
+    registeredDuringProbe = agentDatabase
+      .listOpenClawRegisteredAgentDatabases({ env: state.env })
+      .map((entry) => entry.path);
+    await withAgentDatabaseCloseFence({ path: probeDbPath }, async () => {
+      await prepareCombinedSessionStoreForGatewayAsync(params.cfg, {});
+      concurrentReadSucceeded = true;
+      // Defense-in-depth: even a pre-upgrade stale snapshot entry for a probe DB is skipped.
+      await prepareCombinedSessionStoreForGatewayAsync(params.cfg, {
+        discovery: {
+          env: state.env,
+          snapshot: {
+            retainedDeletions: { status: "empty" },
+            registeredAgentDatabases: [
+              {
+                agentId: "custom-staleprobe",
+                path: probeDbPath,
+                schemaVersion: 1,
+                lastSeenAt: Date.now(),
+                sizeBytes: null,
+              },
+            ],
+          },
+        },
+      });
+      staleSnapshotReadSucceeded = true;
+    });
+    return { text: "OK" };
+  });
+
+  const result = await runAuthProbes(params);
+  expect(result.results).toMatchObject([{ status: "ok" }]);
+  expect(stagedDir).toContain("openclaw-auth-probe-");
+  expect(registeredDuringProbe.some((entry) => entry.includes("openclaw-auth-probe-"))).toBe(false);
+  expect(concurrentReadSucceeded).toBe(true);
+  expect(staleSnapshotReadSucceeded).toBe(true);
+  expect(fs.existsSync(stagedDir!)).toBe(false);
+
+  // Control: a legitimate persistent custom agent DB remains registered and enforces its close fence.
+  const customAgentDir = path.join(state.workspaceDir, "custom-persistent-agent");
+  await fs.promises.mkdir(customAgentDir, { recursive: true });
+  const customDbPath = path.join(customAgentDir, "openclaw-agent.sqlite");
+  try {
+    await upsertAuthProfileWithLock({
+      profileId: "probe-control:custom-stored",
+      credential: { type: "api_key", provider: "probe-control", key: "stored-key" },
+      agentDir: customAgentDir,
+    });
+    expect(
+      agentDatabase
+        .listOpenClawRegisteredAgentDatabases({ env: state.env })
+        .some((entry) => entry.path === customDbPath),
+    ).toBe(true);
+    await expect(
+      withAgentDatabaseCloseFence({ path: customDbPath }, () =>
+        prepareCombinedSessionStoreForGatewayAsync(params.cfg, {}),
+      ),
+    ).rejects.toThrow("Agent database resources are closing");
+  } finally {
+    await agentDatabaseDisposal.disposeOpenClawAgentDatabaseByPath(customDbPath, {
+      env: state.env,
+    });
+  }
 });
