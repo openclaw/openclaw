@@ -772,23 +772,16 @@ async function resolveApiKeyForProviderCoreInner(input: {
   );
 }
 
-/**
- * Resolves the credential that should be used for one provider request.
- *
- * A credential written while this process held cached auth facts is invisible to the
- * first attempt, so a reported absence re-reads the store once before it surfaces.
- */
 export async function resolveApiKeyForProviderCore(
   input: Parameters<typeof resolveApiKeyForProviderCoreOnce>[0],
 ): Promise<ResolvedProviderAuth> {
   try {
     return await resolveApiKeyForProviderCoreOnce(input);
   } catch (error) {
-    // A caller-supplied store is that caller's own fact; retiring caches cannot change it.
     if (input.store || !isProviderAuthError(error, "missing-provider-auth")) {
       throw error;
     }
-    await retireRuntimeAuthProfileStoreFacts();
+    await retireRuntimeAuthProfileStoreFacts(input.agentDir);
     return resolveApiKeyForProviderCoreOnce(input);
   }
 }

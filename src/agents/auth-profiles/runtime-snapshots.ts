@@ -115,6 +115,7 @@ const runtimeAuthFileObservation = createRuntimeAuthProfileFileObservation({
 export const {
   recordRuntimeAuthProfilePersistedStore,
   refreshRuntimeAuthProfileStoreSources,
+  refreshRuntimeAuthProfileStoreExternal,
   registerRuntimeAuthProfileExternalRefresh,
 } = runtimeAuthFileObservation;
 
@@ -146,10 +147,12 @@ function invalidateExternalAuthPaths(
   }
 }
 
-/** Retire cached auth facts so the next read reloads persisted rows and republishes snapshots. */
-export async function retireRuntimeAuthProfileStoreFacts(): Promise<void> {
-  await refreshRuntimeAuthProfileStoreSources();
-  invalidateExternalAuthPaths([...runtimeAuthStoreSnapshots.keys()]);
+export async function retireRuntimeAuthProfileStoreFacts(agentDir?: string): Promise<void> {
+  const databasePath = resolveRuntimeStoreKey(agentDir);
+  if (await refreshRuntimeAuthProfileStoreExternal([databasePath])) {
+    return;
+  }
+  invalidateExternalAuthPaths([databasePath]);
 }
 
 registerFreshSharedAuthStoreHandoff((handoff) => {

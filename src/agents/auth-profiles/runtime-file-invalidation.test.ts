@@ -5,6 +5,7 @@ import {
   clearRuntimeAuthProfileStoreSnapshots,
   getRuntimeAuthProfileStoreSnapshotAtDatabasePath,
   registerRuntimeAuthProfileExternalRefresh,
+  retireRuntimeAuthProfileStoreFacts,
   setRuntimeAuthProfileStoreSnapshotAtDatabasePath,
 } from "./runtime-snapshots.js";
 import type { AuthProfileStore } from "./types.js";
@@ -30,18 +31,23 @@ vi.mock("./file-state.js", () => ({
 
 const sharedDatabase = "/tmp/auth-file-invalidation/shared/openclaw-agent.sqlite";
 const agentDatabase = "/tmp/auth-file-invalidation/agent/openclaw-agent.sqlite";
+const unrelatedDatabase = "/tmp/auth-file-invalidation/unrelated/openclaw-agent.sqlite";
 
-function publishAgent(key: string): void {
+function publishSnapshot(databasePath: string, key: string): void {
   const store: AuthProfileStore = {
     version: 1,
     profiles: { example: { type: "api_key", provider: "example", key } },
   };
   setRuntimeAuthProfileStoreSnapshotAtDatabasePath(
     store,
-    agentDatabase,
-    path.dirname(agentDatabase),
-    { databasePath: agentDatabase, sharedDatabasePath: sharedDatabase, location: "legacy-main" },
+    databasePath,
+    path.dirname(databasePath),
+    { databasePath, sharedDatabasePath: sharedDatabase, location: "legacy-main" },
   );
+}
+
+function publishAgent(key: string): void {
+  publishSnapshot(agentDatabase, key);
 }
 
 function observeSharedReplacement(): void {
@@ -55,6 +61,37 @@ function observeSharedReplacement(): void {
 
 beforeEach(() => clearRuntimeAuthProfileStoreSnapshots());
 afterEach(() => clearRuntimeAuthProfileStoreSnapshots());
+
+it("retires only the requested snapshot when external refresh declines", async () => {
+  registerRuntimeAuthProfileExternalRefresh(async () => false);
+  publishAgent("target");
+  publishSnapshot(unrelatedDatabase, "unrelated");
+
+  await retireRuntimeAuthProfileStoreFacts(path.dirname(agentDatabase));
+
+  expect(getRuntimeAuthProfileStoreSnapshotAtDatabasePath(agentDatabase)).toBeUndefined();
+  expect(getRuntimeAuthProfileStoreSnapshotAtDatabasePath(unrelatedDatabase)).toMatchObject({
+    profiles: { example: { key: "unrelated" } },
+  });
+});
+
+it("retains snapshots when the active external refresh accepts the affected owner", async () => {
+  registerRuntimeAuthProfileExternalRefresh(async (paths) => {
+    expect(paths).toEqual([agentDatabase]);
+    return true;
+  });
+  publishAgent("target");
+  publishSnapshot(unrelatedDatabase, "unrelated");
+
+  await retireRuntimeAuthProfileStoreFacts(path.dirname(agentDatabase));
+
+  expect(getRuntimeAuthProfileStoreSnapshotAtDatabasePath(agentDatabase)).toMatchObject({
+    profiles: { example: { key: "target" } },
+  });
+  expect(getRuntimeAuthProfileStoreSnapshotAtDatabasePath(unrelatedDatabase)).toMatchObject({
+    profiles: { example: { key: "unrelated" } },
+  });
+});
 
 it("retires an inherited snapshot when its shared database changes without a shared snapshot", async () => {
   const refreshed = Promise.withResolvers<boolean>();

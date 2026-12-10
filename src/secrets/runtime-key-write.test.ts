@@ -17,7 +17,6 @@ import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.j
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
-// These cases exercise Gateway publication even when Vitest hosts them in a worker thread.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
@@ -62,7 +61,6 @@ it("resolves a key another process writes while the Gateway holds cached auth fa
       syncExternalCli: false,
     }),
   );
-  // A running Gateway resolves the provider before the key exists.
   await expect(resolveAuth({ provider, cfg: {}, agentDir })).rejects.toMatchObject({
     code: "missing-provider-auth",
   });
