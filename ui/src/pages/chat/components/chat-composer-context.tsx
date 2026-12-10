@@ -1,12 +1,14 @@
 import { Show, createMemo, createSignal } from "solid-js";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
-import { formatCompactTokenCount } from "../../../lib/format.ts";
+import { formatCompactTokenCount, formatCountdown } from "../../../lib/format.ts";
 import { isMonitoredAuthProvider, providerUsageForAccount } from "../../../lib/model-auth.ts";
 import type {
   ProviderQuotaGroup,
   ProviderQuotaSelection,
 } from "../../../lib/provider-quota-summary.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import {
   getContextNoticeViewModel,
   latestAssistantProvider,
@@ -123,6 +125,12 @@ export function ContextNotice(props: ContextNoticeProps) {
     const context = model();
     return context ? { "--ctx-color": context.color, "--ctx-bg": context.bg } : undefined;
   };
+  const cacheExpiresAt = () => {
+    const expiresAt = props.session?.promptCacheExpiresAt;
+    return expiresAt !== undefined && !props.runActive && expiresAt > readVisibleTime(1_000)
+      ? expiresAt
+      : undefined;
+  };
   const dashOffset = () => RING_CIRCUMFERENCE * (1 - (model()?.pct ?? 0) / 100);
   return (
     <Show when={Boolean(model() || quota().status !== "unavailable")}>
@@ -143,6 +151,22 @@ export function ContextNotice(props: ContextNoticeProps) {
         };
         return (
           <div class="context-usage" style={colors()}>
+            <Show when={cacheExpiresAt()}>
+              {(expiresAt) => {
+                const remaining = () => formatCountdown(expiresAt(), readVisibleTime(1_000));
+                return (
+                  <span
+                    class="context-usage__cache"
+                    role="timer"
+                    aria-label={t("chat.composer.contextUsage.cacheWarmFor", { time: remaining() })}
+                    title={t("chat.composer.contextUsage.cacheWarmHint")}
+                  >
+                    <Icon name="clock" />
+                    {remaining()}
+                  </span>
+                );
+              }}
+            </Show>
             <details
               ref={(element) => {
                 details = element;

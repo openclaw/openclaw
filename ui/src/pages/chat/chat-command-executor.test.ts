@@ -393,6 +393,26 @@ describe("executeSlashCommand directives", () => {
     );
   });
 
+  it("reports the prompt cache countdown in /usage", async () => {
+    const base = {
+      model: "gpt-4.1-mini",
+      inputTokens: 1200,
+      outputTokens: 300,
+      totalTokens: 1250,
+      contextTokens: 4000,
+    };
+    const warm = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() + 4 * 60_000 + 30_500 }),
+      "usage",
+    );
+    expect(warm.content?.split("\n").at(-1)).toMatch(/^Prompt cache: warm for \*\*4:3[01]\*\*$/);
+    const expired = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() - 1 }),
+      "usage",
+    );
+    expect(expired.content?.split("\n").at(-1)).toBe(resultText("usage.promptCacheExpired"));
+  });
+
   const defaultSessionUsage = {
     input: 600,
     output: 128,

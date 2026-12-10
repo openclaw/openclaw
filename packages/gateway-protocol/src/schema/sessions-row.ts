@@ -331,6 +331,7 @@ export const SessionRowSchema = Type.Object(
     totalTokensFresh: Type.Optional(Type.Boolean()),
     contextTokens: Type.Optional(Type.Number()),
     estimatedCostUsd: Type.Optional(Type.Number()),
+    promptCacheExpiresAt: Type.Optional(Type.Integer({ minimum: 0 })),
     model: Type.Optional(Type.String()),
     modelProvider: Type.Optional(Type.String()),
     /** Prepared catalog name for the selected model, not the model serving a run. */

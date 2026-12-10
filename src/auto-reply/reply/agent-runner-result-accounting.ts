@@ -425,6 +425,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     estimatedCostUsd: turnUsd,
     usage,
     lastCallUsage,
+    promptCacheExpiresAt: runResult.meta?.agentMeta?.promptCacheExpiresAt,
     currentContextSnapshot,
     promptTokens,
     preserveRuntimeModel:

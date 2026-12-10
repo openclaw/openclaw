@@ -997,6 +997,21 @@ openclaw-pending-session-create {
   display: inline-flex;
 }
 
+.context-usage__cache {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.context-usage__cache svg {
+  width: 12px;
+  height: 12px;
+}
+
 .context-ring {
   display: inline-flex;
   align-items: center;

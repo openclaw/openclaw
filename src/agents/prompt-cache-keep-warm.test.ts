@@ -12,6 +12,7 @@ import { captureSessionTranscriptTargetBinding } from "../config/sessions/transc
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import {
   notePromptCacheKeepWarmChange,
@@ -19,7 +20,6 @@ import {
   type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
 import {
-  readObservedPromptCacheTtlMs,
   readStoredPromptCacheKeepWarm,
   resolvePromptCacheKeepWarmMaxPings,
   runPromptCacheKeepWarm,

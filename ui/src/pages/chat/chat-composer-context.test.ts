@@ -601,4 +601,23 @@ describe("renderChatComposer context usage", () => {
       }
     }
   });
+
+  it("counts down the prompt cache until it expires, and hides it during a run", () => {
+    const now = Date.now();
+    const timer = (root: ParentNode) => root.querySelector('.context-usage__cache[role="timer"]');
+    const warm = renderComposer({
+      session: { promptCacheExpiresAt: now + 3 * 60_000 + 12_000 },
+      sessions: defaultSessions() as never,
+    });
+    expect(timer(warm)?.textContent).toMatch(/^3:1[12]$/);
+    expect(timer(warm)?.getAttribute("aria-label")).toMatch(/^Prompt cache warm for 3:1[12]$/);
+    for (const overrides of [
+      { session: { promptCacheExpiresAt: now - 1 } },
+      { session: { promptCacheExpiresAt: now + 60_000 }, runActive: true },
+      { session: {} },
+    ]) {
+      const container = renderComposer({ ...overrides, sessions: defaultSessions() as never });
+      expect(timer(container)).toBeNull();
+    }
+  });
 });

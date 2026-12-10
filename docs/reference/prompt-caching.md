@@ -364,6 +364,11 @@ the reply it warmed and the prewarm count since the last human turn). A Gateway
 restart therefore resumes a series where it stopped. Cache-TTL pruning reads the
 same record as a cache touch, so a prewarmed cache is not pruned as expired.
 
+Each settled run and each prewarm also records `promptCacheExpiresAt` on the
+session row: the cache touch plus the lifetime the provider proved (Anthropic's
+observed 5-minute or 1-hour write tier, or the OpenAI Responses lifetime). The
+Control UI counts down to it beside the context ring and in `/usage`.
+
 Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
 
 ### Idle summary
