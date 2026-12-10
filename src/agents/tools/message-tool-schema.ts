@@ -537,6 +537,16 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
     ...gatewayCallOptionSchemaProperties(),
   };
   const activeActions = new Set(actions);
+  if (activeActions.has("send_and_run")) {
+    properties.requestId = Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 128,
+        description:
+          "send_and_run: stable request ID. Reuse with the exact room and text to inspect the outcome without posting twice.",
+      }),
+    );
+  }
   for (const group of MESSAGE_SCHEMA_GROUPS) {
     if (group.actions.some((action) => activeActions.has(action))) {
       Object.assign(properties, group.build());

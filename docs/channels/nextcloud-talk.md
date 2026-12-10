@@ -218,6 +218,40 @@ the main Gateway port keeps its existing JSON check responses.
 - A room with its own non-empty `allowFrom` admits only the senders on that list, also when `groupPolicy` is `"open"`. Under `"open"`, rooms without their own `allowFrom` admit every sender.
 - To allow no rooms, keep the allowlist empty or set `channels.nextcloud-talk.groupPolicy="disabled"`.
 
+### Hand a request to another room
+
+An ordinary `message(action="send")` only posts. To also start the existing
+local session for a different group room, explicitly include both `send` and
+`send_and_run` in the sending agent's `tools.message.actions.allow`. Keep any
+actions you already allow: this setting is an allowlist, not a list of additions.
+The caller also needs its normal `conversations_send` and `sessions_send` permissions.
+
+For example, from an authorized Talk turn:
+
+```json
+{
+  "action": "send_and_run",
+  "target": "nextcloud-talk:exampletoken",
+  "message": "Please summarize the open agenda items for this room.",
+  "requestId": "agenda-handoff-1"
+}
+```
+
+The target must have one current group-session binding on the same account and
+agent. This first version excludes shared-main routing, multiple configured Talk
+accounts, DMs, threads, and handoffs from a handoff. The request is recorded as
+coming from another session, not as a message authored by a person in the room.
+The target's ordinary final response goes to the destination room.
+
+Read the three results separately: `post: confirmed` means the request was
+posted; `turn: accepted` means local input was accepted; `final: pending` is not
+proof that an answer was delivered. If a mapping is ambiguous, the caller
+gets `room_binding_ambiguous` with `post: not_attempted` and `turn: not_started`.
+A queued or uncertain post does not start a turn. To check an existing request,
+repeat the same ID, text, and target from the same sending session. Do not
+change IDs to force a resend. A lost acknowledgment can remain unknown, even
+when the server has restarted; check the destination before taking manual action.
+
 ## Quoted replies
 
 On Talk 21 and later, text-reply webhooks can include the quoted message's text

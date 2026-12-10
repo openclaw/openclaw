@@ -48,23 +48,38 @@ it.each([
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} }, defaults: { workspace: state.workspaceDir } },
       session: { store: storePath },
-      tools: { sessions: { visibility: scenario.visibility } },
+      tools: {
+        message: { actions: { allow: ["send", "send_and_run"] } },
+        sessions: { visibility: scenario.visibility },
+      },
       channels: { [channel]: { enabled: true } },
     };
     setRuntimeConfigSnapshot(cfg, cfg);
     stubMessageSecrets();
     const post = vi.fn(async () => ({ channel, messageId: "unexpected-post" }));
     registerMessageChannel({
-      ...createChannelTestPluginBase({ id: channel, capabilities: { chatTypes: ["group"] } }),
+      ...createChannelTestPluginBase({
+        id: channel,
+        capabilities: { chatTypes: ["group"], roomHandoff: true },
+      }),
       outbound: { deliveryMode: "direct", sendText: post },
-      messaging: { targetResolver: { looksLikeId: () => true } },
+      messaging: {
+        normalizeTarget: (s) => (s.startsWith("nextcloud-talk:") ? s : "nextcloud-talk:" + s),
+        targetResolver: { looksLikeId: () => true },
+      },
     });
     const scope = { agentId, storePath };
     const sessionId = "caller-session";
     await replaceSessionEntry({ ...scope, sessionKey }, { sessionId, updatedAt: 1 });
     for (let index = 0; index < scenario.owners; index++) {
       await replaceSessionEntry(
-        { ...scope, sessionKey: `agent:main:private-binding-${index}` },
+        {
+          ...scope,
+          sessionKey:
+            index === 0
+              ? "agent:main:nextcloud-talk:group:reviewroom"
+              : `agent:main:private-binding-${index}`,
+        },
         {
           sessionId: `private-incarnation-${index}`,
           updatedAt: index + 1,
@@ -118,6 +133,7 @@ it.each([
             agentId,
             sessionKey,
             operationalRunInstance: run,
+            assertToolAllowed: () => {},
             gatewayContextResolver: () => context,
             receiptAuthority: () => {
               if (!validateAgentRunDelegatedAuthority(authority)) {

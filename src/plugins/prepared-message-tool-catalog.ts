@@ -13,6 +13,7 @@ type PreparedMessageToolCatalogEntry = Readonly<{
   actions?: ChannelMessageActionAdapter;
   outboundDiscovery?: ChannelMessageActionAdapter;
   reconcilesUnknownSend: boolean;
+  roomHandoff?: true;
 }>;
 
 export type PreparedMessageToolCatalog = Readonly<{
@@ -50,6 +51,7 @@ export function settlePreparedMessageToolCatalog(
   }
   const channels = listLoadedChannelPluginsForRegistry(registry).map((plugin) => ({
     id: plugin.id,
+    ...(plugin.capabilities.roomHandoff ? { roomHandoff: true as const } : {}),
     actions: plugin.actions,
     outboundDiscovery: createConfiguredMessageToolDiscoveryAdapter(plugin),
     reconcilesUnknownSend:
