@@ -71,6 +71,7 @@ export {
   resolveModelRefFromString,
 } from "./model-selection-shared.js";
 export {
+  isAgentHarnessProvider,
   isCliProvider,
   prepareCliProviderClassifier,
   type CliProviderClassifier,
