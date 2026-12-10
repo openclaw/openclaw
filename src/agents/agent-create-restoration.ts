@@ -44,19 +44,20 @@ export async function admitConfiguredAgentRestoration(params: {
     agentId,
     registeredDatabases: deletion.databasePaths.map((path) => ({ agentId, path })),
   });
+  const isDatabaseSidecar = (candidate: string) =>
+    targets.some((target) =>
+      resolveSqliteDatabaseFilePaths(target.path)
+        .slice(1)
+        .some((sidecar) => samePath(sidecar, candidate)),
+    );
+  const recordedDatabases = deletion.databasePaths.filter((path) => !isDatabaseSidecar(path));
   if (
     targets.length === 0 ||
     targets.some(
-      (target) =>
-        !deletion.databasePaths.some((path) => params.matchesDatabasePath(target.path, path)),
+      (target) => !recordedDatabases.some((path) => params.matchesDatabasePath(target.path, path)),
     ) ||
-    deletion.databasePaths.some(
-      (path) =>
-        !targets.some(
-          (target) =>
-            params.matchesDatabasePath(target.path, path) ||
-            resolveSqliteDatabaseFilePaths(target.path).some((file) => samePath(file, path)),
-        ),
+    recordedDatabases.some(
+      (path) => !targets.some((target) => params.matchesDatabasePath(target.path, path)),
     )
   ) {
     throw new DuplicateAgentError(
@@ -72,6 +73,51 @@ async function admitRetainedAgentStores(params: {
   assertCurrent: () => void;
 }): Promise<void> {
   const { targets, agentId, assertCurrent } = params;
+  const assertValidInspection = (
+    inspection: Awaited<
+      ReturnType<ReturnType<typeof createAgentSchemaInspectionWorker>["inspect"]>
+    >,
+    requireCurrentVersion: boolean,
+  ) => {
+    if (inspection?.failure) {
+      throw inspection.failure;
+    }
+    if (inspection?.reason) {
+      throw new Error(inspection.reason);
+    }
+    if (
+      !inspection ||
+      inspection.version <= 0 ||
+      inspection.version > OPENCLAW_AGENT_SCHEMA_VERSION ||
+      (requireCurrentVersion && inspection.version !== OPENCLAW_AGENT_SCHEMA_VERSION) ||
+      inspection.agentSchemaMeta?.agentId !== agentId ||
+      inspection.agentSchemaMeta.role !== "agent" ||
+      inspection.agentSchemaMeta.schemaVersion !== inspection.version
+    ) {
+      throw new DuplicateAgentError(
+        `Agent ${agentId} preserved database is uninitialized; restore it before rerunning agents add.`,
+      );
+    }
+    return inspection;
+  };
+  const inspectTargetsShape = async (
+    inspector: ReturnType<typeof createAgentSchemaInspectionWorker>,
+  ) => {
+    for (const target of targets) {
+      assertCurrent();
+      const inspection = await inspector.inspect({
+        pathname: target.path,
+        agentId,
+        env: process.env,
+        supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+        verifyCurrentSchemaShape: true,
+        inspectOwnership: true,
+        allowClosedWal: true,
+      });
+      assertCurrent();
+      assertValidInspection(inspection, true);
+    }
+  };
   const pendingMigrations: string[] = [];
   {
     await using inspector = createAgentSchemaInspectionWorker();
@@ -82,39 +128,29 @@ async function admitRetainedAgentStores(params: {
         agentId,
         env: process.env,
         supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
-        verifyCurrentSchemaShape: true,
         inspectOwnership: true,
+        allowClosedWal: true,
       });
       assertCurrent();
-      if (inspection?.failure) {
-        throw inspection.failure;
-      }
-      if (inspection?.reason) {
-        throw new Error(inspection.reason);
-      }
-      if (
-        !inspection ||
-        inspection.version <= 0 ||
-        inspection.version > OPENCLAW_AGENT_SCHEMA_VERSION ||
-        inspection.agentSchemaMeta?.agentId !== agentId ||
-        inspection.agentSchemaMeta.role !== "agent" ||
-        inspection.agentSchemaMeta.schemaVersion !== inspection.version
-      ) {
-        throw new DuplicateAgentError(
-          `Agent ${agentId} preserved database is uninitialized; restore it before rerunning agents add.`,
-        );
-      }
-      if (inspection.version < OPENCLAW_AGENT_SCHEMA_VERSION) {
+      const valid = assertValidInspection(inspection, false);
+      if (valid.version < OPENCLAW_AGENT_SCHEMA_VERSION) {
         pendingMigrations.push(target.path);
       }
     }
+    if (pendingMigrations.length === 0) {
+      await inspectTargetsShape(inspector);
+    }
   }
-  await migrateRetainedAgentStores({
-    agentId,
-    paths: pendingMigrations,
-    allowRestore: true,
-    assertCurrent,
-  });
+  if (pendingMigrations.length > 0) {
+    await migrateRetainedAgentStores({
+      agentId,
+      paths: pendingMigrations,
+      allowRestore: true,
+      assertCurrent,
+    });
+    await using inspector = createAgentSchemaInspectionWorker();
+    await inspectTargetsShape(inspector);
+  }
   await runWithAgentCreationClaim({ agentId }, async () => {
     for (const target of targets) {
       assertCurrent();

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -6,14 +7,19 @@ import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.j
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
+import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
 import { readAgentDeletionRecoveryHoldsInWorker } from "../state/agent-deletion-journal.read.js";
-import { completeDeletion } from "../state/agent-deletion-journal.test-support.js";
+import { completeDeletion, journalInput } from "../state/agent-deletion-journal.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { stampAgentSchemaForTest } from "../state/openclaw-agent-db.test-support.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import {
+  beginAgentDeletionJournal,
+  readAgentDeletionJournal,
+} from "../test-utils/agent-deletion-journal.js";
 import {
   createAgentTestState,
   prepareRecoveryHolds,
@@ -170,6 +176,81 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
         (name) => name.includes(".pre-startup-migration-") && name.endsWith(".scoped.bak"),
       ),
     ).toBe(true);
+    expect(
+      listSessionEntriesReadOnly({ agentId, env: state.env, storePath: pathname }),
+    ).toMatchObject([
+      { sessionKey: "agent:retired:main", entry: { sessionId: "preserved-retired" } },
+    ]);
+  },
+);
+
+it.each(["current", "older-schema"] as const)(
+  "restores a configured completed deletion with a cleanly closed %s WAL store",
+  async (schemaState) => {
+    const state = await createAgentTestState(`restore-configured-closed-wal-${schemaState}`);
+    const agentId = "retired";
+    const workspace = state.path("workspace-retired");
+    const agentDir = state.agentDir(agentId);
+    const pathname = path.join(agentDir, "openclaw-agent.sqlite");
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: { workspace: state.workspaceDir },
+          [agentId]: { workspace, agentDir },
+        },
+      },
+      gateway: { mode: "local" },
+    });
+    await prepareRecoveryHolds(state, agentId, [{ agentId, path: pathname }]);
+    runOpenClawStateWriteTransaction((database) => {
+      database.db.exec(
+        "DELETE FROM migration_sources WHERE source_key = 'agent-deletion-journal-reconstruction'",
+      );
+    });
+    const deletion = beginAgentDeletionJournal(
+      { ...journalInput(state, agentId), workspaceDir: workspace, databasePaths: [pathname] },
+      { env: state.env },
+    );
+    runOpenClawStateWriteTransaction(
+      (database) => completeAgentDeletionJournalInDatabase(database, agentId, deletion.operationId),
+      { env: state.env },
+    );
+    expect(await readAgentDeletionRecoveryHoldsInWorker()).toEqual([]);
+    {
+      using database = openNodeSqliteDatabase(pathname);
+      if (schemaState === "older-schema") {
+        database.exec(
+          "DROP TABLE agent_tool_usage; DROP TABLE session_pending_inputs; ALTER TABLE session_nodes DROP COLUMN archive_undo_marker; ALTER TABLE session_members DROP COLUMN access;",
+        );
+        stampAgentSchemaForTest(database, agentId, 41);
+      }
+      database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    }
+    expect(existsSync(`${pathname}-wal`)).toBe(false);
+    expect(existsSync(`${pathname}-shm`)).toBe(false);
+
+    const created = await createAgent({
+      name: agentId,
+      skipBootstrap: true,
+      deferInitialization: true,
+    });
+    expect(created).toEqual(expect.objectContaining({ status: "existing", agentId }));
+
+    expect(readAgentDeletionJournal(agentId)).toBeUndefined();
+    {
+      using database = openNodeSqliteDatabase(pathname, { readOnly: true });
+      expect(database.prepare("PRAGMA user_version").get()).toEqual({
+        user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+      });
+    }
+    if (schemaState === "older-schema") {
+      expect(
+        (await fs.readdir(path.dirname(pathname))).some(
+          (name) => name.includes(".pre-startup-migration-") && name.endsWith(".scoped.bak"),
+        ),
+      ).toBe(true);
+    }
     expect(
       listSessionEntriesReadOnly({ agentId, env: state.env, storePath: pathname }),
     ).toMatchObject([

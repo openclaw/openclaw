@@ -287,6 +287,13 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
   );
   const transformConfig = params.transformConfig ?? transformConfigFileWithRetry;
   let configCommitReceipt: ConfigCommitReceipt | undefined;
+  const commitStagedReceipt = async () => {
+    const receipt = configCommitReceipt;
+    configCommitReceipt = undefined;
+    if (receipt) {
+      await withCreationClaim(async () => await receipt.commit());
+    }
+  };
   let creating = false;
   let identityPublished = false;
   let held: HeldAgentDatabase[] = [];
@@ -399,6 +406,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
               },
             },
             async () => {
+              await commitStagedReceipt();
               await getConfigWriteAfterCommit(params.stagedConfig?.writeSnapshot.writeOptions)?.();
               await postCommit.afterCommit();
             },

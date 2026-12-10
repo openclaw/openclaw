@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
+import { getConfigWriteAfterCommit } from "../config/runtime-write-application.js";
 import type { LegacyMainSessionMigrationResult } from "../config/sessions/legacy-main-session-migration.contract.js";
 import { FsSafeError, type ReadResult } from "../infra/fs-safe.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
@@ -516,6 +517,35 @@ describe("createAgent", () => {
     expect(prepareConfigCommit).toHaveBeenCalledOnce();
     expect(commit).not.toHaveBeenCalled();
     expect(rollback).toHaveBeenCalledOnce();
+  });
+
+  it("commits staged config effects before post-commit bookkeeping and skips rollback if it throws", async () => {
+    const rollback = vi.fn();
+    const commit = vi.fn();
+    const prepareConfigCommit = vi.fn(async () => ({ commit, rollback }));
+    mocks.transformConfigFileWithRetry.mockImplementationOnce(
+      async ({ transform, writeOptions }: { transform: Transform; writeOptions?: object }) => {
+        const transformed = await transformCurrent(transform);
+        mocks.persisted = transformed.nextConfig;
+        mocks.config = transformed.nextConfig;
+        await getConfigWriteAfterCommit(writeOptions)?.();
+        return { path: "/tmp/created-config.json", ...transformed };
+      },
+    );
+
+    await expect(
+      createAgent({
+        name: "researcher",
+        prepareConfigCommit,
+        afterConfigCommit: async () => {
+          throw new Error("post-commit bookkeeping failed");
+        },
+      }),
+    ).rejects.toThrow("post-commit bookkeeping failed");
+
+    expect(mocks.persisted).toHaveProperty("agents.entries.researcher");
+    expect(commit).toHaveBeenCalledOnce();
+    expect(rollback).not.toHaveBeenCalled();
   });
 
   it("does not publish config when identity setup is unsafe", async () => {
