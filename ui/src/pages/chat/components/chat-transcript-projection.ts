@@ -528,7 +528,6 @@ export function projectChatTranscript(
   transcript.entryAnimations.project(chatItems);
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
-    showToolCalls: props.showToolCalls,
     search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
   });
   const contentRows: PlacedContentRow[] = [];

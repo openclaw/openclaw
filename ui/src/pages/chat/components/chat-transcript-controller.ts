@@ -75,9 +75,6 @@ export function createChatTranscript(
     get observedScrollTop(): number | null {
       return sessionVirtualizer?.observedScrollTop ?? null;
     },
-    get positionGeneration(): number {
-      return sessionVirtualizer?.positionGeneration ?? 0;
-    },
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
     },

@@ -216,7 +216,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         // Native resize delivery can read a fast scroll before its scroll event.
         // Keep its position, but replace observed rows outside the delivery cycle.
         // A measured predecessor needs a geometry projection without another deferred turn.
-        const defer = redraw && !(moved || this.canFollowEnd || offsetState.hasPendingAnchor);
+        const defer = redraw && !(moved || this.canFollowEnd || offsetState.hasPendingCommand);
         this.#presentation.commitChange(
           () => (redraw ? (this.#renderPreviousRows ?? invalidate) : invalidate)(),
           offsetState.measuringOffset || (defer && !sync),
@@ -237,7 +237,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       initialRect: initialTranscriptRect(),
       initialOffset: initialOffset ?? Number.MAX_SAFE_INTEGER,
       // Structural key changes opt into end anchoring in commitTranscriptRows.
-      // ReaderAnchor owns measurements; end-follow is explicitly managed below.
       anchorTo: "start",
       scrollToFn: (offset, options, instance) =>
         options.behavior === undefined &&
@@ -619,10 +618,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     return this.layout.ready && !this.initialRange.pending && !this.offsetState.pendingScrollOffset;
   }
 
-  get positionGeneration(): number {
-    return this.#position.generation;
-  }
-
   get followsEnd(): boolean {
     return this.canFollowEnd && this.#endAnchor.holdsEnd(this.scrollElement);
   }
@@ -636,7 +631,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     // Hydration/resize follow cannot replace a saved reader. A new latest
     // command intentionally supersedes restoration.
     if (source !== "auto") {
-      this.#position.generation += 1;
       this.searchReturn.setSearchReturn();
       // End-follow must not let speculative history measurements move its target.
       this.initialRange.finish(true);
@@ -708,7 +702,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   }
 
   revealMessage(target: TranscriptMessageTarget): boolean {
-    this.#position.generation += 1;
     const started = this.#messageReveal.start(
       target,
       this.offsetState,
@@ -734,7 +727,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     offset: number,
     onSettled?: (position: ChatSessionScrollPosition) => void,
   ): void {
-    this.#position.generation += 1;
     this.cancelScroll();
     this.initialRange.finish();
     this.offsetState.pendingScrollOffset = { offset, stableFrames: 0, zeroMaxFrames: 0, onSettled };

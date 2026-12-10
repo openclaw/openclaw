@@ -1,10 +1,7 @@
 import { webkit, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import {
-  chatThreadDistanceFromBottom,
-  waitForTranscriptScrollIdle,
-} from "./chat-flow.test-support.ts";
+import { waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
 import { historyMessageCount } from "./chat-history-pagination-probe.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
@@ -56,18 +53,14 @@ async function withEngine(
   }
 }
 
-const note = (index: number, extra: Record<string, unknown> = {}) => ({
+const note = (index: number) => ({
   role: index % 2 ? "assistant" : "user",
   content: `Field note ${index}. ${"The survey team logged the site conditions and the next step. ".repeat(3)}`,
   timestamp: 1_800_000_000_000 + index * 1000,
-  __openclaw: { id: `note-${index}`, seq: index, ...extra },
+  __openclaw: { id: `note-${index}`, seq: index },
 });
-const notes = (
-  from: number,
-  to: number,
-  extra: (index: number) => Record<string, unknown> = () => ({}),
-) =>
-  Array.from({ length: to - from + 1 }, (_, offset) => note(from + offset, extra(from + offset)));
+const notes = (from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, offset) => note(from + offset));
 
 const paneOf = (page: Page) => page.locator(".chat-pane-cache__pane--active");
 const threadOf = (page: Page) => paneOf(page).locator(".chat-thread");
@@ -456,72 +449,6 @@ suite.define(() => {
         },
         true,
       );
-    },
-  );
-
-  it.each(engines.flatMap((engine) => [true, false].map((latest) => [engine, latest] as const)))(
-    "lets the newest navigation win over a pending reply jump (%s, Latest=%s)",
-    async (engine, latest) => {
-      await withEngine(engine, async (page) => {
-        const alice = {
-          senderId: "alice",
-          senderName: "Alice Chen",
-          senderIdentity: { type: "profile" as const, id: "alice" },
-        };
-        const jordan = {
-          senderId: "jordan",
-          senderName: "Jordan Lee",
-          senderIdentity: { type: "profile" as const, id: "jordan" },
-        };
-        const people = (index: number) =>
-          index === 78
-            ? {
-                ...jordan,
-                replyToId: "note-10",
-                replyToPreview: { text: "Field note 10.", senderLabel: "Alice Chen" },
-              }
-            : index % 2
-              ? {}
-              : index % 4
-                ? jordan
-                : alice;
-        const gateway = await installMockGateway(page, {
-          ...pagedHistory(notes(41, 80, people), notes(1, 40, people)),
-          presenceUsers: [alice, jordan].map((person, index) => ({
-            id: person.senderId,
-            name: person.senderName,
-            identity: person.senderIdentity,
-            self: index === 0,
-          })),
-        });
-        await page.goto(suite.server.baseUrl + "chat");
-        const thread = threadOf(page);
-        await thread.getByText("Field note 80.", { exact: false }).waitFor();
-        await thread
-          .locator('.chat-group:has([data-entry-id="note-78"]) .chat-reply-attribution__target')
-          .click();
-        await gateway.waitForRequest("chat.history", { match: { cursor: "older-notes" } });
-        if (latest) {
-          await scrollUp(page, thread, engine, 900);
-          await waitForTranscriptScrollIdle(thread);
-          await page.getByRole("button", { name: "Scroll to latest", exact: true }).click();
-          await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(1);
-        }
-        await gateway.resolveDeferred("chat.history");
-        await expect.poll(() => historyMessageCount(paneOf(page))).toBe(80);
-        await page.waitForTimeout(500);
-        await waitForTranscriptScrollIdle(thread);
-        if (latest) {
-          expect(await chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(1);
-        } else {
-          const original = thread.getByText("Field note 10.", { exact: false });
-          const top = await topIn(thread, original);
-          const height = await thread.evaluate((element) => element.clientHeight);
-          expect(top).toBeGreaterThanOrEqual(0);
-          expect(top).toBeLessThan(height);
-        }
-        expect(new URL(page.url()).searchParams.has("message")).toBe(false);
-      });
     },
   );
 });

@@ -64,7 +64,6 @@ type TranscriptSearchProjection = { query: string; empty: boolean } | null;
 
 export type TranscriptProjectionSource = {
   messages: readonly unknown[];
-  showToolCalls: boolean;
   search: TranscriptSearchProjection;
 };
 
