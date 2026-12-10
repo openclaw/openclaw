@@ -304,9 +304,9 @@ function prepareMessageActionReadContext(
     return undefined;
   }
   const action = ctx.action as ChannelMessageActionName;
-  const scheduledWriteScope =
+  const capturedRequestScope =
     ctx.messageActionAuthorization?.scheduled && isScheduledMessageWriteAction(action)
-      ? (getPluginRuntimeGatewayRequestScope() ?? null)
+      ? getPluginRuntimeGatewayRequestScope()
       : undefined;
   const authority = registration.captureReadAuthority?.();
   const hasRegistrationAuthority = authority?.() === true;
@@ -386,7 +386,7 @@ function prepareMessageActionReadContext(
           : resolveChannelPluginRegistration(
               ctx.channel,
               { loadedOnly: true },
-              scheduledWriteScope,
+              capturedRequestScope,
             );
       if (current?.plugin !== registration.plugin || current.origin !== registration.origin) {
         throw new Error(

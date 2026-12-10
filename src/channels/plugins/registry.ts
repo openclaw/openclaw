@@ -27,7 +27,7 @@ export function getLoadedChannelPlugin(id: ChannelId): AnyChannelPlugin | undefi
 export function resolveChannelPluginRegistration(
   id: ChannelId,
   options: { loadedOnly?: boolean } = {},
-  requestScope = getPluginRuntimeGatewayRequestScope() ?? null,
+  requestScope = getPluginRuntimeGatewayRequestScope(),
 ):
   | {
       plugin: AnyChannelPlugin;

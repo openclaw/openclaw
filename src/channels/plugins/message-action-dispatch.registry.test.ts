@@ -503,6 +503,18 @@ describe("scheduled message write declaration", () => {
     },
   );
 
+  it("uses the handoff registry when a scheduled write was prepared without a scope", async () => {
+    const fixture = registerWriter();
+    const { assertTargetAuthorityCurrent } = await prepareExternalMessageActionTargetForResolution(
+      fixture.context,
+    );
+    const scoped = registerOfficial({ activate: false });
+    expect(() =>
+      withPluginRuntimeRegistryScope(scoped.owner.registry, () => assertTargetAuthorityCurrent?.()),
+    ).toThrow("reloaded during alias resolution");
+    expect(fixture.handleAction).not.toHaveBeenCalled();
+  });
+
   it("keeps a scheduled write's Gateway registration inside a borrowed provider view", async () => {
     const fixture = registerWriter({ origin: "bundled" });
     const { registry } = fixture.owner;
