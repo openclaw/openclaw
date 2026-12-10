@@ -22,8 +22,6 @@ const MAX_SVG_LENGTH = 1_000_000;
 const MAX_SVG_ELEMENTS = 5_000;
 const RENDER_TIMEOUT_MS = 15_000;
 const SANDBOX_SCRIPT_HASHES_META = "openclaw-sandbox-script-hashes";
-const SCRIPT_HASH = /^sha256-[A-Za-z0-9+/]{43}=$/u;
-const SCRIPT_ELEMENT_MARKUP = /<!--|<\/?script/iu;
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const LOCAL_REFERENCE = /^url\(["']?(#[^\s"'()]+)["']?\)$/u;
 const SVG_TAGS = [
@@ -308,8 +306,7 @@ function createMermaidFrame(): MermaidFrame {
   const hashes =
     document
       .querySelector<HTMLMetaElement>(`meta[name="${SANDBOX_SCRIPT_HASHES_META}"]`)
-      ?.content.split(" ")
-      .filter((hash) => SCRIPT_HASH.test(hash)) ?? [];
+      ?.content.split(" ") ?? [];
   const attach = (sources?: string[]) => {
     const policy = `default-src 'none'; script-src ${sources ? hashes.map((hash) => `'${hash}'`).join(" ") : scripts.join(" ")}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`;
     const page = document.implementation.createHTMLDocument("");
@@ -341,11 +338,10 @@ function createMermaidFrame(): MermaidFrame {
   void Promise.all(
     scripts.map(async (url) => {
       const response = await fetch(url, { signal: scriptRequests.signal });
-      const source = response.ok ? await response.text() : "";
-      if (!source || SCRIPT_ELEMENT_MARKUP.test(source)) {
-        throw new Error(`Mermaid renderer script ${url} is unavailable.`);
+      if (!response.ok) {
+        throw new Error(`Mermaid renderer script ${url} returned ${response.status}.`);
       }
-      return source;
+      return response.text();
     }),
   ).then(
     (sources) => {

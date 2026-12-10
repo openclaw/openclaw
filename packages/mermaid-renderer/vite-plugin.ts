@@ -7,6 +7,7 @@ import { build } from "vite";
 const PELE_SCRIPT_URL_SUFFIX = "/mermaid-renderer/src/pele-script-url.ts";
 const DEV_PELE_SCRIPT_PATH = "/@openclaw/pele.min.js";
 const RENDERER_MODULE_SUFFIX = "/mermaid-renderer/src/renderer.ts";
+const SCRIPT_ELEMENT_MARKUP = /<!--|<\/?script/iu;
 
 function resolvePeleScriptEntry(): string {
   return fileURLToPath(new URL("./src/pele.min.ts", import.meta.url));
@@ -87,7 +88,14 @@ export function peleClassicBundlePlugin(): Plugin {
           if (asset?.type !== "asset") {
             throw new Error(`Mermaid renderer script ${file} was not emitted.`);
           }
-          return `sha256-${createHash("sha256").update(asset.source).digest("base64")}`;
+          const source =
+            typeof asset.source === "string"
+              ? asset.source
+              : new TextDecoder().decode(asset.source);
+          if (SCRIPT_ELEMENT_MARKUP.test(source)) {
+            throw new Error(`Mermaid renderer script ${file} cannot be inlined into a document.`);
+          }
+          return `sha256-${createHash("sha256").update(source).digest("base64")}`;
         });
         if (hashes.length !== 2) {
           throw new Error(`Expected two Mermaid renderer scripts, found ${hashes.length}.`);
