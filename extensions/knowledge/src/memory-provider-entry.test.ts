@@ -31,7 +31,7 @@ it("accepts reset-note filenames for checks and checkpoints", () => {
 it("entry retains native tools, denies untrusted provider callers and prompt honors missing capabilities", async () => {
   const base = tempDirs.make("knowledge-entry-");
   let capability;
-  const factories = new Map<string, OpenClawPluginToolFactory>();
+  const factories = new Map<string, OpenClawPluginToolFactory<2>["create"]>();
   plugin.register(
     hostApi(base, {
       extra: {
@@ -39,8 +39,8 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
           capability = c;
         },
         ...sessionActions(),
-        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
-          factories.set(options.name, factory);
+        registerTool(factory: OpenClawPluginToolFactory<1 | 2>, options: { name: string }) {
+          factories.set(options.name, typeof factory === "function" ? factory : factory.create);
         },
       },
     }).api,
@@ -56,6 +56,7 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
       .flatMap(
         (factory) =>
           factory({
+            assertInvocationCurrent() {},
             sessionKey,
             runId: `knowledge:scribe:conversations:${sessionKey}:attempt`,
             toolBindings: scope ? { knowledge_scribe: scope } : undefined,
@@ -363,19 +364,20 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   const f = await memoryFixture(tempDirs);
   const workspace = tempDirs.make("knowledge-daily-notes-");
   const text = "Orchidglass release notes require two signatures.";
+  const contents = text + "\r\n" + "☕".repeat(6000);
   const file = {
     path: "memory/2026-12-07.md",
-    sha256: createHash("sha256").update(text).digest("hex"),
+    sha256: createHash("sha256").update(contents).digest("hex"),
   };
   await mkdir(path.join(workspace, "memory"));
-  await writeFile(path.join(workspace, file.path), text);
+  await writeFile(path.join(workspace, file.path), contents);
   await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
   const checkpoints = new Map<string, string>();
+  const lookup = checkpoints.get.bind(checkpoints);
   Object.assign(f.api.runtime.state, {
     openKeyedStoreV2: () => ({
-      lookup: checkpoints.get.bind(checkpoints),
-      lookupMany: async (keys: string[]) =>
-        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
+      lookup,
+      lookupMany: async (keys: string[]) => keys.map((key) => ({ ok: true, value: lookup(key) })),
       register: checkpoints.set.bind(checkpoints),
     }),
   });
@@ -406,7 +408,21 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       f.tool,
     ),
   ).rejects.toThrow(/does not occur/);
+  const read = (offset = 0) =>
+    f.service.memory_import_progress({ operation: "read", file, offset }, f.tool);
+  await expect(f.service.memory_import_progress({ ...complete, result }, f.tool)).rejects.toThrow(
+    /not read all/,
+  );
+  const first = await read();
+  await expect(
+    f.service.memory_import_progress(
+      { ...complete, result: { noDurableFacts: "Routine output" } },
+      f.tool,
+    ),
+  ).rejects.toThrow(/not read all/);
+  await expect(read(first.nextOffset! + 1)).rejects.toThrow(/in order/);
   expect(checkpoints.size).toBe(0);
+  expect(first.text! + (await read(first.nextOffset!)).text).toBe(contents);
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [file.path], saved: 1 });
@@ -416,6 +432,11 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
+  const [key] = checkpoints.keys();
+  checkpoints.set(key!, file.sha256);
+  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+    completed: [],
+  });
 });
 
 it("continues a selected directory after the last returned filename", async () => {

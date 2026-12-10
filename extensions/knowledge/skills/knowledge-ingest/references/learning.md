@@ -125,8 +125,10 @@ completed path with the same hash is already covered. Leave all originals intact
    Pass each returned `nextCursor` as `cursor` to `check` for the next page.
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
-2. Read each pending file with `read`. A daily note’s date dates its facts unless
-   the text gives another.
+2. Read each pending file with `knowledge_memory_import_progress`, passing
+   `operation: "read"` and its returned `file`. Save facts from each page before
+   continuing with the returned `nextOffset` as `offset`. The last page has no
+   `nextOffset`. A daily note’s date dates its facts unless the text gives another.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned `file: {path, sha256}`, and
    `result: {excerpt, items}`. Quote a verbatim passage from **that source** as

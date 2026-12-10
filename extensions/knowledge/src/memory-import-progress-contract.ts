@@ -15,6 +15,8 @@ const file = Type.Object(
   { path: MemoryImportPath, sha256: Type.Optional(hash) },
   { additionalProperties: false },
 );
+const checkedFile = Type.Required(file);
+const offset = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 export const MemoryImportProgressInput = Type.Union([
   Type.Object(
     {
@@ -25,9 +27,13 @@ export const MemoryImportProgressInput = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
+    { operation: Type.Literal("read"), file: checkedFile, offset: Type.Optional(offset) },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     {
       operation: Type.Literal("complete"),
-      file: Type.Object({ path: MemoryImportPath, sha256: hash }, { additionalProperties: false }),
+      file: checkedFile,
       result: Type.Optional(Type.Union([learning, reviewed])),
     },
     { additionalProperties: false },
@@ -48,6 +54,8 @@ export const MemoryImportProgressOutput = Type.Object({
   files: Type.Optional(Type.Array(file, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
   completed: Type.Array(MemoryImportPath, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),
   nextAction: Type.Optional(Type.String()),
+  text: Type.Optional(Type.String()),
+  nextOffset: Type.Optional(offset),
   saved: Type.Optional(Type.Integer({ minimum: 0 })),
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),
   noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),

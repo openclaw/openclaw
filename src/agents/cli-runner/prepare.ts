@@ -732,7 +732,18 @@ async function prepareCliRunContextWithinReadFence(
     mcpLoopbackRuntime || shouldMaterializeRuntimePolicy || nodeWorkshopEnabled
       ? {
           ...buildCliMcpGrantContext({
-            run: { ...params, workspaceDir },
+            run: {
+              ...params,
+              workspaceDir,
+              ...(memoryScribe
+                ? {
+                    toolBindings: {
+                      ...params.toolBindings,
+                      knowledge_memory_import_context_tokens: contextWindowInfo.tokens,
+                    },
+                  }
+                : {}),
+            },
             config: runConfig,
             requireExplicitMessageTarget,
             agentId: sessionAgentId,

@@ -441,6 +441,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     toolBindings: memoryScribe
       ? {
           ...params.toolBindings,
+          knowledge_memory_import_context_tokens:
+            runtime.contextTokenBudget ?? effectiveModel.contextWindow,
           knowledge_memory_import_progress: memoryScribe.observe,
           knowledge_memory_import_report: memoryScribe.formatReport,
         }

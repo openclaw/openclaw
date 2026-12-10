@@ -25,6 +25,9 @@ import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,
+  type MemoryImportRead,
+  nextMemoryImportRead,
+  readMemoryImportPage,
   resolveMemoryImportFile,
   selectedMemoryFilePage,
   verifyMemoryImportSource,
@@ -101,6 +104,7 @@ export function createKnowledgeService(
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
   const policy = parsePolicy(api.pluginConfig);
+  const memoryReads = new WeakMap<object, Map<string, MemoryImportRead>>();
   const stores = new Stores(api, policy, () => {
     try {
       events?.emit("changed", {});
@@ -377,6 +381,8 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        const run = typeof observe === "function" ? observe : tool;
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
         const decision = finishing?.result;
@@ -389,7 +395,9 @@ export function createKnowledgeService(
         const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
         assertMemoryImportPathsSelected(
           selection,
-          finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
+          input.operation === "check"
+            ? (requestedFiles ?? []).map((file) => file.path)
+            : [input.file.path],
         );
         const result = await withStore(
           context,
@@ -401,10 +409,11 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            if (finishing && decision) {
+            if (finishing) {
               if (
-                !hasMemorySourceSelection(selection) ||
-                (learning && finishing.file.path === "DREAMS.md")
+                decision &&
+                (!hasMemorySourceSelection(selection) ||
+                  (learning && finishing.file.path === "DREAMS.md"))
               ) {
                 throw new Error(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
@@ -418,16 +427,31 @@ export function createKnowledgeService(
               );
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
+              const key = (path: string) =>
+                JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
+              if (input.operation === "read") {
+                let reads = memoryReads.get(run);
+                if (!reads) {
+                  reads = new Map();
+                  memoryReads.set(run, reads);
+                }
+                return readMemoryImportPage(
+                  tool,
+                  input.file,
+                  input.offset ?? 0,
+                  reads,
+                  key(input.file.path),
+                  context.signal,
+                );
+              }
               const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
-              const key = (path: string) =>
-                JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
-                if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
+                if (sha256 && (await progress.lookup(sourceKey)) === `read:${sha256}`) {
                   return { completed: [path], unchanged: true as const };
                 }
                 if (
@@ -438,6 +462,17 @@ export function createKnowledgeService(
                 ) {
                   throw new Error(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
+                  );
+                }
+                const read = memoryReads.get(run)?.get(sourceKey);
+                const offset = read && read.sha256 === sha256 ? read.nextOffset : 0;
+                const nextRead =
+                  sha256 && offset !== null
+                    ? nextMemoryImportRead(finishing.file, offset)
+                    : undefined;
+                if (finishing.operation === "complete" && nextRead) {
+                  throw new Error(
+                    `The scribe has not read all of ${path}. Save any facts from earlier pages with operation "save". ${nextRead}`,
                   );
                 }
                 let counts;
@@ -460,9 +495,14 @@ export function createKnowledgeService(
                   counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                 }
                 if (finishing.operation === "save") {
-                  return { completed: [], ...counts };
+                  return {
+                    completed: [],
+                    ...counts,
+                    ...(nextRead ? { nextAction: nextRead } : {}),
+                  };
                 }
-                await progress.register(sourceKey, finishing.file.sha256);
+                await progress.register(sourceKey, `read:${finishing.file.sha256}`);
+                memoryReads.get(run)?.delete(sourceKey);
                 return {
                   completed: [path],
                   ...counts,
@@ -485,7 +525,7 @@ export function createKnowledgeService(
                 if (!current.ok) {
                   throw current.error;
                 }
-                if (file.sha256 !== undefined && current.value === file.sha256) {
+                if (file.sha256 !== undefined && current.value === `read:${file.sha256}`) {
                   completed.push(file.path);
                 }
               }
@@ -498,8 +538,10 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        const observe = tool.toolBindings?.knowledge_memory_import_progress;
-        if (typeof observe === "function") {
+        if (
+          typeof observe === "function" &&
+          (input.operation === "check" || input.operation === "complete")
+        ) {
           const nextAction: unknown = await observe(
             result,
             input.operation === "complete" ? input.file : undefined,
