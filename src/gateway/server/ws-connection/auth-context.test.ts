@@ -110,6 +110,7 @@ async function resolveDeviceTokenDecision(params: {
       sharedAuthOk: false,
       pendingSharedAuthFailure: false,
       sharedSecretMatchesDeviceToken: false,
+      personalCredentialSupplied: false,
       deviceTokenCandidate: "device-token",
       deviceTokenCandidateSource: "shared-token-fallback",
       ...params.stateOverrides,

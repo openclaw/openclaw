@@ -6,7 +6,6 @@ import {
 import { isRedactedSecretValue } from "../config/redact-sentinel.js";
 import type { GatewayAuthConfig, GatewayTrustedProxyConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isPersonDeviceAuthToken } from "../infra/device-pairing-token-utils.js";
 import type { GatewayIngressPrincipal } from "../plugins/gateway-ingress.types.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { delegatedProfileAuthority } from "../state/user-profile-delegation.js";
@@ -341,7 +340,7 @@ function shouldAllowTailscaleHeaderAuth(authSurface: GatewayAuthSurface): boolea
   return authSurface === "ws-control-ui" || authSurface === "http-control-ui-read";
 }
 
-function authorizeHttpBrowserOrigin(params: {
+export function authorizeHttpBrowserOrigin(params: {
   authSurface: GatewayAuthSurface;
   browserOriginPolicy?: AuthorizeGatewayConnectParams["browserOriginPolicy"];
   isLocalClient: boolean;
@@ -658,7 +657,7 @@ async function authorizeGatewayConnectCore(
   }
 
   if (auth.mode === "token" || auth.mode === "password") {
-    const result = await authorizeSharedSecretAuth({
+    return await authorizeSharedSecretAuth({
       method: auth.mode,
       configuredSecret: auth[auth.mode],
       providedSecret: resolveConnectSecret(auth.mode, connectAuth),
@@ -668,14 +667,6 @@ async function authorizeGatewayConnectCore(
       deferRateLimitFailure: params.deferRateLimitFailure,
       resetOnSuccess,
     });
-    return !result.ok && isPersonDeviceAuthToken(connectAuth?.token)
-      ? (authorizeHttpBrowserOrigin({
-          authSurface,
-          browserOriginPolicy: params.browserOriginPolicy,
-          isLocalClient: localDirect,
-          reason: "origin_not_allowed",
-        }) ?? result)
-      : result;
   }
 
   await limiter?.recordFailureAndDelay(subject, rateLimitScope);

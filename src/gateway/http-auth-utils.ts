@@ -13,6 +13,7 @@ import {
 } from "./auth-rate-limit.js";
 import {
   authorizeControlUiReadHttpGatewayConnect,
+  authorizeHttpBrowserOrigin,
   authorizeHttpGatewayConnect,
   type GatewayAuthResult,
   type ResolvedGatewayAuth,
@@ -260,6 +261,17 @@ async function checkHttpOperatorCredentials(
       canUseDeviceTokenFallback &&
       token
     ) {
+      const originFailure = personalCredential
+        ? authorizeHttpBrowserOrigin({
+            authSurface: "http",
+            browserOriginPolicy,
+            isLocalClient: ingressAttribution.kind === "direct-local",
+            reason: "origin_not_allowed",
+          })
+        : null;
+      if (originFailure) {
+        return { authResult: originFailure, authGeneration };
+      }
       const recordSharedSecretFailure = async () => {
         if (authResult.reason === "token_mismatch" || authResult.reason === "password_mismatch") {
           await recordCredentialFailure(AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET);

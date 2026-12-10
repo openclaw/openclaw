@@ -31,6 +31,7 @@ type ConnectAuthState = {
   sharedAuthOk: boolean;
   pendingSharedAuthFailure: boolean;
   sharedSecretMatchesDeviceToken: boolean;
+  personalCredentialSupplied: boolean;
   bootstrapTokenCandidate?: string;
   deviceTokenCandidate?: string;
   deviceTokenCandidateSource?: DeviceTokenCandidateSource;
@@ -75,10 +76,10 @@ export async function resolveConnectAuthState(params: {
   const bootstrapTokenCandidate = params.hasDeviceIdentity
     ? normalizeOptionalString(params.connectAuth?.bootstrapToken)
     : undefined;
-  const explicitDeviceToken = params.hasDeviceIdentity
-    ? normalizeOptionalString(params.connectAuth?.deviceToken)
-    : undefined;
+  const explicitDeviceToken = normalizeOptionalString(params.connectAuth?.deviceToken);
   const deviceCredential = params.hasDeviceIdentity ? (explicitDeviceToken ?? token) : undefined;
+  const personalCredentialSupplied =
+    isPersonDeviceAuthToken(token) || isPersonDeviceAuthToken(explicitDeviceToken);
   const deferRateLimitFailure = Boolean(deviceCredential);
 
   const authResult: GatewayAuthResult = await authorizeWsControlUiGatewayConnect({
@@ -144,6 +145,7 @@ export async function resolveConnectAuthState(params: {
       authResult.method ?? (params.resolvedAuth.mode === "password" ? "password" : "token"),
     sharedAuthOk,
     pendingSharedAuthFailure,
+    personalCredentialSupplied,
     sharedSecretMatchesDeviceToken: Boolean(
       deviceCredential &&
       (params.resolvedAuth.mode === "token" || params.resolvedAuth.mode === "password") &&
@@ -151,11 +153,11 @@ export async function resolveConnectAuthState(params: {
     ),
     bootstrapTokenCandidate,
     deviceTokenCandidate: deviceCredential,
-    deviceTokenCandidateSource: explicitDeviceToken
-      ? "explicit-device-token"
-      : deviceCredential
-        ? "shared-token-fallback"
-        : undefined,
+    deviceTokenCandidateSource: deviceCredential
+      ? explicitDeviceToken
+        ? "explicit-device-token"
+        : "shared-token-fallback"
+      : undefined,
     verifyTailscaleIdentity,
   };
 }
@@ -227,6 +229,15 @@ async function resolveConnectAuthDecisionCore(
   }
 
   const bootstrapTokenCandidate = params.state.bootstrapTokenCandidate;
+  if (
+    params.state.personalCredentialSupplied &&
+    (!params.hasDeviceIdentity || !params.deviceId || !params.publicKey) &&
+    !(authOk && (authMethod === "token" || authMethod === "password"))
+  ) {
+    authOk = false;
+    authResult = { ok: false, reason: "device_identity_required" };
+    return await finish();
+  }
   if (params.hasDeviceIdentity && params.deviceId && params.publicKey && bootstrapTokenCandidate) {
     // Bootstrap verification shares the SQLite worker mutation queue.
     // Limit attempts before they can delay legitimate onboarding.

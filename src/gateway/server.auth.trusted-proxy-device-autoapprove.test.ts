@@ -663,6 +663,21 @@ test("caps personal proxy replays without replacing their approved grant", async
     throw new Error("expected personal device credential");
   }
   const deviceToken = deviceAuthTokenForWire(credential);
+  const proofless = (auth: { token?: string; deviceToken?: string }) =>
+    withBrowserWs(port, trustedProxyHeaders(), (ws) =>
+      connectReq(ws, {
+        client: CONTROL_UI_CLIENT,
+        device: null,
+        scopes: ["operator.read"],
+        skipDefaultAuth: true,
+        ...auth,
+      }),
+    );
+  expect((await proofless({})).ok).toBe(true);
+  for (const token of [deviceToken, "person.invalid"]) {
+    expect.soft((await proofless({ token })).ok).toBe(false);
+    expect.soft((await proofless({ deviceToken: token })).ok).toBe(false);
+  }
   const replay = (declared?: string, requested = scopes) =>
     withBrowserWs(port, trustedProxyHeaders(declared), async (ws) => {
       const connected = await connectReq(ws, {

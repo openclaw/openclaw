@@ -27,6 +27,7 @@ import {
   verifyAssistantMediaTicket,
 } from "./assistant-media-policy.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
 import { handleControlUiAssistantMediaRequest } from "./control-ui-assistant-media-http.js";
 import { setControlUiPluginAuthCookie } from "./control-ui-plugin-auth-cookie.js";
 import { ScopeUpgradeCoordinator } from "./device-scope-upgrade.js";
@@ -990,6 +991,42 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         const direct = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg }, true);
         expect.soft(direct.ok, method + "/api-origin/" + origin).toBe(allowed);
       }
+      if (method === "tailscale") {
+        const rateLimiter = createGatewayAuthRateLimiter(
+          { maxAttempts: 1, lockoutMs: 60_000, pruneIntervalMs: 0 },
+          { scheduler: createTestGatewayScheduler() },
+        );
+        try {
+          rateLimiter.recordFailure("100.64.0.1", "shared-secret");
+          expect(rateLimiter.check("100.64.0.1", "device-token").allowed).toBe(true);
+          for (const origin of ["https://untrusted.example.test", allowedOrigin, undefined]) {
+            const req = request(admin, undefined, user, origin);
+            const allowed = origin !== "https://untrusted.example.test";
+            const read = await authorizeControlUiReadRequestOrReply({
+              req,
+              res: createResponse(req).res,
+              auth,
+              trustedProxies,
+              cfg,
+              rateLimiter,
+            });
+            expect.soft(Boolean(read), "shared-lockout-origin/" + origin).toBe(allowed);
+            expect
+              .soft(
+                (
+                  await checkGatewayHttpRequestAuth(
+                    { req, auth, trustedProxies, cfg, rateLimiter },
+                    true,
+                  )
+                ).ok,
+              )
+              .toBe(allowed);
+          }
+          expect(rateLimiter.check("100.64.0.1", "shared-secret").allowed).toBe(false);
+        } finally {
+          rateLimiter.dispose();
+        }
+      }
       for (const declared of [undefined, "operator.admin"]) {
         const req = request(undefined, declared);
         const response = createResponse(req);
@@ -1197,6 +1234,22 @@ it.each(["token", "password"] as const)(
       await handleOpenAiModelsHttpRequest(req, response.res, { auth, cfg });
       expect(response.res.statusCode).toBe(200);
       expect(JSON.parse(response.getBody()).object).toBe("list");
+      const decision = await resolveConnectAuthDecision({
+        state: await resolveConnectAuthState({
+          resolvedAuth: auth,
+          connectAuth: { [mode]: secret },
+          hasDeviceIdentity: false,
+          req,
+          trustedProxies: [],
+          allowRealIpFallback: false,
+        }),
+        hasDeviceIdentity: false,
+        role: "operator",
+        scopes: ["operator.admin"],
+        verifyBootstrapToken: verifyDeviceBootstrapToken,
+        verifyDeviceToken: verifyGatewayDeviceToken,
+      });
+      expect(decision).toMatchObject({ authOk: true, authMethod: mode });
     });
   },
 );
