@@ -24,9 +24,9 @@ when you know it, the subject's exact page title or alias. An omitted subject is
 inferred when the text names exactly one entity page. It resolves subjects,
 reports exact repeats and never creates pages. Ordinary new saves, including
 after withdrawal, can omit `requestId`. To retry a save, pass its original ID and
-identical input. For a document, retain the file with `knowledge_attach_file` or
-`knowledge_attach`. Use `sourceKind: "document"` and `documentCitation` with its
-`evidence.source` as `source` and the passage’s inclusive `start_line` and `end_line`.
+identical input. For a file, pass `document` with its workspace `filePath`
+or retained `source` ID and the inclusive `start_line` and `end_line`. The save
+retains workspace files and checks the quote against the original.
 For exact recovery when a Code Mode cell runs again, retain
 the UUID outside the cell and pass it on each execution.
 

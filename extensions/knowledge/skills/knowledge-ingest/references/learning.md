@@ -131,10 +131,10 @@ completed path with the same hash is already covered. Leave all originals intact
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
    cite the diary entry, then complete its path and hash. A legacy file-only
-   import that exposes `knowledge_remember` can retain the workspace file with
-   `knowledge_attach_file` (or `knowledge_attach` for sandbox bytes). Save
-   the excerpt with `sourceKind: "document"` and `documentCitation` containing
-   the returned `evidence.source` as `source` plus `start_line` and `end_line`.
+   import that exposes `knowledge_remember` can save a file excerpt in one call. Set
+   `document` to the workspace `filePath` and its inclusive `start_line` and
+   `end_line`. For previously retained files, use `evidence.source` as `source`
+   in place of `filePath`.
    Complete with the original path and hash.
 5. Follow each `nextAction`. Finish the other files if a source cannot be read
    and report the gap. End with `done` only when all selected files are accounted for.

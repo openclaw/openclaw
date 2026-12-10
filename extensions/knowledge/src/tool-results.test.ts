@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -33,56 +33,60 @@ it("checks the excerpt source independently of its display attribution and repla
   await expect(save({ excerpt: "We meet on Tuesday." })).rejects.toThrow(/nothing was saved/i);
   await expect(
     save({
-      sourceKind: "document",
+      document: { filePath: "MEMORY.md", start_line: 1, end_line: 1 },
       attribution: "Owner",
       excerpt: "Tuesday",
       items: [{ kind: "belief", origin: "user_belief", text: "We meet on Tuesday." }],
     }),
   ).rejects.toThrow(/nothing was saved/i);
-  const request = { sourceKind: "user", requestId: randomUUID() };
+  const request = { requestId: randomUUID() };
   const accepted = await save(request);
   expect(accepted.items).toMatchObject([{ status: "inserted" }, { status: "inserted" }]);
   context.hasUserMessageExcerpt = () => false;
   expect(await save(request)).toEqual(accepted);
 });
 
-it("cites the retained document when its supplied label names a speaker", async () => {
-  const { f, tool, attach } = await registered();
+it("retains and cites the original workspace file on the first remember call", async () => {
+  const { f, tool, context } = await registered();
   const excerpt = "The rehearsal was on Tuesday.";
-  const original = await attach("Archived schedule\n" + excerpt, "Project notes", "MEMORY.md");
+  const workspace = path.join(path.dirname(f.root), "workspace");
+  await mkdir(workspace);
+  const file = path.join(workspace, "MEMORY.md");
+  const original = "Archived schedule\n" + excerpt;
+  writeFileSync(file, original);
+  context.workspaceDir = workspace;
   const input = {
-    sourceKind: "document",
+    requestId: randomUUID(),
+    document: { filePath: "MEMORY.md", start_line: 2, end_line: 2 },
     attribution: "Ada in this conversation",
     excerpt,
     items: [{ kind: "fact", text: excerpt }],
   };
-  await expect(tool("knowledge_remember", input)).rejects.toThrow(
-    /document.*source|knowledge_attach/i,
-  );
-  const save = (extra = {}) =>
-    tool("knowledge_remember", {
-      ...input,
-      documentCitation: { source: original.source, start_line: 2, end_line: 2 },
-      ...extra,
-    });
-  const requestId = randomUUID();
-  const saved = await save({ requestId });
-  await expect(save({ excerpt: "Archived schedule" })).rejects.toThrow(/locator/i);
-  const result = await tool("knowledge_record", { id: saved.items[0].id, includeEvidence: true });
-  expect(result.record.attribution).toContain("MEMORY.md");
-  expect(result.record.attribution).not.toContain("Ada");
-  expect(result.evidence[0]).toMatchObject({
-    source: original.source,
-    path: original.path,
-    sha256: original.sha256,
+  const save = (extra = {}) => tool("knowledge_remember", { ...input, ...extra });
+  const saved = await save();
+  const record = await tool("knowledge_record", { id: saved.items[0].id, includeEvidence: true });
+  expect(record.record.attribution).toBe("Document: MEMORY.md");
+  expect(record.evidence[0]).toMatchObject({
     filename: "MEMORY.md",
     start_line: 2,
     end_line: 2,
     quote: excerpt,
+    attribution: record.record.attribution,
   });
-  expect(result.evidence[0].attribution).toBe(result.record.attribution);
-  await unlink(path.join(f.root, "private", original.path));
-  expect(await save({ requestId })).toEqual(saved);
+  await expect(
+    save({
+      requestId: randomUUID(),
+      document: { source: record.evidence[0].source, start_line: 1, end_line: 1 },
+    }),
+  ).rejects.toThrow(/locator/i);
+  expect(readFileSync(path.join(f.root, "private", record.evidence[0].path), "utf8")).toBe(
+    original,
+  );
+  context.sandboxed = true;
+  await expect(save({ requestId: randomUUID() })).rejects.toThrow(/sandbox/i);
+  await unlink(file);
+  await unlink(path.join(f.root, "private", record.evidence[0].path));
+  expect(await save()).toEqual(saved);
 });
 
 it("exposes Scribe tools directly without changing ordinary tool placement", async () => {
@@ -265,8 +269,7 @@ it.each(["flush replay", "interrupted date save", "first date save"] as const)(
     const text = "The workshop opened.";
     const input = {
       requestId,
-      sourceKind: "document" as const,
-      documentCitation: {
+      document: {
         source: (await attach(text, "Minutes")).source!,
         start_line: 1,
         end_line: 1,

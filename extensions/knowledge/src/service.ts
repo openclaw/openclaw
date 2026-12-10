@@ -8,8 +8,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
-import { featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
-import { attachWorkspaceFile } from "./attachment-file.js";
+import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
@@ -40,7 +39,7 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
-import { MISSING_DOCUMENT_CITATION, UNVERIFIED_USER_EXCERPT } from "./remember-contract.js";
+import { UNVERIFIED_USER_EXCERPT } from "./remember-contract.js";
 import { scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
@@ -292,11 +291,12 @@ export function createKnowledgeService(
       recent: call("recent", false, () => ({ items: [], upperSequence: 0, nextBefore: null })),
       attach: call("attach", true),
       attach_file: (input, context) =>
-        use(context, "write", (runtime, access) =>
-          attachWorkspaceFile(input, context, access.assertCurrent, (chunk) =>
+        use(context, "write", async (runtime, access) => {
+          const { attachWorkspaceFile } = await import("./attachment-file.js");
+          return attachWorkspaceFile(input, context, access.assertCurrent, (chunk) =>
             runtime.client.call("attach", access, chunk),
-          ),
-        ),
+          );
+        }),
       attachment: call("attachment"),
       evidence_read: call("evidenceRead"),
       // Inside a host pre-compaction flush, a missing requestId is derived from
@@ -326,17 +326,22 @@ export function createKnowledgeService(
         try {
           return await use(context, "write", async (runtime, access) => {
             const recoverOnly =
-              (input.sourceKind !== "document" ||
-                input.items.some((item) => item.origin === "user_belief")) &&
+              (!input.document || input.items.some((item) => item.origin === "user_belief")) &&
               context.tool.hasUserMessageExcerpt?.(input.excerpt) !== true;
-            return runtime.client.call("remember", access, { ...request, recoverOnly });
+            return runtime.client.call("remember", access, {
+              ...request,
+              recoverOnly,
+              workspace:
+                input.document && "filePath" in input.document
+                  ? attachmentWorkspace(context.tool)
+                  : undefined,
+            });
           });
         } catch (error) {
           if (
             input.requestId !== undefined ||
             !(error instanceof Error) ||
             error.message === UNVERIFIED_USER_EXCERPT ||
-            error.message === MISSING_DOCUMENT_CITATION ||
             context.signal?.aborted
           ) {
             throw error;

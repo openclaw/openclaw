@@ -12,9 +12,7 @@ import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
-import { inspectEvidence } from "./evidence-files.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
-import { Evidence } from "./model.js";
 import { SavePage, ClaimInput, RelationshipInput, type Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import {
@@ -27,7 +25,6 @@ import { planRelink, relinkRequestId, unlinkedClaims } from "./relink.js";
 import {
   RememberInput,
   REMEMBER_EXCERPT_MAX_BYTES,
-  MISSING_DOCUMENT_CITATION,
   UNVERIFIED_USER_EXCERPT,
   type RememberOutput,
 } from "./remember-contract.js";
@@ -39,8 +36,6 @@ import {
   type PlannedItem,
 } from "./remember.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
-import { expandEvidence } from "./source-descriptors.js";
-import { readSourceDescriptor } from "./source-records.js";
 import { StorageLifecycle } from "./storage-lifecycle.js";
 import type { StorageTables } from "./storage-tables.js";
 import {
@@ -58,26 +53,6 @@ const RELINK_BASIS = {
   hint: "page named by the saver's subject hint",
   mention: "only entity named in the claim text",
 } as const;
-function rememberDocument(root: string, input: RememberInput) {
-  if (!input.documentCitation) {
-    throw new Error(MISSING_DOCUMENT_CITATION);
-  }
-  const original = expandEvidence(input.documentCitation, (file) =>
-    readSourceDescriptor(root, file),
-  );
-  const quote = input.excerpt.replace(/\r\n/g, "\n");
-  const passage = inspectEvidence(root, { ...original, quote }, REMEMBER_EXCERPT_MAX_BYTES);
-  const attribution = `Document: ${original.filename ?? path.basename(original.path)}`;
-  return {
-    evidence: {
-      ...original,
-      attribution,
-      ...(Check(Evidence.properties.quote, quote) ? { quote } : {}),
-    },
-    passage: passage.excerptTruncated ? undefined : passage.excerpt,
-  };
-}
-
 /** Older batch receipts identify only the inserted records. Reconstruct exactly that digest. */
 function legacyRememberBatchIntent(
   input: RememberInput,
@@ -393,6 +368,7 @@ export class StorageIngestion extends StorageLifecycle {
     actor: string,
     legacyFlushRequestId?: string,
     recoverOnly = false,
+    workspace?: string,
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
@@ -494,10 +470,18 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error(UNVERIFIED_USER_EXCERPT);
     }
     const { plan, fingerprint, documentEvidence } = await this.run(access, async (vault) => {
-      const document =
-        input.sourceKind === "document"
-          ? rememberDocument(path.join(this.config.root, scope), input)
-          : undefined;
+      let document;
+      if (input.document) {
+        const { retainRememberDocument } = await import("./remember-document.js");
+        document = await retainRememberDocument(
+          input.document,
+          input.excerpt,
+          path.join(this.config.root, scope),
+          workspace,
+          access.assertCurrent,
+          (chunk) => this.attach(chunk, access),
+        );
+      }
       const data = await vault.scan(),
         withdrawn = this.store.withDatabase((db) =>
           withdrawnIds(db, this.retrievalBinding(access)),

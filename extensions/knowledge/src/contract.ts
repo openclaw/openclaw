@@ -406,7 +406,7 @@ export const contract = defineFeatureContract({
     remember: {
       kind: "action",
       description:
-        "Save 1–20 supported claims in one call. Quote the user verbatim or cite a retained document and its lines. One item per fact, preference, decision, commitment, event or belief. Exact repeats return the saved claim. Unique subjects link to existing pages. Save outcomes and skip guesses or work in progress. Commitments do not schedule actions. Use knowledge-capture for page prose.",
+        "Save 1–20 claims supported by one verbatim passage. For files, pass document with filePath and inclusive start_line/end_line. This save retains and verifies the original. Otherwise quote the user. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
       input: RememberInput,
       output: Type.Union([LeanRememberOutput, RememberOutput]),
       tool: { name: "knowledge_remember", label: "Remember knowledge" },

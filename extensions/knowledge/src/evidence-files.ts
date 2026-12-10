@@ -58,6 +58,13 @@ export function withEvidenceFile<T>(
 }
 
 export function inspectEvidence(root: string, e: Evidence, previewChars = 0) {
+  return withEvidenceFile(root, e.path, evidencePassageReader(e, previewChars));
+}
+
+export function evidencePassageReader(
+  e: Omit<Evidence, "sha256"> & { sha256: string | null },
+  previewChars: number,
+) {
   const ranged = e.start_line !== undefined || e.end_line !== undefined;
   if (
     ranged &&
@@ -70,7 +77,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0) {
     (e.mediaType ?? "").startsWith("text/") ||
     /(?:json|xml|yaml|javascript)/.test(e.mediaType ?? "") ||
     /\.(txt|md|csv|json|jsonl|ya?ml|log|xml|html|ts|js)$/i.test(e.filename ?? e.path);
-  return withEvidenceFile(root, e.path, (fd, size) => {
+  return (fd: number, size: number) => {
     const hash = createHash("sha256"),
       buffer = Buffer.alloc(65536);
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -141,7 +148,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0) {
       }
     }
     const sha256 = hash.digest("hex");
-    if (sha256 !== e.sha256 || (e.size !== undefined && e.size !== size)) {
+    if ((e.sha256 !== null && sha256 !== e.sha256) || (e.size !== undefined && e.size !== size)) {
       throw new Error("Evidence hash or size does not match");
     }
     if ((ranged && (!validText || e.end_line! > line)) || (e.quote && (!validText || !found))) {
@@ -153,7 +160,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0) {
       excerpt: validText ? excerpt : "",
       excerptTruncated: validText && excerptChars > excerpt.length,
     };
-  });
+  };
 }
 
 // Files up to this size are read once and checked in memory; larger originals

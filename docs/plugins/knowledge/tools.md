@@ -167,15 +167,17 @@ most 16 KiB), and 1–20 `items`. Each item has `text`, a claim `kind`, an
 optional `subject`, an optional `about`, an `origin` of `source` (default) or
 `user_belief`, and optional dates. Agent inference is rejected.
 
-The optional `sourceKind` defaults to `user`. Copy a user excerpt from the
-active input, including a correction received and consumed while the agent works.
-For files, retain the original with `knowledge_attach_file` or `knowledge_attach`.
-Set `sourceKind` to `document` and pass `documentCitation` with the returned
-`evidence.source` as `source` and the inclusive `start_line` and `end_line`.
-Knowledge verifies the excerpt within those lines and credits the retained file
-on the claim and citation. Accepted requests replay their recorded receipt. An item marked `user_belief` always needs the user's own words. A new
-turn asking “please remember that” needs to repeat the passage. During a pre-compaction flush, the excerpt can come from any user
-message in the prepared conversation. Put separate claims supported by the same
+For user quotes, copy the person's words from their active message, including
+steering received during the turn. A pre-compaction flush can cite a user message
+from its prepared conversation. An item marked `user_belief` always needs the
+user's own words.
+
+For a workspace file, pass `document: { filePath, start_line, end_line }`.
+One save retains the original, checks the excerpt against those inclusive lines,
+and credits the file on the claim and citation. You can supply `sha256` to pin
+a specific version. For an already retained file, use its `evidence.source` in
+place of `filePath`. An accepted request replays its receipt even if the
+workspace file has since moved. Put separate claims supported by the same
 passage in `items`.
 
 Omit `requestId` for an ordinary new save, including a deliberate re-save after
