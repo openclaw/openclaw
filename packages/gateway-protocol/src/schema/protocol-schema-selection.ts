@@ -27,6 +27,7 @@ const schemaSources: typeof schemaModules & typeof skillLibrary = {
 type SchemaExportName = Extract<keyof typeof schemaSources, `${string}Schema`>;
 
 const EXCLUDED_SCHEMA_EXPORTS = [
+  "AgentMentionsSchema",
   "AgentOwnershipSchema",
   "ApprovalChannelReviewerSchema",
   "BoardChatDockSchema",
