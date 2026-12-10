@@ -27,7 +27,10 @@ import {
 import { roleScopesAllow } from "../../../shared/operator-scope-compat.js";
 import { isBrowserCopilotClient } from "../../../utils/message-channel.js";
 import { pruneSupersededSilentPairingsAfterApproval } from "../../device-pairing-prune.js";
-import { retireDeviceTokenClients } from "../../device-token-client-lifecycle.js";
+import {
+  retireDeviceTokenClients,
+  retireSupersededDeviceTokenClients,
+} from "../../device-token-client-lifecycle.js";
 import { normalizeNodeHostCompatibilityMetadata } from "../../node-legacy-protocol-filter.js";
 import { isScopelessNodePairingRequest } from "../../node-pairing-auto-approve.js";
 import { recordDeviceTokenPeer } from "../../openclaw-id/device-token-binding.js";
@@ -401,6 +404,8 @@ export async function authorizeGatewayConnectDevice(
             approvedVia: plan.operatorApprovalKind,
             autoApproveNewDeviceScopes: operatorApprovalScopes,
             isApprovalCurrent: isConnectAuthorizationCurrent,
+            onTokensRetired: (tokens) =>
+              retireSupersededDeviceTokenClients(context.handler.clients, tokens),
           });
         } else if (plan.bootstrapApprovalProfile) {
           approved = await approveBootstrapDevicePairing(
@@ -428,6 +433,8 @@ export async function authorizeGatewayConnectDevice(
             // trusted-CIDR approvals cross hosts and must never be
             // auto-pruned, so they carry their own provenance.
             approvedVia: plan.localApproval,
+            onTokensRetired: (tokens) =>
+              retireSupersededDeviceTokenClients(context.handler.clients, tokens),
             isApprovalCurrent: ({ pending, existing }) => {
               const currentConfig = getRuntimeConfigSnapshot();
               if (

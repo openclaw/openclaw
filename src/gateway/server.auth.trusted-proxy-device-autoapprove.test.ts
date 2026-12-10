@@ -46,7 +46,9 @@ import {
   CONTROL_UI_CLIENT,
   NODE_CLIENT,
   openWs,
+  waitForWsClose,
 } from "./server.auth.test-helpers.js";
+import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import {
   connectReq,
   createGatewaySuiteHarness,
@@ -506,6 +508,82 @@ describe("trusted-proxy operator device auto-approval", () => {
 
     expect(await pendingFor(identity.deviceId)).toHaveLength(0);
     await expectApprovedScopes(identity.deviceId, READ_WRITE);
+  });
+
+  test("retires the original legacy socket after an inline personal scope upgrade", async () => {
+    const { identityPath, identity } = await prepareAutoApproval(READ_WRITE);
+    const pending = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      clientId: CONTROL_UI_CLIENT.id,
+      clientMode: CONTROL_UI_CLIENT.mode,
+      role: "operator",
+      scopes: READ,
+    });
+    await approveDevicePairing(pending.request.requestId, { callerScopes: READ });
+    const legacy = await ensureDeviceToken({
+      deviceId: identity.deviceId,
+      role: "operator",
+      scopes: READ,
+      issuer: {
+        kind: "shared-gateway-auth",
+        generation: resolveSharedGatewaySessionGeneration(
+          {
+            mode: "trusted-proxy",
+            allowTailscale: false,
+            trustedProxy: loadConfig().gateway?.auth?.trustedProxy,
+          },
+          ["127.0.0.1"],
+        )!,
+      },
+    });
+    if (!legacy) {
+      throw new Error("missing legacy credential");
+    }
+    const port = await sharedProxyPort();
+    const bareHeaders = { origin: BROWSER_ORIGIN, "x-forwarded-for": "203.0.113.50" };
+    const open = async (headers: Record<string, string>) => {
+      const socket = await openWs(port, headers);
+      clientSockets.add(socket);
+      return socket;
+    };
+    const options = {
+      client: CONTROL_UI_CLIENT,
+      deviceIdentityPath: identityPath,
+      prePairDevice: false,
+      skipDefaultAuth: true,
+      scopes: READ,
+    };
+    const old = await open(bareHeaders);
+    const connected = await connectReq(old, { ...options, deviceToken: legacy.token });
+    expect(connected, JSON.stringify(connected.error)).toMatchObject({
+      ok: true,
+      payload: { auth: { method: "device-token" } },
+    });
+    const independent = await open(trustedProxyHeaders());
+    expect(
+      await connectReq(independent, {
+        ...options,
+        deviceIdentityPath: deviceIdentityPath("independent-proxy-session"),
+      }),
+    ).toMatchObject({ ok: true, payload: { auth: { method: "trusted-proxy" } } });
+    expect((await rpcReq(independent, "status")).ok).toBe(true);
+    expect((await rpcReq(old, "status")).ok).toBe(true);
+    const replacement = await open(trustedProxyHeaders());
+    expect(await connectReq(replacement, { ...options, scopes: READ_WRITE })).toMatchObject({
+      ok: true,
+      payload: { auth: { deviceToken: expect.stringMatching(/^person\./) } },
+    });
+    await expectApprovedScopes(identity.deviceId, READ_WRITE);
+    const fresh = await open(bareHeaders);
+    expect((await connectReq(fresh, { ...options, deviceToken: legacy.token })).ok).toBe(false);
+    const closed = await waitForWsClose(old, 1_000);
+    if (!closed) {
+      expect.soft((await rpcReq(old, "status")).ok).toBe(false);
+    }
+    expect.soft(closed).toBe(true);
+    expect((await rpcReq(replacement, "status")).ok).toBe(true);
+    expect((await rpcReq(independent, "status")).ok).toBe(true);
   });
 
   test("narrows same-key reconnects without a pairing round-trip", async () => {

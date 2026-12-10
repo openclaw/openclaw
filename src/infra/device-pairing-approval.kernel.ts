@@ -208,7 +208,7 @@ function withPendingDevicePairingApproval(
 /** Approve an authoritative pending row inside the admitted pairing transaction. */
 export function approveDevicePairingInWorker(
   requestId: string,
-  options: Omit<DevicePairingApprovalOptions, "isApprovalCurrent"> | undefined,
+  options: Omit<DevicePairingApprovalOptions, "isApprovalCurrent" | "onTokensRetired"> | undefined,
   nowMs: number,
   // Issuer selection belongs to the worker, not public SDK approval options.
   tokenIssuer?: DeviceAuthToken["issuer"],
