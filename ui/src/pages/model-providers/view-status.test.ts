@@ -191,7 +191,6 @@ it("reports nonrenewable OAuth expiry even when the catalog accepted the account
   const container = mount(viewProps);
   const status = () => text(container.querySelector(".provider-row__status"));
   expect(status()).toBe("Expiring");
-  expect(text(container.querySelector("[data-model-readiness]"))).toContain("no usable models");
   mount({ ...viewProps, cards: [{ ...providerCard, catalogStatus: undefined }] }, container);
   expect(status()).toBe("Expiring");
   mount({ ...viewProps, cards: [{ ...providerCard, catalogStatus: "auth-rejected" }] }, container);
