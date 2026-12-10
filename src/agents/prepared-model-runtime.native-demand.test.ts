@@ -275,13 +275,19 @@ it("repopulates a warm ACP picker after a model alias hot reload", async () => {
   const before = config("Old alias");
   const after = config("New alias");
   const native = nativeModel("acp-test", "dynamic", "acp-test");
+  const release = createDeferredCore();
+  let reloading = false;
+  const registry = harnessRegistry(native.nativeRuntime, {
+    authBootstrap: "harness",
+    loadModelCatalog: async () => {
+      if (reloading) {
+        await release.promise;
+      }
+      return [native];
+    },
+  });
   mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(({ reusableRegistry }) =>
-    reusableRegistry?.agentHarnesses.length
-      ? reusableRegistry
-      : harnessRegistry(native.nativeRuntime, {
-          authBootstrap: "harness",
-          loadModelCatalog: async () => [native],
-        }),
+    reloading ? (reusableRegistry ?? createEmptyPluginRegistry()) : registry,
   );
   const listed = [
     saved,
@@ -309,22 +315,34 @@ it("repopulates a warm ACP picker after a model alias hot reload", async () => {
     after,
   );
   expect(reload.required).toBe(true);
-  setRuntimeConfigSnapshot(after);
-  await refreshModelRuntimeAfterHotReload({
-    config: after,
-    agentIds: reload.agentIds,
-    ...reload.scope,
-    pluginMetadataSnapshot: original.metadataSnapshot,
+  let publishedRows: ModelCatalogEntry[] | undefined;
+  const unsubscribe = registerPreparedModelRuntimePublicationListener(({ phase }) => {
+    if (phase === "published") {
+      publishedRows = [
+        ...(readSnapshot(fixture.agentInput("pro", after))?.readFullModelCatalog?.()?.entries ??
+          []),
+      ];
+    }
   });
-  const refreshed = readSnapshot(fixture.agentInput("pro", after))!;
-  const dispatch = (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "pro" }))!;
-  expect.soft(dispatch.pluginGeneration === originalDispatch.pluginGeneration).toBe(true);
-  await vi.waitFor(() =>
-    expect(refreshed.readFullModelCatalog!()?.entries).toContainEqual(
-      expect.objectContaining(native),
-    ),
-  );
-  expectModels(await createPicker(after, { preparedOnly: true })(), listed);
+  reloading = true;
+  try {
+    setRuntimeConfigSnapshot(after);
+    await refreshModelRuntimeAfterHotReload({
+      config: after,
+      agentIds: reload.agentIds,
+      ...reload.scope,
+      pluginMetadataSnapshot: original.metadataSnapshot,
+    });
+    const dispatch = (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "pro" }))!;
+    expect(dispatch.pluginGeneration).toBe(originalDispatch.pluginGeneration);
+    expect(publishedRows).toEqual(
+      expect.arrayContaining([expect.objectContaining(saved), expect.objectContaining(native)]),
+    );
+    expectModels(await createPicker(after, { preparedOnly: true })(), listed);
+  } finally {
+    unsubscribe();
+    release.resolve();
+  }
 });
 
 it("keeps headless picker discovery scoped and cached before full demand", async () => {

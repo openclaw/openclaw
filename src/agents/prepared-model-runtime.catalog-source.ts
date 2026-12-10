@@ -12,6 +12,7 @@ import type {
 } from "./prepared-model-runtime.catalog-contract.js";
 import {
   filterNativeModelCatalogScopes,
+  mergePreparedNativeCatalog,
   selectPreparedModelCatalogInventory,
 } from "./prepared-model-runtime.catalog-publication.js";
 import { preparedModelInventoryKey } from "./prepared-model-runtime.facts.js";
@@ -144,8 +145,13 @@ export function prepareRetainedProviderCatalog(
   );
   const provenProviders =
     inventory?.pluginFingerprint === pluginFingerprint ? keptProviders : new Set<string>();
+  const sameNativeGeneration =
+    params.inventoryOwner.provenance === "configured" &&
+    inventory?.nativeGeneration?.deref() === params.pluginGeneration &&
+    inventory.key === inventoryKey &&
+    hasSamePreparedModelCatalogAuth(previousAuth, facts);
   const retainedInventory: PreparedModelCatalogInventory | undefined =
-    inventory && keptProviders.size
+    inventory && (keptProviders.size || sameNativeGeneration)
       ? {
           ...selectPreparedModelCatalogInventory(inventory, (provider) =>
             keptProviders.has(normalizeProvider(provider)),
@@ -160,31 +166,33 @@ export function prepareRetainedProviderCatalog(
         provenProviders.has(provider) ? providerFacts : { ...providerFacts, provisional: true },
       ]),
     );
-    // A harness may list models from any agent or plugin setting, so native rows survive only an
-    // unchanged native source. Native presence markers and empty credentials do not identify
-    // an account.
-    const identifiedNativeProviders = new Set(
-      inventory?.nativeSource === nativeSource
-        ? Object.entries(facts.credentials).flatMap(([provider, credential]) =>
-            credential.type === "api_key" && credential.nativeAuth
-              ? []
-              : [normalizeProvider(provider)],
-          )
-        : [],
-    );
-    const includesNativeProvider = (provider: string) =>
-      identifiedNativeProviders.has(normalizeProvider(provider));
-    const retain = (entry: ModelCatalogSnapshot["entries"][number]) =>
-      !entry.nativeRuntime || includesNativeProvider(entry.provider);
-    retainedInventory.catalog.entries = retainedInventory.catalog.entries.filter(retain);
-    retainedInventory.catalog.routeVariants =
-      retainedInventory.catalog.routeVariants.filter(retain);
-    retainedInventory.catalog.nativeProviderOutcomes = filterNativeModelCatalogScopes(
-      retainedInventory.catalog.nativeProviderOutcomes,
-      includesNativeProvider,
-    );
-    // Untagged harness rows describe the current host projection, not identified native
-    // account inventory. Reacquire them with this generation before enriching API routes.
+    if (sameNativeGeneration) {
+      retainedInventory.catalog = mergePreparedNativeCatalog(
+        inventory.catalog,
+        retainedInventory.catalog,
+      );
+    } else {
+      const identifiedNativeProviders = new Set(
+        inventory?.nativeSource === nativeSource
+          ? Object.entries(facts.credentials).flatMap(([provider, credential]) =>
+              credential.type === "api_key" && credential.nativeAuth
+                ? []
+                : [normalizeProvider(provider)],
+            )
+          : [],
+      );
+      const includesNativeProvider = (provider: string) =>
+        identifiedNativeProviders.has(normalizeProvider(provider));
+      const retain = (entry: ModelCatalogSnapshot["entries"][number]) =>
+        !entry.nativeRuntime || includesNativeProvider(entry.provider);
+      retainedInventory.catalog.entries = retainedInventory.catalog.entries.filter(retain);
+      retainedInventory.catalog.routeVariants =
+        retainedInventory.catalog.routeVariants.filter(retain);
+      retainedInventory.catalog.nativeProviderOutcomes = filterNativeModelCatalogScopes(
+        retainedInventory.catalog.nativeProviderOutcomes,
+        includesNativeProvider,
+      );
+    }
     retainedInventory.catalog.nativeHostRows = undefined;
   }
   // Changed providers and provisional rows are reacquired by this generation.

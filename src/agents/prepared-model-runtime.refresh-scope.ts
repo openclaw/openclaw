@@ -55,15 +55,18 @@ export function refreshCommittedProviderCatalogs(
       options.refreshWarmNativeCatalogs &&
       isPreparedModelRuntimeOwnerInRefreshScope(owner, options.agentIds) &&
       owner.catalogInventory?.catalog.entries.some((entry) => entry.nativeRuntime);
-    void Promise.all([
+    void Promise.allSettled([
       owner.snapshot?.loadFullModelCatalog?.({ changedOnly: true }),
       refreshNative && owner.snapshot?.loadNativeModelCatalog?.(),
-    ]).catch((error: unknown) => {
-      if (
-        !(error instanceof PreparedModelRuntimePublicationSupersededError) &&
-        !(error instanceof PreparedModelRuntimeClosedError)
-      ) {
-        log.warn(`provider catalog refresh failed: ${formatErrorMessage(error)}`);
+    ]).then((results) => {
+      for (const result of results) {
+        if (
+          result.status === "rejected" &&
+          !(result.reason instanceof PreparedModelRuntimePublicationSupersededError) &&
+          !(result.reason instanceof PreparedModelRuntimeClosedError)
+        ) {
+          log.warn(`provider catalog refresh failed: ${formatErrorMessage(result.reason)}`);
+        }
       }
     });
   }

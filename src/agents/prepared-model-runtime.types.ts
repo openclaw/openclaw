@@ -236,6 +236,7 @@ export type PreparedModelRuntimeRefreshOptions = {
   /** Restricts replacement to configured owners whose normalized agent id is present. */
   agentIds?: ReadonlySet<string>;
   refreshWarmNativeCatalogs?: boolean;
+  /** Reuse compatible plugin generations while rebuilding model and auth snapshots. */
   preservePluginGenerations?: boolean;
 };
 
@@ -285,6 +286,7 @@ export type PreparedModelCatalogInventory = {
   key: string;
   pluginFingerprint: string;
   nativeSource: string;
+  nativeGeneration?: WeakRef<PreparedModelRuntimePluginGeneration>;
   providers: ReadonlyMap<string, PreparedModelCatalogProviderFacts>;
   discoveryOrigins: NonNullable<ModelCatalogSnapshot["acceptedDiscoveryOrigins"]>;
 };

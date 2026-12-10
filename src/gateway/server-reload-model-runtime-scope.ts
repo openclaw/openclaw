@@ -34,7 +34,7 @@ export function createGatewayModelRuntimeReload() {
       const changedPaths = [...plan.changedPaths, ...diffConfigPaths(baseline.config, nextConfig)];
       const preservePluginGenerations =
         !pluginCapabilitiesChanged &&
-        !changedPaths.some((path) => /^(?:plugins|models|env|secrets)(?:\.|$)/.test(path));
+        changedPaths.every((path) => canKeepPluginGeneration(path, nextConfig));
       const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
       return {
         required:
@@ -55,6 +55,24 @@ export function createGatewayModelRuntimeReload() {
       };
     },
   };
+}
+
+function canKeepPluginGeneration(path: string, config: OpenClawConfig): boolean {
+  if (/^(?:auth|cron|logging|meta)(?:\.|$)/.test(path)) {
+    return true;
+  }
+  const agent = /^agents\.(?:defaults|entries\.([^.]+))\.(.+)$/.exec(path);
+  const field = agent?.[2];
+  if (!field) {
+    return false;
+  }
+  const id = agent[1];
+  if (/^(?:model|imageModel)(?:\.(?:primary|fallbacks))?$/.test(field)) {
+    return true;
+  }
+  const model = /^models\.(.+)\.alias$/.exec(field)?.[1];
+  const models = (id ? config.agents?.entries?.[id] : config.agents?.defaults)?.models;
+  return Boolean(model && models && Object.hasOwn(models, model));
 }
 
 /** Returns agent-local model/auth changes; undefined requires a global refresh. */

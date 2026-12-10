@@ -21,6 +21,7 @@ import {
 } from "./prepared-model-catalog-owner.js";
 import { setPreparedModelFullCatalogAuth } from "./prepared-model-runtime-auth.js";
 import * as runtimeBuild from "./prepared-model-runtime.build.js";
+import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   activateStandalonePreparedModelRuntime,
@@ -38,6 +39,7 @@ import {
   resolvePreparedModelRuntimeOwnerBySnapshot,
 } from "./prepared-model-runtime.owner.js";
 import * as pluginLifetime from "./prepared-model-runtime.plugin-lifetime.js";
+import { refreshCommittedProviderCatalogs } from "./prepared-model-runtime.refresh-scope.js";
 import type { PreparedModelRuntimeOwner } from "./prepared-model-runtime.types.js";
 
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
@@ -807,6 +809,44 @@ it("preserves the primary publication error when terminal generation cleanup als
 });
 
 describe("captured startup inventory refresh", () => {
+  it("reports a native refresh failure when the provider refresh is superseded", async () => {
+    mocks.configuredAgentIds = ["pro"];
+    const config = { agents: { entries: { pro: {} } } };
+    await refreshPreparedModelRuntimeSnapshots(config, {
+      gatewayLifecycle: true,
+      catalogMode: "static",
+    });
+    const snapshot = getPreparedModelRuntimeSnapshot(fixture.agentInput("pro", config))!;
+    await snapshot.loadFullModelCatalog!();
+    const owner = resolvePreparedModelRuntimeOwnerBySnapshot(snapshot)!;
+    const warning = createDeferred<string>();
+    mocks.warn.mockImplementation((message: string) => warning.resolve(message));
+    refreshCommittedProviderCatalogs(
+      [
+        {
+          ...owner,
+          catalogInventory: {
+            ...owner.catalogInventory!,
+            catalog: makeCatalog([
+              { provider: "acp-test", id: "warm", name: "Warm", nativeRuntime: "acp-test" },
+            ]),
+          },
+          snapshot: {
+            ...snapshot,
+            loadFullModelCatalog: async () => {
+              throw new PreparedModelRuntimePublicationSupersededError("superseded");
+            },
+            loadNativeModelCatalog: async () => {
+              throw new Error("native listing failed");
+            },
+          },
+        },
+      ],
+      { refreshWarmNativeCatalogs: true },
+    );
+    expect(await warning.promise).toContain("native listing failed");
+    expect(mocks.warn).toHaveBeenCalledOnce();
+  });
   it.each(["nested cleanup", "identical shutdown text", "wrapped shutdown"] as const)(
     "reports %s failures from the committed catalog refresh",
     async (kind) => {

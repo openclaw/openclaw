@@ -202,6 +202,10 @@ export function createPersistentModelCatalogAccess(
           : providers.catalog;
       const inventory = {
         ...providers,
+        nativeGeneration:
+          source === "native"
+            ? candidate.inventory.nativeGeneration
+            : previous.inventory?.nativeGeneration,
         catalog: native ? mergePreparedNativeCatalog(native, apiCatalog) : apiCatalog,
       };
       setCatalogAuth(
@@ -487,6 +491,7 @@ export function createPersistentModelCatalogAccess(
               key: inventoryKey,
               pluginFingerprint,
               nativeSource,
+              nativeGeneration: new WeakRef(params.pluginGeneration),
               providers: latestInventory?.providers ?? new Map(),
               discoveryOrigins: latestInventory?.discoveryOrigins ?? [],
               ...(latestInventory?.fullProviderDiscovery

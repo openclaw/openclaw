@@ -54,7 +54,11 @@ export function doesReloadAffectProviderAuth(
 }
 
 const PROVIDER_AUTH_RELEVANT_CONFIG_ROOTS = new Set([
+  "",
+  "<root>",
+  "acp",
   "auth",
+  "skills",
   "env",
   "models",
   "plugins",
@@ -63,6 +67,7 @@ const PROVIDER_AUTH_RELEVANT_CONFIG_ROOTS = new Set([
 const PROVIDER_AUTH_RELEVANT_AGENT_SUBFIELDS = new Set([
   "agentDir",
   "agentRuntime",
+  "cliBackends",
   "default",
   "id",
   "imageModel",

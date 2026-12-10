@@ -24,6 +24,42 @@ it.each<[paths: string[], agentIds: string[] | undefined]>([
   expect(result).toEqual(agentIds ? new Set(agentIds) : undefined);
 });
 
+it.each<[string, boolean]>([
+  ["auth.profiles.fixture", true],
+  ["agents.defaults.model.primary", true],
+  ["agents.defaults.imageModel", true],
+  ["agents.defaults.models.acp-test/dynamic.alias", true],
+  ["agents.entries.main.model", true],
+  ["agents.entries.main.models.demo/model.alias", true],
+  ["agents.defaults.models.demo/model.agentRuntime.id", false],
+  ["agents.defaults.models.demo/model.v1-beta.alias", true],
+  ["agents.defaults.models.demo/model.params.alias", false],
+  ["agents.entries.main.skills", false],
+  ["acp", false],
+  ["acp.backend", false],
+  ["agents.defaults.workspace", false],
+  ["agents.entries.main.workspace", false],
+  ["agents.defaults.cliBackends", false],
+  ["agents.list", false],
+  ["skills.entries.fixture", false],
+  ["plugins.entries.fixture.enabled", false],
+  ["", false],
+  ["<root>", false],
+])("retains plugin generations alongside an alias edit for %j: %s", (path, preserve) => {
+  const models = {
+    "test/model": {},
+    "acp-test/dynamic": {},
+    "demo/model": {},
+    "demo/model.v1-beta": {},
+  };
+  const config = { agents: { defaults: { models }, entries: { main: { models } } } };
+  const plan = createHotTailPlan({
+    changedPaths: ["agents.defaults.models.test/model.alias", path],
+  });
+  const reload = createGatewayModelRuntimeReload().prepare(plan, config, config);
+  expect(reload.scope.preservePluginGenerations === true).toBe(preserve);
+});
+
 it.each<[string, Pick<OpenClawConfig, "bindings" | "hooks">]>([
   ["binding", { bindings: [{ agentId: "other", match: { channel: "slack" } }] }],
   ["hook", { hooks: { allowedAgentIds: ["main", "other"] } }],
