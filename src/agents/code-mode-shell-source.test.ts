@@ -66,19 +66,27 @@ describe("Code Mode source preparation", () => {
     },
   );
 
-  it.each([
-    ["repeated quotes", `A=${'""'.repeat(22)}`, false],
-    ["escaped quotes", `A="${'\\"'.repeat(32_000)}`, false],
-    ["long assignment chain", `${"A=x ".repeat(32_000)}ls -1`, true],
-  ] as const)("rejects %s without pathological rescanning", (_name, source, shell) => {
-    // Source preparation is synchronous; exclude time spent waiting for the shared host CPU.
-    const started = process.threadCpuUsage();
-    expect(() => prepareSource(source)).toThrow(
-      shell
-        ? "code-mode exec runs JavaScript, not shell commands."
-        : "SyntaxError at openclaw-code-mode:user.js:",
-    );
-    const cpu = process.threadCpuUsage(started);
-    expect((cpu.user + cpu.system) / 1_000).toBeLessThan(1_000);
+  describe.each(["A", "STATE_2"])("assignment prefixes named %s", (name) => {
+    it.each([
+      ...[8, 16, 22].map(
+        (size) => ["repeated quotes", size, `${name}=${'""'.repeat(size)}`, false] as const,
+      ),
+      ...[16, 1_024, 32_000].map(
+        (size) => ["escaped quotes", size, `${name}="${'\\"'.repeat(size)}`, false] as const,
+      ),
+      ...[1, 32, 32_000].map(
+        (size) => ["assignment chain", size, `${`${name}=x `.repeat(size)}ls -1`, true] as const,
+      ),
+    ])("rejects %s at size %i without pathological rescanning", (_family, _size, source, shell) => {
+      // Source preparation is synchronous; exclude time spent waiting for the shared host CPU.
+      const started = process.threadCpuUsage();
+      expect(() => prepareSource(source)).toThrow(
+        shell
+          ? "code-mode exec runs JavaScript, not shell commands."
+          : "SyntaxError at openclaw-code-mode:user.js:",
+      );
+      const cpu = process.threadCpuUsage(started);
+      expect((cpu.user + cpu.system) / 1_000).toBeLessThan(1_000);
+    });
   });
 });

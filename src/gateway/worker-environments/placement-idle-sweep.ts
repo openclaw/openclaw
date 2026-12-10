@@ -16,6 +16,7 @@ class WorkerPlacementAutoSuspendBusyError extends Error {}
 export function createWorkerPlacementIdleSweep(options: {
   placements: WorkerSessionPlacementStore;
   environments: Pick<WorkerEnvironmentService, "get">;
+  hasDesktopSession?: (environmentId: string, ownerEpoch: number) => boolean;
   dispatch: Pick<WorkerPlacementDispatchService, "reclaim">;
   reportChanges: (operation: () => Promise<void>) => Promise<void>;
   getConfig: () => OpenClawConfig;
@@ -99,7 +100,9 @@ export function createWorkerPlacementIdleSweep(options: {
           }
           const environment = options.environments.get(placement.environmentId);
           const suspendAfter = environment && profiles[environment.profileId]?.suspendAfter;
-          if (!environment || !suspendAfter) {
+          // Retained compute expires through its own finite work-window owner, not
+          // fixed-lease reclaim/replacement. The original repository disk stays attached.
+          if (!environment || environment.retention || !suspendAfter) {
             continue;
           }
           // Placement activation and every turn-claim admission/release durably refresh this fact.
@@ -128,6 +131,7 @@ export function createWorkerPlacementIdleSweep(options: {
               if (
                 options.getConfig().cloudWorkers?.profiles?.[environment.profileId]
                   ?.suspendAfter !== suspendAfter ||
+                options.hasDesktopSession?.(placement.environmentId, placement.activeOwnerEpoch) ||
                 hasSessionWork?.()
               ) {
                 throw new WorkerPlacementAutoSuspendBusyError();

@@ -9,6 +9,7 @@ import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
 import * as modelSelection from "./model-selection-shared.js";
 import {
   captureOperatorModelPolicySnapshot,
+  intersectOperatorModelPolicy,
   prepareOperatorModelPolicy,
   readOperatorModelPolicyMembership,
   resolveOperatorModelDefault,
@@ -35,6 +36,20 @@ const cfg: OpenClawConfig = {
   },
 };
 
+it("keeps both model ceilings when intersecting already-composed child authorities", () => {
+  const policy = (allow: string[]) =>
+    prepareOperatorModelPolicy({ cfg, policy: { allow }, manifestPlugins: [] });
+  const narrow = policy(["vendor/primary"]);
+  const broad = policy(["vendor/primary", "vendor/fallback"]);
+  const wildcard = policy(["vendor/*"]);
+  const composed = intersectOperatorModelPolicy(
+    intersectOperatorModelPolicy(narrow, wildcard),
+    intersectOperatorModelPolicy(broad, wildcard),
+  )!;
+  expect(composed.allows({ provider: "vendor", model: "primary" })).toBe(true);
+  expect(composed.allows({ provider: "vendor", model: "fallback" })).toBe(false);
+});
+
 it("derives membership from source models, aliases, wildcards, and explicit empty policies", () => {
   const cases: Array<{
     policy: Parameters<typeof prepareOperatorModelPolicy>[0]["policy"];
@@ -57,6 +72,14 @@ it("derives membership from source models, aliases, wildcards, and explicit empt
         ["vendor", ["restricted-new"], false],
         ["second", ["manual"], true],
         ["second", ["other"], false],
+      ],
+    },
+    {
+      // A role ceiling must also exclude the model named by the wildcard's literal prefix.
+      policy: { allow: ["vendor/*"], deny: ["vendor/restricted-v1*"] },
+      checks: [
+        ["vendor", ["restricted-v1", "restricted-v1-mini"], false],
+        ["vendor", ["primary", "restricted-v2"], true],
       ],
     },
     { policy: undefined, checks: [] },
@@ -117,7 +140,7 @@ it("reuses role policies within a publication and retires them on config or meta
       { provider: "vendor", model: "fallback" },
     ]);
     expect(readOperatorModelPolicyMembership(first)).toBe(
-      '[[],["vendor/*"],[],["vendor/restricted-*"]]',
+      '[[],["vendor/*"],[],["vendor/restricted-*"],"allow"]',
     );
     role.deny = ["vendor/primary"];
     setRuntimeConfigSnapshot(config);
@@ -154,11 +177,62 @@ it("captures immutable policy facts and isolates externally restored snapshots",
   expect(restored.allows({ provider: "vendor", model: "new" })).toBe(true);
   expect(restored.allows({ provider: "vendor", model: "restricted-new" })).toBe(false);
   expect(readOperatorModelPolicyMembership(restored)).toBe(
-    '[[],["vendor/*"],[],["vendor/restricted-*"]]',
+    '[[],["vendor/*"],[],["vendor/restricted-*"],"allow"]',
   );
   expect(Object.isFrozen(captureOperatorModelPolicySnapshot(restored)!.denied.wildcards)).toBe(
     true,
   );
+});
+
+it("admits configured models of every kind under a policy without an allow list, minus deny", () => {
+  // Configured realtime, transcription, generation, and image models are outside the text models.
+  const requests = [
+    { provider: "voice", model: "configured", configuredDefault: true },
+    { provider: "voice", model: "denied", configuredDefault: true },
+    { provider: "voice", model: "unlisted" },
+    { provider: "voice", model: "denied" },
+  ];
+  const shapes: Array<[Parameters<typeof prepareOperatorModelPolicy>[0]["policy"], boolean[]]> = [
+    [undefined, [true, true, true, true]],
+    [{ deny: ["voice/denied"] }, [true, false, false, false]],
+    [{ sourceAgent: "shared", deny: ["voice/denied"] }, [true, false, false, false]],
+    [{}, [true, true, false, false]],
+    [{ allow: ["voice/configured"] }, [true, false, false, false]],
+    [{ allow: [] }, [false, false, false, false]],
+  ];
+  for (const [shape, expected] of shapes) {
+    const policy = prepareOperatorModelPolicy({ cfg, policy: shape, manifestPlugins: [] });
+    expect(
+      requests.map((ref) => policy?.allows(ref) ?? true),
+      JSON.stringify(shape),
+    ).toEqual(expected);
+    // A composed run ceiling answers the same.
+    const current = prepareOperatorModelPolicy({
+      cfg,
+      policy: shape && { ...shape },
+      manifestPlugins: [],
+    });
+    const composed = intersectOperatorModelPolicy(policy, current);
+    expect(requests.map((ref) => composed?.allows(ref) ?? true)).toEqual(expected);
+  }
+
+  // An allow list equal to the source models still refuses configured defaults after the role
+  // drops it: accepted work keeps its original ceiling.
+  const single: OpenClawConfig = { agents: { defaults: { model: "vendor/only" } } };
+  const source = prepareOperatorModelPolicy({
+    cfg: single,
+    policy: { allow: ["vendor/only"] },
+    manifestPlugins: [],
+  });
+  const relaxed = prepareOperatorModelPolicy({ cfg: single, policy: {}, manifestPlugins: [] });
+  expect(captureOperatorModelPolicySnapshot(relaxed)).toEqual(
+    captureOperatorModelPolicySnapshot(source),
+  );
+  expect(relaxed?.allows(requests[0]!)).toBe(true);
+  expect(intersectOperatorModelPolicy(source, relaxed)?.allows(requests[0]!)).toBe(false);
+  // A restored ceiling does not know whether the role had an allow list and admits only its set.
+  const restored = restoreOperatorModelPolicySnapshot(captureOperatorModelPolicySnapshot(source)!);
+  expect(intersectOperatorModelPolicy(restored, relaxed)?.allows(requests[0]!)).toBe(false);
 });
 
 it("replaces a denied default with an existing automatic fallback without granting a manual override", () => {

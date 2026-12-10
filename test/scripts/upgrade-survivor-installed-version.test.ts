@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { packUpgradeCandidate } from "./upgrade-survivor-candidate.test-support.js";
 import { readUpgradeSurvivorPaths } from "./upgrade-survivor-paths.test-support.js";
 import {
   readJson,
@@ -113,7 +114,7 @@ describe.skipIf(process.platform === "win32")(
       ["future-swapped", "2026.9.99-first-hop.0", 1, "2026.9.99-first-hop.0"],
     ])(
       "reports %s package bytes (%s) and preserves exit %s",
-      (packageState, installedVersion, exitCode, target) => {
+      async (packageState, installedVersion, exitCode, target) => {
         const { home, paths, state, tmp, calls, run } = installedFixture(baselineVersion);
         const redactor = join(home, "redactor.mjs");
         // Unit diagnostics use the current source owner without loading a built SDK graph.
@@ -127,7 +128,11 @@ export const { redactSensitiveText } = await tsImport(${JSON.stringify(resolve("
         const targetVersion = target ?? candidateVersion;
         const beforeUpdate = packageState === "not-started";
         const failurePhase = beforeUpdate ? "install-baseline" : "update-candidate";
-        const targetPackage = join(home, target ? "future.tgz" : "candidate.tgz");
+        const targetPackage = await packUpgradeCandidate(
+          home,
+          target ? "future.tgz" : "candidate.tgz",
+          { version: targetVersion, buildId: `test-${targetVersion}` },
+        );
         // Inject the package-swap/finalization fault at the executable boundary.
         // The real update owner, package reader, assertions and exit summary still run.
         writeExecutable(

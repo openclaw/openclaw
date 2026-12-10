@@ -16,10 +16,13 @@ import {
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as queue from "../infra/session-delivery-queue-storage.js";
 import { SessionDeliveryDeadLetteredError } from "../infra/session-delivery-queue.records.js";
+import { enqueueUnclaimedSessionDeliveryFixture } from "../infra/session-delivery-queue.test-helpers.js";
 import * as lifecycle from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { setCanonicalUserPreferences } from "../state/user-preferences.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { removeCronRunContinuationSessionIfIdle as removeIdle } from "./run-continuation-cleanup.js";
 
@@ -30,7 +33,7 @@ type QueueContext = ReturnType<typeof captureOpenClawStateWorkerContext>;
 const writers = ["ordinary", "claimed"] as const;
 const enqueue = async (context: QueueContext, writer: (typeof writers)[number]) =>
   writer === "ordinary"
-    ? queue.enqueueSessionDelivery(payload, context)
+    ? enqueueUnclaimedSessionDeliveryFixture(payload, context)
     : (await queue.enqueueClaimedSessionDelivery(payload, 1_000, context)).id;
 
 async function seedContinuation() {
@@ -45,6 +48,21 @@ async function seedContinuation() {
 
 const withContinuation = (run: (context: QueueContext) => Promise<void>) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => run(await seedContinuation()));
+
+it("does not grant a private navigation reference authority over exact continuation cleanup", () =>
+  withContinuation(async (context) => {
+    const profile = ensureProfileForEmail("continuation@pins.test");
+    expect(
+      (
+        await setCanonicalUserPreferences(profile.id, {
+          "ui.railShortcuts": [`session:${exact.sessionKey}`],
+        })
+      )?.ok,
+    ).toBe(true);
+    await removeIdle(exact.sessionKey, undefined, context);
+    expect(loadSessionEntry(exact)).toBeUndefined();
+    expect(loadSessionEntry(base)?.sessionId).toBe("run-123");
+  }));
 
 function pauseAdmission() {
   const entered = createDeferredCore();
@@ -69,7 +87,7 @@ function createCorrelatedRun() {
     requesterAgentId: "main",
     expectsCompletionMessage: true,
     completion: { required: true, resultText: "done", capturedAt: now },
-    delivery: { status: "pending", disposition: "retryable" },
+    delivery: { status: "pending" },
     createdAt: now - 1,
     endedAt: now,
     outcome: { status: "ok" },
@@ -238,7 +256,11 @@ it("refuses correlated announcement publication when its source retires during s
       expect.soft(await queue.loadPendingSessionDeliveries(context)).toEqual([]);
       expect.soft(subagentRuns.get(run.runId)).toEqual(sourceBefore);
       expect.soft(readSubagentRun(database, run.runId)).toEqual(persistedBefore);
-      expect(outcome).toMatchObject({ delivered: false, disposition: "permanent_failure" });
+      expect(outcome).toMatchObject({
+        delivered: false,
+        path: "none",
+        reason: "completion_handoff_unavailable",
+      });
     } finally {
       admission.resume();
       await publication;

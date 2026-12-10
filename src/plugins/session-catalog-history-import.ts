@@ -9,7 +9,6 @@ import { catalogDisplayFacts, catalogItemTextPrefix } from "../chat/session-cata
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentMessage } from "../plugin-sdk/agent-core.js";
 import { withSessionTranscriptWrite } from "../plugin-sdk/session-transcript-runtime.js";
-import { wrapExternalContent } from "../security/external-content.js";
 
 const SESSION_CATALOG_CONTINUATION_LIMITS = { maxItems: 200, maxBytes: 512 * 1024 };
 export const SESSION_CATALOG_TRANSCRIPT_IMPORT_LIMITS = {
@@ -41,7 +40,7 @@ function importedSessionCatalogMessage(params: {
   if (!importedText && params.item.type === "reasoning" && !params.item.truncated) {
     return undefined;
   }
-  const text = importedText || "[Unsupported catalog transcript item]";
+  const text = importedText || "[Unsupported chat history item]";
   if (params.item.type === "userMessage") {
     // Imported native rows are not OpenClaw-authored; mirrorOrigin excludes them
     // from self-echo provenance so a repeated external prompt stays observable.
@@ -277,7 +276,7 @@ export async function preserveSessionCatalogHistory(params: {
       },
       idempotencyLookup: "scan",
       // Replays retain the first notice's timestamp, just as source items retain
-      // their first fallback timestamp and randomized untrusted-content boundary.
+      // their first fallback timestamp.
       preparation: {
         prepareMessage: async (message) => message,
         source: params.commitGuard,
@@ -318,26 +317,7 @@ export async function preserveSessionCatalogHistory(params: {
         // transcript walk. Each source item needs one indexed lookup.
         idempotencyLookup: "scan",
         preparation: {
-          prepareMessage: async (message) => {
-            const wrapped = importedSessionCatalogMessage({
-              catalogId: params.catalogId,
-              item: {
-                ...item,
-                // Normalize wrapper separators without trimming the recorded body.
-                text: wrapExternalContent(
-                  item.text?.trim() ? item.text : "[Unsupported catalog transcript item]",
-                  {
-                    source: "unknown",
-                    includeWarning: false,
-                  },
-                ).trim(),
-              },
-              fallbackTimestamp: fallbackTimestamp + index + 1,
-            });
-            return wrapped
-              ? { ...wrapped, __openclaw: imported["__openclaw"], idempotencyKey }
-              : message;
-          },
+          prepareMessage: async (message) => message,
           source: params.commitGuard,
         },
       });

@@ -24,7 +24,9 @@ import {
 } from "./package-local-overrides-shared.js";
 
 const BEST_EFFORT_LOCAL_PATH_LITERAL_PATTERN = /["'`]([^"'`\r\n]+)["'`]/gu;
-const CONTENT_HASHED_DIST_ARTIFACT_PATTERN = /-([A-Za-z0-9_]{8,})\.(?:cjs|css|js|mjs)(?:\.map)?$/u;
+// Bundler hashes are eight base64url characters; keep the longer legacy match without swallowing stable hyphenated names.
+const CONTENT_HASHED_DIST_ARTIFACT_PATTERN =
+  /-(?:[A-Za-z0-9_-]{8}|[A-Za-z0-9_]{9,})\.(?:cjs|css|js|mjs)(?:\.map)?$/u;
 
 function isLikelyContentHashedDistArtifact(relativePath: string): boolean {
   const filename = path.posix.basename(normalizeDistPath(relativePath));

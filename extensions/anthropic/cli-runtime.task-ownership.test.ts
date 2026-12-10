@@ -1,15 +1,19 @@
 import type { CliBackendMessageInjection } from "openclaw/plugin-sdk/cli-backend";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   collectClaudeCli as collect,
   createCliTestHarness,
   resultDetail,
+  withClaudeCliTestDeadline,
 } from "./cli-runtime.test-support.js";
 import { executeClaudeCli } from "./cli.runtime.js";
 
 const harness = createCliTestHarness();
 const createLiveSession = harness.liveSession.bind(harness);
-afterEach(() => harness.cleanup());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await harness.cleanup();
+});
 
 it("keeps a held current-input answer when a prior task result arrives", async () => {
   const fixture = String.raw`
@@ -49,14 +53,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (message.response.request_id === "prompt-2") {
     send({ type: "system", subtype: "current_ready" });
   } else {
-    result("current");
+    result("current", { usage: { output_tokens: 3 } });
     send({ type: "system", subtype: "task_started", task_id: "prior-agent",
       run_id: "prior-run-2", task_type: "local_agent", is_backgrounded: true });
     send({ type: "system", subtype: "background_tasks_changed",
       tasks: [{ task_id: "prior-agent", task_type: "local_agent", run_id: "prior-run-2" }] });
     send({ type: "system", subtype: "task_notification", task_id: "prior-agent",
       run_id: "prior-run-2", status: "completed" });
-    result("prior task", { origin: { kind: "task-notification", runId: "prior-run-2" } });
+    result("prior task", { origin: { kind: "task-notification", runId: "prior-run-2" }, usage: { output_tokens: 20 } });
     lifecycle("completed", injectedUuid);
     lifecycle("completed", rootUuid);
   }
@@ -67,14 +71,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   expect(resultDetail(await collect(context))).toMatchObject({ answer: "first" });
   let injection: CliBackendMessageInjection | undefined;
   const records: Record<string, unknown>[] = [];
-  for await (const record of executeClaudeCli({
-    ...context,
-    prompt: "current input",
-    useResume: true,
-    registerMessageInjection: (value) => {
-      injection = value;
-    },
-  })) {
+  for await (const record of executeClaudeCli(
+    withClaudeCliTestDeadline({
+      ...context,
+      prompt: "current input",
+      useResume: true,
+      registerMessageInjection: (value) => {
+        injection = value;
+      },
+    }),
+  )) {
     records.push(record);
     if (record.subtype === "current_ready") {
       if (!injection) {
@@ -88,6 +94,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   expect(results).toHaveLength(2);
   expect(results[0]).toMatchObject({ openclaw_interim_result: true });
   expect(results[1]).not.toHaveProperty("openclaw_interim_result");
+  expect(results.map((record) => record.usage)).toEqual([undefined, { output_tokens: 3 }]);
   expect(resultDetail(records)).toMatchObject({ answer: "current" });
   expect(liveSession.current()?.isIdle()).toBe(true);
 });
@@ -157,11 +164,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     const turns: Record<string, unknown>[][] = [];
     for (const prompt of ["subagent answers", "subagent ended first"]) {
       const answers: Record<string, unknown>[] = [];
-      for await (const record of executeClaudeCli({
-        ...context,
-        prompt,
-        useResume: turns.length > 0,
-      })) {
+      for await (const record of executeClaudeCli(
+        withClaudeCliTestDeadline({
+          ...context,
+          prompt,
+          useResume: turns.length > 0,
+        }),
+      )) {
         if (record.type !== "result") {
           continue;
         }
@@ -217,10 +226,13 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `;
   const liveSession = createLiveSession();
+  const firstDeadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(firstDeadline.signal);
   const context = await harness.context(fixture, { liveSession });
   const first = resultDetail(await collect(context));
   expect(first.answer).toBe("parent final");
   expect(liveSession.current()).toBeUndefined();
+  firstDeadline.abort(new DOMException("First request deadline elapsed", "TimeoutError"));
   // The next turn starts a fresh process; that process's descendant still runs, too.
   const next = resultDetail(await collect({ ...context, useResume: true }));
   expect(next).toMatchObject({ answer: "parent final" });

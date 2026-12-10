@@ -12,7 +12,6 @@ import { ciAutomationJobSpec, type CiAutomationOption } from "../lib/session-pr-
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import {
-  openChatDetails,
   openDetailsPullRequests,
   openDesktopPullRequestPage,
 } from "./chat-details.test-support.ts";
@@ -214,16 +213,14 @@ async function setup(
     },
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, automationSessionKey));
-  await openChatDetails(page);
   if (options.defer) {
     await gateway.deferNext(DETAILS_METHOD);
   }
-  const sessionKey = await waitForWatchedSessionKey(gateway);
+  const sessionKey = await waitForWatchedSessionKey(gateway, automationSessionKey);
   async function publish(next: ControlUiSessionPullRequest = pullRequest) {
     await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
       sessions: { [sessionKey]: { pullRequests: [next], rateLimited: false, status: "ready" } },
     });
-    await page.locator(".chat-pr__actions-trigger, .chat-pr-mobile__row").first().waitFor();
   }
   await publish(
     options.mode === "failed"
@@ -233,6 +230,8 @@ async function setup(
         }
       : pullRequest,
   );
+  await openDetailsPullRequests(page);
+  await page.locator(".chat-pr__actions-trigger, .chat-pr-mobile__row").first().waitFor();
   expect(await gateway.getRequests(DETAILS_METHOD)).toHaveLength(0);
   return { page, gateway, sessionKey, publish };
 }
@@ -367,6 +366,7 @@ suite.define(() => {
     });
     await publish({ ...pullRequest, checks: undefined });
     await openDesktopPullRequestPage(page.locator(".chat-pr").first(), "monitoring");
+    await page.getByText("You need admin access to change automations.", { exact: true }).waitFor();
     const autoMerge = page.getByRole("switch", { name: "Auto-merge when ready" });
     await expect.poll(() => autoMerge.isChecked()).toBe(true);
     expect(await autoMerge.isDisabled()).toBe(true);
@@ -395,10 +395,60 @@ suite.define(() => {
     };
     await gateway.setMethodResponse(DETAILS_METHOD, replacement);
     await publish({ ...pullRequest, headSha: replacement.headSha });
+    await gateway.waitForRequest(DETAILS_METHOD, { match: { headSha: replacement.headSha } });
     await gateway.resolveDeferred(DETAILS_METHOD, detailFixture());
     await page.getByText("New commit build", { exact: true }).waitFor();
     expect(await page.getByText("Tests — Linux", { exact: true }).count()).toBe(0);
   });
+
+  it.each([390, 1180])(
+    "scrolls to the last skipped check from inside the list at %i px",
+    async (width) => {
+      const { page } = await setup({ width, height: 844 });
+      let surface: Locator;
+      if (width < 900) {
+        const collection = await openDetailsPullRequests(page);
+        await collection.locator(".chat-pr-mobile__row").click();
+        await page.getByRole("button", { name: "Checks", exact: true }).click();
+        surface = page.locator(
+          '.chat-mobile-details-page[data-details-page="pull-request-checks"]',
+        );
+      } else {
+        surface = await openDesktopPullRequestPage(page.locator(".chat-pr").first(), "checks");
+      }
+      const jobs = surface.locator(".chat-ci__jobs");
+      const skipped = jobs.locator(".chat-ci__skipped > summary");
+      const last = jobs.locator(".chat-ci__job-summary", { hasText: "Optional platform check 17" });
+      await expect.poll(() => skipped.textContent()).toContain("17 skipped");
+      const isHitTarget = (control: Locator) =>
+        control.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          return element.contains(
+            document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2),
+          );
+        });
+      const scrollJobs = async () => {
+        const list = (await jobs.boundingBox())!;
+        const clip = (await surface.boundingBox())!;
+        const top = Math.max(list.y, clip.y);
+        const bottom = Math.min(list.y + list.height, clip.y + clip.height);
+        await page.mouse.move(list.x + list.width / 2, (top + bottom) / 2);
+        await page.mouse.wheel(0, 1200);
+      };
+      await scrollJobs();
+      await expect.poll(() => isHitTarget(skipped)).toBe(true);
+      await skipped.click();
+      const scroller = width < 900 ? surface.locator(".chat-mobile-details-page__body") : surface;
+      const before = await scroller.evaluate((element) => element.scrollTop);
+      await scrollJobs();
+      await expect
+        .poll(() => scroller.evaluate((element) => element.scrollTop))
+        .toBeGreaterThan(before);
+      await expect.poll(() => isHitTarget(last)).toBe(true);
+      await last.click();
+      await expect.poll(() => last.locator("..").getAttribute("open")).toBe("");
+    },
+  );
 
   it.each([
     { label: "desktop", width: 1180, height: 960, mode: "running" as const },
@@ -424,6 +474,11 @@ suite.define(() => {
       menu = await openDesktopPullRequestPage(page.locator(".chat-pr").first(), "checks");
     }
     await expandLinuxJob(page);
+    if (mode === "running") {
+      expect(
+        await menu.locator('.chat-ci__status[data-state="running"] .btn__spinner').count(),
+      ).toBeGreaterThan(0);
+    }
     // Step text can appear before Floating UI finishes positioning the expanded popup.
     await expect
       .poll(() =>

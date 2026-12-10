@@ -6,7 +6,7 @@ export const ANTHROPIC_OMITTED_REASONING_TEXT = "[assistant reasoning omitted]";
 export function applyAnthropicThinkingBindingControls(
   params: { thinking?: unknown },
   directApiKeyBetaHeader: string | undefined,
-): Record<string, string> | undefined {
+): { "anthropic-beta": string } | undefined {
   if (
     directApiKeyBetaHeader === undefined ||
     !isRecord(params.thinking) ||

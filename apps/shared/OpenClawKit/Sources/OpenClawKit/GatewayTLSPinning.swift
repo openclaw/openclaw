@@ -8,12 +8,29 @@ public struct GatewayTLSParams: Equatable, Sendable {
     public let expectedFingerprint: String?
     public let allowTOFU: Bool
     public let storeKey: String?
+    public let requiresSystemTrust: Bool
 
-    public init(required: Bool, expectedFingerprint: String?, allowTOFU: Bool, storeKey: String?) {
+    public init(
+        required: Bool,
+        expectedFingerprint: String?,
+        allowTOFU: Bool,
+        storeKey: String?,
+        requiresSystemTrust: Bool = false)
+    {
         self.required = required
         self.expectedFingerprint = expectedFingerprint
         self.allowTOFU = allowTOFU
         self.storeKey = storeKey
+        self.requiresSystemTrust = requiresSystemTrust
+    }
+
+    public func requiringSystemTrust() -> Self {
+        Self(
+            required: true,
+            expectedFingerprint: self.expectedFingerprint,
+            allowTOFU: false,
+            storeKey: self.storeKey,
+            requiresSystemTrust: true)
     }
 }
 
@@ -119,8 +136,12 @@ enum GatewayTLSValidationPolicy {
         observedFingerprint: String?,
         allowTOFU: Bool,
         required: Bool,
-        systemTrustOk: Bool) -> GatewayTLSChallengeDecision
+        systemTrustOk: Bool,
+        requiresSystemTrust: Bool = false) -> GatewayTLSChallengeDecision
     {
+        if requiresSystemTrust, !systemTrustOk {
+            return .reject(observedFingerprint == nil ? .certificateUnavailable : .untrustedCertificate)
+        }
         if let expectedFingerprint {
             guard let observedFingerprint else {
                 return .reject(.certificateUnavailable)
@@ -221,7 +242,8 @@ public enum GatewayTLSServerTrust {
             observedFingerprint: fingerprint,
             allowTOFU: params.allowTOFU,
             required: params.required,
-            systemTrustOk: systemTrustOk)
+            systemTrustOk: systemTrustOk,
+            requiresSystemTrust: params.requiresSystemTrust)
         {
         case let .accept(acceptedFingerprint, enforcePin, saveFirstUse):
             guard saveFirstUse else {
@@ -375,10 +397,10 @@ public enum GatewayTLSStore {
 
     @discardableResult
     public static func clearFingerprint(stableID: String) -> Bool {
-        guard let account = self.keychainAccount(stableID: stableID) else { return false }
-        let removedCanonical = self.deleteFingerprint(account: account)
-        let removedLegacy = self.clearSafeLegacyFingerprint(stableID: stableID)
-        let removed = removedCanonical && removedLegacy
+        guard let account = self.keychainAccount(stableID: stableID),
+              self.clearSafeLegacyFingerprint(stableID: stableID)
+        else { return false }
+        let removed = self.deleteFingerprint(account: account)
         if removed {
             self.firstUseClaims.withLock { $0[stableID] = nil }
         }
@@ -407,7 +429,6 @@ public enum GatewayTLSStore {
         guard let account = self.keychainAccount(stableID: stableID) else { return .unavailable }
         switch self.readCanonicalFingerprint(account: account) {
         case let .value(fingerprint):
-            _ = self.clearSafeLegacyFingerprint(stableID: stableID)
             return .value(fingerprint)
         case .unavailable:
             return .unavailable
@@ -762,11 +783,12 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
 
     // periphery:ignore - Public response-only probe for app-owned ingress authorization.
     /// Read headers without buffering a response body, while retaining the route's TLS policy.
-    public func response(for request: URLRequest) async throws -> URLResponse {
+    public func response(for request: URLRequest, uploading file: URL? = nil) async throws -> URLResponse {
         self.registerExpectedAuthority(url: request.url)
         try Task.checkCancellation()
         let delegate = GatewayHTTPResponseDelegate(owner: self)
-        let task = self.session.dataTask(with: request)
+        let task = file.map { self.session.uploadTask(with: request, fromFile: $0) } ?? self.session
+            .dataTask(with: request)
         // Task delegates forward unimplemented authentication callbacks to the session owner.
         task.delegate = delegate
         defer { task.cancel() }

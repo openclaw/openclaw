@@ -129,6 +129,7 @@ export async function createServiceActivationFixture() {
   vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: root });
   const keys = [
     "HOME",
+    "XDG_CONFIG_HOME",
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
     "SUDO_USER",
@@ -392,7 +393,7 @@ export function registerRecoveryTests(
   it.each(["foreign", "profile", "before activation", "after readiness"])(
     "revalidates stale-parent failed-update recovery after %s changes",
     async (change) => {
-      const { root, configPath, mocks } = getFixture();
+      const { root, configPath, mocks, serviceNodeRunner } = getFixture();
       mocks.capability.mockResolvedValue({ kind: "writable" });
       const before = await maybeStopManagedServiceBeforeMutableUpdate({
         ...maintenanceDefaults,
@@ -415,7 +416,7 @@ export function registerRecoveryTests(
       const replacement = {
         ...command,
         programArguments: [
-          process.execPath,
+          serviceNodeRunner,
           path.join(change === "foreign" ? foreign : root, "dist", "index.js"),
           "gateway",
           "--port",

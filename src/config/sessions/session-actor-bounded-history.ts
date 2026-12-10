@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
+import { fitBackgroundResultDependencies } from "./session-background-result-dependencies.js";
 import {
   normalizeBoundedContextLimits,
   selectBoundedContextRows,
@@ -35,12 +36,20 @@ export function readSessionActorBoundedHistory(
     .filter((node) => shouldProjectActiveEvent(node.entry))
     .map((node, activePosition) => {
       const row = state.events[node.index]!;
+      const event = row.event;
       return {
         rawSeq: row.rawSeq,
-        event: row.event,
+        event,
         node,
         activePosition,
         serialized_bytes: row.serializedBytes,
+        // Restart markers stay: they retire earlier prompt overrides for model context.
+        prompt_checkpoint: Number(
+          isRecord(event) &&
+            event.type === "custom" &&
+            event.customType === "openclaw.system-prompt" &&
+            !(isRecord(event.data) && event.data.restart === true),
+        ),
       };
     });
   const header = state.events.find((row) => isRecord(row.event) && row.event.type === "session");
@@ -80,19 +89,41 @@ export function readSessionActorBoundedHistory(
     }
     return transcriptEventContextEligibility(row.event) === 1 || retained.has(row.rawSeq);
   });
-  const selection = selectBoundedContextRows(eligible.toReversed(), headerBytes, boundedLimits);
-  const { selectedRows } = selection;
-  let { serializedBytes, truncated } = selection;
+  const selection = selectBoundedContextRows(
+    eligible.toReversed(),
+    headerBytes,
+    boundedLimits,
+    boundary && { serialized_bytes: boundary.serialized_bytes, matches: (row) => row === boundary },
+  );
+  const { selectedRows, boundaryReserved } = selection;
+  let { truncated } = selection;
   const rows = selectedRows.toSorted((left, right) => left.rawSeq - right.rawSeq);
   let injected: typeof boundary;
   if (boundary && !selectedRows.includes(boundary)) {
-    if (!boundedLimits || serializedBytes + boundary.serialized_bytes <= boundedLimits.maxBytes) {
+    if (!boundedLimits || boundaryReserved) {
       injected = boundary;
       rows.unshift(boundary);
-      serializedBytes += boundary.serialized_bytes;
     } else {
       truncated = true;
     }
+  }
+  const fitted = fitBackgroundResultDependencies(
+    rows.map((row) => ({ seq: row.rawSeq, serialized_bytes: row.serialized_bytes })),
+    active.map((row) => ({
+      seq: row.rawSeq,
+      serialized_bytes: row.serialized_bytes,
+      event: row.event,
+    })),
+    headerBytes,
+    boundedLimits?.maxBytes,
+    boundaryReserved ? boundary?.rawSeq : undefined,
+  );
+  const bySequence = new Map(active.map((row) => [row.rawSeq, row]));
+  rows.splice(0, rows.length, ...fitted.rows.map((row) => bySequence.get(row.seq)!));
+  const serializedBytes = fitted.serializedBytes;
+  truncated ||= fitted.truncated;
+  if (injected && !rows.includes(injected)) {
+    injected = undefined;
   }
   const parents = new Map(
     rows.map((row) => [row.node.id, active[row.activePosition - 1]?.node.id ?? null]),
@@ -141,11 +172,12 @@ export function readSessionActorBoundedHistory(
       endIndex: endIndex + headerOffset,
     });
   }
+  const firstSelected = selectedRows.findLast((row) => rows.includes(row));
   const anchors = [
     ...(injected && isRecord(injected.event) && injected.event.type === "compaction"
       ? [injected]
       : []),
-    ...(selectedRows.at(-1) ? [selectedRows.at(-1)!] : []),
+    ...(firstSelected ? [firstSelected] : []),
   ];
   const cacheTtlProjectionPrefixes = anchors.flatMap((anchor) => {
     const prefix = collectCacheTtlProjectionPrefix(
@@ -167,8 +199,8 @@ export function readSessionActorBoundedHistory(
       firstKeptRanges,
       persistedSuffixStartSeq: rows[0]?.rawSeq ?? (header ? header.rawSeq + 1 : 0),
       boundaryCount: boundaries.length,
-      events: structuredClone([...(header ? [header.event] : []), ...rows.map((row) => row.event)]),
-      cacheTtlProjectionPrefixes: structuredClone(cacheTtlProjectionPrefixes),
+      events: [...(header ? [header.event] : []), ...rows.map((row) => row.event)],
+      cacheTtlProjectionPrefixes,
       serializedBytes,
       totalEvents: active.length,
       transcriptMutationAt: version.updatedAt,

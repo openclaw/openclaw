@@ -93,6 +93,11 @@ extension GatewayProcessManager {
             throw GatewayHostingError(message: "This Gateway is not hosted by OpenClaw.app.")
         }
         guard self.gatewayHosting != hosting else { return }
+        guard OpenClawPaths.current.usesServicePaths(for: .current) else {
+            throw GatewayHostingError(
+                message: "To switch hosting modes, select the database in your profile’s standard openclaw.json " +
+                    "and relaunch the app with its standard state directory.")
+        }
         self.hostingChangeInProgress = true
         defer { self.hostingChangeInProgress = false }
         let service = try await Self.hostingServiceCustody()
@@ -123,7 +128,7 @@ extension GatewayProcessManager {
                             self.retainedServiceCLI = try GatewayLaunchAgentManager.InstalledServiceCLI(
                                 prefix: runtime.cliCommand,
                                 sqliteLibrary: runtime.sqliteLibrary.path,
-                                environment: self.appHostedEnvironment(runtime: runtime),
+                                environment: self.bundledGatewayEnvironment(runtime: runtime, hosting: .service),
                                 usesGeneratedEnvironment: change.expectedService.definition.environment != nil &&
                                     change.expectedService.definition.wrapper != nil)
                         }
@@ -171,8 +176,9 @@ extension GatewayProcessManager {
     {
         let change = HostingChange(manager: self, service: expectedService)
         change.runtime = preservedRuntime ?? runtime
-        let environment = try self.appHostedEnvironment(
+        let environment = try self.bundledGatewayEnvironment(
             runtime: runtime,
+            hosting: change.previous,
             capturedServiceEnvironment: change.previous == .service ? change.previousCLI?.environment ?? [:] : [:])
         defer {
             self.finishHostingRecoveryActivation(
@@ -318,15 +324,13 @@ extension GatewayProcessManager {
         change.generation = self.gatewayStartGeneration
         self.status = .starting
         let cli = restoring ? change.previousCLI : nil
-        let selectedRuntime = cli?.prefix.first.map {
-            BundledRuntime(root: URL(fileURLWithPath: $0).deletingLastPathComponent().deletingLastPathComponent())
-        } ?? runtime
+        let selectedRuntime = cli?.prefix.last.flatMap(BundledRuntime.init(serviceEntrypoint:)) ?? runtime
         let result = try await self.enableLaunchAgentIfNeeded(
             port: change.port,
             generation: change.generation,
             runtimeForUpdate: cli == nil ? selectedRuntime : nil,
             runtimeEnvironment: cli == nil ? runtimeEnvironment ?? self
-                .appHostedEnvironment(runtime: selectedRuntime) : nil,
+                .bundledGatewayEnvironment(runtime: selectedRuntime, hosting: .service) : nil,
             serviceForRestoration: cli.map { ServiceRestoration(retained: $0, installer: runtime) },
             expectedServiceAuthority: change.expectedService.serviceAuthority(),
             mutationCheck: { try await self.checkHostingChange(change, requiresActive: true) })
@@ -350,15 +354,14 @@ extension GatewayProcessManager {
     }
 
     private func requireDurableAppHostingEnvironment(_ cli: GatewayLaunchAgentManager.InstalledServiceCLI?) throws {
-        guard let cli, let executable = cli.prefix.first else { return }
+        guard let cli, let runtime = cli.prefix.last.flatMap(BundledRuntime.init(serviceEntrypoint:)) else { return }
         let profile = AppProfile.current
         let retained = try GatewayLaunchAgentManager.retainedServiceEnvironment(
             stateDirectory: profile.stateDirectoryURL(), profile: profile)
-        let runtime = BundledRuntime(root: URL(fileURLWithPath: executable)
-            .deletingLastPathComponent().deletingLastPathComponent())
         func projected(_ environment: [String: String]) -> [String: String] {
-            GatewayChildSupervisor.environmentWithoutSupervisorMarkers(Self.appHostedEnvironment(
+            GatewayChildSupervisor.environmentWithoutSupervisorMarkers(Self.bundledGatewayEnvironment(
                 runtime: runtime,
+                hosting: .app,
                 profile: profile,
                 processEnvironment: [:],
                 retainedEnvironment: environment,

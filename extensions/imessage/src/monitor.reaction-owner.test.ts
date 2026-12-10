@@ -1,3 +1,4 @@
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import * as runtimeConfig from "openclaw/plugin-sdk/runtime-config-snapshot";
 import * as bindings from "openclaw/plugin-sdk/session-binding-runtime";
@@ -73,6 +74,7 @@ it("keeps a watched reaction on the runtime-bound global owner's queue", async (
   });
 
   await monitorIMessageProvider({
+    channelRuntime: createPluginRuntimeMock().channel,
     scheduler: createTestPluginServiceScheduler(),
     config: cfg,
     runtime,

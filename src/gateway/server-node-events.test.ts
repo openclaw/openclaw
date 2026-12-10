@@ -17,6 +17,7 @@ import {
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { NodeRegistry } from "./node-registry.js";
 import * as nodeEventSource from "./server-node-event-source.js";
 import type { NodeEvent, NodeEventContext } from "./server-node-events-types.js";
@@ -33,7 +34,7 @@ const {
   enqueueSystemEventEntry: enqueue,
   captureSessionEventTargetForHost: captureTarget,
   enqueueSessionEventForHost: handoff,
-  agentCommandFromIngress: dispatch,
+  agentCommandFromGatewayIngress: dispatch,
   upsertSessionEntryCore: touchSession,
   loadSessionEntry: lookupSession,
   registerApnsRegistration: registerApns,
@@ -404,7 +405,7 @@ describe("voice transcript events", () => {
               loaded: buildSessionLookup(sessionKey),
               assertCurrent: () => {
                 if (opts === firstConnection && !current) {
-                  throw new Error("Node event session authority changed");
+                  throw new Error("Node event session changed. Retry the event.");
                 }
               },
               pending,
@@ -420,7 +421,7 @@ describe("voice transcript events", () => {
         firstConnection,
       );
       if (phase === "reservation") {
-        await expect(first).rejects.toThrow("Node event session authority changed");
+        await expect(first).rejects.toThrow("Node event session changed. Retry the event.");
       } else {
         await entered.promise;
       }
@@ -607,11 +608,19 @@ describe("notifications changed events", () => {
     expect(handoff).toHaveBeenCalledTimes(1);
   });
   it.each([
-    ["removed", undefined, "agent:ops:main", "ops", "com.example.mail"],
-    ["posted", "node-key", "agent:main:node-key", "main", undefined],
+    ["removed", undefined, "agent:ops:main", "ops", "com.example.mail", "notification:notif"],
+    // Posted updates are keyed by hex node id and key, so the queue's lowercasing keeps them apart.
+    [
+      "posted",
+      "node-key",
+      "agent:main:node-key",
+      "main",
+      undefined,
+      "notification:6e6f6465:6e6f746966",
+    ],
   ] as const)(
     "routes %s notifications with session key %s",
-    async (change, requestedKey, sessionKey, agentId, packageName) => {
+    async (change, requestedKey, sessionKey, agentId, packageName, contextKey) => {
       if (requestedKey) {
         lookupSession.mockReturnValueOnce({
           ...buildSessionLookup(requestedKey),
@@ -621,14 +630,19 @@ describe("notifications changed events", () => {
       const { notify } = nodeFixture();
       await notify({ change, packageName, sessionKey: requestedKey });
 
-      const routing = { sessionKey, contextKey: "notification:notif" };
+      const routing = { sessionKey, contextKey };
       expect(enqueue).toHaveBeenCalledWith(
         `Notification ${change} (node=node key=notif${packageName ? ` package=${packageName}` : ""})`,
         expect.objectContaining(routing),
       );
       expect(handoff).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ source: "device", agentId, sessionKey }),
+        expect.objectContaining({
+          source: "device",
+          agentId,
+          sessionKey,
+          replyExpectation: "optional",
+        }),
       );
     },
   );
@@ -693,6 +707,12 @@ describe("agent request events", () => {
       } else if (phase === "agent dispatch") {
         dispatch.mockImplementationOnce(() => gate.promise);
       } else {
+        lookupSession.mockReturnValueOnce(
+          buildSessionLookup("agent:main:suspend-agent", {
+            lastChannel: "telegram",
+            lastTo: "123",
+          }),
+        );
         sendBatch.mockImplementationOnce(async () => {
           await gate.promise;
           return sentDurableMessageBatchResult;
@@ -710,9 +730,7 @@ describe("agent request events", () => {
           : nodeEvent("agent.request", {
               message: "finish before suspension",
               sessionKey: "agent:main:suspend-agent",
-              ...(phase === "receipt delivery"
-                ? { deliver: true, receipt: true, channel: "telegram", to: "123" }
-                : {}),
+              ...(phase === "receipt delivery" ? { deliver: true, receipt: true } : {}),
             }),
       );
 
@@ -772,10 +790,9 @@ describe("agent request events", () => {
     });
 
     const { request } = nodeFixture("node-revoked-before-detached-start");
-    await request(
-      { sessionKey: "agent:main:revoked-before-detached-start" },
-      { isConnectionCurrent },
-    );
+    await expect(
+      request({ sessionKey: "agent:main:revoked-before-detached-start" }, { isConnectionCurrent }),
+    ).resolves.toEqual(eventResult("agent.request", "pairing_changed"));
 
     await waitForFast(() => {
       expect(runtimeMocks.deleteMediaBuffer).toHaveBeenCalledWith("saved-after-admission");
@@ -784,19 +801,29 @@ describe("agent request events", () => {
   });
 
   it.each([false, true])(
-    "delivers only through the current session route (available: %s)",
+    "uses the complete stored route and Gateway receipt despite node overrides (available: %s)",
     async (available) => {
       if (available) {
         lookupSession.mockReturnValueOnce(
           buildSessionLookup("agent:main:main", {
             sessionId: "sid-current",
-            lastChannel: "telegram",
-            lastTo: "123",
+            delivery: normalizeSessionDeliveryState({
+              context: { channel: "telegram", to: "123", accountId: "work", threadId: 42 },
+            }),
           }),
         );
       }
       const { request, warn } = nodeFixture("node-route");
-      await request({ message: "summarize this", deliver: true });
+      await request({
+        message: "summarize this",
+        deliver: true,
+        receipt: true,
+        receiptText: "node-chosen receipt",
+        channel: "telegram",
+        to: "424242",
+        accountId: "other",
+        threadId: "other-thread",
+      });
       expect(dispatch).toHaveBeenCalledTimes(1);
       const opts: unknown = dispatch.mock.calls[0]?.[0];
       expect(opts).toMatchObject({
@@ -805,11 +832,23 @@ describe("agent request events", () => {
         deliver: available,
         channel: available ? "telegram" : undefined,
         to: available ? "123" : undefined,
+        accountId: available ? "work" : undefined,
+        threadId: available ? 42 : undefined,
       });
+      await waitForFast(() => expect(sendBatch).toHaveBeenCalledTimes(available ? 1 : 0));
       if (available) {
         expect(opts).toMatchObject({ runId: "sid-current", sessionId: "sid-current" });
+        expect(sendBatch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            channel: "telegram",
+            to: "123",
+            accountId: "work",
+            threadId: 42,
+            payloads: [{ text: "Just received your iOS share + request, working on it." }],
+          }),
+        );
       } else {
-        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledTimes(2);
         expect(String(warn.mock.calls[0]?.[0])).toContain(
           "agent delivery disabled node=node-route",
         );
@@ -839,29 +878,6 @@ describe("agent request events", () => {
       transcriptMessage:
         "describe\n[image attachment omitted: durable managed media claim unavailable]",
     });
-  });
-
-  it("declines non-image attachments cleanly when parse throws UnsupportedAttachmentError", async () => {
-    const { request, warn } = nodeFixture("node-non-image-refusal");
-
-    parseAttachments.mockRejectedValueOnce(
-      Object.assign(new Error("attachment a.pdf: non-image attachments not supported"), {
-        name: "UnsupportedAttachmentError",
-        reason: "unsupported-non-image",
-      }),
-    );
-
-    await request({
-      message: "read this",
-      attachments: [
-        { type: "file", mimeType: "application/pdf", fileName: "a.pdf", content: "JVBERi0=" },
-      ],
-    });
-
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(
-      "agent.request attachment parse failed: attachment a.pdf: non-image attachments not supported",
-    );
   });
 
   beforeEach(() => {

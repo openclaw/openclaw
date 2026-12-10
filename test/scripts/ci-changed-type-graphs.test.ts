@@ -126,17 +126,18 @@ it.each([
   expect(selectChangedCiTsgoGraphs(paths, inventory, { scope: "noncore" })).toBeUndefined();
 });
 
-it("checks all and only root partitions consuming a shared helper", async () => {
+it("checks all root consumers", async () => {
   const file = "test/helpers/shared-type.ts";
+  const paths = [file];
   const consumers = ["test-root-tooling", "test-root-e2e"];
   const cwd = workspace([file]);
   const inventory = graphs((name) =>
     consumers.some((consumer) => consumer === name) ? [file] : [],
   );
   inspectGraphs.mockResolvedValue(inventory);
-  const plan = await createChangedCiTypeCheckPlan([file], { cwd });
+  const plan = await createChangedCiTypeCheckPlan(paths, { cwd });
   expect(plan.mode).toBe("changed");
   expect(plan.graphs.map(({ name }) => name)).toEqual(consumers);
   inspectGraphs.mockResolvedValue(inventory.slice(0, -1));
-  await expectFull([file], { cwd }, true);
+  await expectFull(paths, { cwd }, true);
 });

@@ -33,7 +33,6 @@ const lmstudioMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
   defaultModel: DEFAULT_LMSTUDIO_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: "lmstudio",
-  allowExplicitWhenConfiguredAuto: true,
   create: async (options) => {
     const providerId = options.provider?.trim() || "lmstudio";
     const { provider, client } = await createLmstudioEmbeddingProvider({
@@ -130,6 +129,9 @@ export default definePluginEntry({
           ? createLmstudioChatStream()
           : undefined,
       wrapStreamFn: wrapLmstudioInferencePreload,
+      // Preload captures the agent's config. Keep it scoped to owned completions.
+      wrapSimpleCompletionStreamFn: (ctx) =>
+        ctx.agentDir ? wrapLmstudioInferencePreload(ctx) : undefined,
       ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
       wizard: {
         setup: {

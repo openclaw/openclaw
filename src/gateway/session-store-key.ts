@@ -35,6 +35,7 @@ import {
 } from "../routing/session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
+import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
 import {
   resolveRequestedSessionAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -229,11 +230,7 @@ export function resolveSessionStoreIdentity(
   if (!generation) {
     return deriveSessionStoreIdentity(params);
   }
-  let identities = sessionStoreIdentities.get(generation);
-  if (!identities) {
-    identities = new Map();
-    sessionStoreIdentities.set(generation, identities);
-  }
+  const identities = getOrCreateWeakOwnerMap(sessionStoreIdentities, generation);
   const key = JSON.stringify([
     params.sessionKey,
     params.agentId,
@@ -320,6 +317,18 @@ export function resolveStoredSessionKeyForAgentStore(params: {
     sessionKey: key,
     storeAgentId: params.agentId,
   });
+}
+
+export function resolveIncognitoSessionStoreKey(
+  cfg: OpenClawConfig,
+  agentId: string,
+  sessionKey: string,
+): string | undefined {
+  if (!/:incognito-/i.test(sessionKey) && !/:incognito-/i.test(cfg.session?.mainKey ?? "")) {
+    return undefined;
+  }
+  const key = resolveStoredSessionKeyForAgentStore({ cfg, agentId, sessionKey });
+  return isIncognitoSessionKey(key) ? key : undefined;
 }
 
 /** Existing stored lineage wins; only absence permits the shipped main-alias lookup. */

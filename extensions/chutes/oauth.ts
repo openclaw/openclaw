@@ -1,22 +1,23 @@
-import { randomBytes } from "node:crypto";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveExpiresAtMsFromDurationSeconds } from "openclaw/plugin-sdk/number-runtime";
 import {
   generatePkceVerifierChallenge,
+  ProviderAuthFailure,
   type OAuthCredential,
+  type ProviderAuthFailureReason,
 } from "openclaw/plugin-sdk/provider-auth";
-import {
-  parseOAuthCallbackInput,
-  waitForLocalOAuthCallback,
-} from "openclaw/plugin-sdk/provider-auth-runtime";
+import { waitForLocalOAuthCallback } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   assertOkOrThrowProviderError,
+  ProviderHttpError,
   readProviderJsonResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import {
   buildOAuthRequestSignal,
   createOAuthRefreshError,
   createOAuthRefreshResponseError,
+  generateOAuthState,
   type OAuthCredentials,
   type OAuthPrompt,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
@@ -69,7 +70,25 @@ async function requestChutesTokenGrant(params: {
     // Login keeps its bounded, redacted HTTP diagnostic; refresh needs structured
     // protocol facts before presentation can discard token-consumption evidence.
     if (params.responseLabel === "Chutes token exchange") {
-      await assertOkOrThrowProviderError(response, `${params.responseLabel} failed`);
+      // RFC 6749 section 5.2: 400 is a rejected grant, 401 a rejected client.
+      await assertOkOrThrowProviderError(response, `${params.responseLabel} failed`).catch(
+        (error: unknown) => {
+          if (!(error instanceof ProviderHttpError)) {
+            throw error;
+          }
+          const reason =
+            error.status === 400
+              ? "grant_rejected"
+              : error.status === 401
+                ? "client_misconfigured"
+                : error.status === 429
+                  ? "rate_limited"
+                  : undefined;
+          throw reason
+            ? new ProviderAuthFailure(reason, { retryAfterMs: error.retryAfterMs, cause: error })
+            : error;
+        },
+      );
     }
     const data = await readProviderJsonResponse<{
       error?: unknown;
@@ -148,12 +167,16 @@ export async function refreshChutesOAuthCredential(
 ): Promise<OAuthCredential> {
   const refreshToken = normalizeOptionalString(credential.refresh);
   if (!refreshToken) {
-    throw new Error("Chutes OAuth credential is missing refresh token");
+    throw new ProviderAuthFailure("refresh_rejected", {
+      providerDetail: "This Chutes sign-in has no refresh token.",
+    });
   }
 
   const clientId = normalizeOptionalString(credential.clientId ?? process.env.CHUTES_CLIENT_ID);
   if (!clientId) {
-    throw new Error("Missing CHUTES_CLIENT_ID for Chutes OAuth refresh (set env var or re-auth).");
+    throw new ProviderAuthFailure("client_misconfigured", {
+      providerDetail: "This Chutes sign-in does not record its OAuth client id.",
+    });
   }
   const clientSecret = normalizeOptionalString(process.env.CHUTES_CLIENT_SECRET);
   const body = new URLSearchParams({
@@ -183,14 +206,14 @@ export async function refreshChutesOAuthCredential(
 /** Runs Chutes OAuth and returns refreshable stored credentials. */
 export async function loginChutes(params: {
   app: ChutesOAuthAppConfig;
-  manual?: boolean;
   onAuth: (event: { url: string }) => Promise<void>;
-  onPrompt: (prompt: OAuthPrompt) => Promise<string>;
-  onProgress?: (message: string) => void;
+  onPrompt: (prompt: OAuthPrompt, signal?: AbortSignal) => Promise<string>;
+  /** `reason` names a refusal or busy callback port while the sign-in stays open. */
+  onProgress?: (message: string, reason?: ProviderAuthFailureReason) => void;
   signal?: AbortSignal;
 }): Promise<ChutesStoredOAuth> {
   const { verifier, challenge } = generatePkceVerifierChallenge();
-  const state = randomBytes(16).toString("hex");
+  const state = generateOAuthState();
   const query = new URLSearchParams({
     client_id: params.app.clientId,
     redirect_uri: params.app.redirectUri,
@@ -201,66 +224,35 @@ export async function loginChutes(params: {
     code_challenge_method: "S256",
   });
   const url = `${CHUTES_AUTHORIZE_ENDPOINT}?${query}`;
-  const promptForCode = async () => {
-    const parsed = parseOAuthCallbackInput(
-      await params.onPrompt({
-        message: "Paste the redirect URL",
-        placeholder: `${params.app.redirectUri}?code=...&state=...`,
-      }),
-      {
-        invalidInput: "Paste the full redirect URL (must include code + state).",
-        missingState: "Missing 'state' parameter. Paste the full redirect URL.",
-      },
-    );
-    if ("error" in parsed) {
-      throw new Error(parsed.error);
-    }
-    if (parsed.state !== state) {
-      throw new Error("OAuth state mismatch - possible CSRF attack. Please retry login.");
-    }
-    return parsed;
-  };
-
-  let codeAndState: { code: string; state: string };
-  if (params.manual) {
-    await params.onAuth({ url });
-    params.onProgress?.("Waiting for redirect URL...");
-    codeAndState = await promptForCode();
-  } else {
-    const redirectUri = params.app.redirectUri;
-    const redirect = new URL(redirectUri);
-    if (redirect.protocol !== "http:") {
-      throw new Error(`Chutes OAuth redirect URI must be http:// (got ${redirectUri})`);
-    }
-    const hostname = redirect.hostname === "[::1]" ? "::1" : redirect.hostname || "127.0.0.1";
-    if (hostname !== "localhost" && hostname !== "127.0.0.1" && hostname !== "::1") {
-      throw new Error(
-        `Chutes OAuth redirect hostname must be loopback (got ${hostname}). Use http://127.0.0.1:<port>/...`,
-      );
-    }
-    const port = redirect.port ? Number.parseInt(redirect.port, 10) : 80;
-    const pathname = redirect.pathname || "/";
-    const callback = waitForLocalOAuthCallback({
-      expectedState: state,
-      timeoutMs: 3 * 60 * 1000,
-      port,
-      callbackPath: pathname,
-      redirectUri: params.app.redirectUri,
-      successTitle: "Chutes OAuth complete",
-      hostname,
-      onProgress: params.onProgress,
-      ...(params.signal ? { signal: params.signal } : {}),
-    }).catch(async (error: unknown) => {
-      if (params.signal?.aborted) {
-        throw error;
-      }
-      params.onProgress?.("OAuth callback not detected; paste redirect URL...");
-      return await promptForCode();
-    });
-
-    await params.onAuth({ url });
-    codeAndState = await callback;
-  }
+  const redirectUri = params.app.redirectUri;
+  const redirect = new URL(redirectUri);
+  const linkShown = createDeferred();
+  // The listener binds before the link is shown; the paste step opens once it is. The paste
+  // keeps its field open until the answer fits this sign-in. A redirect that is not a loopback
+  // address leaves only the paste.
+  const callback = waitForLocalOAuthCallback({
+    expectedState: state,
+    timeoutMs: 3 * 60 * 1000,
+    port: redirect.port ? Number.parseInt(redirect.port, 10) : 80,
+    callbackPath: redirect.pathname || "/",
+    redirectUri,
+    successTitle: "Chutes authorization received",
+    hostname: redirect.hostname === "[::1]" ? "::1" : redirect.hostname || "127.0.0.1",
+    onProgress: params.onProgress,
+    ...(params.signal ? { signal: params.signal } : {}),
+    paste: async (pasteSignal) => {
+      await linkShown.promise;
+      return await params.onPrompt({ message: "Paste the redirect URL" }, pasteSignal);
+    },
+  });
+  // A failed link step also ends the paste wait and the listener; its error is reported below.
+  void linkShown.promise.catch(() => undefined);
+  void callback.catch(() => undefined);
+  await params.onAuth({ url }).then(linkShown.resolve, (error: unknown) => {
+    linkShown.reject(error);
+    throw error;
+  });
+  const codeAndState = await callback;
 
   params.onProgress?.("Exchanging code for tokens...");
   const app = params.app;

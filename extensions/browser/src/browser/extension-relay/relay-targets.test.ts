@@ -323,6 +323,70 @@ describe("logical Target interests", () => {
       sessionId: grandchild,
     });
   });
+
+  it.each([1, 3])(
+    "retires oversized non-flat output at depth %i and can reattach",
+    async (depth) => {
+      await autoAttach(root, { flatten: false });
+      f.child("frame-1", undefined, "iframe");
+      for (let level = 1; level < depth; level++) {
+        let message: Record<string, unknown> = {
+          id: 500 + level,
+          method: "Target.setAutoAttach",
+          params: { ...enabled, flatten: false },
+        };
+        for (let frame = level; frame > 1; frame--) {
+          message = {
+            id: 1_000 + frame,
+            method: "Target.sendMessageToTarget",
+            params: { targetId: `target-frame-${frame}`, message: JSON.stringify(message) },
+          };
+        }
+        await sendChild({ targetId: "target-frame-1" }, message);
+        await flush();
+        f.child(`frame-${level + 1}`, `frame-${level}`, "iframe");
+      }
+      const request = (url: string) =>
+        f.event("Network.requestWillBeSent", { request: { url } }, `frame-${depth}`);
+      const control = "a".repeat(1_000_000);
+      request(control);
+      let delivered: unknown = c.frames("Target.receivedMessageFromTarget").at(-1);
+      for (let level = 0; level < depth; level++) {
+        delivered = JSON.parse(
+          String(asOptionalRecord(asOptionalRecord(delivered)?.params)?.message),
+        );
+      }
+      expect(delivered).toEqual({
+        method: "Network.requestWillBeSent",
+        params: { request: { url: control } },
+      });
+      expect(f.commands("detach")).toEqual([]);
+      // At depth one the inner encoding fits, but the final socket frame does not.
+      request("\\".repeat(700_000));
+      await vi.waitFor(() => expect(f.commands("detach")).toHaveLength(1));
+      expect(await error("Runtime.evaluate", root)).toBeDefined();
+      expect(c.socket.closed).toBe(false);
+      const replacement = await c.alias();
+      expect((await c.request("Runtime.evaluate", replacement)).error).toBeUndefined();
+    },
+  );
+
+  it("preserves large flat messages but retires an attachment when its client stops draining", async () => {
+    const child = await attachChild();
+    const url = "a".repeat(3 * 1024 * 1024);
+    f.event("Network.requestWillBeSent", { request: { url } }, "child");
+    expect(c.frames("Network.requestWillBeSent").at(-1)).toEqual({
+      sessionId: child,
+      method: "Network.requestWillBeSent",
+      params: { request: { url } },
+    });
+    expect(f.commands("detach")).toEqual([]);
+    c.socket.bufferedAmount = 8 * 1024 * 1024;
+    f.event("Network.loadingFinished", { requestId: "blocked" }, "child");
+    await vi.waitFor(() => expect(f.commands("detach")).toHaveLength(1));
+    expect(c.frames("Network.loadingFinished")).toEqual([]);
+    expect(c.socket.closed).toBe(false);
+  });
   it("projects and updates child metadata only for interested parents", async () => {
     const parent = await c.alias();
     await autoAttach(parent);

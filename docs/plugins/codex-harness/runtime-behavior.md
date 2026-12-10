@@ -88,10 +88,9 @@ models configured only in Codex; they do not require a host catalog entry or hos
 credentials. Side questions use reasoning capabilities from their selected model.
 
 `sessions_yield`, `sessions_spawn`, and message-tool-only source replies stay
-direct because they are turn-control or delegation contracts. Guidance uses
-Codex's native `spawn_agent` for work using only Codex-native tools. New work
-requiring OpenClaw tools goes through the available managed `sessions_spawn`
-route from the start; existing native children stay with native collaboration.
+direct because they are turn-control or delegation contracts. Codex native
+multi-agent stays at Codex's default on unrestricted threads; native children
+cannot run OpenClaw tools, so work that needs them goes through `sessions_spawn`.
 See [dynamic tools](/plugins/codex-harness-reference/dynamic-tools) for runtime
 selection. In Codex Code Mode, generic OpenClaw
 dynamic-tool results are JSON text rather than JavaScript objects, so parse
@@ -181,6 +180,14 @@ does not present old screenshots as newly attached images. If context limits
 remove an image's original message, its image input is omitted too; the saved
 transcript and attachment remain unchanged.
 
+A subagent started with `sessions_spawn` and `context: "fork"` can inspect images
+in the assistant replies it inherited. The original reply must still be visible
+on the active branch of the session that created the image.
+
+Images returned in Codex tool output, such as a screenshot the agent viewed,
+are attached to a visible final reply. A silent reply (`NO_REPLY`) does not
+post them; generated images still deliver.
+
 Sending another attachment does not suppress generated images from the final
 reply. OpenClaw omits a generated image only when it can match confirmed delivery
 of that image to the reply destination. A partial delivery with uncertain
@@ -231,12 +238,24 @@ final content. Raw provider copies cannot restore text that Codex removed. Messa
 marked for asynchronous delivery remain separate from the final reply when
 Codex repeats them in the turn-completion summary.
 
+Reasoning streams to the Control UI as separate native items while a turn runs.
+Completed items retain their place among commentary and tools in saved history;
+OpenClaw does not combine the turn's reasoning into one message. The existing
+`/reasoning on|off|stream` and **View → Reasoning** controls select visibility.
+These are the reasoning summaries exposed by Codex, separate from assistant
+commentary. Previously saved aggregate summaries remain in their original form.
+
 ## Cyber safety notices
 
 The Control UI shows a notice above the composer when Codex reports cyber
 safety buffering, a cyber-policy refusal, or a provider model reroute for
 high-risk cyber activity. These notices use structured app-server events;
 OpenClaw does not infer classifier activity from the assistant's wording.
+
+Terminal failure notices retain the provider refusal category when available and
+ask you to revise the request. Precaution stops ask you to review the findings in
+chat before continuing. Raw provider diagnostics and warnings stay out of these
+notices.
 
 Buffering means the provider is still processing the request. Its notice clears
 when assistant output starts or the turn ends. A blocked notice remains until
@@ -275,12 +294,12 @@ Escalation stays scoped to work that was actually refused:
   automatic retry. Doctor removes the retired `cyberFailover.model` setting and keeps
   `mode` and `cooloffMs`; ordinary configured model fallbacks remain separate.
 
-Before `turn/start`, the request owner checks the same native client's authenticated
-ChatGPT account and its model-specific `availableAccessPrograms`. Unknown or absent Blue
-capability leaves the original refusal intact without sending a Blue request. This
-integration does not support native API-key Access requests; use the OpenClaw Responses
-runtime for Platform API-key access. Catalog metadata is a prerequisite, not permission
-to ignore a later server denial or changed account.
+Before `turn/start`, OpenClaw checks the same native client's authenticated OpenAI
+account and the selected model's `availableAccessPrograms`. Its account check accepts
+ChatGPT and API-key accounts, but either still requires the native catalog to advertise
+the requested Access program. Unknown or absent Blue capability leaves the original
+refusal intact without sending a Blue request. Catalog metadata is a prerequisite, not
+permission to ignore a later server denial or changed account.
 
 A server authorization denial is remembered for the authenticated workspace/model for
 `cooloffMs`, so sibling sessions do not repeat the failed Blue request. This process-local
@@ -391,7 +410,9 @@ The Codex harness changes the low-level embedded agent executor only.
   those tools, so OpenClaw remains in the execution path.
 - Codex-native shell, patch, MCP, and native app tools are owned by Codex.
   OpenClaw can observe or block selected native events through the
-  supported relay, but it does not rewrite native tool arguments.
+  supported relay. A `before_tool_call` rewrite reaches Codex only for the
+  `command` of native shell and `apply_patch` calls and for MCP arguments;
+  any other rewrite blocks the call.
 - `gateway_exec` and `gateway_process` are OpenClaw-owned dynamic tools. They
   deliberately re-enter Gateway exec preparation for agent-readable Secret
   Store environment and protected egress; those values never flow into Codex

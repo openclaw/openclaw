@@ -1,17 +1,8 @@
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { callGateway } from "./call.js";
-import type {
-  GatewayInstanceAgentDispatchOptions,
-  GatewayLifecycleRuntime,
-} from "./server-instance-runtime.types.js";
-import type { AgentRunRequest } from "./server-methods/agent-request-types.js";
+import type { GatewayLifecycleRuntime } from "./server-instance-runtime.types.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
-
-type GatewayLifecycleAgentDispatchOptions = GatewayInstanceAgentDispatchOptions & {
-  resolveGatewayContext?: GatewayContextResolver;
-  timeoutMs?: number;
-};
 
 let activeRuntime: { runtime: GatewayLifecycleRuntime } | undefined;
 
@@ -40,23 +31,6 @@ export function getGatewayLifecycleRuntime(): GatewayLifecycleRuntime | undefine
   return activeRuntime?.runtime;
 }
 
-/** Dispatches detached Gateway lifecycle work through the active instance principal. */
-export async function dispatchGatewayLifecycleMethod<T = unknown>(
-  params: Record<string, unknown>,
-  options: GatewayLifecycleAgentDispatchOptions = {},
-): Promise<T> {
-  const agentParams = params as AgentRunRequest; // SAFETY: the bound facade validates the payload.
-  const { resolveGatewayContext, timeoutMs, ...dispatchOptions } = options;
-  // Retained owner bindings must never fall through to a replacement Gateway.
-  const runtime = resolveGatewayContext
-    ? resolveGatewayContext()?.lifecycleRuntime
-    : getGatewayLifecycleRuntime();
-  if (!runtime) {
-    throw lifecycleUnavailable("agent");
-  }
-  return await runtime.dispatchAgent<T>(agentParams, timeoutMs, dispatchOptions);
-}
-
 /** Capture the lifecycle owner without retaining a completed tool invocation's authority. */
 export function bindGatewayLifecycleRequest(
   explicitResolver?: GatewayContextResolver,
@@ -65,7 +39,9 @@ export function bindGatewayLifecycleRequest(
   const resolver = explicitResolver ?? scope?.resolveGatewayContext;
   const context = resolver ? resolver() : scope?.context;
   const runtime = context?.lifecycleRuntime;
-  const hosted = context?.localEmbedded !== true && Boolean(resolver || context);
+  // Local contexts carry a lifecycle runtime too, so lifecycle reads stay in-process. Tool
+  // routing (`in-process-gateway.ts`) still treats them as unhosted: it chooses a transport.
+  const hosted = Boolean(resolver || context);
   return async <T>(request: Parameters<typeof callGateway>[0]): Promise<T> => {
     const assertCurrent = () => {
       if (hosted && (!runtime || (resolver && resolver() !== context))) {

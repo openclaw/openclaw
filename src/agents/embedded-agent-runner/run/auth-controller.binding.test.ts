@@ -1,8 +1,7 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Model } from "../../../llm/types.js";
 import { getProviderRequestAuth } from "../../../plugins/provider-auth-authority.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createEmbeddedRunAuthController, type EmbeddedRunAuthState } from "./auth-controller.js";
 
 const mocks = vi.hoisted(() => ({ resolveCredential: vi.fn(), exchangeCredential: vi.fn() }));
@@ -29,97 +28,23 @@ vi.mock("../../auth-profiles/authorization.js", async (importOriginal) => ({
 
 beforeEach(() => vi.clearAllMocks());
 
-it.each([false, true])(
-  "observes canonical ownership after credential resolution (replaced: %s)",
-  async (replaced) => {
-    const events: string[] = [];
-    const model: Model = makeProviderModelFixture({
-      id: "gpt-4.1",
-      name: "Synthetic admission",
-      provider: "openai",
-      api: "openai-responses",
-      baseUrl: "https://api.openai.com/v1",
-      maxTokens: 1024,
-    });
-    const state: EmbeddedRunAuthState = {
-      models: { runtime: model, effective: model },
-      apiKeyInfo: null,
-      lastProfileId: undefined,
-      runtimeAuthState: null,
-      runtimeAuthRefreshCancelled: false,
-      profileIndex: 0,
-      thinkLevel: "off",
-    };
-    mocks.resolveCredential.mockImplementation(async () => {
-      events.push("credential");
-      return {
-        apiKey: "synthetic-resolved-key",
-        mode: "api-key",
-        profileId: "openai:bound",
-        source: "profile",
-      };
-    });
-    mocks.exchangeCredential.mockImplementation(async () => {
-      events.push("exchange");
-      return undefined;
-    });
-    const install = vi.fn(() => events.push("install"));
-    const revalidate = vi.fn(async () => {
-      events.push("canonical-owner");
-      if (replaced) {
-        throw new Error("Synthetic authorization was replaced");
-      }
-    });
-    const controller = createEmbeddedRunAuthController({
-      config: undefined,
-      agentDir: "/synthetic/agent",
-      workspaceDir: "/synthetic/workspace",
-      authStore: { version: 1, profiles: {} },
-      authStorage: { setRuntimeApiKey: install },
-      authProfileBinding: {
-        profileId: "openai:bound",
-        authRequirement: "api-key",
-        assertCurrent() {},
-        revalidate,
-      },
-      profileCandidates: ["openai:bound"],
-      lockedProfileId: "openai:bound",
-      initialThinkLevel: "off",
-      attemptedThinking: new Set(),
-      fallbackConfigured: false,
-      allowTransientCooldownProbe: false,
-      provider: "openai",
-      modelId: model.id,
-      state,
-      log: { debug() {}, info() {}, warn() {} },
-    });
-    if (replaced) {
-      await expect(controller.initializeAuthProfile()).rejects.toThrow(
-        /authorization was replaced/,
-      );
-      expect(mocks.exchangeCredential).not.toHaveBeenCalled();
-      expect(install).not.toHaveBeenCalled();
-      expect(events).toEqual(["credential", "canonical-owner"]);
-    } else {
-      await controller.initializeAuthProfile();
-      expect(events).toEqual(["credential", "canonical-owner", "exchange", "install"]);
-      expect(state.lastProfileId).toBe("openai:bound");
-    }
-    expect(revalidate).toHaveBeenCalledOnce();
-  },
-);
-
 it.each([
   "closed",
   "aborted",
   "closed-during-prepare",
   "aborted-during-prepare",
   "run-revoked-during-prepare",
-  "binding-revoked-during-prepare",
   "profile-advanced",
   "resolution-error",
   "closed-after-resolve",
+  "request-aborted-during-prepare",
+  "credential-timeout",
+  "exchange-timeout",
 ] as const)("refuses retained request credentials when %s", async (scenario) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const model: Model = {
     id: "chat",
     name: "Synthetic request",
@@ -148,12 +73,6 @@ it.each([
   const install = vi.fn();
   const abort = new AbortController();
   let current = true;
-  let bindingCurrent = true;
-  const assertBinding = () => {
-    if (!bindingCurrent) {
-      throw new Error("binding revoked");
-    }
-  };
   const controller = createEmbeddedRunAuthController({
     config: undefined,
     agentDir: "/synthetic/agent",
@@ -172,12 +91,6 @@ it.each([
       },
     },
     authStorage: { setRuntimeApiKey: install },
-    authProfileBinding: {
-      profileId,
-      authRequirement: "subscription",
-      assertCurrent: assertBinding,
-      revalidate: async () => assertBinding(),
-    },
     profileCandidates: [profileId],
     initialThinkLevel: "off",
     attemptedThinking: new Set(),
@@ -187,6 +100,7 @@ it.each([
     modelId: model.id,
     state,
     signal: abort.signal,
+    timeoutMs: 100,
     assertCurrent: () => {
       if (!current) {
         throw new Error("run revoked");
@@ -203,8 +117,10 @@ it.each([
   const entered = createDeferredCore();
   const release = createDeferredCore();
   const during = scenario.includes("during");
+  let exchangeSignal: AbortSignal | undefined;
   if (during) {
-    mocks.exchangeCredential.mockImplementation(async () => {
+    mocks.exchangeCredential.mockImplementation(async ({ context }) => {
+      exchangeSignal = context.signal;
       entered.resolve();
       await release.promise;
       return { apiKey: "late-token" };
@@ -223,14 +139,31 @@ it.each([
   if (scenario === "resolution-error") {
     mocks.resolveCredential.mockRejectedValue(new Error("owner lookup failed"));
   }
+  if (scenario === "credential-timeout") {
+    mocks.resolveCredential.mockImplementation(() => release.promise);
+  }
+  if (scenario === "exchange-timeout") {
+    mocks.exchangeCredential.mockImplementation(() => release.promise);
+  }
   if (scenario === "closed-after-resolve") {
     const result = await capability.resolve({});
     controller.stopRuntimeAuthRefreshTimer();
     expect(() => result.assertCurrent()).toThrow(/closed/);
     return;
   }
-  const result = capability.resolve({});
-  const assertion = expect(result).rejects.toThrow(/closed|canceled|revoked|lookup failed/);
+  const requestAbort = new AbortController();
+  const result = capability.resolve({ signal: requestAbort.signal });
+  const observed = result.catch((error: unknown) => error);
+  if (scenario.endsWith("timeout")) {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await Promise.race([observed, Promise.resolve("still pending")])).toMatchObject({
+      name: "AbortError",
+      message: expect.stringContaining("timed out"),
+    });
+  }
+  const assertion = expect(result).rejects.toThrow(
+    /closed|canceled|aborted|revoked|lookup failed|timed out/,
+  );
   if (during) {
     await entered.promise;
     if (scenario === "closed-during-prepare") {
@@ -239,11 +172,13 @@ it.each([
     if (scenario === "aborted-during-prepare") {
       abort.abort(new Error("request canceled"));
     }
+    if (scenario === "request-aborted-during-prepare") {
+      requestAbort.abort();
+      await Promise.resolve();
+      expect(exchangeSignal?.aborted).toBe(true);
+    }
     if (scenario === "run-revoked-during-prepare") {
       current = false;
-    }
-    if (scenario === "binding-revoked-during-prepare") {
-      bindingCurrent = false;
     }
     release.resolve();
   }

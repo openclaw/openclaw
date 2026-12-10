@@ -25,35 +25,25 @@ export function DreamingRead(props: {
   );
 }
 
-export function formatCompactDateTime(value: string): string {
+export function formatCompactDateTime(
+  value: string,
+  year: "omit" | "if-different" = "omit",
+): string {
   const parsed = parseDateStringTimestampMs(value);
   if (parsed === undefined) {
     return value;
   }
-  return new Date(parsed).toLocaleString([], {
+  const date = new Date(parsed);
+  return date.toLocaleString([], {
+    year:
+      year === "if-different" && date.getFullYear() !== new Date().getFullYear()
+        ? "numeric"
+        : undefined,
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
   });
-}
-
-export function DreamingAction(props: {
-  label: string;
-  disabled: boolean;
-  busy?: boolean;
-  onClick: (event: Event) => void;
-}) {
-  return (
-    <button
-      class="btn btn--subtle btn--sm"
-      disabled={props.disabled}
-      aria-busy={props.busy ? "true" : undefined}
-      onClick={(event) => props.onClick(event)}
-    >
-      {props.label}
-    </button>
-  );
 }
 
 export function DiaryEmpty(props: { message: string; hint?: string; children?: JSX.Element }) {

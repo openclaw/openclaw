@@ -23,6 +23,7 @@ export async function completeModelSetupWizard(
   owner: {
     state: ModelSetupState;
     firstRun: FirstRunSetup;
+    isFirstRun: boolean;
     wizard: ModelSetupWizardRunner;
     detect: () => Promise<SystemAgentSetupDetectResult | null>;
     activate: (params: SystemAgentSetupActivateParams, targetId: string) => Promise<void>;
@@ -35,7 +36,6 @@ export async function completeModelSetupWizard(
     isCurrent,
   }: ModelSetupWizardCompletion,
   pendingPrepareOption: ModelSetupPrepareOption | null,
-  catalogPreference: { nativeSessionCatalogsEnabled?: boolean },
 ): Promise<void> {
   const { state, firstRun, wizard, detect, activate } = owner;
   const prepareOption =
@@ -71,6 +71,12 @@ export async function completeModelSetupWizard(
     firstRun.finishActivation(result, activationTarget, state.setupRefreshWarning);
     return;
   }
+  const keepPrimary = !owner.isFirstRun && prepareOption?.modelTarget !== "utility";
+  if (keepPrimary && preparedModelRef) {
+    wizard.close();
+    void detect();
+    return;
+  }
   let activation: ReturnType<typeof candidateActivation> | undefined;
   if (prepareOption && preparedModelRef) {
     activation = preparedModelActivation(prepareOption, preparedModelRef);
@@ -81,20 +87,21 @@ export async function completeModelSetupWizard(
       return;
     }
     if (prepareOption) {
-      state.pageState = preparedModelPageState(result, prepareOption.modelTarget);
       const candidate = findPreparedModelCandidate(result, prepareOption.id);
+      if (!keepPrimary || !candidate) {
+        state.pageState = preparedModelPageState(result, prepareOption.modelTarget);
+      }
       if (!candidate) {
         wizard.fail(t("modelSetup.prepare.providerNotReady", { provider: prepareOption.label }));
         return;
       }
-      activation = candidateActivation(candidate);
+      if (!keepPrimary) {
+        activation = candidateActivation(candidate);
+      }
     }
   }
   wizard.close();
   if (activation) {
-    void activate(
-      { ...activation, ...catalogPreference },
-      activationTargetId(activation.kind, activation.modelRef),
-    );
+    void activate(activation, activationTargetId(activation.kind, activation.modelRef));
   }
 }

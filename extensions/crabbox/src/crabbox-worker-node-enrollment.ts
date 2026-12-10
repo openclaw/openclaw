@@ -1,8 +1,21 @@
 import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
+import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { createCrabboxXfceSessionEnvironment } from "./crabbox-worker-desktop-setup.js";
 import { createCrabboxNodeProcessRuntime } from "./crabbox-worker-node-process.js";
-import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
 import {
+  CRABBOX_LOCAL_RUNTIME_ARCHIVE_SOURCE,
+  validateCrabboxOfflineRuntimeArchives,
+  type CrabboxOfflineRuntimeSetupOptions,
+} from "./crabbox-worker-offline-archives.js";
+import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
+import { CRABBOX_RUNTIME_DELTA_SOURCE } from "./crabbox-worker-runtime-delta.js";
+import { CRABBOX_RUNTIME_PRUNING_SOURCE } from "./crabbox-worker-runtime-pruning.js";
+import {
+  CRABBOX_RUNTIME_VERIFICATION_SOURCE,
+  type CrabboxRuntimeInstallationIdentity,
+} from "./crabbox-worker-runtime-verification.js";
+import {
+  CRABBOX_RUNTIME_NODE_PATH,
   createCrabboxWorkerStateDirScript,
   wrapCrabboxNodeScript,
 } from "./crabbox-worker-script.js";
@@ -10,8 +23,26 @@ import { CRABBOX_SETUP_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 
 const CLOUD_SETUP_CODE_ENV = "CRABBOX_WORKER_SETUP_CODE";
 const CLOUD_BOOTSTRAP_TOKEN_ENV = "CRABBOX_WORKER_BOOTSTRAP_TOKEN";
-// Tolerate brief network pauses while resuming stalls well before the command deadline.
-const CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS = 2 * 60_000;
+const CLOUD_WORKER_CODEX_ENV = "CRABBOX_WORKER_CODEX_CONFIG";
+
+// Snapshot forks skip profile setup, but providers can inject fresh platform certificates.
+const LINUX_PLATFORM_TRUST_SETUP = `set -eu
+if [ -x /usr/sbin/update-ca-certificates ]; then
+  (
+    unset ${CLOUD_SETUP_CODE_ENV} ${CLOUD_BOOTSTRAP_TOKEN_ENV} ${CLOUD_WORKER_CODEX_ENV}
+    if [ "$(id -u)" = 0 ]; then
+      /usr/sbin/update-ca-certificates
+    else
+      sudo -n -- /usr/sbin/update-ca-certificates
+    fi
+  ) || {
+    echo 'Cloud worker platform trust registration failed; repair system certificate setup before enrollment' >&2
+    exit 1
+  }
+fi
+`;
+// Resume a stalled transfer quickly; the no-progress budget still bounds a dead origin.
+const CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS = 15_000;
 
 export type CrabboxWorkerNodeEnrollment = Awaited<
   ReturnType<
@@ -29,6 +60,29 @@ export function createCrabboxNodeEnrollmentSetup(params: {
   return createCrabboxNodeSetup({ ...params, nodeBootstrap: params.enrollment.nodeBootstrap });
 }
 
+/** Snapshot-only POSIX command: return the inspection verdict and launch only an exact completion. */
+export function createCrabboxInspectedEnrollmentSetup(params: {
+  inspection: string;
+  baseCommit: string;
+  enrollment: { command: string; forwardedEnv: Record<string, string> };
+}): string {
+  const verdict = `const value = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify(value?.baseCommit === ${JSON.stringify(params.baseCommit)} ? value : null));`;
+  return `set -eu
+${CRABBOX_RUNTIME_NODE_PATH}
+openclaw_completion=$(
+  unset ${Object.keys(params.enrollment.forwardedEnv).join(" ")}
+  ${params.inspection}
+)
+openclaw_completion=$(printf '%s' "$openclaw_completion" | node -e ${shellEscape(verdict)})
+printf '%s' "$openclaw_completion"
+if [ "$openclaw_completion" != null ]; then
+  (
+${params.enrollment.command}
+  ) >&2
+fi`;
+}
+
 export type CrabboxWorkerNodeRuntimePreparation = Awaited<
   ReturnType<
     NonNullable<NonNullable<Parameters<WorkerProvider["provision"]>[2]>["prepareNodeRuntime"]>
@@ -38,29 +92,83 @@ export type CrabboxWorkerNodeRuntimePreparation = Awaited<
 export function createCrabboxNodeRuntimeSetup(params: {
   nodeBootstrap: CrabboxWorkerNodeEnrollment["nodeBootstrap"];
   workerBundle: CrabboxWorkerNodeRuntimePreparation["workerBundle"];
+  retainedRuntimeDigests?: readonly string[];
   leaseId: string;
   target?: CrabboxOperatingSystem;
 }): { command: string; forwardedEnv: Record<string, string> } {
   return createCrabboxNodeSetup(params);
 }
 
-function createCrabboxNodeSetup(params: {
-  nodeBootstrap: CrabboxWorkerNodeEnrollment["nodeBootstrap"];
-  leaseId: string;
-  enrollment?: CrabboxWorkerNodeEnrollment;
-  workerBundle?: CrabboxWorkerNodeRuntimePreparation["workerBundle"];
-  desktop?: boolean;
-  desktopSetup?: string;
-  target?: CrabboxOperatingSystem;
-}): { command: string; forwardedEnv: Record<string, string> } {
+/** Install verified local runtime archives without enrollment or a logical lease. */
+export function createCrabboxOfflineRuntimeSetup(params: CrabboxOfflineRuntimeSetupOptions): {
+  command: string;
+  forwardedEnv: Record<string, string>;
+} {
+  validateCrabboxOfflineRuntimeArchives(params);
+  return createCrabboxNodeSetup({ ...params, offline: true });
+}
+
+/** Verify the retained cache without repairing, publishing or enrolling it. */
+export function createCrabboxRuntimeCacheVerification(
+  params: CrabboxRuntimeInstallationIdentity & { target?: CrabboxOperatingSystem },
+): { command: string; forwardedEnv: Record<string, string> } {
+  for (const artifact of [params.nodeBootstrap, params.workerBundle]) {
+    if (
+      !/^[a-f0-9]{64}$/u.test(artifact.sha256) ||
+      !Number.isSafeInteger(artifact.bytes) ||
+      artifact.bytes <= 0
+    ) {
+      throw new Error("Runtime cache archive identity is invalid");
+    }
+  }
+  return createCrabboxNodeSetup({
+    offline: true,
+    verifyOnly: true,
+    nodeBootstrap: params.nodeBootstrap,
+    workerBundle: params.workerBundle,
+    target: params.target,
+  });
+}
+
+function createCrabboxNodeSetup(
+  params: {
+    enrollment?: CrabboxWorkerNodeEnrollment;
+    desktop?: boolean;
+    desktopSetup?: string;
+    target?: CrabboxOperatingSystem;
+  } & (
+    | ({ offline: true; leaseId?: never; verifyOnly?: false } & CrabboxOfflineRuntimeSetupOptions)
+    | ({ offline: true; leaseId?: never; verifyOnly: true } & CrabboxRuntimeInstallationIdentity)
+    | {
+        offline?: false;
+        verifyOnly?: false;
+        nodeBootstrap: CrabboxWorkerNodeEnrollment["nodeBootstrap"];
+        leaseId: string;
+        workerBundle?: CrabboxWorkerNodeRuntimePreparation["workerBundle"];
+        retainedRuntimeDigests?: readonly string[];
+      }
+  ),
+): { command: string; forwardedEnv: Record<string, string> } {
   const { enrollment, leaseId } = params;
-  const { token, linuxToolchainSetup, installLock, ...nodeBootstrap } = params.nodeBootstrap;
+  const retainedDigests =
+    !params.offline &&
+    !enrollment &&
+    params.nodeBootstrap.install !== "npm" &&
+    (params.target ?? "linux") === "linux"
+      ? params.retainedRuntimeDigests
+      : undefined;
+  const { token, linuxToolchainSetup, installLock } = params.offline ? {} : params.nodeBootstrap;
+  const nodeBootstrap = params.offline
+    ? params.nodeBootstrap
+    : (({ token: _token, linuxToolchainSetup: _setup, installLock: _lock, ...artifact }) =>
+        artifact)(params.nodeBootstrap);
   const lockArtifact = installLock
     ? (({ token: _token, ...artifact }) => artifact)(installLock)
     : undefined;
-  const workerBundle = params.workerBundle
-    ? (({ token: _token, ...artifact }) => artifact)(params.workerBundle)
-    : undefined;
+  const workerBundle =
+    !params.offline && params.workerBundle
+      ? (({ token: _token, ...artifact }) => artifact)(params.workerBundle)
+      : params.workerBundle;
   const desktopTarget = params.desktop ? (params.target ?? "linux") : undefined;
   const desktopEnvironment =
     desktopTarget === "linux"
@@ -91,10 +199,12 @@ const displayName = ${JSON.stringify(enrollment?.displayName)};
 const mode = ${JSON.stringify(enrollment?.mode)};
 const desktopEnvironment = ${JSON.stringify(desktopEnvironment)};
 const desktopSetup = ${JSON.stringify(params.desktopSetup)};
-const credentials = process.env.${CLOUD_BOOTSTRAP_TOKEN_ENV};
-const setupCode = process.env.${CLOUD_SETUP_CODE_ENV};
+const credentials = ${params.offline ? "undefined" : `process.env.${CLOUD_BOOTSTRAP_TOKEN_ENV}`};
+const setupCode = ${params.offline ? "undefined" : `process.env.${CLOUD_SETUP_CODE_ENV}`};
+const workerCodexBase64 = ${params.offline ? "undefined" : `process.env.${CLOUD_WORKER_CODEX_ENV}`};
 delete process.env.${CLOUD_BOOTSTRAP_TOKEN_ENV};
 delete process.env.${CLOUD_SETUP_CODE_ENV};
+delete process.env.${CLOUD_WORKER_CODEX_ENV};
 if (process.platform !== "win32") process.umask(0o077);
 let phase;
 let phaseStarted = performance.now();
@@ -113,14 +223,48 @@ setPhase("preparation");
   try { tokens = JSON.parse(credentials || "{}"); }
   catch { throw new Error("Cloud worker bootstrap credential format is invalid"); }
   const home = fs.realpathSync(os.homedir());
-  const stateDir = ${createCrabboxWorkerStateDirScript(leaseId)};
+  const stateDir = ${leaseId === undefined ? "undefined" : createCrabboxWorkerStateDirScript(leaseId)};
+  const stageWorkerCodex = () => {
+    if (!workerCodexBase64) return;
+    let settings;
+    try { settings = JSON.parse(Buffer.from(workerCodexBase64, "base64").toString("utf8")); }
+    catch { throw new Error("Cloud worker Codex settings are invalid"); }
+    const { configToml, helperScript, helperPath, configVersion } = settings;
+    if (![configToml, helperScript, helperPath, configVersion].every((value) => typeof value === "string" && value.length > 0) || !/^[a-f0-9]{64}$/.test(configVersion)) throw new Error("Cloud worker Codex settings are incomplete");
+    if ([configToml, helperScript].some((value) => Buffer.byteLength(value, "utf8") > 16 * 1024)) throw new Error("Cloud worker Codex settings exceed their size limit");
+    const helperName = path.basename(helperPath);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\\.mjs$/.test(helperName) || configToml.split(helperPath).length !== 2) throw new Error("Cloud worker Codex helper path is missing or ambiguous");
+    const directory = path.join(stateDir, "codex-runtime");
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (!fs.lstatSync(directory).isDirectory() || fs.realpathSync(directory) !== directory) throw new Error("Cloud worker Codex settings directory is unsafe");
+    if (process.platform !== "win32") fs.chmodSync(directory, 0o700);
+    const config = configToml.replace(helperPath, path.join(directory, helperName));
+    const versionFile = path.join(directory, "version");
+    // A replay must not change the configuration behind an already advertised command identity.
+    if (fs.existsSync(versionFile) && (
+      fs.readFileSync(versionFile, "utf8") !== configVersion ||
+      fs.readFileSync(path.join(directory, "config.toml"), "utf8") !== config ||
+      fs.readFileSync(path.join(directory, helperName), "utf8") !== helperScript
+    )) throw new Error("Cloud worker Codex version changed on an existing lease; reprovision the worker");
+    const writePrivate = (name, content) => {
+      const destination = path.join(directory, name);
+      const temporary = destination + "." + crypto.randomUUID();
+      try {
+        fs.writeFileSync(temporary, content, { mode: 0o600, flag: "wx" });
+        fs.renameSync(temporary, destination);
+      } finally { fs.rmSync(temporary, { force: true }); }
+    };
+    writePrivate(helperName, helperScript);
+    writePrivate("config.toml", config);
+    writePrivate("version", configVersion);
+  };
   const runtimeRoot = path.join(home, ".openclaw-worker", "node-runtimes");
   const runtimeDir = path.join(runtimeRoot, bootstrap.sha256);
   const cli = path.join(runtimeDir, "node_modules", "openclaw", "openclaw.mjs");
-  const pidFile = path.join(stateDir, "node.pid");
-  const launchFile = path.join(stateDir, "node-launch.json");
-  const setupFile = path.join(stateDir, "setup-code");
-  const runtimeLink = path.join(stateDir, "runtime");
+  const pidFile = stateDir && path.join(stateDir, "node.pid");
+  const launchFile = stateDir && path.join(stateDir, "node-launch.json");
+  const setupFile = stateDir && path.join(stateDir, "setup-code");
+  const runtimeLink = stateDir && path.join(stateDir, "runtime");
   const nodeEnv = { ...process.env, ...(mode ? { OPENCLAW_STATE_DIR: stateDir } : {}) };
   // Tools travel inside the verified full-node artifact and share its preparation identity.
   if (process.platform !== "win32") {
@@ -161,7 +305,7 @@ setPhase("preparation");
   // overlaps that with SSH readiness. Best effort: images without cron keep the cold start.
   // Only a Crabbox run on this lease edits the crontab; local executions (tests) never do.
   const installRuntimePrefetch = () => {
-    if (process.platform !== "linux" || process.env.CRABBOX_LEASE_ID !== leaseId) return;
+    if (!leaseId || process.platform !== "linux" || process.env.CRABBOX_LEASE_ID !== leaseId) return;
     try {
       const script = path.join(runtimeRoot, ".prefetch.sh");
       const nodeDir = path.dirname(path.dirname(fs.realpathSync(process.execPath)));
@@ -183,46 +327,66 @@ setPhase("preparation");
     delete nodeEnv.XDG_RUNTIME_DIR;
     Object.assign(nodeEnv, JSON.parse(desktop.stdout));
   }
-  if (mode) {
-    fs.mkdirSync(stateDir, { recursive: true, ...directoryOptions });
-    if (process.platform !== "win32") fs.chmodSync(stateDir, 0o700);
-    else if (path.dirname(stateDir) === path.join(path.parse(home).root, "ocw")) {
-      // The drive root does not inherit the worker profile's private permissions.
-      const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
-      const secureState = "$ErrorActionPreference = 'Stop'; $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; icacls.exe " + quote(stateDir) + " /inheritance:r /grant:r ('*' + $sid + ':(OI)(CI)F') /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' | Out-Null; exit $LASTEXITCODE";
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", secureState], { env: nodeEnv, encoding: "utf8", windowsHide: true, timeout: 10000 });
-      if (result.error || result.status !== 0) throw subprocessError("Cloud worker state directory permissions could not be secured", result);
+  ${CRABBOX_RUNTIME_VERIFICATION_SOURCE}
+  const runTar = (args, packedArchive) => new Promise((resolve, reject) => {
+    const child = spawn(process.platform === "win32" ? "tar.exe" : "tar", args, { env: nodeEnv, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+    const output = []; let bytes = 0; let failure;
+    const kill = () => {
+      if (!child.pid) return;
+      try {
+        if (process.platform === "win32") {
+          const result = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: 10000 });
+          if (result.error) failure ||= result.error;
+        }
+        else process.kill(-child.pid, "SIGKILL");
+      } catch (error) { if (error.code !== "ESRCH") failure ||= error; }
+    };
+    const stop = () => { failure ||= downloadAbort.signal.reason; kill(); };
+    const cancel = () => downloadAbort.abort(new Error("Cloud worker runtime extraction cancelled"));
+    const timeout = setTimeout(() => { failure = new Error("Cloud worker runtime extraction timed out"); kill(); }, 600000);
+    process.once("SIGTERM", cancel); process.once("SIGINT", cancel);
+    downloadAbort.signal.addEventListener("abort", stop, { once: true });
+    const hash = packedArchive ? crypto.createHash("sha512") : undefined;
+    const compressed = packedArchive ? require("node:zlib").createGzip({ level: 1 }) : undefined;
+    compressed?.on("data", (chunk) => hash.update(chunk));
+    const packing = packedArchive ? require("node:stream/promises").pipeline(child.stdout, compressed, fs.createWriteStream(packedArchive, { flags: "wx", mode: 0o600 }), { signal: downloadAbort.signal }).catch((error) => { failure = error; kill(); }) : undefined;
+    if (!packedArchive) child.stdout.on("data", (chunk) => {
+      bytes += chunk.length;
+      if (bytes > 32 * 1024 * 1024) { failure = new Error("Cloud worker runtime archive listing exceeds its limit"); kill(); }
+      else output.push(chunk);
+    });
+    const stderr = Buffer.alloc(8192); let captured = 0;
+    child.stderr.on("data", (chunk) => { captured += chunk.copy(stderr, captured); });
+    child.once("error", (error) => { failure = error; });
+    child.once("close", async (status, signal) => {
+      await packing;
+      clearTimeout(timeout); process.removeListener("SIGTERM", cancel); process.removeListener("SIGINT", cancel);
+      downloadAbort.signal.removeEventListener("abort", stop);
+      if (failure) return reject(failure);
+      if (status !== 0) {
+        // Drop the partial line rather than send a cut credential to the redactor.
+        const end = captured < stderr.length ? captured : Math.max(0, stderr.lastIndexOf("\\n"));
+        return reject(subprocessError("Cloud worker runtime archive extraction failed", { status, signal, stderr: stderr.toString("utf8", 0, end) }));
+      }
+      resolve(packedArchive ? hash.digest("base64") : Buffer.concat(output).toString("utf8"));
+    });
+    if (downloadAbort.signal.aborted) stop();
+  });
+  const extractRuntimeArchive = async (archive, packageRoot, expected) => {
+    const names = (await runTar(["-tzf", archive])).trimEnd().split("\\n");
+    const seen = new Set();
+    if (names.length > 250000) throw new Error("Cloud worker runtime archive exceeds its entry limit");
+    for (const name of names) {
+      const relative = name.endsWith("/") ? name.slice(0, -1) : name;
+      if (seen.has(relative) || relative.includes("\\\\") || path.posix.normalize(relative) !== relative || (relative !== "package" && !relative.startsWith("package/")) || relative.split("/").some((part) => !part || part === ".." || part === ".") || (expected && !expected.has(relative))) throw new Error("Cloud worker runtime archive path is unsafe");
+      seen.add(relative);
     }
-  }
-  ${createCrabboxNodeProcessRuntime(desktopTarget, leaseId)}
-  if (desktopTarget === "macos") finishDesktopSetup();
-  if (reuseNodeProcess()) {
-    if (desktopTarget !== "macos") finishDesktopSetup();
-    setPhase("complete");
-    return;
-  }
-  const verifyRuntime = (root) => {
-    setPhase("runtime verification");
-    if (!fs.lstatSync(root).isDirectory() || fs.realpathSync(root) !== root) throw new Error("Cloud worker bootstrap runtime path is unsafe");
-    const packageRoot = path.join(root, "node_modules", "openclaw");
-    const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"));
-    if (manifest.name !== "openclaw" || manifest.version !== bootstrap.openclawVersion) throw new Error("Cloud worker bootstrap package identity does not match the Gateway");
-    const probe = spawnSync(process.execPath, [path.join(packageRoot, "openclaw.mjs"), "--version"], { env: nodeEnv, encoding: "utf8", timeout: 60000 });
-    const version = probe.stdout?.trim();
-    const expected = "OpenClaw " + bootstrap.openclawVersion;
-    if (probe.status !== 0 || (version !== expected && !version?.startsWith(expected + " "))) throw subprocessError("Cloud worker bootstrap CLI could not verify its Gateway version", probe);
+    if (expected && seen.size !== expected.size) throw new Error("Cloud worker runtime delta is incomplete; reprovision the worker");
+    const types = (await runTar(["-tvzf", archive])).trimEnd().split("\\n");
+    if (types.some((entry) => !["-", "d"].includes(entry[0]))) throw new Error("Cloud worker runtime archive contains an unsafe entry type");
+    await runTar(["-xzf", archive, "--strip-components=1", "--no-same-owner", "--no-same-permissions", "-C", packageRoot]);
   };
-  const verifyArchive = async (source, artifact) => {
-    const hash = crypto.createHash("sha256");
-    let bytes = 0;
-    for await (const chunk of source) {
-      bytes += chunk.byteLength;
-      if (bytes > artifact.bytes) throw new Error("Cloud worker bootstrap archive exceeds its declared size");
-      hash.update(chunk);
-    }
-    if (bytes !== artifact.bytes || hash.digest("hex") !== artifact.sha256) throw new Error("Cloud worker bootstrap archive failed integrity verification");
-  };
-  const downloadAbort = new AbortController();
+  ${CRABBOX_RUNTIME_DELTA_SOURCE}
   const downloadAttempt = async (artifact, token, archive, offset, reportPhase) => {
     reportPhase("download connection");
     // A reset after the final bytes needs verification, not an unsatisfiable range.
@@ -238,7 +402,7 @@ setPhase("preparation");
     if (pin && !/^[a-f0-9]{64}$/.test(pin)) throw new Error("Cloud worker bootstrap TLS fingerprint is invalid");
     const transport = url.protocol === "https:" ? https : http;
     const request = transport.request(url, {
-      agent: false, headers: { authorization: "Bearer " + token, ...(offset ? { range: "bytes=" + offset + "-" } : {}) }, signal: downloadAbort.signal,
+      agent: false, ...(artifact.representation === "files" ? { method: "POST" } : {}), headers: { authorization: "Bearer " + token, ...(artifact.representation ? { "x-openclaw-artifact": artifact.representation } : {}), ...(artifact.selection !== undefined ? { "content-type": "application/json", "content-length": String(Buffer.byteLength(JSON.stringify(artifact.selection))) } : {}), ...(offset ? { range: "bytes=" + offset + "-" } : {}) }, signal: downloadAbort.signal,
       ...(pin ? { rejectUnauthorized: false, session: Buffer.alloc(0) } : {}),
     });
     // The response/body readers still reject; keep errors observed between their awaits.
@@ -246,7 +410,7 @@ setPhase("preparation");
     request.once("response", (response) => response.on("error", () => {}));
     // Observe transport progress without changing when the pinned request may send credentials.
     request.once("socket", (socket) => {
-      socket.setTimeout(${CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS}, () => request.destroy(Object.assign(new Error("Cloud worker bootstrap download stalled"), { code: "ETIMEDOUT" })));
+      socket.setTimeout(${CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS}, () => request.destroy(Object.assign(new Error("Cloud worker bootstrap download stalled for 15 seconds without progress"), { code: "ETIMEDOUT" })));
       socket.once("connect", () => { reportPhase(url.protocol === "https:" ? "download TLS" : "download HTTP response"); });
       socket.once("secureConnect", () => { if (!pin) reportPhase("download HTTP response"); });
     });
@@ -259,7 +423,7 @@ setPhase("preparation");
         if (normalizePin(socket.getPeerCertificate().fingerprint256 ?? "") !== pin) throw new Error("Cloud worker bootstrap TLS fingerprint mismatch");
         reportPhase("download HTTP response");
       }
-      request.end();
+      request.end(artifact.selection !== undefined ? JSON.stringify(artifact.selection) : undefined);
     })().catch((error) => request.destroy(error));
     const response = await pendingResponse;
     try {
@@ -279,6 +443,11 @@ setPhase("preparation");
           catch { /* Other proxy responses remain ordinary HTTP failures. */ }
         }
         throw error;
+      }
+      if (artifact.representation && artifact.bytes === undefined) {
+        artifact.bytes = Number(response.headers["content-length"]);
+        artifact.sha256 = response.headers["x-openclaw-content-sha256"];
+        if (!Number.isSafeInteger(artifact.bytes) || artifact.bytes < 1 || artifact.bytes > 512 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new Error("Cloud worker runtime transfer identity is invalid; rebuild the Gateway");
       }
       if (response.statusCode === 200) {
         // An older Gateway or proxy may ignore Range; never append its full response.
@@ -319,6 +488,7 @@ setPhase("preparation");
     let retainedAnyBytes = false;
     const partial = archive + ".partial";
     try {
+      ${CRABBOX_LOCAL_RUNTIME_ARCHIVE_SOURCE}
       origin = new URL(artifact.url).origin;
       for (;;) {
         try {
@@ -359,28 +529,6 @@ setPhase("preparation");
       throw downloadAbort.signal.reason;
     } finally { fs.rmSync(partial, { force: true }); }
   };
-  const workerArchivePath = (root) => {
-    const relative = workerBundle.packageRelativePath;
-    const parts = relative.split("/");
-    if (parts.length !== 2 || !/^[a-z][a-z-]*$/.test(parts[0]) || parts[1] !== workerBundle.sha256 + ".tgz" || !/^[a-f0-9]{64}$/.test(workerBundle.sha256)) throw new Error("Cloud worker archive package path is invalid");
-    return path.join(root, "node_modules", "openclaw", ...parts);
-  };
-  const verifyWorkerArchive = async (root) => {
-    setPhase("worker archive verification");
-    const archive = workerArchivePath(root);
-    let handle;
-    // A non-regular artifact (including a FIFO) must reject without blocking preparation.
-    try { handle = await fsp.open(archive, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
-    catch (error) { if (error.code === "ENOENT") return false; throw error; }
-    try {
-      const stat = await handle.stat();
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size !== workerBundle.bytes || fs.realpathSync(archive) !== archive) throw new Error("Cloud worker prepared archive path or length is unsafe");
-      const source = handle.createReadStream({ autoClose: false });
-      try { await verifyArchive(source, workerBundle); }
-      finally { source.destroy(); }
-    } finally { await handle.close(); }
-    return true;
-  };
   const publishWorkerArchive = (root, downloaded) => {
     if (!workerBundle) return;
     setPhase("worker archive publication");
@@ -397,31 +545,91 @@ setPhase("preparation");
       }
     }
   };
+  // Cooperating installers and read-only verifiers pin this directory, not a persistent lock file.
+  let pruneLocked = false;
+  let lockRuntime;
+  if (process.platform === "linux" && fs.existsSync("/usr/bin/flock") && fs.existsSync(runtimeRoot) && fs.realpathSync(runtimeRoot) === runtimeRoot) {
+    const fd = fs.openSync(runtimeRoot, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    lockRuntime = (args) => spawnSync("/usr/bin/flock", [...args, "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).status === 0;
+    pruneLocked = ${Boolean(retainedDigests?.length)} && !fs.existsSync(runtimeDir) && lockRuntime(["-xn"]);
+    if (!pruneLocked && !lockRuntime(["-s"])) throw new Error("Cloud worker runtime directory could not be locked");
+  }
+  // Verify before state creation, archive pruning/publication or runtime binding.
+  if (${Boolean(params.verifyOnly)}) {
+    await verifyRuntime(runtimeDir);
+    if (!await verifyWorkerArchive(runtimeDir)) throw new Error("Cloud worker prepared archive is missing");
+    reportRuntimeInstallation("existing-verified");
+    setPhase("complete");
+    return;
+  }
+  if (mode) {
+    fs.mkdirSync(stateDir, { recursive: true, ...directoryOptions });
+    if (process.platform !== "win32") fs.chmodSync(stateDir, 0o700);
+    else if (path.dirname(stateDir) === path.join(path.parse(home).root, "ocw")) {
+      // The drive root does not inherit the worker profile's private permissions.
+      const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
+      const secureState = "$ErrorActionPreference = 'Stop'; $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; icacls.exe " + quote(stateDir) + " /inheritance:r /grant:r ('*' + $sid + ':(OI)(CI)F') /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' | Out-Null; exit $LASTEXITCODE";
+      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", secureState], { env: nodeEnv, encoding: "utf8", windowsHide: true, timeout: 10000 });
+      if (result.error || result.status !== 0) throw subprocessError("Cloud worker state directory permissions could not be secured", result);
+    }
+  }
+  ${leaseId === undefined ? "const desktopTarget = undefined;" : createCrabboxNodeProcessRuntime(desktopTarget, leaseId)}
+  // Lease-private settings are never part of runtime-only preparation or its captured image.
+  if (mode) stageWorkerCodex();
+  if (desktopTarget === "macos") finishDesktopSetup();
+  if (mode && reuseNodeProcess()) {
+    if (desktopTarget !== "macos") finishDesktopSetup();
+    setPhase("complete");
+    return;
+  }
+  const downloadAbort = new AbortController();
   fs.mkdirSync(runtimeRoot, { recursive: true, ...directoryOptions });
   const existingRuntime = fs.existsSync(runtimeDir);
-  if (existingRuntime) verifyRuntime(runtimeDir);
-  if (existingRuntime && (!workerBundle || await verifyWorkerArchive(runtimeDir))) {
+  if (existingRuntime) await verifyRuntime(runtimeDir);
+  const reusedRuntime = existingRuntime && (!workerBundle || await verifyWorkerArchive(runtimeDir));
+  if (reusedRuntime) {
     publishWorkerArchive(runtimeDir);
   } else {
+  ${
+    retainedDigests?.length
+      ? `if (!existingRuntime && pruneLocked) {
+    const retained = new Set(${JSON.stringify(retainedDigests)});
+    ${CRABBOX_RUNTIME_PRUNING_SOURCE}
+    lockRuntime(["-s"]);
+  }`
+      : ""
+  }
   const stage = fs.mkdtempSync(path.join(runtimeRoot, "node-bootstrap-"));
   try {
     const archive = path.join(stage, "node-runtime.tgz");
     const downloadedWorker = workerBundle ? path.join(stage, "worker.tgz") : undefined;
     const installDir = existingRuntime ? runtimeDir : path.join(stage, "runtime");
     const overlap = downloadedWorker && !existingRuntime;
+    if (!existingRuntime) fs.mkdirSync(installDir, directoryOptions);
+    // Download only: npm and its scripts still wait for the verified runtime payload.
+    const lockDownload = !existingRuntime && bootstrap.install === "npm" && installLock
+      ? downloadArchive(installLock, tokens.installLock, path.join(installDir, "package-lock.json"), () => {}, true).then(() => undefined, (error) => error)
+      : undefined;
     // Both capabilities expire from issuance; installation must not wait for the worker archive.
     await Promise.allSettled([
       (async () => {
         if (existingRuntime) return;
-        await downloadArchive(bootstrap, tokens.nodeBootstrap, archive);
+        const assembledRuntime = await acquireRuntime(archive, stage);
         downloadAbort.signal.throwIfAborted();
-        fs.mkdirSync(installDir, directoryOptions);
+        if (bootstrap.install === "npm") {
         let locked = false;
         const warnUnlocked = (reason) => console.error("CRABBOX_WARNING:openclaw-bootstrap-unlocked-install:" + reason);
         if (installLock) {
           try {
             setPhase("lock download");
-            await downloadArchive(installLock, tokens.installLock, path.join(installDir, "package-lock.json"), () => {}, true);
+            const lockError = await lockDownload;
+            if (lockError) throw lockError;
+            if (assembledRuntime) {
+              const lockPath = path.join(installDir, "package-lock.json");
+              const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+              lock.packages["node_modules/openclaw"].integrity = "sha512-" + assembledRuntime.integrity;
+              fs.writeFileSync(lockPath, JSON.stringify(lock));
+            }
             locked = true;
           } catch (error) {
             downloadAbort.signal.throwIfAborted();
@@ -491,13 +699,24 @@ setPhase("preparation");
           const tail = fs.readFileSync(logPath, "utf8").slice(-2048);
           throw new Error("Cloud worker bootstrap package installation failed (" + (installed.error?.message || installed.signal || "exit code " + installed.status) + "): " + tail);
         }
-        verifyRuntime(installDir);
+        } else {
+        const packageRoot = path.join(installDir, "node_modules", "openclaw");
+        fs.mkdirSync(path.dirname(packageRoot), { recursive: true, ...directoryOptions });
+        if (assembledRuntime) fs.renameSync(assembledRuntime.root, packageRoot);
+        else {
+          fs.mkdirSync(packageRoot, directoryOptions);
+          setPhase("extraction");
+          await extractRuntimeArchive(archive, packageRoot);
+        }
+        }
+        await verifyRuntime(installDir, true);
       })().catch((error) => {
         if (!downloadAbort.signal.aborted) downloadAbort.abort(Object.assign(error, { downloadPhase: phase }));
         throw downloadAbort.signal.reason;
       }),
       // The runtime branch owns the overlap marker; downloadArchive retains the worker's error phase.
-      downloadedWorker ? downloadArchive(workerBundle, tokens.workerBundle, downloadedWorker, overlap ? () => {} : setPhase) : undefined,
+      downloadedWorker ? acquireWorkerArchive(downloadedWorker, overlap ? () => {} : setPhase) : undefined,
+      lockDownload,
     ]);
     // A started npm child must close before either branch can release its staging files.
     if (downloadAbort.signal.aborted) throw downloadAbort.signal.reason;
@@ -509,6 +728,8 @@ setPhase("preparation");
   installRuntimePrefetch();
   // A project snapshot contains only verified runtime bytes, never enrollment state.
   if (!mode) {
+    // npm installations do not carry the manifest/build identity this receipt certifies.
+    if (workerBundle && bootstrap.install !== "npm") reportRuntimeInstallation(reusedRuntime ? "existing-verified" : "installed");
     setPhase("complete");
     return;
   }
@@ -537,20 +758,33 @@ setPhase("preparation");
 `;
   return {
     command:
-      ((params.target ?? "linux") === "linux" ? (linuxToolchainSetup ?? "") : "") +
+      ((params.target ?? "linux") === "linux"
+        ? (enrollment ? LINUX_PLATFORM_TRUST_SETUP : "") + (linuxToolchainSetup ?? "")
+        : "") +
       wrapCrabboxNodeScript(
         script.trimEnd(),
         params.target,
         "CRABBOX_NODE_ENROLLMENT_SCRIPT",
-        "bootstrap",
+        params.verifyOnly ? "runtime" : "bootstrap",
       ),
-    forwardedEnv: {
-      [CLOUD_BOOTSTRAP_TOKEN_ENV]: JSON.stringify({
-        nodeBootstrap: token,
-        workerBundle: params.workerBundle?.token,
-        installLock: installLock?.token,
-      }),
-      ...(enrollment?.mode === "connect" ? { [CLOUD_SETUP_CODE_ENV]: enrollment.setupCode } : {}),
-    },
+    forwardedEnv: params.offline
+      ? {}
+      : {
+          ...(enrollment?.workerCodex
+            ? {
+                [CLOUD_WORKER_CODEX_ENV]: Buffer.from(
+                  JSON.stringify(enrollment.workerCodex),
+                ).toString("base64"),
+              }
+            : {}),
+          [CLOUD_BOOTSTRAP_TOKEN_ENV]: JSON.stringify({
+            nodeBootstrap: token,
+            workerBundle: params.workerBundle?.token,
+            installLock: installLock?.token,
+          }),
+          ...(enrollment?.mode === "connect"
+            ? { [CLOUD_SETUP_CODE_ENV]: enrollment.setupCode }
+            : {}),
+        },
   };
 }

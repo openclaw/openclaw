@@ -37,7 +37,7 @@ import {
   assertCanonicalSqliteSessionKeysCurrent,
   readWithCanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
-import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { readTranscriptPayload, transcriptEventJsonSql } from "./transcript-payload.js";
 
 function sessionKeySegmentStartsWith(sessionKey: string, prefix: string): boolean {
   const firstSeparator = sessionKey.indexOf(":");
@@ -100,44 +100,81 @@ function readOrphanTranscriptMarkerSessionIds(params: {
   if (params.sessionIds.length === 0) {
     return marked;
   }
+  const markSessionId = (sessionId: string) => {
+    if (marked.has(sessionId)) {
+      return;
+    }
+    marked.add(sessionId);
+    if (params.diagnostics) {
+      params.diagnostics.markerRows = (params.diagnostics.markerRows ?? 0) + 1;
+      params.diagnostics.markerWindows = (params.diagnostics.markerWindows ?? 0) + 1;
+    }
+  };
   const startedAt = params.diagnostics ? performance.now() : 0;
   try {
     const db = getSessionKysely(params.database.db);
-    const rows = iterateSqliteQuerySync(
-      params.database.db,
-      db
-        .selectFrom("transcript_events")
-        .select("session_id")
-        .distinct()
-        .where(
-          "session_id",
-          "in",
+    if (isPostgresSqlConnection(params.database.db)) {
+      const rows = iterateSqliteQuerySync(
+        params.database.db,
+        db
+          .selectFrom("transcript_events")
+          .select("session_id")
+          .distinct()
+          .where(
+            "session_id",
+            "in",
+            db
+              .selectFrom("transcript_events")
+              .select("session_id")
+              .where("session_id", "in", params.sessionIds)
+              .groupBy("session_id")
+              .having((eb) => eb(eb.fn.max("created_at"), "<=", params.updatedBefore)),
+          )
+          .where((eb) =>
+            eb(
+              eb.fn<number>("strpos", [
+                transcriptEventJsonSql(params.database.db),
+                eb.val(params.transcriptContentMarker),
+              ]),
+              ">",
+              0,
+            ),
+          )
+          .orderBy("session_id", "asc"),
+      );
+      for (const row of rows) {
+        markSessionId(row.session_id);
+      }
+    } else {
+      const eligibleSessionIds: string[] = [];
+      for (const row of iterateSqliteQuerySync(
+        params.database.db,
+        db
+          .selectFrom("transcript_events")
+          .select("session_id")
+          .where("session_id", "in", params.sessionIds)
+          .groupBy("session_id")
+          .having((eb) => eb(eb.fn.max("created_at"), "<=", params.updatedBefore)),
+      )) {
+        eligibleSessionIds.push(row.session_id);
+      }
+      if (eligibleSessionIds.length > 0) {
+        const payloadRows = iterateSqliteQuerySync(
+          params.database.db,
           db
             .selectFrom("transcript_events")
-            .select("session_id")
-            .where("session_id", "in", params.sessionIds)
-            .groupBy("session_id")
-            .having((eb) => eb(eb.fn.max("created_at"), "<=", params.updatedBefore)),
-        )
-        .where((eb) =>
-          eb(
-            eb.fn<number>(isPostgresSqlConnection(params.database.db) ? "strpos" : "instr", [
-              transcriptEventJsonSql(params.database.db),
-              eb.val(params.transcriptContentMarker),
-            ]),
-            ">",
-            0,
-          ),
-        )
-        .orderBy("session_id", "asc"),
-    );
-    // Consume every row so late SQLite errors still abort cleanup planning.
-    for (const row of rows) {
-      if (params.diagnostics) {
-        params.diagnostics.markerRows = (params.diagnostics.markerRows ?? 0) + 1;
-        params.diagnostics.markerWindows = (params.diagnostics.markerWindows ?? 0) + 1;
+            .select(["session_id", "event_json", "event_zstd", "event_utf8_bytes"])
+            .where("session_id", "in", eligibleSessionIds)
+            .orderBy("session_id", "asc")
+            .orderBy("seq", "asc"),
+        );
+        // Decode one row at a time; still visit later payloads to preserve decode errors.
+        for (const row of payloadRows) {
+          if (readTranscriptPayload(row).includes(params.transcriptContentMarker)) {
+            markSessionId(row.session_id);
+          }
+        }
       }
-      marked.add(row.session_id);
     }
     return marked;
   } finally {
@@ -158,6 +195,11 @@ function readOrphanWindowPage(database: OpenClawAgentReadOnlyDatabase, afterSess
       .selectFrom("session_windows")
       .select(["session_id", "session_key", "plugin_owner_id"])
       .where("session_id", "not in", db.selectFrom("session_nodes").select("current_session_id"))
+      .where(
+        "session_id",
+        "not in",
+        db.selectFrom("session_transcript_cold_archives").select("session_id"),
+      )
       .$if(afterSessionId !== undefined, (query) => query.where("session_id", ">", afterSessionId!))
       .orderBy("session_id", "asc")
       .limit(ORPHAN_WINDOW_PAGE_SIZE),

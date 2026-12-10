@@ -5,12 +5,14 @@ import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths
 const agentsRoot = "src/agents";
 const embeddedRoot = `${agentsRoot}/embedded-agent-runner`;
 const spawnProductionBoundaryFiles = [
+  "src/agents/subagents/registry/subagent-control.native-cancellation.test.ts",
   "src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts",
 ];
 
 // These suites mock shared runtime, network, or plugin modules and cannot
 // share the non-isolated core worker without leaking module state.
 const coreIsolatedFiles = [
+  "src/agents/bash-tools.exec.pty.test.ts",
   "src/agents/cli-runner/bundle-mcp.user-config.test.ts",
   "src/agents/failover/classify.legacy-provider-predicates.test.ts",
   "src/agents/failover/failover-classification.corpus.test.ts",

@@ -2,12 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Worker } from "node:worker_threads";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { openFixtureReceiptChannel } from "../../test/helpers/fixture-receipts.js";
+import { afterEach, expect, it, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles.js";
+import {
+  getRuntimeAuthProfileStoreSnapshotCore,
+  updateRuntimeAuthProfileStoreSnapshot,
+} from "../agents/auth-profiles/runtime-snapshots.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { listConfiguredOwnerInputs } from "../agents/prepared-model-runtime.configured.js";
 import {
@@ -15,6 +18,7 @@ import {
   markPreparedModelRuntimeSnapshotsStale,
   refreshPreparedModelRuntimeSnapshots,
 } from "../agents/prepared-model-runtime.js";
+import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default-path.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
@@ -62,9 +66,9 @@ import { captureOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-e
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
+import "./server-methods/chat-send-external-entry.js";
 // Keep cold module evaluation outside the lifecycle and RPC behavior deadlines.
 import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
-import "./server-methods/chat-send-external-entry.js";
 import { gatewayReplyMock, testState } from "./test-helpers.runtime-state.js";
 import {
   connectWebchatClient,
@@ -100,9 +104,11 @@ async function closeDatabases() {
 }
 
 function expectPreparedModel(agentId: string) {
-  const input = listConfiguredOwnerInputs(getRuntimeConfig(), undefined, true).find(
-    (entry) => entry.agentId === agentId,
-  );
+  const input = listConfiguredOwnerInputs(
+    getRuntimeConfig(),
+    resolveDefaultAgentWorkspaceDir(),
+    true,
+  ).find((entry) => entry.agentId === agentId);
   expect(input).toBeDefined();
   expect(input && getPreparedModelRuntimeSnapshot(input)).toBeDefined();
 }
@@ -112,7 +118,6 @@ function pauseIntegrityInspection(params: {
   pathname: string;
   pausePreparation?: boolean;
   pauseSchema?: boolean;
-  preparationReceiptBroadcastName?: string;
 }) {
   const releasePath = path.join(params.root, "release-inspection");
   const enteredPath = path.join(params.root, "inspection-entered");
@@ -124,10 +129,7 @@ function pauseIntegrityInspection(params: {
     `
 const fs = require('node:fs'), path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
-const { BroadcastChannel, isMainThread, threadId } = require('node:worker_threads');
-const receiptBroadcastName = ${JSON.stringify(params.preparationReceiptBroadcastName)};
-const receipts = !isMainThread && receiptBroadcastName ? new BroadcastChannel(receiptBroadcastName) : undefined;
-receipts?.unref();
+const { isMainThread, threadId } = require('node:worker_threads');
 const pathname = ${JSON.stringify(fs.realpathSync.native(params.pathname))};
 const preparation = ${params.pausePreparation === true} && (!isMainThread || process.argv[1]?.includes('sqlite-integrity.worker'));
 const marker = preparation ? ${JSON.stringify(preparationEnteredPath)} : ${JSON.stringify(enteredPath)};
@@ -152,7 +154,6 @@ DatabaseSync.prototype.prepare = function(sql) {
     if (!isMainThread) fs.writeFileSync(marker + '.thread', String(threadId));
     fs.writeFileSync(pendingMarker, String(process.pid));
     fs.renameSync(pendingMarker, marker);
-    receipts?.postMessage({ source: marker, line: 'entered' });
     const pause = new Int32Array(new SharedArrayBuffer(4));
     const deadline = Date.now() + 60000;
     while (!fs.existsSync(release)) {
@@ -201,7 +202,10 @@ it.for([
         !process.versions.bun &&
         ["recover", "shutdown", "shutdown-preparation"].includes(outcome));
     testState.agentsConfig = { ownership: "explicit", entries: { main: {}, worker: {} } };
-    testState.agentConfig = { systemAgent: { agentId: "main" } };
+    testState.agentConfig = {
+      systemAgent: { agentId: "main" },
+      ...(agentId === "main" && outcome === "recover" ? { workspace: undefined } : {}),
+    };
     const recoverySecret = "synthetic-startup-recovery-secret";
     if (outcome === "recover") {
       vi.stubEnv("OPENCLAW_TEST_RECOVERY_SECRET", recoverySecret);
@@ -262,6 +266,9 @@ it.for([
           raw.exec(
             "PRAGMA foreign_keys=OFF; CREATE TABLE broken_parent(id INTEGER PRIMARY KEY); CREATE TABLE broken_child(parent_id REFERENCES broken_parent(id)); INSERT INTO broken_child VALUES (42)",
           );
+        } else if (outcome === "shutdown-preparation") {
+          // Repair keeps full verification before writes; exact-schema verification is background.
+          raw.exec("DROP INDEX idx_agent_session_nodes_active");
         }
       } finally {
         raw.close();
@@ -279,13 +286,6 @@ it.for([
     const refusal = () => readAgentDatabaseAdmissionRefusal(agentId, { env });
     const waitForRecovery = () =>
       vi.waitFor(() => expect(refusal()).toBeUndefined(), { timeout: 10000 });
-    const handoffReceipts =
-      outcome === "handoff" || outcome === "shutdown-preparation"
-        ? await openFixtureReceiptChannel()
-        : undefined;
-    if (handoffReceipts) {
-      onTestFinished(() => handoffReceipts.close());
-    }
     const paused = outcome !== "corrupt" && outcome !== "physical-corrupt" && outcome !== "fast";
     const pause = paused
       ? pauseIntegrityInspection({
@@ -293,7 +293,6 @@ it.for([
           pathname: agentPath,
           pausePreparation: outcome === "shutdown-preparation" || outcome === "handoff",
           pauseSchema: outcome !== "handoff",
-          preparationReceiptBroadcastName: handoffReceipts?.broadcastName,
         })
       : undefined;
     const releasePath = pause?.releasePath ?? path.join(root, "release-inspection");
@@ -307,7 +306,6 @@ it.for([
     let preparationParent: number | undefined;
     let brokerPid: number | undefined;
     let inspectionAliveAtBrokerClose: boolean | undefined;
-    let preparationCancelled = false;
     const nativeWorkers = new Map<number, Worker>();
     const createWorker = workerCpu.createCpuTrackedWorker;
     vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementation((...args) => {
@@ -378,16 +376,37 @@ it.for([
         },
       );
     }
-    if (outcome === "superseded") {
+    if (outcome === "superseded" || (outcome === "recover" && agentId === "main")) {
       const model = await import("../agents/prepared-model-runtime.js");
       const refresh = model.refreshPreparedModelRuntimeSnapshots;
+      let authPublished = false;
       vi.spyOn(model, "refreshPreparedModelRuntimeSnapshots").mockImplementation(
         async (config, options) => {
           await refresh(config, options);
           if (options?.agentIds?.has(agentId)) {
-            markPreparedModelRuntimeSnapshotsStale("same-config publication superseded", {
-              agentIds: new Set([agentId]),
-            });
+            if (outcome === "superseded") {
+              markPreparedModelRuntimeSnapshotsStale("same-config publication superseded", {
+                agentIds: new Set([agentId]),
+              });
+            } else if (!authPublished) {
+              authPublished = true;
+              const agentDir = path.dirname(agentPath);
+              const store = getRuntimeAuthProfileStoreSnapshotCore(agentDir)!;
+              updateRuntimeAuthProfileStoreSnapshot(
+                {
+                  ...store,
+                  profiles: {
+                    ...store.profiles,
+                    "anthropic:concurrent-recovery": {
+                      type: "api_key",
+                      provider: "anthropic",
+                      key: recoverySecret,
+                    },
+                  },
+                },
+                agentDir,
+              );
+            }
           }
         },
       );
@@ -417,20 +436,10 @@ it.for([
       unadoptedPortClaim = portClaim;
       const port = portClaim.port;
       const startup = withAgentDatabaseStartupAdmission(async (admission) => {
-        if (outcome === "shutdown-preparation") {
-          admission.signal.addEventListener(
-            "abort",
-            () => {
-              preparationCancelled = true;
-              fs.writeFileSync(pause!.preparationReleasePath, "owner cancelled");
-            },
-            { once: true },
-          );
-        }
         await assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config: cfg });
         inspectionSettled = admission.pendingPreparation;
         waitForHealthyAgent = () =>
-          admission.waitForAgentPreparation(healthyAgentId, { env, signal, forWrite: true });
+          admission.waitForAgentPreparation(healthyAgentId, { env, signal });
         // Other Unix hosts exercise the broker context without pretending their OS is Linux.
         if (brokerExpected && !nativeBroker) {
           suppliedBroker = await spawnBroker.startGatewaySpawnBroker({
@@ -505,8 +514,9 @@ it.for([
           // Old startup blocks in full-file preflight before claiming its writable lease.
           expect(fs.existsSync(enteredPath)).toBe(false);
           const preparationMarker = pause!.preparationEnteredPath;
-          await withinTest(handoffReceipts!.waitFor(preparationMarker, "entered"), signal);
-          expect(fs.existsSync(preparationMarker)).toBe(true);
+          await vi.waitFor(() => expect(fs.existsSync(preparationMarker)).toBe(true), {
+            timeout: 10_000,
+          });
         } else {
           await vi.waitFor(() => expect(fs.existsSync(enteredPath)).toBe(true));
         }
@@ -525,6 +535,7 @@ it.for([
         // while the default agent is still unavailable to protect inherited auth.
         await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
           gatewayLifecycle: true,
+          defaultWorkspaceDir: resolveDefaultAgentWorkspaceDir(),
           catalogMode: "static",
           allowGatewaySubagentBinding: true,
         });
@@ -549,25 +560,25 @@ it.for([
         const preparationEnteredPath = pause!.preparationEnteredPath;
         await withinTest(
           awaitGateBeforeSettlement(
-            handoffReceipts!.waitFor(preparationEnteredPath, "entered"),
+            vi.waitFor(() => expect(fs.existsSync(preparationEnteredPath)).toBe(true), {
+              timeout: 10_000,
+            }),
             inspectionSettled!,
             "startup preparation settled before entering its shutdown gate",
           ),
           signal,
         );
         expect(fs.existsSync(preparationEnteredPath)).toBe(true);
-        expect(preparationCancelled).toBe(false);
         expect(fs.existsSync(pause!.preparationReleasePath)).toBe(false);
-        await server.close();
+        await withinTest(server.close(), AbortSignal.timeout(5_000));
         await suppliedBroker?.close();
         if (brokerExpected) {
           expect(inspectionAliveAtBrokerClose).toBe(false);
           expect(() => process.kill(brokerPid!, 0)).toThrow();
         }
-        expect(preparationCancelled).toBe(true);
-        expect(fs.readFileSync(pause!.preparationReleasePath, "utf8")).toBe("owner cancelled");
+        expect(fs.existsSync(pause!.preparationReleasePath)).toBe(false);
         expect(inspectionAlive(preparationEnteredPath)).toBe(false);
-        expect(fs.readFileSync(agentPath)).toEqual(agentBytes);
+        expect(fs.readFileSync(agentPath).equals(agentBytes), agentPath).toBe(true);
       } else if (outcome === "recover" || outcome === "superseded") {
         if (outcome === "recover") {
           chatClient = await connectWebchatClient({ port });
@@ -638,6 +649,12 @@ it.for([
         expect(refusal()).toMatchObject({
           code: "agent-database-inspection-pending",
         });
+        if (agentId === "worker") {
+          expectPreparedModel(agentId);
+          markPreparedModelRuntimeSnapshotsStale("concurrent model publication", {
+            agentIds: new Set([agentId]),
+          });
+        }
         preparationRelease.resolve();
         await waitForRecovery();
         await withinTest(maintenanceCompleted.promise, signal);
@@ -867,7 +884,7 @@ it("admits an unsealed fleet including reserved system agents while skipping an 
       `Skipped ${leftover} (agent unowned): database is not a configured target; run openclaw doctor to inspect retained data.`,
     );
     for (const [index, pathname] of stalePaths.entries()) {
-      expect(fs.readFileSync(pathname)).toEqual(staleBytes[index]);
+      expect(fs.readFileSync(pathname).equals(staleBytes[index]!), pathname).toBe(true);
       expect(warnings).toHaveBeenCalledWith(
         `Skipped ${pathname} (agent ${agentIds[index]}): database is not a configured target; run openclaw doctor to inspect retained data.`,
       );

@@ -6,6 +6,7 @@ import type { SessionLifecyclePatchEffects } from "./session-run-lifecycle-proje
 /** One synchronous operation owns these working copies until atomic installation. */
 export type SessionActorMemoryStorageContext = {
   state: SessionActorMemoryState;
+  archivedWorktree?: boolean;
   entryPatchEffects?: SessionLifecyclePatchEffects;
   readonly conversations: SessionActorMemoryConversationOwner;
   editConversations(): SessionActorMemoryConversationOwner;

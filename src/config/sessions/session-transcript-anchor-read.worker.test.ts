@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it as baseIt, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+} from "../../../test/helpers/promise.js";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
@@ -40,8 +44,7 @@ import {
 } from "./session-transcript-anchor-read.kernel.js";
 import { readSessionTranscriptHydrationRequest } from "./session-transcript-hydration-read.worker.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
-import * as targetWorker from "./session-transcript-read-worker-runtime.js";
-import { historyLane } from "./session-transcript-worker-resources.js";
+import { historyLane, sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withOwnedSessionTranscriptWrites } from "./transcript-write-context.js";
 
 const events = [
@@ -218,6 +221,58 @@ it("keeps replay tails metadata-only unless message payloads are selected", asyn
   });
 });
 
+it("reads only bounded anchor fields from a compressed reply tail", async ({ scope }) => {
+  await replaceTranscriptEvents(scope, [
+    ...events.slice(0, 2),
+    message("large-answer", "question", "x".repeat(2_000_000), "large-run"),
+    message("large-followup", "large-answer", "y".repeat(2_000_000)),
+  ]);
+  const database = openDatabase(scope);
+  const resolved = { ...scope, path: database.path };
+  const nativeDatabase = requireNativeSqliteDatabase(database.db);
+  const compressed = nativeDatabase
+    .prepare("SELECT count(*) AS count FROM transcript_events WHERE event_zstd IS NOT NULL")
+    .get() as { count: number };
+  expect(compressed.count).toBe(2);
+
+  let largestPayloadFunctionResultBytes = 0;
+  let payloadFieldCalls = 0;
+  const registerFunction = nativeDatabase.function.bind(nativeDatabase);
+  nativeDatabase.function = ((name: string, options: object, fn: (...args: unknown[]) => unknown) =>
+    registerFunction(name, { ...options, varargs: true }, (...args: unknown[]) => {
+      const value = fn(...args);
+      if (
+        name === "openclaw_transcript_payload_field" ||
+        name === "openclaw_transcript_payload_fields"
+      ) {
+        payloadFieldCalls += 1;
+      }
+      if (
+        (name === "openclaw_transcript_payload_decode" ||
+          name === "openclaw_transcript_payload_field" ||
+          name === "openclaw_transcript_payload_fields") &&
+        typeof value === "string"
+      ) {
+        largestPayloadFunctionResultBytes = Math.max(
+          largestPayloadFunctionResultBytes,
+          Buffer.byteLength(value),
+        );
+      }
+      return value as never;
+    })) as typeof nativeDatabase.function;
+
+  const result = readFacts(database, resolved, { entryIds: [], afterSeq: 1 });
+  expect(result.tail).toEqual({
+    lastSeq: 3,
+    entries: [
+      { entryId: "large-answer", role: "assistant", runId: "large-run" },
+      { entryId: "large-followup", role: "assistant" },
+    ],
+  });
+  expect(payloadFieldCalls).toBe(2);
+  expect(largestPayloadFunctionResultBytes).toBeLessThan(1_024);
+});
+
 it("settles callback-owned tail reads while independent history waits on the writer", async ({
   scope,
 }) => {
@@ -364,6 +419,72 @@ it("reads active anchors and raw tail facts without caller SQL, including cold d
   }
   await expect(fs.stat(absentPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it.for([false, true])(
+  "lets writers finish while hydration waits (changed=%s)",
+  async (changed, { scope }) => {
+    const { append } = await seedDatabase(scope);
+    const entered = createDeferred();
+    const release = createDeferred();
+    const run = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
+    let held = false;
+    const delayed = vi.spyOn(sessionStoreLane.pool, "run").mockImplementation(async (...args) => {
+      const reply = await run(...args);
+      if (!held) {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return reply;
+    });
+    const consume = vi.fn(
+      (
+        prepared: import("./session-transcript-worker.types.js").PreparedSessionTranscriptHydration,
+      ) => {
+        if (prepared.kind !== "bounded") {
+          throw new Error("Expected bounded hydration");
+        }
+        expect(prepared.snapshot.events).toEqual(
+          changed
+            ? expect.arrayContaining([expect.objectContaining({ id: "later" })])
+            : expect.not.arrayContaining([expect.objectContaining({ id: "later" })]),
+        );
+      },
+    );
+    const hydration = prepareSessionTranscriptHydration(scope, { maxBytes: 4096, maxEvents: 10 });
+    const reading = hydration.readCohort!(
+      { sessionKey: scope.sessionKey, entryIds: ["question"] },
+      consume,
+    );
+    let writer: Promise<void> | undefined;
+    try {
+      await awaitGateBeforeSettlement(
+        entered.promise,
+        reading,
+        "Hydration never entered the worker",
+      );
+      writer = runOpenClawAgentWriteAdmission(
+        { agentId: scope.agentId, path: scope.storePath, env: scope.env },
+        () => {
+          if (changed) {
+            append(message("later", "answer", "new response", "later-run"));
+          }
+        },
+      );
+      expect(
+        await Promise.race([writer.then(() => true), nextEventLoopTurn().then(() => false)]),
+      ).toBe(true);
+      expect(consume).not.toHaveBeenCalled();
+      release.resolve();
+      await reading;
+      expect(consume).toHaveBeenCalledTimes(1);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([reading, writer]);
+      delayed.mockRestore();
+    }
+  },
+);
 
 it.for([
   "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
@@ -594,7 +715,11 @@ it("reuses bounded message payloads for presence without treating an omitted mes
           },
         },
         undefined,
-        { runNativeSection: async (run) => run(), throwIfCancelled() {} },
+        {
+          signal: new AbortController().signal,
+          runNativeSection: async (run) => run(),
+          throwIfCancelled() {},
+        },
       );
       if (result.kind !== "bounded") {
         throw new Error("Expected bounded transcript hydration");
@@ -716,10 +841,24 @@ it("rejects a physical replacement while target discovery is suspended", async (
   await replaceTranscriptEvents(scope, events);
   await closeOpenClawAgentDatabaseByPathAsync(scope.storePath);
   const gate = replacementGate();
-  const resolve = targetWorker.resolveSessionSqliteTargetInWorker;
-  using _ = vi
-    .spyOn(targetWorker, "resolveSessionSqliteTargetInWorker")
-    .mockImplementation(async (...args) => gate.hold(await resolve(...args)));
+  const run = historyLane.pool.run.bind(historyLane.pool);
+  using _ = vi.spyOn(historyLane.pool, "run").mockImplementation(async (...args) => {
+    const input = args[0];
+    let completedDiscovery = false;
+    const reply = await run(async () => {
+      const request = typeof input === "function" ? await input() : input;
+      completedDiscovery =
+        request.kind === "session-store-target" &&
+        Array.isArray(request.request.registeredDatabases);
+      return request;
+    }, args[1]);
+    if (!completedDiscovery) {
+      return reply;
+    }
+    expect(reply).toMatchObject({ ok: true, value: { kind: "session-store-target" } });
+    expect(reply).not.toHaveProperty("value.readError");
+    return gate.hold(reply);
+  });
   await gate.rejects(
     readAnchor({ ...scope, entryId: "question" }),
     async () => {

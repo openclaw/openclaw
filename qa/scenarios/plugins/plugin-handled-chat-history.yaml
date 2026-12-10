@@ -1,0 +1,115 @@
+title: Plugin-answered chat keeps both messages
+
+scenario:
+  id: plugin-handled-chat-history
+  surface: gateway
+  coverage:
+    primary:
+      - gateway.chat-apis
+  objective: Verify a plugin answer preserves the user message deferred for the model gate.
+  successCriteria:
+    - A startup plugin registers before_agent_run and answers through before_agent_reply without a model request.
+    - After the turn finishes, chat.history contains the user message and the plugin reply exactly once.
+  docsRefs:
+    - docs/plugins/hooks/prompt-and-session.md
+  codeRefs:
+    - src/auto-reply/reply/agent-runner-execute.ts
+    - src/sessions/user-turn-transcript.ts
+  execution:
+    kind: flow
+    providerMode: mock-openai
+    retryCount: 0
+    suiteIsolation: isolated
+    isolationReason: Installs a fixture plugin and restarts the ephemeral Gateway.
+    summary: Send a plugin-handled message through the real Gateway and read its saved history after completion.
+    config:
+      pluginId: qa-handled-history
+      prompt: Keep this plugin-answered message in history.
+      reply: This answer came from the history fixture plugin.
+      fixtureSource: |-
+        import { definePluginEntry } from "__PLUGIN_ENTRY_URL__";
+        export default definePluginEntry({
+          id: "qa-handled-history",
+          name: "Handled history QA fixture",
+          register(api) {
+            api.on("before_agent_run", () => undefined);
+            api.on("before_agent_reply", (event) => {
+              if (event.cleanedBody.includes(api.pluginConfig.prompt)) {
+                return { handled: true, reply: { text: api.pluginConfig.reply } };
+              }
+            });
+          },
+        });
+
+flow:
+  steps:
+    - name: loads the reply hook and model gate in a real Gateway
+      actions:
+        - call: env.gateway.restartAfterStateMutation
+          args:
+            - lambda:
+                async: true
+                params: [ctx]
+                expr: |-
+                  (async () => {
+                    const fixtureDir = path.join(env.gateway.tempRoot, config.pluginId);
+                    const { pathToFileURL } = await qaImport("node:url");
+                    const entryUrl = pathToFileURL(path.join(env.repoRoot, "dist/plugin-sdk/plugin-entry.js")).href;
+                    await fs.mkdir(fixtureDir, { recursive: true });
+                    await fs.writeFile(path.join(fixtureDir, "index.js"), config.fixtureSource.replace("__PLUGIN_ENTRY_URL__", entryUrl));
+                    await fs.writeFile(path.join(fixtureDir, "package.json"), JSON.stringify({ name: "@openclaw/qa-handled-history", version: "0.0.0", type: "module", openclaw: { extensions: ["./index.js"] } }));
+                    await fs.writeFile(path.join(fixtureDir, "openclaw.plugin.json"), JSON.stringify({
+                      id: config.pluginId, activation: { onStartup: true },
+                      configSchema: { type: "object", properties: { prompt: { type: "string" }, reply: { type: "string" } }, required: ["prompt", "reply"], additionalProperties: false },
+                    }));
+                    const cfg = JSON.parse(await fs.readFile(ctx.configPath, "utf8"));
+                    cfg.plugins.allow.push(config.pluginId);
+                    cfg.plugins.load ??= {};
+                    cfg.plugins.load.paths = [...(cfg.plugins.load.paths ?? []), fixtureDir];
+                    cfg.plugins.entries[config.pluginId] = { enabled: true, hooks: { allowConversationAccess: true }, config: { prompt: config.prompt, reply: config.reply } };
+                    await fs.writeFile(ctx.configPath, JSON.stringify(cfg));
+                  })()
+        - call: waitForGatewayHealthy
+          args: [{ ref: env }, 60000]
+    - name: retains the user message and plugin reply after completion
+      actions:
+        - set: requestCursor
+          value:
+            expr: "(await fetchJson(env.mock.baseUrl + '/debug/request-cursor')).cursor"
+        - set: sessionKey
+          value:
+            expr: "'agent:qa:plugin-handled-history:' + randomUUID()"
+        - set: started
+          value:
+            expr: "await env.gateway.call('chat.send', { sessionKey, message: config.prompt, deliver: false, idempotencyKey: randomUUID() })"
+        - assert:
+            expr: started.status === "started" && typeof started.runId === "string"
+            message: chat.send did not start the plugin-handled turn
+        - set: waited
+          value:
+            expr: "await env.gateway.call('agent.wait', { runId: started.runId, timeoutMs: 45000 }, { timeoutMs: 50000 })"
+        - set: modelRequests
+          value:
+            expr: "await fetchJson(env.mock.baseUrl + '/debug/requests?after=' + requestCursor)"
+        - assert:
+            expr: modelRequests.length === 0
+            message: the plugin did not short-circuit the model
+        - set: history
+          value:
+            expr: "await env.gateway.call('chat.history', { sessionKey, limit: 20 })"
+        - set: messages
+          value:
+            expr: "history.messages.map((message) => ({ role: message.role, text: typeof message.content === 'string' ? message.content : (message.content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('\\n') }))"
+        - assert:
+            expr: messages.filter((message) => message.role === "assistant" && message.text === config.reply).length === 1
+            message:
+              expr: "'plugin reply missing or duplicated in chat.history: ' + JSON.stringify(messages)"
+        - assert:
+            expr: messages.filter((message) => message.role === "user" && message.text.includes(config.prompt)).length === 1
+            message:
+              expr: "'user message missing or duplicated in chat.history: ' + JSON.stringify(messages)"
+        - assert:
+            expr: waited.status === "ok"
+            message:
+              expr: "'plugin-handled turn failed: ' + JSON.stringify(waited)"
+      detailsExpr: "JSON.stringify({ messages, modelRequests: modelRequests.length, status: waited.status })"

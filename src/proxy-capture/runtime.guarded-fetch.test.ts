@@ -186,13 +186,73 @@ describe("guarded capture ownership", () => {
     }
   });
 
+  it("persists redacted JSON from a bounded Responses request byte view", async () => {
+    const secret = "synthetic-responses-capture-secret";
+    const wire = JSON.stringify({ input: "synthetic 🦞", credential: secret, route: "mint" });
+    const expected = '{"input":"synthetic 🦞","credential":"[REDACTED]","route":"***"}';
+    const bytes = new TextEncoder().encode(`!${wire}!`);
+    const fixture = await captureRoots();
+    registerSecretValueForRedaction(secret);
+    try {
+      await withServer(
+        (request, response) => {
+          response.statusCode = request.headers.authorization === "Bearer mint" ? 200 : 401;
+          request.pipe(response);
+        },
+        async (baseUrl) => {
+          const result = await fetchWithSsrFGuard({
+            url: `${baseUrl}/responses`,
+            pinDns: false,
+            policy: { allowPrivateNetwork: true },
+            init: {
+              method: "POST",
+              headers: [
+                ["content-type", "application/json"],
+                ["Authorization", "Bearer mint"],
+              ],
+              body: bytes.subarray(1, -1),
+            },
+          });
+          try {
+            expect(result.response.status).toBe(200);
+            expect(await result.response.text()).toBe(wire);
+          } finally {
+            await result.release();
+          }
+        },
+      );
+      await fixture.close();
+      const requests = (await fixture.readEvents())
+        .flat()
+        .filter((event) => event.kind === "request");
+      expect(requests).toHaveLength(1);
+      const [request] = requests;
+      expect(JSON.parse(String(request?.headersJson))).toMatchObject({
+        authorization: "[REDACTED]",
+      });
+      expect(request).toMatchObject({
+        method: "POST",
+        path: "/responses",
+        contentType: "application/json",
+        dataText: expected,
+        dataBlobId: expect.any(String),
+      });
+      const reader = createDebugProxyCaptureReaderAsync({
+        env: { ...process.env, OPENCLAW_STATE_DIR: fixture.roots[1] },
+      });
+      expect(await reader.readBlob(String(request?.dataBlobId))).toBe(expected);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it("records an active transport rejection once through the global owner", async () => {
     const fixture = await captureRoots();
     const arrived = createDeferredCore<ServerResponse>();
     const controller = new AbortController();
     const secret = "fixture-transport-secret";
     registerSecretValueForRedaction(secret);
-    const reason = new Error(`caller abort ${secret}`);
+    const reason = new Error(`caller abort ${secret}: local-mint`);
     try {
       await withServer(
         (request, response) => {
@@ -201,7 +261,8 @@ describe("guarded capture ownership", () => {
         },
         async (baseUrl) => {
           const operation = fetchWithSsrFGuard({
-            url: `${baseUrl}/rejection`,
+            url: `${baseUrl}/rejection/mint`,
+            init: { headers: { Cookie: "route=mint; region=west" } },
             pinDns: false,
             policy: { allowPrivateNetwork: true },
             signal: controller.signal,
@@ -226,8 +287,8 @@ describe("guarded capture ownership", () => {
         kind: "error",
         direction: "local",
         method: "GET",
-        path: "/rejection",
-        errorText: "caller abort [REDACTED]",
+        path: "/rejection/***",
+        errorText: "caller abort [REDACTED]: local-***",
       });
       expect(event.status).toBeNull();
       expect(JSON.parse(String(event.metaJson))).toMatchObject({

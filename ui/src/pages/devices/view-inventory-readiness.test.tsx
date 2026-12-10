@@ -20,34 +20,9 @@ it("keeps preloaded rows out of the temporary readiness fallback", async () => {
     return <DeviceInventory {...props} inventoryRead={read} />;
   });
   flush();
-  expect(container.querySelector(".device-entry__menu-trigger")).toBeNull();
+  expect(container.querySelector(".device-entry")).toBeNull();
   completion.resolve();
   await waitForSolid(() => expect(container.textContent).toContain("Office Mac"));
-});
-
-it("shows an empty inventory refresh as one skeleton after initial readiness", async () => {
-  const props = createDevicesViewProps({ nodes: [], devicesList: { paired: [], pending: [] } });
-  let hold = (_completion: Promise<void>) => {};
-  const { container } = mountSolid(() => {
-    const [completion, setCompletion] = createSignal(Promise.resolve());
-    hold = (value) => {
-      void setCompletion(value);
-    };
-    const read = createMemo(() => completion());
-    return <DeviceInventory {...props} inventoryRead={read} />;
-  });
-  await waitForSolid(() =>
-    expect(container.querySelector(".settings-loading-skeleton")).toBeNull(),
-  );
-  const completion = createDeferred();
-  hold(completion.promise);
-  await waitForSolid(() =>
-    expect(container.querySelectorAll(".settings-loading-skeleton")).toHaveLength(1),
-  );
-  completion.resolve();
-  await waitForSolid(() =>
-    expect(container.querySelector(".settings-loading-skeleton")).toBeNull(),
-  );
 });
 
 it("retains inventory content while retrying a failed read", async () => {

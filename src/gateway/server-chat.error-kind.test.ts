@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { resolveChatErrorKindFromError } from "./server-chat.js";
+import { resolveChatErrorKindFromError } from "./server-chat-error-kind.js";
 
 it.each([
   ["fetch failed", new Error("fetch failed"), "timeout"],

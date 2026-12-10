@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { wrapRunWithTestPreparedAdmission } from "../admitted-run-context.test-support.js";
 import {
@@ -13,12 +13,21 @@ import {
 } from "../agent-bundle-mcp-manager.test-support.js";
 import { SESSION_MCP_RUNTIME_MANAGER_KEY } from "../agent-bundle-mcp-runtime-shared.js";
 import { transformCliResultText } from "../cli-output-results.js";
+import {
+  claudeBlockStart,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+  createClaudeParser,
+  joinJsonlFrames,
+} from "../cli-output.test-helpers.js";
 import { isCliBindingFlushed, runCliAgent } from "../cli-runner.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { applyCliSessionBindingResult, getCliSessionBinding } from "../cli-session.js";
 import * as cliTranscript from "../command/attempt-execution.helpers.js";
 import { resolveDiagnosticModelResponse } from "../diagnostic-model-response.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
+import { hasModelFallbackStop, resolveModelFallbackError } from "../failover-error.js";
 import {
   buildBlockedCliRunResult,
   buildCliDeliveredFailure,
@@ -114,9 +123,7 @@ function mcpFixture(sessionId: string) {
 }
 
 function expectOutcome(promise: Promise<unknown>, expected: unknown, rejected: boolean) {
-  return rejected
-    ? expect(promise).rejects.toBe(expected)
-    : expect(promise).resolves.toBe(expected);
+  return expect(promise)[rejected ? "rejects" : "resolves"].toBe(expected);
 }
 
 vi.mock("../../plugins/hook-runner-global.js", () => ({
@@ -279,6 +286,19 @@ it("preserves an accepted completion-message child over a hidden CLI acknowledge
   expect(result.acceptedSessionSpawns).toEqual(acceptedSessionSpawns);
 });
 
+it("hands a tool's sign-in button to the CLI run result for the reply", () => {
+  const latestMcpConnectAction = {
+    serverName: "linear",
+    authorizationUrl: "https://auth.example.test/authorize?state=fixture-state",
+  };
+  const result = testRunResult({
+    context: replyContext("result-required"),
+    output: { text: "Tap Connect to sign in.", latestMcpConnectAction },
+  });
+
+  expect(result.latestMcpConnectAction).toEqual(latestMcpConnectAction);
+});
+
 it.each([
   ["blocked", "s1", "previous-native-session"],
   ["no-native-id", "s1", "previous-native-session"],
@@ -389,6 +409,93 @@ it.each([false, true])("rejects undefined after cleanup failure=%s", async (clea
   expect(cleanup).toHaveBeenCalledOnce();
 });
 
+it.each(["execution", "authority", "undefined", "optional"] as const)(
+  "preserves required backend cleanup failure through %s settlement",
+  async (stage) => {
+    const context = buildPreparedCliRunContext();
+    const original =
+      stage === "undefined" ? undefined : Object.freeze(new Error(`${stage} failed`));
+    const cleanup = new Error("backend cleanup failed");
+    const entered = createDeferred();
+    const held = createDeferred();
+    const release = async () => {
+      entered.resolve();
+      await held.promise;
+    };
+    if (stage === "optional") {
+      context.params.cleanupCliLiveSessionOnRunEnd = true;
+      context.preparedBackend.closeLiveSession = release;
+    } else {
+      context.preparedBackend.cleanup = release;
+    }
+    if (stage === "authority") {
+      context.params.assertCurrent = () => {
+        // oxlint-disable-next-line typescript/only-throw-error -- Keep the original JavaScript failure value at the authority boundary.
+        throw original;
+      };
+    }
+    let finished = false;
+    const settled = settlePreparedCliRun({
+      context,
+      run:
+        stage !== "authority"
+          ? async () => {
+              // oxlint-disable-next-line typescript/only-throw-error -- Exercise primitive rejection without changing the initiating failure value.
+              throw original;
+            }
+          : async () => ({ payloads: [{ text: "pending" }], meta: { durationMs: 1 } }),
+    }).finally(() => {
+      finished = true;
+    });
+    const failure = settled.catch((error: unknown) => error);
+    try {
+      await awaitGateBeforeSettlement(entered.promise, settled, "backend cleanup was skipped");
+      expect(finished).toBe(false);
+      held.reject(cleanup);
+      const error = await failure;
+      if (original) {
+        expect(error).toBe(original);
+      } else {
+        expect(error).toEqual(new Error("undefined"));
+      }
+      expect(hasModelFallbackStop(error)).toBe(stage !== "optional");
+      if (stage !== "optional") {
+        expect(resolveModelFallbackError(error)).toEqual({ kind: "terminal", error });
+      }
+    } finally {
+      held.resolve();
+      await failure;
+    }
+  },
+);
+
+it("refuses replacement after required one-shot backend cleanup exceeds the reporting budget", async () => {
+  vi.useFakeTimers();
+  const held = createDeferred();
+  const entered = createDeferred();
+  const context = buildPreparedCliRunContext();
+  context.params.oneShotCliRun = true;
+  context.preparedBackend.cleanup = async () => {
+    entered.resolve();
+    await held.promise;
+  };
+  const settled = settlePreparedCliRun({ context, run: async () => ({ meta: { durationMs: 1 } }) });
+  const failure = settled.catch((error: unknown) => error);
+  try {
+    await awaitGateBeforeSettlement(entered.promise, settled, "backend cleanup was skipped");
+    await vi.advanceTimersByTimeAsync(10_001);
+    const error = await failure;
+    expect(hasModelFallbackStop(error)).toBe(true);
+    expect(error).toMatchObject({
+      message: expect.stringContaining("resource replacement refused"),
+    });
+  } finally {
+    held.resolve();
+    await settled.catch(() => {});
+    vi.useRealTimers();
+  }
+});
+
 it.each(["progress", "ambiguous", "final"] as const)(
   "requires final source delivery to preserve a %s message through cleanup failure",
   async (delivery) => {
@@ -418,6 +525,7 @@ it.each(["Done", ""])("captures only the final CLI result %j after narration", (
   const output = transformCliResultText({ text, textParts, rawFinalText });
   const result = testRunResult({ output });
   expect(result.meta.finalAssistantRawText).toBe(text);
+  expect(result.meta.finalAssistantVisibleText).toBe(rawFinalText || undefined);
   expect(resolveDiagnosticModelResponse(result)).toBe(rawFinalText || undefined);
 });
 
@@ -450,6 +558,97 @@ it("preserves completed result boundaries for independent final delivery", async
       assistantMessageIndex,
     });
   }
+});
+
+it.each([
+  {
+    name: "a later NO_REPLY result keeps the completed answers",
+    output: {
+      text: "First answer.\nSecond answer.\nNO_REPLY",
+      textParts: ["First answer.", "Second answer.", "NO_REPLY"],
+      answerTextParts: [0, 1],
+      rawFinalText: "NO_REPLY",
+    },
+    delivered: [
+      ["First answer.", 0],
+      ["Second answer.", 1],
+    ],
+  },
+  {
+    name: "kept answers drop their own silent markers and keep their block index",
+    output: {
+      text: "NO_REPLY\nFirst answer.\nNO_REPLY\nSecond answer.\nNO_REPLY",
+      textParts: ["NO_REPLY\nFirst answer.", "NO_REPLY", "Second answer.", "NO_REPLY"],
+      answerTextParts: [0, 2],
+      rawFinalText: "NO_REPLY",
+    },
+    delivered: [
+      ["First answer.", 0],
+      ["Second answer.", 2],
+    ],
+  },
+  {
+    name: "a required turn's progress send does not replace the kept answer",
+    expectation: "required" as const,
+    output: {
+      text: "Build green.\nNO_REPLY",
+      textParts: ["Build green.", "NO_REPLY"],
+      answerTextParts: [0],
+      rawFinalText: "NO_REPLY",
+      didSendViaMessagingTool: true,
+      didDeliverSourceReplyViaMessageTool: true,
+      messagingToolSourceReplyPayloads: [{ text: "Build started.", sourceReplyFinal: false }],
+    },
+    delivered: [["Build green.", 0]],
+  },
+  {
+    name: "narration in the NO_REPLY result stays silent",
+    output: { text: "Checking now\nNO_REPLY", rawFinalText: "NO_REPLY" },
+    delivered: [],
+  },
+])("$name", async ({ expectation, output, delivered }) => {
+  const result = testRunResult({ context: replyContext(expectation), output });
+  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  expect(
+    (result.payloads ?? []).map((payload) => [
+      payload.text,
+      getReplyPayloadMetadata(payload)?.assistantMessageIndex,
+    ]),
+  ).toEqual(delivered);
+  expect(result.meta.terminalReply?.disposition).toBe(delivered.length ? "visible" : "silent");
+});
+
+it.each([
+  ["a silent held result", ["NO_REPLY"], "NO_REPLY"],
+  ["an empty held result", ["NO_REPLY"], ""],
+  ["a held result without a final message", [], ""],
+])("keeps only the answer when narration ends in %s", (_name, finalMessage, heldResult) => {
+  const held = { type: "result", subtype: "success", openclaw_interim_result: true };
+  const message = (text: string, ...blocks: unknown[]) => [
+    claudeMessageStart(),
+    claudeTextDelta(text),
+    ...blocks,
+    claudeMessageStop(),
+  ];
+  const parser = createClaudeParser();
+  parser.push(
+    joinJsonlFrames(
+      ...message("Answer."),
+      { ...held, result: "Answer." },
+      ...message(
+        "Checking now.",
+        claudeBlockStart({ type: "tool_use", id: "t1", name: "Read" }, 1),
+      ),
+      ...finalMessage.flatMap((text) => message(text)),
+      { ...held, result: heldResult },
+      ...message("NO_REPLY"),
+      { type: "result", subtype: "success", result: "NO_REPLY" },
+      "",
+    ),
+  );
+  parser.finish();
+  const result = testRunResult({ context: replyContext(), output: parser.getOutput()! });
+  expect(result.payloads?.map((payload) => payload.text)).toEqual(["Answer."]);
 });
 
 it.each([false, true])("joins preparation cleanup with revoked authority %s", async (revoked) => {

@@ -7,7 +7,7 @@ const restoreMocks: Array<() => void> = [];
 
 export function setRemoteModelCatalogOverlaySourcesForTest(sources?: {
   bundledGeneratedAt?: typeof bundledCatalog.bundledCatalogGeneratedAt;
-  readStoredCatalog?: typeof remoteStore.readRemoteModelCatalog;
+  readStoredCatalog?: () => Awaited<ReturnType<typeof remoteStore.readRemoteModelCatalogAsync>>;
 }): void {
   setEnvironmentData("openclaw.remoteModelCatalogStartupSnapshot", undefined);
   for (const restore of restoreMocks.splice(0)) {

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import * as packageDistImports from "../../../scripts/lib/package-dist-imports.mjs";
 import { collectPackageDistInventory } from "../../infra/package-dist-inventory.js";
@@ -53,16 +53,24 @@ describe("node bootstrap distribution", () => {
     const contents = randomBytes(2 * 1024 * 1024);
     await fs.writeFile(path.join(packageRoot, "dist/runtime.wasm"), contents);
     let largestWrite = 0;
-    // oxlint-disable-next-line typescript/unbound-method -- The spy calls this with the original entry receiver.
-    const writeEntry = tar.ReadEntry.prototype.write;
-    using writes = vi.spyOn(tar.ReadEntry.prototype, "write").mockImplementation(function (
-      this: tar.ReadEntry,
-      chunk,
+    // oxlint-disable-next-line typescript/unbound-method -- The spy calls this with the original pack receiver.
+    const add = tar.Pack.prototype.add;
+    using writes = vi.spyOn(tar.Pack.prototype, "add").mockImplementation(function (
+      this: tar.Pack,
+      item,
     ) {
-      if (this.path === "package/dist/runtime.wasm") {
-        largestWrite = Math.max(largestWrite, chunk.byteLength);
+      if (item instanceof tar.WriteEntry && item.path === "package/dist/runtime.wasm") {
+        const body = item.body;
+        if (body && Symbol.asyncIterator in body) {
+          item.body = (async function* () {
+            for await (const chunk of body) {
+              largestWrite = Math.max(largestWrite, chunk.byteLength);
+              yield chunk;
+            }
+          })();
+        }
       }
-      return writeEntry.call(this, chunk);
+      return add.call(this, item);
     });
     const artifact = await provider.prepare();
     writes.mockRestore();
@@ -433,6 +441,11 @@ describe("node bootstrap distribution", () => {
     { name: "public plugin ownership", extensions: ["remote-runtime"], entry: "ownership" },
     { name: "a current root import", extensions: ["qa-lab"], entry: "root" },
     { name: "a current root createRequire", extensions: ["qa-lab"], entry: "require" },
+    {
+      name: "an optional literal-template loader",
+      extensions: ["qa-lab"],
+      entry: "optional-require",
+    },
     { name: "a transitive current root import", extensions: ["qa-lab"], entry: "transitive" },
     { name: "the CLI launcher", extensions: ["qa-lab"], entry: "launcher" },
     { name: "a declared install script", extensions: ["qa-lab"], entry: "install" },
@@ -458,13 +471,15 @@ describe("node bootstrap distribution", () => {
         ? ""
         : entry === "require"
           ? 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load("./opaque-A1b2C3.mjs");\n'
-          : entry === "transitive"
-            ? 'import "./bridge.js";\n'
-            : entry === "launcher"
-              ? 'await import(new URL("./dist/opaque-A1b2C3.mjs", import.meta.url));\n'
-              : entry === "install"
-                ? 'await import(new URL("../dist/opaque-A1b2C3.mjs", import.meta.url));\n'
-                : 'import "./opaque-A1b2C3.mjs";\n';
+          : entry === "optional-require"
+            ? 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load?.(`./opaque-A1b2C3.mjs`);\n'
+            : entry === "transitive"
+              ? 'import "./bridge.js";\n'
+              : entry === "launcher"
+                ? 'await import(new URL("./dist/opaque-A1b2C3.mjs", import.meta.url));\n'
+                : entry === "install"
+                  ? 'await import(new URL("../dist/opaque-A1b2C3.mjs", import.meta.url));\n'
+                  : 'import "./opaque-A1b2C3.mjs";\n';
     await write(packageRoot, importer, importSource + original);
     if (entry === "transitive") {
       await write(packageRoot, "dist/bridge.js", 'import "./opaque-A1b2C3.mjs";\n');
@@ -478,6 +493,16 @@ describe("node bootstrap distribution", () => {
     for (const [file, chunk] of Object.entries(chunks)) {
       await expectFiles(target, { [`dist/${file}`]: chunk.source });
     }
+  });
+
+  it("does not treat ordinary literal path arguments as required imports", async () => {
+    const { packageRoot, provider } = await fixture();
+    await writeOwnedChunks(packageRoot, {
+      "opaque-A1b2C3.mjs": { source: "export {};\n", extensions: ["qa-lab"] },
+    });
+    const entry = await readText(packageRoot, "dist/entry.js");
+    await write(packageRoot, "dist/entry.js", `String("./absent-user-directory");\n${entry}`);
+    await expect(provider.prepare()).resolves.toMatchObject({ buildId });
   });
 
   it.each([
@@ -626,7 +651,7 @@ describe("node bootstrap distribution", () => {
   );
 
   it("rejects source/built plugin dependency drift and nonexact native pins", async () => {
-    const { packageRoot, provider, pluginPackage } = await fixture();
+    const { packageRoot, provider, pluginPackage } = await fixture("package");
     const changed = { ...pluginPackage, dependencies: { "native-runtime": "^1.3.0" } };
     await write(packageRoot, "extensions/remote-runtime/package.json", changed);
     await expect(provider.prepare()).rejects.toThrow("does not match source metadata");

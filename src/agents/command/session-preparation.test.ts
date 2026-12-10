@@ -13,7 +13,9 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveVisibleActiveSessionRunState } from "../../gateway/server-methods/session-active-runs.js";
 import { registerAgentRunCapacityWait } from "../../infra/agent-run-capacity-wait.js";
 import {
+  claimAgentRunContext,
   clearAgentRunContext,
+  getAgentRunContext,
   getAgentRunLifecycleGeneration,
 } from "../../infra/agent-run-registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -179,12 +181,50 @@ it.each([
 );
 
 it.each([
-  { internal: false, coordination: false },
-  { internal: true, coordination: false },
-  { internal: false, coordination: true },
-])(
-  "projects command startup and capacity waits (internal=$internal, coordination=$coordination)",
-  async ({ internal, coordination }) => {
+  { opts: { verboseOnce: "off" }, verboseOverride: undefined, saved: "full" },
+  { opts: {}, verboseOverride: "off" as const, saved: "off" },
+])("runs at verbose off and saves $saved for $opts", async ({ opts, verboseOverride, saved }) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:shared-voice";
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      storePath: path.join(state.sessionsDir(), "sessions.json"),
+    };
+    const initial = (await replaceSessionEntry(scope, {
+      sessionId: "shared-session",
+      updatedAt: 1,
+      verboseLevel: "full",
+    }))!;
+
+    const prepared = await prepare({
+      opts: { message: "hello", ...opts },
+      sessionEntry: initial,
+      sessionStore: { [sessionKey]: initial },
+      sessionKey,
+      sessionId: initial.sessionId,
+      storePath: scope.storePath,
+      executionWorkspaceDir: state.workspaceDir,
+      suppressVisibleSessionEffects: false,
+      sessionStateActor: { actorType: "human" },
+      verboseOverride,
+      persistedVerbose: "full",
+    });
+
+    expect(prepared.resolvedVerboseLevel).toBe("off");
+    expect(getAgentRunContext(preparedRunId)?.verboseLevel).toBe("off");
+    expect(loadSessionEntry({ ...scope, readConsistency: "latest" })?.verboseLevel).toBe(saved);
+  });
+});
+
+it.each([
+  { internal: false, intake: "public" },
+  { internal: true, intake: "public" },
+  { internal: false, intake: "coordination" },
+  { internal: false, intake: "private" },
+] as const)(
+  "projects command startup and capacity waits (internal=$internal, intake=$intake)",
+  async ({ internal, intake }) => {
     const sessionKey = "agent:main:command-activity";
     const sessionId = "command-activity-session";
     const lifecycleGeneration = getAgentRunLifecycleGeneration();
@@ -199,15 +239,37 @@ it.each([
 
     let releaseWait: (() => void) | undefined;
     try {
+      if (intake === "private") {
+        // Gateway admission registers private completion intake hidden before the command runs.
+        claimAgentRunContext(preparedRunId, {
+          sessionKey,
+          agentId: "main",
+          isControlUiVisible: false,
+          sessionEventDelivery: false,
+          projectSessionMessages: false,
+          projectSessionActive: false,
+          lifecycleGeneration,
+        });
+      }
       await prepare({
         opts: {
           message: "hello",
-          ...(coordination
+          ...(intake === "coordination"
             ? {
                 inputProvenance: {
                   kind: "inter_session" as const,
                   sourceTool: "sessions_send",
                   sourceRole: "subagent" as const,
+                },
+              }
+            : {}),
+          ...(intake === "private"
+            ? {
+                privateCompletion: true as const,
+                inputProvenance: {
+                  kind: "inter_session" as const,
+                  sourceTool: "subagent_announce",
+                  sourceSessionKey: "agent:main:subagent:child",
                 },
               }
             : {}),
@@ -218,8 +280,9 @@ it.each([
         suppressVisibleSessionEffects: internal,
         sessionStateActor: { actorType: "human" },
       });
-      const hidden = internal || coordination;
+      const hidden = internal || intake !== "public";
       const active = hidden ? { active: false, runIds: [] } : { active: true };
+      expect(getAgentRunContext(preparedRunId)?.isControlUiVisible).toBe(!hidden);
       expect(state()).toEqual(active);
       releaseWait = registerAgentRunCapacityWait(preparedRunId, lifecycleGeneration);
       expect(state()).toEqual(hidden ? active : { active: true, status: "queued" });
@@ -236,7 +299,6 @@ it.each([
 it.each([
   ["subagent_settle", "persistent"],
   ["sessions_send", "persistent"],
-  ["sessions_send", "turn"],
   ["subagent_announce", "turn"],
   ["sessions_send", "span"],
 ])("keeps %s instructions in their %s scope", async (sourceTool, placement) => {
@@ -249,7 +311,6 @@ it.each([
         extraSystemPrompt: prompt,
         inputProvenance: { kind: "inter_session", sourceTool },
         runContext: { messageChannel: "webchat" },
-        replyExpectation: completion && sourceTool === "sessions_send" ? "optional" : undefined,
         privateCompletion: completion && sourceTool === "subagent_announce" ? true : undefined,
         extraSystemPromptTurnContext:
           placement === "span" ? { start: 0, text: "Turn instructions." } : undefined,
@@ -283,7 +344,7 @@ it.each([
   async (channel, chatType, privateCompletion, returned) => {
     const sessionKey = "agent:main:conversation";
     const shared = chatType === "channel";
-    const sourceTool = returned ? "sessions_send" : "subagent_settle";
+    const sourceTool = returned ? "subagent_announce" : "subagent_settle";
     const guidance = returned ? "Consume this returned result once." : undefined;
     const ctx: TemplateContext = {
       Provider: channel,
@@ -338,11 +399,7 @@ it.each([
   },
 );
 
-it.each([
-  { deliver: true, replyAccountId: "rich", markup: "markdown_telegram_rich" },
-  { deliver: true, replyAccountId: "plain", markup: "markdown" },
-  { deliver: false, replyAccountId: undefined, markup: undefined },
-])("uses the delivering account's format once ($deliver, $replyAccountId)", async (testCase) => {
+function registerTelegramFormatPlugin() {
   setActivePluginRegistry(
     createTestRegistry([
       {
@@ -363,6 +420,25 @@ it.each([
       },
     ]),
   );
+}
+
+const telegramConversation: SessionEntry = {
+  sessionId: "conversation-id",
+  updatedAt: 1,
+  chatType: "direct",
+  delivery: normalizeSessionDeliveryState({
+    context: { channel: "telegram", to: "1222", accountId: "rich" },
+    origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
+  }),
+};
+
+it.each([
+  { deliver: true, replyAccountId: "rich", markup: "markdown_telegram_rich" },
+  { deliver: true, replyAccountId: "plain", markup: "markdown" },
+  // A private completion keeps the stored conversation's format, like the session's own turns.
+  { deliver: false, replyAccountId: undefined, markup: "markdown_telegram_rich" },
+])("uses the delivering account's format once ($deliver, $replyAccountId)", async (testCase) => {
+  registerTelegramFormatPlugin();
   const ctx: TemplateContext = {
     Provider: "telegram",
     Surface: "telegram",
@@ -380,23 +456,13 @@ it.each([
       runContext: { messageChannel: "telegram", currentChannelId: "1222", accountId: "rich" },
     },
     sessionKey: "agent:main:telegram:direct:1222",
-    sessionEntry: {
-      sessionId: "conversation-id",
-      updatedAt: 1,
-      chatType: "direct",
-      delivery: normalizeSessionDeliveryState({
-        context: { channel: "telegram", to: "1222", accountId: "rich" },
-        origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
-      }),
-    },
+    sessionEntry: telegramConversation,
   });
   const prompt = prepared.extraSystemPrompt ?? "";
   expect(prompt).toContain('"account_id": "rich"');
-  expect(prompt.split("### Delivery Format")).toHaveLength(testCase.deliver ? 2 : 1);
-  if (testCase.markup) {
-    expect(prompt).toContain(`"text_markup": "${testCase.markup}"`);
-  }
-  if (testCase.replyAccountId === "rich") {
+  expect(prompt.split("### Delivery Format")).toHaveLength(2);
+  expect(prompt).toContain(`"text_markup": "${testCase.markup}"`);
+  if (testCase.markup === "markdown_telegram_rich") {
     expect(prompt).toBe(
       [
         buildInboundMetaSystemPrompt(ctx, {}),
@@ -404,4 +470,27 @@ it.each([
       ].join("\n\n"),
     );
   }
+});
+
+it("describes the session's conversation on internal-channel peer turns", async () => {
+  registerTelegramFormatPlugin();
+  const turn = (opts: Omit<Prepare["opts"], "message">) =>
+    prepare({
+      opts: { message: "Peer message.", ...opts },
+      sessionKey: "agent:main:telegram:direct:1222",
+      sessionEntry: telegramConversation,
+    }).then((prepared) => prepared.opts.extraSystemPrompt);
+  const delivering = await turn({
+    deliver: true,
+    inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+    runContext: { messageChannel: "telegram", currentChannelId: "1222", accountId: "rich" },
+  });
+  // sessions_send runs on the internal channel; its prompt still names the stored chat.
+  const peer = await turn({
+    channel: "webchat",
+    inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+  });
+
+  expect(delivering).toContain("### Delivery Format");
+  expect(peer).toBe(delivering);
 });

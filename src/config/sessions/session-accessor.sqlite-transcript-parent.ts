@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
+import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import {
   jsonObjectFieldsForScan,
   jsonScannedValue,
@@ -21,6 +22,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { selectActiveTranscriptEventRows } from "./session-accessor.sqlite-projection-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { selectTranscriptAppendParentIdentity } from "./session-accessor.sqlite-transcript-state.queries.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { projectTranscriptNavigationSql } from "./session-model-context-projection.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
@@ -156,7 +158,7 @@ export function canRebasePreparedAssistantInTransaction(
             message: {
               role: true,
               excludeFromContext: true,
-              __openclaw: { contextFreeCommand: true },
+              __openclaw: { contextFreeCommand: true, humanAddressed: true },
               provenance: { kind: true, sourceChannel: true },
             },
           }).as("message_json"),
@@ -181,9 +183,11 @@ export function canRebasePreparedAssistantInTransaction(
       "provenance",
     ]).first;
     const internal = fields.get("__openclaw");
-    const command = scanJsonObjectFields(internal?.kind === "object" ? internal.text : "{}", [
-      "contextFreeCommand",
-    ]).first.get("contextFreeCommand");
+    const internalFields = scanJsonObjectFields(
+      internal?.kind === "object" ? internal.text : "{}",
+      ["contextFreeCommand", "humanAddressed"],
+    ).first;
+    const command = internalFields.get("contextFreeCommand");
     const provenance = fields.get("provenance");
     const source = scanJsonObjectFields(provenance?.kind === "object" ? provenance.text : "{}", [
       "kind",
@@ -201,6 +205,8 @@ export function canRebasePreparedAssistantInTransaction(
         readJsonPredicateScalar(command) === true
           ? 1
           : 0,
+      human_addressed:
+        readJsonPredicateScalar(internalFields.get("humanAddressed")) === true ? 1 : 0,
       provenance_kind: jsonScannedValue(source.get("kind")),
       provenance_source_channel: jsonScannedValue(source.get("sourceChannel")),
     };
@@ -234,6 +240,14 @@ export function resolveTranscriptEventAppendParent(
     appendIntent: "active-branch",
     parentId,
   });
+  const placement = readBackgroundResultPlacement(event);
+  if (placement) {
+    return {
+      ...event,
+      parentId: effectiveParentId,
+      data: { ...placement, afterEntryId: effectiveParentId },
+    };
+  }
   return effectiveParentId === parentId ? event : { ...event, parentId: effectiveParentId };
 }
 
@@ -241,10 +255,10 @@ export function resolveTranscriptMessageAppendParent<TMessage>(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
   options: Pick<TranscriptMessageAppendOptions<TMessage>, "appendIntent" | "parentId">,
+  prepared?: TranscriptAppendParentPreparation,
 ): string | null {
-  const tailId = readActiveTranscriptAppendParentId(database, sessionId);
   return resolveTranscriptAppendParent({
-    tailId,
+    readTailId: () => readActiveTranscriptAppendParentId(database, sessionId, prepared),
     parentId: options.parentId,
     appendIntent: options.appendIntent,
     isAncestor: (leafId, candidateId) =>
@@ -252,16 +266,31 @@ export function resolveTranscriptMessageAppendParent<TMessage>(
   });
 }
 
+export type TranscriptAppendParentPreparation = {
+  latest:
+    | Awaited<
+        ReturnType<ReturnType<typeof selectTranscriptAppendParentIdentity>["execute"]>
+      >[number]
+    | null;
+};
+
 /** Checks the durable tree directly when the materialized active-path projection is dirty. */
 export function isTranscriptEntryOnActivePathInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
   entryId: string,
 ): boolean {
-  const tree = scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId));
-  return selectSessionTranscriptTreePathNodes(tree, tree.leafId).some(
+  return readActiveTranscriptPathInTransaction(database, sessionId).some(
     (node) => node.id === entryId,
   );
+}
+
+export function readActiveTranscriptPathInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+) {
+  const tree = scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId));
+  return selectSessionTranscriptTreePathNodes(tree, tree.leafId);
 }
 
 function transcriptEntryIsAncestor(
@@ -402,6 +431,7 @@ export function readTranscriptVisibleTailEntryIdInTransaction(
 function readActiveTranscriptAppendParentId(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
+  prepared?: TranscriptAppendParentPreparation,
 ): string | null {
   const actor = readSessionActorTransactionState(database, { sessionId });
   if (actor?.transcript.complete) {
@@ -414,24 +444,12 @@ function readActiveTranscriptAppendParentId(
     actor?.transcript.navigation.findLast((event) => event.seq === retainedIdentity.seq);
   const latest = retainedNavigation
     ? undefined
-    : executeSqliteQueryTakeFirstSync(
-        database.db,
-        db
-          .selectFrom("transcript_event_identities as ti")
-          .innerJoin("transcript_events as te", (join) =>
-            join.onRef("te.session_id", "=", "ti.session_id").onRef("te.seq", "=", "ti.seq"),
-          )
-          .select([
-            "ti.event_type",
-            projectTranscriptNavigationSql(
-              database.db,
-              transcriptEventNavigationSql(database.db, "te"),
-            ).as("event_json"),
-          ])
-          .where("ti.session_id", "=", sessionId)
-          .orderBy("ti.seq", "desc")
-          .limit(1),
-      );
+    : prepared && !actor
+      ? prepared.latest
+      : executeSqliteQueryTakeFirstSync(
+          database.db,
+          selectTranscriptAppendParentIdentity(database, sessionId),
+        );
   const resolveFromNavigation = () =>
     scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId)).appendParentId;
   if (!retainedNavigation && !latest) {
@@ -500,13 +518,16 @@ function readActiveTranscriptAppendParentId(
   return resolveFromNavigation();
 }
 
-function readTranscriptNavigationEvents(
+export function readTranscriptNavigationEvents(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
+  throughSeq?: number,
 ): unknown[] {
   const actor = readSessionActorTransactionState(database, { sessionId });
   if (actor?.transcript.complete) {
-    return structuredClone(actor.transcript.navigation);
+    const rows = actor.transcript.navigation;
+    const end = throughSeq === undefined ? -1 : rows.findIndex((row) => row.seq > throughSeq);
+    return structuredClone(end === -1 ? rows : rows.slice(0, end));
   }
   const db = getSessionKysely(database.db);
   return Array.from(
@@ -520,6 +541,7 @@ function readTranscriptNavigationEvents(
           ),
         )
         .where("session_id", "=", sessionId)
+        .$if(throughSeq !== undefined, (query) => query.where("seq", "<=", throughSeq!))
         .orderBy("seq", "asc"),
     ),
     (row) => JSON.parse(row.event_json) as unknown,

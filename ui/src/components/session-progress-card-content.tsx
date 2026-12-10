@@ -1,4 +1,5 @@
 import type { ProgressCard, ProgressCardStep, SessionRunStatus } from "@openclaw/gateway-protocol";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { createMemo, For, Show, useContext, type Accessor } from "solid-js";
 import { formatUiExternalText } from "../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
@@ -163,20 +164,20 @@ export function ProgressRuntime(props: {
       ? (["running", "queued", "waiting", "failed", "stopped"] as const).flatMap((state) =>
           runtime.children?.[state]
             ? [
-                t(`sessionProgressCard.runtime.${state}`, {
-                  count: String(runtime.children[state]),
-                }),
+                state === "waiting" && runtime.waitingOn
+                  ? t("sessionProgressCard.runtime.waitingOn", { names: runtime.waitingOn })
+                  : t(`sessionProgressCard.runtime.${state}`, {
+                      count: String(runtime.children[state]),
+                    }),
               ]
             : [],
         )
       : [];
     if (parts.length) {
-      return [
-        props.terminalOutcome ? t(`sessionProgressCard.outcome.${props.terminalOutcome}`) : "",
-        t("sessionProgressCard.runtime.children", { activity: parts.join(" · ") }),
-      ]
-        .filter(Boolean)
-        .join(" · ");
+      if (props.terminalOutcome) {
+        parts.unshift(t(`sessionProgressCard.outcome.${props.terminalOutcome}`));
+      }
+      return parts.join(" · ");
     }
     if (runtime.hasActiveSubagentRun) {
       return t("sessionProgressCard.runtime.delegated");
@@ -196,13 +197,16 @@ export function ProgressRuntime(props: {
   const detail = () =>
     unavailable()
       ? ""
-      : formatUiExternalText(
-          props.terminalOutcome === "failed"
-            ? props.runtime?.lastRunError
-            : props.runtime?.children?.failed
-              ? props.runtime.childError
-              : undefined,
-        ).slice(0, 240);
+      : truncateUtf16Safe(
+          formatUiExternalText(
+            props.terminalOutcome === "failed"
+              ? props.runtime?.lastRunError
+              : props.runtime?.children?.failed
+                ? props.runtime.childError
+                : undefined,
+          ),
+          240,
+        );
   return (
     <Show when={props.runtime}>
       <span

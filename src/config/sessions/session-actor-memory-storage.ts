@@ -1,6 +1,9 @@
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { validateWorkspaceFilesystemEvidence } from "../../agents/workspace-state-guard.js";
 import { BoardValidationError } from "../../boards/board-layout.js";
 import { parseAgentSessionKey, toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { emitMaintenanceWorktreeArchive } from "../../sessions/session-lifecycle-events.js";
 import { SessionGoalOperationError } from "./goals-operations.types.js";
 import type {
   SessionActor,
@@ -46,6 +49,7 @@ import {
   SessionEntryLifecycleUpsertConflictError,
 } from "./session-mutation-conflict-error.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
+import { prepareSessionStoreCandidatesInWorker } from "./session-transcript-worker-resources.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   parseTranscriptAppendRefusal,
@@ -255,7 +259,21 @@ export function createSessionActorMemoryStorage(options: {
           });
           if (observer?.beforeCommit) {
             await observer.beforeCommit(structuredClone(committed));
-            // Companion I/O can outlive permission; check the original preimage at the effect.
+          }
+          if (authority.readCustody?.length) {
+            await prepareSessionStoreCandidatesInWorker({
+              validate: { readCustody: authority.readCustody, candidates: [], sources: [] },
+            });
+          }
+          for (const evidence of authority.workspaceEvidence ?? []) {
+            await validateWorkspaceFilesystemEvidence(evidence);
+          }
+          if (
+            observer?.beforeCommit ||
+            authority.readCustody?.length ||
+            authority.workspaceEvidence?.length
+          ) {
+            // Physical observation and companion I/O precede the final logical grant.
             reauthorize();
           }
           authority.assertCurrent();
@@ -291,6 +309,10 @@ export function createSessionActorMemoryStorage(options: {
               committed.changes,
             );
             observer?.committed?.(structuredClone(committed));
+            if (context.archivedWorktree) {
+              // The captured incognito sentinel is inside <state>/agents/<id>/agent/.
+              await emitMaintenanceWorktreeArchive(path.resolve(options.path, "../../../.."));
+            }
           } catch (error) {
             outcome.failure = errorFacts(error);
           }

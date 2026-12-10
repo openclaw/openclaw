@@ -1,6 +1,6 @@
 // Memory Core tests cover short-term recall recording of Conversation Summary
 // snippets: heading-inherited ordinary prose is kept, transcript wrappers are
-// still rejected (issue #161268).
+// still rejected.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it as baseIt, vi } from "vitest";

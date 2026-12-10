@@ -37,7 +37,6 @@ import { EXEC_NO_OUTPUT_PLACEHOLDER } from "../bash-tools.exec-output.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
-  OPENCLAW_RUNTIME_CONTEXT_NOTICE,
   stripInternalRuntimeContext,
 } from "../internal-runtime-context.js";
 
@@ -481,12 +480,7 @@ export function userFacingTextFilters(
         }
       : {
           transform: stripInternalRuntimeContext,
-          activationTokens: [
-            INTERNAL_RUNTIME_CONTEXT_BEGIN,
-            INTERNAL_RUNTIME_CONTEXT_END,
-            OPENCLAW_RUNTIME_CONTEXT_NOTICE,
-            RUNTIME_CONTEXT_HEADER,
-          ],
+          activationTokens: [...RUNTIME_CONTEXT_STREAM_DELIMITERS, "runtime-generated,"],
         },
     {
       transform: stripInboundMetadata,

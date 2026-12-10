@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { PluginsControlUiCatalog } from "../../../packages/gateway-protocol/src/schema/plugins.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -6,6 +6,8 @@ import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { createGatewayEvent } from "../app/gateway-store.test-support.ts";
+import { i18n } from "../i18n/lib/translate.ts";
+import { runControlUiPluginAction } from "./control-ui-actions.ts";
 import { controlUiPluginAssetUrls } from "./control-ui-assets.ts";
 import type { ControlUiPluginDistribution } from "./control-ui-distribution.ts";
 import { createControlUiPluginHost } from "./control-ui-host.ts";
@@ -135,6 +137,40 @@ it("completes an unavailable catalog without requests or diagnostics for a limit
   expect(runtime).toMatchObject({ registryStatus: "complete", errors: [], hasPlugins: false });
 });
 
+it("reactivates plugin views when the first recovery account becomes ready", async () => {
+  const client = {
+    ...clientFor(async (method) =>
+      method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
+    ),
+    recoveryScope: "account-a",
+    recoveryScopeReady: false,
+  };
+  const context = connectedContext(client);
+  let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
+  context.gateway.subscribe = (listener) => {
+    onConnection = listener;
+    return () => {};
+  };
+  initializeWith((host) => {
+    host.ui.registerNavigation(navigation());
+  });
+  const runtime = runtimeFor(context);
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  const first = runtime.registrations("navigation")[0]!;
+  expect(first.host.recoveryStorage).toBeNull();
+
+  client.recoveryScopeReady = true;
+  onConnection(context.gateway.snapshot);
+  expect(first.signal.aborted).toBe(true);
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  const second = runtime.registrations("navigation")[0]!;
+  expect(second.signal.aborted).toBe(false);
+  expect(second.host.recoveryStorage?.version).toBe(1);
+  onConnection(context.gateway.snapshot);
+  expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
+});
+
 it("dispatches only explicitly advertised inline versions and restores saved version eligibility", async () => {
   const first = { pluginId: "review", id: "incident", version: 1, label: "Incident" };
   let inlineViews = [first, { ...first, version: 2 }];
@@ -239,6 +275,7 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
   async (scenario) => {
     const distribution = {
       pluginId: "workboard",
+      name: "Workboard",
       revision: "same-bytes",
       bundledDistribution: { packageName: "@openclaw/workboard", packageVersion: "1.0.0" },
       entry: new URL("/assets/plugins/workboard/same-bytes/index.js", location.href).href,
@@ -248,7 +285,6 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
     packaged.push(distribution);
     let descriptor: PluginsControlUiCatalog["plugins"][number] = {
       ...distribution,
-      name: "Workboard",
       entryUrl: "/untrusted-gateway-path.js",
     };
     const pending = createDeferred();
@@ -372,7 +408,7 @@ it.each(["document", "published", "listener"] as const)(
       await config.refresh();
       expect(links()).toEqual([]);
       expect(runtime.errors).toContainEqual(
-        diagnostic("Native plugin assets must be served by this Control UI Gateway."),
+        diagnostic("Native plugin assets must be served by this web app’s Gateway."),
       );
       modules = [];
       await config.refresh();
@@ -452,11 +488,11 @@ it.each([
   const loads = scenario === "base path" || scenario === "public HTTP";
   const error =
     scenario === "cross-origin"
-      ? "Native plugin UI requires the Control UI served by the connected Gateway. Open https://remote.example and reconnect there."
+      ? "Native plugin UI requires the web app served by the connected Gateway. Open https://remote.example and reconnect there."
       : scenario === "no grant"
         ? "Native plugin asset grant unavailable: review"
         : scenario === "authenticated HTTP"
-          ? "Native plugin UI requires HTTPS or localhost to authenticate its assets. Open this Gateway through HTTPS/Tailscale Serve, or use its loopback dashboard."
+          ? "Native plugin UI requires HTTPS or localhost to authenticate its assets. Open this Gateway through HTTPS/Tailscale Serve, or use its loopback address."
           : null;
   vi.stubGlobal("isSecureContext", secure);
   const request = vi.fn(async (method: string, _params: unknown) =>
@@ -606,5 +642,84 @@ it.each(["plugins.changed", "plugins.controlUi.changed"] as const)(
     } finally {
       runtime.dispose();
     }
+  },
+);
+
+it.each(["session", "header", "composer"] as const)(
+  "localizes missing %s actions with complete recovery copy",
+  async (placement) => {
+    const runtime = runtimeForRequest(async () => catalog([]));
+    const translate = vi.spyOn(i18n, "t").mockReturnValue("localized action failure");
+    onTestFinished(() => translate.mockRestore());
+    await expect(
+      runControlUiPluginAction({
+        runtime,
+        id: "review/missing",
+        placement,
+        sessionKey: "agent:main:test",
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow("localized action failure");
+    expect(translate).toHaveBeenCalledWith(
+      placement === "session" ? "pluginUi.actionSessionUnavailable" : "pluginUi.actionInactiveView",
+    );
+  },
+);
+
+it.each(["header", "session"] as const)("localizes unavailable %s actions", async (placement) => {
+  initializeWith((host) => {
+    host.ui.registerAction({
+      id: "blocked",
+      label: "Plugin label",
+      placement,
+      resolve: () => ({ disabled: true }),
+      run: vi.fn(),
+    });
+  });
+  const runtime = runtimeForRequest(async () => catalog([pluginDescriptor()]));
+  runtime.start();
+  await runtime.refresh();
+  const translate = vi.spyOn(i18n, "t").mockReturnValue("localized unavailable action");
+  onTestFinished(() => translate.mockRestore());
+  await expect(
+    runControlUiPluginAction({
+      runtime,
+      id: "review/blocked",
+      placement,
+      sessionKey: "agent:main:test",
+      session: { key: "agent:main:test", kind: "direct", updatedAt: 1 },
+      signal: new AbortController().signal,
+    }),
+  ).rejects.toThrow("localized unavailable action");
+  expect(translate).toHaveBeenCalledWith(
+    placement === "session"
+      ? "pluginUi.actionUnavailableSession"
+      : "pluginUi.actionUnavailableView",
+  );
+});
+
+it.each([true, false])(
+  "localizes activation timeouts (catalog available=%s)",
+  async (catalogAvailable) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const message = catalogAvailable ? "localized activation timeout" : "localized recovery";
+    const translate = vi
+      .spyOn(i18n, "t")
+      .mockImplementation((key) =>
+        key === "pluginUi.activationTimedOut" && !catalogAvailable ? key : message,
+      );
+    onTestFinished(() => translate.mockRestore());
+    initializeWith(() => new Promise<void>(() => {}));
+    const runtime = runtimeForRequest(async () => catalog([pluginDescriptor()]));
+    runtime.start();
+    const pending = runtime.refresh();
+    await vi.waitFor(() => expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(15_000);
+    await pending;
+    expect(runtime.errors).toContainEqual(expect.objectContaining({ message }));
+    expect(translate).toHaveBeenCalledWith("pluginUi.activationTimedOut");
   },
 );
