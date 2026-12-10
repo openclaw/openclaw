@@ -1,5 +1,6 @@
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { readDispatchCall } from "../../packages/agent-core/src/dispatch-call.js";
 import { buildPluginToolMetadataKey } from "../plugins/tool-metadata.js";
 import {
   consumeTrackedToolExecutionStarted,
@@ -9,7 +10,7 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
-import type { EmbeddedRunTrigger } from "./run-trigger.js";
+import { resolveToCwd } from "./sessions/tools/path-utils.js";
 import { isPartialReadPoll } from "./shell-call-receipt.js";
 import {
   isToolCallDispatcherName,
@@ -26,7 +27,26 @@ import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 
-const checkpointTools = new Set(["write", "edit", "apply_patch"]);
+const diagnosticPath =
+  /(?:^|[/\\._-])(?:logs?|logfile|logging|syslog|stderr|crash|errors?|diagnostics?)(?:$|[/\\._-])/iu;
+
+function savedCheckpoint(tool: string, path: unknown, result: unknown, cwd: string): boolean {
+  const isCheckpointPath = (value: unknown) =>
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    !diagnosticPath.test(resolveToCwd(value.trim(), cwd));
+  if (tool === "write" || tool === "edit") {
+    return isCheckpointPath(path) && readToolResultDetails(result)?.changed === true;
+  }
+  const summary = tool === "apply_patch" && asRecord(readToolResultDetails(result)?.summary);
+  return Boolean(
+    summary &&
+    [summary.added, summary.modified].some(
+      (paths) => Array.isArray(paths) && paths.some(isCheckpointPath),
+    ),
+  );
+}
+
 const knowledgeRememberOwner = buildPluginToolMetadataKey("knowledge", "knowledge_remember");
 
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
@@ -52,12 +72,13 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
 /** Build one attempt-scoped facts-in/state-out terminal observer for every harness. */
 export function createToolTerminalObserver(
   runId: string,
-  trigger?: EmbeddedRunTrigger,
+  cronCwd?: string,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
+  let partialRead: ToolErrorSummary | undefined;
   // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
   let failedDispatchTarget: string | undefined;
-  let failedCronRead = false;
+  const unresolvedReads = new Map<string, ToolErrorSummary>();
   // Inspections and their own errors may settle while a publication is still blocked.
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
@@ -119,13 +140,29 @@ export function createToolTerminalObserver(
     const executedToolName = normalizeToolPolicyName(
       isDispatch ? (coreTargetName ?? "") : invocationName,
     );
-    const fileCheckpoint = checkpointTools.has(executedToolName);
+    const dispatchCall = isDispatch && cronCwd ? readDispatchCall(executedArguments) : undefined;
+    const fileArgs =
+      dispatchCall && "input" in dispatchCall ? asRecord(dispatchCall.input) : executedArguments;
+    const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
+    const filePath = fileArgs?.path ?? fileArgs?.file_path;
+    const readTarget =
+      cronCwd && executedToolName === "read" && typeof filePath === "string" && filePath
+        ? resolveToCwd(filePath, cronCwd)
+        : undefined;
+    if (
+      readTarget &&
+      executionStarted &&
+      observation.outcome === "success" &&
+      !preservesFailure &&
+      readToolResultDetails(targetResult)?.status !== "not_found"
+    ) {
+      unresolvedReads.delete(readTarget);
+    }
     const isKnowledgeRemember = isDispatch
       ? details?.sideEffectPluginId === "knowledge" &&
         typeof dispatchedTool?.name === "string" &&
         normalizeToolPolicyName(dispatchedTool.name) === "knowledge_remember"
       : observation.ownerMutation?.ownerKey === knowledgeRememberOwner;
-    const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
     const receipt = isKnowledgeRemember
       ? asRecord(readToolResultDetails(targetResult)?.receipt)
       : undefined;
@@ -174,24 +211,24 @@ export function createToolTerminalObserver(
       };
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
+      } else if (readTarget && !failure.unknownTool) {
+        unresolvedReads.set(readTarget, failure);
+      } else if (
+        cronCwd &&
+        executionStarted &&
+        !mutatingAction &&
+        !failure.middlewareError &&
+        executedToolName === "process" &&
+        isPartialReadPoll(observation.result, observation.toolCallId)
+      ) {
+        partialRead = failure;
       } else {
-        if (
-          executionStarted &&
-          !mutatingAction &&
-          !failure.middlewareError &&
-          executedToolName === "process" &&
-          isPartialReadPoll(observation.result, observation.toolCallId)
-        ) {
-          failure.readFailureOutput = "missing";
-        }
         lastToolError = failure;
-        failedCronRead = trigger === "cron" && executedToolName === "read" && !failure.unknownTool;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
       }
     } else if (
       !preservesFailure &&
       lastToolError &&
-      !(failedCronRead && fileCheckpoint) &&
       // A call to a missing tool did nothing and has no name a retry could reuse, so the
       // next successful executed call recovers it. A dispatch recovers by its catalog target;
       // one the catalog did not resolve has no target to retry, so any later dispatch
@@ -212,16 +249,24 @@ export function createToolTerminalObserver(
               normalizeLowercaseStringOrEmpty(observation.toolName))
     ) {
       lastToolError = undefined;
-    } else if (
-      lastToolError?.readFailureOutput === "missing" &&
+    }
+    if (
+      cronCwd &&
+      partialRead &&
+      !partialRead.checkpointedRead &&
+      !preservesFailure &&
       executionStarted &&
       observation.outcome === "success" &&
-      fileCheckpoint
+      savedCheckpoint(executedToolName, filePath, targetResult, cronCwd)
     ) {
-      lastToolError = { ...lastToolError, readFailureOutput: "written" };
+      partialRead = { ...partialRead, checkpointedRead: true };
     }
 
-    const unresolved = unresolvedPublications.values().next().value ?? lastToolError;
+    const unresolved =
+      unresolvedPublications.values().next().value ??
+      unresolvedReads.values().next().value ??
+      lastToolError ??
+      partialRead;
     return {
       ...(unresolved ? { lastToolError: unresolved } : {}),
       executionStarted,

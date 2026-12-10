@@ -28,13 +28,14 @@ export function markShellPollResult<T extends object>(
   result: T,
   session: ProcessSession,
   pollCallId: string,
+  partialStdout: boolean,
 ): T {
   if (!isShellCleanupCertain(session)) {
     return result;
   }
   if (
     session.exitReason === "overall-timeout" &&
-    session.pollHasStdout &&
+    partialStdout &&
     !isMutatingToolCall("exec", { command: session.command }) &&
     !getInternalToolResultProvenance(result)
   ) {

@@ -504,7 +504,7 @@ export function buildEmbeddedRunPayloads(params: {
     !params.runAborted;
   const checkpointedSilentCron =
     params.isCronTrigger &&
-    params.lastToolError?.readFailureOutput === "written" &&
+    params.lastToolError?.checkpointedRead &&
     !params.runAborted &&
     (hasIntentionalSilentFinal ||
       (!hasUserFacingReply &&

@@ -232,6 +232,7 @@ export function collectFinishedProcess(
   return {
     text,
     details: finishedSessionDetails(finished.id, finished),
+    partialStdout: delivery.partialStdout === true,
     acknowledge: () => {
       delivery.acknowledge();
       acknowledgeNotifyOnExitFrom(finished, reader);
@@ -245,7 +246,11 @@ function finishedPollResult(
   pollCallId: string,
   reader: ProcessToolDefaults | undefined,
 ): AgentToolResult<unknown> {
-  const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
+  const { text, details, acknowledge, partialStdout } = collectFinishedProcess(
+    finished,
+    reader,
+    pollScope,
+  );
   return markShellPollResult(
     attachInternalToolResultAcknowledgement(
       textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
@@ -253,6 +258,7 @@ function finishedPollResult(
     ),
     finished,
     pollCallId,
+    partialStdout,
   );
 }
 

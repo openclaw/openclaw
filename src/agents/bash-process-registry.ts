@@ -23,9 +23,10 @@ import { encodeOwnedBuffer } from "../shared/owned-buffer.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import {
   finishPendingReplay,
+  freezePendingOutput,
+  type PollOutput,
   type PendingStreams,
   ProcessOutput,
-  renderPendingOutput,
 } from "./bash-process-output.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
@@ -56,8 +57,6 @@ type ProcessStatus = "running" | "completed" | "failed" | "killed";
 
 /** Removes one queued notify-on-exit event, if it is still pending. */
 type NotifyOnExitRemoval = () => boolean;
-
-type PollOutput = { output: string; outputDropped: boolean };
 
 type PendingPollDelivery = PollOutput & {
   scope: object;
@@ -122,7 +121,7 @@ export interface ProcessSession {
   totalOutputChars: number;
   /** Live chunks become frozen text at completion, releasing the chunk graph. */
   pendingOutput: PendingStreams | string;
-  pollHasStdout?: true;
+  pendingPartialStdout?: true;
   pendingStdoutChars: number;
   pendingStderrChars: number;
   /** Output was dropped from the pending poll buffers since their last drain. */
@@ -458,29 +457,33 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
 /** Drains pending chunks in producer callback order for a process poll. */
 function drainSession(session: ProcessSession) {
   const pending = session.pendingOutput;
-  if (
-    !session.pollHasStdout &&
-    (!session.exited || session.exitReason === "overall-timeout") &&
-    session.bracketedPasteEnabled === undefined &&
-    typeof pending !== "string" &&
-    pending.stdout.length &&
-    /\S/.test(pending.stdout.text())
-  ) {
-    session.pollHasStdout = true;
-  }
-  const output = typeof pending === "string" ? pending : renderPendingOutput(pending);
-  const outputDropped = session.pendingOutputDropped;
-  // Draining a terminal record must not reopen it to late producer callbacks.
-  session.pendingOutput =
-    typeof pending === "string" ? "" : { stdout: new ProcessOutput(), stderr: new ProcessOutput() };
+  const frozen = typeof pending === "string";
+  const output: PollOutput = frozen
+    ? {
+        output: pending,
+        outputDropped: session.pendingOutputDropped,
+        ...(session.pendingPartialStdout && { partialStdout: true }),
+      }
+    : freezePendingOutput(
+        pending,
+        session.exitReason === "overall-timeout" && session.bracketedPasteEnabled === undefined,
+        session.pendingOutputDropped,
+      );
+  session.pendingOutput = frozen
+    ? ""
+    : { stdout: new ProcessOutput(), stderr: new ProcessOutput() };
+  session.pendingPartialStdout = undefined;
   session.pendingStdoutChars = 0;
   session.pendingStderrChars = 0;
   session.pendingOutputDropped = false;
-  return { output, outputDropped };
+  return output;
 }
 
 /** Stages one poll result until the agent transcript acknowledges its attachment. */
-export function prepareSessionPoll(session: ProcessSession, scope: object | undefined) {
+export function prepareSessionPoll(
+  session: ProcessSession,
+  scope: object | undefined,
+): PollOutput & { acknowledge(): void } {
   let delivery = session.pendingPollDelivery;
   if (!scope) {
     // Direct readers drain only fresh bytes, not an outstanding transcript delivery.
@@ -518,6 +521,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
   return {
     output: receipt.output,
     outputDropped: receipt.outputDropped,
+    ...(receipt.partialStdout && { partialStdout: true }),
     acknowledge() {
       if (session.pendingPollDelivery === receipt) {
         receipt.recovery = undefined;
@@ -593,13 +597,24 @@ export function markExited(
   const delivery = session.pendingPollDelivery;
   const staged = delivery?.recovery;
   if (delivery && staged && "stdout" in staged && typeof session.pendingOutput !== "string") {
+    const captureStdout =
+      exitReason === "overall-timeout" && session.bracketedPasteEnabled === undefined;
+    if (captureStdout && !delivery.outputDropped && /\S/.test(staged.stdout.text())) {
+      delivery.partialStdout = true;
+    }
     delivery.recovery =
       session.pendingStdoutChars || session.pendingStderrChars || session.pendingOutputDropped
-        ? finishPendingReplay(staged, session.pendingOutput, pendingStreamCap(session))
+        ? finishPendingReplay(
+            staged,
+            session.pendingOutput,
+            pendingStreamCap(session),
+            captureStdout,
+          )
         : undefined;
   }
   const pending = drainSession(session);
   session.pendingOutput = pending.output;
+  session.pendingPartialStdout = pending.partialStdout;
   session.pendingOutputDropped = pending.outputDropped;
   session.output.freeze();
   moveToFinished(session);
