@@ -17,6 +17,7 @@ import {
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
+import { engineLeast } from "./database-engine/scalar.js";
 import {
   encodeSqliteStringSet,
   executeSqliteQuerySync,
@@ -210,6 +211,7 @@ type ReportRow = {
 
 type OverviewEntry = Pick<SessionEntry, (typeof SESSION_NODE_USAGE_FACT_FIELDS)[number]>;
 
+// SAFETY: built from every field of SESSION_NODE_USAGE_FACT_FIELDS, so each field has its index.
 const FACT_INDEX = Object.fromEntries(
   SESSION_NODE_USAGE_FACT_FIELDS.map((field, index) => [field, index]),
 ) as Record<(typeof SESSION_NODE_USAGE_FACT_FIELDS)[number], number>;
@@ -548,7 +550,10 @@ function readUsageOverviewSqlInDatabase(
     dayStarts.length <= 1
       ? sql`0`
       : evenDays
-        ? sql`min(CAST((${column} - ${dayStarts[0]}) / ${dayStep} AS INTEGER), ${dayStarts.length - 1})`
+        ? engineLeast(db, [
+            sql<number>`CAST((${column} - ${dayStarts[0]}) / ${dayStep} AS INTEGER)`,
+            sql<number>`${dayStarts.length - 1}`,
+          ])
         : sql`CASE ${sql.join(
             dayStarts.slice(1).map((start, index) => sql`WHEN ${column} < ${start} THEN ${index}`),
             sql` `,

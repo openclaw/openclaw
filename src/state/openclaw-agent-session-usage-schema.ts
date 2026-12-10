@@ -40,13 +40,14 @@ export const SESSION_NODE_USAGE_FACTS_SQL = `CASE WHEN json_valid(entry_json) AN
 export function decodeSessionNodeUsageFacts(
   value: string,
 ): Record<string, unknown> & { sessionId: string; updatedAt: number } {
-  const values = JSON.parse(value) as unknown[];
+  const values: unknown[] = JSON.parse(value);
   const record: Record<string, unknown> = {};
   for (const [index, field] of SESSION_NODE_USAGE_FACT_FIELDS.entries()) {
     if (values[index] !== null) {
       record[field] = values[index];
     }
   }
+  // SAFETY: SESSION_NODE_USAGE_FACTS_SQL is NULL unless sessionId is text and updatedAt a number.
   return record as Record<string, unknown> & { sessionId: string; updatedAt: number };
 }
 
