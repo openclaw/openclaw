@@ -613,7 +613,7 @@ it("keeps a pending dictation send bound to the action that started it", async (
   });
   vi.spyOn(controller, "active", "get").mockReturnValue(true);
   const finish = createDeferred<boolean>();
-  vi.spyOn(controller, "finishActive").mockReturnValue(finish.promise);
+  vi.spyOn(controller, "finishForSend").mockReturnValue(finish.promise);
   const firstSend = vi.fn();
   const laterSend = vi.fn();
   const view = mountComponent(ComposerDictationSendAction, {

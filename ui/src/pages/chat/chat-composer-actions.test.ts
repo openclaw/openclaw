@@ -208,7 +208,7 @@ describe("renderChatComposer controls", () => {
     const active = vi.spyOn(dictation, "active", "get").mockReturnValue(true);
     const locked = vi.spyOn(dictation, "locksComposer", "get").mockReturnValue(true);
     vi.spyOn(dictation, "finalizing", "get").mockReturnValue(finalizing);
-    const finishActive = vi.spyOn(dictation, "finishActive").mockResolvedValue(true);
+    const finishForSend = vi.spyOn(dictation, "finishForSend").mockResolvedValue(true);
     // Commits arrive only after the capture module, which places transcripts, has loaded.
     vi.spyOn(dictation, "placeTranscript").mockImplementation(placeComposerDictation);
     const update = vi.spyOn(dictation, "update");
@@ -217,19 +217,19 @@ describe("renderChatComposer controls", () => {
     if (!commit) {
       throw new Error("expected the composer transcript callback");
     }
-    return { container, active, locked, finishActive, onSend, commit };
+    return { container, active, locked, finishForSend, onSend, commit };
   }
 
   it("finishes locked dictation before submitting the complete draft with history held", async () => {
-    const { container, active, locked, finishActive, onSend, commit } = renderDictatingComposer({
+    const { container, active, locked, finishForSend, onSend, commit } = renderDictatingComposer({
       submitDisabledReason: "Loading conversation…",
     });
     const finalTranscript = createDeferred<string>();
-    finishActive.mockImplementation(async () => {
+    finishForSend.mockImplementation(async () => {
       const transcript = await finalTranscript.promise;
       active.mockReturnValue(false);
       locked.mockReturnValue(false);
-      commit(transcript);
+      await commit(transcript);
       return true;
     });
     const input = textarea(container);
@@ -243,7 +243,7 @@ describe("renderChatComposer controls", () => {
     const action = new MouseEvent("click", { bubbles: true, cancelable: true });
     send.dispatchEvent(action);
 
-    expect(finishActive).toHaveBeenCalledOnce();
+    expect(finishForSend).toHaveBeenCalledOnce();
     expect(onSend).not.toHaveBeenCalled();
     finalTranscript.resolve("dictated ending");
     await vi.waitFor(() =>

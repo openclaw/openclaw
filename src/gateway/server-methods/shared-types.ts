@@ -574,6 +574,7 @@ export type SessionMutationAuthorization = {
     assertSourceCurrent: () => void,
   ) => T;
   talkSessionTarget?: import("../talk/session-target.types.js").PreparedTalkSessionTarget;
+  dictationRecoveryTarget?: Readonly<{ identity: string; assertCurrent: () => void }>;
   /** Original materialized target; Stop must match producer facts, not a later row lookup. */
   admittedTarget?: Readonly<{ agentId: string; sessionKey: string; sessionId: string }>;
   assertCurrent: () => void;
