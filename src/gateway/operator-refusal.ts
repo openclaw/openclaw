@@ -111,6 +111,10 @@ const refusalCauses = {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
   },
+  "automation-create-agent-scope": {
+    why: "You can’t create an automation for another agent from chat, even as an admin.",
+    nextStep: "Create it on the Automations page, or start a chat with that agent.",
+  },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
     nextStep:

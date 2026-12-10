@@ -1593,7 +1593,11 @@ describe("cron method validation", () => {
   });
 
   it.each([
-    { params: { agentId: "worker" }, messageIncludes: "can assign an automation to another agent" },
+    {
+      params: { agentId: "worker" },
+      messageIncludes:
+        "You can’t create an automation for another agent from chat, even as an admin.",
+    },
     {
       params: { agentId: "ops", sessionTarget: "session:agent:worker:telegram:direct:alice" },
       messageIncludes: "invalid cron.add params: session target outside caller scope",
@@ -1608,6 +1612,59 @@ describe("cron method validation", () => {
     });
     expect(context.cron.add).not.toHaveBeenCalled();
     expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes });
+  });
+
+  it("refuses admin chat cross-agent cron.add with Automations-page guidance while keeping same-agent and direct operator creation", async () => {
+    const adminChatClient = callerClient("ops");
+    const identity = adminChatClient.internal!.agentRuntimeIdentity!;
+    const scope = createCronCreatorAuthorityRunScope(
+      identity.operationalRunInstance.runId,
+      { kind: "local" },
+      { source: "operator" },
+    );
+    adminChatClient.connect = { scopes: ["operator.admin"] } as GatewayClient["connect"];
+    adminChatClient.internal = {
+      ...adminChatClient.internal,
+      authenticatedControlUi: true,
+      agentRuntimeIdentity: {
+        ...identity,
+        cronToolsAllowCapture: "final-executable-surface",
+        cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(scope),
+      },
+    };
+    try {
+      const crossAgent = await invokeCronAdd(agentTurnCronParams({ agentId: "worker" }), {
+        client: adminChatClient,
+      });
+      expect(crossAgent.context.cron.add).not.toHaveBeenCalled();
+      expectResponseError(crossAgent.respond, {
+        code: "INVALID_REQUEST",
+        messageIncludes:
+          "I did not create this automation. You can’t create an automation for another agent from chat, even as an admin. Create it on the Automations page, or start a chat with that agent.",
+      });
+      const crossMessage = String(
+        requireRecord(crossAgent.respond.mock.calls[0]?.[2], "error").message,
+      );
+      expect(crossMessage).not.toContain("Only a Control UI administrator");
+      expect(crossMessage).not.toContain("Ask one of them in chat");
+
+      const sameAgent = await invokeCronAdd(agentTurnCronParams({ agentId: "ops" }), {
+        client: adminChatClient,
+      });
+      expectCronSuccess(sameAgent.respond);
+      expect(sameAgent.context.cron.add).toHaveBeenCalledTimes(1);
+
+      const directOperator = await invokeCronAdd(agentTurnCronParams({ agentId: "worker" }), {
+        client: {
+          connect: { scopes: ["operator.admin"] } as GatewayClient["connect"],
+          internal: { authenticatedControlUi: true },
+        },
+      });
+      expectCronSuccess(directOperator.respond);
+      expect(requireCronAddPayload(directOperator.context)).toMatchObject({ agentId: "worker" });
+    } finally {
+      revokeCronCreatorAuthorityRunScope(scope);
+    }
   });
 
   it.each([{ agentId: "ops", sessionKey: "agent:ops:discord:group:ops" }])(
