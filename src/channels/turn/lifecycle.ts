@@ -3,7 +3,11 @@ import type { ExecutionIdentityAdmissionToken as ExecutionToken } from "../../au
 import { observeAgentRunStart } from "../../auto-reply/agent-run-start.js";
 import { dispatchInboundMessageWithRoutedChannelDispatcher } from "../../auto-reply/dispatch.js";
 import { getGroupThreadDispatchContext } from "../../auto-reply/group-thread-context.js";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  isReplyPayloadTerminalContent,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import {
   settleReplyPendingFinalDelivery,
   suppressPendingFinalDelivery,
@@ -271,6 +275,7 @@ async function settleFailedPendingFinalDelivery(
 
 function emitChannelDeliveryFailure(
   payload: ReplyPayload,
+  info: ChannelDeliveryInfo,
   error: unknown,
   emitMessageSent: PendingChannelDeliveryAttempt["emitMessageSent"],
 ): void {
@@ -278,6 +283,7 @@ function emitChannelDeliveryFailure(
   if (!isPlatformMessageNotDispatchedError(error)) {
     emitMessageSent?.({
       success: false,
+      isFinalReply: info.kind === "final" && isReplyPayloadTerminalContent(payload),
       content: partial?.content ?? payload.text ?? "",
       error: formatErrorMessage(error),
       messageId: resolveChannelDeliveryMessageId(partial),
@@ -308,7 +314,7 @@ async function settleChannelDeliveryAttempt(
         // Error observers are best-effort and must not replace the native settlement failure.
       }
       await settleFailedPendingFinalDelivery(attempt.payload, error);
-      emitChannelDeliveryFailure(attempt.payload, error, attempt.emitMessageSent);
+      emitChannelDeliveryFailure(attempt.payload, attempt.info, error, attempt.emitMessageSent);
       throw toErrorObject(error, "channel delivery finalization failed");
     }
 
@@ -316,6 +322,8 @@ async function settleChannelDeliveryAttempt(
     if (!pending && finalized?.visibleReplySent !== false) {
       attempt.emitMessageSent?.({
         success: true,
+        isFinalReply:
+          attempt.info.kind === "final" && isReplyPayloadTerminalContent(attempt.payload),
         content: finalized?.content ?? attempt.payload.text ?? "",
         messageId: resolveChannelDeliveryMessageId(finalized),
       });
@@ -568,7 +576,12 @@ async function dispatchChannelTurnWithDeliveryOwner(
         }
         await settleFailedPendingFinalDelivery(effectivePayload, error);
         if (delivery.observeMessageSent) {
-          emitChannelDeliveryFailure(effectivePayload, error, emitMessageSentForDelivery);
+          emitChannelDeliveryFailure(
+            effectivePayload,
+            directInfo,
+            error,
+            emitMessageSentForDelivery,
+          );
         }
         throw error;
       } finally {
