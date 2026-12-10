@@ -16,7 +16,8 @@ import amazonBedrockPlugin from "./index.js";
 
 type InferenceProfileResult =
   | { models: Array<{ modelArn: string }> }
-  | { stall: (signal: AbortSignal) => void };
+  | { stall: (signal: AbortSignal) => void }
+  | { error: Error };
 const inferenceProfileGetResults: InferenceProfileResult[] = [];
 const bedrockClientConfigs: Array<Record<string, unknown>> = [];
 const destroyBedrockClient = vi.fn();
@@ -53,6 +54,9 @@ const sendBedrockCommand = vi.fn(
       return { inferenceProfileSummaries: [] };
     }
     const next = inferenceProfileGetResults.shift();
+    if (next && "error" in next) {
+      throw next.error;
+    }
     if (next && "stall" in next) {
       const signal = options?.abortSignal;
       if (!signal) {
@@ -542,6 +546,23 @@ describe("amazon-bedrock provider plugin", () => {
     ).toEqual(
       provider.resolveThinkingProfile?.({ modelId: "anthropic.claude-opus-5-5-v1:0" } as never),
     );
+  });
+
+  it("falls back to the profile name when the backing model lookup is denied", async () => {
+    inferenceProfileGetResults.push({ error: new Error("AccessDeniedException") });
+    const provider = await registerWithConfig();
+    const modelId = profileArn("denied-fable");
+    let streamed: Model | undefined;
+    await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId,
+      model: descriptor(modelId, { name: "US Claude Fable 5.1" }),
+      streamFn: (model: Model) => {
+        streamed = model;
+        return {} as never;
+      },
+    } as never)?.(descriptor(modelId, { name: "US Claude Fable 5.1" }), {} as Context, {});
+    expect(streamed?.params).toEqual({ canonicalModelId: "claude-fable-5-1" });
   });
 
   it("keeps opaque profile caching disabled when a target is not Claude", async () => {
