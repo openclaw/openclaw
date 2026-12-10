@@ -34,6 +34,11 @@ it.each([
   ...[SKILL_READ_CHANGED_MESSAGE, SKILL_READ_UNAVAILABLE_MESSAGE].map(
     (notice) => [`⚠️ ${notice}`, `⚠️ ${notice}`, `⚠️ ${notice}`] as const,
   ),
+  [
+    new Error("Sandbox container mount inspection timed out.", { cause: new Error("Aborted") }),
+    "Sandbox container mount inspection timed out. | Aborted",
+    "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.",
+  ],
   ...storageFailures.map(([error, , summary]) => {
     const content = `⚠️ ${summary} For details, open Settings → Logs in the OpenClaw app or run \`openclaw logs --follow\` in your terminal.`;
     return [error, expect.any(String), content] as const;

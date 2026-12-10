@@ -470,7 +470,8 @@ export function renderRecordedAssistantFailureCopy(
       return `⚠️ ${copy}`;
     }
   }
-  if (raw === "Sandbox container mount inspection timed out.") {
+  // Saved errors append their causes after the primary diagnostic.
+  if (raw.split(" | ", 1)[0] === "Sandbox container mount inspection timed out.") {
     return "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.";
   }
   if (raw === "Worker inference result exceeds the transcript message limit.") {
