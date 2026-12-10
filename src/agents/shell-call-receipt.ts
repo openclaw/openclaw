@@ -10,19 +10,17 @@ import {
 } from "../config/sessions/transcript-shell-receipt.js";
 import type { SecretEgressSentinelBinding } from "../secrets/egress-proxy/proxy-server.js";
 import {
-  latestProcessSessionStartOrder,
   processSessionInstanceId,
   processSessionStartOrder,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
-import { isMutatingToolCall } from "./tool-mutation.js";
+import { isMutatingToolCall, isNoMatchSearchExit } from "./tool-mutation.js";
 
 export type SearchPoll = {
   kind: "partial" | "timeout" | "completed" | "failed";
   key: string;
   startedAt: number;
-  observedThrough: number;
   startOrder: number;
   process: string;
 };
@@ -94,7 +92,8 @@ export function markShellPollResult<T extends object>(
   }
   const exitKind =
     exited && launchKeys.has(session)
-      ? session.terminalStatus === "completed" && session.exitCode === 0
+      ? session.terminalStatus === "completed" &&
+        (session.exitCode === 0 || isNoMatchSearchExit(session.command, session.exitCode))
         ? "completed"
         : (session.terminalStatus === "completed" || session.terminalStatus === "failed") &&
             session.exitCode !== 0
@@ -123,7 +122,6 @@ export function markShellPollResult<T extends object>(
     kind: exitKind ?? (partialStdout ? "partial" : "timeout"),
     key,
     startedAt: session.startedAt,
-    observedThrough: latestProcessSessionStartOrder(),
     startOrder: processSessionStartOrder(session),
   });
 }

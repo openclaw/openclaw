@@ -47,7 +47,7 @@ import {
 import { recordCommandPoll, resetCommandPollCount } from "./command-poll-backoff.js";
 import { encodeKeySequence, encodePaste, hasCursorModeSensitiveKeys } from "./pty-keys.js";
 import type { AgentToolResult } from "./runtime/index.js";
-import { markShellPollResult } from "./shell-call-receipt.js";
+import { markShellPollResult, readSearchPoll } from "./shell-call-receipt.js";
 import { PROCESS_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { ToolInputError, type AgentToolWithMeta } from "./tools/common.js";
 import { failText, textResult } from "./tools/tool-results.js";
@@ -251,7 +251,7 @@ function finishedPollResult(
     reader,
     pollScope,
   );
-  return markShellPollResult(
+  const result = markShellPollResult(
     attachInternalToolResultAcknowledgement(
       textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
       acknowledge,
@@ -260,6 +260,14 @@ function finishedPollResult(
     pollCallId,
     partialStdout,
   );
+  const poll = readSearchPoll(result, pollCallId);
+  if (poll?.kind === "partial") {
+    result.content.push({
+      type: "text",
+      text: `If you save this output as the job result, set checkpointFor=${poll.process} on the file change. Omit it for diagnostics.`,
+    });
+  }
+  return result;
 }
 
 function createAbortError(reason: unknown): Error {

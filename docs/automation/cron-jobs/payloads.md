@@ -504,6 +504,10 @@ A recurring job re-runs the same instructions on every fire, so anything the mod
 works out from scratch costs the same time and tokens each run. Keep the model for
 judgment and move the repeatable parts into code:
 
+- If a timed-out background search returns usable results, its poll supplies a
+  `checkpointFor` reference. Pass it to `write`, `edit`, or `apply_patch` only
+  when that change saves those results as job output. A failed, unchanged, or
+  unmarked write does not certify recovery; the filename is irrelevant.
 - Put listing and diffing, dedupe, and checkpoints or watermarks in a workspace
   script that the payload runs in a single `exec` call.
 - Keep detailed instructions in a workspace file next to the script and have the

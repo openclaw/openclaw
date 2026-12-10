@@ -166,7 +166,7 @@ export function createWriteTool(
     description: "Write/overwrite file; creates parent directories.",
     parameters: writeSchema,
     outputSchema: WriteToolOutputSchema,
-    async execute(_toolCallId, { path, content }, signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, { path, content, checkpointFor }, signal, _onUpdate, _ctx) {
       const absolutePath = resolvePath(path, cwd);
       const dir = dirname(absolutePath);
       const queueKey = resolveFileMutationQueueKey(absolutePath, ops.resolveQueueKey, signal);
@@ -221,6 +221,9 @@ export function createWriteTool(
               ? undefined
               : await planFileWriteDiff({ path, content, beforeText }, signal);
             details = { changed: true, ...(created === undefined ? {} : { created }), ...receipt };
+          }
+          if (checkpointFor) {
+            details = { ...details, checkpointFor };
           }
           assertFileToolNotAborted(signal);
           try {

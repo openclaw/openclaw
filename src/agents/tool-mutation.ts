@@ -272,6 +272,15 @@ function isReadOnlyFindCommand(tokens: readonly string[]): boolean {
   return true;
 }
 
+/** A simple grep/rg invocation uses status 1 for a completed search with no matches. */
+export function isNoMatchSearchExit(command: string, exitCode: number | null | undefined): boolean {
+  if (exitCode !== 1) {
+    return false;
+  }
+  const commands = tokenizeReadOnlyShellCommands(command);
+  return commands?.length === 1 && (commands[0]?.[0] === "rg" || commands[0]?.[0] === "grep");
+}
+
 function isPlainReadOnlyShellCommand(command: string | undefined): boolean {
   if (!command) {
     return false;

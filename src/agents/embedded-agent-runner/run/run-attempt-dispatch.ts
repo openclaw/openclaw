@@ -392,12 +392,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : undefined;
   const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
-  const harnessWorkspace = resolveHarnessWorkspace(
-    workspaceDir,
-    params,
-    pluginWorkspace,
-    pluginSandbox,
-  );
   const attemptBase = {
     ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
@@ -470,7 +464,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ...(sessionManager ? { sessionManager } : { sessionTarget: resolvedSessionTarget }),
     preparedSessionTarget,
     trajectoryRecorder: trajectoryRecorder ?? undefined,
-    ...harnessWorkspace,
+    ...resolveHarnessWorkspace(workspaceDir, params, pluginWorkspace, pluginSandbox),
     bootstrapWorkspaceDir,
     permissionMode: params.permissionMode,
     requireWorkspaceOnly: params.requireWorkspaceOnly,
@@ -547,12 +541,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : {}),
     runtimePlan,
-    observeToolTerminal: createToolTerminalObserver(
-      params.runId,
-      params.trigger === "cron"
-        ? (harnessWorkspace.cwd ?? harnessWorkspace.workspaceDir)
-        : undefined,
-    ),
+    observeToolTerminal: createToolTerminalObserver(params.runId, params.trigger === "cron"),
     model: applyAuthHeaderOverride(
       applyLocalNoAuthHeaderOverride(
         effectiveModel,

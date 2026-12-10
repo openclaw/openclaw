@@ -31,6 +31,7 @@ import {
 import type { AgentTool } from "./runtime/index.js";
 import { assertSandboxPath, markHostRootEscape } from "./sandbox-paths.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
+import { searchCheckpointSchema } from "./schema/typebox.js";
 import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeysResolution,
@@ -49,6 +50,7 @@ type ApplyPatchResult = {
 };
 
 type ApplyPatchToolDetails = {
+  checkpointFor?: string;
   summary: ApplyPatchSummary;
 };
 
@@ -65,6 +67,7 @@ type ApplyPatchOptions = ApplyPatchFileOptions & {
 };
 
 const applyPatchSchema = Type.Object({
+  checkpointFor: searchCheckpointSchema,
   input: Type.String({
     description: "Patch content using the *** Begin Patch/End Patch format.",
   }),
@@ -72,6 +75,7 @@ const applyPatchSchema = Type.Object({
 
 const ApplyPatchToolOutputSchema = Type.Object(
   {
+    checkpointFor: Type.Optional(Type.String()),
     summary: Type.Object(
       {
         added: Type.Array(Type.String()),
@@ -112,7 +116,7 @@ export function createApplyPatchTool(
       const executionSignal = options.abortSignal
         ? AbortSignal.any(signal ? [signal, options.abortSignal] : [options.abortSignal])
         : signal;
-      const params = args as { input?: string };
+      const params = args;
       const input = typeof params.input === "string" ? params.input : "";
       if (!input.trim()) {
         throw new ToolInputError("Provide a patch input.");
@@ -145,7 +149,13 @@ export function createApplyPatchTool(
       // needs a continuation, not an ended turn.
       return {
         content: [{ type: "text", text: result.text }],
-        details: { summary: result.summary },
+        details: {
+          summary: result.summary,
+          ...(params.checkpointFor &&
+          (result.summary.added.length || result.summary.modified.length)
+            ? { checkpointFor: params.checkpointFor }
+            : {}),
+        },
       };
     },
   };

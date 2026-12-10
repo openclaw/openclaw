@@ -4,13 +4,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
-import {
-  bindShellResultObservation,
-  shellCallReceipt,
-  shellCallResultKey,
-} from "../config/sessions/transcript-shell-receipt.js";
+import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
+import { createApplyPatchTool } from "./apply-patch.js";
 import {
   addSession,
   appendOutput,
@@ -28,14 +25,8 @@ import { buildExecExitOutcome } from "./bash-tools.exec-output.js";
 import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
-import { createWriteTool } from "./sessions/tools/index.js";
-import {
-  bindSearchLaunch,
-  bindShellProcess,
-  hasObservedExit,
-  markShellPollResult,
-  readSearchPoll,
-} from "./shell-call-receipt.js";
+import { createEditTool, createWriteTool } from "./sessions/tools/index.js";
+import { bindSearchLaunch, bindShellProcess, readSearchPoll } from "./shell-call-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
 import {
   createToolSearchCatalogRef,
@@ -365,494 +356,222 @@ test.each([
   },
 );
 
-function finishedSearch(
-  overrides: Partial<ProcessSession> = {},
-  stdout = "reports/today.md\n",
-  stderr = "",
+function search(
+  id: string,
+  code: number | "timeout",
+  start: number,
+  command = "rg needle reports",
+  env = {},
 ) {
-  const run = harness({ command: "rg needle reports", ...overrides });
-  bindShellProcess(run.session, shellCallReceipt("scheduled-report", "exec"));
-  appendOutput(run.session, "stdout", stdout);
-  appendOutput(run.session, "stderr", stderr);
-  markExited(run.session, 1, null, "failed", "overall-timeout", false);
+  const run = harness({ id, command, startedAt: start, cwd: "/reports", maxOutputChars: 32 }, env);
+  bindShellProcess(run.session, shellCallReceipt("report", id));
+  if (code === "timeout") {
+    appendOutput(run.session, "stdout", "a match");
+  }
+  const exit = buildExecExitOutcome({
+    exit: createRunExit(
+      code === "timeout"
+        ? { reason: "overall-timeout", exitCode: null, exitSignal: "SIGTERM", timedOut: true }
+        : { exitCode: code },
+    ),
+    aggregated: run.session.aggregated,
+    durationMs: 10,
+    timeoutSec: 1,
+    processContinuationAvailable: true,
+  });
+  markExited(
+    run.session,
+    exit.exitCode,
+    exit.exitSignal,
+    exit.status,
+    exit.exitReason,
+    exit.noOutputTimedOut,
+  );
   return run;
 }
 
-function silentCronFailed({
-  lastToolError,
-}: ReturnType<ReturnType<typeof createToolTerminalObserver>>) {
-  const payloads = buildPayloads({
-    isCronTrigger: true,
-    assistantTexts: ["NO_REPLY"],
-    lastToolError,
+type Observe = ReturnType<typeof createToolTerminalObserver>;
+const cronObserver = () => createToolTerminalObserver("report", true);
+const silentFailed = ({ lastToolError }: ReturnType<Observe>) =>
+  resolveCronPayloadOutcome({
+    payloads: buildPayloads({ isCronTrigger: true, assistantTexts: ["NO_REPLY"], lastToolError }),
+  }).hasFatalErrorPayload;
+async function pollSearch(observe: Observe, run: ReturnType<typeof search>) {
+  const result = await run.poll();
+  return observe({
+    toolName: "process",
+    toolCallId: "poll",
+    result,
+    outcome: isToolResultError(result) ? "failure" : "success",
   });
-  return resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload;
 }
 
-test.each([
-  ["write", "report.md", "NO_REPLY", true, false],
-  ["edit", "checkpoint.json", "prepared", false, false],
-  ["Apply-Patch", "report.md", "NO_REPLY", false, false],
-  ["write", "error.log", "NO_REPLY", false, true],
-  ["write", "report.md", "log ancestor", false, false],
-  ["write", "build-errors.txt", "NO_REPLY", false, false],
-  ["edit", "validation-diagnostics.txt", "NO_REPLY", false, false],
-  ["write", "build-errors.md", "NO_REPLY", false, false],
-  ["edit", "diagnostics-report.md", "NO_REPLY", false, false],
-  ["apply_patch", "reports/errors.json", "NO_REPLY", false, false],
-  ["write", "diagnostics-output/latest.txt", "NO_REPLY", false, true],
-  ["edit", "stderr-capture/latest.txt", "NO_REPLY", false, true],
-  ["write", "stderr-capture.txt", "NO_REPLY", false, true],
-  ["edit", "crash-dump.txt", "NO_REPLY", false, true],
-  ["write", "stderr.csv", "NO_REPLY", false, true],
-  ["edit", "access_log.csv", "NO_REPLY", false, true],
-  ["write", "stderr.jsonl", "NO_REPLY", false, true],
-  ["edit", "access_log.2026-12-10T205700Z.jsonl", "NO_REPLY", false, true],
-  ["edit", "access_log.2026-12-10.json", "NO_REPLY", false, true],
-  ["write", "diagnostics-output.csv", "NO_REPLY", false, true],
-  ["edit", "build-diagnostics-output.txt", "NO_REPLY", false, true],
-  ["write", "diagnostics-capture.json", "NO_REPLY", false, true],
-  ["edit", "access_log.2026-12-10.jsonl", "NO_REPLY", false, true],
-  ["edit", "access_log.jsonl", "NO_REPLY", false, true],
-  ["write", "stderr/latest.txt", "NO_REPLY", false, true],
-  ["write", "run-logs/daily.txt", "NO_REPLY", false, true],
-  ["edit", "daily.txt", "log cwd", false, true],
-  ["edit", "../latest.txt", "log cwd", false, true],
-  ["edit", "../latest.txt", "log parent", false, true],
-  ["write", "logs/access_log.1", "NO_REPLY", false, true],
-  ["write", "log.txt.1", "NO_REPLY", false, true],
-  ["edit", "syslog.1", "NO_REPLY", false, true],
-  ["write", "error.log_20261210", "NO_REPLY", false, true],
-  ["write", "error.log-20261210.gz", "NO_REPLY", false, true],
-  ["edit", "logs/crash.log", "NO_REPLY", false, true],
-  ["apply_patch", "stderr.log", "NO_REPLY", false, true],
-  ["write", "report.md", "failed write", false, true],
-  ["", "", "NO_REPLY", false, true],
-  ["", "", "prepared", true, true],
-  ["write", "report.md", "mutating command", true, true],
-  ["edit", "report.md", "Report ready", true, false],
-] as const)(
-  "cron checkpoint %s %s (%s, report=%s) fatal=%s",
-  async (tool, path, final, report, fatal) => {
-    const { session, poll } = finishedSearch(
-      final === "mutating command" ? { command: "npm run publish" } : {},
-    );
-    const observe = createToolTerminalObserver(
-      "scheduled-report",
-      final === "log cwd"
-        ? join(process.cwd(), "logs")
-        : final === "log ancestor"
-          ? join(process.cwd(), "logs-agent", "job")
-          : final === "log parent"
-            ? join(process.cwd(), "run-logs", "job")
-            : process.cwd(),
-    );
-    let outcome = observe({
-      toolName: "Process",
-      toolCallId: "poll",
-      arguments: { action: "poll", sessionId: session.id },
-      result: await poll(),
-      outcome: "failure",
-      failure: { error: "Process timed out" },
-    });
-    if (report) {
-      outcome = observe({
-        toolName: "message",
-        arguments: { action: "send", final: false },
-        outcome: "success",
+test.each(["write", "edit", "apply_patch"])(
+  "only an explicitly claimed and changed %s checkpoints a dispatched partial poll",
+  async (name) => {
+    const dir = await mkdtemp(join(tmpdir(), "cron-checkpoint-"));
+    try {
+      const run = search("partial", "timeout", 1);
+      const catalogRef = createToolSearchCatalogRef();
+      registerHeadlessToolSearchCatalog({
+        catalogRef,
+        tools: [
+          createProcessTool(),
+          createWriteTool(dir),
+          createEditTool(dir),
+          createApplyPatchTool({ cwd: dir }),
+        ],
       });
-    }
-    if (tool) {
-      outcome = observe({
-        toolName: tool,
-        arguments: { path },
-        result: {
-          details: tool.toLowerCase().includes("patch")
-            ? { summary: { modified: [path] } }
-            : { changed: true },
-        },
-        outcome: final === "failed write" ? "failure" : "success",
+      const dispatch = createToolSearchTools({ catalogRef }).find(
+        (tool) => tool.name === "dispatch_action",
+      )!;
+      const observe = cronObserver();
+      const call = async (callId: string, id: string, args: Record<string, unknown>) => {
+        const input = { id, args };
+        const result = await dispatch.execute(callId, input);
+        return {
+          result,
+          state: observe({
+            toolCallId: callId,
+            toolName: dispatch.name,
+            arguments: input,
+            result,
+            outcome: isToolResultError(result) ? "failure" : "success",
+          }),
+        };
+      };
+      const timeout = await call("poll-search", "process", {
+        action: "poll",
+        sessionId: run.session.id,
       });
-    }
-    const payloads = buildPayloads({
-      isCronTrigger: true,
-      lastToolError: outcome.lastToolError,
-      assistantTexts: final === "prepared" ? [] : [final === "Report ready" ? final : "NO_REPLY"],
-      ...(final === "prepared"
-        ? { preparedTerminalReply: { text: "", terminalReply: { disposition: "silent" } } }
-        : {}),
-      messagingToolSentTargets: report
-        ? [{ tool: "message", to: "channel:reports", provider: "discord", sourceReplyFinal: false }]
-        : [],
-    });
-    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(fatal);
-    if (!fatal) {
-      expect(payloads.map((p) => p.text)).toEqual(final === "Report ready" ? [final] : []);
+      expect(silentFailed(timeout.state)).toBe(true);
+      const claim = timeout.result.content
+        .flatMap((b) => (b.type === "text" ? [b.text] : []))
+        .join("\n")
+        .match(/checkpointFor=([\w-]+)/u)?.[1];
+      expect(claim).toBeTruthy();
+      const file = "anything.bin";
+      expect(
+        silentFailed(
+          (await call("unclaimed", "write", { path: file, content: "intermediate\n" })).state,
+        ),
+      ).toBe(true);
+      expect(
+        silentFailed(
+          (
+            await call("noop", "write", {
+              path: file,
+              content: "intermediate\n",
+              checkpointFor: claim,
+            })
+          ).state,
+        ),
+      ).toBe(true);
+      const args =
+        name === "write"
+          ? { path: file, content: "saved\n" }
+          : name === "edit"
+            ? { path: file, edits: [{ oldText: "intermediate", newText: "saved" }] }
+            : {
+                input:
+                  "*** Begin Patch\n*** Update File: anything.bin\n@@\n-intermediate\n+saved\n*** End Patch",
+              };
+      const saved = await call("saved", name, { ...args, checkpointFor: claim });
+      expect(await readFile(join(dir, file), "utf8")).toBe("saved\n");
+      expect(silentFailed(saved.state)).toBe(false);
+      expect(
+        buildPayloads({
+          isCronTrigger: true,
+          lastToolError: saved.state.lastToolError,
+          assistantTexts: [],
+          preparedTerminalReply: { text: "", terminalReply: { disposition: "silent" } },
+        }),
+      ).toEqual([]);
+      const failed = search("retry", 2, 2);
+      const bad = await call("nonzero", "process", {
+        action: "poll",
+        sessionId: failed.session.id,
+      });
+      expect(isToolResultError(bad.result)).toBe(false);
+      expect(silentFailed(bad.state)).toBe(true);
+      expect(silentFailed((await call("list", "process", { action: "list" })).state)).toBe(true);
+      const good = search("retry-again", 0, 3);
+      expect(
+        (await call("recovered", "process", { action: "poll", sessionId: good.session.id })).state
+          .lastToolError,
+      ).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   },
 );
 
 test.each([
-  ["", "", false, false],
-  [" \n", "", false, false],
-  ["", "warning", false, false],
-  ["match\n" + "line\n".repeat(16), "", false, false],
-  ["missing path", "", true, false],
-  ["match", "warning", false, true],
-] as const)(
-  "partial stdout %j / stderr %j (pty=%s) qualifies=%s",
-  async (stdout, stderr, pty, expected) => {
-    const { poll } = finishedSearch(
-      { maxOutputChars: 32, bracketedPasteEnabled: pty ? false : undefined },
-      stdout,
-      stderr,
-    );
-    const result = await poll();
-    expect(isToolResultError(result)).toBe(true);
-    expect(readSearchPoll(result, "poll")?.kind === "partial").toBe(expected);
-  },
-);
-
-test.each(["exit", "overall-timeout"] as const)(
-  "preserves a bound shell receipt when marking %s",
-  (reason) => {
-    const { session } = harness({ command: "rg needle reports" });
-    const receipt = shellCallReceipt("scheduled-report", "exec");
-    bindShellProcess(session, receipt);
-    markExited(session, 0, null, reason === "exit" ? "completed" : "failed", reason);
-    expect(hasObservedExit(session)).toBe(reason === "exit");
-    const result = bindShellResultObservation({}, { ...receipt, callId: "poll" });
-    const key = shellCallResultKey(result, receipt.runId, "poll");
-    expect(key).toBeDefined();
-    markShellPollResult(result, session, "poll", true);
-    expect(shellCallResultKey(result, receipt.runId, "poll")).toBe(key);
-    expect(readSearchPoll(result, "poll")?.kind).toBe(reason === "exit" ? "completed" : "partial");
-    const otherLaunch = bindShellResultObservation({}, shellCallReceipt(receipt.runId, "poll"));
-    markShellPollResult(otherLaunch, session, "poll", true);
-    expect(readSearchPoll(otherLaunch, "poll")).toBeUndefined();
-  },
-);
-
-test.each([
-  ["rg needle reports", "/reports", 1, "match", false],
-  ["rg needle reports", "/reports", -25, "match", false],
-  ["rg needle reports", "/reports", -50, "match", false],
-  ["rg needle reports", "/reports", 1, "", false],
-  ["rg other reports", "/reports", 1, "", true],
-  ["  rg needle reports  ", "/reports", 1, "match", false],
-  ["rg different reports", "/reports", 1, "match", true],
-  ["rg needle reports", "/reports", 1, "match", true, "env"],
-  ["rg needle reports", "/reports", 1, "match", false, "pty"],
-  ["rg needle reports", "/reports", 1, "match", true, "mode-change"],
-  ["rg needle reports", "/elsewhere", 1, "match", true],
-  ["rg needle reports", "/reports", -100, "match", true],
-] as const)(
-  "cron retry %s in %s (start delta %d, stdout=%j) fatal=%s",
-  async (...[command, cwd, delta, stdout, fatal, variant]) => {
-    const observe = createToolTerminalObserver("scheduled-report", "/reports");
-    const first = finishedSearch(
-      {
-        cwd: "/reports",
-        startedAt: Date.now() - 50,
-        bracketedPasteEnabled: variant === "pty" || variant === "mode-change" ? false : undefined,
-      },
-      stdout,
-    );
-    const record = async (
-      run: ReturnType<typeof harness>,
-      outcome: "failure" | "success",
-      observePoll = observe,
-    ) =>
-      observePoll({
-        toolName: "process",
-        toolCallId: "poll",
-        arguments: { action: "poll", sessionId: run.session.id },
-        result: await run.poll(),
-        outcome,
-      });
-    expect(silentCronFailed(await record(first, "failure"))).toBe(true);
-    const retry = harness(
-      {
-        id: "new-process",
-        command,
-        cwd,
-        startedAt: Date.now() + delta,
-        bracketedPasteEnabled: variant === "pty" ? false : undefined,
-      },
-      variant === "env" ? { RIPGREP_CONFIG_PATH: "other-config" } : {},
-    );
-    bindShellProcess(retry.session, shellCallReceipt("scheduled-report", "exec-again"));
-    markExited(retry.session, 0, null, "completed", "exit");
-    expect(silentCronFailed(await record(retry, "success"))).toBe(fatal);
-    expect(silentCronFailed(await record(first, "failure"))).toBe(fatal);
-    const reversed = createToolTerminalObserver("scheduled-report", "/reports");
-    await record(retry, "success", reversed);
-    expect(silentCronFailed(await record(first, "failure", reversed))).toBe(fatal);
-  },
-);
-
-test.each([false, true])(
-  "a failed retry is not recovered by an unrelated process call (checkpoint=%s)",
-  async (checkpoint) => {
-    const start = Date.now();
-    const observe = createToolTerminalObserver("scheduled-report", "/reports");
-    const record = async (
-      run: ReturnType<typeof harness>,
-      outcome: "failure" | "success",
-      observer = observe,
-    ) => observer({ toolName: "process", toolCallId: "poll", result: await run.poll(), outcome });
-    const first = finishedSearch({ cwd: "/reports", startedAt: start - 50 });
-    expect(silentCronFailed(await record(first, "failure"))).toBe(true);
-    const write = (observer = observe) =>
-      observer({
-        toolName: "write",
-        arguments: { path: "report.md" },
-        result: { details: { changed: true } },
-        outcome: "success",
-      });
-    if (checkpoint) {
-      expect(silentCronFailed(write())).toBe(false);
-    }
-    const retry = (id: string, code: number, delta: number, duration = 0) => {
-      const run = harness({
-        id,
-        command: first.session.command,
-        cwd: "/reports",
-        startedAt: start + delta,
-        endedAt: start + delta + duration,
-      });
-      bindShellProcess(run.session, shellCallReceipt("scheduled-report", id));
-      markExited(run.session, code, null, code === 0 ? "completed" : "failed", "exit");
-      return run;
-    };
-    const olderSuccess = retry("older-success", 0, 0, 0);
-    const failed = retry("failed-retry", 2, 1);
-    expect(silentCronFailed(await record(failed, "failure"))).toBe(true);
-    expect(
-      silentCronFailed(
-        observe({ toolName: "process", arguments: { action: "list" }, outcome: "success" }),
-      ),
-    ).toBe(true);
-    expect(silentCronFailed(write())).toBe(true);
-    const good = retry("good-retry", 0, 2);
-    expect((await record(good, "success")).lastToolError).toBeUndefined();
-    observe({
-      toolName: "write",
-      outcome: "failure",
-      failure: { error: "unrelated write failed" },
-    });
-    expect((await record(failed, "failure")).lastToolError?.error).toBe("unrelated write failed");
-    const reversed = createToolTerminalObserver("scheduled-report", "/reports");
-    reversed({ toolName: "write", outcome: "failure" });
-    expect((await record(failed, "failure", reversed)).lastToolError?.toolName).toBe("process");
-    const list = () =>
-      reversed({ toolName: "process", arguments: { action: "list" }, outcome: "success" });
-    expect(list().lastToolError).toBeUndefined();
-    await record(failed, "failure", reversed);
-    reversed({ toolName: "write", outcome: "failure" });
-    expect(write(reversed).lastToolError).toBeUndefined();
-    const latePoll = finishedSearch({
-      id: "late-poll",
-      cwd: "/reports",
-      startedAt: first.session.startedAt,
-    });
-    await record(latePoll, "failure", reversed);
-    expect(silentCronFailed(write(reversed))).toBe(true);
-    expect(silentCronFailed(list())).toBe(true);
-    expect((await record(good, "success", reversed)).lastToolError).toBeUndefined();
-    await record(retry("independent", 2, 3), "failure", reversed);
-    expect(list().lastToolError).toBeUndefined();
-
-    const standalone = createToolTerminalObserver("scheduled-report", "/reports");
-    await record(good, "success", standalone);
-    expect(silentCronFailed(await record(failed, "failure", standalone))).toBe(true);
-
-    const early = createToolTerminalObserver("scheduled-report", "/reports");
-    early({ toolName: "write", outcome: "failure", failure: { error: "write still unresolved" } });
-    await record(failed, "failure", early);
-    await record(first, "failure", early);
-    expect((await record(good, "success", early)).lastToolError?.error).toBe(
-      "write still unresolved",
-    );
-    const stale = createToolTerminalObserver("scheduled-report", "/reports");
-    await record(failed, "failure", stale);
-    await record(olderSuccess, "success", stale);
-    await record(first, "failure", stale);
-    expect(
-      silentCronFailed(
-        stale({ toolName: "process", arguments: { action: "list" }, outcome: "success" }),
-      ),
-    ).toBe(true);
-  },
-);
-
-test("a normal exit 2 stays a successful poll but cannot settle a failed cron retry", async () => {
-  const observe = createToolTerminalObserver("scheduled-report", "/reports");
-  const poll = async (run: ReturnType<typeof harness>, observer = observe) => {
-    const result = await run.poll();
-    return observer({
-      toolName: "process",
-      toolCallId: "poll",
-      result,
-      outcome: isToolResultError(result) ? "failure" : "success",
-    });
-  };
-  const first = finishedSearch({ cwd: "/reports", startedAt: Date.now() - 10 });
-  expect(silentCronFailed(await poll(first))).toBe(true);
-  const write = () =>
-    observe({
-      toolName: "write",
-      arguments: { path: "report.md" },
-      result: { details: { changed: true } },
-      outcome: "success",
-    });
-  expect(silentCronFailed(write())).toBe(false);
-  const rerun = (id: string, delta: number, exitCode: number) => {
-    const run = harness({
-      id,
-      command: first.session.command,
-      cwd: first.session.cwd,
-      startedAt: first.session.startedAt + delta,
-    });
-    bindShellProcess(run.session, shellCallReceipt("scheduled-report", id));
-    const exit = buildExecExitOutcome({
-      exit: createRunExit({ exitCode }),
-      aggregated: "",
-      durationMs: 1,
-      timeoutSec: null,
-      processContinuationAvailable: true,
-    });
-    expect(exit.status).toBe("completed");
-    markExited(
-      run.session,
-      exit.exitCode,
-      exit.exitSignal,
-      exit.status,
-      exit.exitReason,
-      exit.noOutputTimedOut,
-    );
-    return run;
-  };
-  const bad = rerun("nonzero", 20, 2);
-  expect(isToolResultError(await bad.poll())).toBe(false);
+  ["same overlapping retry", "rg needle reports", 2, 0, false],
+  ["unrelated search", "rg other reports", 2, 0, true],
+  ["older process", "rg needle reports", 0, 0, true],
+  ["no matches", "rg needle reports", 2, 1, false],
+  ["genuine failure", "rg needle reports", 2, 2, true],
+] as const)("%s (%s, start %d, exit %d): fatal=%s", async (_label, command, start, exit, fatal) => {
+  const observe = cronObserver();
+  expect(silentFailed(await pollSearch(observe, search("original", "timeout", 1)))).toBe(true);
+  const result = await pollSearch(observe, search("retry", exit, start, command));
+  expect(silentFailed(result)).toBe(fatal);
   expect(
-    (await poll(bad, createToolTerminalObserver("scheduled-report", "/reports"))).lastToolError,
-  ).toBeUndefined();
-  expect(silentCronFailed(await poll(bad))).toBe(true);
-  expect(
-    silentCronFailed(
+    silentFailed(
       observe({ toolName: "process", arguments: { action: "list" }, outcome: "success" }),
     ),
-  ).toBe(true);
-  expect(silentCronFailed(write())).toBe(true);
-  expect((await poll(rerun("recovered", 30, 0))).lastToolError).toBeUndefined();
+  ).toBe(fatal);
+  expect(silentFailed(await pollSearch(observe, search("recovered", 0, 3)))).toBe(false);
 });
 
-test("an earlier poll cannot certify a later dropped timeout or an empty repeat", async () => {
-  const { session, poll } = harness({ command: "rg needle reports", maxOutputChars: 32 });
-  appendOutput(session, "stdout", "match");
-  expect(text(await poll())).toContain("match");
-  appendOutput(session, "stdout", "line\n".repeat(16));
-  markExited(session, 1, null, "failed", "overall-timeout", false);
-  expect(readSearchPoll(await poll(), "poll")?.kind === "partial").toBe(false);
-  const valid = finishedSearch({ id: "valid" });
-  expect(readSearchPoll(await valid.poll(), "poll")?.kind === "partial").toBe(true);
-  expect(readSearchPoll(await valid.poll(), "poll")?.kind === "partial").toBe(false);
+test("fallback reads use ordinary recovery; a standalone failed poll cannot erase a pending write", async () => {
+  const observe = cronObserver();
+  observe({ toolName: "read", arguments: { path: "optional-local.json" }, outcome: "failure" });
+  expect(
+    observe({ toolName: "read", arguments: { path: "defaults.json" }, outcome: "success" })
+      .lastToolError,
+  ).toBeUndefined();
+  expect(silentFailed(observe({ toolName: "write", outcome: "success" }))).toBe(false);
+  observe({ toolName: "write", outcome: "failure", failure: { error: "write still failed" } });
+  await pollSearch(observe, search("independent", 127, 1));
+  expect(
+    observe({ toolName: "process", arguments: { action: "list" }, outcome: "success" })
+      .lastToolError?.error,
+  ).toBe("write still failed");
 });
 
-test("a failed cron input read survives other failures until the same input is read", () => {
-  const observe = createToolTerminalObserver("missing-config", process.cwd());
-  const read = (path: string, outcome: "failure" | "success") =>
-    observe({ toolName: "Read", arguments: { path }, outcome });
-  read("config.json", "failure");
-  observe({ toolName: "web_fetch", outcome: "failure" });
-  const afterWrite = observe({
-    toolName: "write",
-    arguments: { path: "error.log" },
-    outcome: "success",
-  });
-  const optionalMiss = observe({
-    toolName: "read",
-    arguments: { path: "config.json", optional: true },
-    result: { details: { status: "not_found" } },
-    outcome: "success",
-  });
-  for (const observed of [afterWrite, read("other.json", "success"), optionalMiss]) {
-    expect(observed.lastToolError?.toolName).toBe("Read");
-    expect(silentCronFailed(observed)).toBe(true);
-  }
-  expect(read("./config.json", "success").lastToolError).toBeUndefined();
+test("a standalone search failure replaces an earlier replay-safe read failure", async () => {
+  const observe = cronObserver();
+  observe({ toolName: "read", arguments: { path: "optional-local.json" }, outcome: "failure" });
+  await pollSearch(observe, search("failed", 127, 1));
+  expect(
+    observe({ toolName: "read", arguments: { path: "defaults.json" }, outcome: "success" })
+      .lastToolError?.toolName,
+  ).toBe("process");
 });
 
-test("a dispatched partial read and checkpoint finish a silent cron run", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "cron-checkpoint-"));
-  try {
-    const { session } = finishedSearch();
-    const catalogRef = createToolSearchCatalogRef();
-    registerHeadlessToolSearchCatalog({
-      catalogRef,
-      tools: [createProcessTool(), createWriteTool(dir)],
+test.each([
+  ["match", "warning", false, true],
+  ["", "warning", false, false],
+  ["  ", "", false, false],
+  ["line\n".repeat(16), "", false, false],
+  ["terminal", "", true, false],
+] as const)(
+  "partial stdout %j stderr %j pty=%s eligible=%s",
+  async (stdout, stderr, pty, expected) => {
+    const { session, poll } = harness({
+      command: "rg needle reports",
+      maxOutputChars: 32,
+      bracketedPasteEnabled: pty ? false : undefined,
     });
-    const dispatch = createToolSearchTools({ catalogRef }).find(
-      (t) => t.name === "dispatch_action",
-    )!;
-    const observe = createToolTerminalObserver("wrapped-report", dir);
-    const call = async (toolCallId: string, id: string, args: Record<string, unknown>) => {
-      const input = { id, args };
-      const result = await dispatch.execute(toolCallId, input);
-      const outcome = isToolResultError(result) ? "failure" : "success";
-      expect(outcome).toBe(id === "process" && toolCallId !== "poll-retry" ? "failure" : "success");
-      return observe({ toolCallId, toolName: dispatch.name, arguments: input, result, outcome });
-    };
-    const independent = harness({ id: "independent", command: "rg other reports" });
-    markExited(independent.session, 2, null, "failed", "exit");
-    const args = { id: "process", args: { action: "poll", sessionId: independent.session.id } };
-    observe({
-      toolCallId: "independent",
-      toolName: dispatch.name,
-      arguments: args,
-      result: await dispatch.execute("independent", args),
-      outcome: "failure",
-    });
-    expect(
-      silentCronFailed(
-        observe({ toolName: "process", arguments: { action: "list" }, outcome: "success" }),
-      ),
-    ).toBe(true);
-    const listed = { id: "process", args: { action: "list" } };
-    expect(
-      observe({
-        toolCallId: "list",
-        toolName: dispatch.name,
-        arguments: listed,
-        result: await dispatch.execute("list", listed),
-        outcome: "success",
-      }).lastToolError,
-    ).toBeUndefined();
-    const partial = await call("poll-search", "process", { action: "poll", sessionId: session.id });
-    const checkpoint = await call("save-report", "write", {
-      path: "checkpoint.md",
-      content: "done",
-    });
-    expect(await readFile(join(dir, "checkpoint.md"), "utf8")).toBe("done");
-    expect([partial, checkpoint].map(silentCronFailed)).toEqual([true, false]);
-    expect(
-      silentCronFailed(
-        await call("poll-drained", "process", { action: "poll", sessionId: session.id }),
-      ),
-    ).toBe(false);
-    const retry = harness({ id: "retry", command: session.command, cwd: session.cwd });
-    bindShellProcess(retry.session, shellCallReceipt("scheduled-report", "retry"));
-    markExited(retry.session, 0, null, "completed", "exit");
-    expect(
-      (await call("poll-retry", "process", { action: "poll", sessionId: retry.session.id }))
-        .lastToolError,
-    ).toBeUndefined();
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
+    appendOutput(session, "stdout", stdout);
+    appendOutput(session, "stderr", stderr);
+    markExited(session, 1, null, "failed", "overall-timeout", false);
+    expect(readSearchPoll(await poll(), "poll")?.kind === "partial").toBe(expected);
+    expect(readSearchPoll(await poll(), "poll")?.kind === "partial").toBe(false);
+  },
+);
 test("poll rejects timeoutMs with a correction before consuming output", async () => {
   const { session, call, poll } = harness();
   appendOutput(session, "stdout", "ready\n");

@@ -107,7 +107,11 @@ function prepareEditArguments(input: unknown): EditToolInput {
   }
 
   // Keep the strict provider schema while tolerating model-added metadata.
-  return { path: args.path, edits } as EditToolInput;
+  return {
+    path: args.path,
+    edits,
+    ...(args.checkpointFor !== undefined && { checkpointFor: args.checkpointFor }),
+  } as EditToolInput;
 }
 
 function appendMismatchHint(error: Error, currentContent: string): Error {
@@ -141,7 +145,8 @@ export function createEditTool(
           "Edit tool input is invalid. edits must contain at least one replacement.",
         );
       }
-      const { path, edits: originalEdits } = input;
+      const { path, edits: originalEdits, checkpointFor } = input;
+      const checkpoint = checkpointFor ? { checkpointFor } : {};
       const absolutePath = resolvePath(path, cwd);
       const queueKey = resolveFileMutationQueueKey(absolutePath, ops.resolveQueueKey, signal);
 
@@ -190,7 +195,7 @@ export function createEditTool(
 
             return textResult<EditToolDetails>(
               `Successfully replaced ${editCount} block(s) in ${path}.`,
-              { changed: true, ...plan.receipt },
+              { changed: true, ...plan.receipt, ...checkpoint },
             );
           } catch (error: unknown) {
             const normalizedError = error instanceof Error ? error : new Error(String(error));
@@ -201,7 +206,7 @@ export function createEditTool(
             ) {
               return textResult<EditToolDetails>(
                 `Successfully replaced ${editCount} block(s) in ${path}.`,
-                { changed: true, diff: "" },
+                { changed: true, diff: "", ...checkpoint },
               );
             }
             if (normalizedError.message.includes(EDIT_MISMATCH_MESSAGE)) {
