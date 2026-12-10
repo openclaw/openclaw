@@ -2608,6 +2608,7 @@ jobs:
         ui/src/e2e/logs-scroll.e2e.test.ts
         ui/src/e2e/chat-history-reading-stability.e2e.test.ts
         ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts
+        ui/src/e2e/chat-reading-position.e2e.test.ts
         ui/src/e2e/chat-loading-animation-retention.e2e.test.ts
       OPENCLAW_UI_E2E_SKIP_PRODUCTION_ARTIFACT: ${{ needs.preflight.outputs.reuse_browser_extension_build == 'true' && needs.preflight.outputs.run_ui_e2e == 'true' && needs.preflight.outputs.compatibility_target != 'true' && '1' || '0' }}
     strategy:
