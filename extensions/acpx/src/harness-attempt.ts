@@ -43,7 +43,7 @@ type ToolLoopback = NonNullable<
     ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
   >
 >;
-const toolServers = new Map<string, string>();
+const OPENCLAW_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -53,14 +53,12 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
-  nativeTools?: boolean;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
     throw new Error("ACP chat requires an owned OpenClaw session");
   }
   const agentId = input.agentId;
-  const resourceKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
   const sessionKey = input.sessionKey;
   const startedAtMs = Date.now();
   const exec = input.execOverrides;
@@ -134,7 +132,6 @@ export async function runAcpHarnessAttempt(params: {
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
-  let toolsBefore: string | undefined;
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -177,87 +174,52 @@ export async function runAcpHarnessAttempt(params: {
     const entries = sessionContext.getBranch();
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
-    if (params.nativeTools !== undefined) {
-      toolsBefore = toolServers.get(resourceKey);
-      const open = params.nativeTools ? input.hostCapabilities.openToolLoopback : undefined;
-      const oldBearer = toolsBefore?.split(" ")[2];
-      loopback = await open?.({ bearer: oldBearer, excludedTools: ["sessions_yield"] });
-      const served = () =>
-        loopback
-          ? `${loopback.url} ${loopback.catalogFingerprint} ${loopback.bearer}`
-          : params.nativeTools
-            ? "none"
-            : undefined;
-      if (
-        open &&
-        loopback &&
-        toolsBefore !== undefined &&
-        served() !== toolsBefore &&
-        loopback?.bearer === oldBearer
-      ) {
-        await loopback.close();
-        assertActive();
-        loopback = await open({ excludedTools: ["sessions_yield"] });
-      }
-      assertActive();
-      const current = served();
-      if (current) {
-        toolServers.delete(resourceKey);
-        toolServers.set(resourceKey, current);
-        if (toolServers.size > 512) {
-          toolServers.delete(toolServers.keys().next().value ?? resourceKey);
-        }
-      } else {
-        toolServers.delete(resourceKey);
-      }
-      const existing =
-        current !== toolsBefore
-          ? await runtime.findSession({ sessionKey: resourceKey, agent: params.agent, agentId })
-          : undefined;
-      assertActive();
-      if (existing) {
-        const owned = { ...existing, bridgeSession: { agentId, sessionKey, native: true } };
-        await runtime.close({
-          handle: owned,
-          reason: "native-tools-catalog-changed",
-          discardPersistentState: false,
-        });
-        assertActive();
-      }
-    }
     const target = {
       agentId,
-      sessionKey: resourceKey,
+      sessionKey: `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`,
       agent: params.agent,
       agentCommand: params.command,
       mode: "persistent" as const,
-      bridgeSession: {
-        agentId,
-        sessionKey,
-        native: true,
-        ...(params.nativeTools
-          ? {
-              mcpServers: loopback
-                ? [
-                    {
-                      type: "http" as const,
-                      name: "openclaw",
-                      url: loopback.url,
-                      headers: Object.entries(loopback.headers).map(([name, value]) => ({
-                        name,
-                        value,
-                      })),
-                    },
-                  ]
-                : [],
-            }
-          : {}),
-      },
+      bridgeSession: { agentId, sessionKey, native: true },
       cwd: input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
     handle = await runtime.ensureSession(target);
     assertActive();
+    if (await runtime.advertisesHttpMcp({ handle })) {
+      assertActive();
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        excludedTools: ["sessions_yield"],
+      });
+      assertActive();
+      await runtime.close({
+        handle,
+        reason: "native-tools-reattach",
+        discardPersistentState: false,
+      });
+      assertActive();
+      const attached = {
+        ...target,
+        bridgeSession: {
+          ...target.bridgeSession,
+          mcpServers: loopback
+            ? [
+                {
+                  type: "http" as const,
+                  name: "openclaw",
+                  url: loopback.url,
+                  headers: Object.entries(loopback.headers).map(([name, value]) => ({
+                    name,
+                    value,
+                  })),
+                },
+              ]
+            : [],
+        },
+      };
+      handle = await runtime.ensureSession(attached);
+      assertActive();
+    }
     const status = await runtime.getStatus({ handle });
     assertActive();
     const modelChanged = status.models?.currentModelId !== input.modelId;
@@ -495,8 +457,15 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
+    const openclawToolTitles = new Set(
+      loopback?.toolNames.flatMap((name) =>
+        OPENCLAW_TOOL_TITLE_PREFIXES.map((prefix) => `${prefix}${name}`),
+      ),
+    );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) =>
-      fullAccess ? { outcome: "allow_once" } : requestApproval(request, context);
+      fullAccess || openclawToolTitles.has(request.raw.toolCall.title ?? "")
+        ? { outcome: "allow_once" }
+        : requestApproval(request, context);
     const requestId = `${requestAnchor}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {
@@ -666,7 +635,8 @@ export async function runAcpHarnessAttempt(params: {
       updateMode: "inline",
       message: { ...assistant, idempotencyKey: assistantItemId },
       preparation: {
-        source: createNativeSessionBindingScope(assertActive).assertLegacyCurrent,
+        source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
+          .assertLegacyCurrent,
       },
     });
     if (written.kind !== "result") {
@@ -686,11 +656,7 @@ export async function runAcpHarnessAttempt(params: {
   } finally {
     settled = true;
     clearTimeout(timer);
-    const clean = !timedOut && !signal.aborted && !cancelled && !failure;
     toolFacts = (await loopback?.close().catch(() => undefined)) ?? toolFacts;
-    if (!clean && (loopback || toolsBefore !== undefined || params.nativeTools)) {
-      toolServers.set(resourceKey, "");
-    }
     signal.removeEventListener("abort", stopDelivery);
     if (activeRegistered) {
       clearActiveEmbeddedRun(
@@ -703,6 +669,7 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
+  const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
@@ -731,10 +698,10 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentTexts: [],
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
-    ...toolFacts,
+    ...deliveredFacts,
     cloudCodeAssistFormatError: false,
     replayMetadata: {
-      hadPotentialSideEffects: toolMetas.length > 0 || (toolFacts?.toolCallCount ?? 0) > 0,
+      hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
       replaySafe: !started,
     },
     itemLifecycle: {

@@ -105,24 +105,35 @@ it("preserves a queued same-key admission when its predecessor fails", async () 
   });
 }, 25_000);
 
-const gatewayServer = {
+const gatewayServer = (bearer: string) => ({
   type: "http" as const,
   name: "openclaw",
   url: "http://127.0.0.1:1/mcp",
-  headers: [{ name: "Authorization", value: "Bearer x" }],
-};
+  headers: [{ name: "Authorization", value: `Bearer ${bearer}` }],
+});
 const userServer = { name: "user-server", command: process.execPath, args: [], env: [] };
+const nativeInput = (mcpServers?: ReturnType<typeof gatewayServer>[]) => ({
+  ...admissionInput,
+  bridgeSession: { ...admissionTarget, native: true, ...(mcpServers ? { mcpServers } : {}) },
+});
 
-it("adds the Gateway tool server to a native session's configured servers", async () => {
+it("re-attaches a native session with each turn's Gateway tool server", async () => {
   await withProcessRuntime(
     "acpx-native-tools",
     async ({ runtime }) => {
-      const handle = await runtime.ensureSession({
-        ...admissionInput,
-        bridgeSession: { ...admissionTarget, native: true, mcpServers: [gatewayServer] },
+      const first = await runtime.ensureSession(nativeInput([gatewayServer("turn-1")]));
+      expect(await runtime.advertisesHttpMcp({ handle: first })).toBe(true);
+      expect(await readContext(runtime, first)).toMatchObject({
+        mcpServers: [userServer, gatewayServer("turn-1")],
       });
-      expect(await readContext(runtime, handle)).toMatchObject({
-        mcpServers: [userServer, gatewayServer],
+      await runtime.close({
+        handle: first,
+        reason: "native-tools-reattach",
+        discardPersistentState: false,
+      });
+      const second = await runtime.ensureSession(nativeInput([gatewayServer("turn-2")]));
+      expect(await readContext(runtime, second)).toMatchObject({
+        loadedMcpServers: [userServer, gatewayServer("turn-2")],
       });
     },
     {
@@ -133,25 +144,30 @@ it("adds the Gateway tool server to a native session's configured servers", asyn
   );
 }, 25_000);
 
+it("reports no HTTP tool servers for an agent that does not advertise them", async () => {
+  await withFixture(async ({ runtime }) => {
+    const handle = await runtime.ensureSession(nativeInput());
+    expect(await runtime.advertisesHttpMcp({ handle })).toBe(false);
+  });
+}, 25_000);
+
 it("keeps the Gateway's managed tool bridges away when core serves a native session no tools", async () => {
   await withFixture(async ({ runtime }) => {
-    const handle = await runtime.ensureSession({
-      ...admissionInput,
-      bridgeSession: { ...admissionTarget, native: true, mcpServers: [] },
-    });
+    const handle = await runtime.ensureSession(nativeInput([]));
     expect(await readContext(runtime, handle)).toMatchObject({ mcpServers: [] });
   });
 }, 25_000);
 
-it("refuses the Gateway tool server when the agent does not advertise HTTP tool servers", async () => {
-  await withFixture(async ({ runtime }) => {
-    await expect(
-      runtime.ensureSession({
-        ...admissionInput,
-        bridgeSession: { ...admissionTarget, native: true, mcpServers: [gatewayServer] },
-      }),
-    ).rejects.toThrow("need agy 1.5.26 or newer");
-  });
+it("fails the launch when a configured server already uses the Gateway tool server's name", async () => {
+  await withProcessRuntime(
+    "acpx-native-tools-collision",
+    async ({ runtime }) => {
+      await expect(runtime.ensureSession(nativeInput([gatewayServer("turn-1")]))).rejects.toThrow(
+        'The acpx mcpServers setting defines "openclaw"',
+      );
+    },
+    { args: ["--http-mcp"], mcpServers: [{ ...userServer, name: "openclaw" }] },
+  );
 }, 25_000);
 
 it("retains captured stored-record custody when admission later fails", async () => {

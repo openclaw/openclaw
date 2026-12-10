@@ -425,10 +425,17 @@ export class AcpxRuntime implements CompleteAcpRuntime {
                   ? [ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME]
                   : []),
               ]);
-              return [
-                ...servers.filter((server) => !replaced.has(server.name)),
-                ...target.mcpServers,
-              ];
+              const configured = servers.filter((server) => !replaced.has(server.name));
+              const collision = configured.find((server) =>
+                target.mcpServers?.some((offered) => offered.name === server.name),
+              );
+              if (collision) {
+                throw new AcpRuntimeError(
+                  "ACP_SESSION_INIT_FAILED",
+                  `The acpx mcpServers setting defines "${collision.name}", the name OpenClaw uses for this turn's tools. Rename that server in plugins.entries.acpx.config.mcpServers.`,
+                );
+              }
+              return [...configured, ...target.mcpServers];
             }
             if (!this.managedToolsMcpBridgeEnabled) {
               return servers;
@@ -906,22 +913,6 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           });
         }
         this.generationRegistry.assertCurrentGeneration(generation);
-        if (
-          resolveBridgeSession(input)?.mcpServers?.length &&
-          (await this.sessionStore.load(handle.acpxRecordId ?? resource).catch(() => undefined))
-            ?.agentCapabilities?.mcpCapabilities?.http !== true
-        ) {
-          await this.close({
-            handle,
-            reason: "native-tools-unsupported",
-            discardPersistentState: false,
-          });
-          throw new AcpRuntimeError(
-            "ACP_SESSION_INIT_FAILED",
-            "OpenClaw tools in Antigravity need agy 1.5.26 or newer. " +
-              "Update agy, or turn off the acpx nativeToolsMcpBridge setting.",
-          );
-        }
         return handle;
       }),
     );
@@ -1142,6 +1133,13 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       // Core exposes model control through config options; native harnesses call setModel directly.
       controls: capabilities.controls.filter((control) => control !== "session/set_model"),
     };
+  }
+
+  async advertisesHttpMcp(input: { handle: OpenClawRuntimeHandle }): Promise<boolean> {
+    return await this.runWithOperationSnapshot(
+      input.handle,
+      async ({ record }) => record?.agentCapabilities?.mcpCapabilities?.http === true,
+    );
   }
 
   async getStatus(

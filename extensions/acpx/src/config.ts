@@ -213,10 +213,6 @@ export function resolveAcpxPluginConfig(params: {
   );
   const pluginToolsMcpBridge = normalized.pluginToolsMcpBridge === true;
   const openClawToolsMcpBridge = normalized.openClawToolsMcpBridge === true;
-  const nativeToolsMcpBridge = normalized.nativeToolsMcpBridge === true;
-  if (nativeToolsMcpBridge && normalized.mcpServers?.openclaw) {
-    throw new Error("mcpServers.openclaw is reserved when nativeToolsMcpBridge=true");
-  }
   const mcpServers = resolveConfiguredMcpServers({
     mcpServers: normalized.mcpServers,
     pluginToolsMcpBridge,
@@ -242,7 +238,6 @@ export function resolveAcpxPluginConfig(params: {
       normalized.nonInteractivePermissions ?? DEFAULT_NON_INTERACTIVE_POLICY,
     pluginToolsMcpBridge,
     openClawToolsMcpBridge,
-    nativeToolsMcpBridge,
     timeoutSeconds: normalized.timeoutSeconds,
     agentProcessEnvAllow: normalized.agentProcessEnvAllow,
     agentProcessEnvBlock: normalized.agentProcessEnvBlock,

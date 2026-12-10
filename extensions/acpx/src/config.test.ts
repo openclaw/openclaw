@@ -143,13 +143,3 @@ it("resolves the plugin root from shared dist chunk paths", () => {
 
   expect(resolveAcpxPluginRoot(moduleUrl)).toBe(path.resolve("extensions/acpx"));
 });
-
-it("defaults nativeToolsMcpBridge to false and accepts an opt-in", () => {
-  expect(resolve()).toMatchObject({ nativeToolsMcpBridge: false });
-  expect(resolve({ nativeToolsMcpBridge: true })).toMatchObject({ nativeToolsMcpBridge: true });
-  const openclaw = { command: "node" };
-  expect(resolve({ mcpServers: { openclaw } }).mcpServers).toMatchObject({ openclaw });
-  expect(() => resolve({ nativeToolsMcpBridge: true, mcpServers: { openclaw } })).toThrow(
-    "mcpServers.openclaw is reserved when nativeToolsMcpBridge=true",
-  );
-});

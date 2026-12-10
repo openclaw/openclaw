@@ -67,12 +67,7 @@
       "id": "tools-and-mcp-servers",
       "title": "Tools and MCP servers",
       "order": 30,
-      "properties": [
-        "pluginToolsMcpBridge",
-        "openClawToolsMcpBridge",
-        "nativeToolsMcpBridge",
-        "mcpServers"
-      ]
+      "properties": ["pluginToolsMcpBridge", "openClawToolsMcpBridge", "mcpServers"]
     },
     {
       "id": "pi-sessions",
@@ -109,9 +104,6 @@
         "type": "boolean"
       },
       "openClawToolsMcpBridge": {
-        "type": "boolean"
-      },
-      "nativeToolsMcpBridge": {
         "type": "boolean"
       },
       "timeoutSeconds": {
@@ -220,11 +212,6 @@
     "openClawToolsMcpBridge": {
       "label": "OpenClaw Tools MCP Bridge",
       "help": "Default off. When enabled, inject the built-in OpenClaw core-tools MCP server into embedded ACP sessions so ACP agents can call selected built-in tools such as cron.",
-      "advanced": true
-    },
-    "nativeToolsMcpBridge": {
-      "label": "Native Chat OpenClaw Tools HTTP MCP Bridge",
-      "help": "Default off. When enabled, give native Antigravity chat turns the agent's OpenClaw tools through the Gateway's authenticated MCP loopback, with a per-turn grant. Needs agy 1.5.26 or newer.",
       "advanced": true
     },
     "timeoutSeconds": {
