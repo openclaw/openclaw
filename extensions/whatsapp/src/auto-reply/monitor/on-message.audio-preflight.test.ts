@@ -2,6 +2,7 @@ import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inb
 // Whatsapp tests cover on message.audio preflight plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const sendTranscriptEcho = vi.fn();
 const events: string[] = [];
 const transcribeFirstAudioMock = vi.fn();
 const maybeSendAckReactionMock = vi.fn();
@@ -28,7 +29,14 @@ const ackReactionHandle = {
 };
 const resolveGroupActivationForMock = vi.fn();
 
-vi.mock("./audio-preflight.runtime.js", () => ({
+vi.mock("./audio-preflight.runtime.js", async () => ({
+  groupAudio: (
+    await import("openclaw/plugin-sdk/media-understanding-runtime")
+  ).createChannelPreflightAudio({
+    channel: "whatsapp",
+    isAudio: () => true,
+    sendTranscriptEcho,
+  }),
   transcribeFirstAudio: (...args: unknown[]) => transcribeFirstAudioMock(...args),
 }));
 
@@ -288,6 +296,43 @@ describe("createWebOnMessageHandler audio preflight", () => {
     expect(updateLastRouteInBackgroundMock).not.toHaveBeenCalled();
     expect(processMessageMock).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "echoes only admitted group voice notes (spoken mention: %s)",
+    async (mentioned) => {
+      resolveGroupActivationForMock.mockResolvedValue("mention");
+      sendTranscriptEcho.mockClear();
+      const transcript = mentioned ? "openclaw hello" : "hello";
+      transcribeFirstAudioMock.mockImplementation(async ({ cfg, ctx }) => {
+        if (cfg.tools.media.audio.echoTranscript) {
+          await sendTranscriptEcho({ ctx, transcript, format: cfg.tools.media.audio.echoFormat });
+        }
+        return transcript;
+      });
+      const handler = makeHandler({
+        cfg: {
+          channels: { whatsapp: { ackReaction: { enabled: true } } },
+          messages: { groupChat: { mentionPatterns: ["openclaw"] } },
+          tools: { media: { audio: { echoTranscript: true, echoFormat: "Heard {transcript}" } } },
+        },
+      });
+
+      await handler(makeGroupAudioMsg());
+
+      expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
+      expect(processMessageMock).toHaveBeenCalledTimes(mentioned ? 1 : 0);
+      expect(sendTranscriptEcho).toHaveBeenCalledTimes(mentioned ? 1 : 0);
+      if (mentioned) {
+        expect(sendTranscriptEcho).toHaveBeenCalledWith(
+          expect.objectContaining({
+            transcript,
+            format: "Heard {transcript}",
+            ctx: expect.objectContaining({ OriginatingTo: "1203630@g.us", AccountId: "default" }),
+          }),
+        );
+      }
+    },
+  );
 
   it("passes routing ctx fields to transcribeFirstAudio so echoTranscript can deliver (#79778)", async () => {
     let capturedCtx: unknown;
