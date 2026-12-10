@@ -366,6 +366,19 @@ div.chat-thread:where(.chat-thread--annotations) {
   --chat-group-inset: 0px;
 }
 
+@container chat-conversation (max-width: 768px) {
+  .sidebar-region__primary[data-region="side"] .chat-group {
+    --chat-group-inset: 0px;
+    --chat-avatar-column: 0px;
+    --chat-avatar-gap: 0px;
+  }
+
+  :where(.sidebar-region__primary[data-region="side"]) .chat-group .chat-avatar,
+  :where(.sidebar-region__primary[data-region="side"]) .chat-group .chat-avatar-slot {
+    display: none;
+  }
+}
+
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   /* Narrow rows carry identity in text: a sender name or another session's source line. */
   .chat-group {
@@ -1364,6 +1377,13 @@ openclaw-chat-sidebar-region,
     inset-inline: 0 auto;
     transform-origin: var(--resize-handle-inline-origin) bottom;
   }
+}
+
+.sidebar-region--desktop.sidebar-region--right.sidebar-region--open:not(.sidebar-region--expanded)
+  > .sidebar-region__primary[data-region="side"]:not([hidden])
+  ~ .chat-mobile-host
+  .sidebar-column__divider {
+  background: none;
 }
 
 .sidebar-region--desktop.sidebar-region--left {

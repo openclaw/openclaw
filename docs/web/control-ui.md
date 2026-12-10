@@ -436,6 +436,8 @@ Closed Terminal, Browser, and Desktop panels initialize when you open them rathe
 
 Minimizing and reopening the Dashboard side panel preserves loaded MCP Apps and their unsaved in-app input while the app lease remains valid.
 
+When the conversation moves into a side panel narrower than 768 px, its messages drop the avatar column and fill the panel, as they do in a narrow window.
+
 MCP Apps and Canvas previews also retain their loaded frames through a connection
 blip to the same Gateway. Gateway-backed actions pause until reconnection; they
 are not queued for replay. MCP discovery keeps its last results while offline.
