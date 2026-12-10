@@ -217,13 +217,14 @@ export class TranscriptReadingPosition {
     }
     const top = element.getBoundingClientRect().top;
     const { virtualizer } = this.host;
+    const unanchored =
+      !this.anchor || !this.ownsReader || this.resolve(this.anchor, element) === null;
     const rows = [...virtualizer.elementsCache.values()]
       .filter(
         (row) =>
           painted(row) &&
           element.contains(row) &&
-          (!this.anchor ||
-            !this.ownsReader ||
+          (unanchored ||
             virtualizer.itemSizeCache.has(row.dataset.virtualRowKey ?? "") ||
             this.rowsMeasured([Number(row.dataset.index)])),
       )
