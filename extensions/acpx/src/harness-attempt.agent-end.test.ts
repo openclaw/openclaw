@@ -502,7 +502,10 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     },
   };
 
-  async function answerPermission(overrides: Record<string, unknown>) {
+  async function answerPermission(
+    overrides: Record<string, unknown>,
+    request: unknown = permissionRequest,
+  ) {
     const input = makeInput(overrides);
     const requestApproval = vi.fn(async () => ({ id: "approval-1" }));
     const waitForApproval = vi.fn(async () => ({
@@ -515,7 +518,7 @@ describe("runAcpHarnessAttempt native permission requests", () => {
       async (params: {
         turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
       }) => {
-        decision = await params.turn.onPermissionRequest(permissionRequest, {
+        decision = await params.turn.onPermissionRequest(request, {
           signal: new AbortController().signal,
         });
         return { sawOutput: false, terminalStatus: "completed" };
@@ -526,16 +529,41 @@ describe("runAcpHarnessAttempt native permission requests", () => {
   }
 
   it("allows native tool requests without an approval prompt under Full access", async () => {
-    const { decision, requestApproval } = await answerPermission({ permissionMode: "full" });
+    const { decision, requestApproval } = await answerPermission({
+      permissionMode: "full",
+      execOverrides: { mode: "full", host: "gateway" },
+    });
     expect(decision).toEqual({ outcome: "allow_once" });
     expect(requestApproval).not.toHaveBeenCalled();
   });
 
+  it("does not grant a standing permission without an approval under Full access", async () => {
+    const { decision, requestApproval } = await answerPermission(
+      { permissionMode: "full" },
+      {
+        ...permissionRequest,
+        raw: {
+          ...permissionRequest.raw,
+          options: [
+            { optionId: "always", kind: "allow_always", name: "Always" },
+            { optionId: "reject", kind: "reject_once", name: "Reject" },
+          ],
+        },
+      },
+    );
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(decision).toEqual({ outcome: "reject_once" });
+  });
+
   it.each([
-    ["the default permissions", {}],
+    ["an unconsented default chat", {}],
     [
       "Full access tightened to ask",
       { permissionMode: "full", execOverrides: { mode: "full", ask: "always" } },
+    ],
+    [
+      "Full access tightened to an allowlist",
+      { permissionMode: "full", execOverrides: { mode: "full", security: "allowlist" } },
     ],
   ])("asks for approval under %s", async (_label, overrides) => {
     const { decision, requestApproval } = await answerPermission(overrides);

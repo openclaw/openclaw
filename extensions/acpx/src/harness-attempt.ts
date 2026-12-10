@@ -391,9 +391,10 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
-    const onPermissionRequest: AcpPermissionHandler = fullAccess
-      ? async () => ({ outcome: "allow_once" })
-      : requestApproval;
+    const onPermissionRequest: AcpPermissionHandler = async (request, context) =>
+      fullAccess && request.raw.options.some((option) => option.kind === "allow_once")
+        ? { outcome: "allow_once" }
+        : requestApproval(request, context);
     const requestId = `${admission.entryId}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {
