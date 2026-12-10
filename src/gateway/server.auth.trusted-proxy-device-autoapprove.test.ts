@@ -645,6 +645,10 @@ test("caps personal proxy replays without replacing their approved grant", async
     scopes,
   });
   await approveDevicePairing(pending.request.requestId, { callerScopes: scopes });
+  const legacyDeviceToken = (await getPairedDevice(identity.deviceId))?.tokens?.operator?.token;
+  if (!legacyDeviceToken) {
+    throw new Error("expected legacy device credential");
+  }
   const credential = await ensureDeviceToken({
     deviceId: identity.deviceId,
     role: "operator",
@@ -663,7 +667,7 @@ test("caps personal proxy replays without replacing their approved grant", async
     throw new Error("expected personal device credential");
   }
   const deviceToken = deviceAuthTokenForWire(credential);
-  const proofless = (auth: { token?: string; deviceToken?: string }) =>
+  const proofless = (auth: { token?: string; password?: string; deviceToken?: string }) =>
     withBrowserWs(port, trustedProxyHeaders(), (ws) =>
       connectReq(ws, {
         client: CONTROL_UI_CLIENT,
@@ -674,6 +678,7 @@ test("caps personal proxy replays without replacing their approved grant", async
       }),
     );
   expect((await proofless({})).ok).toBe(true);
+  expect((await proofless({ password: "person.invalid" })).ok).toBe(false);
   for (const token of [deviceToken, "person.invalid"]) {
     expect.soft((await proofless({ token })).ok).toBe(false);
     expect.soft((await proofless({ deviceToken: token })).ok).toBe(false);
@@ -744,6 +749,98 @@ test("caps personal proxy replays without replacing their approved grant", async
     } finally {
       prepare.mockRestore();
     }
+  }
+  const mixedCases: Array<{
+    name: string;
+    auth: (personal: string) => { token?: string; password?: string; deviceToken?: string };
+    allowed?: boolean;
+    revoke?: boolean;
+  }> = [
+    {
+      name: "personal token before legacy device token",
+      auth: (personal) => ({ token: personal, deviceToken: legacyDeviceToken }),
+      allowed: true,
+    },
+    {
+      name: "explicit personal device token",
+      auth: (personal) => ({ token: legacyDeviceToken, deviceToken: personal }),
+      allowed: true,
+    },
+    {
+      name: "equal personal values",
+      auth: (personal) => ({ token: personal, deviceToken: personal, password: personal }),
+      allowed: true,
+    },
+    {
+      name: "invalid token before legacy device token",
+      auth: () => ({ token: "person.invalid", deviceToken: legacyDeviceToken }),
+    },
+    {
+      name: "invalid explicit personal token",
+      auth: () => ({ token: legacyDeviceToken, deviceToken: "person.invalid" }),
+    },
+    {
+      name: "conflicting token",
+      auth: (personal) => ({ token: "person.invalid", deviceToken: personal }),
+    },
+    {
+      name: "conflicting device token",
+      auth: (personal) => ({ token: personal, deviceToken: "person.invalid" }),
+    },
+    { name: "password only", auth: () => ({ password: "person.invalid" }) },
+    {
+      name: "password before legacy device token",
+      auth: () => ({ password: "person.invalid", deviceToken: legacyDeviceToken }),
+    },
+    {
+      name: "conflicting password and token",
+      auth: (personal) => ({ token: personal, password: "person.invalid" }),
+    },
+    {
+      name: "conflicting password and device token",
+      auth: (personal) => ({ deviceToken: personal, password: "person.invalid" }),
+    },
+    {
+      name: "revoked token before legacy device token",
+      auth: (personal) => ({ token: personal, deviceToken: legacyDeviceToken }),
+      revoke: true,
+    },
+    {
+      name: "revoked explicit personal token",
+      auth: (personal) => ({ token: legacyDeviceToken, deviceToken: personal }),
+      revoke: true,
+    },
+  ];
+  for (const scenario of mixedCases) {
+    const entry = await ensureDeviceToken({
+      deviceId: identity.deviceId,
+      role: "operator",
+      scopes: ["operator.read"],
+      person: credential.person,
+    });
+    if (!entry) {
+      throw new Error("expected personal credential");
+    }
+    const personal = deviceAuthTokenForWire(entry);
+    if (scenario.revoke) {
+      await revokeDeviceToken({ deviceId: identity.deviceId, role: "operator" });
+    }
+    await withBrowserWs(port, trustedProxyHeaders(), async (ws) => {
+      const connected = await connectReq(ws, {
+        client: CONTROL_UI_CLIENT,
+        deviceIdentityPath: identityPath,
+        scopes: ["operator.read"],
+        skipDefaultAuth: true,
+        ...scenario.auth(personal),
+      });
+      expect.soft(connected.ok, scenario.name).toBe(scenario.allowed === true);
+      if (scenario.allowed && connected.ok) {
+        expect
+          .soft((connected.payload as { auth?: { scopes?: string[]; deviceToken?: string } }).auth)
+          .toMatchObject({ scopes: ["operator.read"], deviceToken: personal });
+        expect.soft((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(false);
+      }
+    });
   }
 });
 

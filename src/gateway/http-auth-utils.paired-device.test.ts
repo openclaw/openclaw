@@ -1234,22 +1234,24 @@ it.each(["token", "password"] as const)(
       await handleOpenAiModelsHttpRequest(req, response.res, { auth, cfg });
       expect(response.res.statusCode).toBe(200);
       expect(JSON.parse(response.getBody()).object).toBe("list");
-      const decision = await resolveConnectAuthDecision({
-        state: await resolveConnectAuthState({
-          resolvedAuth: auth,
-          connectAuth: { [mode]: secret },
+      for (const field of ["token", "password"] as const) {
+        const decision = await resolveConnectAuthDecision({
+          state: await resolveConnectAuthState({
+            resolvedAuth: auth,
+            connectAuth: { [field]: secret, deviceToken: "person.invalid" },
+            hasDeviceIdentity: false,
+            req,
+            trustedProxies: [],
+            allowRealIpFallback: false,
+          }),
           hasDeviceIdentity: false,
-          req,
-          trustedProxies: [],
-          allowRealIpFallback: false,
-        }),
-        hasDeviceIdentity: false,
-        role: "operator",
-        scopes: ["operator.admin"],
-        verifyBootstrapToken: verifyDeviceBootstrapToken,
-        verifyDeviceToken: verifyGatewayDeviceToken,
-      });
-      expect(decision).toMatchObject({ authOk: true, authMethod: mode });
+          role: "operator",
+          scopes: ["operator.admin"],
+          verifyBootstrapToken: verifyDeviceBootstrapToken,
+          verifyDeviceToken: verifyGatewayDeviceToken,
+        });
+        expect(decision).toMatchObject({ authOk: true, authMethod: mode });
+      }
     });
   },
 );

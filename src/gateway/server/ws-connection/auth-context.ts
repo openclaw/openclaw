@@ -32,6 +32,7 @@ type ConnectAuthState = {
   pendingSharedAuthFailure: boolean;
   sharedSecretMatchesDeviceToken: boolean;
   personalCredentialSupplied: boolean;
+  personalCredentialConflict: boolean;
   bootstrapTokenCandidate?: string;
   deviceTokenCandidate?: string;
   deviceTokenCandidateSource?: DeviceTokenCandidateSource;
@@ -77,9 +78,19 @@ export async function resolveConnectAuthState(params: {
     ? normalizeOptionalString(params.connectAuth?.bootstrapToken)
     : undefined;
   const explicitDeviceToken = normalizeOptionalString(params.connectAuth?.deviceToken);
-  const deviceCredential = params.hasDeviceIdentity ? (explicitDeviceToken ?? token) : undefined;
+  const personalCredential = isPersonDeviceAuthToken(explicitDeviceToken)
+    ? explicitDeviceToken
+    : isPersonDeviceAuthToken(token)
+      ? token
+      : undefined;
   const personalCredentialSupplied =
-    isPersonDeviceAuthToken(token) || isPersonDeviceAuthToken(explicitDeviceToken);
+    personalCredential !== undefined || isPersonDeviceAuthToken(password);
+  const personalCredentialConflict =
+    (isPersonDeviceAuthToken(token) && token !== personalCredential) ||
+    (isPersonDeviceAuthToken(password) && password !== personalCredential);
+  const deviceCredential = params.hasDeviceIdentity
+    ? (personalCredential ?? explicitDeviceToken ?? token)
+    : undefined;
   const deferRateLimitFailure = Boolean(deviceCredential);
 
   const authResult: GatewayAuthResult = await authorizeWsControlUiGatewayConnect({
@@ -146,6 +157,7 @@ export async function resolveConnectAuthState(params: {
     sharedAuthOk,
     pendingSharedAuthFailure,
     personalCredentialSupplied,
+    personalCredentialConflict,
     sharedSecretMatchesDeviceToken: Boolean(
       deviceCredential &&
       (params.resolvedAuth.mode === "token" || params.resolvedAuth.mode === "password") &&
@@ -154,7 +166,7 @@ export async function resolveConnectAuthState(params: {
     bootstrapTokenCandidate,
     deviceTokenCandidate: deviceCredential,
     deviceTokenCandidateSource: deviceCredential
-      ? explicitDeviceToken
+      ? deviceCredential === explicitDeviceToken
         ? "explicit-device-token"
         : "shared-token-fallback"
       : undefined,
@@ -188,6 +200,7 @@ async function resolveConnectAuthDecisionCore(
   let authResult = params.state.authResult;
   let authOk = params.state.authOk;
   let authMethod = params.state.authMethod;
+  const sharedSecretAuthenticated = authOk && (authMethod === "token" || authMethod === "password");
   let deviceTokenSharedGatewaySessionGeneration: string | undefined;
   let pendingBootstrapFailure = false;
   let genuineDeviceToken = false;
@@ -229,10 +242,15 @@ async function resolveConnectAuthDecisionCore(
   }
 
   const bootstrapTokenCandidate = params.state.bootstrapTokenCandidate;
+  if (params.state.personalCredentialConflict && !sharedSecretAuthenticated) {
+    authOk = false;
+    authResult = { ok: false, reason: "device_token_mismatch" };
+    return await finish();
+  }
   if (
     params.state.personalCredentialSupplied &&
     (!params.hasDeviceIdentity || !params.deviceId || !params.publicKey) &&
-    !(authOk && (authMethod === "token" || authMethod === "password"))
+    !sharedSecretAuthenticated
   ) {
     authOk = false;
     authResult = { ok: false, reason: "device_identity_required" };
@@ -289,12 +307,15 @@ async function resolveConnectAuthDecisionCore(
 
   const deviceTokenCandidate = params.state.deviceTokenCandidate;
   const personalCredential = isPersonDeviceAuthToken(deviceTokenCandidate);
+  const personalCredentialRequired = personalCredential && !sharedSecretAuthenticated;
   const personalAmbientCredential =
-    personalCredential && authOk && (authMethod === "trusted-proxy" || authMethod === "tailscale");
+    personalCredential &&
+    authResult.ok &&
+    (authResult.method === "trusted-proxy" || authResult.method === "tailscale");
   if (
     !params.hasDeviceIdentity ||
     !params.deviceId ||
-    (authOk && !personalAmbientCredential) ||
+    (authOk && !personalCredentialRequired) ||
     !deviceTokenCandidate
   ) {
     return await finish();

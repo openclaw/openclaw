@@ -530,6 +530,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         pendingSharedAuthFailure: false,
         sharedSecretMatchesDeviceToken: false,
         personalCredentialSupplied: isPersonDeviceAuthToken(deviceToken ?? undefined),
+        personalCredentialConflict: false,
         ...(bootstrapToken ? { bootstrapTokenCandidate: bootstrapToken } : {}),
         ...(deviceToken
           ? {
