@@ -146,6 +146,12 @@ function invalidateExternalAuthPaths(
   }
 }
 
+/** Retire cached auth facts so the next read reloads persisted rows and republishes snapshots. */
+export async function retireRuntimeAuthProfileStoreFacts(): Promise<void> {
+  await refreshRuntimeAuthProfileStoreSources();
+  invalidateExternalAuthPaths([...runtimeAuthStoreSnapshots.keys()]);
+}
+
 registerFreshSharedAuthStoreHandoff((handoff) => {
   if (!handoff.sourceStillCurrent) {
     invalidateRuntimeAuthProfileStoreSnapshotsForOwner({
