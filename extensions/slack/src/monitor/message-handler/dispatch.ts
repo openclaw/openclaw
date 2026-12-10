@@ -178,8 +178,7 @@ async function dispatchSlackMessageWithSetup(
             : delivery.deliverNormally({
                 payload: reply,
                 kind: info.kind,
-                forcedThreadTs:
-                  setup.replyDeliveryMode === "first" ? undefined : delivery.usedReplyThreadTs,
+                forcedThreadTs: delivery.usedReplyThreadTs,
               }),
         onNormalDelivered: progress.useDraftProgressCard
           ? async () => {
