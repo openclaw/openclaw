@@ -14,6 +14,11 @@ import * as deviceTokens from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
 import * as tailscale from "../infra/tailscale.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  getActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import {
@@ -33,6 +38,7 @@ import {
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
 import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
+import { assertGatewayAuthConfigured } from "./auth.js";
 import { handleControlUiAssistantMediaRequest } from "./control-ui-assistant-media-http.js";
 import { setControlUiPluginAuthCookie } from "./control-ui-plugin-auth-cookie.js";
 import { ScopeUpgradeCoordinator } from "./device-scope-upgrade.js";
@@ -1406,8 +1412,13 @@ it("uses the running Gateway auth override for personal plugin cookies", async (
     const cfg: OpenClawConfig = {
       gateway: {
         auth: {
-          ...AUTH_TOKEN,
-          trustedProxy: { userHeader: "x-forwarded-user", allowLoopback: true },
+          mode: "password",
+          password: "synthetic-configured-password",
+          trustedProxy: {
+            userHeader: "x-forwarded-user",
+            allowLoopback: true,
+            allowUsers: [user],
+          },
         },
         trustedProxies: ["127.0.0.1"],
       },
@@ -1415,7 +1426,9 @@ it("uses the running Gateway auth override for personal plugin cookies", async (
     const auth = resolveGatewayAuthForConfig({
       config: cfg,
       authOverride: { mode: "trusted-proxy" },
+      env: {},
     });
+    expect(() => assertGatewayAuthConfigured(auth, cfg.gateway?.auth)).not.toThrow();
     setRuntimeConfigSnapshot(cfg);
     const profile = await ensureCanonicalUserProfileForEmail(user);
     const grant = await issuePersonalBrowser(cfg, user, profile.id, ["operator.read"], {
@@ -1428,16 +1441,18 @@ it("uses the running Gateway auth override for personal plugin cookies", async (
       "x-forwarded-host": "gateway.example.test",
       "x-forwarded-user": user,
     };
-    const req = createRequest({
-      path: "/plugins/example",
-      authorization: "Bearer " + deviceAuthTokenForWire(grant),
-      headers,
-    });
-    const admitted = await readBrowser(req, cfg, auth);
-    assert(admitted?.pairedDeviceAccess);
-    const generation = resolveSharedGatewaySessionGeneration(auth, cfg.gateway?.trustedProxies);
-    const cookie = personalCookie(cfg, generation, profile.id, admitted.pairedDeviceAccess);
     const registry = createGatewayTestRegistry();
+    registry.controlUiDescriptors.push({
+      pluginId: "example",
+      source: "fixture",
+      descriptor: {
+        id: "panel",
+        surface: "tab",
+        label: "Panel",
+        path: "/plugins/example",
+        requiredScopes: ["operator.read"],
+      },
+    });
     registry.httpRoutes.push({
       pluginId: "example",
       source: "fixture",
@@ -1445,11 +1460,46 @@ it("uses the running Gateway auth override for personal plugin cookies", async (
       match: "prefix",
       auth: "gateway",
       gatewayRuntimeScopeSurface: "trusted-operator",
-      handler: async (_req, res) => {
-        res.end(JSON.stringify(getPluginRuntimeGatewayRequestScope()?.client?.connect.scopes));
+      handler: async (req, res) => {
+        const scopes = getPluginRuntimeGatewayRequestScope()?.client?.connect.scopes ?? [];
+        if (req.url?.endsWith("/admin")) {
+          const allowed = authorizeOperatorScopesForMethod("exec.approvals.get", scopes).allowed;
+          res.statusCode = allowed ? 200 : 403;
+          res.end(allowed ? "synthetic admin protected bytes" : "Forbidden");
+        } else {
+          res.end(JSON.stringify(scopes));
+        }
         return true;
       },
     });
+    const previousRegistry = getActivePluginRegistry();
+    setActivePluginRegistry(registry);
+    onTestFinished(() => {
+      if (previousRegistry) {
+        setActivePluginRegistry(previousRegistry);
+      } else {
+        resetPluginRuntimeStateForTest();
+      }
+    });
+    const req = createRequest({
+      path: "/control-ui-config.json",
+      authorization: "Bearer " + deviceAuthTokenForWire(grant),
+      headers,
+    });
+    const issued = createResponse(req);
+    const admitted = await authorizeControlUiReadRequestOrReply({
+      req,
+      res: issued.res,
+      cfg,
+      auth,
+      trustedProxies: cfg.gateway?.trustedProxies,
+      onPluginFrameGrants: () => {},
+    });
+    assert(admitted?.pairedDeviceAccess);
+    const cookies = issued.setHeader.mock.calls.find(([name]) => name === "Set-Cookie")?.[1];
+    const serialized = Array.isArray(cookies) ? cookies[0] : cookies;
+    assert(typeof serialized === "string");
+    const cookie = serialized.split(";", 1)[0]!;
     await withGatewayServer({
       prefix: "plugin-cookie-auth-override-",
       resolvedAuth: auth,
@@ -1459,7 +1509,7 @@ it("uses the running Gateway auth override for personal plugin cookies", async (
           registry,
           log: createSubsystemLogger("test/plugin-cookie-auth-override"),
         }),
-        shouldEnforcePluginGatewayAuth: (path) => path.pathname === "/plugins/example",
+        shouldEnforcePluginGatewayAuth: (path) => path.pathname.startsWith("/plugins/example"),
       },
       run: async (server) => {
         setRuntimeConfigSnapshot(cfg);
@@ -1471,9 +1521,17 @@ it("uses the running Gateway auth override for personal plugin cookies", async (
         expect(JSON.parse(bearer.getBody())).toEqual(["operator.read"]);
         const saved = await sendRequest(server, {
           path: "/plugins/example",
-          headers: { ...headers, cookie: String(cookie.headers.cookie) },
+          headers: { ...headers, cookie },
         });
         expect(JSON.parse(saved.getBody())).toEqual(["operator.read"]);
+        const admin = (requestHeaders: Record<string, string>) =>
+          sendRequest(server, { path: "/plugins/example/admin", headers: requestHeaders });
+        expect((await admin({ ...headers, cookie })).res.statusCode).toBe(403);
+        expect((await admin({})).res.statusCode).toBe(401);
+        expect(
+          (await admin({ ...headers, "x-forwarded-user": "other@example.test" })).res.statusCode,
+        ).toBe(401);
+        expect((await admin(headers)).getBody()).toBe("synthetic admin protected bytes");
       },
     });
   });
