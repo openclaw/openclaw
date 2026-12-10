@@ -1,7 +1,7 @@
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
-import type { MentionAgentSource } from "./chat-composer-mention-menu-state.ts";
 import { readHumanMentions } from "../../../lib/chat/human-mentions.ts";
+import type { MentionAgentSource } from "./chat-composer-mention-menu-state.ts";
 import {
   mountMentionComposerEditor,
   type ComposerMentionSnapshot,
@@ -62,7 +62,9 @@ export function mountReferenceComposerEditor(
               roster: () => agentSource()?.agents,
               selfAgentId: () => agentSource()?.selfAgentId,
               pluginIds: () => agentSource()?.pluginIds,
-              subscribe: application ? (listener) => application.agents.subscribe(listener) : undefined,
+              subscribe: application
+                ? (listener) => application.agents.subscribe(listener)
+                : undefined,
             }),
           ]
         : []),
