@@ -113,7 +113,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       },
       pending: this.pendingPanelToggles,
       updateSidebarLayout: (layout) => this.commitSidebarLayout(layout),
-      onOpenPanel: (slot) => this.navigateMobileHost({ area: "panels", slot }),
+      onOpenPanel: (slot, source) => this.navigateMobileHost({ area: "panels", slot }, source),
     });
 
     const syncLaunch = createChatPaneMcpApps({

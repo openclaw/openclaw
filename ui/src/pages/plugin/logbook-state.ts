@@ -31,6 +31,7 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     status: null,
     timeline: null,
     loading: false,
+    todayPending: false,
     error: null,
     framePreviews: new Map(),
     framePreviewFailed: new Set(),
@@ -69,7 +70,8 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
 
   async function load(opts?: { day?: string; today?: boolean; silent?: boolean }) {
     const current = client;
-    if (!current) {
+    const toToday = !opts?.day && opts?.today === true;
+    if (!current || (toToday && state.todayPending)) {
       return;
     }
     if (opts?.day) {
@@ -77,13 +79,14 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
       if (opts.day !== state.day) {
         resetDay(opts.day);
       }
-    } else if (opts?.today) {
+    } else if (toToday) {
       dayPinned = false;
     }
     const requestedDay = state.day;
     const statusAtStart = state.status;
     const generation = ++loadGeneration;
     const pinnedTimeline = dayPinned && state.status !== null;
+    state.todayPending = toToday;
     if (!opts?.silent) {
       state.loading = true;
       setError(null);
@@ -142,6 +145,7 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     } finally {
       if (client === current && generation === loadGeneration) {
         state.loading = false;
+        state.todayPending = false;
         notify();
         drainRefresh();
       }
