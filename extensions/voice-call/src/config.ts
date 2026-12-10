@@ -200,10 +200,7 @@ const VoiceCallRealtimeConfigSchema = z
     provider: z.string().min(1).optional(),
     /** Optional override for the local WebSocket route path. */
     streamPath: z.string().min(1).optional(),
-    /**
-     * End an active realtime call after this much speech inactivity. The caller is asked whether
-     * they are still there first, and the call ends if that goes unanswered for as long again.
-     */
+    /** End an active realtime call after this much speech inactivity. */
     idleHangupMs: z.number().int().positive().optional(),
     /** System instructions passed to the realtime provider. */
     instructions: z.string().default(DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS),

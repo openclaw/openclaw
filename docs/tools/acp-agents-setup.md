@@ -249,10 +249,14 @@ Enabling a native app does not sign you in to that app.
 
 In a **Full access** chat, including a chat that runs with Full access through
 remembered consent, OpenClaw approves the agent's ACP tool permission requests
-without an approval prompt. A request still becomes an OpenClaw approval when
+without an approval prompt. Remembered consent also covers the owner's
+scheduled automations on that agent, unless the automation limits its tools.
+A request still becomes an OpenClaw approval when
 the chat runs without Full access, or when the turn tightens exec with
 `/exec ask=...` or `/exec security=...` or the agent's own `tools.exec.ask` or
-`tools.exec.security`.
+`tools.exec.security`. If a request is denied, or nobody answers it, and the
+agent returns no answer, the turn fails with an error, and an automation run
+reports the failure.
 
 The native agent uses its own permissions on the Gateway host. OpenClaw does not
 claim to enforce its optional tool restrictions inside that agent. Other agents
