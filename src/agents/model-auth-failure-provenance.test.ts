@@ -101,23 +101,23 @@ describe("describeProviderAuthFailureProvenance", () => {
     expect(provenance).toBe("auth source: models.json");
   });
 
-  it("attributes 401/403 to transport request.auth override instead of a saved profile", async () => {
+  it("preserves observed credential provenance when a transport does not apply request.auth", async () => {
     const store = createAuthProfileStoreFixture({
-      "openrouter:default": createApiKeyCredential("openrouter", "sk-or-saved"),
+      "google:default": createApiKeyCredential("google", "gm-saved-secret"),
     });
 
     const provenance = await describeProviderAuthFailureProvenance({
-      provider: "openrouter",
+      provider: "google",
       cfg: {
         models: {
           providers: {
-            openrouter: {
-              baseUrl: "https://openrouter.ai/api/v1",
+            google: {
+              baseUrl: "https://generativelanguage.googleapis.com/v1beta",
               models: [],
               request: {
                 auth: {
                   mode: "authorization-bearer",
-                  token: "sk-or-override-secret",
+                  token: "gm-override-secret",
                 },
               },
             },
@@ -127,14 +127,13 @@ describe("describeProviderAuthFailureProvenance", () => {
       authStore: store,
       env: {},
       observedAuth: {
-        provider: "openrouter",
-        source: "profile:openrouter:default",
-        profileId: "openrouter:default",
+        provider: "google",
+        source: "profile:google:default",
+        profileId: "google:default",
       },
     });
 
-    expect(provenance).toBe("auth source: models.providers.openrouter.request.auth");
-    expect(provenance).not.toContain("openrouter:default");
-    expect(provenance).not.toContain("sk-or-override-secret");
+    expect(provenance).toBe("auth source: profile google:default");
+    expect(provenance).not.toContain("gm-override-secret");
   });
 });

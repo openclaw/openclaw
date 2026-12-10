@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { formatCliCommand } from "../cli/command-format.js";
-import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { resolveDefaultAgentDir } from "./agent-scope.js";
@@ -122,15 +121,6 @@ export async function describeProviderAuthFailureProvenance(params: {
   const provider = normalizeProviderId(params.provider);
   if (!provider) {
     return undefined;
-  }
-  const transportAuthOverride = resolveMergedModelProviderConfig(params.cfg, provider)?.request
-    ?.auth;
-  if (
-    transportAuthOverride &&
-    (transportAuthOverride.mode === "authorization-bearer" ||
-      transportAuthOverride.mode === "header")
-  ) {
-    return `auth source: models.providers.${provider}.request.auth`;
   }
   const env = mergeConfigEnvVars(params.env ?? process.env, params.cfg);
   const envEvidence = resolveProviderEnvAuthEvidence(provider, env, { config: params.cfg });

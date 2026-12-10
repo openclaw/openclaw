@@ -9,6 +9,7 @@ import {
 import { resolveApiKeyForProviderCore } from "../agents/model-auth-provider.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { ProviderHttpError } from "../agents/provider-http-errors.js";
+import { resolveProviderHttpRequestConfig } from "../media-understanding/shared.js";
 import { buildDashscopeVideoGenerationProvider } from "../plugin-sdk/video-generation.js";
 import {
   resolveCapabilityModelCandidates,
@@ -393,4 +394,48 @@ it("uses the credential actually resolved by resolveApiKeyForProviderCore for 40
   ).rejects.toThrow(
     /auth source: profile openrouter:second; note: env: OPENROUTER_API_KEY is set but shadowed by this saved profile — update it with `openclaw models auth paste-api-key --provider openrouter --profile-id openrouter:second`/,
   );
+});
+
+it("attributes 401 provenance to request.auth only when transport applies the override", async () => {
+  const authStore = createAuthProfileStoreFixture({
+    "openrouter:default": createApiKeyCredential("openrouter", "sk-or-saved-secret"),
+  });
+  const cfg = {
+    agents: {
+      defaults: {
+        mediaModels: {
+          image: { primary: "openrouter/google/gemini-2.5-flash-image" },
+        },
+      },
+    },
+  };
+
+  await expect(
+    runMediaGenerationCandidates({
+      request: { cfg, authStore, autoProviderFallback: false },
+      listProviders: () => [],
+      capability: "image",
+      getProvider: (id) => ({ id }),
+      prepareCandidate: () => async () => {
+        await resolveApiKeyForProviderCore({
+          provider: "openrouter",
+          cfg,
+          store: authStore,
+        });
+        resolveProviderHttpRequestConfig({
+          provider: "openrouter",
+          defaultBaseUrl: "https://openrouter.ai/api/v1",
+          request: {
+            auth: {
+              mode: "authorization-bearer",
+              token: "sk-or-transport-override",
+            },
+          },
+        });
+        throw new ProviderHttpError("OpenRouter image generation failed (HTTP 401): Invalid key", {
+          status: 401,
+        });
+      },
+    }),
+  ).rejects.toThrow(/auth source: models\.providers\.openrouter\.request\.auth/);
 });
