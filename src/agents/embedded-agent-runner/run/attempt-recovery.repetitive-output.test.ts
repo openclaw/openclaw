@@ -49,7 +49,6 @@ it("continues settled tool results once per run after a repetition stop", async 
     unsettledTail: true,
     includeToolFailureInstruction: false,
   });
-  // A good model step in between does not buy a second continue: the next stop is terminal.
   fixture.contextRecoveryState
     .beginAttempt(undefined)
     .onContextAccountingEvent({ kind: "model", contextTokens: undefined, successful: true });
