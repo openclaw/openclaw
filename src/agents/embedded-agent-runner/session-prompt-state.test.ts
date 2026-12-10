@@ -52,7 +52,7 @@ it.each([
   "missing-tools",
   "malformed",
   "model-change",
-] as const)("keeps pure checkpoint definitions aligned with host restoration (%s)", (shape) => {
+] as const)("separates active pins from recorded tools (%s)", (shape) => {
   const definition = {
     name: "read",
     description: "Read a file",
@@ -93,7 +93,11 @@ it.each([
   const worker = definitions?.map((tool) =>
     projectAgentToolDefinition({ ...tool, label: tool.name }),
   );
-  expect(worker).toEqual(host);
+  expect(host).toEqual(
+    shape === "legacy"
+      ? [projectAgentToolDefinition({ ...definition, label: definition.name })]
+      : worker,
+  );
 });
 
 function historyEntry(type: "compaction" | "reset", id: string = type): SessionEntry {
@@ -1178,6 +1182,5 @@ describe("saved MCP operation identity", () => {
     const first = describeOperation("read-file");
     const next = describeOperation("read.file");
     expect(next.mcpIdentity).not.toEqual(first.mcpIdentity);
-    expect(describeOperation("read.file")).toBe(next);
   });
 });

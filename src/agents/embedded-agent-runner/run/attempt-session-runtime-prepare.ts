@@ -282,11 +282,12 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           tools,
           refresh,
         }),
-      // A restored pin keeps the tools it already sends direct on this turn.
-      () =>
+      // A restored pin keeps its approved operations direct even if generated names change.
+      (tools) =>
         attempt.memoryFlushPin
           ? new Set(attempt.memoryFlushPin.tools.map((t) => t.name))
           : readSessionPinnedToolNames({
+              tools,
               state: sessionPromptState,
               routeKey: promptRouteKey,
               toolPolicy: toolPolicyDigest,

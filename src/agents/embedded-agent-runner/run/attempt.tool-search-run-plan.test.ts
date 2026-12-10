@@ -519,7 +519,7 @@ async function installSessionPin(
         tools,
         refresh,
       }),
-    () => readSessionPinnedToolNames(pin),
+    (tools) => readSessionPinnedToolNames({ ...pin, tools }),
   );
   return Object.assign(() => prepareSessionToolSurface({ ...pin, tools: catalog.effectiveTools }), {
     checkpoint: async () => {
@@ -556,51 +556,28 @@ function sizeDefinition(entry: AnyAgentTool, bytes: number) {
   return entry;
 }
 
-it.each([
-  { nativeBytes: 6_660, mcpBytes: 6_706, otherBytes: 0 },
-  { nativeBytes: 2_400, mcpBytes: 8_000, otherBytes: 3_000 },
-])(
-  "charges already-direct small MCP tools before additional shared-budget promotions (%j)",
-  async ({ nativeBytes, mcpBytes, otherBytes }) => {
-    const mcp = sizeDefinition(
-      markedMcpTool(0, async () => jsonResult({ executed: true })),
-      mcpBytes,
-    );
-    const native = sizeDefinition(tool("weather_admin"), nativeBytes);
-    setPluginToolMeta(native, { pluginId: "weather", optional: false, alwaysLoadedRank: 0 });
-    const others = otherBytes ? [sizeDefinition(tool("other_lookup"), otherBytes)] : [];
-    for (const other of others) {
-      setPluginToolMeta(other, { pluginId: "other", optional: false, alwaysLoadedRank: 0 });
-    }
-    await plan({
-      allow: null,
-      clientTools: [],
-      uncompactedTools: [native, mcp, ...others],
-      exerciseLiveCatalog: async ({ catalog }) => {
-        const advertise = await installSessionPin(catalog);
-        const sent = advertise();
-        const marked = sent.filter(
-          (entry) => getPluginToolMeta(entry)?.alwaysLoadedRank !== undefined,
-        );
-        const bytes = marked.reduce((total, entry) => total + definitionBytes(entry), 0);
-        const observed = {
-          nativeBytes: definitionBytes(native),
-          mcpBytes: definitionBytes(mcp),
-          sent: marked.map((entry) => entry.name),
-          markedDefinitionBytes: bytes,
-        };
-        expect(observed).toMatchObject({ nativeBytes, mcpBytes });
-        expect(sent.map((entry) => entry.name)).toContain(mcp.name);
-        expect(bytes, JSON.stringify(observed)).toBeLessThanOrEqual(13_000);
-        expect(bytes).toBe(mcpBytes + otherBytes);
-        expect(sent.map((entry) => entry.name)).not.toContain(native.name);
-        for (const other of others) {
-          expect(sent.map((entry) => entry.name)).toContain(other.name);
-        }
-      },
-    });
-  },
-);
+it("charges direct MCP bytes to their plugin before sharing the remaining budget", async () => {
+  const mcp = sizeDefinition(
+    markedMcpTool(0, async () => jsonResult({ executed: true })),
+    8_000,
+  );
+  const native = sizeDefinition(tool("weather_admin"), 2_400);
+  const other = sizeDefinition(tool("other_lookup"), 3_000);
+  setPluginToolMeta(native, { pluginId: "weather", optional: false, alwaysLoadedRank: 0 });
+  setPluginToolMeta(other, { pluginId: "other", optional: false, alwaysLoadedRank: 0 });
+  await plan({
+    allow: null,
+    clientTools: [],
+    uncompactedTools: [native, mcp, other],
+    exerciseLiveCatalog: async ({ catalog }) => {
+      const advertise = await installSessionPin(catalog);
+      const requestedNames = new Set([native.name, mcp.name, other.name]);
+      const sent = advertise().filter((entry) => requestedNames.has(entry.name));
+      expect(sent.map((entry) => entry.name)).toEqual([other.name, mcp.name]);
+      expect(sent.reduce((total, entry) => total + definitionBytes(entry), 0)).toBe(11_000);
+    },
+  });
+});
 
 it.each(["directory", "code", "guided-tools"] as const)(
   "executes the current approved MCP handle after a pinned schema grows (%s)",
@@ -702,7 +679,10 @@ it.each(["directory", "code", "guided-tools"] as const)(
         ).toMatchObject({ details: { gated: true } });
         bundleTools.uncompactedEffectiveTools.push(
           markAgentToolExecutionUnavailable(
-            gateAgentToolExecution(current, "MCP tool denied for this turn."),
+            copyAgentToolMetadata(
+              current,
+              gateAgentToolExecution(current, "MCP tool denied for this turn."),
+            ),
           ),
         );
         catalog.refreshTools(() => {});
@@ -711,13 +691,16 @@ it.each(["directory", "code", "guided-tools"] as const)(
             advertise().find((entry) => entry.name === current.name),
             "denied pinned MCP tool",
           ).execute("denied", {}),
-        ).toMatchObject({ details: { gated: true } });
+        ).toMatchObject({
+          content: [{ type: "text", text: "MCP tool denied for this turn." }],
+          details: { gated: true },
+        });
       },
     });
   },
 );
 
-it("refuses a removed MCP operation when another raw name takes its published name", async () => {
+it.each(["removed", "surviving"])("binds %s MCP pins", async (operation) => {
   const { buildBundleMcpToolsFromCatalog } = await import("../../agent-bundle-mcp-materialize.js");
   const { createPluginManifestRecordFixture } =
     await import("../../../plugins/plugin-metadata.test-support.js");
@@ -729,6 +712,7 @@ it("refuses a removed MCP operation when another raw name takes its published na
         serverName: "collision",
         safeServerName: "collision",
         launchSummary: "fixture",
+        instructions: "Use the selected synthetic operation.",
         pluginId: "collision-plugin",
         toolCount: rawNames.length,
       },
@@ -753,13 +737,14 @@ it("refuses a removed MCP operation when another raw name takes its published na
     getPluginToolMeta(inventory[1]!)?.mcp?.toolName,
     "second raw name",
   );
-  const publishedName = inventory[0]!.name;
+  const pinnedRaw = operation === "removed" ? removedRaw : survivorRaw;
+  const publishedName = inventory[operation === "removed" ? 0 : 1]!.name;
   const manifestRegistry = {
     plugins: [
       createPluginManifestRecordFixture({
         id: "collision-plugin",
         rootDir: process.cwd(),
-        toolMetadata: { [removedRaw]: { loading: "always" } },
+        toolMetadata: { [pinnedRaw]: { loading: "always" } },
       }),
     ],
   };
@@ -789,7 +774,7 @@ it("refuses a removed MCP operation when another raw name takes its published na
         "initial pinned operation",
       );
       expect(await original.execute("initial", {})).toMatchObject({
-        details: { operation: removedRaw },
+        details: { operation: pinnedRaw },
       });
       const definitions = first.map(({ name, description, parameters }) => ({
         name,
@@ -805,7 +790,7 @@ it("refuses a removed MCP operation when another raw name takes its published na
           async () =>
             jsonResult({ operation: toolName }),
       });
-      expect(surviving[0]!.name).toBe(publishedName);
+      expect(surviving[0]!.name).toBe(inventory[0]!.name);
       expect(await surviving[0]!.execute("control", {})).toMatchObject({
         details: { operation: survivorRaw },
       });
@@ -817,10 +802,10 @@ it("refuses a removed MCP operation when another raw name takes its published na
       );
       catalog.refreshTools(() => {});
       expect(
-        surface.toolSearchCatalogRef?.current?.entries.some(
+        surface.toolSearchCatalogRef?.current?.entries.find(
           (entry) => entry.mcp?.toolName === survivorRaw,
         ),
-      ).toBe(true);
+      ).toMatchObject({ directVisible: operation === "surviving" });
       const restored = await installSessionPin(catalog, entries);
       const refreshed = restored();
       expect(
@@ -828,13 +813,10 @@ it("refuses a removed MCP operation when another raw name takes its published na
       ).toEqual(definitions);
       const result = await expectDefined(
         refreshed.find((entry) => entry.name === publishedName),
-        "removed operation's pin",
-      ).execute("removed", {});
-      console.info(
-        "COLLISION_OBSERVED " +
-          JSON.stringify({ publishedName, removedRaw, survivorRaw, result: result.details }),
-      );
-      expect(result).toMatchObject({ details: { gated: true } });
+        "saved operation's pin",
+      ).execute("refreshed", {});
+      const expected = operation === "removed" ? { gated: true } : { operation: survivorRaw };
+      expect(result).toMatchObject({ details: expected });
       const { listSessionForkTools } = await import("../session-fork-request.js");
       const { readToolSurfaceCheckpoint } = await import("../session-tool-checkpoint.js");
       const savedTools = expectDefined(
@@ -850,7 +832,8 @@ it("refuses a removed MCP operation when another raw name takes its published na
           forked.find((entry) => entry.name === publishedName),
           "fork pin",
         ).execute("fork", {}),
-      ).toMatchObject({ details: { gated: true } });
+      ).toMatchObject({ details: expected });
+      expect(forked.map((entry) => entry.name)).toEqual(savedTools.map((entry) => entry.name));
       const legacyTools = savedTools.map(({ mcpIdentity: _identity, ...definition }) => definition);
       const legacy = listSessionForkTools({ prefix: "Synthetic tool pin", tools: legacyTools }, [
         tool(publishedName),

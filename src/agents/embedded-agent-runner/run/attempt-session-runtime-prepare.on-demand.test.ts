@@ -52,7 +52,7 @@ it.each([
   [false, "compaction"],
   [true, "reset"],
 ] as const)(
-  "keeps github_publish deferred across turns and restarts (codeMode=%s), including %s",
+  "keeps github_publish deferred and restores a promoted current pin (codeMode=%s), including %s",
   async (codeMode, boundary) => {
     const sessionId = `on-demand-${codeMode}`;
     sessionIds.add(sessionId);
@@ -212,9 +212,9 @@ it.each([
     const afterCompaction = await turn();
     expect(afterCompaction.sent).not.toContain("github_publish");
     expect(afterCompaction.entry).toBeDefined();
-    const upgradedHistory = await SessionManager.openAsync(scope);
+    const restoredHistory = await SessionManager.openAsync(scope);
     const checkpoint = expectDefined(
-      upgradedHistory
+      restoredHistory
         .getBranch()
         .findLast(
           (entry): entry is Extract<typeof entry, { type: "custom" }> =>
@@ -225,12 +225,12 @@ it.each([
     if (!isRecord(checkpoint.data) || !Array.isArray(checkpoint.data.tools)) {
       throw new Error("prompt checkpoint has no tool pin");
     }
-    await upgradedHistory.appendCustomEntryAsync("openclaw.system-prompt", {
+    await restoredHistory.appendCustomEntryAsync("openclaw.system-prompt", {
       ...checkpoint.data,
       tools: [...checkpoint.data.tools, describeSessionToolDefinition(afterCompaction.github)],
     });
-    const upgraded = await turn();
-    expect(upgraded.sent).toContain("github_publish");
-    expect(upgraded.sent).toEqual([...afterCompaction.sent!, "github_publish"]);
+    const restored = await turn();
+    expect(restored.sent).toContain("github_publish");
+    expect(restored.sent).toEqual([...afterCompaction.sent!, "github_publish"]);
   },
 );

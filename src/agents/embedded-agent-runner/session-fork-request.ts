@@ -7,6 +7,7 @@ import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
 import {
+  indexSessionTools,
   sameToolParameters,
   sessionToolMcpIdentity,
   type SessionToolDefinition,
@@ -232,10 +233,10 @@ export function listSessionForkTools(
   { cachePrewarm }: Pick<SessionForkRequest, "cachePrewarm"> = {},
 ): AnyAgentTool[] {
   const tools = cachePrewarm ? [] : builtTools;
-  const built = new Map(tools.map((tool) => [tool.name, tool]));
+  const built = indexSessionTools(tools);
   return [
     ...pin.tools.map(({ mcpIdentity, ...definition }) => {
-      const tool = built.get(definition.name);
+      const tool = built.get(mcpIdentity ?? definition.name);
       if (!tool || mcpIdentity !== sessionToolMcpIdentity(tool)) {
         return gateAgentToolExecution(
           {
@@ -246,15 +247,22 @@ export function listSessionForkTools(
           `${definition.name} is not available in this background run. Do not retry ${definition.name}.`,
         );
       }
-      return sameToolParameters(definition.parameters, tool.parameters)
+      return mcpIdentity !== null || sameToolParameters(definition.parameters, tool.parameters)
         ? copyAgentToolMetadata(tool, {
             ...tool,
-            description: definition.description,
-            parameters: definition.parameters,
+            ...definition,
           })
         : tool;
     }),
-    ...tools.filter((tool) => !pin.tools.some((definition) => definition.name === tool.name)),
+    ...tools.filter(
+      (tool) =>
+        !pin.tools.some(
+          (definition) =>
+            definition.name === tool.name ||
+            (definition.mcpIdentity != null &&
+              definition.mcpIdentity === sessionToolMcpIdentity(tool)),
+        ),
+    ),
   ];
 }
 

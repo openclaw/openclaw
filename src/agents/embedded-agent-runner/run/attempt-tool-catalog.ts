@@ -69,6 +69,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     catalogRef.sessionPinnedToolNames ??= new Set();
   }
   let pinToolListing: ((tools: AnyAgentTool[], refresh: boolean) => AnyAgentTool[]) | undefined;
+  let readPinnedNames: ((tools: AnyAgentTool[]) => ReadonlySet<string> | undefined) | undefined;
   const buildCatalog = (
     recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
     refreshListing = false,
@@ -84,6 +85,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       toolsEnabled,
     } = preparedToolBase;
     const { clientTools, uncompactedEffectiveTools: currentTools } = input.bundleTools;
+    const pinnedNames = readPinnedNames?.(currentTools);
+    if (catalogRef && pinnedNames) {
+      catalogRef.sessionPinnedToolNames = pinnedNames;
+    }
     const uncompactedEffectiveTools =
       pinToolListing?.(currentTools, refreshListing) ?? currentTools;
     const abortSignal = preparedToolBase.toolAbortSignal ?? input.abortSignal;
@@ -382,13 +387,14 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     /** Restores the established direct-tool pin, including pins created before this version. */
     installToolListingPin: async (
       pin: NonNullable<typeof pinToolListing>,
-      readPinnedToolNames?: () => ReadonlySet<string> | undefined,
+      readPinnedToolNames?: (tools: AnyAgentTool[]) => ReadonlySet<string> | undefined,
     ) => {
       pinToolListing = pin;
+      readPinnedNames = readPinnedToolNames;
       const tools = input.bundleTools.uncompactedEffectiveTools;
       if (catalogRef?.current) {
         catalogRef.sessionPinnedToolNames =
-          readPinnedToolNames?.() ??
+          readPinnedToolNames?.(tools) ??
           new Set(
             selectAgentToolSurfaceDirectToolNames({
               ...input.preparedToolBase.toolSurfaceRuntime.plan,

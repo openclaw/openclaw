@@ -33,12 +33,18 @@ export type ToolSurface = {
 
 /** The latest checkpointed pin, unless a later model change retired it. */
 export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
+  const checkpoint = readRecordedToolSurfaceCheckpoint(entries);
+  return checkpoint && hasSessionToolIdentities(checkpoint.tools) ? checkpoint : undefined;
+}
+
+/** Historical provider definitions for accounting, never execution authority. */
+export function readRecordedToolSurfaceCheckpoint(entries: SessionEntry[]) {
   const entry = selectToolSurfaceCheckpoint(
     entries,
     (candidate) => candidate.type === "custom" && candidate.customType === "openclaw.system-prompt",
   );
   const data = entry?.type === "custom" ? entry.data : undefined;
-  return isRecord(data) && Array.isArray(data.tools) && hasSessionToolIdentities(data.tools)
+  return isRecord(data) && Array.isArray(data.tools)
     ? {
         prefix: data.prefix,
         routeKey: data.routeKey,

@@ -276,11 +276,15 @@ it("keeps plugin MCP tools loaded under the owning plugin's shared budget", asyn
           surface.toolSearchCatalogRef?.current?.entries.find((entry) => entry.name === probe.name)
             ?.description,
         ).toBe(probe.description);
-        const selected = makeSurface({ enabled: true, exclude: [{ source: "mcp" }] });
+        const selected = makeSurface({ enabled: true, include: [{ source: "mcp" }] });
         expect(
-          selected.compactTools(materialized.tools).tools.find((tool) => tool.name === probe.name)
-            ?.description,
-        ).toBe(probe.description);
+          selected.compactTools(materialized.tools).tools.map((tool) => tool.name),
+        ).not.toContain(probe.name);
+        expect(
+          selected.toolSearchCatalogRef?.current?.entries.some(
+            (entry) => entry.name === probe.name,
+          ),
+        ).toBe(true);
 
         const overrideConfig: OpenClawConfig = {
           ...cfg,
@@ -303,11 +307,15 @@ it("keeps plugin MCP tools loaded under the owning plugin's shared budget", asyn
           manifestRegistry,
         });
         try {
+          const overriddenSurface = makeSurface();
           expect(
-            makeSurface()
-              .compactTools(userTools.tools)
-              .tools.map((tool) => tool.name),
+            overriddenSurface.compactTools(userTools.tools).tools.map((tool) => tool.name),
           ).not.toContain(probe.name);
+          expect(
+            overriddenSurface.toolSearchCatalogRef?.current?.entries.some(
+              (entry) => entry.name === probe.name,
+            ),
+          ).toBe(true);
         } finally {
           await userTools.dispose();
         }

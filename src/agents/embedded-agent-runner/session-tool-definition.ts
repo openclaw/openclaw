@@ -21,6 +21,10 @@ export function sessionToolMcpIdentity(tool: Pick<AnyAgentTool, "name">): string
     : null;
 }
 
+export function indexSessionTools(tools: readonly AnyAgentTool[]): Map<string, AnyAgentTool> {
+  return new Map(tools.map((tool) => [sessionToolMcpIdentity(tool) ?? tool.name, tool]));
+}
+
 // One current descriptor per live schema publication; retired schemas release their slot.
 const publishedToolDefinitions = new WeakMap<object, SessionToolDefinition>();
 
