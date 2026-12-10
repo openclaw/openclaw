@@ -7,6 +7,7 @@ import type {
   ApprovalKind,
   ApprovalPresentation,
 } from "../../packages/gateway-protocol/src/index.js";
+import { buildApprovalExplanation } from "./approval-explanation.js";
 import { sanitizeApprovalScope } from "./approval-scope.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
 import {
@@ -75,6 +76,7 @@ function buildApprovalPresentation(
     const scope = request.scope ? sanitizeApprovalScope(request.scope) : null;
     return {
       kind: "exec",
+      explanation: buildApprovalExplanation("exec", request),
       commandText,
       commandPreview,
       warningText,
@@ -130,6 +132,7 @@ function buildApprovalPresentation(
     }
     return {
       kind: "plugin",
+      explanation: buildApprovalExplanation("plugin", request),
       title,
       description,
       ...(detail ? { detail } : {}),
@@ -153,6 +156,7 @@ function buildApprovalPresentation(
   const shortened = summary.truncated || summary.oversized || summary.text.length > 512;
   return {
     kind: "system-agent",
+    explanation: buildApprovalExplanation("system-agent", request),
     title: truncateUtf16Safe(sanitizeExecApprovalDisplayText(title), 80),
     description: shortened
       ? truncateUtf16Safe(summary.text, 512 - marker.length) + marker

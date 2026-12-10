@@ -1,3 +1,4 @@
+import { buildApprovalExplanation } from "./approval-explanation.js";
 import { summarizeApprovalScope } from "./approval-scope.js";
 import {
   normalizeApprovalRequest,
@@ -72,6 +73,8 @@ function buildApprovalViewBase<TPhase extends ApprovalPhase>(
       approvalId: request.id,
       approvalKind: "system-agent",
       phase,
+      explanation:
+        request.request.explanation ?? buildApprovalExplanation("system-agent", request.request),
       title: phase === "pending" ? "OpenClaw change requires approval" : "OpenClaw change",
       description: request.request.description,
       metadata: request.request.agentId ? [{ label: "Agent", value: request.request.agentId }] : [],
@@ -90,6 +93,8 @@ function buildApprovalViewBase<TPhase extends ApprovalPhase>(
       approvalId: request.id,
       approvalKind: "plugin",
       phase,
+      explanation:
+        request.request.explanation ?? buildApprovalExplanation("plugin", request.request),
       title: request.request.title,
       description: request.request.description ?? null,
       metadata: buildPluginMetadata(request),
@@ -105,6 +110,7 @@ function buildApprovalViewBase<TPhase extends ApprovalPhase>(
     approvalId: request.id,
     approvalKind: "exec",
     phase,
+    explanation: request.request.explanation ?? buildApprovalExplanation("exec", request.request),
     title: phase === "pending" ? "Exec Approval Required" : "Exec Approval",
     description: phase === "pending" ? "A command needs your approval." : null,
     metadata: buildExecMetadata(request),

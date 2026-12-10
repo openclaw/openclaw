@@ -1,3 +1,4 @@
+import type { ApprovalExplanation } from "../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ApprovalScope } from "./approval-scope.js";
 import type { ApprovalRequestInput, ChannelApprovalKind } from "./approval-types.js";
 import type { CommandExplanationSummary } from "./command-analysis/explain.js";
@@ -25,6 +26,7 @@ type ApprovalViewBase = {
   title: string;
   description?: string | null;
   metadata: ApprovalMetadataView[];
+  explanation?: ApprovalExplanation;
 };
 
 export type ExecApprovalViewBase = ApprovalViewBase & {

@@ -4,6 +4,7 @@ import type {
   ApprovalKind,
   ApprovalPresentation,
 } from "../../packages/gateway-protocol/src/schema/approvals.js";
+import { buildApprovalExplanation } from "../infra/approval-explanation.js";
 
 export function supportsApprovalExplanations(caps?: readonly string[]): boolean {
   return caps?.includes(GATEWAY_CLIENT_CAPS.APPROVAL_EXPLANATIONS) === true;
@@ -27,8 +28,8 @@ export function approvalRequestForClient<T extends object>(
     approvalActionClass?: unknown;
     explanation?: unknown;
   },
-  _kind: ApprovalKind,
-  _caps?: readonly string[],
+  kind: ApprovalKind,
+  caps?: readonly string[],
 ) {
   const {
     agentPurpose: _purpose,
@@ -37,7 +38,9 @@ export function approvalRequestForClient<T extends object>(
     explanation: _explanation,
     ...legacy
   } = request;
-  return legacy;
+  return supportsApprovalExplanations(caps)
+    ? { ...legacy, explanation: buildApprovalExplanation(kind, request) }
+    : legacy;
 }
 
 export function isApprovalPresentationEvent(event: string): boolean {
