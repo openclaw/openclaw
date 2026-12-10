@@ -4,6 +4,12 @@
   border-radius: 50%;
 }
 
+.mention-menu__agent-avatar {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+}
+
 .mention-menu__retry {
   margin: 8px;
 }

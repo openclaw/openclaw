@@ -1,4 +1,5 @@
 import { For } from "solid-js";
+import { AgentIdentityAvatar } from "../../../components/solid/identity-avatar.tsx";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 import {
@@ -36,6 +37,37 @@ export function HumanMentionMenuOptions(props: { args: [HumanMentionMenu, HumanM
           iconHidden={true}
           name={person.displayName}
           description={mentionPersonStatus(person) ?? null}
+        />
+      )}
+    </For>
+  );
+}
+
+export function AgentMentionMenuOptions(props: { args: [HumanMentionMenu, HumanMentionMenuHost] }) {
+  const menu = () => props.args[0];
+  const host = () => props.args[1];
+  return (
+    <For each={menu().state.agents}>
+      {(agent, index) => (
+        <ComposerMenuOption
+          id={paneDomId(host().paneId, `mention-agent-${index()}`)}
+          active={menu().state.index === menu().agentBase(host()) + index()}
+          select={() => menu().selectAgent(agent, host())}
+          hover={() => menu().hoverAgent(index(), host())}
+          icon={
+            <AgentIdentityAvatar
+              agent={{
+                id: agent.id,
+                name: agent.name,
+                avatar: agent.image,
+                textAvatar: agent.textAvatar,
+              }}
+              class="mention-menu__agent-avatar"
+            />
+          }
+          iconHidden={true}
+          name={agent.name}
+          description={`@${agent.id}`}
         />
       )}
     </For>

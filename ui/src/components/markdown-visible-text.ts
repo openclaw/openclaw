@@ -179,6 +179,7 @@ export function markdownVisibleTexts(
         markdown,
         humanMentions ?? [],
         parser.utils.normalizeReference,
+        prepared?.agentMentions,
       );
       const source = normalizeMarkdownLineBreaks(
         stripUnsupportedCitationControlMarkers(selected.source),
@@ -188,6 +189,7 @@ export function markdownVisibleTexts(
         sessionLinks: true,
         mode: options.mode,
         humanMentions,
+        agentMentions: prepared?.agentMentions,
         assistantTranscriptRoleHeaders: assistant,
         skillReferences: transcriptSkillReferences(markdown, options.userSkillCommands),
       });
