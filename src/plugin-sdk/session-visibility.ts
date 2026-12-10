@@ -363,12 +363,12 @@ export async function createSessionVisibilityGuard(
 ): Promise<{
   check: (targetSessionKey: string) => SessionAccessResult;
   /** Resolve scoped transcript grants against a selected row with known active archive status. */
-  checkRow: (row: {
-    key: string;
-    sessionId: string;
-    agentId?: string;
-    archived?: boolean;
-  }) => Promise<SessionAccessResult>;
+  checkRow: (
+    row: SessionVisibilityRow & {
+      sessionId: string;
+      archived?: boolean;
+    },
+  ) => Promise<SessionAccessResult>;
 }> {
   // Listing already has row ownership metadata; direct key actions still need
   // this lookup until every caller can pass a normalized session row.
@@ -380,9 +380,14 @@ export async function createSessionVisibilityGuard(
         })
       : null;
   const checker = createSessionVisibilityCheckerWithResult({ ...params, spawnedKeys });
+  const rowChecker =
+    params.action === "list" ? createSessionVisibilityRowChecker(params) : undefined;
   return {
     check: checker.check,
     checkRow: async (row) => {
+      if (rowChecker) {
+        return rowChecker.check(row);
+      }
       const scoped =
         params.action !== "list"
           ? await resolveScopedSessionAccessAsync({

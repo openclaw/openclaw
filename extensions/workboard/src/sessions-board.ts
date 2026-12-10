@@ -254,6 +254,7 @@ function createOwner(
     placements: Map<string, Placements[number]>,
     view?: WorkboardSessionsBoardView,
     preparedFacts?: Map<string, CachedFacts>,
+    includeFailureDetails = true,
   ) => {
     for (const key of source.missingSessionKeys ?? []) {
       lastKnown.delete(key);
@@ -346,7 +347,11 @@ function createOwner(
     const warnings: string[] = [];
     if (unavailable.size) {
       const warning = `Session facts are unavailable for ${unavailable.size} sessions: ${[...reasons].join("; ")}. Showing the last known placement.`;
-      warnings.push(warning);
+      warnings.push(
+        includeFailureDetails
+          ? warning
+          : `Session facts are unavailable for ${unavailable.size} sessions. Showing the last known placement.`,
+      );
       if (!factsFailureLogged) {
         context.logger.warn(warning);
       }
@@ -447,6 +452,7 @@ function createOwner(
               isDeepStrictEqual(previous?.board.sessions.columns, board.sessions.columns)
                 ? previous?.facts
                 : undefined,
+              !caller?.canRead,
             );
             const maxAge = (board.sessions.scope?.maxAgeHours ?? 72) * 3_600_000;
             prepared.expires = result.sessions.reduce(

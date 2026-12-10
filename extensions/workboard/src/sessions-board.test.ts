@@ -808,6 +808,29 @@ it("keeps pins across fact changes and returns to rules when their column is del
   expect((await board.pins()).every((pin) => pin.source === "operator")).toBe(true);
 });
 
+it("keeps mixed-batch diagnostics out of caller-filtered results", async () => {
+  const own = facts("own", { key: "agent:helper:own", agentId: "helper" });
+  const hidden = facts("private-diagnostic");
+  const diagnostic = `Error: failed enrichment for ${hidden.key}`;
+  const board = await createFixture([own, hidden]);
+  await board.read();
+  board.publish(
+    "mixed-unavailable",
+    [own, hidden].map((row) => Object.assign({}, row, { unavailable: diagnostic })),
+  );
+  const restricted = await board.read(undefined, {
+    ...authority(() => true),
+    canRead: (row: WorkboardSessionFacts) => row.key === own.key,
+  });
+  expect.soft(restricted.sessions).toMatchObject([own]);
+  expect
+    .soft(restricted.warning)
+    .toBe("Session facts are unavailable for 1 sessions. Showing the last known placement.");
+  expect.soft(JSON.stringify(restricted)).not.toContain(hidden.key);
+  expect.soft(board.logger.warn).toHaveBeenCalledWith(expect.stringContaining(diagnostic));
+  expect.soft((await board.read()).warning).toContain(diagnostic);
+});
+
 it("shows failure reasons, keeps stale facts, and falls back for unread sessions", async () => {
   const marker = "old-policy-text";
   const known = facts("known", {

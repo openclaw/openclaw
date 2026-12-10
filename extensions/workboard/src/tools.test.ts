@@ -406,7 +406,10 @@ describe("workboard tools", () => {
           allowed ? [target] : [],
         );
         if (allowed) {
-          expect(unavailable.warning).toContain("fixture facts unavailable");
+          expect(unavailable.warning).toBe(
+            "Session facts are unavailable for 1 sessions. Showing the last known placement.",
+          );
+          expect(unavailable.warning).not.toContain("fixture facts unavailable");
         } else {
           expect(unavailable.warning).toBeUndefined();
         }

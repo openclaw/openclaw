@@ -205,6 +205,33 @@ describe("scoped session access providers", () => {
     ).toEqual(denied("Session is outside the granted transcript scope."));
   });
 
+  it("uses canonical child ownership for row-based list checks", async () => {
+    const requester = "agent:main:requester";
+    const params = {
+      ...defaults,
+      action: "list",
+      visibility: "tree",
+      requesterSessionKey: requester,
+    } as const;
+    const guard = await createSessionVisibilityGuard(params);
+    const child = {
+      key: "agent:main:subagent:child",
+      sessionId: "child-instance",
+      agentId: "main",
+      childOwnerSessionKeys: [requester],
+    };
+    await expect.soft(guard.checkRow(child)).resolves.toEqual({ allowed: true });
+    expect.soft(guard.check(child.key).allowed).toBe(false);
+    await expect
+      .soft(guard.checkRow({ ...child, childOwnerSessionKeys: [], spawnedBy: requester }))
+      .resolves.toMatchObject({ allowed: false });
+    await expect
+      .soft(guard.checkRow({ ...child, childOwnerSessionKeys: ["agent:main:other"] }))
+      .resolves.toMatchObject({ allowed: false });
+    const incognito = { ...child, key: "agent:main:dashboard:incognito-private" };
+    await expect.soft(guard.checkRow(incognito)).resolves.toMatchObject({ allowed: false });
+  });
+
   it("preserves ordinary, list, and incognito decisions for row reads", async () => {
     const guard = await createSessionVisibilityGuard({ ...defaults, ...scopedRequest });
     expect(
