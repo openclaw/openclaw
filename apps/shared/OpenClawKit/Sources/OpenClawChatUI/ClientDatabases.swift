@@ -344,7 +344,14 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             registeredGatewayIDs: registeredGatewayIDs.map(RegisteredGatewayIDs.init))
     }
 
-    private func resolvePendingGatewayRemovals(registeredGatewayIDs: RegisteredGatewayIDs?) {
+    public func finishUnregisteredGatewayRemovals(registeredGatewayIDs: [String]) {
+        self.resolvePendingGatewayRemovals(
+            registeredGatewayIDs: RegisteredGatewayIDs(registeredGatewayIDs), cancelRegisteredStages: false)
+    }
+
+    private func resolvePendingGatewayRemovals(
+        registeredGatewayIDs: RegisteredGatewayIDs?, cancelRegisteredStages: Bool = true)
+    {
         let pending: [Row]
         do {
             pending = try self.stateQueue.read { db in
@@ -372,6 +379,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                     try self.commitGatewayRemoval(gatewayID: gatewayID)
                 } else if let gatewayID, let registeredGatewayIDs {
                     if registeredGatewayIDs.contains(gatewayID) {
+                        guard cancelRegisteredStages else { continue }
                         try self.cancelGatewayRemoval(gatewayID: gatewayID)
                     } else {
                         try self.commitGatewayRemoval(gatewayID: gatewayID)

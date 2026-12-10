@@ -7553,7 +7553,6 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             #expect(reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
             #expect(held.displayText == "Written before Forget")
             #expect(try await relaunched.discardWatchMessage(held, in: restored) == .applied)
-            reopened.resolvePendingGatewayRemovals(registeredGatewayIDs: [])
             #expect(!reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
         }
     }

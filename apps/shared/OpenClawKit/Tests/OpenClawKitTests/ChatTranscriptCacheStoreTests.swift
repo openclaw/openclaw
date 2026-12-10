@@ -2667,9 +2667,8 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
                 try db.execute(sql: "DELETE FROM watch_message_legacy_imports")
             }
         }
-        let snapshot = OpenClawWatchMessageLegacyImport(messages: [changed], recentMessageIDs: [original.id])
+        let snapshot = OpenClawWatchMessageLegacyImport(messages: [changed], recentMessageIDs: [])
         try await self.journal.importLegacy(snapshot, nowMs: self.now)
-        try await self.journal.importLegacy(.init(messages: [], recentMessageIDs: [original.id]), nowMs: self.now)
         try await self.databases.stateQueue.write { db in
             try db.execute(
                 sql: "DELETE FROM watch_message_journal WHERE command_id = ? AND phase = 'needsReview'",
@@ -2711,8 +2710,13 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let held = try await self.journal.importLegacy(source, nowMs: self.now)
         #expect(held.compactMap(\.displayText) == (hasModernCommand ? [original.text, changed.text] : [changed.text]))
         let after = try await self.journal.entries()
-        #expect(after.first { $0.commandId == original.id }?
-            .displayText == (hasModernCommand ? "modern command" : original.text))
+        #expect(after.contains { $0.displayText == (hasModernCommand ? "modern command" : original.text) })
+        if !hasModernCommand {
+            let collision = try await self.command(id: original.id)
+            await #expect(throws: OpenClawWatchChatDeliveryError.self) {
+                _ = try await self.journal.admit(collision, nowMs: self.now)
+            }
+        }
         #expect(after.first { $0.commandId == fresh.id }?.displayText == fresh.text)
         let next = try await self.command(id: "next-watch-send")
         #expect(try await self.journal.admit(next, nowMs: self.now).phase == .queued)

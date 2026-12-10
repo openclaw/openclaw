@@ -147,32 +147,19 @@ extension OpenClawWatchMessageJournal {
                     try Self.saveLegacyText(db, message, heldReceipt: "held:\(idHash):\(contentHash)", nowMs: nowMs)
                 }
             }
+            try Self.protectDisputedOriginals(db)
             for (id, idHash) in recentIDs {
                 try db.execute(
                     sql: "INSERT OR IGNORE INTO watch_message_legacy_imports(command_id_hash) VALUES (?)",
                     arguments: [idHash])
                 let firstImport = db.changesCount > 0 || importedIDs.contains(idHash)
                 let matchesOriginal = matchingRetirements.contains(idHash) && !conflictingIDs.contains(idHash)
-                let originalKind = "legacyOriginal:\(idHash)"
-                if !matchesOriginal, try Bool.fetchOne(
-                    db,
-                    sql: "SELECT EXISTS(SELECT 1 FROM watch_message_legacy_imports WHERE command_id_hash GLOB ?)",
-                    arguments: ["held:\(idHash):*"]) == true
-                {
-                    try db.execute(
-                        sql: """
-                        UPDATE watch_message_journal SET command_id = ?, kind = ?
-                        WHERE command_id = ? AND phase = 'needsReview' AND kind IS NULL
-                        """,
-                        arguments: [UUID().uuidString, originalKind, id])
-                } else {
-                    try db.execute(
-                        sql: """
-                        DELETE FROM watch_message_journal WHERE phase = 'needsReview'
-                          AND ((command_id = ? AND kind IS NULL) OR kind = ?)
-                        """,
-                        arguments: [id, originalKind])
-                }
+                try db.execute(
+                    sql: """
+                    DELETE FROM watch_message_journal WHERE phase = 'needsReview'
+                      AND ((command_id = ? AND kind IS NULL) OR (? AND kind = ?))
+                    """,
+                    arguments: [id, matchesOriginal, "legacyOriginal:\(idHash)"])
                 guard firstImport || db.changesCount > 0 else { continue }
                 try db.execute(
                     sql: """
@@ -200,6 +187,24 @@ extension OpenClawWatchMessageJournal {
             SELECT * FROM watch_message_journal
             WHERE kind = 'legacyRecovery' OR kind GLOB 'legacyRecovery:*' ORDER BY rowid
             """).map(Self.decode)
+        }
+    }
+
+    private static func protectDisputedOriginals(_ db: Database) throws {
+        let disputed = try Set(String.fetchAll(db, sql: """
+        SELECT DISTINCT substr(command_id_hash, 6, 64) FROM watch_message_legacy_imports
+        WHERE command_id_hash GLOB 'held:*'
+        """))
+        guard !disputed.isEmpty else { return }
+        let originals = try String.fetchAll(db, sql: """
+        SELECT command_id FROM watch_message_journal WHERE phase = 'needsReview' AND kind IS NULL
+        """)
+        for id in originals {
+            let idHash = Self.legacyIDHash(id)
+            guard disputed.contains(idHash) else { continue }
+            try db.execute(
+                sql: "UPDATE watch_message_journal SET command_id = ?, kind = ? WHERE command_id = ?",
+                arguments: [UUID().uuidString, "legacyOriginal:\(idHash)", id])
         }
     }
 
@@ -232,7 +237,7 @@ extension OpenClawWatchMessageJournal {
             ])
     }
 
-    private static func legacyIDHash(_ id: String) -> String {
+    static func legacyIDHash(_ id: String) -> String {
         SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 

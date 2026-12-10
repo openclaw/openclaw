@@ -6938,8 +6938,12 @@ extension NodeAppModel {
         async throws -> OpenClawWatchMessageMutation
     {
         let result = try await journal.discard(id: entry.commandId, exactOwner: entry.owner)
-        if self.preparedWatchJournal === journal, result != .superseded {
-            self.heldWatchMessages.removeAll { $0.id == entry.id }
+        if self.preparedWatchJournal === journal, result != .superseded,
+           let index = self.heldWatchMessages.firstIndex(where: { $0.id == entry.id })
+        {
+            self.heldWatchMessages.remove(at: index)
+            let registered = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
+            self.clientDatabases?.finishUnregisteredGatewayRemovals(registeredGatewayIDs: registered)
         }
         return result
     }
