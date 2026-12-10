@@ -168,6 +168,12 @@ describe("createMantleAnthropicStreamFn", () => {
     },
   );
 
+  it("applies requested reasoning to Opus 4.7 without an id override", () => {
+    expect(
+      captureStreamOptions(createTestModel({ reasoning: true }), { reasoning: "high" }),
+    ).toMatchObject({ thinkingEnabled: true });
+  });
+
   it("disables legacy thinking when the adjusted budget is below 1024", () => {
     const options = captureStreamOptions(
       createReasoningModel("claude-haiku-4-5", "Claude Haiku 4.5", { maxTokens: 1500 }),

@@ -347,9 +347,6 @@ export async function resolveImplicitMantleProvider(params: {
   log.debug?.("Mantle provider resolved", { region, modelCount: models.length });
 
   // Append Claude models available on Mantle's Anthropic Messages endpoint.
-  // Opus 4.7 currently needs the provider-owned bearer-auth path here, but we
-  // keep reasoning off until the underlying Anthropic transport learns Opus 4.7
-  // adaptive thinking semantics.
   const claudeModels = (
     [
       {

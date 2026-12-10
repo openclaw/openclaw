@@ -40,9 +40,6 @@ function resolveMantleReasoning(
   model: Model,
   options: SimpleStreamOptions | undefined,
 ): NonNullable<SimpleStreamOptions["reasoning"]> | undefined {
-  if (model.id.includes("claude-opus-4-7")) {
-    return undefined;
-  }
   const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
   const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
   const mythosPreview = isClaudeMythosPreviewModel(model);
