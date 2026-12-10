@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../app/context.ts";
+import type { SlashCommandDef } from "../lib/chat/commands.ts";
+import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
 import type { MarkdownRenderOptions } from "./markdown-render-options.ts";
 import {
   markdownSessionLinkFromEvent,
@@ -664,5 +666,71 @@ describe("session navigation", () => {
     if (action !== "click") {
       expect(event.defaultPrevented).toBe(true);
     }
+  });
+});
+
+describe("transcript skill references", () => {
+  const skillCommands: SlashCommandDef[] = [
+    {
+      key: "review-pr",
+      name: "review-pr",
+      description: "Review a pull request",
+      source: "skill",
+      skillReferenceable: true,
+      skillDisplayName: "Review PR",
+    },
+    { key: "new", name: "new", description: "New session", source: "native" },
+  ];
+  const renderUser = (input: string) =>
+    render(input, { skillReferences: transcriptSkillReferences(input, skillCommands) });
+  const pills = (input: string) =>
+    [...renderUser(input).querySelectorAll(".chat-skill-reference")].map((node) => [
+      node.textContent,
+      node.getAttribute("title"),
+    ]);
+
+  it.each([
+    ["/review-pr fix the flaky test", "/review-pr", "Review PR fix the flaky test"],
+    ["  /review-pr", "/review-pr", "Review PR"],
+    ["/review-pr\nsecond line", "/review-pr", "Review PR\nsecond line"],
+    ["/skill review-pr please", "/skill review-pr", "/skill Review PR please"],
+    ["Use $review-pr: today", "$review-pr", "Use Review PR: today"],
+  ])("renders the skill pill for %j", (input, title, text) => {
+    expect(pills(input)).toEqual([["Review PR", title]]);
+    expect(renderUser(input).textContent?.trimEnd()).toBe(text);
+  });
+
+  it.each([
+    "/usr/local/bin",
+    "/tmp/x",
+    "and/or",
+    "https://x/y",
+    "/unknown",
+    "/new",
+    "$100",
+    "$HOME",
+    "\\$review-pr",
+    "\\/review-pr",
+    "`/review-pr`",
+    "`$review-pr`",
+    "```\n/review-pr\n```",
+    "```\n$review-pr\n```",
+    "    /review-pr",
+    "fix /review-pr now",
+    "/review-pr fix $review-pr",
+    "# /review-pr",
+    "> /review-pr",
+  ])("keeps %j literal apart from the leading invocation", (input) => {
+    const expected = input.startsWith("/review-pr ") ? [["Review PR", "/review-pr"]] : [];
+    expect(pills(input)).toEqual(expected);
+  });
+
+  it("never renders skill pills without the user's skill catalog", () => {
+    expect(render("/review-pr fix").querySelector(".chat-skill-reference")).toBeNull();
+    expect(
+      render("/review-pr fix", {
+        skillReferences: transcriptSkillReferences("/review-pr fix", undefined),
+      }).querySelector(".chat-skill-reference"),
+    ).toBeNull();
   });
 });
