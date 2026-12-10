@@ -466,6 +466,10 @@ openclaw-portals-page[embedded] .portals-empty {
   line-height: max(20px, 1.3em);
 }
 
+.portals-page--embedded[data-mobile] .portals-embedded__name:dir(ltr) {
+  text-align: left;
+}
+
 .portals-page--embedded[data-mobile] .portals-preview__frame {
   width: calc(100% - 24px);
   margin: 0 12px 12px;
