@@ -301,13 +301,14 @@ export function classifyFailoverClassificationFromHttpStatus(
     return toReasonClassification("auth");
   }
   if (status === 408) {
-    return toReasonClassification("timeout");
+    return messageReason === "timeout" ? messageClassification : toReasonClassification("timeout");
   }
   if (status === 410) {
     // Generic 410/no-body responses behave like transport failures, not session expiry.
     if (
       PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) ||
-      messageReason === "model_not_found"
+      messageReason === "model_not_found" ||
+      messageReason === "timeout"
     ) {
       return messageClassification;
     }
@@ -324,7 +325,9 @@ export function classifyFailoverClassificationFromHttpStatus(
     return toReasonClassification("model_not_found");
   }
   if (status === 529) {
-    return toReasonClassification("overloaded");
+    return messageReason === "overloaded"
+      ? messageClassification
+      : toReasonClassification("overloaded");
   }
   if (status === 499 || (status >= 500 && status < 600)) {
     // Gateways can wrap a deterministic request rejection in a 5xx response.
@@ -336,11 +339,11 @@ export function classifyFailoverClassificationFromHttpStatus(
     ) {
       return messageClassification;
     }
-    return toReasonClassification(
+    const reason =
       status === 499 || status === 504 || status === 522 || status === 524
         ? "timeout"
-        : "server_error",
-    );
+        : "server_error";
+    return messageReason === reason ? messageClassification : toReasonClassification(reason);
   }
   if (status === 400 || status === 422) {
     // 400/422 are ambiguous: inspect the payload first so provider-specific

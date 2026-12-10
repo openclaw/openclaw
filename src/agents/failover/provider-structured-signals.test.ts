@@ -50,19 +50,31 @@ describe("provider failover hook structured signals", () => {
     hook.mockReset();
   });
 
-  it.each([403, 503, 504])("preserves retry policy through HTTP %s and thrown errors", (status) => {
-    const retryDelaysMs = [2000, 4000] as const;
-    hook.mockReturnValue({ reason: "server_error", retryDelaysMs });
-    const signal = { provider: "demo-provider", status, message: "provider unavailable" };
-    const expected = { kind: "reason", reason: "server_error", retryDelaysMs };
-    expect(classifyFailoverSignal(signal)).toEqual(expected);
-    const error = new FailoverError(signal.message, {
-      provider: signal.provider,
-      status,
-      reason: "server_error",
-    });
-    expect(resolveFailoverClassificationFromError(error)).toMatchObject(expected);
-  });
+  it.each([
+    { status: 403, reason: "server_error" },
+    { status: 503, reason: "server_error" },
+    { status: 504, reason: "server_error" },
+    { status: 408, reason: "timeout" },
+    { status: 410, reason: "timeout" },
+    { status: 504, reason: "timeout" },
+    { status: 529, reason: "overloaded" },
+    { status: 429, reason: "rate_limit" },
+  ] as const)(
+    "preserves $reason retry policy through HTTP $status and thrown errors",
+    ({ status, reason }) => {
+      const retryDelaysMs = [2000, 4000] as const;
+      hook.mockReturnValue({ reason, retryDelaysMs });
+      const signal = { provider: "demo-provider", status, message: "provider unavailable" };
+      const expected = { kind: "reason", reason, retryDelaysMs };
+      expect(classifyFailoverSignal(signal)).toEqual(expected);
+      const error = new FailoverError(signal.message, {
+        provider: signal.provider,
+        status,
+        reason,
+      });
+      expect(resolveFailoverClassificationFromError(error)).toMatchObject(expected);
+    },
+  );
 
   it("preserves a prepared owner's schedule without runtime discovery", () => {
     const retryDelaysMs = [2000, 4000];

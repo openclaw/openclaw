@@ -104,6 +104,23 @@ it.each([0, 1])("lets user retry budget %s lower the schedule cap", async (budge
   expect(sleep.mock.calls.map(([delay]) => delay)).toEqual(budget ? [2000] : []);
 });
 
+it.each([
+  { cap: 2000, allowed: false },
+  { cap: 60000, allowed: true },
+  { cap: 0, allowed: true },
+])("keeps scheduled rate-limit waits within saved cap $cap", async ({ cap, allowed }) => {
+  await checkRetry(
+    {
+      reason: "rate_limit",
+      retryDelaysMs: [60000],
+      retryAfterMs: 60000,
+      maxRetryDelayMs: cap,
+    },
+    allowed,
+  );
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual(allowed ? [60000] : []);
+});
+
 it("honors disabled transient retries even when a provider supplies a schedule", async () => {
   controller = createRetryController({ runParams: { retryTransientErrors: false } });
   await checkRetry({ reason: "server_error", retryDelaysMs: [2000, 4000] }, false);
