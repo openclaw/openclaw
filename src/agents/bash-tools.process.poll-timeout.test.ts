@@ -358,7 +358,7 @@ test.each([
 
 function search(
   id: string,
-  code: number | "timeout",
+  code: number | "timeout" | "signal",
   start: number,
   command = "rg needle reports",
   env = {},
@@ -372,7 +372,9 @@ function search(
     exit: createRunExit(
       code === "timeout"
         ? { reason: "overall-timeout", exitCode: null, exitSignal: "SIGTERM", timedOut: true }
-        : { exitCode: code },
+        : code === "signal"
+          ? { reason: "exit", exitCode: null, exitSignal: "SIGTERM" }
+          : { exitCode: code },
     ),
     aggregated: run.session.aggregated,
     durationMs: 10,
@@ -487,12 +489,18 @@ test.each(["write", "edit", "apply_patch"])(
           preparedTerminalReply: { text: "", terminalReply: { disposition: "silent" } },
         }),
       ).toEqual([]);
-      const failed = search("retry", 2, 2);
+      const failed = search(
+        "retry",
+        name === "write" ? 2 : name === "edit" ? "signal" : "timeout",
+        2,
+      );
       const bad = await call("nonzero", "process", {
         action: "poll",
         sessionId: failed.session.id,
       });
-      expect(isToolResultError(bad.result)).toBe(false);
+      if (name === "write") {
+        expect(isToolResultError(bad.result)).toBe(false);
+      }
       expect(silentFailed(bad.state)).toBe(true);
       expect(silentFailed((await call("list", "process", { action: "list" })).state)).toBe(true);
       const good = search("retry-again", 0, 3);
@@ -510,11 +518,15 @@ test.each([
   ["same overlapping retry", "rg needle reports", 2, 0, false],
   ["unrelated search", "rg other reports", 2, 0, true],
   ["older process", "rg needle reports", 0, 0, true],
-  ["no matches", "rg needle reports", 2, 1, false],
+  ["rg no matches", "rg needle reports", 2, 1, false],
+  ["grep no matches", "grep needle reports", 2, 1, false],
   ["genuine failure", "rg needle reports", 2, 2, true],
-] as const)("%s (%s, start %d, exit %d): fatal=%s", async (_label, command, start, exit, fatal) => {
+] as const)("%s (%s, start %d, exit %d): fatal=%s", async (label, command, start, exit, fatal) => {
   const observe = cronObserver();
-  expect(silentFailed(await pollSearch(observe, search("original", "timeout", 1)))).toBe(true);
+  const originalCommand = label === "unrelated search" ? "rg needle reports" : command;
+  expect(
+    silentFailed(await pollSearch(observe, search("original", "timeout", 1, originalCommand))),
+  ).toBe(true);
   const result = await pollSearch(observe, search("retry", exit, start, command));
   expect(silentFailed(result)).toBe(fatal);
   expect(
@@ -522,10 +534,12 @@ test.each([
       observe({ toolName: "process", arguments: { action: "list" }, outcome: "success" }),
     ),
   ).toBe(fatal);
-  expect(silentFailed(await pollSearch(observe, search("recovered", 0, 3)))).toBe(false);
+  expect(silentFailed(await pollSearch(observe, search("recovered", 0, 3, originalCommand)))).toBe(
+    false,
+  );
 });
 
-test("fallback reads use ordinary recovery; a standalone failed poll cannot erase a pending write", async () => {
+test("fallback reads use ordinary recovery", async () => {
   const observe = cronObserver();
   observe({ toolName: "read", arguments: { path: "optional-local.json" }, outcome: "failure" });
   expect(
@@ -533,6 +547,9 @@ test("fallback reads use ordinary recovery; a standalone failed poll cannot eras
       .lastToolError,
   ).toBeUndefined();
   expect(silentFailed(observe({ toolName: "write", outcome: "success" }))).toBe(false);
+});
+test("a standalone failed poll cannot erase a pending write", async () => {
+  const observe = cronObserver();
   observe({ toolName: "write", outcome: "failure", failure: { error: "write still failed" } });
   await pollSearch(observe, search("independent", 127, 1));
   expect(

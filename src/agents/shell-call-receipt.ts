@@ -90,20 +90,27 @@ export function markShellPollResult<T extends object>(
   if (receipt && exited && !existingToken) {
     bindShellResultObservation(result, { ...receipt, callId: pollCallId });
   }
-  const exitKind =
-    exited && launchKeys.has(session)
-      ? session.terminalStatus === "completed" &&
-        (session.exitCode === 0 || isNoMatchSearchExit(session.command, session.exitCode))
-        ? "completed"
-        : (session.terminalStatus === "completed" || session.terminalStatus === "failed") &&
-            session.exitCode !== 0
-          ? "failed"
-          : undefined
-      : undefined;
-  const timedOut =
+  let kind: SearchPoll["kind"];
+  if (
     session.exitReason === "overall-timeout" &&
-    !isMutatingToolCall("exec", { command: session.command });
-  if (!timedOut && !exitKind) {
+    !isMutatingToolCall("exec", { command: session.command })
+  ) {
+    kind = partialStdout ? "partial" : "timeout";
+  } else if (!launchKeys.has(session)) {
+    return result;
+  } else if (
+    exited &&
+    session.terminalStatus === "completed" &&
+    (session.exitCode === 0 || isNoMatchSearchExit(session.command, session.exitCode))
+  ) {
+    kind = "completed";
+  } else if (
+    (exited && session.exitCode !== 0) ||
+    session.exitSignal != null ||
+    session.exitReason === "no-output-timeout"
+  ) {
+    kind = "failed";
+  } else {
     return result;
   }
   const process = processSessionInstanceId(session);
@@ -119,7 +126,7 @@ export function markShellPollResult<T extends object>(
   ]);
   return bindSearchPoll(result, pollCallId, {
     process,
-    kind: exitKind ?? (partialStdout ? "partial" : "timeout"),
+    kind,
     key,
     startedAt: session.startedAt,
     startOrder: processSessionStartOrder(session),
