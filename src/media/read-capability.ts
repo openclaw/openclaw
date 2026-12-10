@@ -37,6 +37,7 @@ type OutboundHostMediaPolicyContext = {
   sessionKey?: string;
   messageProvider?: string;
   groupId?: string | null;
+  chatType?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -129,6 +130,7 @@ function resolveAgentScopedMediaAccess(
     sessionKey: params.sessionKey,
     messageProvider: params.messageProvider,
     groupId: params.groupId,
+    chatType: params.chatType,
     groupChannel: params.groupChannel,
     groupSpace: params.groupSpace,
     accountId: params.accountId,

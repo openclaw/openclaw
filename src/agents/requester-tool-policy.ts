@@ -320,6 +320,7 @@ export function resolveRequesterConversationToolPolicy(
           spawnedBy: params.requesterOrigin ? undefined : params.spawnedBy,
           messageProvider: requester.messageProvider ?? undefined,
           groupId: requester.groupId,
+          chatType: requester.chatType,
           groupChannel: requester.groupChannel,
           groupSpace: requester.groupSpace,
           accountId: requester.accountId,

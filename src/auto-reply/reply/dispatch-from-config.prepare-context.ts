@@ -214,6 +214,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     sessionKey: acpDispatchSessionKey,
     messageProvider,
     groupId: groupResolution?.id,
+    chatType,
     groupChannel:
       normalizeOptionalString(ctx.GroupChannel) ?? normalizeOptionalString(ctx.GroupSubject),
     groupSpace: normalizeOptionalString(ctx.GroupSpace),

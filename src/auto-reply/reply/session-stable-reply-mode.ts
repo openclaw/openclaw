@@ -102,6 +102,7 @@ export function resolveStableMessageToolAvailability(params: {
         sessionDeliveryOrigin(sessionEntry)?.provider,
     }),
     groupId: resolveGroupSessionKey(ctx)?.id ?? sessionEntry?.groupId,
+    chatType: ctx.ChatType ?? sessionEntry?.chatType,
     groupChannel:
       normalizeOptionalString(ctx.GroupChannel) ??
       normalizeOptionalString(ctx.GroupSubject) ??

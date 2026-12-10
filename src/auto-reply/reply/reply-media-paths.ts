@@ -146,6 +146,7 @@ type ReplyMediaSourcePreparationParams = {
   messageProvider?: string;
   accountId?: string;
   groupId?: string;
+  chatType?: string;
   groupChannel?: string;
   groupSpace?: string;
   requesterSenderId?: string;
@@ -264,13 +265,14 @@ export function createReplyMediaSourcePreparer(
       mediaAccess: params.mediaAccess,
       workspaceMediaAccess: params.workspaceMediaAccess,
       sessionKey: params.sessionKey,
-      messageProvider: params.sessionKey ? undefined : params.messageProvider,
+      messageProvider: params.messageProvider,
       accountId: params.accountId,
       requesterSenderId: params.requesterSenderId,
       requesterSenderName: params.requesterSenderName,
       requesterSenderUsername: params.requesterSenderUsername,
       requesterSenderE164: params.requesterSenderE164,
       groupId: params.groupId,
+      chatType: params.chatType,
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
     });

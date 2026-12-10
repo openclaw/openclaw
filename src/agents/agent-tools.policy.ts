@@ -8,6 +8,7 @@ import {
   normalizeUniqueSingleOrTrimmedStringList,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
+import { normalizeChatType } from "../channels/chat-type.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-loaded.js";
 import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
@@ -224,6 +225,7 @@ type GroupToolPolicyContext = ReturnType<typeof resolveGroupContextFromSessionKe
 
 function resolveTrustedGroupIdFromContexts(params: {
   groupId?: string | null;
+  chatType?: string | null;
   sessionContext: GroupToolPolicyContext;
   spawnedContext: GroupToolPolicyContext;
 }): {
@@ -244,12 +246,17 @@ function resolveTrustedGroupIdFromContexts(params: {
   if (trustedGroupIds.includes(callerGroupId)) {
     return { groupId: params.groupId, dropped: false };
   }
+  const chatType = normalizeChatType(params.chatType ?? undefined);
+  if (trustedGroupIds.length === 0 && (chatType === "group" || chatType === "channel")) {
+    return { groupId: params.groupId, dropped: false };
+  }
   return { groupId: null, dropped: true };
 }
 
 /** Validate caller-supplied group ids against server-derived session context. */
 export function resolveTrustedGroupId(params: {
   groupId?: string | null;
+  chatType?: string | null;
   sessionKey?: string | null;
   spawnedBy?: string | null;
 }): {
@@ -258,6 +265,7 @@ export function resolveTrustedGroupId(params: {
 } {
   return resolveTrustedGroupIdFromContexts({
     groupId: params.groupId,
+    chatType: params.chatType,
     sessionContext: resolveGroupContextFromSessionKey(params.sessionKey),
     spawnedContext: resolveGroupContextFromSessionKey(params.spawnedBy),
   });
@@ -505,6 +513,7 @@ export function resolveGroupToolPolicy(params: {
   spawnedBy?: string | null;
   messageProvider?: string;
   groupId?: string | null;
+  chatType?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -523,6 +532,7 @@ export function resolveGroupToolPolicy(params: {
   const spawnedContext = resolveGroupContextFromSessionKey(params.spawnedBy);
   const trustedGroup = resolveTrustedGroupIdFromContexts({
     groupId: params.groupId,
+    chatType: params.chatType,
     sessionContext,
     spawnedContext,
   });

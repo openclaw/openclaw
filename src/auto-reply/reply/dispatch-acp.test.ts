@@ -1255,6 +1255,32 @@ describe("tryDispatchAcpReplyCore", () => {
     expect(auditMocks.emitAcpLifecycleEnd).not.toHaveBeenCalled();
   });
 
+  it("blocks a bound group conversation whose configured sender policy restricts tools", async () => {
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "read the note",
+      dispatcher,
+      sessionKeyOverride: "agent:codex-acp:acp:binding:telegram:default:abc123",
+      cfg: createAcpTestConfig({
+        channels: {
+          telegram: { groups: { "-100500": { toolsBySender: { "id:3333": { deny: ["*"] } } } } },
+        },
+      }),
+      ctxOverrides: {
+        Provider: "telegram",
+        Surface: "telegram",
+        ChatType: "group",
+        From: "telegram:group:-100500",
+        SenderId: "3333",
+      },
+    });
+    expect(managerMocks.runTurn).not.toHaveBeenCalled();
+    expect(dispatcherCall(dispatcher.sendFinalReply)).toMatchObject({
+      isError: true,
+      text: expect.stringContaining("cannot enforce its permission or tool policy"),
+    });
+  });
+
   it.each(["resolution", "runtime"] as const)(
     "only unbinds stale ACP conversations after a %s failure",
     async (failure) => {

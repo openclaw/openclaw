@@ -323,6 +323,24 @@ describe("Agent-specific tool filtering", () => {
     expectToolNames(names, ["read"], ["exec", "write", "apply_patch", "edit"]);
   });
 
+  it("should apply the admitted group's tool policy in a forked session", () => {
+    const cfg = groupConfig(
+      { "-1001000000001": { tools: { deny: ["exec", "process"] } } },
+      "telegram",
+    );
+    const tools = createMainSessionTools(cfg, {
+      sessionKey: "agent:main:fork:7a0f6c7e-61b5-4d0e-9d1f-0a4f2f1f3c55",
+      messageProvider: "telegram",
+      chatType: "group",
+      groupId: "-1001000000001",
+      senderId: "5151",
+    });
+    const exec = tools.find((t) => t.name === "exec");
+    expect(exec && isAgentToolExecutionAvailable(exec)).not.toBe(true);
+    const read = tools.find((t) => t.name === "read");
+    expect(read && isAgentToolExecutionAvailable(read)).toBe(true);
+  });
+
   it("should prefer scoped group candidates before wildcard tool policy", () => {
     const cfg = groupConfig(
       {

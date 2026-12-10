@@ -115,6 +115,27 @@ describe("resolveGroupToolPolicy group context validation", () => {
     );
   });
 
+  it("keeps the admitted group chat's policy in a session keyed by no group", () => {
+    const sessionKey = "agent:main:fork:7a0f6c7e-61b5-4d0e-9d1f-0a4f2f1f3c55";
+    for (const chatType of ["group", "channel"]) {
+      expect(groupPolicy({ sessionKey, groupId: "safe-room", chatType })).toEqual({
+        allow: ["read"],
+      });
+      expect(
+        groupPolicy({ sessionKey: "agent:main:main", groupId: "safe-room", chatType }),
+      ).toEqual({ allow: ["read"] });
+    }
+    expect(groupPolicy({ sessionKey, groupId: "safe-room" })).toBeUndefined();
+    expect(groupPolicy({ sessionKey, groupId: "safe-room", chatType: "direct" })).toBeUndefined();
+    expect(
+      groupPolicy({
+        sessionKey: "agent:main:whatsapp:group:safe-room",
+        groupId: "trusted-group",
+        chatType: "group",
+      }),
+    ).toEqual({ allow: ["read"] });
+  });
+
   it("prefers the topic policy over the base group for a topic-sender session", () => {
     // Feishu reports parents narrowest first; the first matching policy wins.
     sessionConversation.parents["oc_team:topic:om_42:sender:ou_alice"] = {

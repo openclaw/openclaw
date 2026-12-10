@@ -1,7 +1,7 @@
 import type { FollowupRun } from "./queue/types.js";
 
 export function buildReplyMediaContextParams(
-  { run, originatingAccountId }: FollowupRun,
+  { run, originatingAccountId, originatingChatType }: FollowupRun,
   sessionKey: string | undefined,
   cfg: FollowupRun["run"]["config"],
 ) {
@@ -14,6 +14,7 @@ export function buildReplyMediaContextParams(
     messageProvider: run.messageProvider,
     accountId: originatingAccountId ?? run.agentAccountId,
     groupId: run.groupId,
+    chatType: originatingChatType,
     groupChannel: run.groupChannel,
     groupSpace: run.groupSpace,
     requesterSenderId: run.senderId,
