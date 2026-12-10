@@ -312,17 +312,17 @@ function isSupportedHarness(entry: {
   return entry.support.supported;
 }
 
-export async function assertPluginHarnessConversationToolPolicySupport(
+export function assertPluginHarnessConversationToolPolicySupport(
   harness: AgentHarnessImplementation,
   restricted: boolean,
-  describeBlock?: () => Promise<AgentHarnessToolPolicyBlock>,
-): Promise<void> {
+  describeBlock?: () => AgentHarnessToolPolicyBlock,
+): void {
   if (
     harness.id !== "openclaw" &&
     restricted &&
     harness.conversationToolPolicySupport !== "exact"
   ) {
-    const block = await describeBlock?.();
+    const block = describeBlock?.();
     const tool = block?.tool;
     const allowTool = tool ? ` or allow \`${tool}\`` : "";
     const named = block?.subagent

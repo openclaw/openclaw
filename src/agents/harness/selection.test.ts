@@ -88,7 +88,7 @@ import { assembleHarnessContextEngine } from "./context-engine-lifecycle.js";
 import { createContextEngineRequiringAssembly } from "./context-engine-lifecycle.test-support.js";
 import type { ContextEngineLogicalTurnLease } from "./context-engine-logical-turn.js";
 import { createTurnLease } from "./context-engine-turn.test-support.js";
-import { prepareAgentHarnessNativeToolPolicyRestricted } from "./execution-environment.js";
+import { prepareAgentHarnessNativeToolPolicies } from "./execution-environment.js";
 import { testTool } from "./host-capability.shard.test-support.js";
 import { resolveAgentHarnessPolicy } from "./policy.js";
 import {
@@ -2024,7 +2024,9 @@ describe("runAgentHarnessAttempt", () => {
         sessionKey: testCase.sessionKey,
         swarmCollector: testCase.swarmCollector,
       };
-      nativeRestrictions.push(await prepareAgentHarnessNativeToolPolicyRestricted(params, harness));
+      nativeRestrictions.push(
+        (await prepareAgentHarnessNativeToolPolicies(params, harness)).toolPolicyRestricted,
+      );
       await runAgentHarnessAttempt(params);
     }
 

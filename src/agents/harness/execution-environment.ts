@@ -427,32 +427,34 @@ export function resolvePluginHarnessPolicyToolsAllow(
     : undefined;
 }
 
-export async function prepareAgentHarnessNativeToolPolicyRestricted(
+export async function prepareAgentHarnessNativeToolPolicies(
   params: PluginHarnessToolPolicyContext,
   harness: AgentHarnessExecutionMetadata,
-): Promise<boolean> {
-  const policies = await preparePluginHarnessToolPolicies(
+): Promise<ResolvedPluginHarnessToolPolicies> {
+  return preparePluginHarnessToolPolicies(
     params,
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
     harness.conversationToolPolicyNativeTools,
   );
-  return policies.toolPolicyRestricted;
 }
 
 export type AgentHarnessToolPolicyBlock = { tool?: string; subagent: boolean };
 
-export async function resolveAgentHarnessToolPolicyBlock(
-  params: PluginHarnessToolPolicyContext,
+export function describeAgentHarnessToolPolicyBlock(
+  policies: Pick<
+    ResolvedPluginHarnessToolPolicies,
+    "senderPolicy" | "groupPolicy" | "runtimePolicies" | "requesterIsSubagent"
+  >,
   harness: Pick<AgentHarness, "conversationToolPolicyNativeTools">,
-): Promise<AgentHarnessToolPolicyBlock> {
-  const nativeToolNames = harness.conversationToolPolicyNativeTools;
-  const policies = await preparePluginHarnessToolPolicies(params, undefined, nativeToolNames);
+): AgentHarnessToolPolicyBlock {
   const applied = [policies.senderPolicy, policies.groupPolicy, ...policies.runtimePolicies];
   return {
     tool:
-      nativeToolNames?.find((toolName) => !isToolAllowedByPolicies(toolName, applied)) ??
+      harness.conversationToolPolicyNativeTools?.find(
+        (toolName) => !isToolAllowedByPolicies(toolName, applied),
+      ) ??
       applied
         .flatMap((policy) => expandToolGroups(policy?.deny ?? []))
         .map(normalizeToolPolicyName)
