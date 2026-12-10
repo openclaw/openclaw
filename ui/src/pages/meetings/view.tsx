@@ -149,8 +149,6 @@ function ReadBoundary(props: {
 }
 
 function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSummary }) {
-  let row!: HTMLAnchorElement;
-  onSettled(() => props.onLibraryRow?.(props.entry.selector, row));
   const selection = () => ({ selector: props.entry.selector, find: null, tab: null });
   const participants = () => props.entry.participants.slice(0, 3).join(", ");
   const duration = () =>
@@ -162,7 +160,6 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
   return (
     <li>
       <a
-        ref={(element) => (row = element)}
         class={[
           "transcripts-list__entry",
           "meetings-row",
@@ -177,9 +174,7 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
           pathForRoute("meetings", props.basePath) +
           transcriptRouteSearch(props.search, selection())
         }
-        onClick={(event) =>
-          handleNavigationClick(event, () => props.onNavigate(selection(), event.currentTarget))
-        }
+        onClick={(event) => handleNavigationClick(event, () => props.onNavigate(selection()))}
       >
         <span class="meetings-row__title">
           {props.entry.title || props.entry.providerName || props.entry.providerId}

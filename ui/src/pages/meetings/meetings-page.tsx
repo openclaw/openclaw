@@ -42,7 +42,6 @@ type ArchiveReadResults = {
   "transcripts.get": TranscriptsGetResult;
   "transcripts.export": TranscriptsExportResult;
 };
-type LibraryOrigin = { selector: string; listParams: string; rowTop: number };
 // Cancellation settles presentation even when the retired RPC replies later.
 type Operation = {
   abort: AbortController;
@@ -128,9 +127,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     yield completion.catch(() => {});
   });
   let focusSelection = false;
-  let libraryOrigin: LibraryOrigin | null = null;
-  let pendingLibraryReturn: LibraryOrigin | null = null;
-  const libraryRows = new Map<string, HTMLAnchorElement>();
   const focusTargets: Partial<Record<"search" | "reader-title" | "reader-error", HTMLElement>> = {};
   const focusCurrentTarget = () => {
     if (!active || !focusSelection) {
@@ -146,25 +142,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       focusSelection = false;
     }
   };
-
-  function finishLibraryReturn(origin: LibraryOrigin, loaded: boolean) {
-    if (!active || pendingLibraryReturn !== origin || selection().selector) {
-      return;
-    }
-    pendingLibraryReturn = null;
-    const row = loaded ? libraryRows.get(origin.selector) : undefined;
-    const pane = row?.closest("main");
-    if (pane && row?.isConnected) {
-      row.focus({ preventScroll: true });
-      pane.scrollBy({
-        top: row.getBoundingClientRect().top - pane.getBoundingClientRect().top - origin.rowTop,
-        behavior: "instant",
-      });
-    } else {
-      focusSelection = true;
-      focusCurrentTarget();
-    }
-  }
 
   const listTask = createArchiveRead(async (signal, search = routeSearch()) => {
     const client = requestClient();
@@ -351,8 +328,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   }
 
   function resetConnection() {
-    libraryOrigin = null;
-    pendingLibraryReturn = null;
     cancelSummaryGeneration();
     setList(null);
     setListDenial(null);
@@ -455,24 +430,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     return current() ? presentSummary(operation.completion.promise) : completed;
   }
 
-  function navigate(patch: Record<string, string | null>, originRow?: HTMLAnchorElement) {
-    const search = routeSearch();
-    if (originRow && patch.selector && !selection(search).selector) {
-      const params = transcriptListParams(search);
-      const pane = originRow.closest("main");
-      const searchField = focusTargets.search;
-      libraryOrigin = null;
-      if (params && (params.cursor || list()?.nextCursor) && pane && searchField) {
-        const paneTop = pane.getBoundingClientRect().top;
-        if (searchField.getBoundingClientRect().bottom <= paneTop) {
-          libraryOrigin = {
-            selector: patch.selector,
-            listParams: JSON.stringify(params),
-            rowTop: originRow.getBoundingClientRect().top - paneTop,
-          };
-        }
-      }
-    }
+  function navigate(patch: Record<string, string | null>) {
     // Clear/submit must also synchronize when the URL value was already equal.
     setDrafts((draft) => {
       for (const [key, value] of Object.entries(patch)) {
@@ -480,7 +438,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       }
     });
     context.navigate("meetings", {
-      search: transcriptRouteSearch(search, patch),
+      search: transcriptRouteSearch(routeSearch(), patch),
     });
   }
 
@@ -616,19 +574,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       const queryChanged = previous.get("find") !== next.get("find");
       const listParams = JSON.stringify(transcriptListParams(search));
       const filtersChanged = previousListParams !== listParams;
-      if (previousSearch !== search) {
-        pendingLibraryReturn = null;
-      }
-      const returning =
-        selectorChanged &&
-        !next.get("selector") &&
-        libraryOrigin?.selector === previous.get("selector") &&
-        libraryOrigin.listParams === listParams
-          ? libraryOrigin
-          : null;
-      if (filtersChanged || (selectorChanged && libraryOrigin?.selector !== next.get("selector"))) {
-        libraryOrigin = null;
-      }
       if (selectorChanged) {
         cancelSummaryGeneration();
         setSummary(null);
@@ -653,31 +598,10 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       if (selectorChanged || queryChanged) {
         resetReader();
         cancelExport();
-        focusSelection = previousSearch !== undefined && !returning;
-        if (returning) {
-          const focused = document.activeElement;
-          if (
-            focused === document.body ||
-            focused === libraryRows.get(returning.selector) ||
-            focused?.closest(".transcripts-reader")
-          ) {
-            pendingLibraryReturn = returning;
-          }
-        }
+        focusSelection = previousSearch !== undefined;
       }
       if (connectionChanged || authorizationChanged || filtersChanged || selectorChanged) {
-        const completion = listTask.run(search);
-        if (returning) {
-          const restore = (loaded: boolean) => {
-            onSettled(() => {
-              requestAnimationFrame(() => finishLibraryReturn(returning, loaded));
-            });
-          };
-          void completion.then(
-            () => restore(true),
-            () => restore(false),
-          );
-        }
+        void listTask.run(search);
       }
       if (connectionChanged || authorizationChanged || selectorChanged) {
         void summaryTask.run(search);
@@ -695,15 +619,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     const activate = () => refreshLive(true);
     const stopVisibility = listen(document, "visibilitychange", activate);
     const stopFocus = listen(globalThis, "focus", activate);
-    const stopFocusChange = listen(document, "focusin", (event) => {
-      if (pendingLibraryReturn && event.target !== libraryRows.get(pendingLibraryReturn.selector)) {
-        pendingLibraryReturn = null;
-      }
-    });
     return () => {
       stopVisibility();
       stopFocus();
-      stopFocusChange();
       active = false;
       gateway.dispose();
       cancelSummaryGeneration();
@@ -716,14 +634,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   return (
     <openclaw-meetings-page>
       <TranscriptsView
-        onLibraryRow={(selector, row) => {
-          libraryRows.set(selector, row);
-          return () => {
-            if (libraryRows.get(selector) === row) {
-              libraryRows.delete(selector);
-            }
-          };
-        }}
         onFocusTarget={(kind, element) => {
           focusTargets[kind] = element;
           focusCurrentTarget();
