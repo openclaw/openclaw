@@ -49,7 +49,10 @@ afterEach(() => {
 afterAll(() => targetWss.close());
 
 function openPortal(options: Partial<Parameters<GatewayPortalService["open"]>[0]> = {}) {
-  return makeService().service.open({ targetPort: target.port, ...options });
+  return makeService({ getGatewayIdentityHeaders: () => gatewayIdentityHeaders }).service.open({
+    targetPort: target.port,
+    ...options,
+  });
 }
 
 function authenticatedCall(portal: { listenPort: number; tokenQuery: string }, path = "/") {
@@ -139,12 +142,20 @@ function portalAuthCookie(portal: { listenPort: number; tokenQuery: string }): s
   return `openclaw_portal_${portal.listenPort}=${token}`;
 }
 
+const gatewayIdentityHeaders = ["X-Auth-Request-Email", "x-gateway-required"];
 const privateHeaders = {
   Cookie: "openclaw_plugin_tab=secret",
   "Tailscale-User-Login": "private@example.test",
   Forwarded: "host=forged.example;proto=https",
   "Cf-Access-Jwt-Assertion": "synthetic-edge-assertion",
   "X-OpenClaw-Gateway-Authorization": "Bearer synthetic-gateway-secret",
+  "X-Auth-Request-Email": "private@example.test",
+  "X-Gateway-Required": "synthetic-proxy-marker",
+  "Remote-User": "private@example.test",
+  "X-Remote-User": "private@example.test",
+  "X-Occ-Identity": "synthetic-identity",
+  "X-Occ-Browser-Key": "synthetic-browser-key",
+  "X-OpenClaw-Scopes": "operator.admin",
   Authorization: "Bearer synthetic-app-token",
   "X-Remove-Me": "remove",
 };
@@ -155,7 +166,7 @@ function expectSafeHeaders(headers: IncomingMessage["headers"] | undefined, publ
     "x-forwarded-proto": "http",
     authorization: privateHeaders.Authorization,
   });
-  for (const key of "cookie tailscale-user-login forwarded x-remove-me cf-access-jwt-assertion x-openclaw-gateway-authorization".split(
+  for (const key of "cookie tailscale-user-login forwarded x-remove-me cf-access-jwt-assertion x-openclaw-gateway-authorization x-auth-request-email x-gateway-required remote-user x-remote-user x-occ-identity x-occ-browser-key x-openclaw-scopes".split(
     " ",
   )) {
     expect(headers?.[key]).toBeUndefined();
@@ -194,6 +205,44 @@ async function browserCall(
 }
 
 describe("portal HTTP proxy", () => {
+  it("keeps worker ports separate from Gateway-owned local listener ports", async () => {
+    const { service } = makeService({ httpServers: [target.server] });
+    const portal = await service.open({ targetPort: target.port, target: workerTarget() });
+    expect(await authenticatedCall(portal)).toMatchObject({ status: 200, body: "target" });
+  });
+
+  it.each(["direct", "ingress"])("uses current identity headers on %s requests", async (kind) => {
+    let identityHeaders = ["X-Proxy-User"];
+    target.handler = (req, res) => res.end(JSON.stringify(req.headers));
+    const { service } = makeService({
+      getGatewayIdentityHeaders: () => identityHeaders,
+      ...(kind === "ingress" ? { ingress: { domain: "preview.test", port: 0 } } : {}),
+    });
+    const portal = await service.open({ targetPort: target.port });
+    const url = new URL(portal.url);
+    const read = async () =>
+      JSON.parse(
+        (
+          await requestText(`http://127.0.0.1:${portal.listenPort}${url.pathname}${url.search}`, {
+            headers: {
+              host: url.host,
+              "x-proxy-user": "first@example.test",
+              "x-other-user": "second@example.test",
+              authorization: "Bearer synthetic-app-token",
+            },
+          })
+        ).body,
+      );
+    const first = await read();
+    expect(first["x-proxy-user"]).toBeUndefined();
+    expect(first["x-other-user"]).toBe("second@example.test");
+    identityHeaders = ["X-Other-User"];
+    const second = await read();
+    expect(second["x-proxy-user"]).toBe("first@example.test");
+    expect(second["x-other-user"]).toBeUndefined();
+    expect(second.authorization).toBe("Bearer synthetic-app-token");
+  });
+
   it("proxies a URL token directly, sets a private cookie, and strips the token", async () => {
     const targetPaths: string[] = [];
     target.handler = (req, res) => {
@@ -695,7 +744,7 @@ describe("portal HTTP proxy", () => {
   });
 
   it.each(["local", "worker"])("splices and closes %s WebSockets", async (kind) => {
-    const { service } = makeService();
+    const { service } = makeService({ getGatewayIdentityHeaders: () => gatewayIdentityHeaders });
     const portal = await service.open({
       targetPort: target.port,
       target: kind === "worker" ? workerTarget() : undefined,
