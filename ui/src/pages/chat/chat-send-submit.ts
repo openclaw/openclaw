@@ -50,6 +50,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
+import { freezeQueuedAgentMentions } from "./chat-send-agent-mentions.ts";
 import {
   captureChatCommandComposerRecovery,
   cancelChatDelivery,
@@ -60,7 +61,6 @@ import {
   snapshotChatAttachments,
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
-import { freezeQueuedAgentMentions } from "./chat-send-agent-mentions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
