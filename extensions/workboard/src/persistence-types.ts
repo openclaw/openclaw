@@ -39,6 +39,29 @@ export type PersistedWorkboardAttachment = {
   contentBase64: string;
 };
 
+export type WorkboardPublicationApproval = {
+  grantHash: string;
+  cardId: string;
+  claimJson: string;
+  claimExpiresAt: number;
+  channel: string;
+  assetSha256: string;
+  revision: string;
+  expiresAt: number;
+};
+
+export type WorkboardPublicationApprovalStore = {
+  issue(approval: WorkboardPublicationApproval): Promise<void>;
+  consume(
+    grantHash: string,
+    bindings: Omit<
+      WorkboardPublicationApproval,
+      "grantHash" | "claimJson" | "claimExpiresAt" | "expiresAt"
+    >,
+    now: number,
+  ): Promise<boolean>;
+};
+
 export type WorkboardKeyedStore<T = PersistedWorkboardCard> = {
   register(key: string, value: T): Promise<void>;
   lookup(key: string): Promise<T | undefined>;
@@ -142,4 +165,5 @@ export type WorkboardPersistence = {
   sessionsBoard: WorkboardSessionsBoardStore;
   subscriptions: WorkboardSubscriptionStore;
   attachments: WorkboardKeyedStore<PersistedWorkboardAttachment>;
+  publicationApprovals: WorkboardPublicationApprovalStore;
 };

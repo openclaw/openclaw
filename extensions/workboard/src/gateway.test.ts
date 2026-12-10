@@ -67,6 +67,105 @@ function conflict(card: Record<string, unknown>) {
 }
 
 describe("workboard gateway methods", () => {
+  it("issues and consumes a bound one-use publication approval only for current admins and claims", async () => {
+    const { invoke, store, methods } = createGateway();
+    expect(methods.get("workboard.publicationApproval.grant")?.opts.scope).toBe("operator.admin");
+    expect(methods.get("workboard.publicationApproval.consume")?.opts.scope).toBe("operator.admin");
+    const card = await store.create({ title: "Publication approval" });
+    const claim = await store.claim(card.id, { ownerId: "worker", ttlSeconds: 60 });
+    const admin = { client: { connect: { scopes: ["operator.admin"] } } };
+    const bindings = {
+      id: card.id,
+      channel: "instagram",
+      assetSha256: "a".repeat(64),
+      revision: "copy-r1",
+      ttlSeconds: 30,
+    };
+    const denied = await invoke("publicationApproval.grant", bindings, {
+      client: { connect: { scopes: ["operator.write"] } },
+    });
+    expect(denied.ok).toBe(false);
+    const unclaimed = await store.create({ title: "Unclaimed publication approval" });
+    const noClaim = await invoke(
+      "publicationApproval.grant",
+      { ...bindings, id: unclaimed.id },
+      admin,
+    );
+    expect(noClaim.ok).toBe(false);
+
+    const issued = await invoke("publicationApproval.grant", bindings, admin);
+    expect(issued.ok).toBe(true);
+    const grant = issued.data?.grant as string;
+    expect(grant).toBeTruthy();
+
+    for (const mismatch of [
+      { id: "other-card" },
+      { channel: "facebook" },
+      { assetSha256: "b".repeat(64) },
+      { revision: "copy-r2" },
+    ]) {
+      const rejected = await invoke(
+        "publicationApproval.consume",
+        { ...bindings, ...mismatch, grant },
+        admin,
+      );
+      expect(rejected.ok).toBe(false);
+    }
+
+    const consumed = await invoke("publicationApproval.consume", { ...bindings, grant }, admin);
+    expect(consumed.ok).toBe(true);
+    expect(consumed.data).toMatchObject({
+      cardId: card.id,
+      channel: "instagram",
+      revision: "copy-r1",
+    });
+    const replay = await invoke("publicationApproval.consume", { ...bindings, grant }, admin);
+    expect(replay.ok).toBe(false);
+    const staleGrant = await invoke("publicationApproval.grant", bindings, admin);
+    await store.releaseClaim(card.id, { ownerId: "worker", token: claim.token, status: "blocked" });
+    const staleClaim = await invoke(
+      "publicationApproval.consume",
+      { ...bindings, grant: staleGrant.data?.grant },
+      admin,
+    );
+    expect(staleClaim.ok).toBe(false);
+  });
+
+  it("expires publication approvals and permits exactly one concurrent consume", async () => {
+    const { invoke, store } = createGateway();
+    const card = await store.create({ title: "Concurrent publication approval" });
+    await store.claim(card.id, { ownerId: "worker", ttlSeconds: 60 });
+    const admin = { client: { connect: { scopes: ["operator.admin"] } } };
+    const bindings = {
+      id: card.id,
+      channel: "facebook",
+      assetSha256: "c".repeat(64),
+      revision: "r1",
+    };
+    const expiring = await invoke(
+      "publicationApproval.grant",
+      { ...bindings, ttlSeconds: 1 },
+      admin,
+    );
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 1_050);
+    });
+    const expired = await invoke(
+      "publicationApproval.consume",
+      { ...bindings, grant: expiring.data?.grant },
+      admin,
+    );
+    expect(expired.ok).toBe(false);
+
+    const issued = await invoke("publicationApproval.grant", bindings, admin);
+    const grant = issued.data?.grant as string;
+    const results = await Promise.all([
+      invoke("publicationApproval.consume", { ...bindings, grant }, admin),
+      invoke("publicationApproval.consume", { ...bindings, grant }, admin),
+    ]);
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+  });
+
   it.each([false, true])(
     "refuses a Sessions board edit with transport current=%s",
     async (current) => {

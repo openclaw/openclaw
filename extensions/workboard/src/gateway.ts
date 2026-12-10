@@ -20,6 +20,7 @@ import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import { WorkboardPublicationApprovals } from "./publication-approval.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
@@ -146,6 +147,7 @@ async function resolveGatewayWorkspaceMutationAccess(
 
 const READ_SCOPE = "operator.read" as const;
 const WRITE_SCOPE = "operator.write" as const;
+const ADMIN_SCOPE = "operator.admin" as const;
 const cardsListFilterSchema = z.object({
   sessionKey: z.string().trim().min(1).optional(),
   after: z
@@ -284,9 +286,21 @@ export function registerWorkboardGatewayMethods(params: {
   if (!params.store) {
     registerWorkboardStoreLifecycle(api, store);
   }
+  const publicationApprovals = new WorkboardPublicationApprovals(store.publicationApprovals);
+  const assertAdminCallerCurrent = (request: GatewayMethodContext) => {
+    const scopes = request.client?.connect?.scopes;
+    if (!Array.isArray(scopes) || !scopes.includes(ADMIN_SCOPE)) {
+      throw new Error("operator.admin is required.");
+    }
+    if (request.hasCurrentClientAuthority?.() === false) {
+      throw new Error("Caller authority is no longer active.");
+    }
+    request.sessionAccessAuthority?.assertCurrent();
+    request.sessionMutationAuthorization?.assertCurrent();
+  };
   const register = (
     method: string,
-    scope: typeof READ_SCOPE | typeof WRITE_SCOPE,
+    scope: typeof READ_SCOPE | typeof WRITE_SCOPE | typeof ADMIN_SCOPE,
     handler: (request: GatewayMethodContext) => unknown,
   ) => {
     const requestHandler: Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1] = async (
@@ -492,6 +506,55 @@ export function registerWorkboardGatewayMethods(params: {
   register("workboard.cards.claim", WRITE_SCOPE, async ({ params: input }) => {
     const claimed = await store.claim(readId(input), input);
     return { ...claimed, card: redactClaimToken(claimed.card) };
+  });
+  register("workboard.publicationApproval.grant", ADMIN_SCOPE, async (request) => {
+    assertAdminCallerCurrent(request);
+    const input = request.params ?? {};
+    const cardId = readId(input);
+    const channel = input.channel;
+    const assetSha256 = input.assetSha256;
+    const revision = input.revision;
+    const ttlSeconds = input.ttlSeconds ?? 120;
+    if (
+      typeof channel !== "string" ||
+      !channel.trim() ||
+      typeof assetSha256 !== "string" ||
+      !/^[a-f0-9]{64}$/i.test(assetSha256) ||
+      typeof revision !== "string" ||
+      !revision.trim() ||
+      typeof ttlSeconds !== "number" ||
+      !Number.isInteger(ttlSeconds) ||
+      ttlSeconds < 1 ||
+      ttlSeconds > 300
+    ) {
+      throw new Error("publication approval bindings are invalid.");
+    }
+    const card = await store.get(cardId);
+    assertAdminCallerCurrent(request);
+    return publicationApprovals.issue(
+      { cardId, channel, assetSha256, revision },
+      card?.metadata?.claim ?? {},
+      ttlSeconds,
+    );
+  });
+  register("workboard.publicationApproval.consume", ADMIN_SCOPE, async (request) => {
+    assertAdminCallerCurrent(request);
+    const input = request.params ?? {};
+    const grant = input.grant;
+    if (typeof grant !== "string" || !grant) {
+      throw new Error("grant is required.");
+    }
+    const cardId = readId(input);
+    return publicationApprovals.consume(
+      grant,
+      {
+        cardId,
+        channel: String(input.channel ?? ""),
+        assetSha256: String(input.assetSha256 ?? ""),
+        revision: String(input.revision ?? ""),
+      },
+      () => assertAdminCallerCurrent(request),
+    );
   });
   cardMutation("heartbeat", (id, input) => store.heartbeat(id, input));
   cardMutation("release", (id, input) => store.releaseClaim(id, input));
