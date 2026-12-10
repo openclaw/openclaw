@@ -108,6 +108,7 @@ function isBedrockAppInferenceProfile(modelId: string): boolean {
 type BedrockAppProfileTraits = {
   cachePolicy: BedrockPromptCachePolicy | undefined;
   omitTemperature: boolean;
+  canonicalModelId?: string;
 };
 
 const appProfileTraitsCache = new Map<string, BedrockAppProfileTraits>();
@@ -148,6 +149,13 @@ async function resolveAppProfileTraits(
           : undefined,
       omitTemperature: modelArns.some((id) => requiresClaudeDefaultSampling({ id })),
     };
+    const canonicalModelIds = new Set(
+      modelArns.map((arn) => resolveClaudeModelIdentity({ id: arn.split("/").pop() ?? arn })),
+    );
+    const [canonicalModelId] = canonicalModelIds;
+    if (canonicalModelIds.size === 1 && canonicalModelId?.startsWith("claude-")) {
+      traits.canonicalModelId = canonicalModelId;
+    }
     appProfileTraitsCache.set(modelId, traits);
     return traits;
   } catch {
@@ -413,8 +421,16 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       const shouldOmitTemperature = requiresClaudeDefaultSampling(modelRef);
       const shouldPatchMaxThinking = supportsNativeMax && thinkingLevel === "max";
       const shouldPatchPayload = shouldOmitTemperature || shouldPatchMaxThinking;
+      const needsProfileIdentity =
+        isBedrockAppInferenceProfile(modelId) && !canonicalModelId.startsWith("claude-");
 
-      if (!region && !mayNeedCacheInjection && !shouldOmitTemperature && !shouldPatchMaxThinking) {
+      if (
+        !region &&
+        !mayNeedCacheInjection &&
+        !needsProfileIdentity &&
+        !shouldOmitTemperature &&
+        !shouldPatchMaxThinking
+      ) {
         return wrapped;
       }
 
@@ -457,6 +473,27 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
           }
           return originalOnPayload?.(payload, payloadModel);
         };
+        if (needsProfileIdentity) {
+          // Opaque application profiles take their Claude contract from the backing model.
+          return resolveAppProfileTraits(modelId, region, merged.signal).then((traits) => {
+            if (mayNeedCacheInjection || traits.omitTemperature) {
+              merged.onPayload = (payload, payloadModel) =>
+                patchPayload(payload, payloadModel, traits);
+            } else if (shouldPatchPayload) {
+              merged.onPayload = patchPayload;
+            }
+            return underlying(
+              traits.canonicalModelId
+                ? {
+                    ...streamModel,
+                    params: { ...streamModel.params, canonicalModelId: traits.canonicalModelId },
+                  }
+                : streamModel,
+              context,
+              merged,
+            );
+          });
+        }
         if (mayNeedCacheInjection) {
           merged.onPayload = async (payload, payloadModel) =>
             patchPayload(

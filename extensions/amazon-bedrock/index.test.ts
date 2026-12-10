@@ -160,7 +160,10 @@ async function callStream(
     thinkingLevel,
     streamFn: (_model: unknown, _context: unknown, opts: Record<string, unknown>) => opts,
   } as never);
-  const result = wrapped?.(streamModel, context, options) as unknown as Record<string, unknown>;
+  const result = (await wrapped?.(streamModel, context, options)) as unknown as Record<
+    string,
+    unknown
+  >;
   if (payload && typeof result?.onPayload === "function") {
     await (result.onPayload as (p: Record<string, unknown>, model: unknown) => Promise<unknown>)(
       payload,
@@ -517,6 +520,28 @@ describe("amazon-bedrock provider plugin", () => {
     );
     expect(payload.inferenceConfig).toEqual({ maxTokens: 10 });
     expectClientRegion("us-west-2");
+  });
+
+  it("stamps an opaque profile's backing Claude model instead of reading its name", async () => {
+    inferenceProfileGetResults.push(profileTargets("anthropic.claude-opus-5-5-v1:0"));
+    const provider = await registerWithConfig();
+    const modelId = profileArn("named-opus-5");
+    let streamed: Model | undefined;
+    await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId,
+      model: descriptor(modelId, { name: "Claude Opus 5 prod" }),
+      streamFn: (model: Model) => {
+        streamed = model;
+        return {} as never;
+      },
+    } as never)?.(descriptor(modelId, { name: "Claude Opus 5 prod" }), {} as Context, {});
+    expect(streamed?.params).toEqual({ canonicalModelId: "claude-opus-5-5-v1:0" });
+    expect(
+      provider.resolveThinkingProfile?.({ modelId, params: streamed?.params } as never),
+    ).toEqual(
+      provider.resolveThinkingProfile?.({ modelId: "anthropic.claude-opus-5-5-v1:0" } as never),
+    );
   });
 
   it("keeps opaque profile caching disabled when a target is not Claude", async () => {
