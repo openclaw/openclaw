@@ -213,8 +213,17 @@ export function createToolTerminalObserver(
         }
       }
     }
-    if (poll?.kind === "completed" && observation.outcome === "success") {
-      recordSearch(poll);
+    if (observation.outcome === "success") {
+      if (poll?.kind === "completed") {
+        recordSearch(poll);
+      } else if (poll?.kind === "failed") {
+        recordSearch(poll, {
+          toolName: executedToolName,
+          executionStarted: true,
+          mutatingAction: false,
+          error: "Search exited with a nonzero status",
+        });
+      }
     }
     const dispatchCall = isDispatch && cronCwd ? readDispatchCall(executedArguments) : undefined;
     const fileArgs =

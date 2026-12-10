@@ -96,7 +96,8 @@ export function markShellPollResult<T extends object>(
     exited && launchKeys.has(session)
       ? session.terminalStatus === "completed" && session.exitCode === 0
         ? "completed"
-        : session.terminalStatus === "failed" && session.exitCode !== 0
+        : (session.terminalStatus === "completed" || session.terminalStatus === "failed") &&
+            session.exitCode !== 0
           ? "failed"
           : undefined
       : undefined;

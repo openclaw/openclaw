@@ -24,6 +24,8 @@ import {
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { buildExecExitOutcome } from "./bash-tools.exec-output.js";
+import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { createWriteTool } from "./sessions/tools/index.js";
@@ -683,6 +685,68 @@ test.each([false, true])(
     ).toBe(true);
   },
 );
+
+test("a normal exit 2 stays a successful poll but cannot settle a failed cron retry", async () => {
+  const observe = createToolTerminalObserver("scheduled-report", "/reports");
+  const poll = async (run: ReturnType<typeof harness>, observer = observe) => {
+    const result = await run.poll();
+    return observer({
+      toolName: "process",
+      toolCallId: "poll",
+      result,
+      outcome: isToolResultError(result) ? "failure" : "success",
+    });
+  };
+  const first = finishedSearch({ cwd: "/reports", startedAt: Date.now() - 10 });
+  expect(silentCronFailed(await poll(first))).toBe(true);
+  const write = () =>
+    observe({
+      toolName: "write",
+      arguments: { path: "report.md" },
+      result: { details: { changed: true } },
+      outcome: "success",
+    });
+  expect(silentCronFailed(write())).toBe(false);
+  const rerun = (id: string, delta: number, exitCode: number) => {
+    const run = harness({
+      id,
+      command: first.session.command,
+      cwd: first.session.cwd,
+      startedAt: first.session.startedAt + delta,
+    });
+    bindShellProcess(run.session, shellCallReceipt("scheduled-report", id));
+    const exit = buildExecExitOutcome({
+      exit: createRunExit({ exitCode }),
+      aggregated: "",
+      durationMs: 1,
+      timeoutSec: null,
+      processContinuationAvailable: true,
+    });
+    expect(exit.status).toBe("completed");
+    markExited(
+      run.session,
+      exit.exitCode,
+      exit.exitSignal,
+      exit.status,
+      exit.exitReason,
+      exit.noOutputTimedOut,
+    );
+    return run;
+  };
+  const bad = rerun("nonzero", 20, 2);
+  expect(isToolResultError(await bad.poll())).toBe(false);
+  expect(
+    (await poll(bad, createToolTerminalObserver("scheduled-report", "/reports"))).lastToolError,
+  ).toBeUndefined();
+  expect(silentCronFailed(await poll(bad))).toBe(true);
+  expect(
+    silentCronFailed(
+      observe({ toolName: "process", arguments: { action: "list" }, outcome: "success" }),
+    ),
+  ).toBe(true);
+  expect(silentCronFailed(write())).toBe(true);
+  expect((await poll(rerun("recovered", 30, 0))).lastToolError).toBeUndefined();
+});
 
 test("an earlier poll cannot certify a later dropped timeout or an empty repeat", async () => {
   const { session, poll } = harness({ command: "rg needle reports", maxOutputChars: 32 });
