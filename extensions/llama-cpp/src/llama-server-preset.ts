@@ -188,13 +188,18 @@ function removeManagedDraft(section: string): string {
       ? [Object.entries(draftSettings(draft, draftPath)).map(([key, value]) => `${key} = ${value}`)]
       : [],
   );
-  const end = marker + 1 + Math.max(0, ...blocks.map((block) => block.length));
   const written = new Set(blocks.flat());
+  const removed = new Set<string>();
   return lines
-    .filter(
-      (line, index) =>
-        index < marker || index >= end || (index > marker && !written.has(text(line))),
-    )
+    .filter((line, index) => {
+      const setting = text(line);
+      const key = setting.split(" = ", 1)[0]!;
+      if (index < marker || (index > marker && (!written.has(setting) || removed.has(key)))) {
+        return true;
+      }
+      removed.add(key);
+      return false;
+    })
     .join("");
 }
 

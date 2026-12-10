@@ -84,6 +84,8 @@ it("removes or keeps only the managed companion lines it wrote after the model k
     "n-gpu-layers = all\nn-gpu-layers = all\n",
   );
   expect(removeManagedLlamaCppDraft(userLine, "chat")).toMatch(/^n-gpu-layers = all$/mu);
+  const spaced = edited.replace(/^(; OpenClaw managed draft companion.*\n)/mu, "$1\n");
+  expect(removeManagedLlamaCppDraft(spaced, "chat")).not.toMatch(/spec-|n-gpu-layers/u);
   const kept = buildLlamaServerPreset(edited, {
     chatModel: { ...chatModel, draft: { recipe: draft } },
   });
