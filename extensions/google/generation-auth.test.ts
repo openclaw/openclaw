@@ -61,6 +61,40 @@ describe("Google generation credentials", () => {
     ).resolves.toBe("environment-gemini-api-key");
   });
 
+  it.each(["environment", "provider config"] as const)(
+    "uses a Gemini API key from %s for generation with a plan-only auth order",
+    async (source) => {
+      const apiKey = "direct-gemini-api-key";
+      const directKeyConfig =
+        source === "provider config"
+          ? {
+              models: {
+                providers: {
+                  google: {
+                    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+                    apiKey,
+                    models: [],
+                  },
+                },
+              },
+            }
+          : {};
+      if (source === "environment") {
+        vi.stubEnv("GEMINI_API_KEY", apiKey);
+      }
+
+      await expect(
+        resolveGoogleGenerationApiKey(
+          {
+            ...request({ [PLAN_PROFILE]: planCredential(), [KEY_PROFILE]: keyCredential() }),
+            cfg: { ...directKeyConfig, auth: { order: { google: [PLAN_PROFILE] } } },
+          },
+          "image-generation",
+        ),
+      ).resolves.toBe(apiKey);
+    },
+  );
+
   it("finds no credential for generation on a plan sign-in alone", async () => {
     await expect(
       resolveGoogleGenerationApiKey(
