@@ -121,7 +121,6 @@ const TRANSIENT_STATE_OWNER_VERIFICATION_CODES = new Set([
   "EINTR",
 ]);
 
-/** Pre-write owner-file read failures from transient OS pressure, never ownership refusals. */
 export function isTransientStateDatabaseVerificationError(error: unknown): boolean {
   if (
     !(error instanceof StateDatabaseAccessError) ||
