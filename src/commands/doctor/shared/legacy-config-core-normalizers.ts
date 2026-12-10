@@ -430,9 +430,15 @@ function* routeGroups(
     }),
   );
   const externalLegacy = external.filter((ref) => migrate(ref));
+  const defaultsPrimaryProvider = getScopePrimaryProvider();
   const inheritedLegacy = [
     ...inherited.flatMap((refs) =>
-      resolveScopeModelRefs({ cfg, refs, aliasIndex: defaultAliases }),
+      resolveScopeModelRefs({
+        cfg,
+        refs,
+        aliasIndex: defaultAliases,
+        defaultProvider: defaultsPrimaryProvider,
+      }),
     ),
     ...external,
   ].filter((ref) => migrate(ref));
@@ -452,6 +458,7 @@ function* routeGroups(
       aliasIndex: scopeAliases,
       agentId,
       agentModels,
+      defaultProvider: scopePrimaryProvider,
     });
     const scopedExternal =
       isDefaults || unscopedExternalRefs.length === 0

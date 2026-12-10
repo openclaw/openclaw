@@ -719,4 +719,23 @@ describe("canonical model-reference migration", () => {
     expect(runtime(result.config, "anthropic", "claude-opus-4-7")?.id).toBe("claude-cli");
     expect((await normalizeCompatibilityConfigValues(result.config)).changes).toEqual([]);
   });
+
+  it("keeps a hook CLI ref when a bare defaults utilityModel inherits the primary provider", async () => {
+    const result = await normalizeCompatibilityConfigValues({
+      agents: {
+        defaults: {
+          model: { primary: "anthropic/claude-sonnet-4-6" },
+          utilityModel: "claude-opus-4-7",
+        },
+        list: [{ id: "chat" }],
+      },
+      hooks: {
+        mappings: [{ agentId: "chat", model: "claude-cli/claude-opus-4-7" }],
+      },
+    } as OpenClawConfig);
+
+    expect(result.config.hooks?.mappings?.[0]?.model).toBe("claude-cli/claude-opus-4-7");
+    expect(result.config.agents?.defaults?.models).toBeUndefined();
+    expect(runtime(result.config, "anthropic", "claude-opus-4-7")?.id).not.toBe("claude-cli");
+  });
 });
