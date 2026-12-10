@@ -526,6 +526,37 @@ describe("canonical model-reference migration", () => {
         hooks: { mappings: [{ match: { path: "triage" }, model: cli }] },
       },
     ],
+    [
+      "a hook CLI override beside an exact configured provider model shadowed by a same-provider alias",
+      {
+        models: {
+          providers: {
+            anthropic: {
+              baseUrl: "https://api.anthropic.com",
+              models: [
+                {
+                  id: "claude-opus-4-7",
+                  name: "Claude Opus 4.7",
+                  reasoning: false,
+                  input: ["text"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 200_000,
+                  maxTokens: 8_192,
+                },
+              ],
+            },
+          },
+        },
+        agents: {
+          defaults: {
+            model: api,
+            models: { "anthropic/claude-sonnet-4-6": { alias: "claude-opus-4-7" } },
+            modelPolicy: { allow: [api] },
+          },
+        },
+        hooks: { mappings: [{ match: { path: "triage" }, model: cli }] },
+      },
+    ],
   ])("keeps legacy CLI refs beside %s", (_case, config) => {
     const changes: string[] = [];
     const warnings: string[] = [];

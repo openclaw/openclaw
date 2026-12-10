@@ -10,11 +10,11 @@ import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { DEFAULT_PROVIDER } from "../../../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
+import type { ModelAliasIndex } from "../../../agents/model-selection-alias-scope.js";
 import {
-  findIndexedModelAlias,
-  type ModelAliasIndex,
-} from "../../../agents/model-selection-alias-scope.js";
-import { buildModelAliasIndex } from "../../../agents/model-selection-shared.js";
+  buildModelAliasIndex,
+  resolveModelRefFromString,
+} from "../../../agents/model-selection-shared.js";
 import { resolveDiscoveredChannelSetupPromotionSurface } from "../../../channels/plugins/setup-promotion-discovery.js";
 import { resolveSingleAccountPromotion } from "../../../channels/plugins/setup-promotion-helpers.js";
 import { resolveNormalizedProviderModelMaxTokens } from "../../../config/defaults.js";
@@ -310,11 +310,19 @@ function externalTurnModelRefs(cfg: OpenClawConfig): string[] {
   return refs;
 }
 
-function resolveAliasedModelRefs(refs: string[], aliasIndex: ModelAliasIndex): string[] {
+function resolveAliasedModelRefs(
+  cfg: OpenClawConfig,
+  refs: string[],
+  aliasIndex: ModelAliasIndex,
+): string[] {
   return refs.map((ref) => {
-    const { model } = splitTrailingAuthProfile(ref.trim());
-    const match = findIndexedModelAlias(aliasIndex, ref, model);
-    return match ? `${match.ref.provider}/${match.ref.model}` : ref;
+    const resolved = resolveModelRefFromString({
+      raw: ref,
+      defaultProvider: DEFAULT_PROVIDER,
+      aliasIndex,
+      cfg,
+    });
+    return resolved?.alias ? `${resolved.ref.provider}/${resolved.ref.model}` : ref;
   });
 }
 
@@ -338,10 +346,10 @@ function* routeGroups(
     modelFieldRefs(agent?.utilityModel),
   ];
   const inherited = selections(defaults);
-  const external = resolveAliasedModelRefs(externalTurnModelRefs(cfg), defaultAliases);
+  const external = resolveAliasedModelRefs(cfg, externalTurnModelRefs(cfg), defaultAliases);
   const externalLegacy = external.filter((ref) => migrate(ref));
   const inheritedLegacy = [
-    ...inherited.flatMap((refs) => resolveAliasedModelRefs(refs, defaultAliases)),
+    ...inherited.flatMap((refs) => resolveAliasedModelRefs(cfg, refs, defaultAliases)),
     ...external,
   ].filter((ref) => migrate(ref));
   if (external.length) {
@@ -353,6 +361,7 @@ function* routeGroups(
       ? defaultAliases
       : buildModelAliasIndex({ cfg, defaultProvider: DEFAULT_PROVIDER, agentId });
     const effective = resolveAliasedModelRefs(
+      cfg,
       selections(agent).flatMap((refs, index) =>
         refs.length || isDefaults ? refs : inherited[index]!,
       ),
@@ -360,6 +369,7 @@ function* routeGroups(
     );
     const rawAllow = isRecord(agent.modelPolicy) ? agent.modelPolicy.allow : undefined;
     const allow = resolveAliasedModelRefs(
+      cfg,
       stringRefs(Array.isArray(rawAllow) ? rawAllow : []),
       scopeAliases,
     );
