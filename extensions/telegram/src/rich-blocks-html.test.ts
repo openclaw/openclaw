@@ -274,6 +274,39 @@ describe("inline HTML islands", () => {
     ]);
   });
 
+  it("applies an enclosing style to both figure caption and credit", () => {
+    expect(
+      single(
+        '<b><figure><img src="https://example.org/p.jpg"><figcaption>cap<cite>credit</cite></figcaption></figure></b>',
+      ),
+    ).toMatchObject({
+      type: "photo",
+      caption: { text: { type: "bold", text: "cap" }, credit: { type: "bold", text: "credit" } },
+    });
+  });
+
+  it("keeps the inner link target and resumes the outer link on either side", () => {
+    const outer = "https://example.org/outer";
+    const inner = "https://example.org/inner";
+    expect(
+      single(
+        `<a href="${outer}"><blockquote>before <b><a href="${inner}">x</a></b> after</blockquote></a>`,
+      ),
+    ).toEqual({
+      type: "blockquote",
+      blocks: [
+        {
+          type: "paragraph",
+          text: [
+            { type: "url", url: outer, text: "before " },
+            { type: "bold", text: { type: "url", url: inner, text: "x" } },
+            { type: "url", url: outer, text: " after" },
+          ],
+        },
+      ],
+    });
+  });
+
   it("composes outer HTML with cell-local HTML without styling an adjacent table", () => {
     const table = "| Head |\n| --- |\n| <i>cell</i> |";
     const { blocks } = markdownToTelegramRichBlocks(`${table}\n\n<b>first\n\n${table}\n\nlast</b>`);

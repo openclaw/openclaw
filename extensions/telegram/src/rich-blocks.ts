@@ -446,7 +446,13 @@ function renderTableBlock(
     header = false,
   ): RichBlockTableCell => {
     const text = cell?.text
-      ? irRangeToRichText(cell, 0, cell.text.length, skipEntityDetection, parseHtmlFragment(cell))
+      ? irRangeToRichText(
+          cell,
+          0,
+          cell.text.length,
+          skipEntityDetection,
+          cell.htmlTags?.length ? parseHtmlFragment(cell) : [],
+        )
       : "";
     return {
       ...(header ? { is_header: true as const } : {}),
