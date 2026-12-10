@@ -8,6 +8,11 @@ import { splitTrailingDirective } from "../auto-reply/reply/streaming-directives
 import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
 import { resolveAssistantEventPhase } from "../shared/chat-message-content.js";
 import {
+  ACTIVITY_RECAP_OPEN,
+  activityRecapDisplayTextFilter,
+  stripAssistantActivityRecapText,
+} from "../shared/text/activity-recap.js";
+import {
   createConditionalTextProjector,
   createTextProjection,
   type TextFilter,
@@ -52,7 +57,10 @@ export function normalizeLiveAssistantBufferedText(
     managedMediaUrls?: readonly string[];
   },
 ): string {
-  const normalized = stripInternalRuntimeContext(stripInlineDirectiveTagsForDisplay(text).text);
+  const normalized = stripAssistantActivityRecapText(
+    stripInternalRuntimeContext(stripInlineDirectiveTagsForDisplay(text).text),
+    options?.final !== true,
+  );
   return stripAssistantMediaDirectivesForDisplay(
     options?.final ? normalized : stripPendingLiveAssistantTail(normalized),
     options?.managedMediaUrls ?? [],
@@ -117,6 +125,12 @@ export function createLiveAssistantTextProjection(options?: {
   const managedMediaUrls = [...(options?.managedMediaUrls ?? [])];
   const projection = createTextProjection([
     inlineDirectiveDisplayTextFilter,
+    options?.final
+      ? {
+          activationTokens: [ACTIVITY_RECAP_OPEN],
+          transform: activityRecapDisplayTextFilter.transform,
+        }
+      : activityRecapDisplayTextFilter,
     {
       activationTokens: [
         INTERNAL_RUNTIME_CONTEXT_BEGIN,

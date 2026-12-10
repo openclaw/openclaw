@@ -40,7 +40,6 @@ registerEnglishCatalog(registerActivityEnglish);
 export function SessionLinkView(props: {
   elementRef?: (key: string) => (element: HTMLDivElement) => void;
   row: GatewaySessionRow;
-  onSummaryRetry?: (row: GatewaySessionRow) => void;
   presentationRevision?: number;
 }) {
   const context = useApplication();
@@ -105,27 +104,6 @@ export function SessionLinkView(props: {
   const showAgent = () => props.row.kind !== "global" || Boolean(props.row.agentId);
   const source = () => (props.row.createdVia === "cron" ? t("activityFeed.automation") : null);
   const summary = () => props.row.activitySummary;
-  const state = () =>
-    summary()?.state === "current" && !summary()?.text
-      ? "missing"
-      : (summary()?.state ?? "missing");
-  const updating = () => state() === "updating";
-  const feedback = () => {
-    switch (state()) {
-      case "updating":
-        return summary()?.text ? "" : t("activityFeed.recapUpdating");
-      case "stale":
-        return t(summary()?.text ? "activityFeed.recapStale" : "activityFeed.recapMissing");
-      case "unavailable":
-        return t(
-          summary()?.text ? "activityFeed.recapRefreshFailed" : "activityFeed.recapUnavailable",
-        );
-      case "missing":
-        return t("activityFeed.recapMissing");
-      default:
-        return "";
-    }
-  };
   const title = createActivityMemo(() => {
     const updatedAt = summary()?.updatedAt;
     return updatedAt
@@ -251,37 +229,12 @@ export function SessionLinkView(props: {
       <div
         class="activity-feed__recap"
         data-activity-recap={props.row.key}
-        data-state={state()}
-        role="group"
-        aria-busy={updating() ? "true" : "false"}
-        aria-label={t("activityFeed.recap")}
+        data-state={summary()?.state ?? "missing"}
+        role={summary()?.text ? "group" : undefined}
+        aria-label={summary()?.text ? t("activityFeed.recap") : undefined}
         title={title()}
       >
-        {summary()?.text ? (
-          <p class={["activity-feed__recap-text", { "text-shimmer": updating() }]}>
-            {summary()?.text}
-          </p>
-        ) : undefined}
-        {updating() && summary()?.text ? (
-          <span class="sr-only" role="status">
-            {t("activityFeed.recapUpdating")}
-          </span>
-        ) : undefined}
-        {feedback() ? (
-          <div class="activity-feed__note">
-            <span role={updating() ? "status" : undefined}>{feedback()}</span>
-            {props.onSummaryRetry &&
-            summary()?.canEnsure === true &&
-            (state() === "unavailable" || state() === "stale") ? (
-              <button
-                class="activity-feed__note-action"
-                onClick={() => props.onSummaryRetry?.(props.row)}
-              >
-                {t("activityFeed.recapRetry")}
-              </button>
-            ) : undefined}
-          </div>
-        ) : undefined}
+        {summary()?.text ? <p class="activity-feed__recap-text">{summary()?.text}</p> : undefined}
         {phone() ? <InspectRun /> : undefined}
       </div>
       <ActivitySessionGit

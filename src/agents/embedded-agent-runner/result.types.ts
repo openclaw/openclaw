@@ -154,6 +154,7 @@ export type EmbeddedRunTerminalToolFailure =
     };
 
 export type EmbeddedAgentRunMeta = {
+  activityRecap?: string;
   /** Optional content-free facts from the selected failed agent attempt. */
   agentTerminal?: AgentTerminalSnapshot;
   durationMs: number;

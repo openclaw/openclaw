@@ -3,13 +3,12 @@ import type { RouteLocation } from "@openclaw/uirouter";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import type { SessionsListResult } from "../../api/types.ts";
 import { activityPersonFromPath, activityPersonLocation } from "../../app-route-paths.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { PresenceViewer } from "../../lib/presence-users.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createSessionEventRefreshCoordinator } from "../../lib/sessions/event-refresh-coordinator.ts";
-import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { requestSessionListParams } from "../../lib/sessions/session-requests.ts";
 import { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
 import { activityPulseBoundaries } from "./activity-pulse-window.ts";
@@ -31,8 +30,6 @@ import {
 } from "./session-activity.ts";
 
 type ActivityQuery = SessionActivityFilters | "current";
-export const ACTIVITY_SUMMARY_ENSURE_METHOD = "sessions.activitySummary.ensure";
-const SUMMARY_BATCH_SIZE = 20;
 
 function sameActiveSnapshot(change: CurrentWorkChange | undefined, identity: string): boolean {
   return Boolean(
@@ -42,19 +39,6 @@ function sameActiveSnapshot(change: CurrentWorkChange | undefined, identity: str
     change.hasActiveRun === true &&
     currentWorkIdentity(change) === identity,
   );
-}
-
-function summaryRowKey(row: Pick<GatewaySessionRow, "key" | "agentId">): string {
-  return JSON.stringify([row.agentId ?? parseAgentSessionKey(row.key)?.agentId, row.key]);
-}
-
-function summaryRevision(row: GatewaySessionRow): string {
-  return JSON.stringify([
-    row.sessionId,
-    row.updatedAt,
-    row.lastActivityAt,
-    row.activitySummary?.updatedAt,
-  ]);
 }
 
 /** The Activity query owns its page; selecting a person must not replace the sidebar roster. */
@@ -75,10 +59,6 @@ export function createSessionActivity(notify: () => void) {
       }
     | undefined;
   let read: { promise: Promise<void> } | undefined;
-  let summaryPending: AbortController | undefined;
-  const summaryAttempts = new Map<string, string>();
-  const summaryRetries = new Set<string>();
-  let summariesAllowed = false;
   let currentFilters: ActivityQuery | null = null;
   let bucketRollover: ReturnType<typeof setTimeout> | undefined;
   const pendingChanges: CurrentWorkChange[] = [];
@@ -93,33 +73,6 @@ export function createSessionActivity(notify: () => void) {
     active: pageActive,
     refresh: () => load(currentClient, currentFilters, "refresh"),
   });
-  function resetSummaries(): void {
-    summaryPending?.abort();
-    summaryPending = undefined;
-    summaryAttempts.clear();
-    summaryRetries.clear();
-  }
-
-  function applySummaryBatch(
-    result: SessionsListResult,
-    rows: readonly GatewaySessionRow[],
-    summaries: ReadonlyMap<string, GatewaySessionRow["activitySummary"]> | null,
-  ): void {
-    currentResult = {
-      ...result,
-      sessions: result.sessions.map((row) => {
-        if (!rows.includes(row) || (summaries && !summaries.has(summaryRowKey(row)))) {
-          return row;
-        }
-        const activitySummary = summaries
-          ? summaries.get(summaryRowKey(row))
-          : { ...row.activitySummary, state: "unavailable" as const };
-        const next = historyRows.inheritRow({ ...row, activitySummary }, row);
-        return next;
-      }),
-    };
-  }
-
   function suspendRequests(): void {
     clearTimeout(bucketRollover);
     bucketRollover = undefined;
@@ -127,7 +80,6 @@ export function createSessionActivity(notify: () => void) {
     pendingRequest?.presentation.resolve();
     pendingRequest?.controller.abort();
     pendingRequest = undefined;
-    resetSummaries();
     requestState = "idle";
     connected = false;
     pendingChanges.length = 0;
@@ -146,123 +98,6 @@ export function createSessionActivity(notify: () => void) {
     currentFilters = null;
     historyRows.reset();
     normalizedLocation = "";
-  }
-
-  function retrySummary(row: GatewaySessionRow): void {
-    if (
-      !summariesAllowed ||
-      row.activitySummary?.canEnsure !== true ||
-      !currentResult?.sessions.includes(row)
-    ) {
-      return;
-    }
-    summaryAttempts.delete(summaryRowKey(row));
-    summaryRetries.add(summaryRowKey(row));
-    void ensureSummaries();
-  }
-
-  function needsSummary(row: GatewaySessionRow): boolean {
-    const key = summaryRowKey(row);
-    return (
-      row.activitySummary?.canEnsure === true &&
-      (summaryRetries.has(key) || row.activitySummary.state === "stale") &&
-      summaryAttempts.get(key) !== summaryRevision(row)
-    );
-  }
-
-  async function ensureSummaries(): Promise<void> {
-    const client = currentClient;
-    const queryKey = currentQueryKey;
-    if (
-      !client ||
-      !currentResult ||
-      !summariesAllowed ||
-      currentFilters === "current" ||
-      summaryPending
-    ) {
-      return;
-    }
-    if (!pageActive) {
-      eventRefresh.schedule();
-      return;
-    }
-    const visible = new Set(
-      currentResult.sessions
-        .filter((row) => row.activitySummary?.canEnsure === true)
-        .map(summaryRowKey),
-    );
-    for (const key of new Set([...summaryAttempts.keys(), ...summaryRetries])) {
-      if (!visible.has(key)) {
-        summaryAttempts.delete(key);
-        summaryRetries.delete(key);
-      }
-    }
-    const candidates = currentResult.sessions.filter((row) => needsSummary(row));
-    if (candidates.length === 0) {
-      return;
-    }
-    const pending = new AbortController();
-    summaryPending = pending;
-    const current = () =>
-      summaryPending === pending &&
-      currentClient === client &&
-      currentQueryKey === queryKey &&
-      summariesAllowed &&
-      !pending.signal.aborted;
-    try {
-      for (let offset = 0; offset < candidates.length && current(); offset += SUMMARY_BATCH_SIZE) {
-        const latestRows = new Map<string, GatewaySessionRow>(
-          currentResult.sessions.map((row) => [summaryRowKey(row), row]),
-        );
-        const rows: GatewaySessionRow[] = candidates
-          .slice(offset, offset + SUMMARY_BATCH_SIZE)
-          .flatMap((candidate) => {
-            const row = latestRows.get(summaryRowKey(candidate));
-            return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
-          });
-        if (rows.length === 0) {
-          continue;
-        }
-        for (const row of rows) {
-          const key = summaryRowKey(row);
-          summaryAttempts.set(key, summaryRevision(row));
-          summaryRetries.delete(key);
-        }
-        try {
-          const result = await client.request<{
-            sessions: Array<Pick<GatewaySessionRow, "key" | "agentId" | "activitySummary">>;
-          }>(
-            ACTIVITY_SUMMARY_ENSURE_METHOD,
-            {
-              sessions: rows.map((row) => ({
-                key: row.key,
-                ...(row.agentId ? { agentId: row.agentId } : {}),
-              })),
-            },
-            { signal: pending.signal },
-          );
-          if (!current() || !currentResult) {
-            return;
-          }
-          const summaries = new Map(
-            result.sessions.map((row) => [summaryRowKey(row), row.activitySummary]),
-          );
-          applySummaryBatch(currentResult, rows, summaries);
-        } catch {
-          if (!current() || !currentResult) {
-            return;
-          }
-          applySummaryBatch(currentResult, rows, null);
-        }
-        notify();
-      }
-    } finally {
-      if (summaryPending === pending) {
-        summaryPending = undefined;
-        notify();
-        void ensureSummaries();
-      }
-    }
   }
 
   function personLabel(id: string, presence: readonly PresenceViewer[]): string | undefined {
@@ -336,11 +171,8 @@ export function createSessionActivity(notify: () => void) {
 
   const handlePageLifecycle = (event: Event): void => {
     const leaving = event.type === "pagehide";
-    const interrupted = pendingRequest !== undefined || summaryPending !== undefined;
+    const interrupted = pendingRequest !== undefined;
     pageActive = !leaving && document.visibilityState !== "hidden";
-    if (!pageActive) {
-      resetSummaries();
-    }
     eventRefresh.setActive(pageActive, leaving || interrupted);
   };
 
@@ -428,13 +260,8 @@ export function createSessionActivity(notify: () => void) {
     client: GatewayBrowserClient | null,
     filters: ActivityQuery | null,
     reason: "query" | "refresh" | "retry" | "authority" = "query",
-    canEnsureSummaries = summariesAllowed,
     available = true,
   ): Promise<void> {
-    summariesAllowed = available && canEnsureSummaries;
-    if (!summariesAllowed) {
-      resetSummaries();
-    }
     if (!client || !filters) {
       resetQuery();
       notify();
@@ -519,7 +346,6 @@ export function createSessionActivity(notify: () => void) {
       return pendingRequest.completion.promise;
     }
     if (reason === "query" && sameQuery && wasConnected && requestState !== "deferred") {
-      void ensureSummaries();
       return Promise.resolve();
     }
     pendingRequest?.presentation.resolve();
@@ -544,7 +370,6 @@ export function createSessionActivity(notify: () => void) {
     forbidden = false;
     if (!sameQuery) {
       historyRows.reset();
-      resetSummaries();
       if (!sameFilters) {
         currentResult = undefined;
       }
@@ -574,7 +399,6 @@ export function createSessionActivity(notify: () => void) {
               historyRows,
               readRevision,
             );
-            void ensureSummaries();
           }
         }
       })
@@ -587,7 +411,6 @@ export function createSessionActivity(notify: () => void) {
             eventRefresh.absorb();
             currentResult = undefined;
             historyRows.reset();
-            resetSummaries();
           }
           if (filters === "current") {
             incomplete = false;
@@ -640,7 +463,6 @@ export function createSessionActivity(notify: () => void) {
     },
     load,
     invalidate,
-    retrySummary,
     canonicalLocation,
     locationForFilters,
     dispose() {

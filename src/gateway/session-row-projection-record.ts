@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import type { SessionWorktreeObservation } from "../agents/worktrees/session-lifecycle.js";
 import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
+import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { projectGatewaySessionEntry } from "../config/sessions/combined-store-gateway.js";
 import type { GatewayStoredSessionTargets } from "../config/sessions/combined-store-model-sources.js";
 import type { SessionEntryPublicationSource } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
@@ -65,6 +66,7 @@ export function isPreparedSessionRowDatabaseFacts(
     facts?.acpMeta !== undefined &&
     facts.runtimeOwnership !== undefined &&
     facts.runtimeOwnershipDependencies !== undefined &&
+    (!readSessionActivitySummary(facts.entry) || facts.activitySummaryCompatible !== undefined) &&
     facts.repositoryWorkspace !== undefined &&
     (!facts.entry?.worktree || facts.worktree !== undefined)
   );

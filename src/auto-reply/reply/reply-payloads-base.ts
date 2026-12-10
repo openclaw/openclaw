@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ReplyToMode } from "../../config/types.js";
+import { stripAssistantActivityRecapText } from "../../shared/text/activity-recap.js";
 import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import {
   copyReplyPayloadMetadata,
@@ -47,6 +48,13 @@ export function applyReplyTagsToPayload(params: {
           copyReplyPayloadMetadata(payload, { ...payload, replyToId: implicitReplyToId }),
           { replyToIdExplicit: Boolean(payload.replyToTag || payload.replyToCurrent) },
         );
+
+  if (resolved.text) {
+    const text = stripAssistantActivityRecapText(resolved.text);
+    if (text !== resolved.text) {
+      resolved = copyReplyPayloadMetadata(resolved, { ...resolved, text });
+    }
+  }
 
   // Inline reply tags override implicit threading without losing payload metadata.
   if (!resolved.failure && resolved.text?.includes("[[")) {

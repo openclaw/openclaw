@@ -430,6 +430,17 @@ export function prepareEmbeddedRunTerminal(input: {
     sourceReplyDeliveryState,
     reportedModelRef,
     preparedTerminalReply,
+    activityRecap:
+      preparedTerminalReply.activityRecap ??
+      (sourceReplyDeliveryState === "delivered"
+        ? (attempt.activityRecap ??
+          attempt.messagingToolSourceReplyPayloads?.findLast((payload) => payload.activityRecap)
+            ?.activityRecap ??
+          attempt.messagingToolSentTargets.findLast((target) => target.activityRecap)
+            ?.activityRecap)
+        : cleanYield
+          ? attempt.yieldActivityRecap
+          : undefined),
     finalAssistantVisibleText,
     finalAssistantRawText,
     finalAssistantMessageRawText,

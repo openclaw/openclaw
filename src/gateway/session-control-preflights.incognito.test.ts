@@ -93,11 +93,8 @@ it.each(["provider", "create", "status", "destroy"] as const)(
 it("reports private activity recaps unavailable without acquiring a source or scheduling work", async () => {
   const ensure = vi.fn<SessionActivitySummaryService["ensure"]>();
   const service: SessionActivitySummaryService = {
-    beginCompletion: () => undefined,
+    beginCompletion: async () => undefined,
     ensure,
-    handleEvent() {},
-    handleLifecycle() {},
-    async dispose() {},
   };
   const target = vi.spyOn(sharing, "resolveSessionSharingTargetAsync");
   const options = request("sessions.activitySummary.ensure", {
@@ -105,7 +102,7 @@ it("reports private activity recaps unavailable without acquiring a source or sc
   });
   options.context.sessionActivitySummaries = service;
   await sessionActivitySummaryHandlers[options.req.method]!(options);
-  const activitySummary = { state: "unavailable", canEnsure: true };
+  const activitySummary = { state: "unavailable", canEnsure: false };
   expect(options.respond).toHaveBeenCalledWith(true, {
     sessions: [{ key: sessionKey, agentId: "main", activitySummary }],
   });

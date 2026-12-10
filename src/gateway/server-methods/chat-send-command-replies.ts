@@ -9,6 +9,7 @@ import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispat
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { stripAssistantActivityRecapText } from "../../shared/text/activity-recap.js";
 import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
 import {
   parseInlineDirectives,
@@ -40,7 +41,7 @@ export function buildTranscriptReplyTextFromInputs(
       const lines: string[] = [];
       const parsedText =
         input.kind === "raw" && payload.text?.includes("[[")
-          ? parseInlineDirectives(payload.text)
+          ? parseInlineDirectives(stripAssistantActivityRecapText(payload.text))
           : undefined;
       const replyToId =
         sanitizeReplyDirectiveId(payload.replyToId) ??
@@ -52,7 +53,7 @@ export function buildTranscriptReplyTextFromInputs(
       }
       const text =
         input.kind === "raw" && payload.text
-          ? stripInlineDirectiveTagsForDelivery(payload.text).text
+          ? stripInlineDirectiveTagsForDelivery(stripAssistantActivityRecapText(payload.text)).text
           : (payload.text ?? "");
       if (text.trim()) {
         lines.push(text);
@@ -89,7 +90,7 @@ export function replaceChatSendReplyPayload(
 
 function parseReplyInlineDirectives(payload: ReplyPayload) {
   return typeof payload.text === "string" && payload.text.includes("[[")
-    ? parseInlineDirectives(payload.text)
+    ? parseInlineDirectives(stripAssistantActivityRecapText(payload.text))
     : undefined;
 }
 

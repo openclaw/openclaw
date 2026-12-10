@@ -10,6 +10,7 @@ import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-tex
 import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
+import { parseAssistantActivityRecap } from "../shared/text/activity-recap.js";
 import { normalizeAgentRunRouteChange } from "./agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
 
@@ -37,6 +38,7 @@ export function sanitizeAgentRunTerminalReply(rawText: string): AgentRunTerminal
 }
 
 export type PreparedAgentRunTerminalReply = {
+  activityRecap?: string;
   text: string;
   terminalReply: AgentRunTerminalReplySnapshot;
 };
@@ -84,7 +86,7 @@ function isSilentAfterClosedReasoning(rawText: string): boolean {
 export function prepareAgentRunTerminalReply(params: {
   rawText?: string;
 }): PreparedAgentRunTerminalReply {
-  const rawText = params.rawText ?? "";
+  const { text: rawText, activityRecap } = parseAssistantActivityRecap(params.rawText ?? "");
   const tagged = readTaggedReplyControl(rawText);
   const text = tagged
     ? tagged.text
@@ -92,6 +94,7 @@ export function prepareAgentRunTerminalReply(params: {
       ? undefined
       : prepareAgentRunReplyText(rawText);
   return {
+    ...(activityRecap ? { activityRecap } : {}),
     text: text ?? "",
     terminalReply:
       text === undefined ? { disposition: "silent" } : sanitizeAgentRunTerminalReply(text),

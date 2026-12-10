@@ -464,6 +464,8 @@ export type EmbeddedRunAttemptResult = {
   didSendViaMessagingTool: boolean;
   didDeliverSourceReplyViaMessageTool?: boolean;
   sourceReplyDelivered?: true;
+  activityRecap?: string;
+  yieldActivityRecap?: string;
   sourceReplyDeliveryState?: ReplyDeliveryState;
   didSendDeterministicApprovalPrompt?: boolean;
   messagingToolSentTexts: string[];

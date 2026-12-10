@@ -80,7 +80,7 @@ export type WorkerTurnExecutionIdentityCapability = WorkerTurnTranscriptSource &
     run<T>(callback: (identity: WorkerTurnExecutionIdentity) => Promise<T> | T): Promise<T>;
   }>;
 
-type WorkerTurnFinishingOutcome = { error?: string; replayInvalid?: true };
+type WorkerTurnFinishingOutcome = { error?: string; replayInvalid?: true; activityRecap?: string };
 
 type BoundWorkerTurnOwner = {
   capability: WorkerTurnExecutionIdentityCapability;
@@ -610,6 +610,11 @@ export function captureWorkerTurnFinishing(
     outcome: {
       error: request.event.payload.error,
       replayInvalid: request.event.payload.replayInvalid,
+      ...(!request.event.payload.error &&
+      !request.event.payload.aborted &&
+      request.event.payload.activityRecap
+        ? { activityRecap: request.event.payload.activityRecap }
+        : {}),
     },
   };
   return () => {

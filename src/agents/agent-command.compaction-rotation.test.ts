@@ -7,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
+import { SessionActorReadInvalidatedError } from "../config/sessions/session-actor-read-error.js";
 import { runWithSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -48,7 +49,15 @@ registerAgentCommandCompactionTestHooks();
 const actorDirs = useAutoCleanupTempDirTracker(afterAll);
 const actorAuthority = { assertCurrent() {}, authorize() {} };
 let commandActor: ReturnType<typeof memorySessionActorOwners.get>;
+let sessionAccessor: typeof import("../config/sessions/session-accessor.js");
+let sessionActors: typeof import("../config/sessions/session-actor-scope.js");
+let commandSessionStore: typeof import("./command/session-store.js");
 beforeAll(async () => {
+  [sessionAccessor, sessionActors, commandSessionStore] = await Promise.all([
+    import("../config/sessions/session-accessor.js"),
+    import("../config/sessions/session-actor-scope.js"),
+    import("./command/session-store.js"),
+  ]);
   const env = { OPENCLAW_STATE_DIR: actorDirs.make("agent-command-actor-") };
   commandActor = memorySessionActorOwners.get({
     agentId: "main",
@@ -544,6 +553,83 @@ describe("agentCommand compaction transcript rotation", () => {
     },
   );
 
+  it("persists a first-turn recap bound to the accepted original input", async () => {
+    const sessionId = "first-turn-recap";
+    const sessionKey = `agent:main:explicit:${sessionId}`;
+    const recap = "Completed the requested repair. Approval remains pending.";
+    const result = makeResult({ sessionId, text: "Completed visible answer." });
+    result.meta.activityRecap = recap;
+    let generation: string | undefined;
+    state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
+      const recorder = expectDefined(params.userTurnTranscriptRecorder, "command input recorder");
+      const persisted = expectDefined(await recorder.persistApproved(), "accepted command input");
+      generation = persisted.admission.generation;
+      return result;
+    });
+    expect(await agentCommand(discordTurn(sessionId, sessionKey))).toMatchObject({
+      deliverySucceeded: true,
+    });
+    expect(generation).toEqual(expect.any(String));
+    expect(findStoredSessionEntry(sessionKey)?.activitySummary).toMatchObject({
+      text: recap,
+      sessionId,
+      generation,
+    });
+  });
+
+  it.each(["read", "write", "cancel", "lifetime"] as const)(
+    "keeps optional recap %s failures separate from command delivery",
+    async (failure) => {
+      const sessionId = `recap-${failure}-failure`;
+      const sessionKey = `agent:main:explicit:${sessionId}`;
+      const result = makeResult({ sessionId, text: "Completed visible answer." });
+      result.meta.activityRecap = "Completed the requested repair. Approval remains pending.";
+      state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
+        const recorder = expectDefined(params.userTurnTranscriptRecorder, "command input recorder");
+        expect(await recorder.persistApproved()).toBeDefined();
+        return result;
+      });
+      const controller = new AbortController();
+      const error =
+        failure === "lifetime"
+          ? new SessionActorReadInvalidatedError()
+          : new Error("recap storage unavailable");
+      const failStorage = vi.fn(async () => {
+        if (failure === "cancel") {
+          controller.abort(error);
+        }
+        throw error;
+      });
+      const finalize = commandSessionStore.finalizeSessionActivitySummary;
+      using failureInjection = vi
+        .spyOn(commandSessionStore, "finalizeSessionActivitySummary")
+        .mockImplementationOnce(async (params) => {
+          using storageFailure =
+            failure === "write"
+              ? vi.spyOn(sessionAccessor, "patchSessionEntryCore")
+              : vi.spyOn(sessionActors, "withSessionActor");
+          storageFailure.mockImplementationOnce(failStorage);
+          return await finalize(params);
+        });
+      const command = agentCommand({
+        ...discordTurn(sessionId, sessionKey),
+        abortSignal: controller.signal,
+      });
+      if (failure === "cancel" || failure === "lifetime") {
+        await expect(command).rejects.toBe(error);
+        expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
+      } else {
+        expect(await command).toMatchObject({ deliverySucceeded: true });
+        expect(state.deliverAgentCommandResultMock).toHaveBeenCalledWith(
+          expect.objectContaining({ payloads: [{ text: "Completed visible answer." }] }),
+        );
+        expect(readLifecyclePhases()).not.toContain("error");
+      }
+      expect(failureInjection).toHaveBeenCalledOnce();
+      expect(failStorage).toHaveBeenCalledOnce();
+    },
+  );
+
   it("carries Gateway plugin generation through failed post-turn compaction and still delivers", async () => {
     const { sessionId, sessionKey, text } = prepareReply("cli-failure", "reply before compaction");
     const pluginGeneration = {
@@ -730,6 +816,14 @@ describe("agentCommand compaction transcript rotation", () => {
     async (_label, sessionSuffix) => {
       const sessionId = `no-reply-compaction-failure-${sessionSuffix}`;
       const sessionKey = `agent:main:explicit:${sessionId}`;
+      const accounting = {
+        contextTokens: 64_000,
+        agentHarnessId: "codex",
+        totalTokens: 2_460,
+        totalTokensFresh: true,
+        inputTokens: 2_400,
+        outputTokens: 60,
+      };
       state.runAgentAttemptMock.mockResolvedValueOnce({
         payloads: [],
         meta: {
@@ -746,10 +840,18 @@ describe("agentCommand compaction transcript rotation", () => {
             sessionId,
             provider: "openai",
             model: "gpt-5.5",
+            contextTokens: accounting.contextTokens,
+            agentHarnessId: accounting.agentHarnessId,
+            usage: { input: 2_400, output: 60 },
+            lastCallUsage: { input: 2_400, output: 60 },
           },
         },
       });
-      state.runCliTurnCompactionLifecycleMock.mockRejectedValueOnce(new Error(COMPACTION_ERROR));
+      state.runCliTurnCompactionLifecycleMock.mockImplementationOnce(async (params) => {
+        expect(params.sessionEntry).toMatchObject(accounting);
+        expect(findStoredSessionEntry(sessionKey)).toMatchObject(accounting);
+        throw new Error(COMPACTION_ERROR);
+      });
 
       const command = agentCommand({
         ...discordTurn(sessionId, sessionKey),
@@ -761,6 +863,7 @@ describe("agentCommand compaction transcript rotation", () => {
       expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
       const storedEntry = findStoredSessionEntry(sessionKey);
       expect(storedEntry?.pendingFinalDelivery).toBeUndefined();
+      expect(storedEntry).toMatchObject(accounting);
       expect(readLifecyclePhases()).toContain("error");
     },
   );

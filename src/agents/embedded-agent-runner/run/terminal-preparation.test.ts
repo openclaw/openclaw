@@ -11,6 +11,7 @@ import {
   transferCoreTtsToolResultProvenance,
 } from "../../tools/tts-tool-result-provenance.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
+import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import { hasRunContinuationEvidence } from "./incomplete-turn-resolution.js";
 import type { buildEmbeddedRunPayloads } from "./payloads.js";
 import {
@@ -634,5 +635,24 @@ describe("prepareEmbeddedRunTerminal", () => {
         );
       },
     );
+  });
+});
+
+it("does not carry recap metadata from a failed attempt into a successful finalization", () => {
+  const carried = copyAttemptDeliveryState(
+    attemptResult({
+      activityRecap: "Rejected draft.",
+      messagingToolSentTargets: [
+        { tool: "message", provider: "test", activityRecap: "Rejected draft." },
+      ],
+      messagingToolSourceReplyPayloads: [
+        { text: "Delivered evidence remains", activityRecap: "Rejected draft." },
+      ],
+    }),
+  );
+  expect(carried).not.toHaveProperty("activityRecap");
+  expect(carried.messagingToolSentTargets[0]).not.toHaveProperty("activityRecap");
+  expect(carried.messagingToolSourceReplyPayloads?.[0]).toEqual({
+    text: "Delivered evidence remains",
   });
 });

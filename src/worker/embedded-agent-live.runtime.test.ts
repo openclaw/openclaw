@@ -475,3 +475,56 @@ describe("createWorkerLiveRuntime", () => {
     expect(Buffer.byteLength(event.payload.error ?? "", "utf8")).toBeLessThanOrEqual(4 * 1024);
   });
 });
+
+it.each([false, true])(
+  "forwards accepted recap only in successful finishing metadata (failed=%s)",
+  async (failed) => {
+    const f = liveFixture();
+    f.end(textMessage("NO_REPLY"));
+    if (failed) {
+      f.fail(new Error("owned cleanup failed"));
+    }
+    await f.runtime.emitTerminal("Verified the repair. Approval remains pending.");
+    const terminal = f.emitted.findLast((event) => event.kind === "lifecycle");
+    expect(terminal?.payload).toMatchObject({ phase: "finishing" });
+    expect(
+      terminal?.kind === "lifecycle" && terminal.payload.phase === "finishing"
+        ? terminal.payload.activityRecap
+        : undefined,
+    ).toBe(failed ? undefined : "Verified the repair. Approval remains pending.");
+    expect(Value.Check(WorkerLiveEventSchema, terminal)).toBe(true);
+  },
+);
+
+it("forwards a nested host tool's accepted recap without another model turn", async () => {
+  const f = liveFixture();
+  const result = {
+    content: [{ type: "text" as const, text: "sent" }],
+    details: {
+      messageDelivery: {
+        status: "settled",
+        sourceReplyDelivered: true,
+        partialDelivery: false,
+        createdThreadIds: [],
+        activityRecap: "Verified the repair. Approval remains pending.",
+      },
+    },
+  };
+  const nestedTool = { ...fakeTool("message", "Send"), execute: async () => result };
+  await f.runtime.executeTool({
+    tool: nestedTool,
+    toolId: "message",
+    toolName: "message",
+    source: "openclaw",
+    toolCallId: "nested-send",
+    input: { action: "send", final: true },
+    acceptResultBeforeProjection: async (value) => value,
+  });
+  f.end(textMessage("NO_REPLY"));
+  await f.runtime.emitTerminal();
+  const terminal = f.emitted.findLast((event) => event.kind === "lifecycle");
+  expect(terminal?.payload).toMatchObject({
+    phase: "finishing",
+    activityRecap: "Verified the repair. Approval remains pending.",
+  });
+});

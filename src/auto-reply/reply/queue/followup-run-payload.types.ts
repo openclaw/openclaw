@@ -170,6 +170,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   /** Chat type for context-aware threading (e.g., DM vs channel). */
   originatingChatType?: string;
   run: QueuedAgentRunParams & {
+    runtimeContextFragments?: import("../../../agents/internal-runtime-context.js").RuntimeContextFragment[];
     scheduledAutomation?: ScheduledSessionAutomation;
     bootstrapContextMode?: GetReplyOptions["bootstrapContextMode"];
     internalEventExecution?: SessionEventExecution;

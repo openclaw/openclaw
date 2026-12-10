@@ -131,7 +131,10 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
       );
       expect(historyReads).toHaveBeenCalled();
       const cold = await readActivitySummarySource({ scope, assertCurrent() {} });
-      expect(cold?.notes).toEqual(["user: Original question", "assistant: Original answer"]);
+      expect(cold?.page.events).toMatchObject([
+        { event: { message: { role: "user", content: "Original question" } } },
+        { event: { message: { role: "assistant", content: "Original answer" } } },
+      ]);
       expect(summaryFacts(cold)).toEqual(summaryFacts(readActivitySummaryBatch({ scope })));
       expect(historyReads).toHaveBeenCalled();
       await actor.read(authority);
@@ -170,8 +173,10 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
           expect(historyReads).toHaveBeenCalled();
           clearReads();
           const initial = await readActivitySummarySource({ scope, assertCurrent() {} });
-          expect(summaryFacts(initial)).toEqual(summaryFacts(cold));
-          expect(initial?.notes).toEqual(cold?.notes);
+          const { events: coldMessages, ...coldFacts } = summaryFacts(cold);
+          const { events: cachedMessages, ...cachedFacts } = summaryFacts(initial);
+          expect(cachedFacts).toEqual(coldFacts);
+          expect(cachedMessages).toEqual(coldMessages);
           expect(await readSessionTranscriptAccountingAsync(scope, accountingOptions)).toEqual(
             initialAccounting,
           );
@@ -313,11 +318,11 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
           const summary = await readActivitySummarySource({ scope, assertCurrent() {} });
           expect(summaryFacts(summary)).toEqual(summaryFacts(readActivitySummaryBatch({ scope })));
           expect(summary?.snapshot.totalMessages).toBe(4);
-          expect(summary?.notes).toEqual([
-            "user: Original question",
-            "assistant: Original answer",
-            "user: Next question",
-            "assistant: Next answer",
+          expect(summary?.page.events).toMatchObject([
+            { event: { message: { role: "user", content: "Original question" } } },
+            { event: { message: { role: "assistant", content: "Original answer" } } },
+            { event: { message: { role: "user", content: "Next question" } } },
+            { event: { message: { role: "assistant", content: "Next answer" } } },
           ]);
           expect(summary?.snapshot.activeLeafEntryId).toBe("next-answer");
           expect(summary?.page.events).toContainEqual({
@@ -439,11 +444,11 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
           expect(summaryFacts(rewrittenSummary)).toEqual(
             summaryFacts(readActivitySummaryBatch({ scope })),
           );
-          expect(rewrittenSummary?.notes).toEqual([
-            "user: Original question",
-            "assistant: Corrected answer",
-            "user: Next question",
-            "assistant: Next answer",
+          expect(rewrittenSummary?.page.events).toMatchObject([
+            { event: { message: { role: "user", content: "Original question" } } },
+            { event: { message: { role: "assistant", content: "Corrected answer" } } },
+            { event: { message: { role: "user", content: "Next question" } } },
+            { event: { message: { role: "assistant", content: "Next answer" } } },
           ]);
           expect(historyReads).toHaveBeenCalled();
           historyReads.mockClear();

@@ -3,13 +3,11 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.entry.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import { prewarmSessionHistoryWorker } from "../config/sessions/session-transcript-worker-runtime.js";
-import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { sessionActivitySummaryHandlers } from "./server-methods/session-activity-summary.js";
-import { sessionByKeyReadHandlers } from "./server-methods/sessions-read-by-key.js";
-import type { SessionActivitySummaryService } from "./session-activity-summaries.js";
+import type { GatewayClient } from "./server-methods/types.js";
 
 export const target = { key: "agent:main:recap", agentId: "main" };
 export const scope = {
@@ -18,29 +16,14 @@ export const scope = {
   sessionId: "recap-session",
 };
 
-export async function seedRecapConversation(
-  session: typeof scope,
-  content: string,
-  entry: Partial<SessionEntry> = {},
-  eventId = `event-${session.sessionKey}`,
-) {
-  await upsertSessionEntryCore(session, { sessionId: session.sessionId, updatedAt: 1, ...entry });
-  await persistSessionTranscriptTurn(session, {
-    messages: [{ eventId, message: { role: "user", content } }],
-    touchSessionEntry: false,
-  });
-}
-
 export function recapRpc(
-  method: "sessions.describe" | "sessions.activitySummary.ensure",
+  method: "sessions.activitySummary.ensure",
   context: ReturnType<typeof createDirectChatContext>,
   id = "recap",
+  client: GatewayClient | null = null,
 ) {
   const respond = vi.fn();
-  const handler =
-    method === "sessions.describe"
-      ? sessionByKeyReadHandlers[method]!
-      : sessionActivitySummaryHandlers[method]!;
+  const handler = sessionActivitySummaryHandlers[method]!;
   return {
     respond,
     invoke: (params: Record<string, unknown>) =>
@@ -48,7 +31,7 @@ export function recapRpc(
         req: { type: "req", id, method, params },
         params,
         context,
-        client: null,
+        client,
         respond,
         isWebchatConnect: () => false,
       }),
@@ -72,36 +55,6 @@ export async function messages(count: number, start = 0) {
     touchSessionEntry: false,
   });
 }
-
-export function terminal(service: SessionActivitySummaryService) {
-  service.handleEvent({
-    ...target,
-    sessionKey: target.key,
-    sessionId: scope.sessionId,
-    runId: "run",
-    seq: 1,
-    ts: Date.now(),
-    stream: "lifecycle",
-    data: { phase: "end" },
-  });
-}
-
-export const preparedActivityRecapModel = {
-  config: {},
-  authProfileId: undefined,
-  provider: "test",
-  model: "utility",
-  agentId: "main",
-  agentDir: "/tmp/unused",
-  outputTextPolicy: "strict-visible" as const,
-  thinkLevel: "off" as const,
-};
-export const activityRecapResult = (text: string) => ({
-  text,
-  provider: "test",
-  model: "utility",
-  owner: { kind: "harness" as const, id: "test" },
-});
 
 export async function createActivityRecapSessionFixture(cfg: OpenClawConfig = {}) {
   const state = await createOpenClawTestState({ scenario: "minimal" });

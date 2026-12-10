@@ -1,9 +1,12 @@
 import fs from "node:fs/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import type { DecisionReceiptV1 } from "../../../packages/gateway-protocol/src/index.js";
+import { validateToolArguments } from "../../../packages/llm-core/src/validation.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import { configureMessageActionDecisionSink } from "../../audit/message-action-decision.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
@@ -19,6 +22,7 @@ import {
 } from "../../gateway/message-action-turn-capability.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import {
+  registerSlackTextPlugin,
   workspaceConfig,
   workspaceTestPlugin,
 } from "../../infra/outbound/message-action-runner.test-support.js";
@@ -34,11 +38,16 @@ import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
+import { createWorkerLiveRuntime } from "../../worker/embedded-agent-live.runtime.js";
 import {
   consumePreExecutionBlockedToolCall,
   wrapToolWithBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
+import { runWithToolExecutionValidation } from "../agent-tools.execution-validation.js";
+import { createAgentHarnessToolExecutionBoundaryRegistry } from "../harness/tool-execution.js";
+import { runAgentHarnessToolInvocation } from "../harness/tool-invocation.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -393,6 +402,124 @@ async function sendWithResult(params: {
   });
   return { call: lastAction(), result };
 }
+
+describe("message final optional metadata", () => {
+  it.each(["embedded", "native", "worker"] as const)(
+    "delivers through %s validation while ignoring malformed recap metadata",
+    async (execution) => {
+      await withOpenClawTestState(
+        { layout: "state-only", prefix: "message-optional-recap-" },
+        async (state) => {
+          const config = {
+            channels: { slack: { enabled: true } },
+            session: { store: state.statePath("agents", "main", "sessions", "sessions.json") },
+            agents: { defaults: { workspace: state.workspaceDir } },
+          };
+          mocks.getConfig.mockReturnValue(config);
+          const sendText = registerSlackTextPlugin();
+          mocks.dispatch.mockImplementation(actualRunMessageAction);
+          const tool = createMessageTool({
+            config,
+            currentChannelProvider: "slack",
+            currentChannelId: "C123",
+            agentSessionKey: "agent:main:slack:group:C123",
+          });
+          const invalidRecaps = [{ text: "not a string" }, ["not a string"], "x".repeat(451)];
+          for (const [index, activityRecap] of invalidRecaps.entries()) {
+            mocks.dispatch.mockClear();
+            sendText.mockClear();
+            const args = {
+              action: "send",
+              channel: "slack",
+              target: "channel:C123",
+              message: "Visible final answer.",
+              final: true,
+              activityRecap,
+            };
+            const call = {
+              type: "toolCall" as const,
+              id: `recap-final-${index}`,
+              name: "message",
+              arguments: args,
+            };
+            const validate = (input: unknown) => {
+              if (!isRecord(input)) {
+                throw new Error("Expected message arguments");
+              }
+              validateToolArguments(tool, { ...call, arguments: input });
+            };
+            let result: Awaited<ReturnType<typeof tool.execute>>;
+            if (execution === "embedded") {
+              const prepared = prepareResolvedToolCall(tool, call);
+              expect(prepared.kind).toBe("prepared");
+              if (prepared.kind !== "prepared") {
+                throw new Error("Message validation failed");
+              }
+              result = await tool.execute(call.id, prepared.args);
+            } else if (execution === "native") {
+              result = await runAgentHarnessToolInvocation({
+                tool: wrapToolWithBeforeToolCallHook(tool),
+                call: { toolCallId: call.id, toolName: call.name, arguments: args },
+                signal: new AbortController().signal,
+                boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
+                validateArguments: validate,
+                applyMiddleware: async (event) => event.result,
+                onResult: (event) => event.result,
+                onError: ({ error }) => {
+                  throw error;
+                },
+              });
+            } else {
+              const live = createWorkerLiveRuntime({
+                enqueuePreview: () => true,
+                emitTerminal: async () => {},
+              });
+              result = await runWithToolExecutionValidation(call.id, validate, () =>
+                live.executeTool({
+                  tool: wrapToolWithBeforeToolCallHook(tool),
+                  toolId: call.name,
+                  toolName: call.name,
+                  source: "openclaw",
+                  toolCallId: call.id,
+                  input: args,
+                  acceptResultBeforeProjection: async (value) => value,
+                }),
+              );
+            }
+            expect(mocks.dispatch).toHaveBeenCalledOnce();
+            expect(sendText).toHaveBeenCalledOnce();
+            expect(sendText).toHaveBeenCalledWith(
+              expect.objectContaining({ text: "Visible final answer." }),
+            );
+            expect(lastAction()?.params).toMatchObject({ message: "Visible final answer." });
+            expect(lastAction()?.params).not.toHaveProperty("activityRecap");
+            expect(result.details).toMatchObject({ messageDelivery: { status: "settled" } });
+            expect(isRecord(result.details) && result.details.messageDelivery).not.toHaveProperty(
+              "activityRecap",
+            );
+            expect(args.activityRecap).toEqual(activityRecap);
+          }
+        },
+      );
+    },
+  );
+
+  it.each([
+    { action: "not-an-action", message: "Visible answer." },
+    { action: "send", message: { text: "not a string" } },
+    { action: "send", message: "Visible answer.", target: { id: "not a string" } },
+  ])("does not relax ordinary message validation for %j", (invalid) => {
+    const tool = createMessageTool();
+    const prepared = prepareResolvedToolCall(tool, {
+      type: "toolCall",
+      id: "invalid-final",
+      name: "message",
+      arguments: { ...invalid, activityRecap: { text: "ignored metadata" } },
+    });
+    expect(prepared.kind).not.toBe("prepared");
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+  });
+});
 
 describe("message tool gateway timeout", () => {
   it.each([false, true])(

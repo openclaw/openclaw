@@ -1,9 +1,13 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { sessionChangeAffectsStoredRow } from "../../sessions/session-row-facts.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
-import { readSessionActivitySummary } from "./activity-summary.js";
+import {
+  isSessionActivitySummaryCompatible,
+  readSessionActivitySummary,
+} from "./activity-summary.js";
 import {
   readPreparedSessionEntryChange,
   readPreparedSessionEntryPublicationSource,
@@ -440,6 +444,56 @@ function readCurrentEntryCell(target: FileTarget, admitted?: DatabasePathIdentit
   return token ? { cell, state, incarnation: cell.generation } : undefined;
 }
 
+function readReplicaActivitySummaryCompatibility(cell: ReplicaCell): boolean | null | undefined {
+  const hot = cell.snapshot;
+  if (!hot) {
+    return cell.entry?.projection?.activitySummaryCompatible;
+  }
+  const summary = readSessionActivitySummary(hot.entry);
+  if (!summary) {
+    return undefined;
+  }
+  if (summary.generation !== hot.transcript.watermark.generation) {
+    return false;
+  }
+  if (summary.coveredMessages === 0 && !summary.leafEntryId) {
+    return true;
+  }
+  const projection = hot.transcript.projection;
+  const state = projection?.state;
+  if (
+    !projection ||
+    !state ||
+    projection.cold ||
+    projection.hasUnindexedPrefix ||
+    projection.latestIndexedReset ||
+    state.needsRebuild ||
+    projection.hasUnclassified ||
+    state.indexedSeq !== projection.latestSeq
+  ) {
+    return undefined;
+  }
+  const rows =
+    cell.transcript &&
+    sameSessionTranscriptContextVersion(cell.transcript.version, hot.transcript.version)
+      ? cell.transcript.context?.rows
+      : undefined;
+  if (summary.leafEntryId && summary.leafEntryId !== state.leafEventId && !rows) {
+    return undefined;
+  }
+  return isSessionActivitySummaryCompatible(summary, {
+    generation: hot.transcript.watermark.generation,
+    totalMessages: state.activeMessageCount,
+    isOnActivePath: (entryId) =>
+      entryId === state.leafEventId ||
+      Boolean(
+        rows?.some(
+          ({ event }) => isRecord(event) && event.type !== "session" && event.id === entryId,
+        ),
+      ),
+  });
+}
+
 /** Borrow frozen entry facts; callers copy changed fields and retain their own live authority. */
 export function readSessionActorEntryFacts(
   target: FileTarget,
@@ -451,6 +505,7 @@ export function readSessionActorEntryFacts(
   }
   const { cell, state, incarnation } = current;
   const snapshots = cell.snapshot ? "full" : (cell.entry?.snapshots ?? "full");
+  const activitySummaryCompatible = readReplicaActivitySummaryCompatibility(cell);
   return Object.freeze({
     target: state.target,
     entry:
@@ -472,6 +527,7 @@ export function readSessionActorEntryFacts(
       ? Object.freeze({
           hasBoard: cell.snapshot.hasBoard,
           activitySummaryWatermark: cell.snapshot.transcript.watermark,
+          ...(activitySummaryCompatible === undefined ? {} : { activitySummaryCompatible }),
         })
       : cell.entry?.projection,
     dependencySessionIds: state.dependencySessionIds,
@@ -567,13 +623,17 @@ export function readSessionActorRowFacts(params: {
     ? {
         hasBoard: current.cell.snapshot.hasBoard,
         activitySummaryWatermark: current.cell.snapshot.transcript.watermark,
+        activitySummaryCompatible: readReplicaActivitySummaryCompatibility(current.cell),
       }
     : current?.cell.entry?.projection;
   if (!state?.entry || !projection) {
     return undefined;
   }
   const summary = readSessionActivitySummary(state.entry);
-  if (summary && !projection.activitySummaryWatermark) {
+  if (
+    summary &&
+    (!projection.activitySummaryWatermark || projection.activitySummaryCompatible === undefined)
+  ) {
     return undefined;
   }
   const transcript = current?.cell.snapshot?.transcript.projection;
@@ -600,7 +660,12 @@ export function readSessionActorRowFacts(params: {
       ? { transcriptPreview: null, transcriptTerminalModel: null, fallbackTitle: null }
       : {}),
     transcriptAssistantMessage: transcriptHasMessages === false ? null : "unknown",
-    ...(summary ? { activitySummaryWatermark: projection.activitySummaryWatermark } : {}),
+    ...(summary
+      ? {
+          activitySummaryWatermark: projection.activitySummaryWatermark,
+          activitySummaryCompatible: projection.activitySummaryCompatible,
+        }
+      : {}),
   };
 }
 

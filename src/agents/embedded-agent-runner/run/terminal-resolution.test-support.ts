@@ -129,6 +129,7 @@ export function makeTerminalInput(input: TerminalInputOverrides = {}): TerminalI
     ...base,
     ...overrides,
     prepared: {
+      activityRecap: undefined,
       payloads: [],
       recoveredFinalAssistantPayloadsAfterPromptTimeout: undefined,
       finalAssistantRawText: undefined,

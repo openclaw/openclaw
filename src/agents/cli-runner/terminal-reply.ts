@@ -98,6 +98,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     const text = sourceReplyMirror.visibleText;
     return {
       sourceReplyMirror,
+      activityRecap: prepared.activityRecap ?? output.activityRecap,
       completedFinalSource,
       text,
       terminalReply: sanitizeAgentRunTerminalReply(text),
@@ -107,6 +108,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     // Other parts stay as empty slots so the answers keep their block indices.
     return {
       sourceReplyMirror,
+      activityRecap: prepared.activityRecap ?? output.activityRecap,
       completedFinalSource,
       text: earlierText,
       textParts: earlierParts,
@@ -131,6 +133,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   const finalMessageText = prepared.terminalReply.disposition === "visible" ? finalText : undefined;
   return {
     sourceReplyMirror,
+    activityRecap: prepared.activityRecap ?? output.activityRecap,
     completedFinalSource,
     text,
     // Completed result boundaries, delivered as separate answers.

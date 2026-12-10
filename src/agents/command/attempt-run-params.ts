@@ -54,6 +54,7 @@ export function buildCommonCommandRunParams(
     onExecutionPhase: (info) => emitAgentAttemptRuntimeStart(info, params.onAgentEvent),
     lane: params.opts.lane,
     swarmExecutionLane: params.opts.swarmExecutionLane,
+    runtimeContextFragments: params.opts.runtimeContextFragments,
     extraSystemPrompt: params.opts.extraSystemPrompt,
     extraSystemPromptTurnContext: params.opts.extraSystemPromptTurnContext,
     inputProvenance: params.opts.inputProvenance,

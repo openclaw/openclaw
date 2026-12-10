@@ -2,11 +2,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  applyTextPartEdits as applyNativeTextEdits,
   createTextPartCodeRegionResolver,
   indexTextParts,
   findCodeRegions,
   isInsideCode,
   type CodeRegion,
+  type TextPartEdit as NativeTextEdit,
 } from "../shared/text/code-ranges.js";
 import { trimTextPreservingCode } from "../shared/text/trim-code-text.js";
 import { createInlineReplyTagReader } from "./inline-reply-tags.js";
@@ -65,8 +67,6 @@ export function replaceOutsideCodeRegions(
   });
 }
 
-type NativeTextEdit = { start: number; end: number; text: string };
-
 type TextReplacement = Parameters<typeof replaceOutsideCodeRegions>[2];
 type TextReplacer = (text: string, replacement: TextReplacement) => string;
 
@@ -91,61 +91,6 @@ function replaceReplyTagsOutsideCodeRegions(text: string, replacement: TextRepla
     cursor = tag.end;
   }
   return result + text.slice(cursor);
-}
-
-function applyNativeTextEdits(parts: readonly string[], edits: NativeTextEdit[]): string[] {
-  const source = indexTextParts(parts);
-  const result = [...parts];
-  let editIndex = 0;
-  for (const span of source.spans) {
-    let cursor = span.start;
-    let text = "";
-    while (editIndex < edits.length) {
-      const edit = expectDefined(edits[editIndex], "native text edit");
-      if (edit.end <= span.start) {
-        editIndex++;
-        continue;
-      }
-      if (edit.start > span.end) {
-        break;
-      }
-      text += source.text.slice(cursor, Math.max(cursor, Math.min(edit.start, span.end)));
-      if (edit.start >= span.start) {
-        text += edit.text;
-      }
-      cursor = Math.min(span.end, Math.max(cursor, edit.end));
-      if (edit.end <= span.end) {
-        editIndex++;
-      } else {
-        break;
-      }
-    }
-    result[span.index] = text + source.text.slice(cursor, span.end);
-  }
-  // A directive can consume the virtual separator between parts. Keep every
-  // native slot/signature, but join its surviving fragments in the starting slot.
-  let owner = source.spans[0]?.index;
-  editIndex = 0;
-  for (let index = 1; index < source.spans.length; index++) {
-    const before = expectDefined(source.spans[index - 1], "preceding native part");
-    const next = expectDefined(source.spans[index], "following native part");
-    while (
-      edits[editIndex] &&
-      expectDefined(edits[editIndex], "boundary text edit").end <= before.end
-    ) {
-      editIndex++;
-    }
-    const edit = edits[editIndex];
-    if (owner !== undefined && edit && edit.start <= before.end && edit.end > before.end) {
-      result[owner] =
-        expectDefined(result[owner], "native edit owner") +
-        expectDefined(result[next.index], "native edit continuation");
-      result[next.index] = "";
-    } else {
-      owner = next.index;
-    }
-  }
-  return result;
 }
 
 /** Replace one syntax stage with full-message code ownership and native edit positions. */

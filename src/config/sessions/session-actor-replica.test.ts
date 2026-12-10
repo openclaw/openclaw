@@ -805,6 +805,7 @@ it("reuses list facts and invalidates summary watermarks after transcript writes
     const projection = {
       hasBoard: before.hasBoard,
       activitySummaryWatermark: before.transcript.watermark,
+      activitySummaryCompatible: true,
     };
     expect(readSessionActorEntryFacts(entryTarget)?.projection).toEqual(projection);
     const readEntry = (fields?: Parameters<typeof readSessionActorEntryFacts>[1]) =>

@@ -1,6 +1,7 @@
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 
 export type MessagingToolSend = {
+  activityRecap?: string;
   tool: string;
   provider: string;
   accountId?: string;
@@ -27,6 +28,7 @@ export type MessagingToolSourceReplyPayload = Pick<
   | "text"
   | "trustedLocalMedia"
 > & {
+  activityRecap?: string;
   idempotencyKey?: string;
   transcriptOwner?: true;
   /** Current-source progress (`false`) or completed reply (`true`). */

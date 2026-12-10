@@ -50,6 +50,7 @@ const SOURCE_REPLY_ONLY_ARG_NAMES = new Set([
   "to",
   "channelId",
   "final",
+  "activityRecap",
 ]);
 
 export function enforceSourceReplyOnlyTextDirectives(args: Record<string, unknown>): void {

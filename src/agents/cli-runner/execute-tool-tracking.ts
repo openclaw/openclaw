@@ -86,6 +86,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let didDeliverSourceReplyViaMessageTool = false;
   let sourceReplyDelivered: true | undefined;
   let terminalSourceReply: CliTerminalSourceReply | undefined;
+  let activityRecap: string | undefined;
   let latestStartedTool: CliLoopbackCall | string | undefined;
   const observeToolResult = (
     call: CliLoopbackCall | undefined,
@@ -262,6 +263,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     // Implicit source replies can settle without an argument-derived target.
     if (deliveryFact?.sourceReplyDelivered === true) {
       sourceReplyDelivered = true;
+      activityRecap = deliveryFact.activityRecap ?? activityRecap;
     }
     const toolArgs = params.args;
     const isMessagingSend = isMessagingToolSendAction(params.toolName, toolArgs);
@@ -704,7 +706,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         terminalSourceReply = { mirrorKey: terminalSourceReply.mirrorKey };
       }
     },
-    onInputSubmitted: () => yieldTurnEnd.beginInput(),
+    onInputSubmitted: () => {
+      activityRecap = undefined;
+      yieldTurnEnd.beginInput();
+    },
     shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
     setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,
@@ -724,6 +729,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       current.messagingToolSourceReplyPayloads = current.messagingToolSourceReplyPayloads.slice();
       return {
         ...output,
+        ...(activityRecap ? { activityRecap } : {}),
         ...(shouldSuppressAssistantOutput()
           ? { text: "", rawText: "", rawFinalText: "", textParts: undefined }
           : {}),

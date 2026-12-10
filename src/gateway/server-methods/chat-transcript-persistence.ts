@@ -34,6 +34,10 @@ import {
   readAssistantTextBlocksForPhase,
 } from "../../shared/chat-message-content.js";
 import {
+  stripAssistantActivityRecapText,
+  stripAssistantActivityRecapParts,
+} from "../../shared/text/activity-recap.js";
+import {
   ABORTED_PARTIAL_PERSISTENCE_WARNING,
   abortedPartialPersistenceError,
   type AbortedPartialSnapshot,
@@ -163,9 +167,18 @@ export function buildAssistantDisplayRewrite(params: {
       ? readAssistantTextBlocksForPhase({ ...params.message, content: original }, "commentary")
       : [],
   );
+  const recapParts = original.flatMap((block) =>
+    typeof block.text === "string" ? [{ block, text: block.text }] : [],
+  );
+  const strippedRecapParts = stripAssistantActivityRecapParts(recapParts.map((part) => part.text));
+  const recapTextByBlock = new Map(
+    recapParts.map((part, index) => [part.block, strippedRecapParts[index] ?? ""]),
+  );
   const authoredText = extractAssistantPhaseText(params.message);
   const joinedCaption = authoredText
-    ? sanitizeAssistantDisplayText(splitMediaFromOutput(authoredText).text)
+    ? sanitizeAssistantDisplayText(
+        splitMediaFromOutput(stripAssistantActivityRecapText(authoredText)).text,
+      )
     : undefined;
   // A row mirroring one native CLI message owns only that message; earlier
   // narration in the delivered caption is already shown by its own native rows.
@@ -199,7 +212,9 @@ export function buildAssistantDisplayRewrite(params: {
       continue;
     }
     if (block.type === "text" && typeof block.text === "string" && params.mediaBySource) {
-      const parsed = splitMediaFromOutput(block.text);
+      const parsed = splitMediaFromOutput(
+        recapTextByBlock.get(block) ?? stripAssistantActivityRecapText(block.text),
+      );
       const segments = parsed.segments ?? [];
       const visibleText = sanitizeAssistantDisplayText(parsed.text);
       const hasManagedSlot = segments.some(
@@ -251,7 +266,9 @@ export function buildAssistantDisplayRewrite(params: {
     ) {
       continue;
     }
-    const splitText = splitMediaFromOutput(block.text).text;
+    const splitText = splitMediaFromOutput(
+      recapTextByBlock.get(block) ?? stripAssistantActivityRecapText(block.text),
+    ).text;
     if (splitText === block.text && /\bMEDIA:/iu.test(block.text)) {
       continue;
     }
@@ -364,7 +381,7 @@ function findAssistantTranscriptMessageByTurnIndexAndMediaInEvents(
   if (!found || !text) {
     return null;
   }
-  const parsed = splitMediaFromOutput(text);
+  const parsed = splitMediaFromOutput(stripAssistantActivityRecapText(text));
   const actualMedia = mediaReferenceSet(parsed.mediaUrls ?? []);
   // A reply whose only directives were rejected is identified by their count.
   const exactMediaMatch =

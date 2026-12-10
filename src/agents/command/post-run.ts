@@ -3,6 +3,7 @@ import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { recordGoalContinuationSettlement } from "../../auto-reply/reply/goal-continuation-return.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
+import { SessionActorReadInvalidatedError } from "../../config/sessions/session-actor-read-error.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -29,7 +30,10 @@ import {
   persistPendingFinalDeliveryMarker,
   type PendingFinalDeliverySource,
 } from "../pending-final-delivery-marker.js";
-import { throwAgentRunRestartAbortReason } from "../run-termination.js";
+import {
+  resolveAgentRunErrorLifecycleFields,
+  throwAgentRunRestartAbortReason,
+} from "../run-termination.js";
 import {
   prepareSessionMaintenanceRequest,
   type SessionMaintenanceRequest,
@@ -168,7 +172,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
       params.opts.onResultErrorPayload?.(message);
     }
 
-    const compactionFact = params.attempt.compactionAccounting;
+    let compactionFact = params.attempt.compactionAccounting;
     const effectiveSessionId =
       compactionFact?.target.sessionId ?? internalSessionTarget?.sessionId ?? sessionId;
     if (sessionStore && sessionKey && !params.suppressVisibleSessionEffects) {
@@ -396,6 +400,21 @@ export async function finalizeEmbeddedAgentCommand(params: {
           entry: accepted.entry,
         });
         sessionEntry = accepted.entry;
+        compactionFact = {
+          kind: "durable",
+          count: compactionFact?.count ?? 0,
+          hostCompactionCommitted: true,
+          admissionTransitions: [
+            ...(compactionFact?.admissionTransitions ?? []),
+            ...(accepted.admissionTransition ? [accepted.admissionTransition] : []),
+          ],
+          target: {
+            ...accepted.sessionTarget,
+            sessionId: accepted.entry.sessionId,
+            lifecycleRevision: accepted.entry.lifecycleRevision,
+            activeWriterRunId: accepted.entry.activeWriterRunId,
+          },
+        };
         maintenanceLifecycleRevision = accepted.entry.lifecycleRevision;
         deliveryLifecycleRevision = accepted.entry.lifecycleRevision;
         runOwnedSessionId = accepted.sessionId;
@@ -475,6 +494,44 @@ export async function finalizeEmbeddedAgentCommand(params: {
       }
     }
 
+    if (
+      sessionStore &&
+      sessionKey &&
+      !params.suppressVisibleSessionEffects &&
+      !params.preserveUserFacingSessionModelState &&
+      params.attempt.activitySummaryCompletion
+    ) {
+      try {
+        const { finalizeSessionActivitySummary } = await import("./session-store.js");
+        await finalizeSessionActivitySummary({
+          agentId: sessionAgentId,
+          sessionKey,
+          storePath,
+          sessionStore,
+          result:
+            fallbackExhausted || lifecycle.resolveResultError(result, false)
+              ? { ...result, meta: { ...result.meta, activityRecap: undefined } }
+              : result,
+          completion: params.attempt.activitySummaryCompletion,
+          assertSourceCurrent,
+          compactionAccounting: compactionFact,
+        });
+      } catch (error) {
+        params.opts.abortSignal?.throwIfAborted();
+        if (
+          error instanceof SessionActorReadInvalidatedError ||
+          resolveAgentRunErrorLifecycleFields(error, params.opts.abortSignal).aborted
+        ) {
+          throw error;
+        }
+        assertSourceCurrent?.();
+        assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+        log.warn(
+          `Activity recap persistence failed for ${sessionKey}; continuing final delivery: ${formatErrorMessage(error)}`,
+        );
+      }
+      sessionEntry = sessionStore[sessionKey] ?? sessionEntry;
+    }
     await params.opts.beforeTerminalDelivery?.(
       sessionReboundDuringRun
         ? undefined
@@ -583,6 +640,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
     lifecycle.emitPostTurnError(error, terminal);
     throw error;
   } finally {
+    params.attempt.activitySummaryCompletion?.release();
     await deferredLifecycle.complete();
   }
 

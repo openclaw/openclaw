@@ -104,6 +104,8 @@ export function handleMessageEnd(
     ctx.state.keptAnswer = undefined;
     ctx.state.sourceReplyDeliveryState = "missing";
     ctx.state.messageToolOnlySourceReplyDelivered = false;
+    ctx.state.activityRecap = undefined;
+    ctx.state.yieldActivityRecap = undefined;
     ctx.state.deterministicApprovalPromptPending = false;
     ctx.state.deterministicApprovalPromptSent = false;
     ctx.state.currentSourceMessagingToolSentTexts.length = 0;
@@ -167,6 +169,10 @@ export function handleMessageEnd(
   const getRawText = () => (rawText ??= extractEmbeddedAssistantText(assistantMessage));
   const snapshot = extractAssistantStreamSnapshot(ctx, assistantMessage);
   const preparedReply = prepareAgentRunTerminalReply({ rawText: snapshot.rawText });
+  ctx.state.yieldActivityRecap =
+    assistantMessage.stopReason === "stop" || assistantMessage.stopReason === "toolUse"
+      ? preparedReply.activityRecap
+      : undefined;
   // The snapshot's protocol accumulator already removed the raw control line.
   // Render its prepared source directly; feeding the suffix back through it would
   // incorrectly silence a visible suffix that itself spells NO_REPLY.

@@ -4,6 +4,7 @@ import {
   projectPlainTextToolCallBlocks,
 } from "../../../packages/tool-call-repair/src/payload.js";
 import { escapeRegExp } from "../regexp.js";
+import { ACTIVITY_RECAP_OPEN, activityRecapDisplayTextFilter } from "./activity-recap.js";
 import {
   stripMinimaxToolCallXml,
   stripRelevantMemoriesTags,
@@ -171,6 +172,14 @@ export function assistantVisibleTextFilters(
     downgradedToolCallTextFilter(options),
   ];
   filters.push(reasoning);
+  filters.push(
+    streaming
+      ? activityRecapDisplayTextFilter
+      : {
+          activationTokens: [ACTIVITY_RECAP_OPEN],
+          transform: activityRecapDisplayTextFilter.transform,
+        },
+  );
   filters.push(trimTextFilter(trim, { preserveCodeIndentation }), invisibleTextFilter);
   profileFilters.set(key, filters);
   return filters;

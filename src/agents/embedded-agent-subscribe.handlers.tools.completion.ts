@@ -376,6 +376,7 @@ export async function prepareToolExecutionEnd(
         })
       : undefined;
   ctx.state.sourceReplyDelivered ||= messageDelivery?.sourceReplyDelivered;
+  ctx.state.activityRecap = messageDelivery?.activityRecap ?? ctx.state.activityRecap;
   if (
     sourceReplyFinal !== false &&
     (messageDelivery?.sourceReplyDelivered || deliveredCurrentSourceReply)

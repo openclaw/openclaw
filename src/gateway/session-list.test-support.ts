@@ -4,13 +4,13 @@ import { listAgentIds } from "../agents/agent-scope-config.js";
 import { prepareSubagentSessionListReadCache } from "../agents/subagents/registry/subagent-registry-state.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
-import { readSessionTranscriptWatermarkAsync } from "../config/sessions/session-transcript-watermark.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { prepareUserProfileCatalog, readUserProfileAliases } from "../state/user-profile-list.js";
 import { readSessionRowFacts } from "./server-methods/session-placement-read-projection.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
+import { readActivitySummarySource } from "./session-activity-summary-source.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 import { buildGatewaySessionRow } from "./session-utils-row.js";
@@ -68,20 +68,27 @@ export async function listSessionFixture(
   });
   if (params.opts.includeActivitySummary) {
     for (const row of projection.selectEntries()) {
+      const summary = readSessionActivitySummary(row.entry);
+      const source = summary
+        ? await readActivitySummarySource({
+            scope: {
+              agentId: row.agentId,
+              sessionKey: row.key,
+              sessionId: row.entry.sessionId,
+              storePath: row.storeTarget.storePath,
+            },
+            previous: summary,
+            assertCurrent() {},
+          })
+        : undefined;
       row.facts = readSessionRowFacts({
         cfg: params.cfg,
         target: row,
         entry: row.entry,
         databaseFacts: {
           hasBoard: row.hasBoard ?? false,
-          activitySummaryWatermark: readSessionActivitySummary(row.entry)
-            ? await readSessionTranscriptWatermarkAsync({
-                agentId: row.agentId,
-                sessionKey: row.key,
-                sessionId: row.entry.sessionId,
-                storePath: row.storeTarget.storePath,
-              })
-            : undefined,
+          activitySummaryWatermark: source?.watermark,
+          activitySummaryCompatible: source ? source.previous !== undefined : undefined,
         },
       });
       row.hasBoard = row.facts.hasBoard;

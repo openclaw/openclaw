@@ -37,7 +37,6 @@ import {
   type SessionRuntimeResolution,
 } from "./session-runtime-resolution.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
-import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { deriveSessionTitle, type SessionChildLink } from "./session-utils-core.js";
 import {
@@ -210,10 +209,9 @@ export function createSessionRowMaterializer(owner: {
     const started = performance.now();
     const cfg = owner.prepare();
     withAgentRosterFactsBatch(cfg, () => {
-      const activitySummaryEnabledByAgent = new Map<string, boolean>();
       const runtimeResolution = createSessionRuntimeResolution(cfg);
       const readRow: typeof readResidentSessionRow = (params) =>
-        readResidentSessionRow(params, activitySummaryEnabledByAgent, runtimeResolution);
+        readResidentSessionRow(params, runtimeResolution);
       for (const [offset, id] of ids.entries()) {
         if (offset > 0 && performance.now() - started >= 12) {
           break;
@@ -333,7 +331,6 @@ export function readResidentSessionRow(
     databaseFacts?: records.PreparedSessionRowDatabaseFacts;
     repositoryWorkspace?: Readonly<SessionRepositoryWorkspaceRecord> | null;
   },
-  activitySummaryEnabledByAgent?: Map<string, boolean>,
   runtimeResolution?: SessionRuntimeResolution,
 ) {
   const { row, cfg, context } = params;
@@ -405,19 +402,6 @@ export function readResidentSessionRow(
       ? new Set(members)
       : row.membership;
   const materialized = materializeSessionRowIfChanged(row, inputs, membership, params.revisions);
-  // Row preparation may populate the metadata used by automatic utility policy.
-  let activitySummaryEnabled: boolean | undefined;
-  if (row.entry.sessionId && !row.entry.initializationPending) {
-    const defaults =
-      !row.entry.providerOverride && !row.entry.modelOverride && !row.entry.authProfileOverride
-        ? activitySummaryEnabledByAgent
-        : undefined;
-    activitySummaryEnabled = defaults?.get(row.agentId);
-    if (activitySummaryEnabled === undefined) {
-      activitySummaryEnabled = Boolean(prepareSessionUtilityRoute(cfg, row.agentId, row.entry).ref);
-      defaults?.set(row.agentId, activitySummaryEnabled);
-    }
-  }
   const factsInput = {
     cfg,
     target: row,
@@ -426,7 +410,6 @@ export function readResidentSessionRow(
     context: params.gatewayContext,
     physicalPaths: params.physicalPaths,
     placementFactsReader: params.placementFactsReader,
-    activitySummaryEnabled,
     databaseFacts,
   };
   const priorFacts = row.materialized?.source.cfg === cfg ? row.facts : undefined;

@@ -8,6 +8,7 @@ import type { SessionTranscriptWatermark } from "./session-history-read.types.js
 export type SessionRowDatabaseFacts = SessionEntrySummary & {
   hasBoard: boolean;
   activitySummaryWatermark?: SessionTranscriptWatermark;
+  activitySummaryCompatible?: boolean | null;
   transcriptHasMessages?: boolean;
   /** Undefined is unread; null is a completed, empty bounded projection. */
   transcriptPreview?: string | null;

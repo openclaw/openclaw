@@ -24,6 +24,10 @@ import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readAssistantTextBlocksForPhase } from "../../shared/chat-message-content.js";
 import {
+  stripAssistantActivityRecapText,
+  stripAssistantActivityRecapParts,
+} from "../../shared/text/activity-recap.js";
+import {
   attachManagedOutgoingMediaToMessage,
   buildManagedMediaFailureBlock,
   createManagedOutgoingMediaBlocks,
@@ -74,7 +78,7 @@ export function createAssistantCommentaryMediaCustody(
     // Delivery provenance comes from pre-hook text, never from local-file trust.
     const prepared = recordAssistantManagedMediaUrls(
       message,
-      splitMediaFromOutput(sourceText).mediaUrls,
+      splitMediaFromOutput(stripAssistantActivityRecapText(sourceText)).mediaUrls,
     );
     return params.prepareAssistantTranscriptMessage?.(prepared, sourceText) ?? prepared;
   };
@@ -137,6 +141,11 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
     const commentaryBlocks = new Set<unknown>(
       readAssistantTextBlocksForPhase(message, "commentary"),
     );
+    const recapParts = message.content.map((value) => {
+      const block = asOptionalRecord(value);
+      return block && typeof block.text === "string" ? block.text : "";
+    });
+    const strippedRecapParts = stripAssistantActivityRecapParts(recapParts);
     const commentaryIndexes = new Set<number>();
     const mediaUrls = Array.from(
       new Set(
@@ -146,8 +155,8 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
             commentaryIndexes.add(index);
           }
           return block && commentaryIndexes.has(index) && typeof block.text === "string"
-            ? (splitMediaFromOutput(block.text).mediaUrls ?? []).filter((url) =>
-                authoredMedia.has(url),
+            ? (splitMediaFromOutput(strippedRecapParts[index] ?? "").mediaUrls ?? []).filter(
+                (url) => authoredMedia.has(url),
               )
             : [];
         }),
@@ -262,6 +271,12 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                   ) {
                     return undefined;
                   }
+                  const strippedOriginalParts = stripAssistantActivityRecapParts(
+                    originalContent.map((part) => {
+                      const block = asOptionalRecord(part);
+                      return block && typeof block.text === "string" ? block.text : "";
+                    }),
+                  );
                   const displayContent: unknown[] = [];
                   for (const [index, raw] of originalContent.entries()) {
                     const block = asOptionalRecord(raw);
@@ -269,9 +284,9 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                       displayContent.push(raw);
                       continue;
                     }
-                    const parsed = splitMediaFromOutput(block.text);
+                    const parsed = splitMediaFromOutput(strippedOriginalParts[index] ?? "");
                     const segments = parsed.segments ?? [
-                      { type: "text" as const, text: block.text },
+                      { type: "text" as const, text: strippedOriginalParts[index] ?? "" },
                     ];
                     displayContent.push({ ...block, text: "" });
                     for (const segment of segments) {

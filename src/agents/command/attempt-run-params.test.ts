@@ -47,6 +47,15 @@ it("selects the target session profile for internal command deliveries only", ()
       disableTools: false,
       bootstrapPromptWarningSignaturesSeen: [],
     });
+  const recapContext = [
+    {
+      kind: "conversation-data" as const,
+      text: "Previous recap: verified repair; approval pending.",
+    },
+  ];
+  params.opts.runtimeContextFragments = recapContext;
+  expect(run().runtimeContextFragments).toEqual(recapContext);
+  expect(run().extraSystemPrompt).toBeUndefined();
   // An unqualified turn in a session people talk to keeps the personal file out of the request.
   expect(run()).toMatchObject({
     bootstrapUserProfileId: undefined,

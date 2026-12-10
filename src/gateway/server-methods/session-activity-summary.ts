@@ -82,7 +82,6 @@ export const sessionActivitySummaryHandlers: GatewayRequestHandlers = {
           return result.value;
         });
         const targets = [];
-        // Authorize the complete batch before enqueueing any model work.
         for (const [index, { requested, agentId }] of requestedTargets.entries()) {
           if (isIncognitoSessionKey(requested.key)) {
             const error = authorizeIncognitoSessionTarget({
@@ -117,9 +116,11 @@ export const sessionActivitySummaryHandlers: GatewayRequestHandlers = {
             respondError(respond, ErrorCodes.INVALID_REQUEST, "Session is unavailable.");
             return;
           }
-          const error =
-            authorizeIncognitoSessionTarget({ client, sessionKey: requested.key, target }) ??
-            sharing.authorizeTarget(target);
+          const error = authorizeIncognitoSessionTarget({
+            client,
+            sessionKey: requested.key,
+            target,
+          });
           if (error) {
             respond(false, undefined, error);
             return;
@@ -138,7 +139,7 @@ export const sessionActivitySummaryHandlers: GatewayRequestHandlers = {
               ...(target.unavailable
                 ? { state: "unavailable" as const }
                 : await service.ensure(target, target.entry)),
-              canEnsure: true,
+              canEnsure: false,
             },
           })),
         );
@@ -157,8 +158,7 @@ export const sessionActivitySummaryHandlers: GatewayRequestHandlers = {
             isMember: (_target, id) => facts.membership.has(id),
           });
           const error = target
-            ? (authorizeIncognitoSessionTarget({ client, sessionKey: requested.key, target }) ??
-              sharing.authorizeTarget(target))
+            ? authorizeIncognitoSessionTarget({ client, sessionKey: requested.key, target })
             : errorShape(ErrorCodes.INVALID_REQUEST, "Session is unavailable.");
           if (
             error ||

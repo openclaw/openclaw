@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type {
   SessionActorAuthority,
   SessionActorReceipt,
@@ -28,6 +29,7 @@ export async function withAgentTurnCompletion<T>(
     writer?: Pick<SessionEntry, "sessionId" | "lifecycleRevision" | "activeWriterRunId">;
     operation: ReplyOperation;
     activitySummaryCompletion?: SessionActivitySummaryCompletion;
+    compactionFacts?: readonly CompactionAccountingFact[];
     publish(entry: SessionEntry): void;
   },
   consume: (completion: AgentTurnCompletion | undefined) => Promise<T>,
@@ -110,7 +112,10 @@ export async function withAgentTurnCompletion<T>(
           finished = true;
           await refresh();
           let { reducers } = project();
-          const activitySummary = params.activitySummaryCompletion?.take();
+          const activitySummary = await params.activitySummaryCompletion?.take(
+            snapshot,
+            params.compactionFacts,
+          );
           if (reducers.length === 0 && !pendingFinalDelivery && !activitySummary) {
             return snapshot.entry!;
           }
@@ -138,7 +143,7 @@ export async function withAgentTurnCompletion<T>(
                 committed: (receipt) => {
                   committed.receipt = receipt.receipt;
                   if (activitySummary && receipt.receipt.postimage.entry) {
-                    params.activitySummaryCompletion?.committed(receipt.receipt.postimage.entry);
+                    params.activitySummaryCompletion?.committed();
                   }
                 },
               },

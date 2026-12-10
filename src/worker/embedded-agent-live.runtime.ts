@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   WorkerLiveEvent,
   WorkerToolAttempt,
@@ -10,6 +11,7 @@ import {
   type AgentRunAttemptTerminal,
 } from "../agents/agent-run-terminal-outcome.js";
 import { redactAgentDiagnosticPayload } from "../agents/diagnostic-redaction.js";
+import { readEmbeddedMessageDeliveryFact } from "../agents/embedded-agent-message-delivery.js";
 import { hasModelFallbackStop } from "../agents/failover-error.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
@@ -28,6 +30,7 @@ import {
   resolveAssistantMessagePhase,
   type AssistantPhase,
 } from "../shared/chat-message-content.js";
+import { normalizeActivityRecap } from "../shared/text/activity-recap.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 
 const MAX_LIVE_EVENT_BYTES = 32 * 1024;
@@ -165,6 +168,7 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
   // gateway never sees an end/error before the authoritative transcript commit.
   let terminalLiveEvent: WorkerLiveEvent | undefined;
   let terminalOutcome: AgentRunAttemptTerminal = { kind: "ok" };
+  let settledActivityRecap: string | undefined;
   let replayInvalid = false;
   const enqueueTerminal = (input: { aborted?: boolean; error?: string; stopReason?: string }) => {
     // Cleanup can fail after agent_end. Merge through the attempt owner so it
@@ -368,9 +372,23 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
   };
   // Emits directly (not via the degradable preview queue): finishing is the durable
   // result fence that must reach the Gateway before post-worker reconciliation.
-  const emitTerminal = async () => {
+  const emitTerminal = async (activityRecap?: string) => {
     if (!terminalLiveEvent) {
       return;
+    }
+    const recap =
+      terminalOutcome.kind === "ok"
+        ? normalizeActivityRecap(activityRecap ?? settledActivityRecap)
+        : undefined;
+    if (
+      recap &&
+      terminalLiveEvent.kind === "lifecycle" &&
+      terminalLiveEvent.payload.phase === "finishing"
+    ) {
+      terminalLiveEvent = {
+        ...terminalLiveEvent,
+        payload: { ...terminalLiveEvent.payload, activityRecap: recap },
+      };
     }
     await client.emitTerminal(boundLiveEvent(terminalLiveEvent));
   };
@@ -395,6 +413,12 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
         ),
       );
       isError = isToolResultError(result);
+      if (!isError) {
+        const delivery = readEmbeddedMessageDeliveryFact(
+          asOptionalRecord(result.details)?.messageDelivery,
+        );
+        settledActivityRecap = delivery?.activityRecap ?? settledActivityRecap;
+      }
       return result;
     } finally {
       handleSessionEvent({ type: "tool_execution_end", ...tool, isError, result: null });

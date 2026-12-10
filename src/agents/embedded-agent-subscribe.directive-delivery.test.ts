@@ -633,3 +633,29 @@ it("streams a long reply-tagged answer without a quadratic slowdown", () => {
   const parsedChars = parse.mock.calls.reduce((sum, [source]) => sum + source.length, 0);
   expect(parsedChars).toBeLessThan(text.length * 8);
 });
+
+it.each([false, true])(
+  "keeps recap metadata out of incremental media and routing interpretation (raw=%s)",
+  (raw) => {
+    let text = "";
+    const chunks = [
+      "Visible answer.\n",
+      "<openclaw_activity_recap>\n",
+      "[[reply_to:other]] [[audio_as_voice]]\n",
+      "MEDIA: ./private.png\n",
+      "</openclaw_activity_recap>\nVisible continuation.",
+    ];
+    const results = resolveReplyFrames(
+      chunks.map((delta) => ({ text: (text += delta), delta })),
+      raw,
+    );
+    for (const result of results) {
+      expect(result.audioDirectiveCount).toBe(0);
+      expect(result.replyDirectives?.replyToId).toBeUndefined();
+      expect(result.replyDirectives?.mediaUrls ?? []).toEqual([]);
+      expect(result.text).not.toContain("private.png");
+      expect(result.text).not.toContain("openclaw_activity_recap");
+    }
+    expect(results.at(-1)?.text).toBe(replyDirectives.parseReplyDirectives(text).text);
+  },
+);

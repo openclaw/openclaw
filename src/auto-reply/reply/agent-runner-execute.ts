@@ -155,24 +155,8 @@ export async function executePreparedReplyAgentRun(
         },
       }
     : context.opts;
-  const activitySummaryCompletion =
-    context.sessionKey && context.storePath
-      ? getGatewayContextResolver(
-          context.replyOperation,
-        )?.()?.sessionActivitySummaries?.beginCompletion(
-          {
-            agentId: context.followupRun.run.agentId,
-            key: context.sessionKey,
-            storePath: context.storePath,
-          },
-          context.getActiveSessionEntry(),
-        )
-      : undefined;
   try {
-    return await executePreparedReplyAgentRunWithCompletion(
-      { ...context, activitySummaryCompletion },
-      executionOpts,
-    );
+    return await executePreparedReplyAgentRunWithCompletion(context, executionOpts);
   } catch (error) {
     // A stopped run that unwinds with an error still reads as stopped.
     if (terminalOutcome === "completed") {
@@ -180,7 +164,7 @@ export async function executePreparedReplyAgentRun(
     }
     throw error;
   } finally {
-    activitySummaryCompletion?.release();
+    context.activitySummaryCompletion?.release();
     if (terminalOutcome) {
       onAgentRunTerminalOutcome?.(terminalOutcome);
     }
@@ -233,6 +217,21 @@ async function executePreparedReplyAgentRunWithCompletion(
   activeSessionEntry = getActiveSessionEntry();
   // Adoption transfers the accepted input into ordinary execution custody.
   await admitFollowupRunLifecycle(followupRun);
+  context.activitySummaryCompletion =
+    context.sessionKey && context.storePath
+      ? await getGatewayContextResolver(
+          context.replyOperation,
+        )?.()?.sessionActivitySummaries?.beginCompletion(
+          {
+            agentId: context.followupRun.run.agentId,
+            key: context.sessionKey,
+            storePath: context.storePath,
+          },
+          activeSessionEntry,
+          () => context.replyOperation.abortSignal.throwIfAborted(),
+        )
+      : undefined;
+  context.followupRun.run.runtimeContextFragments = context.activitySummaryCompletion?.context;
   const runWithGoalReturn = createGoalContinuationReturn(
     sessionKey && storePath && activeSessionEntry
       ? {

@@ -171,7 +171,6 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
           previous: previous(1),
           assertCurrent() {},
         });
-        expect(source?.notes).toEqual(["user: Small question"]);
         expect(reads.counts.read).toBe(0);
         const event = source?.page.events[0]?.event;
         assert(isRecord(event) && isRecord(event.message), "Expected a selected user message");

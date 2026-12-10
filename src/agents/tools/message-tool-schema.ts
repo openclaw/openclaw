@@ -2,6 +2,7 @@ import { Type, type TSchema } from "typebox";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/message-action-names.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { POLL_CREATION_PARAM_DEFS, SHARED_POLL_CREATION_PARAM_NAMES } from "../../poll-params.js";
+import { ACTIVITY_RECAP_MAX_CHARS } from "../../shared/text/activity-recap.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
   channelTargetSchema,
@@ -549,6 +550,11 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
     }),
     ...properties,
     ...schemaOptions.extraProperties,
+    activityRecap: Type.Optional(
+      Type.String({
+        description: `With a terminal current-conversation reply, summarize cumulative session outcomes and unresolved work in one to three plain sentences, at most ${ACTIVITY_RECAP_MAX_CHARS} characters. Host metadata, not delivered message text; invalid recaps are ignored.`,
+      }),
+    ),
     final: Type.Optional(
       Type.Boolean({
         description:

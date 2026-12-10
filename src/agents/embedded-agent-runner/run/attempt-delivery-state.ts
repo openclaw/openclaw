@@ -23,19 +23,22 @@ export function copyAttemptDeliveryState(
     didSendDeterministicApprovalPrompt:
       previous?.didSendDeterministicApprovalPrompt || attempt.didSendDeterministicApprovalPrompt,
     ...visibleMessagingToolEvidence(
-      append(attempt.messagingToolSentTargets, previous?.messagingToolSentTargets),
+      append(attempt.messagingToolSentTargets, previous?.messagingToolSentTargets).map(
+        ({ activityRecap: _activityRecap, ...target }) => target,
+      ),
       append(attempt.messagingToolSentTexts, previous?.messagingToolSentTexts),
     ),
     messagingToolSentMediaUrls: append(
       attempt.messagingToolSentMediaUrls,
       previous?.messagingToolSentMediaUrls,
     ),
-    messagingToolSourceReplyPayloads: previous
+    messagingToolSourceReplyPayloads: (previous
       ? append(
           attempt.messagingToolSourceReplyPayloads ?? [],
           previous.messagingToolSourceReplyPayloads,
         )
-      : attempt.messagingToolSourceReplyPayloads,
+      : attempt.messagingToolSourceReplyPayloads
+    )?.map(({ activityRecap: _activityRecap, ...payload }) => payload),
     successfulCronAdds: previous?.successfulCronAdds
       ? previous.successfulCronAdds + (attempt.successfulCronAdds ?? 0)
       : attempt.successfulCronAdds,

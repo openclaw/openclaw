@@ -137,15 +137,11 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   };
   reconcileAuditPolicy(getRuntimeConfig());
   const sessionActivitySummaries = createSessionActivitySummaries({
-    scheduler: params.scheduler,
     getConfig: getRuntimeConfig,
-    getSessionRowProjection: params.getSessionRowProjection,
     onChanged: (target) => {
       if (auditPolicyClosed || params.signal.aborted || params.scheduler.signal.aborted) {
         return;
       }
-      // Accepted notifications outlive their producer's scope. agentUnsub joins
-      // them before clients and the row projection close.
       const publication = runWithRetainedGatewayRootWork(() =>
         runOutsideAsyncWorkScope(() =>
           broadcastSessionActivitySummary(target, sessionEventPublication),
@@ -182,10 +178,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       // Chat and terminal persistence still consume events while the observer drains.
       unsubscribeObserverEvents();
       sessionCompanion.dispose();
-      sessionBackgroundStop = Promise.all([
-        sessionObserver.disposeAsync(),
-        sessionActivitySummaries.dispose(),
-      ]).then(() => undefined);
+      sessionBackgroundStop = sessionObserver.disposeAsync();
       void sessionBackgroundStop.catch((error: unknown) => {
         params.log.warn(`session background cleanup failed: ${String(error)}`);
       });
@@ -375,7 +368,6 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     let failedDispatchCleanup: (() => void) | undefined;
     let terminalPreparation: Promise<void> | undefined;
     let terminalEntries: Map<string, RpcSourceRef> | undefined;
-    sessionActivitySummaries.handleEvent(evt);
     auditRecorder.record(evt);
     const lifecyclePhase =
       evt.stream === "lifecycle" && typeof evt.data?.phase === "string"
@@ -734,7 +726,6 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     );
   });
   const unsubscribeLifecycle = onSessionLifecycleEvent((evt) => {
-    sessionActivitySummaries.handleLifecycle(evt);
     if (evt.reason === "progress-card-reset" && evt.agentId) {
       // Card readers need not subscribe to session lists. Preserve the canonical
       // owner tuple even when distinct global rows share a display key.

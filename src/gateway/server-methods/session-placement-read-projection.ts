@@ -47,15 +47,16 @@ export function readSessionRowFacts(params: {
     >;
   };
   placementFactsReader?: SessionRowPlacementFactsReader;
-  activitySummaryEnabled?: boolean;
-  databaseFacts: Pick<SessionRowDatabaseFacts, "hasBoard" | "activitySummaryWatermark">;
+  databaseFacts: Pick<
+    SessionRowDatabaseFacts,
+    "hasBoard" | "activitySummaryWatermark" | "activitySummaryCompatible"
+  >;
 }) {
   const {
     entry,
     preparedRuntimeOwnership,
     placementFactsReader,
     physicalPaths,
-    activitySummaryEnabled,
     context: sourceContext,
   } = params;
   const { key, agentId, storeTarget } = params.target;
@@ -124,18 +125,18 @@ export function readSessionRowFacts(params: {
   };
   let placementFacts = readPlacementFacts();
   let activitySummaryWatermark = params.databaseFacts.activitySummaryWatermark;
-  const readActivitySummary = (cfg: OpenClawConfig) => {
+  let activitySummaryCompatible = params.databaseFacts.activitySummaryCompatible;
+  const readActivitySummary = () => {
     const summary = projectSessionActivitySummary({
       key,
       agentId,
-      cfg,
       entry,
-      enabled: activitySummaryEnabled,
       watermark: activitySummaryWatermark,
+      compatible: activitySummaryCompatible,
     });
     return summary && Object.freeze(summary);
   };
-  let activitySummary = readActivitySummary(params.cfg);
+  let activitySummary = readActivitySummary();
   let presented:
     | Readonly<
         Pick<
@@ -165,20 +166,24 @@ export function readSessionRowFacts(params: {
         physicalPaths === next.physicalPaths &&
         sourceContext === next.context &&
         placementFactsReader === next.placementFactsReader &&
-        activitySummaryEnabled === next.activitySummaryEnabled &&
         hasBoard === next.databaseFacts.hasBoard &&
         matchesRuntimeOwnership(next.preparedRuntimeOwnership) &&
-        isDeepStrictEqual(activitySummaryWatermark, next.databaseFacts.activitySummaryWatermark)
+        isDeepStrictEqual(activitySummaryWatermark, next.databaseFacts.activitySummaryWatermark) &&
+        activitySummaryCompatible === next.databaseFacts.activitySummaryCompatible
       );
     },
     refreshActivitySummary(
       cfg: OpenClawConfig,
-      databaseFacts?: Pick<SessionRowDatabaseFacts, "activitySummaryWatermark">,
+      databaseFacts?: Pick<
+        SessionRowDatabaseFacts,
+        "activitySummaryWatermark" | "activitySummaryCompatible"
+      >,
     ) {
       if (databaseFacts) {
         activitySummaryWatermark = databaseFacts.activitySummaryWatermark;
+        activitySummaryCompatible = databaseFacts.activitySummaryCompatible;
       }
-      activitySummary = readActivitySummary(cfg);
+      activitySummary = readActivitySummary();
       presented = undefined;
     },
     present: () => {

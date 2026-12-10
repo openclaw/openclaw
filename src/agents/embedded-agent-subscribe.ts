@@ -443,6 +443,8 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     getMessagingToolSentTargets: () => messagingToolSentTargets.slice(),
     getMessagingToolSourceReplyPayloads: () => messagingToolSourceReplyPayloads.slice(),
     getSourceReplyDelivered: () => state.sourceReplyDelivered,
+    getActivityRecap: () => state.activityRecap,
+    getYieldActivityRecap: () => state.yieldActivityRecap,
     getSourceReplyDeliveryState: () => state.sourceReplyDeliveryState,
     getPendingToolMediaReply: () => readPendingToolMediaReply(state),
     getToolAutoDeliveryMediaUrls: () => [...state.toolAutoDeliveryMediaUrls],

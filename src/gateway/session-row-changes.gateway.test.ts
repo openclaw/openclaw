@@ -5,7 +5,6 @@ import type { applySessionEntryTargetOperation } from "../config/sessions/sessio
 import { projectSessionEntryPatch } from "../config/sessions/session-entry-patch-operation.js";
 import type { SessionLifecyclePatchEffects } from "../config/sessions/session-run-lifecycle-projection.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { setSessionActivitySummaryState } from "./session-activity-summary-state.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import type { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -98,32 +97,4 @@ it("publishes lifecycle errors only after an accepted commit", async () => {
   await write("replaced-generation");
   expect(changed).toHaveBeenCalledTimes(1);
   expect(facts).toHaveBeenCalledTimes(1);
-});
-
-it("publishes activity admission, updates, and owner-held drops", () => {
-  const { changed } = observeChanges();
-  const owner = Symbol("activity-owner");
-  const successor = Symbol("next-activity-owner");
-  const { sessionKey, agentId } = target;
-  const activityTarget = { key: sessionKey, agentId };
-  const set = setSessionActivitySummaryState.bind(null, activityTarget);
-  const value = {
-    sessionId: entry.sessionId,
-    storePath: target.storePath,
-    state: "stale" as const,
-  };
-  try {
-    expect(set(owner, value)).toBe(true);
-    expect(set(owner, value)).toBe(false);
-    expect(set(owner, { ...value, state: "updating" })).toBe(true);
-    expect(set(owner, { ...value, state: "updating" }, true)).toBe(true);
-    expect(set(successor, value)).toBe(true);
-    expect(set(owner)).toBe(false);
-    expect(set(successor)).toBe(true);
-    const publication = { sessionKey, agentId, scope: "runtime" };
-    expect(changed.mock.calls).toEqual(Array.from({ length: 5 }, () => [publication]));
-  } finally {
-    set(owner);
-    set(successor);
-  }
 });

@@ -22,6 +22,7 @@ import {
 import { extractOriginalFilename } from "../media/store.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { normalizeChatImageRenditionWidth } from "../shared/chat-image-renditions.js";
+import { stripAssistantActivityRecapParts } from "../shared/text/activity-recap.js";
 import {
   buildAssistantMediaContentDisposition,
   resolveAssistantMediaFilename,
@@ -84,8 +85,21 @@ function messageMediaSources(message: unknown): string[] {
       }).mediaUrls ?? []),
     );
   };
-  if (assistant && typeof content === "string") {
-    addDirectives(content);
+  if (assistant) {
+    const texts =
+      typeof content === "string"
+        ? [content]
+        : (Array.isArray(content) ? content : []).flatMap((value) => {
+            const block = asOptionalRecord(value);
+            return block &&
+              ["text", "input_text", "output_text"].includes(String(block.type)) &&
+              typeof block.text === "string"
+              ? [block.text]
+              : [];
+          });
+    for (const text of stripAssistantActivityRecapParts(texts)) {
+      addDirectives(text);
+    }
   }
   for (const value of Array.isArray(content) ? content : []) {
     const block = asOptionalRecord(value);
@@ -97,9 +111,6 @@ function messageMediaSources(message: unknown): string[] {
       case "text":
       case "input_text":
       case "output_text":
-        if (assistant && typeof block.text === "string") {
-          addDirectives(block.text);
-        }
         break;
       case "attachment":
         sources.push(asOptionalRecord(block.attachment)?.url);

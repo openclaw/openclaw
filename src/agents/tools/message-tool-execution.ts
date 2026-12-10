@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -33,6 +34,7 @@ import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
 import { isCronSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
+import { normalizeActivityRecap } from "../../shared/text/activity-recap.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
@@ -96,6 +98,23 @@ import {
   resolvePollVoteEchoRoute,
   suppressPollVoteEcho,
 } from "./poll-vote-echo.js";
+
+function prepareMessageToolArguments(args: unknown): unknown {
+  if (!isRecord(args) || !Object.hasOwn(args, "activityRecap")) {
+    return args;
+  }
+  const activityRecap = normalizeActivityRecap(args.activityRecap);
+  if (activityRecap === args.activityRecap) {
+    return args;
+  }
+  const prepared = { ...args };
+  if (activityRecap === undefined) {
+    delete prepared.activityRecap;
+  } else {
+    prepared.activityRecap = activityRecap;
+  }
+  return prepared;
+}
 
 export function createMessageTool(options?: MessageToolOptions): AnyAgentTool {
   const steps = createMessageToolSteps(options, readMessageToolSessionEntry(options));
@@ -241,8 +260,13 @@ function* createMessageToolSteps(
     displaySummary: "Send and manage messages across configured channels.",
     description,
     parameters: baseSchema,
+    prepareArguments: prepareMessageToolArguments,
     prepareBeforeToolCallParams: explicitTargetGuard?.prepareBeforeToolCallParams,
-    finalizeBeforeToolCallParams: explicitTargetGuard?.finalizeBeforeToolCallParams,
+    finalizeBeforeToolCallParams(args, prepared) {
+      return prepareMessageToolArguments(
+        explicitTargetGuard?.finalizeBeforeToolCallParams(args, prepared) ?? args,
+      );
+    },
     execute: async (toolCallId, args, signal) => {
       const assertCaller = turnAuthority.captureCaller(signal, () =>
         composePreparedOnlySessionSource(getGatewayToolCallerIdentity()),
@@ -342,6 +366,8 @@ function* createMessageToolSteps(
           ? resolveExecutingMessageSendFinal(params, options?.messageToolFinalByDefault)
           : requestedSourceReplyFinal;
       delete params.final;
+      const activityRecap = normalizeActivityRecap(params.activityRecap);
+      delete params.activityRecap;
 
       const suppressedVisiblePayloadReason = sanitizeMessageToolVisiblePayload(
         params,
@@ -742,6 +768,7 @@ function* createMessageToolSteps(
                 messageDelivery?.deliveredTargets?.length === 1 &&
                 messageDelivery.deliveredTargets[0] === adoptedThreadId),
             final: sourceReplyFinal,
+            activityRecap,
             operation: sourceReplyOperation,
             progress: sourceReplyProgress,
           });

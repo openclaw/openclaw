@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { readActivitySummaryBatch } from "../../gateway/session-activity-summary-source.worker.js";
 import { projectSessionActivitySummary } from "../../gateway/session-activity-summary-state.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -213,10 +214,11 @@ it("retains stale recap text but skips another session's recap without losing co
         projectSessionActivitySummary({
           key: f.target.sessionKey,
           agentId: "main",
-          cfg: {},
           entry: after.entry,
           watermark: after.transcript.watermark,
-          enabled: true,
+          compatible:
+            readActivitySummaryBatch({ scope: f.scope, previous: activitySummary })?.previous !==
+            undefined,
         }),
       ).toEqual({ text: activitySummary.text, updatedAt: 50, state: "stale" });
     }

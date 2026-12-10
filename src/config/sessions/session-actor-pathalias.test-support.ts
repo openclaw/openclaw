@@ -109,8 +109,11 @@ export async function assertSessionActorPathAliasReuse(
             usage: { promptTokens: 20, outputTokens: 3, trailingMessages: [] },
           });
           expect(
-            (await readActivitySummarySource({ scope: current, assertCurrent() {} }))?.notes,
-          ).toEqual(["user: Aliased question", "assistant: Aliased answer"]);
+            (await readActivitySummarySource({ scope: current, assertCurrent() {} }))?.page.events,
+          ).toMatchObject([
+            { event: { message: { role: "user", content: "Aliased question" } } },
+            { event: { message: { role: "assistant", content: "Aliased answer" } } },
+          ]);
           expect(historyReads, `Warm reads through ${current.storePath}`).not.toHaveBeenCalled();
           const receipt = readSessionActorProjectionReceipt({
             path: current.storePath,
@@ -135,8 +138,8 @@ export async function assertSessionActorPathAliasReuse(
           await readSessionTranscriptAccountingAsync(otherScope, accountingOptions),
         ).toMatchObject({ eventCount: 1 });
         expect(
-          (await readActivitySummarySource({ scope: otherScope, assertCurrent() {} }))?.notes,
-        ).toEqual(["user: Different database"]);
+          (await readActivitySummarySource({ scope: otherScope, assertCurrent() {} }))?.page.events,
+        ).toMatchObject([{ event: { message: { role: "user", content: "Different database" } } }]);
         expect(historyReads).toHaveBeenCalled();
 
         expect(
@@ -172,10 +175,12 @@ export async function assertSessionActorPathAliasReuse(
             trailingMessages: [expect.objectContaining({ role: "user", content: "Next question" })],
           },
         });
-        expect((await readActivitySummarySource({ scope, assertCurrent() {} }))?.notes).toEqual([
-          "user: Aliased question",
-          "assistant: Aliased answer",
-          "user: Next question",
+        expect(
+          (await readActivitySummarySource({ scope, assertCurrent() {} }))?.page.events,
+        ).toMatchObject([
+          { event: { message: { role: "user", content: "Aliased question" } } },
+          { event: { message: { role: "assistant", content: "Aliased answer" } } },
+          { event: { message: { role: "user", content: "Next question" } } },
         ]);
         expect(historyReads).not.toHaveBeenCalled();
       },

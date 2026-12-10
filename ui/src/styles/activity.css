@@ -486,8 +486,6 @@ a.activity-current-work__row:hover {
 .activity-feed__recap-text {
   max-width: 88ch;
   margin: 0;
-  /* Recap prose keeps macOS stem darkening so it does not read thin; the recap
-     note, retry action and other app chrome keep the body's antialiased smoothing. */
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
 }
@@ -510,42 +508,12 @@ a.activity-current-work__row:hover {
   margin-top: var(--space-1);
 }
 
-.activity-feed__note,
 .activity-feed__git {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
   font-size: var(--control-ui-text-xs);
-}
-
-.activity-feed__note {
-  color: var(--muted);
-}
-
-.activity-feed__note-action {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  color: var(--muted);
-  text-decoration: underline;
-  text-decoration-color: var(--border-strong);
-  text-underline-offset: 2px;
-  cursor: var(--cursor-action);
-}
-
-.activity-feed__note-action:hover,
-.activity-feed__note-action:focus-visible {
-  color: var(--text);
-}
-
-.activity-feed__note-action:disabled {
-  color: var(--muted);
-  text-decoration: none;
-}
-
-.activity-feed__git {
   padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + 28px + var(--space-3));
 }
 

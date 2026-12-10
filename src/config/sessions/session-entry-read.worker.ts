@@ -30,8 +30,12 @@ import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-d
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import { SessionMetadataUnavailableError } from "../../state/session-metadata-unavailable-error.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
-import { readSessionActivitySummary } from "./activity-summary.js";
+import {
+  isSessionActivitySummaryCompatible,
+  readSessionActivitySummary,
+} from "./activity-summary.js";
 import { resolveSessionLifecycleTimestampsWithHeader } from "./lifecycle-timestamps.js";
+import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import { hasPendingSessionTranscriptArchives } from "./session-accessor.sqlite-archive-store-kernel.js";
 import { readSessionCreationSnapshotInDatabase } from "./session-accessor.sqlite-creation-read.js";
 import { readExactSessionEntryCandidatesInDatabase } from "./session-accessor.sqlite-entry-cache.js";
@@ -45,8 +49,10 @@ import {
 } from "./session-accessor.sqlite-entry-read.js";
 import { readSelectedSessionEntriesInDatabase } from "./session-accessor.sqlite-entry-selected.read.js";
 import { participantRecordsBySessionKey } from "./session-accessor.sqlite-participant-projection.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import { resolveSqliteScope } from "./session-accessor.sqlite-read-scope.js";
 import { readSessionEntryReplacementState } from "./session-accessor.sqlite-replacement-read.js";
+import { isOnActivePathInProjection } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptHeaderFromDatabase } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import { readSessionWorktreeOwnerFactsInDatabase } from "./session-accessor.sqlite-worktree-owner.js";
@@ -72,6 +78,7 @@ import { listSessionMembersInDatabase } from "./session-sharing-store.kernel.js"
 import { readSessionSourceChecks } from "./session-source-predicate.worker.js";
 import type { SessionStoreProjectionWorkerInput } from "./session-store-projection.types.js";
 import { readSessionEntryTranscriptFacts } from "./session-transcript-anchor-read.kernel.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import {
   MAX_SESSION_ROW_FACTS_KEYS,
   type SessionRowFactsWorkerInput,
@@ -733,11 +740,58 @@ export function readSessionRowDatabaseFacts(
                       sessionEntry: { sessionId: entry.sessionId },
                     });
               }
-              if (readSessionActivitySummary(entry)) {
-                facts.activitySummaryWatermark = readSessionTranscriptWatermarkInDatabase(
-                  database,
-                  entry.sessionId,
-                );
+              const summary = readSessionActivitySummary(entry);
+              if (summary) {
+                facts.activitySummaryCompatible = null;
+                if (summary.coveredMessages > 0 || summary.leafEntryId) {
+                  try {
+                    const compatibility = readCurrentProjectionSnapshot(
+                      database,
+                      {
+                        agentId: database.agentId,
+                        path: database.path,
+                        sessionKey,
+                        sessionId: entry.sessionId,
+                      },
+                      (projection) => ({
+                        watermark: {
+                          generation: projection.version.generation,
+                          maxSeq: projection.version.rawSeq,
+                        },
+                        compatible: isSessionActivitySummaryCompatible(summary, {
+                          generation: projection.version.generation,
+                          totalMessages: readSessionTranscriptBoundedMessageTailPageFromProjection(
+                            projection,
+                            { maxBytes: 0, maxMessages: 0, offset: 0 },
+                          ).totalMessages,
+                          isOnActivePath: (entryId) =>
+                            isOnActivePathInProjection(projection, entryId),
+                        }),
+                      }),
+                      undefined,
+                      { allowCold: true },
+                    );
+                    if (compatibility.kind === "value") {
+                      facts.activitySummaryWatermark = compatibility.value.watermark;
+                      facts.activitySummaryCompatible = compatibility.value.compatible;
+                    }
+                  } catch (error) {
+                    if (!(error instanceof SessionTranscriptColdError)) {
+                      throw error;
+                    }
+                  }
+                }
+                if (!facts.activitySummaryWatermark) {
+                  facts.activitySummaryWatermark = readSessionTranscriptWatermarkInDatabase(
+                    database,
+                    entry.sessionId,
+                  );
+                  if (summary.generation !== facts.activitySummaryWatermark.generation) {
+                    facts.activitySummaryCompatible = false;
+                  } else if (summary.coveredMessages === 0 && !summary.leafEntryId) {
+                    facts.activitySummaryCompatible = true;
+                  }
+                }
               }
               return facts;
             }),

@@ -36,3 +36,38 @@ export function readSessionActivitySummary(
   }
   return parsed.data;
 }
+
+export function isSessionActivitySummaryCompatible(
+  summary: SessionActivitySummary,
+  source: {
+    generation: string | null;
+    totalMessages: number;
+    isOnActivePath: (entryId: string) => boolean;
+  },
+): boolean {
+  return (
+    summary.generation === source.generation &&
+    summary.coveredMessages <= source.totalMessages &&
+    (!summary.leafEntryId || source.isOnActivePath(summary.leafEntryId))
+  );
+}
+
+export function sameSessionActivitySummaryBinding(
+  left: SessionActivitySummary | undefined,
+  right: SessionActivitySummary | undefined,
+): boolean {
+  return (
+    left === right ||
+    Boolean(
+      left &&
+      right &&
+      left.sessionId === right.sessionId &&
+      left.lifecycleRevision === right.lifecycleRevision &&
+      left.generation === right.generation &&
+      left.maxSeq === right.maxSeq &&
+      left.leafEntryId === right.leafEntryId &&
+      left.coveredMessages === right.coveredMessages &&
+      left.totalMessages === right.totalMessages,
+    )
+  );
+}

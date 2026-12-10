@@ -652,6 +652,7 @@ export function buildCliRunResult(params: {
         ? { finalAssistantVisibleText }
         : {}),
       ...(rawText ? { finalAssistantRawText: rawText } : {}),
+      activityRecap: preparedReply.activityRecap ?? output.activityRecap,
       terminalReply: presentationHiddenRequiredReply
         ? { disposition: "empty" as const }
         : preparedReply.terminalReply,

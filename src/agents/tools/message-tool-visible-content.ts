@@ -10,6 +10,7 @@ import {
 } from "../../gateway/boot-echo-guard.js";
 import { parseJsonMessageParam } from "../../infra/outbound/message-action-params.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { stripAssistantActivityRecapText } from "../../shared/text/activity-recap.js";
 import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
 import { stripReasoningTagsFromText } from "../../shared/text/reasoning-tags.js";
 import { stripInternalRuntimeContext } from "../internal-runtime-context.js";
@@ -256,7 +257,10 @@ export function sanitizeMessageToolVisiblePayload(
   const bootPromptForSession = getBootEchoContextForSession(agentSessionKey);
   let suppressedVisiblePayloadReason: VisibleTextSuppressionReason | undefined;
   const filterVisibleText = (text: string) => {
-    const sanitized = sanitizeUserVisibleToolTextResult(text, bootPromptForSession);
+    const sanitized = sanitizeUserVisibleToolTextResult(
+      stripAssistantActivityRecapText(text),
+      bootPromptForSession,
+    );
     // Keep sanitizing after suppression; the first reason only labels the outcome.
     suppressedVisiblePayloadReason ??= sanitized.suppressionReason;
     return sanitized.text;

@@ -57,7 +57,7 @@ export function projectLinesOutsideCode(
 }
 
 /** Index nonempty native parts using the visible text owner's newline separator. */
-export function indexTextParts(parts: readonly string[]) {
+export function indexTextParts(parts: readonly string[], separator = "\n") {
   const spans: Array<{ index: number; start: number; end: number }> = [];
   const texts: string[] = [];
   let offset = 0;
@@ -66,14 +66,14 @@ export function indexTextParts(parts: readonly string[]) {
       return;
     }
     if (spans.length) {
-      offset += 1;
+      offset += separator.length;
     }
     const start = offset;
     texts.push(part);
     offset += part.length;
     spans.push({ index, start, end: offset });
   });
-  return { text: texts.join("\n"), spans };
+  return { text: texts.join(separator), spans };
 }
 
 /** One canonical code scan for a stage's immutable native text parts. */
@@ -111,4 +111,66 @@ export function createTextPartCodeRegionResolver(parts: readonly string[]) {
     }
     return result;
   };
+}
+
+export type TextPartEdit = { start: number; end: number; text: string };
+
+export function applyTextPartEdits(
+  parts: readonly string[],
+  edits: TextPartEdit[],
+  separator = "\n",
+): string[] {
+  const source = indexTextParts(parts, separator);
+  const result = [...parts];
+  let editIndex = 0;
+  for (const span of source.spans) {
+    let cursor = span.start;
+    let text = "";
+    while (editIndex < edits.length) {
+      const edit = expectDefined(edits[editIndex], "native text edit");
+      if (edit.end <= span.start) {
+        editIndex++;
+        continue;
+      }
+      if (edit.start > span.end) {
+        break;
+      }
+      text += source.text.slice(cursor, Math.max(cursor, Math.min(edit.start, span.end)));
+      if (edit.start >= span.start) {
+        text += edit.text;
+      }
+      cursor = Math.min(span.end, Math.max(cursor, edit.end));
+      if (edit.end <= span.end) {
+        editIndex++;
+      } else {
+        break;
+      }
+    }
+    result[span.index] = text + source.text.slice(cursor, span.end);
+  }
+  if (!separator) {
+    return result;
+  }
+  let owner = source.spans[0]?.index;
+  editIndex = 0;
+  for (let index = 1; index < source.spans.length; index++) {
+    const before = expectDefined(source.spans[index - 1], "preceding native part");
+    const next = expectDefined(source.spans[index], "following native part");
+    while (
+      edits[editIndex] &&
+      expectDefined(edits[editIndex], "boundary text edit").end <= before.end
+    ) {
+      editIndex++;
+    }
+    const edit = edits[editIndex];
+    if (owner !== undefined && edit && edit.start <= before.end && edit.end > before.end) {
+      result[owner] =
+        expectDefined(result[owner], "native edit owner") +
+        expectDefined(result[next.index], "native edit continuation");
+      result[next.index] = "";
+    } else {
+      owner = next.index;
+    }
+  }
+  return result;
 }

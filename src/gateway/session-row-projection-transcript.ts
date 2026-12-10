@@ -132,6 +132,14 @@ export function createSessionRowProjectionTranscriptUpdates(params: {
                   generation: postimage.generation,
                   maxSeq: postimage.rawSeq,
                 },
+                activitySummaryCompatible:
+                  facts.activitySummaryCompatible != null &&
+                  preservesTranscriptSearchRows(
+                    postimage,
+                    facts.activitySummaryWatermark?.generation,
+                  )
+                    ? facts.activitySummaryCompatible
+                    : undefined,
                 transcriptPreview: postimage.lastMessagePreview,
                 transcriptHasMessages: postimage.hasMessages,
                 transcriptAssistantMessage:

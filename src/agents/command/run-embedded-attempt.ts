@@ -2,6 +2,7 @@ import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { createSessionActivitySummaries } from "../../gateway/session-activity-summaries.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -78,7 +79,8 @@ import {
 const log = createSubsystemLogger("agents/agent-command");
 const MAX_LIVE_SWITCH_RETRIES = 5;
 
-export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptParams) {
+export async function runEmbeddedAgentAttempt(input: RunEmbeddedAgentAttemptParams) {
+  let params = input;
   const {
     cfg,
     body,
@@ -208,6 +210,30 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     params.preparedRunAdmission.assertSourceCurrent();
   };
   assertTrajectoryCurrent();
+  const activitySummaryCompletion =
+    sessionKey &&
+    storePath &&
+    !params.suppressVisibleSessionEffects &&
+    !params.preserveUserFacingSessionModelState
+      ? await createSessionActivitySummaries({ getConfig: () => cfg }).beginCompletion(
+          { key: sessionKey, agentId: sessionAgentId, storePath },
+          sessionEntry,
+          assertTrajectoryCurrent,
+          () => userTurnTranscriptRecorder.getAdmissionReceipt(),
+        )
+      : undefined;
+  if (activitySummaryCompletion) {
+    params = {
+      ...params,
+      opts: {
+        ...params.opts,
+        runtimeContextFragments: [
+          ...(params.opts.runtimeContextFragments ?? []),
+          ...activitySummaryCompletion.context,
+        ],
+      },
+    };
+  }
   const fallbackTrajectoryRecorder = await createTrajectoryRuntimeRecorder({
     cfg,
     runId,
@@ -703,6 +729,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   }
 
   return {
+    activitySummaryCompletion,
     startedAt,
     result,
     fallbackProvider,

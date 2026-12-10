@@ -694,7 +694,7 @@ export async function runWorkerEmbeddedTurn(
       if (transcriptFailure) {
         throw runFailure ?? transcriptFailure;
       }
-      await liveRuntime.emitTerminal();
+      await liveRuntime.emitTerminal(runFailure ? undefined : completion.getActivityRecap());
     } finally {
       // Tools and prepared calls belong to this turn; promoted processes belong
       // to the enclosing environment and remain reachable through fresh tools.

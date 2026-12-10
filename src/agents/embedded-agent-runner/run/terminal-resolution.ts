@@ -675,6 +675,7 @@ async function completeEmbeddedRun(
         finalAssistantVisibleText:
           sourceFinal?.text ??
           (isMissingReplyNotice ? undefined : input.prepared.finalAssistantVisibleText),
+        activityRecap: input.prepared.activityRecap,
         finalAssistantRawText: isMissingReplyNotice
           ? undefined
           : input.prepared.finalAssistantRawText,

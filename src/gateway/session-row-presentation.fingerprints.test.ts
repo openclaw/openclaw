@@ -247,8 +247,8 @@ it("retains nested publication facts across real transcript writes without hidin
       previous = current;
     }
     expect(initial.map(({ delivery }) => delivery.payload)).toMatchObject(
-      [true, true, false, true].map((canEnsure) => ({
-        session: { full: { activitySummary: { canEnsure } } },
+      initial.map(() => ({
+        session: { full: { activitySummary: { canEnsure: false } } },
       })),
     );
     const label = "A new label retained across later publications";
@@ -279,13 +279,6 @@ it("retains nested publication facts across real transcript writes without hidin
         JSON.stringify(createSessionRowDeltaDiffer()(previous[index]!.fields, fields, row).patch),
       ).toBe(JSON.stringify({ set: { toolOverrides: replacement }, remove: [] }));
     });
-    setUserProfileRole(profiles[2]!.id, "write");
-    prepareGatewayRecipientProfile(clients[2]!);
-    const admitted = await read();
-    expect(
-      createSessionRowDeltaDiffer()(changed[2]!.fields, admitted[2]!.fields, admitted[2]!.row).patch
-        .set.activitySummary,
-    ).toEqual({ state: "unavailable", canEnsure: true });
     // The row fact owner may publish equal JSON values in a different property order.
     const record = projection.describe(query)!;
     for (const mcpToolsDeny of [

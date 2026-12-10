@@ -141,6 +141,7 @@ export async function withMemorySessionRows<T>(
           activitySummaryWatermark: readSessionActivitySummary(entry)
             ? snapshot.transcript.watermark
             : undefined,
+          activitySummaryCompatible: readSessionActivitySummary(entry) ? null : undefined,
           acpMeta: acp.session?.acp ?? null,
           runtimeOwnership: runtime.value ?? null,
           runtimeOwnershipDependencies: runtime.dependencies,

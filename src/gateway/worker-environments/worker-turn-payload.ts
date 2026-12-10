@@ -471,7 +471,7 @@ export async function finalizeWorkerTurnResult(
     .slice(baseIndex + 1)
     .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
   // Consume and mark before reconciliation releases the exact finishing-ACK owner.
-  const finishing = workerTurnFailed ? params.takeFinishingOutcome() : undefined;
+  const finishing = params.takeFinishingOutcome();
   const workerFailure = workerTurnFailed
     ? new WorkerTurnExecutionError(finishing?.error ?? "Cloud worker turn failed")
     : undefined;
@@ -599,6 +599,7 @@ export async function finalizeWorkerTurnResult(
       finalAssistantVisibleText: rawText === undefined ? undefined : text,
       finalAssistantRawText: rawText,
       terminalReply: preparedReply.terminalReply,
+      activityRecap: preparedReply.activityRecap ?? finishing?.activityRecap,
     },
   };
   assertResultCurrent();

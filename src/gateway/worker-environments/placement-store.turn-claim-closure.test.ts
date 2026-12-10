@@ -714,3 +714,31 @@ it.each(["root admission", "wrong generation"] as const)(
     }
   },
 );
+
+it("retains a successful worker recap only under the finishing ACK", async () => {
+  const h = await bindFinishingOwner();
+  try {
+    const request = {
+      ...h.request,
+      event: {
+        kind: "lifecycle" as const,
+        payload: {
+          phase: "finishing" as const,
+          endedAt: 2,
+          stopReason: "stop",
+          activityRecap: "Verified the repair. Approval remains pending.",
+        },
+      },
+    };
+    captureWorkerTurnFinishing(h.identity, request)?.();
+    expect(h.take(h.identity.credentialHash)).toBeUndefined();
+    acknowledgeWorkerTurnFinishing(h.identity, request.seq, () => true);
+    expect(h.take("wrong-credential")).toBeUndefined();
+    expect(h.take(h.identity.credentialHash)).toMatchObject({
+      activityRecap: request.event.payload.activityRecap,
+    });
+    expect(h.take(h.identity.credentialHash)).toBeUndefined();
+  } finally {
+    await h.close();
+  }
+});

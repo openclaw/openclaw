@@ -231,6 +231,8 @@ export class EmbeddedAgentSubscribeState {
   messagingToolSourceReplyPayloads: MessagingToolSourceReplyPayload[] = [];
   messageToolOnlySourceReplyDelivered = false;
   declare sourceReplyDelivered?: true;
+  declare activityRecap?: string;
+  declare yieldActivityRecap?: string;
   sourceReplyDeliveryState?: ReplyDeliveryState = "missing";
   successfulCronAdds = 0;
   pendingToolMediaUrls: string[];

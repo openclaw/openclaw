@@ -13,6 +13,7 @@ import {
   readSourceReplyProgress,
   type ReplyOperation,
 } from "../sessions/session-controller.contracts.js";
+import { normalizeActivityRecap } from "../shared/text/activity-recap.js";
 import {
   deliveredMessageTextKey,
   getProgressPost,
@@ -103,6 +104,7 @@ function confirmedMessagePost(
 }
 
 export type EmbeddedMessageDeliveryFact = {
+  activityRecap?: string;
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;
   primaryPlatformMessageId?: string;
@@ -116,6 +118,7 @@ export function recordSourceReplySettlement({
   result,
   delivery,
   requestedText,
+  activityRecap,
   currentSourceReply,
   final,
   operation,
@@ -124,6 +127,7 @@ export function recordSourceReplySettlement({
   result: MessageActionResult;
   delivery: (EmbeddedMessageDeliveryFact & MessagingToolEvidence) | undefined;
   requestedText?: string;
+  activityRecap?: string;
   currentSourceReply: boolean;
   final: boolean | undefined;
   operation: ReplyOperation | undefined;
@@ -148,6 +152,9 @@ export function recordSourceReplySettlement({
   if (!createsConversation && final !== false) {
     // A later stall cannot erase a final answer that the transport already confirmed.
     delivery.sourceReplyDelivered = true;
+    if (activityRecap) {
+      delivery.activityRecap = activityRecap;
+    }
     operation?.markSourceReplyDelivered();
   }
   if (result.kind !== "send" && (result.kind !== "action" || !createsConversation)) {
@@ -619,7 +626,10 @@ export function readEmbeddedMessageDeliveryFact(
     status: fact.status,
     ...(post ? { [progressPostKey]: post } : {}),
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
-      ? { sourceReplyDelivered: true as const }
+      ? {
+          sourceReplyDelivered: true as const,
+          activityRecap: normalizeActivityRecap(fact.activityRecap),
+        }
       : {}),
     ...(fact.primaryPlatformMessageId
       ? { primaryPlatformMessageId: fact.primaryPlatformMessageId }

@@ -17,6 +17,10 @@ import {
   parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
 } from "../shared/chat-message-content.js";
+import {
+  activityRecapDisplayTextFilter,
+  stripAssistantActivityRecapText,
+} from "../shared/text/activity-recap.js";
 import { toolCallXmlTextFilter } from "../shared/text/assistant-visible-text.js";
 import {
   canReuseMarkdownOwnershipForAppend,
@@ -498,6 +502,7 @@ export function resolveAssistantTextChunk(params: {
 }
 
 export function createStreamingReplyResolver(): StreamingReplyResolver {
+  const recapProjection = createTextProjection([activityRecapDisplayTextFilter]);
   const rawProjection = createTextProjection([
     downgradedToolCallTextFilter(),
     toolCallXmlTextFilter({ stripFunctionCallsXmlPayloads: true }, true),
@@ -522,14 +527,29 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
   let literalMarkerSource: string | undefined;
   let literalMarkerOwnership: Parameters<typeof canReuseMarkdownOwnershipForAppend>[2];
   return (params) => {
-    let preparedRawText = params.next;
-    let ownershipDelta = params.appendDelta;
+    const directiveSource = params.rawDirectiveSource ?? params.next;
+    const sourceDelta =
+      params.rawDirectiveSource === undefined ? params.appendDelta : params.rawDirectiveDelta;
+    const metadataFreeSource =
+      params.evtType === "text_end"
+        ? stripAssistantActivityRecapText(directiveSource)
+        : sourceDelta !== undefined &&
+            sourceDelta !== null &&
+            recapProjection.source.length + sourceDelta.length === directiveSource.length
+          ? recapProjection.append(sourceDelta, directiveSource).text
+          : recapProjection.replace(directiveSource).text;
+    const removedRecap = metadataFreeSource !== directiveSource;
+    let preparedRawText =
+      params.rawDirectiveSource === undefined ? metadataFreeSource : params.next;
+    let ownershipDelta = removedRecap ? null : params.appendDelta;
     if (params.rawDirectiveSource !== undefined) {
       // Directive parsing needs pre-trim coordinates, independently of the visible projection.
       const projected =
-        params.rawDirectiveDelta === undefined
-          ? rawProjection.replace(params.rawDirectiveSource)
-          : rawProjection.append(params.rawDirectiveDelta, params.rawDirectiveSource);
+        params.rawDirectiveDelta === undefined ||
+        removedRecap ||
+        rawProjection.source.length + params.rawDirectiveDelta.length !== metadataFreeSource.length
+          ? rawProjection.replace(metadataFreeSource)
+          : rawProjection.append(params.rawDirectiveDelta, metadataFreeSource);
       preparedRawText = projected.text;
       ownershipDelta = projected.delta;
       // Untrimmed sources answer to their own trim owner, so the settled clean prefix does not
@@ -587,6 +607,7 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
     let replyDirectives = params.parsedStreamDirectives;
     let audioDirectiveCount = params.previousAudioDirectiveCount;
     if (
+      !removedRecap &&
       params.evtType !== "text_end" &&
       params.parsedStreamDirectives &&
       !hasReplyDirectiveMetadata(params.parsedStreamDirectives) &&
@@ -608,6 +629,7 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       }
     }
     if (
+      !removedRecap &&
       text === undefined &&
       params.evtType !== "text_end" &&
       params.parsedStreamDirectives &&
@@ -640,6 +662,7 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
     }
 
     if (
+      !removedRecap &&
       text === undefined &&
       params.rawDirectiveSource === undefined &&
       params.evtType !== "text_end" &&
@@ -677,7 +700,7 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
           : toolCallXmlTextFilter(
               { stripFunctionCallsXmlPayloads: true },
               params.evtType !== "text_end",
-            ).transform(stripDowngradedToolCallText(params.rawDirectiveSource));
+            ).transform(stripDowngradedToolCallText(metadataFreeSource));
       const split = params.evtType === "text_end" ? undefined : splitTrailingDirective(source);
       const parsed = parseReplyDirectives(split ? split.text : source, {
         onAudioDirective: () => {

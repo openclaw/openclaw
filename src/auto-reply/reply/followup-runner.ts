@@ -241,14 +241,16 @@ export function createFollowupRunner(
       }
       if (turn.session.kind === "session" && turn.session.storePath) {
         activitySummaryCompletion =
-          resolveGatewayContext?.()?.sessionActivitySummaries?.beginCompletion(
+          await resolveGatewayContext?.()?.sessionActivitySummaries?.beginCompletion(
             {
               agentId: turn.queued.run.agentId,
               key: turn.session.key,
               storePath: turn.session.storePath,
             },
             turn.session.current(),
+            () => turn.operation.abortSignal.throwIfAborted(),
           );
+        turn.queued.run.runtimeContextFragments = activitySummaryCompletion?.context;
       }
       const initialSessionEntry = turn.session.current();
       const initialGoal = initialSessionEntry?.goal;
@@ -322,6 +324,14 @@ export function createFollowupRunner(
         commentaryPayloadsEnabled: execution.commentaryPayloadsEnabled,
         onObservedReplyDelivery,
       };
+      if (
+        execution.execution.outcome.kind === "settled" &&
+        execution.execution.outcome.status === "ok" &&
+        !execution.execution.outcome.result.meta.error &&
+        !execution.execution.outcome.result.meta.aborted
+      ) {
+        activitySummaryCompletion?.offer(execution.execution.outcome.result.meta.activityRecap);
+      }
       const { decision, accounting: completedAccounting } = await runWithGoalReturn(() =>
         withAgentTurnCompletion(
           {
@@ -332,6 +342,7 @@ export function createFollowupRunner(
             writer: execution.execution.outcome.sessionWriter,
             operation: turn.operation,
             activitySummaryCompletion,
+            compactionFacts: execution.execution.outcome.compaction?.durable,
             publish: (entry) => turn.session.publish(entry),
           },
           async (turnCompletion) => {
