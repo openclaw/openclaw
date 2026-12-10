@@ -5,7 +5,7 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it } from "vitest";
 import { WhatsAppConfigSchema } from "../config-api.js";
-import { getWhatsAppApprovalApprovers } from "./approval-auth.js";
+import { getWhatsAppApprovalApprovers, whatsappApprovalAuth } from "./approval-auth.js";
 import {
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
@@ -181,6 +181,41 @@ describe("WhatsApp group-scoped sender policy", () => {
       getWhatsAppApprovalApprovers({ cfg: { channels: { whatsapp: channel } }, accountId: "work" }),
     ).toEqual([owner]);
   });
+
+  it.each([false, true])(
+    "rejects nested reference identities only in scoped ingress and approvals: %s",
+    async (scoped) => {
+      const channel: Channel = {
+        allowFrom: [collaborator],
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["accessGroup:team"],
+        ...(scoped ? { groups: { [group]: { allowFrom: ["accessGroup:team"] } } } : {}),
+      };
+      const cfg = await validateTestChannelConfig("whatsapp", WhatsAppConfigSchema.parse(channel));
+      cfg.accessGroups = {
+        team: { type: "message.senders", members: { whatsapp: ["accessGroup:15550002222"] } },
+        "15550002222": { type: "message.senders", members: { whatsapp: [otherMember] } },
+      };
+      const access = await resolveWhatsAppIngressAccess({
+        cfg,
+        policy: resolveWhatsAppInboundPolicy({ cfg, accountId: "work", selfE164: owner }),
+        isGroup: true,
+        conversationId: group,
+        senderId: collaborator,
+        includeCommand: true,
+      });
+      expect(access.senderAccess.allowed).toBe(!scoped);
+      const approval = await whatsappApprovalAuth.authorizeActorActionAsync({
+        cfg,
+        accountId: "work",
+        senderId: collaborator,
+        conversationId: group,
+        action: "approve",
+        approvalKind: "exec",
+      });
+      expect(approval.authorized).toBe(!scoped);
+    },
+  );
 
   it.each<{
     name: string;

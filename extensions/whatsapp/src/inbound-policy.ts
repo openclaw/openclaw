@@ -127,7 +127,7 @@ export async function resolveWhatsAppIngressAccess(params: {
 }) {
   const groupSenderPolicy = params.isGroup
     ? params.policy.resolveConversationGroupSenderPolicy(params.conversationId)
-    : params.policy;
+    : undefined;
   return await getWhatsAppRuntime().channel.inbound.ingress.resolveStable({
     channelId: "whatsapp",
     accountId: params.policy.account.accountId,
@@ -137,6 +137,12 @@ export async function resolveWhatsAppIngressAccess(params: {
       // linked-device session), never from message text or display names.
       authentication: "verified",
       normalize: normalizeWhatsAppIngressPhone,
+      normalizeEntry: groupSenderPolicy?.hasScopedAllowFrom
+        ? (entry) =>
+            parseAccessGroupAllowFromEntry(entry) === null
+              ? normalizeWhatsAppIngressPhone(entry)
+              : null
+        : normalizeWhatsAppIngressPhone,
       sensitivity: "pii",
       entryIdPrefix: "whatsapp-entry",
     },
@@ -149,7 +155,7 @@ export async function resolveWhatsAppIngressAccess(params: {
     },
     contextBinding: params.contextBinding,
     dmPolicy: params.policy.dmPolicy,
-    groupPolicy: groupSenderPolicy.groupPolicy,
+    groupPolicy: groupSenderPolicy?.groupPolicy ?? params.policy.groupPolicy,
     policy: {
       groupAllowFromFallbackToAllowFrom: false,
     },
@@ -162,7 +168,7 @@ export async function resolveWhatsAppIngressAccess(params: {
       params.policy.isSamePhone(params.senderId)
         ? [...params.policy.dmAllowFrom, params.senderId]
         : params.policy.dmAllowFrom,
-    groupAllowFrom: groupSenderPolicy.groupAllowFrom,
+    groupAllowFrom: groupSenderPolicy?.groupAllowFrom ?? params.policy.groupAllowFrom,
     command: params.includeCommand === true ? {} : undefined,
   });
 }
