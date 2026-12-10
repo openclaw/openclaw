@@ -239,20 +239,29 @@ export function selectLlamaServerAsset(
         `Setup can't use your NVIDIA graphics card on this computer, so models will run on the CPU, which is slower. To use the graphics card, set up your own llama.cpp server. Learn more: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
       );
     }
+    if (
+      acceleration.devices.some(
+        (device) => device.computeCapability !== undefined && device.computeCapability < 5,
+      )
+    ) {
+      throw new Error(
+        `Your NVIDIA graphics card is too old for setup to use, so models will run on the CPU, which is slower. To use the graphics card, set up your own llama.cpp server. Learn more: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
+      );
+    }
     // The upstream build uses CUDA 12.4 Update 1 with PTX. Require its full driver
     // level: CUDA minor-version compatibility does not guarantee PTX JIT support.
-    const compatible =
+    const driverSupported =
       acceleration.devices.length > 0 &&
       acceleration.devices.every((device) => {
         const version = /^(\d+)\.(\d+)(?:\.\d+)?$/u.exec(device.driverVersion);
-        const driver =
+        return (
           version &&
-          (Number(version[1]) > 551 || (Number(version[1]) === 551 && Number(version[2]) >= 78));
-        return driver && (device.computeCapability === undefined || device.computeCapability >= 5);
+          (Number(version[1]) > 551 || (Number(version[1]) === 551 && Number(version[2]) >= 78))
+        );
       });
-    if (!compatible) {
+    if (!driverSupported) {
       throw new Error(
-        "Your NVIDIA graphics card or its driver is too old for setup to use, so models will run on the CPU, which is slower. To use the graphics card, update to NVIDIA driver 551.78 or newer, then run setup again.",
+        "Your NVIDIA driver is too old for setup to use, so models will run on the CPU, which is slower. To use the graphics card, update to NVIDIA driver 551.78 or newer, then run setup again.",
       );
     }
   }
