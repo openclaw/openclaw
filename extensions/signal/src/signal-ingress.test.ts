@@ -233,6 +233,25 @@ describe("Signal durable ingress", () => {
     );
   });
 
+  it("fails a non-array attachment list once instead of dispatching it", async () => {
+    const dispatch = vi.fn();
+    const monitor = await start(dispatch);
+    await receive(monitor, {
+      event: "receive",
+      data: JSON.stringify({
+        envelope: {
+          sourceNumber: "+15550001111",
+          timestamp: 1_700_000_000_001,
+          dataMessage: { message: 1, attachments: {} },
+        },
+      }),
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await queue.listFailed?.()).toHaveLength(1);
+    await receive(monitor, signalEvent({ timestamp: 2 }, { message: 1 as unknown as string }));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it("propagates durable append failure before dispatch scheduling", async () => {
     const appendError = new Error("sqlite unavailable");
     const failingQueue = {

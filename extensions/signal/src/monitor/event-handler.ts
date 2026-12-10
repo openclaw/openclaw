@@ -77,6 +77,7 @@ import { registerSignalReplyContext } from "../reply-authors.js";
 import { getSignalRuntime } from "../runtime.js";
 import { sendReactionSignal, type SignalReactionOpts } from "../send-reactions.js";
 import { sendMessageSignal, sendReadReceiptSignal, sendTypingSignal } from "../send.js";
+import { rejectMalformedSignalReceive } from "../signal-ingress.js";
 import { handleSignalDirectMessageAccess, resolveSignalAccessState } from "./access-policy.js";
 import {
   createSignalPendingInboundRegistry,
@@ -676,6 +677,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     if (payload?.exception?.message) {
       deps.runtime.error?.("receive exception");
     }
+    rejectMalformedSignalReceive(payload);
     const envelope = payload?.envelope;
     if (!envelope) {
       return;
@@ -710,7 +712,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         : null;
 
     // Signal encodes mentions as the object replacement character; hydrate them from metadata first.
-    const rawMessage = dataMessage?.message ?? "";
+    const rawMessage = typeof dataMessage?.message === "string" ? dataMessage.message : "";
     const normalizedMessage = renderSignalMentions(rawMessage, dataMessage?.mentions);
     const messageText = normalizedMessage.trim();
     const groupId = dataMessage?.groupInfo?.groupId ?? reaction?.groupInfo?.groupId ?? undefined;
@@ -935,7 +937,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         hasControlCommand: hasControlCommandInMessage,
         commandAuthorized,
       });
-    const attachments = dataMessage.attachments ?? [];
+    const attachments = Array.isArray(dataMessage?.attachments) ? dataMessage.attachments : [];
     const mediaFacts: ChannelInboundMediaInput[] = attachments.map((attachment) => {
       const contentType = attachment?.contentType ?? undefined;
       return { contentType, kind: kindFromMime(contentType) ?? "unknown" };
