@@ -103,6 +103,14 @@ function canRenewAccessToken(credential: OAuthCredential, now: number): boolean 
   );
 }
 
+async function supportsOAuthRefresh(credential: OAuthCredential, cfg?: OpenClawConfig) {
+  const { canRefreshOAuthCredential } =
+    await import("./auth-profiles/oauth-provider-operations.js");
+  return canRefreshOAuthCredential(credential.provider, cfg, {
+    tokenEndpoint: credential.tokenEndpoint,
+  }).catch(() => false);
+}
+
 export async function describeOAuthExpiry(
   profile: AuthProfileHealth,
   store: AuthProfileStore,
@@ -124,16 +132,7 @@ export async function describeOAuthExpiry(
       credential,
       now,
     });
-    if (!canRenewAccessToken(effective, now)) {
-      return undefined;
-    }
-    const { canRefreshOAuthCredential } =
-      await import("./auth-profiles/oauth-provider-operations.js");
-    if (
-      !(await canRefreshOAuthCredential(effective.provider, cfg, {
-        tokenEndpoint: effective.tokenEndpoint,
-      }).catch(() => false))
-    ) {
+    if (!canRenewAccessToken(effective, now) || !(await supportsOAuthRefresh(effective, cfg))) {
       return undefined;
     }
   }
@@ -177,17 +176,20 @@ function isExpiredReason(reasonCode: AuthCredentialReasonCode): boolean {
   return reasonCode === "expired" || reasonCode === "refresh_failed";
 }
 
-/** Build profile and provider auth health rollups from an auth profile store. */
-export function buildAuthHealthSummary(params: {
+type HealthParams = {
   store: AuthProfileStore;
   cfg?: OpenClawConfig;
   warnAfterMs?: number;
-  warnForLongLivedOAuth?: boolean;
   providers?: string[];
   runtimeCredentialsByProvider?: ReadonlyMap<string, AuthProfileCredential>;
   /** Exact prepared metadata for request paths that must not rediscover plugin aliases. */
   authAliasLookupParams?: ProviderAuthAliasLookupParams;
-}): AuthHealthSummary {
+};
+
+function collectProfileHealth(
+  params: HealthParams,
+  refreshChecks?: Map<AuthProfileHealth, OAuthCredential>,
+) {
   const now = Date.now();
   const warnAfterMs = params.warnAfterMs ?? DEFAULT_OAUTH_WARN_MS;
   const providerFilter = params.providers
@@ -299,7 +301,7 @@ export function buildAuthHealthSummary(params: {
         (effectiveCredential.accessTokenLifetimeMs ?? Infinity) <= DEFAULT_OAUTH_WARN_MS;
       const useRefreshMargin =
         canRenewAccessToken(effectiveCredential, now) &&
-        (params.warnForLongLivedOAuth ? shortLived : profileWarnAfterMs === undefined);
+        (refreshChecks ? shortLived : profileWarnAfterMs === undefined);
       const access = expiringProfileHealth(
         effectiveCredential.expires,
         useRefreshMargin
@@ -315,6 +317,13 @@ export function buildAuthHealthSummary(params: {
         access.expiringRefreshGrantAt = grantExpiry;
         access.expiresAt = Math.min(effectiveCredential.expires, grantExpiry);
         access.remainingMs = access.expiresAt - now;
+      } else if (
+        useRefreshMargin &&
+        access.status === "ok" &&
+        access.remainingMs !== undefined &&
+        access.remainingMs <= warnAfterMs
+      ) {
+        refreshChecks?.set(access, effectiveCredential);
       }
       return access;
     })
@@ -325,6 +334,32 @@ export function buildAuthHealthSummary(params: {
       return a.profileId.localeCompare(b.profileId);
     });
 
+  return { now, warnAfterMs, providerFilter, profiles };
+}
+
+export function buildAuthHealthSummary(params: HealthParams): AuthHealthSummary {
+  return summarizeProviderHealth(params, collectProfileHealth(params));
+}
+
+export async function buildCommandAuthHealthSummary(
+  params: HealthParams,
+): Promise<AuthHealthSummary> {
+  const refreshChecks = new Map<AuthProfileHealth, OAuthCredential>();
+  const health = collectProfileHealth(params, refreshChecks);
+  await Promise.all(
+    Array.from(refreshChecks, async ([profile, credential]) => {
+      if (!(await supportsOAuthRefresh(credential, params.cfg))) {
+        profile.status = "expiring";
+      }
+    }),
+  );
+  return summarizeProviderHealth(params, health);
+}
+
+function summarizeProviderHealth(
+  params: HealthParams,
+  { now, warnAfterMs, providerFilter, profiles }: ReturnType<typeof collectProfileHealth>,
+): AuthHealthSummary {
   const providersMap = new Map<string, AuthProviderHealth>();
   const providerHealth = (provider: string) => {
     const health: AuthProviderHealth = providersMap.get(provider) ?? {

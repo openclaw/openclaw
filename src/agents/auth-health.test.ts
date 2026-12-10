@@ -31,6 +31,7 @@ vi.mock("./provider-auth-aliases.js", () => ({
 
 import {
   buildAuthHealthSummary,
+  buildCommandAuthHealthSummary,
   DEFAULT_OAUTH_WARN_MS,
   describeOAuthExpiry,
   formatRemainingShort,
@@ -107,20 +108,23 @@ describe("buildAuthHealthSummary", () => {
     ).toBe("expired");
   });
 
-  it("keeps actionable warnings for tokens with the same remaining access time", () => {
+  const commandHealth = (
+    profiles: Record<string, AuthProfileCredential>,
+    options: { warnAfterMs?: number } = {},
+  ) =>
+    buildCommandAuthHealthSummary({ store: createAuthProfileStoreFixture(profiles), ...options });
+
+  it("keeps actionable warnings for tokens with the same remaining access time", async () => {
     const soon = now + 3_600_000;
     const short = { ...oauth(soon), accessTokenLifetimeMs: 3_600_000 };
-    const summary = health(
-      {
-        short: parseLegacyCredentialEntry(short)!,
-        long: { ...short, accessTokenLifetimeMs: 7 * 86_400_000 },
-        unknownLifetime: oauth(soon),
-        noRefresh: { ...short, refresh: "" },
-        expired: { ...short, refresh: "", expires: now - 1 },
-        manual: { type: "token", provider: "openai", token: "manual-token", expires: soon },
-      },
-      { warnForLongLivedOAuth: true },
-    );
+    const summary = await commandHealth({
+      short: parseLegacyCredentialEntry(short)!,
+      long: { ...short, accessTokenLifetimeMs: 7 * 86_400_000 },
+      unknownLifetime: oauth(soon),
+      noRefresh: { ...short, refresh: "" },
+      expired: { ...short, refresh: "", expires: now - 1 },
+      manual: { type: "token", provider: "openai", token: "manual-token", expires: soon },
+    });
 
     expect(profileStatuses(summary)).toEqual({
       short: "ok",
@@ -132,13 +136,13 @@ describe("buildAuthHealthSummary", () => {
     });
   });
 
-  it("keeps the access refresh margin independent of the manual warning window", () => {
+  it("keeps the access refresh margin independent of the manual warning window", async () => {
     const margin = DEFAULT_OAUTH_REFRESH_MARGIN_MS;
     const short = { ...oauth(now + margin + 1), accessTokenLifetimeMs: DEFAULT_OAUTH_WARN_MS };
     const long = { ...short, accessTokenLifetimeMs: DEFAULT_OAUTH_WARN_MS + 1 };
     expect(
       profileStatuses(
-        health(
+        await commandHealth(
           {
             short,
             long,
@@ -146,7 +150,7 @@ describe("buildAuthHealthSummary", () => {
             atMargin: { ...short, expires: now + margin },
             manual: { ...short, refresh: "" },
           },
-          { warnForLongLivedOAuth: true, warnAfterMs: 2 * margin },
+          { warnAfterMs: 2 * margin },
         ),
       ),
     ).toEqual({
@@ -160,10 +164,10 @@ describe("buildAuthHealthSummary", () => {
 
   it.each([undefined, 2 * 3_600_000])(
     "warns at the manual refresh-grant deadline (%s)",
-    (warnAfterMs) => {
+    async (warnAfterMs) => {
       const window = warnAfterMs ?? DEFAULT_OAUTH_WARN_MS;
       const short = { ...oauth(now + 3_600_000), accessTokenLifetimeMs: 3_600_000 };
-      const summary = health(
+      const summary = await commandHealth(
         {
           beforeAccess: { ...short, refreshExpiresAt: short.expires - 1 },
           sameAsAccess: { ...short, refreshExpiresAt: short.expires },
@@ -172,7 +176,7 @@ describe("buildAuthHealthSummary", () => {
           expiredAccess: { ...short, expires: now - 1, refreshExpiresAt: now + window },
           expiredGrant: { ...short, refreshExpiresAt: now },
         },
-        { warnForLongLivedOAuth: true, warnAfterMs },
+        { warnAfterMs },
       );
       expect(profileStatuses(summary)).toEqual({
         beforeAccess: "expiring",

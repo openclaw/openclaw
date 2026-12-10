@@ -162,6 +162,7 @@ describe("inspectAuthProfileHealth", () => {
         "minimax-portal:legacy": createOAuthRefreshCredential({
           provider: "minimax-portal",
           expires: now + 3_600_000,
+          accessTokenLifetimeMs: 3_600_000,
         }),
       }),
     );
@@ -181,26 +182,35 @@ describe("inspectAuthProfileHealth", () => {
     expect(finding?.fixHint).toBe("No sign-in needed for token expiry.");
   });
 
-  it("asks for sign-in rather than an access refresh when the grant is expiring", async () => {
-    useLocalStore(
-      createAuthProfileStoreFixture({
-        "xai:bounded": createOAuthRefreshCredential({
-          provider: "xai",
-          expires: now + 3_600_000,
-          accessTokenLifetimeMs: 3_600_000,
-          refreshExpiresAt: now + 2 * 3_600_000,
+  it.each([3, 60])(
+    "offers repair only for due access (%im) while still warning about the grant",
+    async (minutes) => {
+      useLocalStore(
+        createAuthProfileStoreFixture({
+          "xai:bounded": createOAuthRefreshCredential({
+            provider: "xai",
+            expires: now + minutes * 60_000,
+            accessTokenLifetimeMs: 3_600_000,
+            refreshExpiresAt: now + 2 * 3_600_000,
+          }),
         }),
-      }),
-    );
-    const findings = await collectAuthProfileHealthFindings({ cfg: configForAgents("main") });
-    expect(findings).toMatchObject([
-      {
-        target: "xai:bounded",
-        message: expect.stringContaining("Refresh grant expires in 2h"),
-        fixHint: "Re-authenticate this profile.",
-      },
-    ]);
-  });
+      );
+      const confirmAutoFix = vi.fn(async () => false);
+      const findings = await inspectAuthProfileHealth({
+        cfg: configForAgents("main"),
+        prompter: { confirmAutoFix } as unknown as DoctorPrompter,
+        allowKeychainPrompt: false,
+      });
+      expect(confirmAutoFix).toHaveBeenCalledTimes(minutes === 3 ? 1 : 0);
+      expect(findings).toMatchObject([
+        {
+          target: "xai:bounded",
+          message: expect.stringContaining("Refresh grant expires in 2h"),
+          fixHint: "Re-authenticate this profile.",
+        },
+      ]);
+    },
+  );
 
   it("maps disabled auth profiles to structured findings", async () => {
     writeAuthStore(mainDir);

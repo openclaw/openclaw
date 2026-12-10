@@ -1,6 +1,6 @@
 import { listAgentIds, resolveAgentDir } from "../agents/agent-scope.js";
 import {
-  buildAuthHealthSummary,
+  buildCommandAuthHealthSummary,
   describeOAuthExpiry,
   formatRemainingShort,
   type AuthHealthSummary,
@@ -14,6 +14,7 @@ import {
   loadAuthProfileStoreForRuntimeAsync,
   resolveApiKeyForProfile,
 } from "../agents/auth-profiles.js";
+import { DEFAULT_OAUTH_REFRESH_MARGIN_MS } from "../agents/auth-profiles/credential-state.js";
 import { formatAuthDoctorHint } from "../agents/auth-profiles/doctor.js";
 import {
   buildAuthProfileUnusableHint,
@@ -393,10 +394,9 @@ async function loadAuthProfileHealth(params: {
   }
   return {
     store,
-    summary: buildAuthHealthSummary({
+    summary: await buildCommandAuthHealthSummary({
       store: { ...store, profiles },
       cfg: params.cfg,
-      warnForLongLivedOAuth: true,
     }),
   };
 }
@@ -512,7 +512,14 @@ function listAuthProfileRefreshTargets(
 ) {
   return summary.profiles
     .filter(isAuthProfileHealthIssue)
-    .filter((issue) => issue.type === "oauth" && issue.expiringRefreshGrantAt === undefined);
+    .filter(
+      (issue) =>
+        issue.type === "oauth" &&
+        (issue.expiringRefreshGrantAt === undefined ||
+          (issue.expiresAt !== undefined &&
+            issue.expiresAt < issue.expiringRefreshGrantAt &&
+            issue.expiresAt - summary.now <= DEFAULT_OAUTH_REFRESH_MARGIN_MS)),
+    );
 }
 
 /**
