@@ -111,7 +111,7 @@ describe("kysely sync helpers", () => {
     const baseline = sampleMainThreadSqliteCachedStatements()!;
     using cached = new DatabaseSync(":memory:");
     enableNodeSqliteKyselyStatementCache(cached);
-    const query = getNodeSqliteKysely(cached).selectNoFrom(sql<number>`42`.as("value"));
+    const query = getNodeSqliteKysely(cached).selectNoFrom((eb) => eb.val(42).as("value"));
     expect(executeSqliteQuerySync(cached, query).rows).toEqual([{ value: 42 }]);
     expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline);
     expect(executeSqliteQuerySync(cached, query).rows).toEqual([{ value: 42 }]);

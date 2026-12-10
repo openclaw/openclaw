@@ -1,11 +1,9 @@
 import type { HeapSpaceInfo } from "node:v8";
-import type { sampleSessionActorReplicaRetention } from "../config/sessions/session-actor-replica-pool.js";
 import type { getSessionRowSelectionMetrics } from "./gateway-work-metrics.js";
 import type { GcSample } from "./gc-observer.js";
 import type { WorkerMessageMetric } from "./worker-message-metrics.js";
 import type { WorkerPoolClass } from "./worker-pool-sizing.js";
 import type { WorkerRequestKind } from "./worker-request-kind.js";
-import type { sampleWorkerPoolAdmission } from "./worker-task-pool-registry.js";
 
 export type WorkerGcProfiles = { heap: string; cpu: string };
 
@@ -231,8 +229,8 @@ export type DiagnosticMemoryUsage = {
   }[];
   /** Main-thread transport totals; unknown payload sizes remain separate from known zero bytes. */
   workerMessages?: WorkerMessageMetric[];
-  workerPoolAdmission?: ReturnType<typeof sampleWorkerPoolAdmission>;
-  sessionActorReplica?: ReturnType<typeof sampleSessionActorReplicaRetention>;
+  workerPoolAdmission?: { kind: WorkerRequestKind; tasks: number; inputBytes: number }[];
+  sessionActorReplica?: { entries: number; estimatedBytes: number };
   sqliteCachedStatements?: number;
   /** Linux physical reads by outer operation in direct reader workers, including retired workers. */
   sqliteReaderMetrics?: { operation: string; count: number; readBytes: number }[];
