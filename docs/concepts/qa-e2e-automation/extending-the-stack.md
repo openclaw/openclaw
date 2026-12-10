@@ -123,30 +123,28 @@ no usage for a required scenario, the report names the scenario and runtime unde
 A resumed Codex turn cannot supply the missing usage for a turn that yielded.
 Mock estimates remain available offline.
 
-The live command uses the report’s `pass` verdict: final Responses prefix,
-affinity, and prior-history continuity, plus measured post-warm cache losses.
-The affinity check covers the requested endpoint, including its query string,
-not the final destination after redirects. Measured post-warm cache loss is
-checked separately.
-The lane observes embedded SSE and native HTTP/WebSocket requests. New sessions,
-models, and explicit compaction checkpoints start new lineages. Missing or
-unreconciled request/usage evidence always fails, including for excluded checks;
-at least one non-excluded repeated request must be verified. The QA process
-preload writes fingerprints and usage directly to the run output directory,
-including existing native-generation bindings. It does not retain
-prompt text or auth headers. Normal Gateways do not load this recorder.
+The live command uses the report’s `pass` verdict to reject measured zero-read
+cache loss after proven warmth in the same session, provider/model, and known
+compaction segment. A positive cache write on the miss does not hide the loss.
+Only committed transcript compaction entries or completed native compaction
+activities start a new segment. Replacing a retained provider checkpoint does
+not establish a boundary. Failed, incomplete, or unknown checkpoints cannot
+reset warmth. Missing selected transcripts, unknown model identity, unmeasured
+post-warm turns, and incoherent accounting fail the live verdict.
 
-The Codex `runtime-long-context-cache-stability` check alone is excluded after
-complete evidence and accounting; it never supplies the minimum comparison.
-Its diagnostics remain visible. This is intentional upstream reasoning retention,
-not an OpenClaw defect or a pending native repair.
+Warm compaction summaries are billed auxiliary calls. Their usage remains with
+the session accounting owner, not ordinary assistant history or the conversational
+warm-cache baseline. QA does not record or reconstruct provider wire histories.
+Focused transport tests protect request prefixes, affinity, and replay behavior;
+this transcript gate does not certify those properties or detect partial cache
+loss within a billed turn.
 
 The report’s `costDiagnosticPass` retains the unchanged processed-token
-calculation and 15% cost comparison.
-For non-live reports, `pass` retains cost semantics. Capture/accounting failures
-still block the live command.
-Controlled-eviction tests reuse the mock Responses transport and clear test-owned
-cache state; they do not force eviction inside OpenAI or replace live proof.
+calculation and 15% cross-session cost comparison. Partial cache-read decreases,
+including intentional upstream Codex reasoning retention, do not fail the
+zero-read gate. No whole-scenario exception hides complete losses or missing
+evidence. For non-live reports, `pass` retains cost semantics. Mock cache-loss
+controls are synthetic and do not replace live proof.
 
 ## Provider mock lanes
 

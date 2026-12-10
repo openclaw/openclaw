@@ -23,10 +23,7 @@ import { readQaJsonResponse } from "./ignored-response-body.js";
 import { safeParseQaJson } from "./json.js";
 import * as parity from "./parity-shared.js";
 import type { QaRuntimeSelection, RuntimeId } from "./runtime-id.js";
-import {
-  buildRuntimeParityCacheDiagnostics,
-  captureQaCacheContinuity,
-} from "./runtime-parity-cache-diagnostics.js";
+import { buildRuntimeParityCacheDiagnostics } from "./runtime-parity-cache-diagnostics.js";
 import type { RuntimeParityUsage } from "./runtime-parity-usage.js";
 import type {
   RuntimeParityCell,
@@ -126,7 +123,6 @@ type RuntimeParityCaptureParams = {
   bootstrapWallClockMs?: number;
   agentId?: string;
   mockBaseUrl?: string;
-  cacheEvidencePath?: string;
   pendingToolResultPoll?: () => Promise<void>;
   pendingToolResultWaitMs?: number;
 };
@@ -159,6 +155,7 @@ type RuntimeParityCaptureSources = {
   incompleteSelectedTranscript: boolean;
   sessions: Array<{
     sessionId: string;
+    events: unknown[];
     transcriptBytes: string;
     trajectoryToolCalls: RuntimeParityObservedToolCall[];
   }>;
@@ -1046,8 +1043,9 @@ async function loadRuntimeParityCaptureSources(params: {
       continue;
     }
     let transcriptBytes = "";
+    let events: unknown[] = [];
     try {
-      const events = await loadTranscriptEvents({
+      events = await loadTranscriptEvents({
         agentId: params.agentId,
         env,
         sessionId,
@@ -1078,7 +1076,7 @@ async function loadRuntimeParityCaptureSources(params: {
       // Transcript evidence remains authoritative when diagnostics are unavailable.
     }
     if (transcriptBytes || trajectoryToolCalls.length > 0) {
-      sessions.push({ sessionId, transcriptBytes, trajectoryToolCalls });
+      sessions.push({ sessionId, events, transcriptBytes, trajectoryToolCalls });
     }
   }
   return {
@@ -1202,17 +1200,86 @@ export async function captureRuntimeParityCell(
       hasForcedCodexOpenClawResponsesRecord(transcriptRecords));
   const terminalImageResultProven = hasProvenTerminalImageResult(params.scenarioResult);
   const usage = aggregateUsage(transcriptRecords);
-  let cacheContinuity = await captureQaCacheContinuity({
-    sessionIds: sessions.map((session) => session.sessionId),
-    runtime: params.runtime,
-    expectedUsage: usage.usage,
-    evidencePath: params.cacheEvidencePath,
+  let cacheEvidenceComplete = !incompleteSelectedTranscript && sessions.length > 0;
+  const cacheTurns = sessions.flatMap(({ sessionId, events }) => {
+    let compaction = 0;
+    return events.flatMap((event) => {
+      if (!isMessageRecord(event)) {
+        cacheEvidenceComplete = false;
+        return [];
+      }
+      const message = asOptionalRecord(event.message);
+      if (event.type === "compaction") {
+        if (
+          readNonEmptyString(event.id) &&
+          typeof event.summary === "string" &&
+          readNonEmptyString(event.firstKeptEntryId) &&
+          readFiniteNumber(event.tokensBefore) !== undefined
+        ) {
+          compaction += 1;
+        } else {
+          cacheEvidenceComplete = false;
+        }
+      } else if (
+        message?.role === "custom" &&
+        message.customType === "openclaw.context-compaction"
+      ) {
+        const details = asOptionalRecord(message.details);
+        if (
+          details?.kind === "context_compaction" &&
+          details.backend === "codex-app-server" &&
+          readNonEmptyString(details.threadId) &&
+          readNonEmptyString(details.turnId) &&
+          readNonEmptyString(details.itemId)
+        ) {
+          compaction += 1;
+        } else {
+          cacheEvidenceComplete = false;
+        }
+      }
+      if (message?.role !== "assistant") {
+        return [];
+      }
+      const provider = readNonEmptyString(message.provider);
+      const model = readNonEmptyString(message.model);
+      if (!provider || !model) {
+        cacheEvidenceComplete = false;
+      }
+      const turnUsage = readAssistantUsage(message);
+      const rawUsage = asOptionalRecord(message.usage);
+      const measured =
+        [
+          rawUsage?.input ?? rawUsage?.inputTokens ?? rawUsage?.input_tokens,
+          rawUsage?.output ?? rawUsage?.outputTokens ?? rawUsage?.output_tokens,
+        ].every(
+          (count) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0,
+        ) &&
+        Object.values(turnUsage).every(
+          (count) => count === undefined || (Number.isSafeInteger(count) && count >= 0),
+        );
+      const accounted =
+        turnUsage.inputTokens +
+        turnUsage.outputTokens +
+        (turnUsage.cacheRead ?? 0) +
+        (turnUsage.cacheWrite ?? 0);
+      if (
+        !measured ||
+        asOptionalRecord(rawUsage?.usageReport)?.state === "unavailable" ||
+        accounted > turnUsage.totalTokens ||
+        (turnUsage.cacheRead !== undefined &&
+          turnUsage.cacheWrite !== undefined &&
+          accounted !== turnUsage.totalTokens)
+      ) {
+        cacheEvidenceComplete = false;
+      }
+      return [
+        {
+          ...turnUsage,
+          cacheScope: JSON.stringify([sessionId, provider, model, compaction]),
+        },
+      ];
+    });
   });
-  if (incompleteSelectedTranscript) {
-    cacheContinuity ??= { comparisons: 0, failures: [], evidenceComplete: false };
-    cacheContinuity.evidenceComplete = false;
-    cacheContinuity.failures.push("Selected session transcript evidence is missing or unreadable.");
-  }
   return {
     runtime: params.runtime,
     transcriptBytes,
@@ -1225,12 +1292,8 @@ export async function captureRuntimeParityCell(
     runtimeSelection: params.runtimeSelection ?? "forced",
     ...usage,
     cacheDiagnostics: {
-      continuity: cacheContinuity,
-      ...buildRuntimeParityCacheDiagnostics(
-        transcriptRecords
-          .filter((record) => record.role === "assistant")
-          .map((record) => readAssistantUsage(record.message)),
-      ),
+      ...buildRuntimeParityCacheDiagnostics(cacheTurns),
+      evidenceComplete: cacheEvidenceComplete,
     },
     wallClockMs: params.wallClockMs,
     ...(params.bootstrapWallClockMs === undefined

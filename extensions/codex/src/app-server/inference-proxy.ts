@@ -1,5 +1,3 @@
-import { createHash, randomUUID } from "node:crypto";
-import { channel } from "node:diagnostics_channel";
 import { createServer, type IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import {
@@ -54,61 +52,6 @@ import {
   type CodexInferenceUpstreamOptions,
 } from "./inference-upstream.js";
 import { codexWebSocketDataToBuffer } from "./websocket-data.js";
-
-const responsesObservationChannel = channel("openclaw.provider.responses");
-
-function observeRequest(
-  body: string,
-  target: URL,
-  headers: Record<string, string>,
-  generation?: string,
-  contextExcluded?: boolean,
-): string | undefined {
-  if (!responsesObservationChannel.hasSubscribers) {
-    return undefined;
-  }
-  const id = randomUUID();
-  const affinity = JSON.stringify({
-    route: createHash("sha256")
-      .update(
-        JSON.stringify([
-          target.origin.replace(/^wss:/u, "https:").replace(/^ws:/u, "http:") +
-            target.pathname +
-            target.search,
-          headers["x-codex-routing-hint"] ?? null,
-        ]),
-      )
-      .digest("hex"),
-    headers: [
-      "session-id",
-      "session_id",
-      "x-session-id",
-      "x-session-affinity",
-      "x-opencode-session",
-      "chatgpt-account-id",
-      "openai-organization",
-      "openai-project",
-    ].map((name) => [name, headers[name] ?? null]),
-  });
-  responsesObservationChannel.publish(
-    Object.freeze({
-      kind: "request",
-      id,
-      runtime: "codex",
-      ...(generation ? { generation } : {}),
-      ...(contextExcluded ? { parentContextExcluded: true } : {}),
-      body,
-      affinity,
-    }),
-  );
-  return id;
-}
-
-function endObservation(id: string | undefined): void {
-  if (id && responsesObservationChannel.hasSubscribers) {
-    responsesObservationChannel.publish(Object.freeze({ kind: "end", id }));
-  }
-}
 
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;
 const MAX_WEBSOCKETS = 64;
@@ -285,7 +228,6 @@ export async function createCodexInferenceProxy(
     let upload: Awaited<ReturnType<typeof prepareHttp>> | undefined;
     let guarded: Awaited<ReturnType<typeof fetchWithSsrFGuard>> | undefined;
     let stage: CodexInferenceTransportStage = "request";
-    let observationId: string | undefined;
     const abort = () => controller.abort();
     req.once("aborted", abort);
     res.once("close", abort);
@@ -362,18 +304,7 @@ export async function createCodexInferenceProxy(
             init,
             signal: upload.signal,
             // Refresh and DNS/proxy preparation await; revalidate both owners at physical I/O.
-            beforeRequest: () => {
-              assertAuthorized();
-              if (upload?.observation && responsesObservationChannel.hasSubscribers) {
-                observationId = observeRequest(
-                  upload.observation.body,
-                  target,
-                  headers,
-                  upload.observation.generation,
-                  upload.observation.contextExcluded,
-                );
-              }
-            },
+            beforeRequest: assertAuthorized,
             requireHttps: true,
             maxRedirects: 0,
             capture: false,
@@ -382,22 +313,11 @@ export async function createCodexInferenceProxy(
             auditContext: "codex-parent-local-inference",
           });
           assertAuthorized();
-          if (
-            guarded.response.status === 401 &&
-            observationId &&
-            responsesObservationChannel.hasSubscribers
-          ) {
-            responsesObservationChannel.publish(
-              Object.freeze({ kind: "rejected", id: observationId, status: 401 }),
-            );
-          }
           if (!upload.retry || guarded.response.status !== 401 || attempt === 1) {
             upload.commit?.();
             break;
           }
           await guarded.response.body?.cancel();
-          endObservation(observationId);
-          observationId = undefined;
           await guarded.release();
           guarded = undefined;
           body = upload.retry();
@@ -407,40 +327,7 @@ export async function createCodexInferenceProxy(
         }
         upload.assertCurrent();
         stage = "response";
-        const decoder = observationId ? new TextDecoder() : undefined;
-        const response = guarded.response;
-        if (observationId && response.status >= 500 && responsesObservationChannel.hasSubscribers) {
-          responsesObservationChannel.publish({ kind: "error", id: observationId });
-        }
-        const observed =
-          decoder && response.body
-            ? new Response(
-                response.body.pipeThrough(
-                  new TransformStream<Uint8Array, Uint8Array>({
-                    transform(bytes, streamController) {
-                      if (responsesObservationChannel.hasSubscribers) {
-                        responsesObservationChannel.publish(
-                          Object.freeze({
-                            kind: "response-chunk",
-                            id: observationId,
-                            chunk: decoder.decode(bytes, { stream: true }),
-                          }),
-                        );
-                      }
-                      streamController.enqueue(bytes);
-                    },
-                  }),
-                ),
-                { status: response.status, headers: response.headers },
-              )
-            : response;
-        await relayHttpResponse(observed, res, upload.signal);
-        const tail = decoder?.decode();
-        if (tail && responsesObservationChannel.hasSubscribers) {
-          responsesObservationChannel.publish(
-            Object.freeze({ kind: "response-chunk", id: observationId, chunk: tail }),
-          );
-        }
+        await relayHttpResponse(guarded.response, res, upload.signal);
       } catch (error) {
         // Errors can contain headers, bodies, or the private URL: never log/reflect them.
         const denied = authorizationFailure(error);
@@ -463,7 +350,6 @@ export async function createCodexInferenceProxy(
           res.destroy();
         }
       } finally {
-        endObservation(observationId);
         upload?.settle();
         releasePermit?.();
         req.off("aborted", abort);
@@ -497,14 +383,11 @@ export async function createCodexInferenceProxy(
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
       let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
       let closing = false;
-      let observationId: string | undefined;
       const finish = (status?: 502 | 504) => {
         if (closing) {
           return;
         }
         closing = true;
-        endObservation(observationId);
-        observationId = undefined;
         if (idleConnections.has(close)) {
           resident?.retireIdle();
         }
@@ -716,15 +599,6 @@ export async function createCodexInferenceProxy(
                     throw new Error(FAILURE);
                   }
                   const release = releaseUpload;
-                  if (path === "/responses" && responsesObservationChannel.hasSubscribers) {
-                    observationId = observeRequest(
-                      prepared.bytes.toString("utf8"),
-                      target,
-                      headers,
-                      prepared.observationGeneration,
-                      prepared.observationContextExcluded,
-                    );
-                  }
                   remote.send(prepared.bytes, { binary: false }, (error) => {
                     // Capture this frame's lease: terminal delivery can allow the next
                     // frame before an earlier send callback runs.
@@ -800,19 +674,8 @@ export async function createCodexInferenceProxy(
                 }
                 // Upload completion does not prove response quiescence. Only a
                 // delivered terminal event makes this retained transport reclaimable.
-                const terminal = !binary && isTerminalResponse(bytes);
-                const releaseCompletedFrame = terminal ? settleFrame : undefined;
-                if (!binary && observationId && responsesObservationChannel.hasSubscribers) {
-                  responsesObservationChannel.publish({
-                    kind: "response",
-                    id: observationId,
-                    body: bytes.toString("utf8"),
-                  });
-                }
-                if (terminal && observationId) {
-                  endObservation(observationId);
-                  observationId = undefined;
-                }
+                const releaseCompletedFrame =
+                  !binary && isTerminalResponse(bytes) ? settleFrame : undefined;
                 accepted.send(data, { binary }, (error) => {
                   if (error) {
                     close();

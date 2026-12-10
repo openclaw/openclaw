@@ -1,4 +1,3 @@
-import { channel } from "node:diagnostics_channel";
 import {
   embeddedAgentLog,
   formatErrorMessage,
@@ -338,14 +337,6 @@ export async function prepareCodexAttemptTurnRequest(
           inferenceThread.liveThreadOwnership?.assertCurrent();
         },
       });
-      const observations = channel("openclaw.provider.responses");
-      if (observations.hasSubscribers) {
-        observations.publish({
-          kind: "binding",
-          id: registration.generation,
-          sessionId: params.sessionId,
-        });
-      }
       resourceState.releaseInferenceContext = registration.release;
       prompt.setInferenceInstructions(inferenceInstructions);
       turnStartParams.responsesapiClientMetadata = {

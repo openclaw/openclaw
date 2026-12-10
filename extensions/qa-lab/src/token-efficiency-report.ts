@@ -116,9 +116,7 @@ function runtimeUsage(cell: RuntimeParityCell) {
   }
   return {
     runtimeSelection: cell.runtimeSelection,
-    ...(cell.cacheDiagnostics?.continuity
-      ? { cacheContinuity: cell.cacheDiagnostics.continuity }
-      : {}),
+    cacheEvidenceComplete: cacheDiagnostics?.evidenceComplete === true,
     usageRuntimes: cell.usageRuntimes,
     inputTokens,
     outputTokens,
@@ -295,7 +293,6 @@ export function buildTokenEfficiencyReport(params: {
   const runtimePair = normalizeRuntimePair(params.summary.run?.runtimePair);
   const liveUsage = providerMode?.startsWith("live-") === true;
   const usageSource: TokenEfficiencyRow["usageSource"] = liveUsage ? "live-usage" : "mock-estimate";
-  const cacheExclusions: string[] = [];
   const parityResults = params.summary.scenarios
     .map((scenario) => scenario.runtimeParity)
     .filter((result): result is RuntimeParityResult => Boolean(result));
@@ -336,7 +333,6 @@ export function buildTokenEfficiencyReport(params: {
       failures: liveUsage ? [noApplicableReason, ...missingCaptures] : [],
       cachePass: liveUsage ? false : undefined,
       cacheFailures: liveUsage ? [noApplicableReason, ...missingCaptures] : [],
-      cacheExclusions,
       ...(liveUsage ? {} : { skipReason: noApplicableReason }),
       notes: [
         parityResults.length === 0
@@ -384,35 +380,24 @@ export function buildTokenEfficiencyReport(params: {
   failures.push(...missingCaptures, ...captureFailures);
   evidenceFailures.push(...missingCaptures, ...captureFailures);
   const cacheFailures = [...evidenceFailures];
-  let comparisons = 0;
   if (liveUsage) {
     for (const row of rows) {
       for (const runtime of runtimePair) {
-        const proof = row[runtime].cacheContinuity;
-        if (
-          proof?.evidenceComplete &&
-          row.scenarioId === "runtime-long-context-cache-stability" &&
-          runtime === "codex"
-        ) {
-          cacheExclusions.push(
-            `${row.scenarioId} ${runtime}: intentional upstream Codex reasoning retention; diagnostics retained, excluded from the cache verdict.`,
+        const diagnostic = row[runtime];
+        if (!diagnostic.cacheEvidenceComplete) {
+          cacheFailures.push(
+            `${row.scenarioId} ${runtime}: transcript cache evidence missing or incomplete`,
           );
-          continue;
         }
-        comparisons += proof?.evidenceComplete ? proof.comparisons : 0;
-        const findings = proof?.evidenceComplete
-          ? proof.failures
-          : [
-              ...(proof?.failures ?? []),
-              "provider cache-continuity evidence missing or incomplete",
-            ];
-        cacheFailures.push(
-          ...findings.map((finding) => `${row.scenarioId} ${runtime}: ${finding}`),
-        );
+        if (diagnostic.unmeasuredPostWarmTurns?.length) {
+          cacheFailures.push(`${row.scenarioId} ${runtime}: post-warm cache usage is unmeasured`);
+        }
+        if (diagnostic.cacheMisses?.length) {
+          cacheFailures.push(
+            `${row.scenarioId} ${runtime}: measured zero-read cache loss after warmth`,
+          );
+        }
       }
-    }
-    if (comparisons === 0) {
-      cacheFailures.push("No same-session, same-model repeated requests were verified.");
     }
   }
 
@@ -431,17 +416,16 @@ export function buildTokenEfficiencyReport(params: {
     failures,
     cachePass: liveUsage ? cacheFailures.length === 0 : undefined,
     cacheFailures,
-    cacheExclusions,
     skipReason: undefined,
     notes: [
       "Token totals are read from RuntimeParityCell.usage, which is captured from normalized AssistantMessage.usage.",
       "Efficiency deltas and percentiles compare newly processed uncached input, cache-write input, and output; reused cached input remains separately reported and never masks a regression.",
       "Missing cache-write counts are derived only when measured cache reads and coherent usage totals prove the exact processed input; otherwise live efficiency proof fails.",
-      "Legacy cache-miss columns show measured zero-read misses; the continuity verdict also detects partial post-warm cache losses.",
+      "The live cache verdict detects measured zero-read losses only after warmth in the same session, provider/model and committed compaction segment; partial read decreases remain diagnostic.",
       "Codex savings are reported as savings and do not fail the gate; only positive Codex-over-OpenClaw live deltas exceed the threshold.",
       usageSource === "mock-estimate"
         ? "Mock-provider token totals are labeled as estimates and do not block the token-efficiency gate."
-        : "Cost accounting uses normalized assistant usage; cache continuity separately reconciles final provider counters.",
+        : "Cost accounting uses normalized assistant usage; auxiliary compaction usage stays with the session accounting owner, outside conversational cache warmth.",
     ],
   } as const;
 }
@@ -473,7 +457,6 @@ export function renderTokenEfficiencyMarkdownReport(report: TokenEfficiencyRepor
       "",
     );
     pushQaReportListSection(lines, "Cache Continuity Failures", report.cacheFailures);
-    pushQaReportListSection(lines, "Excluded Cache Checks", report.cacheExclusions);
   }
 
   lines.push(
