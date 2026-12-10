@@ -128,6 +128,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/signal/src/signal-ingress.test.ts",
   "extensions/sms/src/ingress-spool.test.ts",
   "extensions/synology-chat/src/webhook-ingress.test.ts",
+  "extensions/telegram/src/monitor.polling-stop.test.ts",
   "extensions/telegram/src/polling-session.test.ts",
   "extensions/telegram/src/model-callback.loopback.integration.test.ts",
   "extensions/telegram/src/telegram-ingress-drain.test.ts",
