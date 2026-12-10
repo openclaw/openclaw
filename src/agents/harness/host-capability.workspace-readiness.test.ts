@@ -51,7 +51,6 @@ vi.mock("../agent-tools.before-tool-call.js", async (importOriginal) => ({
 }));
 const mockRunBefore = vi.mocked(runBeforeToolCallHook);
 const openLoopback = vi.hoisted(() => vi.fn(async () => ({})));
-// mock-isolation: the real module starts the Gateway MCP loopback server.
 vi.mock("./host-tool-loopback.js", () => ({ openHarnessToolLoopback: openLoopback }));
 
 const fixture = admissionFixture(workspaceDefaults);

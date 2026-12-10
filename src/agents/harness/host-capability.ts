@@ -109,7 +109,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
-  // The tool loopback's grant inputs, fixed before the plugin can change the attempt.
   const loopbackAttempt = Object.freeze({
     ...attempt,
     toolsAllow: attempt.toolsAllow && [...attempt.toolsAllow],
@@ -568,14 +567,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     },
     openToolLoopback: async (requested) => {
       assertActive();
-      // Read the runtime's options once: it may change them while the host waits.
       const { bearer, hostOwnedTools, excludedTools } = requested ?? {};
       const options = {
         bearer,
         hostOwnedTools: hostOwnedTools && [...hostOwnedTools],
         excludedTools: excludedTools && [...excludedTools],
       };
-      // The loopback cannot apply a required workspace floor to its tools: serve none.
       if (denyToolCalls || requiredWorkspace) {
         return undefined;
       }

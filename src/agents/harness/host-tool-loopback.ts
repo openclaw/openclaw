@@ -1,4 +1,3 @@
-// One harness turn's OpenClaw tools, served over the Gateway MCP loopback.
 import { createHash, randomBytes } from "node:crypto";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -66,13 +65,9 @@ const NULLABLE_RUN_FIELDS = [
   "groupChannel",
   "groupSpace",
 ] as const;
-// Each agent session's idle bearer: one whose turn drained, was fenced and cleaned up. Only
-// the next turn of that session may take it, so a bearer has one holder at a time; any doubt
-// costs the runtime a reconnect, never authority. Oldest first, capped.
 const idleBearers = new Map<string, string>();
 const MAX_IDLE_BEARERS = 512;
 
-/** Delivery evidence from the turn's loopback tool calls, for the harness attempt result. */
 type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
   AgentHarnessToolMediaFacts & {
     latestMcpConnectAction?: McpConnectAction;
@@ -85,15 +80,8 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
   };
 
 export type HarnessToolLoopbackOptions = Readonly<{
-  /**
-   * The bearer core gave this session last turn, which the native runtime keeps (its MCP
-   * config is fixed at launch). Each turn's grant moves onto it. Core serves a fresh one
-   * instead unless that turn drained cleanly; the runtime must then reconnect with it.
-   */
   bearer?: string;
-  /** OpenClaw coding tools (such as exec and process) the loopback serves instead of the runtime. */
   hostOwnedTools?: readonly string[];
-  /** Tools this runtime cannot honor: the Gateway neither lists nor runs them. */
   excludedTools?: readonly string[];
 }>;
 
@@ -101,26 +89,17 @@ export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
   bearer: string;
-  /** The tools this turn's grant allows; the Gateway also lists others as refused. */
   toolNames: readonly string[];
-  /** Changes when the served tool catalog changes; a runtime that caches tools must reconnect. */
   catalogFingerprint: string;
-  /** Waits for in-flight calls, revokes the grant and returns the turn's delivery facts. */
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
 
-/**
- * Mint, bind, transfer and activate one turn's loopback grant, the way the CLI runner
- * does for its MCP children, and collect the turn's delivery facts from the capture.
- */
 export async function openHarnessToolLoopback(params: {
   attempt: AgentHarnessHostAttempt;
   config: OpenClawConfig | undefined;
   assertActive: () => void;
   signal: AbortSignal | undefined;
-  /** The attempt's question-answer authority, so `ask_user` answers bind as in-process. */
   questionAnswerAuthority?: ReturnType<typeof resolveAgentQuestionAnswerAuthority>;
-  /** The host's captured snapshot and gated user-turn entry, not the mutable attempt's. */
   skillsSnapshot?: AgentHarnessHostAttempt["skillsSnapshot"];
   userTurnEntryId?: string;
   options?: HarnessToolLoopbackOptions;
@@ -133,9 +112,6 @@ export async function openHarnessToolLoopback(params: {
   }
   const runtime = await startCliMcpLoopbackRuntime();
   assertActive();
-  // Reply-run field names, as tool-authority.runtime.ts maps an attempt: without the policy
-  // session key the message tool misses its turn capability. The grant helpers read only the
-  // fields mapped here; the CLI-only ones (CLI session ids, process state) stay unset.
   const run = {
     ...attempt,
     model: attempt.modelId,
@@ -146,7 +122,7 @@ export async function openHarnessToolLoopback(params: {
     config: params.config,
     abortSignal: params.signal,
     assertCurrent: assertActive,
-  } as RunCliAgentParams; // SAFETY: the grant helpers never read the CLI-only fields.
+  } as RunCliAgentParams;
   const context = buildCliMcpGrantContext({
     run,
     config: params.config,
@@ -156,15 +132,12 @@ export async function openHarnessToolLoopback(params: {
     modelProvider: attempt.provider ?? "",
     modelId: attempt.modelId ?? "",
   });
-  // Keyed by the canonical session, so an alias of the same session shares its bearer.
   const bearerSession = `${agentId}\0${context.sessionKey}`;
-  // As the in-process tool surface does, a run whose own delivery owns the reply gets no message.
   const excluded = [...(excludedTools ?? []), ...(attempt.disableMessageTool ? ["message"] : [])];
   if (excluded.length) {
     context.excludedToolNames = excluded;
   }
   const hostOwned = new Set(hostOwnedTools?.map(normalizeToolPolicyName));
-  // The tool auth the CLI runner gives its loopback grant, so tools see the same profiles.
   const store = attempt.toolAuthProfileStore ?? attempt.authProfileStore;
   const toolAuth = store && {
     agentDir: resolveRuntimeAuthProfileAgentDir(attempt.agentDir),
@@ -196,9 +169,6 @@ export async function openHarnessToolLoopback(params: {
       resolveScopedTools: resolveMcpLoopbackScopedTools,
     });
     assertActive();
-    // As on the CLI runner: a tool the run policy denies is not authority. The rest are this
-    // grant's exact allowlist; an exact grant serves a coding tool as the Gateway's own, so
-    // only the host-owned ones stay.
     const tools = projection.tools.filter(
       (tool) =>
         !isAgentToolRunPolicyDenied(tool) &&
@@ -240,7 +210,6 @@ export async function openHarnessToolLoopback(params: {
     ) {
       throw new Error("Harness MCP grant is no longer valid for this admitted run");
     }
-    // Take the session's idle bearer in the same step as the transfer: no one else can.
     const reuse = issuedBearer !== undefined && idleBearers.get(bearerSession) === issuedBearer;
     const bearer = reuse ? issuedBearer : randomBytes(32).toString("hex");
     if (reuse) {
@@ -276,8 +245,6 @@ export async function openHarnessToolLoopback(params: {
       replyToMode: attempt.replyToMode,
       hasRepliedRef: attempt.hasRepliedRef ? { value: attempt.hasRepliedRef.value } : undefined,
     };
-    // As on the CLI runner: unparsed requests and messaging-tool calls by name, so a send
-    // whose arguments a hook rewrote still counts.
     let possibleSends = 0;
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
@@ -347,14 +314,11 @@ export async function openHarnessToolLoopback(params: {
             idle = await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
               timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
             });
-            // As on the CLI runner: a send still in flight may have reached the channel, so a
-            // retry must not repeat it.
             if (!idle && possibleSends > 0) {
               facts.didSendViaMessagingTool = true;
             }
           } finally {
             try {
-              // Fence the grant before dropping the observers, as the CLI runner does.
               try {
                 fenced = deactivateMcpLoopbackClientGrantCapture({
                   token: bearer,
@@ -372,8 +336,6 @@ export async function openHarnessToolLoopback(params: {
               }
             }
           }
-          // As the CLI runner keeps its child only after a proven drain: a call that outlived
-          // it must not finish under the next turn's grant.
           if (idle && fenced && !params.signal?.aborted) {
             idleBearers.delete(bearerSession);
             idleBearers.set(bearerSession, bearer);
@@ -382,14 +344,11 @@ export async function openHarnessToolLoopback(params: {
               idleBearers.delete(oldest);
             }
           }
-          // The capture is cleared, so nothing writes these lists any more. Never
-          // structuredClone them: reply dedupe reads a symbol key on each target.
           return facts;
         })();
         return closed;
       },
     });
-    // An aborted or closed host revokes the grant even if the runtime never calls close().
     params.signal?.addEventListener("abort", () => void loopback.close().catch(() => {}), {
       once: true,
     });
@@ -416,7 +375,6 @@ function recordMessagingResult(
   isError: boolean,
 ) {
   const target = extractMessagingToolSend(toolName, args, messagingContext);
-  // The CLI runner's rules, so both count a send the same way.
   const classified = classifyMessagingToolResult({
     route: attempt,
     toolName,

@@ -244,7 +244,6 @@ type AgentHarnessMessagingDeliveryParams = {
   text?: string;
   mediaUrls?: string[];
   sourceReplyFinal?: boolean;
-  /** A progress post on the turn's route: kept out of the sent texts, as on the CLI runner. */
   progress?: boolean;
 };
 

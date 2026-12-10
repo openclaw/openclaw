@@ -25,10 +25,8 @@ const state = vi.hoisted(() => ({
     | undefined,
 }));
 
-// mock-isolation: the real module starts a Gateway MCP loopback server.
 vi.mock("../cli-runner/prepare-mcp.js", () => ({
   startCliMcpLoopbackRuntime: async () => ({ port: 4321, ownerToken: "owner" }),
-  // Like the Gateway, the projection leaves out what the grant context excludes.
   prepareCliMcpToolProjection: async (
     params: object,
     { context }: { context: { excludedToolNames?: string[] } },
@@ -44,7 +42,6 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
       },
     ]
       .filter((tool) => !context.excludedToolNames?.includes(tool.name))
-      // Like the Gateway, a tool outside the run's allowlist stays listed but is marked denied.
       .map((tool) =>
         state.runPolicyDenied.includes(tool.name)
           ? markAgentToolExecutionUnavailable(tool, true)
@@ -57,20 +54,16 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
     return { mcpGrant: { context: { sessionKey: "agent:main:main" } } };
   },
 }));
-// mock-isolation: records the run the grant context is built for.
 vi.mock("../cli-runner/mcp-grant-context.js", () => ({
   buildCliMcpGrantContext: (params: { run: Record<string, unknown> }) => {
     state.contextRun = params.run;
-    // Like the real helper, the main alias canonicalizes to the agent's main session.
     const sessionKey = params.run.sessionKey === "main" ? "agent:main:main" : params.run.sessionKey;
     return { sessionKey, runId: "run-1" };
   },
 }));
-// mock-isolation: the real module leases memory-search state for the session.
 vi.mock("../cli-runner/mcp-memory-audience.js", () => ({
   resolveCliMcpMemoryAudience: async () => ({ memoryAudience: undefined, release: () => {} }),
 }));
-// mock-isolation: the real module mints grants in the Gateway's process-wide store.
 vi.mock("../cli-runner/mcp-client-grant.js", () => ({
   mintCliMcpClientGrant: async (_run: unknown, _agentId: string, options: object) => {
     state.mintOptions = options;
@@ -82,7 +75,6 @@ vi.mock("../cli-runner/mcp-client-grant.js", () => ({
     };
   },
 }));
-// mock-isolation: the real store is process-wide Gateway state.
 vi.mock("../../gateway/mcp-grant-store.js", () => ({
   bindMcpLoopbackClientGrantAdmission: () => true,
   transferMcpLoopbackClientGrant: (params: { sourceToken: string; targetToken: string }) => {
@@ -98,7 +90,6 @@ vi.mock("../../gateway/mcp-grant-store.js", () => ({
     return state.fenced;
   },
 }));
-// mock-isolation: the real module registers captures on the running loopback server.
 vi.mock("../../gateway/mcp-http.loopback-runtime.js", () => ({
   beginMcpLoopbackToolCallCapture: (capture: NonNullable<typeof state.capture>) => {
     state.capture = capture;
@@ -161,7 +152,6 @@ describe("openHarnessToolLoopback", () => {
     expect(loopback.url).toBe("http://127.0.0.1:4321/mcp");
     expect(loopback.headers.Authorization).toBe(`Bearer ${bearer}`);
     expect(loopback.headers["x-openclaw-cli-capture-key"]).toMatch(/^[0-9a-f]{64}$/u);
-    // With the shell off, the exact grant must not serve the Gateway's own exec.
     expect(loopback.toolNames).toEqual(["message"]);
     expect(state.grantToolsAllow).toEqual(["message"]);
     await loopback.close();
@@ -199,7 +189,6 @@ describe("openHarnessToolLoopback", () => {
       });
     const closing = first.loopback.close();
     await vi.waitFor(() => expect(drained).toBeDefined());
-    // Still draining: its bearer may yet carry a call, so the next turn does not wait for it.
     const next = await open({ bearer: first.loopback.bearer });
     expect(next.loopback.bearer).not.toBe(first.loopback.bearer);
     drained();
@@ -234,8 +223,6 @@ describe("openHarnessToolLoopback", () => {
 
   it("builds tools for the attempt's policy session and question authority", async () => {
     await open();
-    // The message tool's turn capability is minted for the policy session key; the attempt
-    // carries it as sandboxSessionKey.
     expect(state.contextRun).toMatchObject({
       runtimePolicySessionKey: "agent:main:telegram:direct:1001",
       model: "m",
@@ -330,7 +317,6 @@ describe("openHarnessToolLoopback", () => {
             status: "settled",
             partialDelivery: false,
             createdThreadIds: [],
-            // The delivery receipt marks a progress post; the args alone decide nothing.
             [Symbol.for("openclaw.messageDelivery.progressPost")]: {
               text: "MSG-OK",
               normalized: "msg-ok",
@@ -412,7 +398,6 @@ describe("openHarnessToolLoopback", () => {
     abort.abort();
     await vi.waitFor(() => expect(state.revoked).toBe(1));
     expect(state.cleared).toBe(1);
-    // An aborted turn never hands its bearer back.
     expect((await open({ bearer: loopback.bearer })).loopback.bearer).not.toBe(loopback.bearer);
   });
 

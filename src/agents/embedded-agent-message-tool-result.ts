@@ -16,7 +16,6 @@ import { isMessagingToolSendAction } from "./embedded-agent-messaging.js";
 import type { MessagingToolSend } from "./embedded-agent-messaging.types.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 
-/** The turn's own route, as a runner knows it. */
 type MessagingToolResultRoute = {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   config?: OpenClawConfig;
@@ -29,10 +28,6 @@ type MessagingToolResultRoute = {
   messageToolFinalByDefault?: boolean;
 };
 
-/**
- * How a messaging tool result counts for the turn: delivered or not, its confirmed target, and
- * whether it is the turn's reply. Shared by every runner that reads tool results, so they agree.
- */
 export function classifyMessagingToolResult(params: {
   route: MessagingToolResultRoute;
   toolName: string;
@@ -84,8 +79,6 @@ export function classifyMessagingToolResult(params: {
     confirmedTarget,
     currentSourceReply,
     sourceReplyFinal,
-    // A progress post (`final: false`) is delivered but is not the turn's reply. The receipt
-    // carries the mark even when the send named no target.
     progress: (getProgressPost(receipt) ?? getProgressPost(confirmedTarget)) !== undefined,
   };
 }
