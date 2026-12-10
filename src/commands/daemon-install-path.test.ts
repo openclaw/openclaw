@@ -243,10 +243,10 @@ describe("Gateway install PATH preservation", () => {
                 "/proc/thread-self/cwd/evil-bin",
                 "/proc/12345/cwd/evil-bin",
                 "/proc/self/root/evil-bin",
-                `${process.cwd()}/evil-bin`,
+                ...(process.platform === "linux" ? [`${process.cwd()}/evil-bin`] : []),
                 "/custom/go/bin",
                 "/usr/bin",
-              ].join(path.delimiter),
+              ].join(":"),
           GOBIN: "/Users/test/.local/gopath/bin",
           BLOGWATCHER_HOME: "/Users/test/.blogwatcher",
           GOPATH: "/Users/test/.local/gopath",
@@ -292,14 +292,17 @@ describe("Gateway install PATH preservation", () => {
         "/opt/pnpm/bin",
         "/custom/go/bin",
         "/usr/bin",
-      ].join(path.delimiter),
+      ].join(":"),
       expectedPath: "/usr/local/bin:/bin:/custom/go/bin:/usr/bin",
     },
     {
-      name: "symlinks into temporary directories",
+      name: "host symlinks into temporary directories",
       nextPath: "/managed/bin:/usr/bin",
       existingPath: "/opt/safe/bin:/opt/safe/missing-bin:/custom/go/bin:/usr/bin",
-      expectedPath: "/managed/bin:/custom/go/bin:/usr/bin",
+      expectedPath:
+        process.platform === "linux"
+          ? "/managed/bin:/custom/go/bin:/usr/bin"
+          : "/managed/bin:/opt/safe/bin:/opt/safe/missing-bin:/custom/go/bin:/usr/bin",
       setup: () => {
         vi.spyOn(fs.realpathSync, "native").mockImplementation((candidate) => {
           const value = String(candidate);
@@ -321,7 +324,10 @@ describe("Gateway install PATH preservation", () => {
       home: process.cwd(),
       nextPath: "/managed/bin:/usr/bin",
       existingPath: `${process.cwd()}/evil-bin:/custom/go/bin:/usr/bin`,
-      expectedPath: "/managed/bin:/custom/go/bin:/usr/bin",
+      expectedPath:
+        process.platform !== "linux" && path.posix.isAbsolute(process.cwd())
+          ? `/managed/bin:${process.cwd()}/evil-bin:/custom/go/bin:/usr/bin`
+          : "/managed/bin:/custom/go/bin:/usr/bin",
     },
     {
       name: "existing paths for macOS LaunchAgents",
@@ -334,25 +340,28 @@ describe("Gateway install PATH preservation", () => {
         "/Users/test/Library/pnpm",
         "/custom/go/bin",
         "/usr/bin",
-      ].join(path.delimiter),
+      ].join(":"),
       expectedPath:
         "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
     },
-  ])("drops $name", async ({ setup, home, platform, nextPath, existingPath, expectedPath }) => {
-    setup?.();
-    mocks.buildServiceEnvironment.mockReturnValue({
-      HOME: home ?? "/from-service",
-      OPENCLAW_PORT: "3000",
-      PATH: nextPath,
-      TMPDIR: "/tmp",
-    });
-    const plan = await buildPlan({
-      env: { HOME: home ?? tmpDir },
-      platform: platform ?? "linux",
-      existingEnvironment: { PATH: existingPath },
-    });
-    expect(plan.environment.PATH).toBe(expectedPath);
-  });
+  ])(
+    "plans PATH for $name",
+    async ({ setup, home, platform, nextPath, existingPath, expectedPath }) => {
+      setup?.();
+      mocks.buildServiceEnvironment.mockReturnValue({
+        HOME: home ?? "/from-service",
+        OPENCLAW_PORT: "3000",
+        PATH: nextPath,
+        TMPDIR: "/tmp",
+      });
+      const plan = await buildPlan({
+        env: { HOME: home ?? tmpDir },
+        platform: platform ?? "linux",
+        existingEnvironment: { PATH: existingPath },
+      });
+      expect(plan.environment.PATH).toBe(expectedPath);
+    },
+  );
 
   it.each([
     {

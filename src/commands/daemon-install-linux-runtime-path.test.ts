@@ -58,7 +58,7 @@ it.each(["node", "bun"] as const)(
   },
 );
 
-it("collapses directory symlinks to the selected runtime spelling without reordering custom entries", () => {
+it("collapses known runtime aliases without reordering custom entries", () => {
   const root = dirs.make("linux-runtime-alias-");
   fs.mkdirSync(path.join(root, "bin"));
   fs.symlinkSync(path.join(root, "bin"), path.join(root, "current"), "junction");
@@ -76,11 +76,12 @@ it("collapses directory symlinks to the selected runtime spelling without reorde
       executable,
     ),
   };
-  expect(environment.PATH).toBe(active + ":/opt/custom");
+  const native = process.platform === "linux";
+  expect(environment.PATH).toBe([active, "/opt/custom", ...(native ? [] : [alias])].join(":"));
   const programArguments = [executable, "/opt/openclaw/dist/index.js", "gateway"];
   const command = { programArguments, environment: { PATH: saved } };
   for (const [replacement, accepted] of [
-    [alias + ":/opt/custom", true],
+    [alias + ":/opt/custom", native],
     ["/opt/custom:" + alias, false],
     [active, false],
   ] as const) {
@@ -103,4 +104,11 @@ it("adds a runtime absent from a Linux PATH without requiring an executable for 
     "/opt/node/bin:/usr/bin",
   );
   expect(mergeServicePath("/usr/bin", undefined, undefined, "linux")).toBe("/usr/bin");
+});
+
+it("keeps /bin in a child's PATH even if the Linux host merges it with /usr/bin", () => {
+  const installed = "/bin:/opt/tools:/usr/bin:/usr/bin";
+  expect(mergeServicePath("/usr/bin:/bin", installed, undefined, "linux", "/usr/bin/node")).toBe(
+    "/usr/bin:/bin:/opt/tools",
+  );
 });

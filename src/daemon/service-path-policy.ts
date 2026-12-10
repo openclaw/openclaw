@@ -24,6 +24,9 @@ export function normalizeServicePathEntry(
   mode?: "directory-identity",
 ): string {
   if (mode === "directory-identity" && platform === "linux" && path.posix.isAbsolute(entry)) {
+    if (platform !== process.platform) {
+      return path.posix.join(entry, ".");
+    }
     try {
       return fs.realpathSync.native(entry);
     } catch {
@@ -52,28 +55,41 @@ export function isNonMinimalServicePathEntry(entry: string, platform: NodeJS.Pla
   );
 }
 
-export function prioritizeLinuxRuntimeDir(
-  entries: string[],
-  executable?: string,
-  requiredFirst?: string,
-): string[] {
+export function resolveLinuxServiceRuntimeDir(executable?: string) {
   if (
     !executable ||
     !path.posix.isAbsolute(executable) ||
     !(isNodeRuntime(executable) || isBunRuntime(executable))
   ) {
-    return entries;
+    return undefined;
   }
   const runtimeDir = path.posix.dirname(executable);
   const identity = normalizeServicePathEntry(runtimeDir, "linux", "directory-identity");
-  const matches = (entry: string) =>
-    path.posix.isAbsolute(entry) &&
-    (entry === runtimeDir ||
-      normalizeServicePathEntry(entry, "linux", "directory-identity") === identity);
-  if (requiredFirst !== undefined && !matches(requiredFirst)) {
+  const matches = (entry: string) => {
+    if (!path.posix.isAbsolute(entry)) {
+      return false;
+    }
+    if (path.posix.join(entry, ".") === "/bin") {
+      return path.posix.join(runtimeDir, ".") === "/bin";
+    }
+    return (
+      entry === runtimeDir ||
+      normalizeServicePathEntry(entry, "linux", "directory-identity") === identity
+    );
+  };
+  return { dir: runtimeDir, matches };
+}
+
+export function prioritizeLinuxRuntimeDir(
+  entries: string[],
+  executable?: string,
+  requiredFirst?: string,
+): string[] {
+  const runtime = resolveLinuxServiceRuntimeDir(executable);
+  if (!runtime || (requiredFirst !== undefined && !runtime.matches(requiredFirst))) {
     return entries;
   }
-  return [requiredFirst ?? runtimeDir, ...entries.filter((entry) => !matches(entry))];
+  return [requiredFirst ?? runtime.dir, ...entries.filter((entry) => !runtime.matches(entry))];
 }
 
 export function mergeServicePath(
@@ -86,15 +102,16 @@ export function mergeServicePath(
   const platformPath = platform === "win32" ? path.win32 : path.posix;
   const segments: string[] = [];
   const seen = new Set<string>();
-  const normalizeHostPath = (value: string) =>
-    platformPath.normalize(value.split(path.sep).join(platformPath.sep));
-  const tmpDirs = [tmpDir, os.tmpdir()]
-    .map((value) => value?.trim())
+  const native = platform === process.platform;
+  const excludedRoots = [tmpDir?.trim(), ...(native ? [os.tmpdir(), process.cwd()] : [])]
     .filter((value): value is string => Boolean(value))
     .flatMap((root) => {
+      if (!native) {
+        return platformPath.isAbsolute(root) ? [platformPath.join(root, ".")] : [];
+      }
       const normalized = platformPath.resolve(root);
       try {
-        return [normalized, normalizeHostPath(fs.realpathSync.native(root))];
+        return [normalized, fs.realpathSync.native(normalized)];
       } catch {
         return [normalized];
       }
@@ -109,28 +126,19 @@ export function mergeServicePath(
     if (isSameOrChildPath(normalized, `${platformPath.sep}proc`)) {
       return undefined;
     }
-    const cwd = platformPath.resolve();
-    if (isSameOrChildPath(normalized, cwd)) {
+    if (
+      isNonMinimalServicePathEntry(normalized, platform) ||
+      excludedRoots.some((root) => isSameOrChildPath(normalized, root))
+    ) {
       return undefined;
     }
-    const realSegment = normalizeHostPath(resolveIdentityPathViaExistingAncestorSync(normalized));
-    try {
-      const realCwd = normalizeHostPath(fs.realpathSync.native(process.cwd()));
-      if (isSameOrChildPath(realSegment, realCwd)) {
+    if (native) {
+      const real = resolveIdentityPathViaExistingAncestorSync(normalized);
+      if (excludedRoots.some((root) => isSameOrChildPath(real, root))) {
         return undefined;
       }
-    } catch {
-      // Unavailable cwd identity leaves the lexical check in force.
     }
-    if (isNonMinimalServicePathEntry(normalized, platform)) {
-      return undefined;
-    }
-    return tmpDirs.some(
-      (tmpRoot) =>
-        isSameOrChildPath(normalized, tmpRoot) || isSameOrChildPath(realSegment, tmpRoot),
-    )
-      ? undefined
-      : normalized;
+    return normalized;
   };
   const addPath = (value: string | undefined, options?: { preserve?: boolean }) => {
     if (typeof value !== "string" || value.trim().length === 0) {
