@@ -167,6 +167,22 @@ describe("live discovery unknown-model gate", () => {
   });
 });
 
+describe("live listing reasoning without row metadata", () => {
+  it("takes reasoning from the bundled model row, never from the id's wording", () => {
+    const listed = buildOpenAICompatibleLiveModels(
+      [
+        { id: "deepseek-ai/DeepSeek-V4-Pro", object: "model" },
+        { id: "acme-reasoning-9", object: "model" },
+      ],
+      { ...fallback, models: [] },
+    );
+    expect(listed.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual([
+      { id: "acme-reasoning-9", reasoning: false },
+      { id: "deepseek-ai/DeepSeek-V4-Pro", reasoning: true },
+    ]);
+  });
+});
+
 it("marks explicit embedding-only capabilities as non-chat without hiding mixed chat rows", () => {
   const capabilityRows = [
     { id: "mlx-community/all-MiniLM-L6-v2-4bit", capabilities: ["embedding"] },

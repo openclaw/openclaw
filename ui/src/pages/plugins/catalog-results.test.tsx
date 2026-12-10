@@ -398,7 +398,7 @@ describe("renderPluginCatalogResults", () => {
     expect(document.activeElement === search).toBe(false);
   });
 
-  it("does not rescan the large catalog for unrelated feedback updates", async () => {
+  it("groups the catalog once and does not rescan it for unrelated feedback updates", async () => {
     let categoryReads = 0;
     const items = Array.from({ length: 300 }, (_, index) => {
       const entry = plugin(`audit-${index}`);
@@ -413,6 +413,7 @@ describe("renderPluginCatalogResults", () => {
     });
     const props = baseProps({ result: { items }, featured: [], trending: [] });
     const { container, ui } = await mount(props);
+    expect(categoryReads).toBe(items.length);
     const row = container.querySelector('[data-plugin-id="audit-0"]');
     const search = container.querySelector<HTMLInputElement>("input")!;
     search.focus();
