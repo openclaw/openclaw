@@ -16,7 +16,7 @@ import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
 import { resetThreadBindingsForTests } from "./thread-bindings.test-support.js";
 
 type DiscordRuntime = Parameters<typeof setDiscordRuntime>[0];
-type ThreadBindingChannelFixture = Pick<APIThreadChannel, "id" | "type" | "parent_id"> & {
+type ThreadBindingChannelFixture = Required<Pick<APIThreadChannel, "id" | "type" | "parent_id">> & {
   thread_metadata?: Pick<APIThreadMetadata, "archived">;
 };
 

@@ -189,11 +189,8 @@ function createLoadedThreadBindingManager(
         if (!sendFarewell) {
           try {
             const channel = await getChannel(resolveRest(), binding.threadId);
-            sendFarewell = Boolean(
-              channel &&
-              "thread_metadata" in channel &&
-              channel.thread_metadata?.archived === false,
-            );
+            sendFarewell =
+              "thread_metadata" in channel && channel.thread_metadata?.archived === false;
           } catch (err) {
             logVerbose(
               `discord thread binding expiry check failed for ${binding.threadId}: ${summarizeDiscordError(err)}`,
