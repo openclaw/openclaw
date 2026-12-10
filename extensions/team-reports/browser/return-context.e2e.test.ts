@@ -81,7 +81,9 @@ async function openDirectory(page: Page) {
   const frame = await (
     await page.locator("iframe.plugin-tab-embed__frame").elementHandle()
   )?.contentFrame();
-  if (!frame) throw new Error("Reports frame did not mount");
+  if (!frame) {
+    throw new Error("Reports frame did not mount");
+  }
   await inFrame(frame, directory);
   return frame;
 }
@@ -161,7 +163,7 @@ suite.define(() => {
       const timeOrigin = await frame.evaluate(() => performance.timeOrigin);
       await frame.getByRole("link", { name: "Refresh" }).click();
       await frame.waitForFunction(
-        (timeOrigin) => performance.timeOrigin !== timeOrigin,
+        (previousTimeOrigin) => performance.timeOrigin !== previousTimeOrigin,
         timeOrigin,
       );
       await inFrame(frame, owned + "&offset=40");
