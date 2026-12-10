@@ -16,6 +16,7 @@ import {
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
+  resolveAgentRunAbortLifecycleFields,
   runAgentEndSideEffectsAsync,
   setActiveEmbeddedRun,
   type AgentHarnessAttemptParamsV2,
@@ -34,6 +35,13 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+
+export function createAcpRestartAbortError(): Error {
+  return Object.assign(new Error("agent run aborted for restart"), {
+    name: "AbortError",
+    code: "OPENCLAW_RESTART_ABORT",
+  });
+}
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -120,6 +128,9 @@ export async function runAcpHarnessAttempt(params: {
   let assistantIdempotencyKey: string | undefined;
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
+  type ActiveRun = Parameters<typeof setActiveEmbeddedRun>[1];
+  const abort: NonNullable<ActiveRun["cancel"]> = (reason) =>
+    controller.abort(reason === "restart" ? createAcpRestartAbortError() : undefined);
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -131,8 +142,8 @@ export async function runAcpHarnessAttempt(params: {
     isAborted: () => signal.aborted,
     ownsLiveness: () => started && !settled && !signal.aborted,
     isCompacting: () => false,
-    cancel: () => controller.abort(),
-    abort: () => controller.abort(),
+    cancel: abort,
+    abort,
     sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
   };
   let activeRegistered = false;
@@ -522,55 +533,62 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     cancelled = outcome.terminalStatus === "cancelled";
-    if (!text.trim() && denied) {
-      text = `${params.label} could not complete this turn because permission was not granted.`;
-    } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
-      text = `${params.label} reported a failed tool operation and did not return an answer.`;
+    assertActive();
+    if (!cancelled || text.trim() || reasoning.trim()) {
+      const usage = (await runtime.getStatus({ handle, signal })).usage?.perRequest?.[requestId];
+      assertActive();
+      let finalText = text;
+      if (!cancelled && !text.trim()) {
+        if (denied) {
+          finalText = `${params.label} could not complete this turn because permission was not granted.`;
+        } else if (toolMetas.some((tool) => tool.isError)) {
+          finalText = `${params.label} reported a failed tool operation and did not return an answer.`;
+        }
+      }
+      const message: Extract<AgentMessage, { role: "assistant" }> = {
+        role: "assistant",
+        provider: input.provider,
+        model: input.modelId,
+        api: input.model.api,
+        content: [
+          ...(reasoning ? [{ type: "thinking" as const, thinking: reasoning }] : []),
+          ...(finalText ? [{ type: "text" as const, text: finalText }] : []),
+        ],
+        stopReason: cancelled ? "aborted" : "stop",
+        timestamp: Date.now(),
+        usage: {
+          input: usage?.inputTokens ?? 0,
+          output: usage?.outputTokens ?? 0,
+          cacheRead: usage?.cachedReadTokens ?? 0,
+          cacheWrite: usage?.cachedWriteTokens ?? 0,
+          totalTokens: usage?.totalTokens ?? 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      const written = await appendSessionTranscriptMessageByIdentityStrict({
+        ...transcript,
+        config: input.config,
+        runId: input.runId,
+        updateMode: "inline",
+        message: { ...message, idempotencyKey: assistantItemId },
+        preparation: {
+          source: createNativeSessionBindingScope(assertActive).assertLegacyCurrent,
+        },
+      });
+      if (written.kind !== "result") {
+        throw new Error("ACP assistant transcript was not committed");
+      }
+      text = finalText;
+      assistant = written.result.message;
+      assistantIdempotencyKey = assistantItemId;
+      terminalAnchor = written.result.anchor;
+      messages = (
+        await SessionManager.openModelContextAsync(transcript, {
+          cwd: input.workspaceDir,
+          through: written.result.anchor,
+        })
+      ).buildSessionContext().messages;
     }
-    const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
-    assistant = {
-      role: "assistant",
-      provider: input.provider,
-      model: input.modelId,
-      api: input.model.api,
-      content: [
-        ...(reasoning ? [{ type: "thinking" as const, thinking: reasoning }] : []),
-        ...(text ? [{ type: "text" as const, text }] : []),
-      ],
-      stopReason: cancelled ? "aborted" : "stop",
-      timestamp: Date.now(),
-      usage: {
-        input: usage?.inputTokens ?? 0,
-        output: usage?.outputTokens ?? 0,
-        cacheRead: usage?.cachedReadTokens ?? 0,
-        cacheWrite: usage?.cachedWriteTokens ?? 0,
-        totalTokens: usage?.totalTokens ?? 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-    };
-    const written = await appendSessionTranscriptMessageByIdentityStrict({
-      ...transcript,
-      config: input.config,
-      runId: input.runId,
-      updateMode: "inline",
-      message: { ...assistant, idempotencyKey: assistantItemId },
-      preparation: {
-        source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
-          .assertLegacyCurrent,
-      },
-    });
-    if (written.kind !== "result") {
-      throw new Error("ACP assistant transcript was not committed");
-    }
-    assistant = written.result.message;
-    assistantIdempotencyKey = assistantItemId;
-    terminalAnchor = written.result.anchor;
-    messages = (
-      await SessionManager.openModelContextAsync(transcript, {
-        cwd: input.workspaceDir,
-        through: written.result.anchor,
-      })
-    ).buildSessionContext().messages;
   } catch (error) {
     failure = error;
   } finally {
@@ -588,14 +606,27 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
+  const restartAbort =
+    resolveAgentRunAbortLifecycleFields(signal).stopReason === "restart"
+      ? signal.reason
+      : failure !== undefined &&
+          resolveAgentRunAbortLifecycleFields(AbortSignal.abort(failure)).stopReason === "restart"
+        ? failure
+        : undefined;
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
-      : signal.aborted || cancelled
-        ? { kind: "aborted", source: "external" }
-        : failure
-          ? { kind: "failed", source: "prompt", error: failure }
-          : { kind: "ok" },
+      : restartAbort
+        ? {
+            kind: "aborted",
+            source: "external",
+            failure: { source: "prompt", error: restartAbort },
+          }
+        : signal.aborted || cancelled
+          ? { kind: "aborted", source: "external" }
+          : failure
+            ? { kind: "failed", source: "prompt", error: failure }
+            : { kind: "ok" },
     sessionIdUsed: input.sessionId,
     sessionFileUsed: input.sessionFile,
     agentHarnessId: params.harnessId,
