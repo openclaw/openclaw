@@ -438,7 +438,7 @@ function getFinding(findings: ReturnType<typeof collectHooksHardeningFindings>, 
 
 type AuditOptions = Parameters<typeof runSecurityAuditCore>[0];
 const hookToken = "shared-gateway-token-1234567890";
-const baseHooks = { enabled: true, token: hookToken, defaultSessionKey: "hook:ingress" };
+const baseHooks = { enabled: true, token: hookToken };
 const passwordRef = { source: "env", provider: "default", id: "GW_PASSWORD" } as const;
 const gatewayPassword = "config-gateway-password-1234567890";
 const reuseId = "hooks.token_reuse_gateway_token";
@@ -463,6 +463,18 @@ function auditSecretReuse(
 }
 
 describe("security audit hooks ingress findings", () => {
+  it.each([undefined, "hook:ingress"])(
+    "accepts isolated hooks with defaultSessionKey=%s",
+    (defaultSessionKey) => {
+      const findings = collectHooksHardeningFindings(
+        { hooks: { ...baseHooks, allowedAgentIds: ["main"], defaultSessionKey } },
+        {},
+      );
+
+      expect(findings).toEqual([]);
+    },
+  );
+
   it("evaluates hooks ingress auth and routing findings", () => {
     const requestSessionKeyHooks = { ...baseHooks, allowRequestSessionKey: true };
     function checkHooks(
@@ -484,7 +496,6 @@ describe("security audit hooks ingress findings", () => {
         OPENCLAW_GATEWAY_TOKEN: hookToken,
       },
     );
-    checkHooks({ hooks: { enabled: true, token: hookToken } }, "default_session_key_unset");
     checkHooks(
       { hooks: { ...baseHooks, allowedAgentIds: ["*"] } },
       "allowed_agent_ids_unrestricted",
