@@ -1,6 +1,10 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
 import {
@@ -18,7 +22,14 @@ import { createProcessSessionFixture } from "./bash-process-registry.test-helper
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
+import { createWriteTool } from "./sessions/tools/index.js";
+import { bindShellProcess } from "./shell-call-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
+import {
+  createToolSearchCatalogRef,
+  createToolSearchTools,
+  registerHeadlessToolSearchCatalog,
+} from "./tool-search.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
 
 const { cancel, killTree } = vi.hoisted(() => ({ cancel: vi.fn(), killTree: vi.fn() }));
@@ -338,6 +349,7 @@ test.each([
 test.each([
   ["rg needle reports", true, "write", "NO_REPLY", false],
   ["rg needle reports", false, "edit", "NO_REPLY", false],
+  ["rg needle reports", false, "Apply-Patch", "NO_REPLY", false],
   ["rg needle reports", false, "apply_patch", "NO_REPLY", false],
   ["rg needle reports", false, false, "NO_REPLY", true],
   ["rg needle reports", true, false, "NO_REPLY", true],
@@ -347,13 +359,14 @@ test.each([
   "settles a cron timeout: %s, report=%s checkpoint=%s final=%s fatal=%s",
   async (command, report, checkpoint, final, fatal) => {
     const { session, poll } = harness({ command });
+    bindShellProcess(session, shellCallReceipt("scheduled-report", "exec"));
     appendOutput(session, "stdout", "reports/today.md\n");
     markExited(session, 1, null, "failed", "overall-timeout", false);
     const result = await poll();
     expect(isToolResultError(result)).toBe(true);
     const observe = createToolTerminalObserver("scheduled-report", "cron");
     let outcome = observe({
-      toolName: "process",
+      toolName: checkpoint === "Apply-Patch" ? "Process" : "process",
       toolCallId: "poll",
       arguments: { action: "poll", sessionId: session.id },
       result,
@@ -389,25 +402,73 @@ test.each([
   },
 );
 
-test("a cron output write does not recover a missing input file", () => {
-  const observe = createToolTerminalObserver("missing-config", "cron");
-  observe({
-    toolName: "read",
-    arguments: { path: "config.json" },
-    outcome: "failure",
-    failure: { error: "ENOENT: no such file or directory, open 'config.json'" },
-  });
-  const { lastToolError } = observe({
-    toolName: "write",
-    arguments: { path: "error.log", content: "Missing config" },
-    outcome: "success",
-  });
-  const payloads = buildPayloads({
-    isCronTrigger: true,
-    assistantTexts: ["NO_REPLY"],
-    lastToolError,
-  });
-  expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+test.each(["read", "Read"])(
+  "a cron output write does not recover a missing input file (%s)",
+  (toolName) => {
+    const observe = createToolTerminalObserver("missing-config", "cron");
+    observe({
+      toolName,
+      arguments: { path: "config.json" },
+      outcome: "failure",
+      failure: { error: "ENOENT: no such file or directory, open 'config.json'" },
+    });
+    const { lastToolError } = observe({
+      toolName: "write",
+      arguments: { path: "error.log", content: "Missing config" },
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  },
+);
+
+test("a dispatched partial read and checkpoint finish a silent cron run", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "cron-checkpoint-"));
+  try {
+    const { session } = harness({ command: "rg needle reports" });
+    bindShellProcess(session, shellCallReceipt("wrapped-report", "exec"));
+    appendOutput(session, "stdout", "reports/today.md\n");
+    markExited(session, 1, null, "failed", "overall-timeout", false);
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: [createProcessTool(), createWriteTool(dir)],
+    });
+    const dispatch = createToolSearchTools({ catalogRef }).find(
+      (t) => t.name === "dispatch_action",
+    )!;
+    const observe = createToolTerminalObserver("wrapped-report", "cron");
+    const call = async (toolCallId: string, id: string, args: Record<string, unknown>) => {
+      const input = { id, args };
+      const result = await dispatch.execute(toolCallId, input);
+      const outcome = isToolResultError(result) ? "failure" : "success";
+      expect(outcome).toBe(id === "process" ? "failure" : "success");
+      return observe({ toolCallId, toolName: dispatch.name, arguments: input, result, outcome });
+    };
+    const partial = await call("poll-search", "process", { action: "poll", sessionId: session.id });
+    const checkpoint = await call("save-report", "write", {
+      path: "checkpoint.md",
+      content: "done",
+    });
+    expect(await readFile(path.join(dir, "checkpoint.md"), "utf8")).toBe("done");
+    for (const [result, fatal] of [
+      [partial, true],
+      [checkpoint, false],
+    ] as const) {
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: ["NO_REPLY"],
+        lastToolError: result.lastToolError,
+      });
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(fatal);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("poll rejects timeoutMs with a correction before consuming output", async () => {

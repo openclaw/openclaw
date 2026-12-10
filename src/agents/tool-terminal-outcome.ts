@@ -11,7 +11,11 @@ import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import { isPartialReadPoll } from "./shell-call-receipt.js";
-import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
+import {
+  isToolCallDispatcherName,
+  stripOpenClawMcpToolPrefix,
+  unwrapToolCallForDisplay,
+} from "./tool-display-call.js";
 import {
   buildToolEffectReceipt,
   consumeToolReadReceipt,
@@ -53,6 +57,7 @@ export function createToolTerminalObserver(
   let lastToolError: ToolErrorSummary | undefined;
   // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
   let failedDispatchTarget: string | undefined;
+  let failedCronRead = false;
   // Inspections and their own errors may settle while a publication is still blocked.
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
@@ -91,7 +96,6 @@ export function createToolTerminalObserver(
       !mutation.mutatingAction;
     const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
-    const fileCheckpoint = checkpointTools.has(observation.toolName);
     // Steering skips and handled message omissions neither fail nor recover earlier work.
     const preservesFailure =
       (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
@@ -100,9 +104,22 @@ export function createToolTerminalObserver(
         projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed");
     // The dispatcher reports the catalog tool its argument reader resolved, so recovery keys
     // on the target the dispatcher ran, not on its own reading of the arguments.
-    const isDispatch = isToolCallDispatcherName(observation.toolName);
+    const invocationName = stripOpenClawMcpToolPrefix(
+      normalizeLowercaseStringOrEmpty(observation.toolName),
+    );
+    const isDispatch = isToolCallDispatcherName(invocationName);
     const dispatchedTool = isDispatch ? asRecord(details?.tool) : undefined;
     const dispatchedToolId = dispatchedTool?.id;
+    const coreTargetName =
+      dispatchedTool?.source === "openclaw" &&
+      dispatchedTool.sourceName === "core" &&
+      typeof dispatchedTool.name === "string"
+        ? dispatchedTool.name
+        : undefined;
+    const executedToolName = normalizeToolPolicyName(
+      isDispatch ? (coreTargetName ?? "") : invocationName,
+    );
+    const fileCheckpoint = checkpointTools.has(executedToolName);
     const isKnowledgeRemember = isDispatch
       ? details?.sideEffectPluginId === "knowledge" &&
         typeof dispatchedTool?.name === "string" &&
@@ -162,18 +179,19 @@ export function createToolTerminalObserver(
           executionStarted &&
           !mutatingAction &&
           !failure.middlewareError &&
-          observation.toolName === "process" &&
-          executedArguments?.action === "poll" &&
+          executedToolName === "process" &&
           isPartialReadPoll(observation.result, observation.toolCallId)
         ) {
           failure.readFailureOutput = "missing";
         }
         lastToolError = failure;
+        failedCronRead = trigger === "cron" && executedToolName === "read" && !failure.unknownTool;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
       }
     } else if (
       !preservesFailure &&
       lastToolError &&
+      !(failedCronRead && fileCheckpoint) &&
       // A call to a missing tool did nothing and has no name a retry could reuse, so the
       // next successful executed call recovers it. A dispatch recovers by its catalog target;
       // one the catalog did not resolve has no target to retry, so any later dispatch
@@ -189,8 +207,7 @@ export function createToolTerminalObserver(
           : lastToolError.executionStarted &&
               !lastToolError.mutatingAction &&
               isReplaySafeToolCall(lastToolError.toolName, {})
-            ? executionStarted &&
-              !(trigger === "cron" && lastToolError.toolName === "read" && fileCheckpoint)
+            ? executionStarted
             : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
               normalizeLowercaseStringOrEmpty(observation.toolName))
     ) {

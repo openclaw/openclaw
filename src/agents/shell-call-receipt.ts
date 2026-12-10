@@ -29,22 +29,38 @@ export function markShellPollResult<T extends object>(
   session: ProcessSession,
   pollCallId: string,
 ): T {
-  const receipt = processReceipts.get(session);
-  if (receipt && hasObservedExit(session) && isShellCleanupCertain(session)) {
-    return bindShellResultObservation(result, { ...receipt, callId: pollCallId });
+  if (!isShellCleanupCertain(session)) {
+    return result;
   }
   if (
     session.exitReason === "overall-timeout" &&
     session.aggregated.trim() &&
-    isShellCleanupCertain(session) &&
     !isMutatingToolCall("exec", { command: session.command }) &&
     !getInternalToolResultProvenance(result)
   ) {
-    const partialRead = {};
-    partialReadPolls.set(partialRead, pollCallId);
-    return attachInternalToolResultProvenance(result, partialRead);
+    return markPartialReadPoll(result, pollCallId);
   }
-  return result;
+  const receipt = processReceipts.get(session);
+  return receipt && hasObservedExit(session)
+    ? bindShellResultObservation(result, { ...receipt, callId: pollCallId })
+    : result;
+}
+
+function markPartialReadPoll<T extends object>(result: T, callId: string): T {
+  const proof = {};
+  partialReadPolls.set(proof, callId);
+  return attachInternalToolResultProvenance(result, proof);
+}
+
+export function bindDispatchedPartialReadPoll<T extends object>(
+  dispatch: T,
+  parentCallId: string,
+  result: unknown,
+  toolCallId: string,
+): T {
+  return isPartialReadPoll(result, toolCallId)
+    ? markPartialReadPoll(dispatch, parentCallId)
+    : dispatch;
 }
 
 export function isPartialReadPoll(result: unknown, callId: string | undefined): boolean {
