@@ -307,6 +307,16 @@ function isAnthropic128kOutputModel(modelId: string): boolean {
   return isAnthropicExact1MClaude5Model(modelId) || supportsClaude1MContext({ id: modelId });
 }
 
+function isAnthropicMythosPreviewModel(modelId: string): boolean {
+  return /(?:^|-)claude-mythos-preview(?=$|[^a-z0-9])/.test(
+    resolveClaudeModelIdentity({ id: modelId }),
+  );
+}
+
+function supportsAnthropicNativeMaxEffort(modelId: string): boolean {
+  return supportsClaudeNativeMaxEffort({ id: modelId }) || isAnthropicMythosPreviewModel(modelId);
+}
+
 function hasConfiguredModelOverride(
   config: ProviderNormalizeResolvedModelContext["config"],
   provider: string,
@@ -333,7 +343,9 @@ function hasConfiguredModelOverride(
 }
 
 function matchesAnthropicModernModel(modelId: string): boolean {
-  return isReleasedAdaptiveClaudeGeneration({ id: modelId });
+  return (
+    isReleasedAdaptiveClaudeGeneration({ id: modelId }) || isAnthropicMythosPreviewModel(modelId)
+  );
 }
 
 function normalizeAnthropicResolvedModel(
@@ -374,8 +386,9 @@ function normalizeAnthropicResolvedModel(
   ) {
     patch.maxTokens = ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS;
   }
-  if (supportsClaudeNativeMaxEffort({ id: contractModelId })) {
+  if (supportsAnthropicNativeMaxEffort(contractModelId)) {
     const current = model.thinkingLevelMap;
+    const preview = isAnthropicMythosPreviewModel(contractModelId);
     const mandatory = requiresClaudeMandatoryAdaptiveThinking({ id: contractModelId });
     const remapsMinimal =
       mandatory ||
@@ -383,16 +396,20 @@ function normalizeAnthropicResolvedModel(
       resolveClaudeHaiku55ModelIdentity({ id: contractModelId }) !== undefined;
     if (
       current?.max === undefined ||
-      current?.xhigh === undefined ||
-      (remapsMinimal && current?.minimal === undefined)
+      (!preview &&
+        (current?.xhigh === undefined || (remapsMinimal && current?.minimal === undefined)))
     ) {
       patch.thinkingLevelMap = {
-        ...(remapsMinimal ? { minimal: "low" as const } : {}),
-        xhigh:
-          mandatory || supportsClaudeNativeXhighEffort({ id: contractModelId })
-            ? ("xhigh" as const)
-            : null,
-        max: "max" as const,
+        ...(preview
+          ? { max: "max" as const }
+          : {
+              ...(remapsMinimal ? { minimal: "low" as const } : {}),
+              xhigh:
+                mandatory || supportsClaudeNativeXhighEffort({ id: contractModelId })
+                  ? ("xhigh" as const)
+                  : null,
+              max: "max" as const,
+            }),
         ...current,
       };
     }
