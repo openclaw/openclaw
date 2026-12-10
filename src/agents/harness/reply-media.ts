@@ -22,6 +22,7 @@ export function bindHarnessReplyMedia(params: {
     messageProvider: attempt.messageChannel ?? attempt.messageProvider,
     accountId: attempt.agentAccountId,
     groupId: attempt.groupId ?? undefined,
+    chatType: attempt.chatType ?? undefined,
     groupChannel: attempt.groupChannel ?? undefined,
     groupSpace: attempt.groupSpace ?? undefined,
     requesterSenderId: attempt.senderId ?? undefined,
