@@ -141,12 +141,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   protected readonly refreshHistory = (options?: { replaceSession?: boolean }) => {
     const state = this.state;
     if (!state) {
-      return;
+      return undefined;
     }
     const catalogKey = parseCatalogSessionKey(state.sessionKey);
     if (catalogKey) {
       void this.loadCatalogSession(catalogKey, false);
-      return;
+      return undefined;
     }
     if (options?.replaceSession || !state.chatRunId) {
       resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
@@ -157,12 +157,14 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     const historyLoad = getChatHistoryLoadState(state);
     const startup = historyLoad.phase === "failed" && historyLoad.startup;
+    const historyRead = loadChatHistory(state, { startup, supersedeInFlight: true });
     void refreshPageChat(state, {
-      historyLoad: loadChatHistory(state, { startup, supersedeInFlight: true }),
+      historyLoad: historyRead,
       awaitHistory: true,
       scheduleScroll: false,
       startup,
     });
+    return historyRead;
   };
 
   protected hasOlderMessages(): boolean {

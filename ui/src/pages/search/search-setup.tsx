@@ -16,6 +16,7 @@ import { SettingsDisclosure } from "../../components/solid/settings-disclosure.t
 import { LearnMoreLink, SettingsRow, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
+import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
 import type { ConfigSecretFields } from "../../lib/config/config-secret-fields.ts";
 import {
   currentConfigObject,
@@ -32,7 +33,11 @@ type SearchSettingsProps = {
   state: () => Readonly<RuntimeConfigState>;
   canEdit: () => boolean;
   busy: () => boolean;
-  commit: (path: Array<string | number>, value: unknown) => Promise<boolean>;
+  commit: (
+    path: Array<string | number>,
+    value: unknown,
+    reportFailure?: ConfigFieldFailureReporter,
+  ) => Promise<boolean>;
   secretFields: ConfigSecretFields;
 };
 
@@ -90,6 +95,15 @@ function SearchConfigField(props: { field: ConfigLeafField; nested?: boolean }) 
       control={<ConfigNode params={params()} />}
     />
   );
+}
+
+function searchCredentialFeedback(report: ConfigFieldFailureReporter): ConfigFieldFailureReporter {
+  return (reason) => {
+    if (reason !== "unconfirmed") {
+      report(reason);
+    }
+    return false;
+  };
 }
 
 export function SearchSetup(
@@ -160,11 +174,13 @@ export function SearchSetup(
                   gateway: props.gateway,
                   canInspect: props.canEdit(),
                   getPresentationLifetime: () => props.getPresentationLifetime(),
-                  get saveError() {
-                    return props.state().lastError;
-                  },
-                  onCommit: props.commit,
-                  onDiscard: () => props.context.runtimeConfig.discardFormValue(descriptor().path),
+                  onCommit: (path, value, report) =>
+                    props.commit(path, value, searchCredentialFeedback(report)),
+                  onDiscard: (report) =>
+                    props.context.runtimeConfig.discardFormValue(
+                      descriptor().path,
+                      searchCredentialFeedback(report),
+                    ),
                 }}
               />
             }
@@ -255,8 +271,8 @@ export function SearchProviderRow(
           secretFields={props.secretFields}
           canEdit={props.canEdit}
           busy={props.busy}
-          commit={(path, value) =>
-            props.open ? props.commit(path, value) : Promise.resolve(false)
+          commit={(path, value, reportFailure) =>
+            props.open ? props.commit(path, value, reportFailure) : Promise.resolve(false)
           }
         />
       </Show>

@@ -637,7 +637,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       loading: devices.nodesLoading,
       initialInventoryReady: routeDataInitialized,
       inventoryRead,
-      inventoryScope: inventoryScope(),
+      inventoryScope: devices,
       onReloadInventory: () => {
         refreshNodeInventory();
         if (canManagePairing) {

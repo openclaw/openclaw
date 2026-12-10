@@ -416,7 +416,8 @@ export function createWebOnMessageHandler(params: {
           ...msg,
           payload: {
             ...msg.payload,
-            body: mentionText ?? msg.payload.commandBody ?? msg.payload.body,
+            body:
+              mentionText ?? msg.group?.mentionText ?? msg.payload.commandBody ?? msg.payload.body,
           },
         };
         let commandBody = mentionMsg.payload.body;

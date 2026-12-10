@@ -16,8 +16,10 @@ suite.define(() => {
 
       const toggle = (await page.locator(".topbar-nav-toggle").boundingBox())!;
 
-      // The page keeps its description and its heading for assistive tech.
-      await page.locator("main.content .page-subtitle").waitFor();
+      await page
+        .locator("main.content")
+        .getByRole("heading", { level: 1, name: "Sessions", exact: true })
+        .waitFor();
 
       // Content scrolls beneath the header, and taps on the fade reach the page.
       const content = page.locator("main.content");

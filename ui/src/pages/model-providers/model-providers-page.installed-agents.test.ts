@@ -482,7 +482,7 @@ it("signs an app's own CLI in from its row through the setup dialog", async () =
   }
 });
 
-it("asks to update an app's own CLI that cannot list models, without a sign-in hint", async () => {
+it("offers an optional app update and a separate refresh when models are unavailable", async () => {
   const { context, request } = createAgentsHarness(async () => ({
     agents: [
       agent("antigravity", "Google Antigravity", {
@@ -501,7 +501,7 @@ it("asks to update an app's own CLI that cannot list models, without a sign-in h
   await waitForProviders(page);
   await waitForSolid(() => {
     expect(agentRow(page, "antigravity")?.textContent).toContain(
-      "Google Antigravity could not list models. Update it with /opt/agy/agy update",
+      "OpenClaw couldn’t list models for Google Antigravity. Use the refresh button beside Installed agents to check again. Optional app update: run /opt/agy/agy update in a terminal on the computer running OpenClaw.",
     );
     expect(agentRow(page, "antigravity")?.textContent).not.toMatch(/sign.in/i);
   });

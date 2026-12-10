@@ -239,6 +239,8 @@ editors, Memory Import selections, Activity history, Dreaming results, approval
 queues, and open board and portal documents in memory. A transport interruption
 does not reset those page-local drafts. The connection indicator at the bottom
 left shows the connection state; retained data may be out of date until reconnect.
+When the connection is healthy, hovering over the avatar does not repeat the green
+dot's status. Screen readers still announce the connection state with the avatar.
 While automatic reconnection is running, the indicator shows **Reconnecting…**
 with the sidebar's standard spinner and without a Retry button. **Retry** remains available when automatic recovery stops.
 A required page refresh keeps its separate refresh action.
@@ -436,6 +438,8 @@ Closed Terminal, Browser, and Desktop panels initialize when you open them rathe
 
 Minimizing and reopening the Dashboard side panel preserves loaded MCP Apps and their unsaved in-app input while the app lease remains valid.
 
+When the conversation moves into a side panel narrower than 768 px, its messages drop the avatar column and fill the panel, as they do in a narrow window.
+
 MCP Apps and Canvas previews also retain their loaded frames through a connection
 blip to the same Gateway. Gateway-backed actions pause until reconnection; they
 are not queued for replay. MCP discovery keeps its last results while offline.
@@ -550,7 +554,10 @@ failed-run diagnostics without adding a retry notice to an already successful
 conversation. When a background subagent result could not be delivered, it
 appears under **Couldn’t deliver subagent result** (or **Couldn’t deliver subagent results**). Expand
 the entry to read it. If the reply itself was waiting for that subagent and
-could not finish, its failure notice stays in the conversation.
+could not finish, its failure notice stays in the conversation. Other text-only notices
+the Gateway posts into a conversation, such as a task result that could not
+reach the chat or a model that was reverted after a failure, appear as
+**System** rows.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected
@@ -824,7 +831,7 @@ refresh is pending or fails.
 To discover official Templates, open the agent switcher from the avatar at the top
 of the left rail, choose **New agent**, then select **Browse templates**
 next to the dialog’s Close button. You can also open
-**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
+**ClawHub → Templates** (find **ClawHub** in **Pages** if it is not pinned)
 or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
 `gateway.controlUi.experimental.templates: false` hides the Templates entries and
