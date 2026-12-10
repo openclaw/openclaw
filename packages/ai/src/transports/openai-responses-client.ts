@@ -165,7 +165,11 @@ function observeResponsesRequest(params: {
 
 function observeResponsesRejection(
   id: string,
-  reason: "previous_response_id" | "service_tier" = "previous_response_id",
+  reason:
+    | "previous_response_id"
+    | "service_tier"
+    | "reasoning-stripped"
+    | "items-reanchored" = "previous_response_id",
 ): void {
   if (responsesObservationChannel.hasSubscribers) {
     responsesObservationChannel.publish(Object.freeze({ kind: "rejected", id, reason }));
@@ -457,13 +461,27 @@ function createResponsesTransportExecutor(config: {
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
+          let observedVariant: ResponsesStreamParams["initialAttemptKind"];
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,
             request: initialRequest,
             requestOptions,
             model,
             encodeBody,
-            observePrompt,
+            observePrompt: hasResponsesObservers()
+              ? (request, metadata) => {
+                  if (
+                    observationId &&
+                    observedVariant !== metadata.payloadVariant &&
+                    (metadata.payloadVariant === "reasoning-stripped" ||
+                      metadata.payloadVariant === "items-reanchored")
+                  ) {
+                    observeResponsesRejection(observationId, metadata.payloadVariant);
+                  }
+                  observedVariant = metadata.payloadVariant;
+                  observePrompt?.(request, metadata);
+                }
+              : observePrompt,
             initialAttemptKind,
             buildFullHistoryRequest: () => {
               if (observationId) {

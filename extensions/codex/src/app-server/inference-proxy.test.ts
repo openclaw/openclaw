@@ -1,6 +1,8 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
+import fs from "node:fs/promises";
 import { Agent, createServer, request, type IncomingHttpHeaders } from "node:http";
 import nodePath from "node:path";
 import { buffer as readBody } from "node:stream/consumers";
@@ -891,7 +893,17 @@ const nativeTerminal = JSON.stringify({
   },
 });
 
-it.each(["previous-response", "unknown-500", "images", "guardian", "streamed-history"])(
+const nativeEvidenceCases = [
+  "previous-response",
+  "unknown-500",
+  "images",
+  "guardian",
+  "streamed-history",
+  "excluded-error",
+  "late-rejection",
+  "query",
+] as const;
+it.each(nativeEvidenceCases)(
   "captures final native evidence without changing transport settlement: %s",
   async (kind) => {
     const observer = channel("openclaw.provider.responses");
@@ -904,7 +916,7 @@ it.each(["previous-response", "unknown-500", "images", "guardian", "streamed-his
     observer.subscribe(receive);
     cleanups.push(() => observer.unsubscribe(receive));
     const { proxy, body, registration } = await fixture();
-    if (kind === "streamed-history") {
+    if (["streamed-history", "excluded-error", "late-rejection"].includes(kind)) {
       const dirs = createTempDirHarness();
       const dir = await dirs.makeTempDir("native-stream-history-");
       const recorder: { startQaCacheObserver: (file: string) => () => void } = await import(
@@ -913,50 +925,124 @@ it.each(["previous-response", "unknown-500", "images", "guardian", "streamed-his
       const file = nodePath.join(dir, "wire.jsonl");
       const stop = recorder.startQaCacheObserver(file);
       cleanups.push(() => dirs.cleanup(), stop);
-      observer.publish({ kind: "binding", id: registration.generation, sessionId: "session" });
       const item = {
-        type: "reasoning",
         id: "reasoning",
+        type: "reasoning",
         encrypted_content: "retained-ciphertext",
         summary: [],
       };
+      const replay =
+        kind === "streamed-history"
+          ? {
+              type: item.type,
+              id: item.id,
+              summary: item.summary,
+              encrypted_content: item.encrypted_content,
+            }
+          : item;
       let calls = 0;
       transport.fetch.mockImplementation(async (args) => {
         args.beforeRequest();
         calls++;
         const terminal = JSON.parse(nativeTerminal);
-        terminal.response.id = "native-" + calls;
+        terminal.response.id =
+          kind === "excluded-error" && calls === 1 ? "excluded" : "native-" + calls;
         delete terminal.response.output;
         const frames =
-          calls <= 2
-            ? [{ type: "response.output_item.done", output_index: 0, item }, terminal]
-            : [terminal];
+          kind === "late-rejection" && [3, 5].includes(calls)
+            ? [
+                ...(calls === 5
+                  ? [{ type: "response.output_text.delta", delta: "paid output" }]
+                  : []),
+                { type: "error", status: 400, error: { code: "previous_response_not_found" } },
+              ]
+            : kind !== "streamed-history" || calls <= 3
+              ? [{ type: "response.output_item.done", output_index: 0, item }, terminal]
+              : [terminal];
         const bytes = frames.map((event) => "data: " + JSON.stringify(event) + "\n\n").join("");
-        return { response: new Response(bytes), release: async () => {} };
+        return {
+          response: new Response(bytes, {
+            status: kind === "excluded-error" && calls === 1 ? 500 : 200,
+          }),
+          release: async () => {},
+        };
       });
-      const sendHistory = (input: unknown[]) =>
-        post(proxy.baseUrl + "/responses", { ...body, model: "fixture-model", input });
-      for (const input of [[], [item]]) {
+      const sendHistory = (input: unknown[], extra = {}) =>
+        post(proxy.baseUrl + "/responses", { ...body, model: "fixture-model", input, ...extra });
+      if (kind === "excluded-error") {
+        const child = {
+          ...body,
+          model: "fixture-model",
+          client_metadata: {
+            thread_id: "child",
+            "x-codex-turn-metadata": JSON.stringify({
+              thread_id: "child",
+              parent_thread_id: "root",
+              request_kind: "turn",
+            }),
+          },
+        };
+        expect((await post(proxy.baseUrl + "/responses", child)).status).toBe(500);
+        await upstreamFixture("malformed child response");
+        const socket = connect(proxy);
+        await once(socket, "open");
+        const response = once(socket, "message");
+        socket.send(JSON.stringify({ ...child, type: "response.create" }));
+        expect(String((await response)[0])).toBe("malformed child response");
+        const closed = once(socket, "close");
+        socket.close();
+        await closed;
+      }
+      for (const input of [[], [replay]]) {
         expect((await sendHistory(input)).status).toBe(200);
       }
-      const proof = () =>
+      const proof = (billed = 2) =>
         captureQaCacheContinuity({
           evidencePath: file,
           runtime: "codex",
           sessionIds: ["session"],
           expectedUsage: {
-            inputTokens: 20,
-            outputTokens: 10,
-            totalTokens: 210,
-            cacheRead: 180,
+            inputTokens: billed * 10,
+            outputTokens: billed * 5,
+            totalTokens: billed * 105,
+            cacheRead: billed * 90,
             cacheWrite: 0,
           },
         });
+      expect(await proof()).toMatchObject({ evidenceComplete: false });
+      observer.publish({ kind: "binding", id: registration.generation, sessionId: "session" });
       expect(await proof()).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
-      expect((await sendHistory([item, item])).status).toBe(200);
-      expect(await proof()).toMatchObject({
+      if (kind === "late-rejection") {
+        await sendHistory([], { previous_response_id: "native-2" });
+        expect(await proof()).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
+        await sendHistory([replay, replay]);
+        expect(await proof(3)).toEqual({ comparisons: 2, evidenceComplete: true, failures: [] });
+        await sendHistory([], { previous_response_id: "native-4" });
+      } else if (kind === "excluded-error") {
+        expect((await sendHistory([], { previous_response_id: "excluded" })).status).toBe(200);
+      } else {
+        const evidence = await fs.readFile(file, "utf8");
+        expect(evidence).not.toContain(registration.generation);
+        for (const value of [item, replay]) {
+          expect(evidence).toContain(
+            createHash("sha256").update(JSON.stringify(value)).digest("hex"),
+          );
+        }
+        const changed = { ...replay, encrypted_content: "changed-reasoning" };
+        expect((await sendHistory([replay, changed])).status).toBe(200);
+        expect(await proof(3)).toMatchObject({
+          evidenceComplete: true,
+          failures: ["Previous provider history was rewritten."],
+        });
+        expect((await sendHistory([replay, changed, replay])).status).toBe(200);
+      }
+      expect(await proof(3)).toMatchObject({
         evidenceComplete: false,
-        failures: ["Provider request or receipt observation was incomplete."],
+        failures: [
+          kind === "late-rejection"
+            ? "Missing provider request or terminal receipt for selected sessions."
+            : "Provider request or receipt observation was incomplete.",
+        ],
       });
       return;
     }
@@ -968,125 +1054,80 @@ it.each(["previous-response", "unknown-500", "images", "guardian", "streamed-his
             error: { code: "previous_response_not_found" },
           })
         : nativeTerminal;
-    let forwarded: unknown;
-    if (kind === "previous-response" || kind === "guardian") {
-      const sent = await upstreamFixture(reply);
-      for (const path of kind === "guardian"
+    const modes =
+      kind === "query"
+        ? ["http", "ws"]
+        : [kind === "previous-response" || kind === "guardian" ? "ws" : "http"];
+    const queries = [
+      "?route=private-one&credential=synthetic",
+      "?route=private-one&credential=synthetic",
+      "?route=private-two&credential=synthetic",
+    ];
+    const paths =
+      kind === "guardian"
         ? ["/guardian", "/guardian-classifier"]
-        : ["/responses"]) {
-        const socket = connect(proxy, path);
-        await once(socket, "open");
-        const received = once(socket, "message");
-        socket.send(JSON.stringify({ ...body, type: "response.create" }));
-        expect(String((await received)[0])).toBe(reply);
+        : kind === "query"
+          ? queries.map((query) => "/responses" + query)
+          : [kind === "images" ? "/images/generations" : "/responses"];
+    const upstream = modes.includes("ws") ? await upstreamFixture(reply) : [];
+    const forwarded: unknown[] = [],
+      targets: string[] = [];
+    transport.fetch.mockImplementation(async (args) => {
+      args.beforeRequest();
+      forwarded.push(JSON.parse(zstdDecompressSync(await readBody(args.init.body)).toString()));
+      targets.push(String(args.url));
+      return {
+        response: new Response(reply, { status: kind === "unknown-500" ? 500 : 200 }),
+        release: async () => {},
+      };
+    });
+    for (const mode of modes) {
+      for (const path of paths) {
+        if (mode === "http") {
+          const response = await post(
+            proxy.baseUrl + path,
+            zstdCompressSync(JSON.stringify(body)),
+            { "content-encoding": "zstd", authorization: "Bearer native-secret" },
+          );
+          expect(await response.text()).toBe(reply);
+        } else {
+          const socket = connect(proxy, path);
+          await once(socket, "open");
+          const received = once(socket, "message");
+          socket.send(JSON.stringify({ ...body, type: "response.create" }));
+          expect(String((await received)[0])).toBe(reply);
+        }
       }
-      forwarded = sent[0];
-    } else {
-      transport.fetch.mockImplementation(async (args) => {
-        args.beforeRequest();
-        const bytes = await readBody(args.init.body);
-        forwarded = JSON.parse(zstdDecompressSync(bytes).toString());
-        return {
-          response: new Response(reply, {
-            status: kind === "unknown-500" ? 500 : 200,
-          }),
-          release: async () => {},
-        };
-      });
-      const response = await post(
-        proxy.baseUrl + (kind === "images" ? "/images/generations" : "/responses"),
-        zstdCompressSync(JSON.stringify(body)),
-        { "content-encoding": "zstd", authorization: "Bearer native-secret" },
-      );
-      expect(await response.text()).toBe(reply);
     }
-    if (kind === "images" || kind.startsWith("guardian")) {
+    if (kind === "images" || kind === "guardian") {
       expect(events).toEqual([]);
       return;
     }
-    const observedRequest = events.find((event) => event.kind === "request");
-    expect(JSON.parse(String(observedRequest?.body))).toEqual(forwarded);
-    expect(observedRequest).toMatchObject({ runtime: "codex", generation: expect.any(String) });
-    expect(JSON.stringify(events)).not.toContain("native-secret");
-    expect(events.some((event) => event.kind === "rejected")).toBe(false);
-    expect(events.some((event) => event.kind === "error")).toBe(kind === "unknown-500");
-    if (kind === "previous-response") {
-      expect(events).toContainEqual({ kind: "response", id: observedRequest?.id, body: reply });
+    const requests = events.filter((e) => e.kind === "request");
+    expect(requests.map((e) => JSON.parse(String(e.body)))).toEqual([...forwarded, ...upstream]);
+    for (const [index, event] of requests.entries()) {
+      expect(event).toMatchObject({ runtime: "codex", generation: expect.any(String) });
+      const output = events.filter((e) => e.id === event.id);
+      expect(
+        index < forwarded.length
+          ? output
+              .filter((e) => e.kind === "response-chunk")
+              .map((e) => e.chunk)
+              .join("")
+          : output.find((e) => e.kind === "response")?.body,
+      ).toBe(reply);
+    }
+    expect(events.some((e) => e.kind === "rejected")).toBe(false);
+    expect(events.some((e) => e.kind === "error")).toBe(kind === "unknown-500");
+    expect(JSON.stringify(events)).not.toMatch(/private-one|private-two|credential|native-secret/);
+    if (kind === "query") {
+      expect(targets.map((url) => new URL(url).search)).toEqual(queries);
+      expect(transport.dials.map((url) => new URL(url).search)).toEqual(queries);
+      for (const offset of [0, 3]) {
+        expect(requests[offset]?.affinity).toBe(requests[offset + 1]?.affinity);
+        expect(requests[offset + 1]?.affinity).not.toBe(requests[offset + 2]?.affinity);
+      }
+      expect(requests[0]?.affinity).toBe(requests[3]?.affinity);
     }
   },
 );
-
-it("fingerprints actual native query targets without exposing values", async () => {
-  const events: Array<Record<string, unknown>> = [];
-  const observer = channel("openclaw.provider.responses");
-  const receive = (value: unknown) => {
-    if (isJsonObject(value)) {
-      events.push(value);
-    }
-  };
-  observer.subscribe(receive);
-  cleanups.push(() => observer.unsubscribe(receive));
-  const { proxy, body } = await fixture();
-  const reply = nativeTerminal;
-  const upstream = await upstreamFixture(reply);
-  const forwarded: unknown[] = [];
-  const targets: string[] = [];
-  transport.fetch.mockImplementation(async (args) => {
-    args.beforeRequest();
-    forwarded.push(JSON.parse(zstdDecompressSync(await readBody(args.init.body)).toString()));
-    targets.push(String(args.url));
-    return { response: new Response(reply), release: async () => {} };
-  });
-  const queries = [
-    "?route=private-one&credential=synthetic",
-    "?route=private-one&credential=synthetic",
-    "?route=private-two&credential=synthetic",
-  ];
-  for (const mode of ["http", "websocket"]) {
-    for (const query of queries) {
-      if (mode === "http") {
-        expect(
-          await (
-            await post(
-              proxy.baseUrl + "/responses" + query,
-              zstdCompressSync(JSON.stringify(body)),
-              { "content-encoding": "zstd", authorization: "Bearer native-secret" },
-            )
-          ).text(),
-        ).toBe(reply);
-      } else {
-        const socket = connect(proxy, "/responses" + query);
-        await once(socket, "open");
-        const response = once(socket, "message");
-        socket.send(JSON.stringify({ ...body, type: "response.create" }));
-        expect(String((await response)[0])).toBe(reply);
-      }
-    }
-  }
-  expect(targets.map((url) => new URL(url).search)).toEqual(queries);
-  expect(transport.dials.map((url) => new URL(url).search)).toEqual(queries);
-  const requests = events.filter((event) => event.kind === "request");
-  expect(requests).toHaveLength(6);
-  expect(requests.map((event) => JSON.parse(String(event.body)))).toEqual([
-    ...forwarded,
-    ...upstream,
-  ]);
-  for (const [index, event] of requests.entries()) {
-    expect(event).toMatchObject({ runtime: "codex", generation: expect.any(String) });
-    const output = events.filter((entry) => entry.id === event.id);
-    expect(
-      index < 3
-        ? output
-            .filter((entry) => entry.kind === "response-chunk")
-            .map((entry) => entry.chunk)
-            .join("")
-        : output.find((entry) => entry.kind === "response")?.body,
-    ).toBe(reply);
-  }
-  for (const offset of [0, 3]) {
-    expect(requests[offset]?.affinity).toBe(requests[offset + 1]?.affinity);
-    expect(requests[offset + 1]?.affinity).not.toBe(requests[offset + 2]?.affinity);
-  }
-  expect(requests[0]?.affinity).toBe(requests[3]?.affinity);
-  expect(JSON.stringify(events)).not.toMatch(/private-one|private-two|credential|native-secret/);
-});

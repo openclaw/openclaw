@@ -125,6 +125,9 @@ Mock estimates remain available offline.
 
 The live command uses the report’s `pass` verdict: final Responses prefix,
 affinity, and prior-history continuity, plus measured post-warm cache losses.
+The affinity check covers the requested endpoint, including its query string,
+not the final destination after redirects. Measured post-warm cache loss is
+checked separately.
 The lane observes embedded SSE and native HTTP/WebSocket requests. New sessions,
 models, and explicit compaction checkpoints start new lineages. Missing or
 unreconciled request/usage evidence always fails, including for excluded checks;

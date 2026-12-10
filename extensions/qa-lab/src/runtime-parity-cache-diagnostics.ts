@@ -22,6 +22,7 @@ export const qaCacheObservationSchema = z.discriminatedUnion("kind", [
     id: hash,
     sessionId: hash.optional(),
     generation: hash.optional(),
+    parentContextExcluded: z.literal(true).optional(),
     runtime: z.enum(["openclaw", "codex"]),
     model: z.string().optional(),
     parameters: z.record(z.string(), hash),
@@ -51,13 +52,20 @@ export const qaCacheObservationSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("replay"),
     id: hash,
+    objectOrderOnly: z.literal(true).optional(),
     replayOutput: z.array(hash),
     replayInput: z.array(hash).optional(),
   }),
   z.object({
     kind: z.literal("rejected"),
     id: hash,
-    reason: z.enum(["http_401", "previous_response_id", "service_tier"]),
+    reason: z.enum([
+      "http_401",
+      "previous_response_id",
+      "service_tier",
+      "reasoning-stripped",
+      "items-reanchored",
+    ]),
   }),
   z.object({ kind: z.literal("error"), id: hash.optional(), reason: z.string() }),
 ]);
@@ -93,6 +101,16 @@ const CACHE_PARAMETERS = [
   "prompt_cache_retention",
   "context_management",
 ];
+
+function orderedNativeItem(value) {
+  if (Array.isArray(value)) return value.map(orderedNativeItem);
+  const object = asOptionalRecord(value);
+  return object ? Object.fromEntries(Object.keys(object).sort().map((key) => [key, orderedNativeItem(object[key])])) : value;
+}
+
+function nativeItemHash(value) {
+  return cacheEvidenceHash(orderedNativeItem(value));
+}
 
 function count(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -184,6 +202,9 @@ export function startQaCacheObserver(file) {
           }
         : {}),
     });
+    if (attempt?.nativeInput) {
+      record({ kind: "replay", id, objectOrderOnly: true, replayInput: attempt.nativeInput, replayOutput: outputItems.map(nativeItemHash) });
+    }
   };
   const receive = (value) => {
     let id;
@@ -208,11 +229,12 @@ export function startQaCacheObserver(file) {
           throw new Error("missing request input");
         }
         const input = Array.isArray(body.input) ? body.input : [];
-        attempts.set(id, { continued: typeof body.previous_response_id === "string", outputObserved: false });
+        attempts.set(id, { continued: typeof body.previous_response_id === "string", outputObserved: false, nativeInput: event.runtime === "codex" ? input.map(nativeItemHash) : undefined });
         record({
           kind: "request",
           id,
           runtime: event.runtime,
+          ...(event.runtime === "codex" && event.parentContextExcluded === true ? { parentContextExcluded: true } : {}),
           ...(typeof event.generation === "string" ? { generation: cacheEvidenceHash(event.generation) } : {}),
           ...(typeof event.sessionId === "string"
             ? { sessionId: cacheEvidenceHash(event.sessionId) }
@@ -242,7 +264,7 @@ export function startQaCacheObserver(file) {
         record({ kind: "replay", id, replayOutput: output.map(cacheEvidenceHash), ...(input ? { replayInput: input.map(cacheEvidenceHash) } : {}) });
       } else if (
         event.kind === "rejected" &&
-        (event.status === 401 || event.reason === "previous_response_id" || event.reason === "service_tier")
+        (event.status === 401 || event.reason === "previous_response_id" || event.reason === "service_tier" || event.reason === "reasoning-stripped" || event.reason === "items-reanchored")
       ) {
         rejected.add(id);
         record({
@@ -385,7 +407,9 @@ export function buildQaCacheContinuity(params: {
         if (
           request &&
           !required.has(request.id) &&
-          (request.runtime !== params.runtime || sessionFor(request) !== undefined)
+          (request.runtime !== params.runtime ||
+            sessionFor(request) !== undefined ||
+            (request.runtime === "codex" && request.parentContextExcluded === true))
         ) {
           continue;
         }
@@ -434,18 +458,32 @@ export function buildQaCacheContinuity(params: {
           pending.set(entry.id, null);
           continue;
         }
-        const request = previous
+        const projection = projections.get(entry.id);
+        const nativeInput =
+          entry.runtime === "codex" && projection?.objectOrderOnly
+            ? projection.replayInput
+            : undefined;
+        const comparedEntry = nativeInput
           ? {
               ...entry,
+              input: nativeInput,
+              compaction: entry.compaction.map(
+                (item) => nativeInput[entry.input.indexOf(item)] ?? item,
+              ),
+            }
+          : entry;
+        const request = previous
+          ? {
+              ...comparedEntry,
               model: entry.model ?? previous.request.model,
-              input: [...previous.request.input, ...previous.output, ...entry.input],
+              input: [...previous.request.input, ...previous.output, ...comparedEntry.input],
               compaction: [
                 ...previous.request.compaction,
                 ...previous.outputCompaction,
-                ...entry.compaction,
+                ...comparedEntry.compaction,
               ],
             }
-          : entry;
+          : comparedEntry;
         const changedParameter = (before: QaCacheRequest) =>
           Object.keys({ ...before.parameters, ...request.parameters }).find(
             (key) => before.parameters[key] !== request.parameters[key],
@@ -528,13 +566,16 @@ export function buildQaCacheContinuity(params: {
           checkpoints,
           output: [],
           outputCompaction: [],
-          replayInput: previous
-            ? (projectedInput ?? [
-                ...previous.replayInput,
-                ...previous.replayOutput,
-                ...entry.input,
-              ])
-            : entry.input,
+          replayInput:
+            entry.runtime === "codex"
+              ? request.input
+              : previous
+                ? (projectedInput ?? [
+                    ...previous.replayInput,
+                    ...previous.replayOutput,
+                    ...entry.input,
+                  ])
+                : entry.input,
           replayOutput: [],
           tracked,
           warmRead:
@@ -558,12 +599,18 @@ export function buildQaCacheContinuity(params: {
       if (!attempt) {
         continue;
       }
-      attempt.output = entry.output;
-      attempt.outputCompaction = entry.compaction ?? [];
+      const projection = projections.get(entry.id);
+      attempt.output =
+        attempt.request.runtime === "codex" && projection?.objectOrderOnly
+          ? projection.replayOutput
+          : entry.output;
+      attempt.outputCompaction = (entry.compaction ?? []).map(
+        (item) => attempt.output[entry.output.indexOf(item)] ?? item,
+      );
       attempt.replayOutput =
         attempt.request.runtime === "openclaw"
           ? (projections.get(entry.id)?.replayOutput ?? entry.output)
-          : entry.output;
+          : attempt.output;
       const usage = entry.usage;
       if (attempt.request.warmup && (entry.status !== "completed" || !usage)) {
         continue;

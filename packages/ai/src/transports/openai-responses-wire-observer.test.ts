@@ -2,7 +2,7 @@ import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
-import type { Context } from "@openclaw/llm-core";
+import type { Context, SimpleStreamOptions } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -14,6 +14,7 @@ import {
   type QaCacheObservation,
 } from "../../../../extensions/qa-lab/test-api.js";
 import { prepareOpenAISdkSseResponse } from "../../../../src/agents/provider-transport-sse.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
@@ -22,6 +23,7 @@ import {
   createAzureOpenAIResponsesTransportStreamFn,
   createOpenAIResponsesTransportStreamFn,
 } from "./openai-responses-client.js";
+import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
 import * as fixtures from "./openai-responses-prompt-observer.test-support.js";
 import { normalizeOpenAIResponsesFunctionCallId } from "./openai-responses-tool-call-id-shape.js";
 
@@ -40,6 +42,7 @@ const usage = {
   total_tokens: 105,
   input_tokens_details: { cached_tokens: 90 },
 };
+const completeEvidence = { evidenceComplete: true, failures: [] };
 let stopRecording: (() => void) | undefined;
 
 afterEach(async () => {
@@ -100,7 +103,7 @@ const score = (observations: QaCacheObservation[], billed: number, runtime = "op
 
 async function invoke(
   context: Context,
-  options: Parameters<ReturnType<typeof createOpenAIResponsesTransportStreamFn>>[2] = {},
+  options: SimpleStreamOptions & Pick<OpenAIResponsesOptions, "replayResponsesItemIds"> = {},
   model = fixtures.createModel<"openai-responses" | "azure-openai-responses">(),
 ) {
   const prepared = {
@@ -238,14 +241,11 @@ it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
       );
     }
     expect(events.find((e) => e.kind === "response")?.body).toBe(JSON.stringify(terminal));
-    const projection = events.find((e) => e.kind === "replay");
-    if (typeof projection?.body !== "string") {
-      throw new Error("Missing replay");
-    }
+    const projection = JSON.parse(String(events.find((e) => e.kind === "replay")?.body));
     expect(JSON.stringify(events)).not.toContain("observer-secret");
     if (mode === "partial-error") {
       expect(first.stopReason).toBe("error");
-      expect(JSON.parse(projection.body)).toEqual([]);
+      expect(projection).toEqual([]);
       expect(c.sent).toHaveLength(1);
       expect(onPayload).toHaveBeenCalledTimes(1);
       return;
@@ -263,14 +263,7 @@ it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
     }
     context.messages.push(
       { ...first, content: [replay] },
-      {
-        role: "toolResult",
-        toolCallId: replay.id,
-        toolName: "gateway",
-        content: [{ type: "text", text: "done" }],
-        isError: false,
-        timestamp: 2,
-      },
+      makeTextToolResult(replay.id, "gateway", "done", false, 2),
     );
     const second = await invoke(context, options, model);
     if (mode === "unknown") {
@@ -281,12 +274,12 @@ it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
       expect(events.filter((e) => e.kind === "response")).toHaveLength(1);
       expect(score(await c.read(), 1).evidenceComplete).toBe(false);
     } else if (mode === "incomplete") {
-      expect(JSON.parse(projection.body)).toEqual([
+      expect(projection).toEqual([
         { type: "function_call", call_id: "call", name: "gateway", arguments: "{}" },
       ]);
       expect(c.sent[1]).not.toHaveProperty("previous_response_id");
       const captured = await c.read();
-      expect(score(captured, 2)).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
+      expect(score(captured, 2)).toEqual({ ...completeEvidence, comparisons: 1 });
       const native = captured.map((e) =>
         e.kind === "request" ? Object.assign({}, e, { runtime: "codex" as const }) : e,
       );
@@ -298,26 +291,23 @@ it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
         previous_response_id: "r1",
         input: [{ type: "function_call_output", call_id: call.call_id, output: "prepared result" }],
       });
-      context.messages.push(second, fixtures.userMessage("next", 3));
-      const third = await invoke(context, options, model);
-      context.messages.push(third, fixtures.userMessage("last", 4));
-      const fourth = await invoke(context, options, model);
-      context.messages.push(fourth, fixtures.userMessage("rewrite control", 5));
-      expect(c.sent).toHaveLength(6);
+      let result = second;
+      for (let turn = 3; turn <= 6; turn++) {
+        context.messages.push(result, fixtures.userMessage("turn " + turn, turn));
+        rewrite = turn === 6;
+        result = await invoke(context, options, model);
+        if (!rewrite) {
+          expect(score(await c.read(), turn)).toEqual({
+            ...completeEvidence,
+            comparisons: turn - 1,
+          });
+        }
+      }
+      expect(c.sent).toHaveLength(8);
       for (const rejected of [1, 4]) {
         expect(c.sent[rejected]).toHaveProperty("previous_response_id");
         expect(c.sent[rejected + 1]).not.toHaveProperty("previous_response_id");
       }
-      expect(score(await c.read(), 4)).toEqual({
-        comparisons: 3,
-        evidenceComplete: true,
-        failures: [],
-      });
-      const fifth = await invoke(context, options, model);
-      expect(score(await c.read(), 5).failures).toEqual([]);
-      context.messages.push(fifth, fixtures.userMessage("rewrite now", 6));
-      rewrite = true;
-      await invoke(context, options, model);
       const input = c.sent.at(-1)?.input;
       expect(
         Array.isArray(input) &&
@@ -334,51 +324,57 @@ it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
   },
 );
 
-it("settles supported unary Responses through the guarded stream adapter", async () => {
+it("settles unary Responses without counting omitted hosted output as reusable history", async () => {
   const body = {
     object: "response",
-    id: "unary",
+    id: "unary1",
     status: "completed",
-    output: [fixtures.outputMessage("answer")],
+    output: [{ type: "web_search_call", id: "search", status: "completed" }],
     usage,
   };
-  const c = await capture(() =>
-    prepareOpenAISdkSseResponse(Response.json(body), { sanitize: true, synthesizeJsonAsSse: true }),
+  const c = await capture((n) =>
+    prepareOpenAISdkSseResponse(
+      Response.json(n === 1 ? body : { ...body, id: "unary2", output: [] }),
+      { sanitize: true, synthesizeJsonAsSse: true },
+    ),
   );
-  const result = await invoke(fixtures.createContext("stable"));
+  const result = await invoke({ messages: [] });
   expect(result.stopReason).toBe("stop");
   expect(result.usage).toMatchObject({ input: 10, output: 5, cacheRead: 90, totalTokens: 105 });
   expect(events.find((e) => e.kind === "response")?.body).toBe(JSON.stringify(body));
-  expect(score(await c.read(), 1).evidenceComplete).toBe(true);
+  expect((await invoke({ messages: [] })).stopReason).toBe("stop");
+  expect(score(await c.read(), 2)).toEqual({
+    comparisons: 0,
+    evidenceComplete: true,
+    failures: [],
+  });
 });
 
-it.each(["tier", "empty-hosted", "query"] as const)(
+it.each(["tier", "query"] as const)(
   "qualifies real SDK retry, replay and requested-route evidence (%s)",
   async (kind) => {
-    const c = await capture((n) =>
-      kind === "tier" && n <= 2
-        ? (() => {
-            const error = {
-              type: "invalid_request_error",
-              param: "service_tier",
-              message: "Invalid service_tier argument",
-            };
-            return n === 1
-              ? Response.json({ error }, { status: 400 })
-              : fixtures.sseResponse([
-                  { type: "response.failed", response: { id: "rejected", error, output: [] } },
-                ]);
-          })()
-        : fixtures.sseResponse([
-            fixtures.completedResponse(
-              "r" + n,
-              kind === "empty-hosted" && n === 1
-                ? [{ type: "web_search_call", id: "search", status: "completed" }]
-                : [],
-              { usage },
-            ),
-          ]),
-    );
+    const errors = [
+      {
+        code: "invalid_encrypted_content",
+        message: "could not decrypt the provided encrypted_content",
+      },
+      { code: "item_conflict", message: "Item already exists with different content." },
+      ...[3, 4].map(() => ({
+        type: "invalid_request_error",
+        param: "service_tier",
+        message: "Invalid service_tier argument",
+      })),
+    ];
+    const c = await capture((n) => {
+      const error = kind === "tier" ? errors[n - 1] : undefined;
+      return error
+        ? n % 2
+          ? Response.json({ error }, { status: 400 })
+          : fixtures.sseResponse([
+              { type: "response.failed", response: { id: "rejected", error, output: [] } },
+            ])
+        : fixtures.sseResponse([fixtures.completedResponse("r" + n, [], { usage })]);
+    });
     const model = fixtures.createModel<"openai-responses" | "azure-openai-responses">(
       kind === "query"
         ? {
@@ -388,12 +384,22 @@ it.each(["tier", "empty-hosted", "query"] as const)(
           }
         : {},
     );
-    const context: Context = {
-      messages: kind === "empty-hosted" ? [] : [fixtures.userMessage("retained")],
-    };
-    for (const version of kind === "query"
+    const context: Context =
+      kind === "tier"
+        ? fixtures.createPriorTurnContext(model, { sessionId: "session" }, true)
+        : { messages: [fixtures.userMessage("retained")] };
+    if (kind === "tier") {
+      context.messages.push(
+        fixtures.createAssistant(model, [
+          { type: "toolCall", id: "call_saved|fc_saved", name: "lookup", arguments: {} },
+        ]),
+        makeTextToolResult("call_saved|fc_saved", "lookup", "done", false, 3),
+      );
+    }
+    for (const [turn, version] of (kind === "query"
       ? ["private-version-a", "private-version-a", "private-version-b"]
-      : ["", ""]) {
+      : ["", ""]
+    ).entries()) {
       if (version) {
         vi.stubEnv("AZURE_OPENAI_API_VERSION", version);
       }
@@ -401,32 +407,45 @@ it.each(["tier", "empty-hosted", "query"] as const)(
         context,
         kind === "tier"
           ? {
+              replayResponsesItemIds: true,
               onPayload: (payload: unknown) => {
                 if (!isRecord(payload)) {
                   throw new Error("Missing payload");
                 }
-                return { ...payload, service_tier: c.sent.length ? "default" : "ultrafast" };
+                return {
+                  ...payload,
+                  store: true,
+                  service_tier: turn ? "default" : "ultrafast",
+                };
               },
             }
           : {},
         model,
       );
-      expect(result.stopReason).toBe("stop");
+      expect(result.stopReason, result.errorMessage).toBe("stop");
+      context.messages.push(result);
     }
     const captured = await c.read();
     expect(score(captured, kind === "query" ? 3 : 2)).toEqual({
-      comparisons: kind === "empty-hosted" ? 0 : kind === "query" ? 2 : 1,
+      comparisons: kind === "query" ? 2 : 1,
       evidenceComplete: true,
       failures: kind === "query" ? ["Cache affinity changed."] : [],
     });
     if (kind === "tier") {
-      expect(c.sent.map((body) => body.service_tier)).toEqual([
-        "ultrafast",
+      expect(c.sent.slice(0, 3).every((body) => body.service_tier === "ultrafast")).toBe(true);
+      expect(c.sent.slice(3).map((body) => body.service_tier)).toEqual([
         "priority",
         "default",
         "default",
       ]);
-      expect(captured.filter((e) => e.kind === "rejected")).toHaveLength(2);
+      expect(JSON.stringify(c.sent[0])).toContain(fixtures.SDK_REASONING_CIPHERTEXT);
+      expect(JSON.stringify(c.sent[1])).not.toContain(fixtures.SDK_REASONING_CIPHERTEXT);
+      expect(captured.filter((e) => e.kind === "rejected").map((e) => e.reason)).toEqual([
+        "reasoning-stripped",
+        "items-reanchored",
+        "service_tier",
+        "service_tier",
+      ]);
     }
     if (kind === "query") {
       expect(c.urls.map((url) => new URL(url).searchParams.get("api-version"))).toEqual([

@@ -62,6 +62,7 @@ function observeRequest(
   target: URL,
   headers: Record<string, string>,
   generation?: string,
+  contextExcluded?: boolean,
 ): string | undefined {
   if (!responsesObservationChannel.hasSubscribers) {
     return undefined;
@@ -92,6 +93,7 @@ function observeRequest(
       id,
       runtime: "codex",
       ...(generation ? { generation } : {}),
+      ...(contextExcluded ? { parentContextExcluded: true } : {}),
       body,
       affinity,
     }),
@@ -365,6 +367,7 @@ export async function createCodexInferenceProxy(
                   target,
                   headers,
                   upload.observation.generation,
+                  upload.observation.contextExcluded,
                 );
               }
             },
@@ -716,6 +719,7 @@ export async function createCodexInferenceProxy(
                       target,
                       headers,
                       prepared.observationGeneration,
+                      prepared.observationContextExcluded,
                     );
                   }
                   remote.send(prepared.bytes, { binary: false }, (error) => {
