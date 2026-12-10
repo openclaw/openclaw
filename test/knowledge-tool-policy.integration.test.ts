@@ -107,11 +107,12 @@ it("publishes one source selector for a Memory completion across provider schema
   ];
   const workspace = {
     operation: "complete",
-    file: { path: file, sha256 },
+    file: { path: file },
     result: { excerpt, items },
   };
-  const mixed = { ...workspace, row: { path: row }, items: rowItems };
-  expect(Check(legacy.parameters, { operation: "complete", file: workspace.file })).toBe(true);
+  const releasedFile = { path: file, sha256 };
+  const mixed = { ...workspace, file: releasedFile, row: { path: row }, items: rowItems };
+  expect(Check(legacy.parameters, { operation: "complete", file: releasedFile })).toBe(true);
   const savedRow = {
     operation: "complete",
     file: { path: row },
@@ -160,6 +161,7 @@ it("publishes one source selector for a Memory completion across provider schema
       prepare(noSource),
       { operation: "complete", result: workspace.result },
       mixed,
+      { ...workspace, file: releasedFile },
       { ...workspace, row: mixed.row },
       { ...workspace, file: { ...workspace.file, row: mixed.row } },
       { ...workspace, file: { ...workspace.file, path: [file, row] } },
@@ -181,6 +183,9 @@ it("publishes one source selector for a Memory completion across provider schema
     }
   }
   await expect(tool.execute("model-authored-row", savedRow)).rejects.toThrow();
+  await expect(
+    tool.execute("supplied-hash", { ...workspace, file: releasedFile }),
+  ).rejects.toThrow();
   await expect(
     tool.execute("forged-import", {
       operation: "import",

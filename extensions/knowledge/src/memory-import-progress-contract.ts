@@ -68,7 +68,8 @@ export const MemoryImportProgressInput = Type.Union([
     { additionalProperties: false },
   ),
 ]);
-const retiredRow = Type.Optional(Type.Null());
+// Some providers drop additionalProperties. A null-only field still rules out a supplied value.
+const unusedImportField = Type.Optional(Type.Null());
 const claim = items.items;
 export type MemoryImportClaim = Static<typeof claim>;
 const monthWords = [
@@ -263,20 +264,20 @@ export const SelectedMemoryImportProgressInput = Type.Object(
     file: Type.Object(
       {
         path: Type.String({ pattern: `^(?:workspace|lancedb)$|${workspacePathPattern}` }),
-        sha256: Type.Optional(hash),
-        row: retiredRow,
+        sha256: unusedImportField,
+        row: unusedImportField,
       },
       { additionalProperties: false },
     ),
     result: Type.Optional(selectedResult),
     cursor: Type.Optional(cursor),
     files: fileList,
-    row: retiredRow,
+    row: unusedImportField,
   },
   {
     additionalProperties: false,
     description:
-      "Check, save or complete a selected workspace file. Import copies this agent’s saved memories from lancedb without supplying row text or claims.",
+      "Use the listed path for workspace writes. Knowledge verifies the file contents. Import copies this agent’s saved memories from lancedb without supplying row text or claims.",
   },
 );
 
