@@ -1084,7 +1084,7 @@ describe("steering waiting before a parallel batch", () => {
       streamFn: (_model, _context, options) => {
         const stream = createAssistantMessageEventStream();
         const content = turns.shift() ?? [];
-        queueMicrotask(async () => {
+        void Promise.resolve().then(async () => {
           if (content.length === names.length) {
             options?.onActiveResponse?.({
               steer: async () => true,
