@@ -12,6 +12,7 @@ import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { bindPluginInlineViewInvocation } from "./inline-view.js";
 import { prepareMemoryAudienceRead } from "./memory-audience.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
+import { getPluginInstance, runAdmittedPluginToolCall } from "./plugin-instance-scope.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
@@ -55,6 +56,7 @@ export function bindPluginToolCallbacks(
   readActions?: readonly string[],
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
+  const instance = record && getPluginInstance(record);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
   const invoke = <T>(run: () => T): T => {
     if (!authority?.()) {
@@ -90,16 +92,17 @@ export function bindPluginToolCallbacks(
       await racePromiseWithAbortSignal(pending, signal);
     }
     // Cancellation retains this context after the instance call has settled.
+    const run = () =>
+      invoke(() => {
+        const execute = (executionSignal?: AbortSignal) =>
+          executor
+            ? executor(toolCallId, params, executionSignal, onUpdate)
+            : tool.execute(toolCallId, params, executionSignal, onUpdate);
+        return signal ? runWithTrackedCancellation(signal, execute) : execute();
+      });
     const result = await withPluginRuntimePluginScope(
       { pluginId: entry.pluginId, pluginSource: entry.source },
-      () =>
-        invoke(() => {
-          const execute = (executionSignal?: AbortSignal) =>
-            executor
-              ? executor(toolCallId, params, executionSignal, onUpdate)
-              : tool.execute(toolCallId, params, executionSignal, onUpdate);
-          return signal ? runWithTrackedCancellation(signal, execute) : execute();
-        }),
+      () => (instance ? runAdmittedPluginToolCall(instance, run) : run()),
       registry,
     );
     const bound = bindPluginInlineViewInvocation(
@@ -115,7 +118,12 @@ export function bindPluginToolCallbacks(
   const callbacks = {
     execute: executeBound,
     ...(prepare
-      ? { prepareArguments: (args: unknown) => invoke(() => prepare.call(tool, args)) }
+      ? {
+          prepareArguments: (args: unknown) =>
+            instance
+              ? runAdmittedPluginToolCall(instance, () => invoke(() => prepare.call(tool, args)))
+              : invoke(() => prepare.call(tool, args)),
+        }
       : {}),
   };
   // A shadow preserves frozen factory objects and caller-defined fixed properties without violating Proxy invariants.

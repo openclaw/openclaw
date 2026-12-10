@@ -113,6 +113,27 @@ export const pluginInvocationContext = resolveGlobalSingleton(
   () => new AsyncLocalStorage<PluginInvocationContext>(),
 );
 
+const admittedPluginToolCalls = resolveGlobalSingleton(
+  Symbol.for("openclaw.admittedPluginToolCalls"),
+  () => new AsyncLocalStorage<true>(),
+);
+
+/**
+ * A turn that already holds a plugin keeps serving its resolved tool ids while a reload
+ * observes that admitted work. Fresh host work still passes through ordinary admission.
+ */
+export function runAdmittedPluginToolCall<T>(instance: PluginInstanceHandle, run: () => T): T {
+  const scope = pluginInvocationContext.getStore();
+  if (!scope?.retainedInstances?.includes(instance)) {
+    return run();
+  }
+  return admittedPluginToolCalls.run(true, run);
+}
+
+export function isAdmittedPluginToolCall(): boolean {
+  return admittedPluginToolCalls.getStore() === true;
+}
+
 /** Host-owned work admits a fresh plugin call without inheriting a finished turn's lease. */
 export function runOutsidePluginInvocationScope<T>(run: () => T): T {
   return pluginInvocationContext.exit(() => pluginInstanceInvocation.exit(run));
