@@ -16459,6 +16459,29 @@ esac
     );
   });
 
+  it("authenticates admitted relay policy only in package-producing steps", () => {
+    const workflow = readWorkflow(OPENCLAW_NPM_PREFLIGHT_WORKFLOW);
+    const prepare = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "prepare_openclaw_npm");
+    const check = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "check_contents_npm");
+    expect(workflow.env?.OPENCLAW_BROWSER_RELAY_AUTH_QUALIFIED).toBeUndefined();
+    expect(prepare.env?.OPENCLAW_BROWSER_RELAY_AUTH_QUALIFIED).toBe(
+      "${{ inputs.browser_relay_auth_qualified_json }}",
+    );
+    for (const name of [
+      "Build",
+      "Ensure Control UI release artifact",
+      "Pack and seal publishable npm package set",
+    ]) {
+      expect(workflowStep(prepare, name).env?.GH_TOKEN).toBe("${{ github.token }}");
+    }
+    expect(
+      workflowStep(check, "Exercise all extended-stable plugin npm packages").env,
+    ).toMatchObject({
+      GH_TOKEN: "${{ github.token }}",
+      OPENCLAW_BROWSER_RELAY_AUTH_QUALIFIED: "${{ inputs.browser_relay_auth_qualified_json }}",
+    });
+  });
+
   it("provisions the trusted parser before packing a frozen npm candidate", () => {
     const job = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "prepare_openclaw_npm");
     const steps = job.steps ?? [];

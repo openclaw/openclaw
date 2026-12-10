@@ -60,7 +60,6 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   NODE_VERSION: "24.22.1"
   PREFLIGHT_WORKFLOW_SHA: ${{ github.workflow_sha }}
-  OPENCLAW_BROWSER_RELAY_AUTH_QUALIFIED: ${{ inputs.browser_relay_auth_qualified_json }}
 
 jobs:
   validate_npm_request:
@@ -336,6 +335,8 @@ jobs:
 
   prepare_openclaw_npm:
     name: Prepare publishable npm package
+    env:
+      OPENCLAW_BROWSER_RELAY_AUTH_QUALIFIED: ${{ inputs.browser_relay_auth_qualified_json }}
     needs: validate_npm_request
     if: ${{ needs.validate_npm_request.result == 'success' && (inputs.preflight_phase == 'prepare' || inputs.preflight_phase == 'all' || inputs.preflight_phase == 'build-only') }}
     # The 2026-09-01 probe delivered 4 CPUs/15 GiB for 16, versus 8 CPUs/31 GiB for 32.
@@ -422,6 +423,7 @@ jobs:
       - name: Ensure Control UI release artifact
         if: steps.dist_build_cache.outputs.cache-hit != 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
         run: |
           set -euo pipefail
@@ -857,6 +859,8 @@ jobs:
         id: plugin_npm_preflight
         if: ${{ inputs.npm_dist_tag == 'extended-stable' }}
         env:
+          GH_TOKEN: ${{ github.token }}
+          OPENCLAW_BROWSER_RELAY_AUTH_QUALIFIED: ${{ inputs.browser_relay_auth_qualified_json }}
           OPENCLAW_PLUGIN_NPM_PUBLISH_TAG: extended-stable
         run: |
           set -euo pipefail
