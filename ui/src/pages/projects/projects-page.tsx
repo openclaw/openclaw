@@ -402,13 +402,22 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
                 <Show
                   when={groups().length > 0}
                   fallback={
-                    <div class="sessions-empty sessions-empty--page">
-                      <PanelEmptyState
-                        icon={view().listLoaded ? <Icon name="folder" /> : undefined}
-                        heading={emptyMessage()}
-                        description=""
-                      />
-                    </div>
+                    <Show
+                      when={view().listLoaded}
+                      fallback={
+                        <div class="sessions-empty" role="status">
+                          <div class="sessions-empty__message">{emptyMessage()}</div>
+                        </div>
+                      }
+                    >
+                      <div class="sessions-empty sessions-empty--page">
+                        <PanelEmptyState
+                          icon={<Icon name="folder" />}
+                          heading={emptyMessage()}
+                          description=""
+                        />
+                      </div>
+                    </Show>
                   }
                 >
                   <div class="session-list">
