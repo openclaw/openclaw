@@ -294,6 +294,85 @@ describe("CodexAppServerEventProjector assistant projection", () => {
     expect(occurrences("draft")).not.toHaveLength(0);
   });
 
+  it.each([
+    { drafts: 1, blank: false },
+    { drafts: 2, blank: false },
+    { drafts: 1, blank: true },
+  ])(
+    "clears $drafts rejected Stop hook draft previews without a usable answer (blank: $blank)",
+    async ({ drafts, blank }) => {
+      const { projector, onAgentEvent } = await fixture.observe();
+      const items = [];
+      for (let i = 1; i <= drafts; i++) {
+        const id = `draft-${i}`;
+        const hook = {
+          type: "hookPrompt",
+          id: `hook-${i}`,
+          fragments: [{ text: "Revise the answer.", hookRunId: `stop-${i}` }],
+        };
+        await streamFinalAnswer(projector, id, `Rejected draft ${i}.`);
+        await fixture.complete(projector, hook);
+        items.push(finalItem(id, `Rejected draft ${i}.`), hook);
+      }
+      const streamed = fixture.events(onAgentEvent, "assistant").length;
+      await fixture.finish(projector, blank ? [...items, finalItem("blank", "   ")] : items);
+
+      const assistant = fixture.events(onAgentEvent, "assistant");
+      const occurrence = (itemId: string) =>
+        assistant.find((event) => event.data.itemId === itemId)?.data.occurrenceId;
+      expect(fixture.result(projector).assistantTexts).toEqual([]);
+      expect(assistant.slice(streamed).map((event) => event.data)).toEqual(
+        items
+          .filter((item) => item.type === "agentMessage")
+          .map((item) => ({
+            itemId: item.id,
+            occurrenceId: occurrence(item.id),
+            text: "",
+            delta: "",
+            replace: true,
+            replaceable: true,
+          })),
+      );
+    },
+  );
+
+  it.each(["live", "snapshot-only"])(
+    "does not clear a rejected draft that the revision replaced (%s)",
+    async (delivery) => {
+      const { projector, onAgentEvent } = await fixture.observe();
+      const hook = {
+        type: "hookPrompt",
+        id: "hook",
+        fragments: [{ text: "Revise the answer.", hookRunId: "stop" }],
+      };
+      await streamFinalAnswer(projector, "draft", "Rejected draft.");
+      await fixture.complete(projector, hook);
+      if (delivery === "live") {
+        await streamFinalAnswer(projector, "answer", "Corrected answer.");
+      }
+      const streamed = fixture.events(onAgentEvent, "assistant").length;
+      await fixture.finish(projector, [
+        finalItem("draft", "Rejected draft."),
+        hook,
+        finalItem("answer", "Corrected answer."),
+      ]);
+
+      expect(fixture.result(projector).assistantTexts).toEqual(["Corrected answer."]);
+      expect(fixture.events(onAgentEvent, "assistant").slice(streamed)).toEqual([]);
+    },
+  );
+
+  it("leaves an unfinished preview alone when no Stop hook rejected it", async () => {
+    const { projector, onAgentEvent } = await fixture.observe();
+    await fixture.start(projector, finalItem("preview", ""));
+    await fixture.delta(projector, "Unfinished preview.", "preview");
+    const streamed = fixture.events(onAgentEvent, "assistant").length;
+    await fixture.finish(projector, []);
+
+    expect(streamed).not.toBe(0);
+    expect(fixture.events(onAgentEvent, "assistant").slice(streamed)).toEqual([]);
+  });
+
   it("bounds combined terminal snapshots without truncating either delivered answer", async () => {
     const projector = await createProjector();
     const answer = "a".repeat(4_000);

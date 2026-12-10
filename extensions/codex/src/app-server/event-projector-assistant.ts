@@ -468,6 +468,9 @@ export class CodexAssistantProjection {
       return delivery !== "async" && (phase === "final_answer" || phase === undefined);
     });
     const authoritative = authoritativeIndex >= 0 ? turnItems[authoritativeIndex] : undefined;
+    if (this.rejectedDraftIds.size > 0 && this.collectAssistantTexts().length === 0) {
+      this.clearRejectedDraftStreams();
+    }
     const invalidatedByLaterTool = turnItems
       .slice(authoritativeIndex + 1)
       .some(shouldClearTerminalPresentationForNativeItem);
@@ -605,6 +608,18 @@ export class CodexAssistantProjection {
       this.isAsyncAssistantItem(itemId) ||
       this.rejectedDraftIds.has(itemId)
     );
+  }
+
+  private clearRejectedDraftStreams(): void {
+    for (const itemId of this.rejectedDraftIds) {
+      const occurrenceId = this.steeringSegments.collectOccurrenceIds([itemId]).at(-1);
+      if (occurrenceId) {
+        this.emitAgentEvent({
+          stream: "assistant",
+          data: { itemId, occurrenceId, text: "", delta: "", replace: true, replaceable: true },
+        });
+      }
+    }
   }
 
   private rejectDraft(itemId: string): void {
