@@ -26,6 +26,7 @@ const { runtime, callGateway, listDevicePairing, approveDevicePairing } = mocks;
 vi.mock("../gateway/call.js", () => ({
   callGateway: mocks.callGateway,
   formatGatewayTransportErrorJson: mocks.formatGatewayTransportErrorJson,
+  isGatewayCredentialsRequiredError: () => false,
   buildGatewayConnectionDetails: () => ({
     url: "ws://127.0.0.1:18789",
     urlSource: "local loopback",

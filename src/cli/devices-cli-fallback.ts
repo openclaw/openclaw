@@ -7,7 +7,10 @@ import {
   readConnectPairingRequiredMessage,
   type ConnectPairingRequiredDetails,
 } from "../../packages/gateway-protocol/src/connect-error-details.js";
-import { buildGatewayConnectionDetails } from "../gateway/call.js";
+import {
+  buildGatewayConnectionDetails,
+  isGatewayCredentialsRequiredError,
+} from "../gateway/call.js";
 import type { DevicePairingList } from "../gateway/device-pairing-list.types.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
@@ -23,14 +26,16 @@ export function resolveLocalPairingFallback(
   // Local fallback is only safe for implicit loopback gateway URLs.
   const message = normalizeLowercaseStringOrEmpty(normalizeErrorMessage(error));
   const details = readConnectPairingRequiredMessage(message);
-  // Socket-connect failures have no close code: the transport never dispatched
-  // a request. Unknown outcomes and protocol/auth failures cannot replay locally.
+  // Socket-connect failures have no close code and the credentials preflight
+  // never opens a socket: neither dispatched a request. Unknown outcomes and
+  // protocol/auth failures cannot replay locally.
   const unreachable =
     isGatewayTransportError(error) &&
     error.kind === "closed" &&
     error.code === undefined &&
     error.requestDispatched !== true;
-  if (!details && !unreachable) {
+  const credentialsMissing = isGatewayCredentialsRequiredError(error);
+  if (!details && !unreachable && !credentialsMissing) {
     return null;
   }
   if (typeof opts.url === "string" && opts.url.trim().length > 0) {
@@ -50,7 +55,9 @@ export function resolveLocalPairingFallback(
       details: details ?? {},
       notice: details
         ? "Direct scope access failed; using local fallback."
-        : "Could not reach the Gateway; using local pairing state.",
+        : credentialsMissing
+          ? "No Gateway credentials are set; using local pairing state."
+          : "Could not reach the Gateway; using local pairing state.",
     };
   } catch {
     return null;

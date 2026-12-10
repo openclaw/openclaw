@@ -36,6 +36,7 @@ const transport = vi.hoisted(() => ({
     >(),
   runtime: { log: vi.fn(), error: vi.fn(), writeJson: vi.fn(), exit: vi.fn() },
   activeOwner: vi.fn<() => Promise<GatewayLockIdentity | undefined>>(),
+  authMode: "none" as "none" | "token",
 }));
 
 vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
@@ -44,9 +45,9 @@ vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
 }));
 
 vi.mock("../config/gateway-dispatch-config.js", () => ({
-  readGatewayDispatchConfig: () => ({ gateway: { auth: { mode: "none" } } }),
+  readGatewayDispatchConfig: () => ({ gateway: { auth: { mode: transport.authMode } } }),
   readGatewayDispatchConfigWithShellEnvFallback: async () => ({
-    gateway: { auth: { mode: "none" } },
+    gateway: { auth: { mode: transport.authMode } },
   }),
 }));
 
@@ -89,6 +90,7 @@ const warn = vi.fn();
 beforeAll(() => roots.setup());
 beforeEach(async () => {
   vi.clearAllMocks();
+  transport.authMode = "none";
   transport.activeOwner.mockResolvedValue(undefined);
   vi.stubEnv("OPENCLAW_STATE_DIR", await roots.make());
 });
@@ -354,3 +356,50 @@ it.each(["live", "offline", "uncertain"] as const)(
     }
   },
 );
+
+it("uses local pairing state when no Gateway credentials are saved", async () => {
+  transport.authMode = "token";
+  vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "");
+  vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "");
+  const pending = await requestDevicePairing({
+    deviceId: "offline-device",
+    publicKey: "offline-public-key",
+    role: "operator",
+    scopes: ["operator.read"],
+  });
+  const requestId = pending.request.requestId;
+
+  await run("list");
+  expect(transport.runtime.log).toHaveBeenCalledWith(
+    expect.stringContaining("using local pairing state"),
+  );
+  await run("approve", requestId, "--json");
+
+  expect(transport.request).not.toHaveBeenCalled();
+  expect(await getPendingDevicePairing(requestId)).toBeNull();
+  expect(await getPairedDevice("offline-device")).toMatchObject({ scopes: ["operator.read"] });
+});
+
+it("refuses a credential-less approval while a Gateway owns the pairing state", async () => {
+  transport.authMode = "token";
+  vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "");
+  vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "");
+  transport.activeOwner.mockResolvedValue({
+    pid: process.pid + 1,
+    port: 18789,
+    ownerId: "external-gateway",
+    createdAt: "2026-10-09T00:00:00.000Z",
+  });
+  const pending = await requestDevicePairing({
+    deviceId: "owned-device",
+    publicKey: "owned-public-key",
+    role: "operator",
+    scopes: ["operator.read"],
+  });
+  const requestId = pending.request.requestId;
+
+  await expect(run("approve", requestId, "--json")).rejects.toThrow("stop the Gateway");
+
+  expect(await getPendingDevicePairing(requestId)).toMatchObject({ deviceId: "owned-device" });
+  expect(await getPairedDevice("owned-device")).toBeNull();
+});
