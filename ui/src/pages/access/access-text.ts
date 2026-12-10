@@ -7,7 +7,3 @@ registerEnglishCatalog(registerAccessEnglish);
 export function roleText(key: string, params?: Record<string, string>): string {
   return t(`accessPage.${key}`, params);
 }
-
-export function inviteEmailNotice(): string {
-  return t("accessPage.inviteEmailNotice");
-}

@@ -57,10 +57,6 @@ it("creates an administrator invite after confirmation and resolves the invitee"
       (candidate) => candidate.textContent?.trim() === label,
     );
   await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
-  const address = document.querySelector('input[type="email"]')!;
-  expect(
-    document.getElementById(address.getAttribute("aria-describedby") ?? "")?.textContent,
-  ).toContain("sign-in service");
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Invite as administrator")).toBeDefined());
   expect(createInvite).not.toHaveBeenCalled();
