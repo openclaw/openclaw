@@ -65,6 +65,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   modelPolicy: AgentModelPolicySchema.optional(),
   workspace: z.string().optional(),
   workspaceFileMode: WorkspaceFileModeSchema.optional(),
+  memoryProvenance: z.enum(["enforce", "off"]).optional(),
   cwd: z.string().optional(),
   skills: z.array(z.string()).optional(),
   silentReply: SilentReplyPolicyConfigSchema.optional(),

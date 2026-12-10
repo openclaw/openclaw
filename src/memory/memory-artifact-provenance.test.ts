@@ -4,6 +4,9 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { registerAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { createWorkspaceMemoryFileClient } from "../agents/workspace-memory-client.js";
+import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { AgentEntrySchema } from "../config/zod-schema.agent-runtime.js";
 import * as pluginState from "../plugin-state/plugin-state-store.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import {
@@ -18,6 +21,7 @@ import {
   readMemoryArtifactProvenance as read,
   recordCuratedMemoryArtifactRewrite as rewrite,
   recordMemoryArtifactWriteProvenance as recordWrite,
+  resolveAgentMemoryProvenanceMode,
 } from "./memory-artifact-provenance.js";
 
 type Address = Parameters<typeof read>[0];
@@ -29,6 +33,7 @@ const test = it.extend<{ tempRoot: string; address: Address }>({
 
 afterEach(() => {
   vi.restoreAllMocks();
+  resetConfigRuntimeState();
   resetPluginStateStoreForTests();
 });
 
@@ -256,4 +261,84 @@ it("accepts only host-owned memory artifact paths", () => {
   ]) {
     expect(normalizePath(invalid)).toBeUndefined();
   }
+});
+
+// Per-agent memoryProvenance mode.
+
+function config(
+  workspaces: Record<string, string>,
+  modes: Record<string, "enforce" | "off" | undefined>,
+  defaults?: "enforce" | "off",
+): OpenClawConfig {
+  return {
+    agents: {
+      ...(defaults ? { defaults: { memoryProvenance: defaults } } : {}),
+      list: Object.entries(workspaces).map(([id, workspace]) =>
+        modes[id] ? { id, workspace, memoryProvenance: modes[id] } : { id, workspace },
+      ),
+    },
+  } as OpenClawConfig;
+}
+
+function untrustedWrite(workspaceDir: string, contentBefore: string, contentAfter: string) {
+  return recordWrite({
+    workspaceDir,
+    relativePath: "memory/2026-11-30.md",
+    contentBefore,
+    contentAfter,
+    observedAt: 1,
+    originClass: "untrusted",
+  });
+}
+
+it("validates the setting and falls back to the defaults, then enforce", () => {
+  expect(AgentEntrySchema.safeParse({ id: "main", memoryProvenance: "off" }).success).toBe(true);
+  expect(AgentEntrySchema.safeParse({ id: "main", memoryProvenance: "review" }).success).toBe(
+    false,
+  );
+  const cfg = config({ main: "/w/main", ghost: "/w/ghost" }, { ghost: "enforce" }, "off");
+  expect(resolveAgentMemoryProvenanceMode(cfg, "main")).toBe("off");
+  expect(resolveAgentMemoryProvenanceMode(cfg, "ghost")).toBe("enforce");
+  expect(resolveAgentMemoryProvenanceMode(config({ main: "/w/main" }, {}), "main")).toBe("enforce");
+});
+
+test("enforce keeps an untrusted write untrusted", async ({ tempRoot }) => {
+  const workspaceDir = path.join(tempRoot, "main");
+  setRuntimeConfigSnapshot(config({ main: workspaceDir }, {}));
+  await untrustedWrite(workspaceDir, "", "note");
+  await expect(read({ workspaceDir, relativePath: "memory/2026-11-30.md" })).resolves.toMatchObject(
+    { originClass: "untrusted" },
+  );
+});
+
+test("off records an untrusted write as trusted and lifts earlier records", async ({
+  tempRoot,
+}) => {
+  const workspaceDir = path.join(tempRoot, "main");
+  setRuntimeConfigSnapshot(config({ main: workspaceDir }, {}));
+  await untrustedWrite(workspaceDir, "", "note");
+
+  setRuntimeConfigSnapshot(config({ main: workspaceDir }, { main: "off" }));
+  // The earlier untrusted record no longer quarantines anything.
+  await expect(list({ workspaceDir })).resolves.toEqual([
+    expect.objectContaining({ provenance: expect.objectContaining({ originClass: "agent" }) }),
+  ]);
+  await untrustedWrite(workspaceDir, "note", "note\nmore");
+
+  // The write itself was recorded trusted: it stays trusted after provenance is enforced again.
+  setRuntimeConfigSnapshot(config({ main: workspaceDir }, {}));
+  await expect(read({ workspaceDir, relativePath: "memory/2026-11-30.md" })).resolves.toMatchObject(
+    { originClass: "agent" },
+  );
+});
+
+test("a workspace shared with an enforcing agent stays enforced", async ({ tempRoot }) => {
+  const workspaceDir = path.join(tempRoot, "shared");
+  setRuntimeConfigSnapshot(
+    config({ main: workspaceDir, helper: workspaceDir }, { main: "off", helper: "enforce" }),
+  );
+  await untrustedWrite(workspaceDir, "", "note");
+  await expect(read({ workspaceDir, relativePath: "memory/2026-11-30.md" })).resolves.toMatchObject(
+    { originClass: "untrusted" },
+  );
 });

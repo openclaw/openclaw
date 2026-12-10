@@ -6,7 +6,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryOriginEligibleForAutomaticInjection } from "../memory-host-sdk/host/types.js";
-import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
+import {
+  readMemoryArtifactProvenance,
+  resolveAgentMemoryProvenanceMode,
+} from "../memory/memory-artifact-provenance.js";
 import { classifyActiveMemoryWorkspacePaths } from "../plugins/memory-runtime.js";
 import { shortenHomePath } from "../utils.js";
 
@@ -43,7 +46,7 @@ async function listCuratedMemoryFiles(workspaceDir: string): Promise<string[]> {
   return present.filter((relativePath) => relativePath !== undefined);
 }
 
-function finding(filePath: string, message: string): HealthFinding {
+function finding(filePath: string, message: string, fixHint = FIX_HINT): HealthFinding {
   return {
     checkId: MEMORY_PROVENANCE_CHECK_ID,
     severity: "warning",
@@ -52,7 +55,7 @@ function finding(filePath: string, message: string): HealthFinding {
     docsUrl: DOCS_URL,
     message,
     path: filePath,
-    fixHint: FIX_HINT,
+    fixHint,
   };
 }
 
@@ -65,6 +68,15 @@ export async function collectMemoryProvenanceExclusionFindings(
   const seenWorkspaces = new Set<string>();
   for (const agentId of agentIds) {
     const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
+    if (resolveAgentMemoryProvenanceMode(cfg, agentId) === "off") {
+      findings.push(
+        finding(
+          workspaceDir,
+          `Agent "${agentId}": memory provenance is off, so memory written from non-owner or network-tainted turns is trusted and reaches automatic context and dreaming promotion.`,
+          'Set memoryProvenance to "enforce" (or remove it) for this agent to turn provenance back on.',
+        ),
+      );
+    }
     if (seenWorkspaces.has(workspaceDir)) {
       continue;
     }

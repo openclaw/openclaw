@@ -186,3 +186,19 @@ it("does not report files that bootstrap keeps", async () => {
     ).toEqual([path.join(workspaceDir, "MEMORY.md")]);
   });
 });
+
+it("warns once for each agent with memory provenance off", async () => {
+  const cfg = {
+    agents: {
+      defaults: { memoryProvenance: "off" },
+      list: [
+        { id: "main", workspace: "/nonexistent/main" },
+        { id: "ghost", workspace: "/nonexistent/ghost", memoryProvenance: "enforce" },
+      ],
+    },
+  } as OpenClawConfig;
+  const findings = await collectMemoryProvenanceExclusionFindings(cfg);
+  expect(findings.map((finding) => finding.message)).toEqual([
+    'Agent "main": memory provenance is off, so memory written from non-owner or network-tainted turns is trusted and reaches automatic context and dreaming promotion.',
+  ]);
+});

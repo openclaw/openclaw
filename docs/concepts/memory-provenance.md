@@ -334,6 +334,18 @@ To detect an excluded file:
   record names only the latest tracked write, not necessarily the write that
   quarantined the file.
 
+### Turning provenance off for an agent
+
+`agents.defaults.memoryProvenance` and `agents.list[].memoryProvenance` take
+`"enforce"` (default) or `"off"`. With `"off"`, tracked writes are recorded as
+trusted whatever the turn, and earlier `untrusted` records stop excluding files
+from automatic context or promotion. Records belong to a workspace, so a
+workspace counts as off only when every agent that uses it is off. `openclaw
+doctor` warns for each agent with provenance off.
+
+Turning provenance off does not change which tools an agent holds. Those tools
+remain the boundary for what outside content can make the agent do.
+
 ## Purging a person or a source end to end
 
 For a participant, start with a preview in each relevant agent:

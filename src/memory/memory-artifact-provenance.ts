@@ -3,8 +3,15 @@ import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import {
+  listAgentIds,
+  readAgentConfigEntry,
+  resolveAgentWorkspaceDir,
+} from "../agents/agent-scope-config.js";
 import { getAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isMissingPathError, readErrorCause } from "../infra/errors.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 
@@ -49,6 +56,47 @@ function normalizeWorkspaceKey(workspaceDir: string): string {
   }
   const normalized = canonical.replaceAll("\\", "/");
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+export type MemoryProvenanceMode = "enforce" | "off";
+
+/** The agent's `memoryProvenance`, falling back to `agents.defaults.memoryProvenance`. */
+export function resolveAgentMemoryProvenanceMode(
+  cfg: OpenClawConfig,
+  agentId: string,
+): MemoryProvenanceMode {
+  return (
+    readAgentConfigEntry(cfg, agentId)?.memoryProvenance ??
+    cfg.agents?.defaults?.memoryProvenance ??
+    "enforce"
+  );
+}
+
+const offWorkspaceKeysByConfig = new WeakMap<OpenClawConfig, ReadonlySet<string>>();
+
+/**
+ * Workspaces whose every agent has provenance off. A workspace shared with an enforcing
+ * agent stays enforced, because the records are per workspace, not per agent.
+ */
+function resolveOffWorkspaceKeys(cfg: OpenClawConfig): ReadonlySet<string> {
+  const cached = offWorkspaceKeysByConfig.get(cfg);
+  if (cached) {
+    return cached;
+  }
+  const allOff = new Map<string, boolean>();
+  for (const agentId of listAgentIds(cfg)) {
+    const key = sha256Hex(normalizeWorkspaceKey(resolveAgentWorkspaceDir(cfg, agentId)));
+    const off = resolveAgentMemoryProvenanceMode(cfg, agentId) === "off";
+    allOff.set(key, (allOff.get(key) ?? true) && off);
+  }
+  const keys = new Set([...allOff].filter(([, off]) => off).map(([key]) => key));
+  offWorkspaceKeysByConfig.set(cfg, keys);
+  return keys;
+}
+
+function isMemoryProvenanceOff(workspaceKey: string): boolean {
+  const cfg = getRuntimeConfigSnapshot();
+  return cfg ? resolveOffWorkspaceKeys(cfg).has(workspaceKey) : false;
 }
 
 /** Root MEMORY.md/USER.md and personal USER.md: records certify only the bytes they hashed. */
@@ -124,10 +172,14 @@ function normalizeStoredProvenance(
   return value;
 }
 
-function toPublicProvenance(stored: StoredMemoryArtifactProvenance): MemoryArtifactProvenance {
+function toPublicProvenance(
+  stored: StoredMemoryArtifactProvenance,
+  provenanceOff: boolean,
+): MemoryArtifactProvenance {
   return {
     fileHash: stored.fileHash,
-    originClass: stored.originClass,
+    // With provenance off, earlier untrusted records no longer quarantine anything.
+    originClass: provenanceOff ? "agent" : stored.originClass,
     observedAt: stored.observedAt,
     ...(stored.sessionId ? { sessionId: stored.sessionId } : {}),
     ...(stored.sessionKey ? { sessionKey: stored.sessionKey } : {}),
@@ -149,6 +201,7 @@ export async function recordMemoryArtifactWriteProvenance(params: {
     return undefined;
   }
   const store = openStore();
+  const provenanceOff = isMemoryProvenanceOff(address.workspaceKey);
   const reservationId = randomUUID();
   const beforeHash = sha256Hex(params.contentBefore);
   const afterHash = sha256Hex(params.contentAfter);
@@ -164,8 +217,9 @@ export async function recordMemoryArtifactWriteProvenance(params: {
         ? undefined
         : previous;
     const originClass =
-      params.originClass === "agent" &&
-      (!certified || (certified.originClass === "agent" && certified.fileHash === beforeHash))
+      provenanceOff ||
+      (params.originClass === "agent" &&
+        (!certified || (certified.originClass === "agent" && certified.fileHash === beforeHash)))
         ? "agent"
         : "untrusted";
     const result = await store.compareAndApply(address.storeKey, observation.comparison, {
@@ -305,7 +359,7 @@ export async function readMemoryArtifactProvenance(params: {
       return undefined;
     }
   }
-  return toPublicProvenance(stored);
+  return toPublicProvenance(stored, isMemoryProvenanceOff(address.workspaceKey));
 }
 
 export async function listMemoryArtifactProvenance(params: {
@@ -319,6 +373,7 @@ export async function listMemoryArtifactProvenance(params: {
     limit: Number.MAX_SAFE_INTEGER,
     order: "asc",
   });
+  const provenanceOff = isMemoryProvenanceOff(workspaceKey);
   // Stable sorting preserves the store's key order when creation times tie.
   return entries
     .toSorted((left, right) => left.createdAt - right.createdAt)
@@ -328,7 +383,12 @@ export async function listMemoryArtifactProvenance(params: {
         relativePath: entry.value.relativePath,
       });
       return stored
-        ? [{ relativePath: stored.relativePath, provenance: toPublicProvenance(stored) }]
+        ? [
+            {
+              relativePath: stored.relativePath,
+              provenance: toPublicProvenance(stored, provenanceOff),
+            },
+          ]
         : [];
     });
 }
