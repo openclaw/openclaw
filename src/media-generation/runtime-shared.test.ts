@@ -2,7 +2,12 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { expect, it } from "vitest";
 import { parseGenerationModelRef } from "../../packages/media-generation-core/src/model-ref.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import {
+  createApiKeyCredential,
+  createAuthProfileStoreFixture,
+} from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
+import { ProviderHttpError } from "../agents/provider-http-errors.js";
 import { buildDashscopeVideoGenerationProvider } from "../plugin-sdk/video-generation.js";
 import {
   resolveCapabilityModelCandidates,
@@ -288,3 +293,55 @@ it.each(["image", "video", "music"] as const)(
     expect(generated).toEqual(["configured/model", "configured/model"]);
   },
 );
+
+it("appends auth provenance and shadowed-env hint on HTTP 401 failures without modifying 500s", async () => {
+  const authStore = createAuthProfileStoreFixture({
+    "openrouter:default": createApiKeyCredential("openrouter", "sk-or-stale-secret"),
+  });
+  const cfg = {
+    env: { vars: { OPENROUTER_API_KEY: "sk-or-fresh-secret" } },
+    agents: {
+      defaults: {
+        mediaModels: {
+          image: { primary: "openrouter/google/gemini-2.5-flash-image" },
+        },
+      },
+    },
+  };
+
+  await expect(
+    runMediaGenerationCandidates({
+      request: { cfg, authStore, autoProviderFallback: false },
+      listProviders: () => [],
+      capability: "image",
+      getProvider: (id) => ({ id }),
+      prepareCandidate: () => async () => {
+        throw new ProviderHttpError(
+          "OpenRouter image generation failed (HTTP 401): User not found.",
+          {
+            status: 401,
+          },
+        );
+      },
+    }),
+  ).rejects.toThrow(
+    /OpenRouter image generation failed \(HTTP 401\): User not found\. \(auth source: profile openrouter:default; note: env: OPENROUTER_API_KEY is set but shadowed by this saved profile/,
+  );
+
+  await expect(
+    runMediaGenerationCandidates({
+      request: { cfg, authStore, autoProviderFallback: false },
+      listProviders: () => [],
+      capability: "image",
+      getProvider: (id) => ({ id }),
+      prepareCandidate: () => async () => {
+        throw new ProviderHttpError(
+          "OpenRouter image generation failed (HTTP 500): Internal error",
+          {
+            status: 500,
+          },
+        );
+      },
+    }),
+  ).rejects.toThrow(/^OpenRouter image generation failed \(HTTP 500\): Internal error$/);
+});

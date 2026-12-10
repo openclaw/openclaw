@@ -12,6 +12,7 @@ import {
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import type { ModelAuthStatusResult } from "../../gateway/server-methods/models-auth-status.types.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { shortenHomePath } from "../../utils.js";
 import { loadModelsConfig } from "./load-config.js";
@@ -144,6 +145,106 @@ export async function modelsAuthListCommand(
     }
     runtime.log(
       terminalText`- ${profile.label} [${details.join("; ")}]${profile.recoveryHint ? ` — ${profile.recoveryHint}` : ""}`,
+    );
+  }
+}
+
+export function renderGatewayModelsAuthList(
+  status: ModelAuthStatusResult,
+  opts: { provider?: string; agent?: string; json?: boolean },
+  runtime: RuntimeEnv,
+): void {
+  if (status.unavailable) {
+    throw new Error(status.unavailable.message);
+  }
+  const provider = opts.provider?.trim() ? resolveProviderIdForAuth(opts.provider) : undefined;
+  const matchingProviders = status.providers.filter((entry) => {
+    if (!provider) {
+      return true;
+    }
+    return (
+      resolveProviderIdForAuth(entry.provider) === provider ||
+      resolveProviderIdForAuth(entry.authProvider ?? entry.provider) === provider
+    );
+  });
+  const profiles = matchingProviders
+    .flatMap((entry) => {
+      const normalizedProvider = resolveProviderIdForAuth(entry.authProvider ?? entry.provider);
+      return entry.profiles.map((profile) => {
+        const expiresAt =
+          profile.type === "api_key" ? undefined : timestampMsToIsoString(profile.expiry?.at);
+        const label = profile.displayName
+          ? `${profile.profileId} (${profile.displayName})`
+          : profile.email
+            ? `${profile.profileId} (${profile.email})`
+            : profile.profileId;
+        return {
+          id: profile.profileId,
+          provider: normalizedProvider,
+          type: profile.type,
+          label,
+          status: profile.status,
+          ...(profile.source ? { source: profile.source } : {}),
+          ...(profile.email ? { email: profile.email } : {}),
+          ...(profile.displayName ? { displayName: profile.displayName } : {}),
+          ...(expiresAt ? { expiresAt } : {}),
+        };
+      });
+    })
+    .toSorted((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+
+  const shadowedEnvKeys = matchingProviders.flatMap((entry) => {
+    if (entry.apiKey?.source !== "env" || entry.profiles.length === 0) {
+      return [];
+    }
+    return [
+      {
+        provider: resolveProviderIdForAuth(entry.authProvider ?? entry.provider),
+        envVar: entry.apiKey.envVar ?? null,
+        shadowedBy: entry.profiles.map((profile) => profile.profileId),
+      },
+    ];
+  });
+
+  if (opts.json) {
+    writeRuntimeJson(runtime, {
+      agentId: opts.agent ?? null,
+      provider: provider || null,
+      profiles,
+      ...(shadowedEnvKeys.length > 0 ? { shadowedEnvKeys } : {}),
+    });
+    return;
+  }
+
+  if (opts.agent) {
+    runtime.log(terminalText`Agent: ${opts.agent}`);
+  }
+  runtime.log("Auth state store: live Gateway");
+  if (provider) {
+    runtime.log(terminalText`Provider: ${provider}`);
+  }
+  if (profiles.length === 0) {
+    runtime.log("Profiles: (none)");
+    return;
+  }
+  runtime.log("Profiles:");
+  for (const profile of profiles) {
+    const details = [`${profile.provider}/${profile.type}`];
+    if (profile.source) {
+      details.push(profile.source);
+    }
+    if (profile.status && profile.status !== "ok" && profile.status !== "static") {
+      details.push(profile.status);
+    }
+    if (profile.expiresAt) {
+      details.push(`expires ${profile.expiresAt}`);
+    }
+    runtime.log(terminalText`- ${profile.label} [${details.join("; ")}]`);
+  }
+  for (const shadowed of shadowedEnvKeys) {
+    const envLabel = shadowed.envVar ? `env ${shadowed.envVar}` : "env API key";
+    runtime.log(
+      terminalText`Note: ${envLabel} for ${shadowed.provider} is shadowed by saved profile(s): ${shadowed.shadowedBy.join(", ")}`,
     );
   }
 }

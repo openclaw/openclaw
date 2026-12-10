@@ -289,6 +289,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         return;
       }
       const { saveModelProviderApiKey } = await import("../../commands/models/auth-api-key.js");
+      const requestedProfileId =
+        typeof params.profileId === "string" && params.profileId.trim()
+          ? params.profileId.trim()
+          : undefined;
       const {
         profileId,
         warning: configWarning,
@@ -298,6 +302,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         config,
         provider,
         apiKey: params.apiKey,
+        ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
         agentId: scope.agentId,
         agentDir: scope.agentDir,
         assertCurrent,
