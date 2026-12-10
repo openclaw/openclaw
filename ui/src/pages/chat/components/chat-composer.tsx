@@ -160,6 +160,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
     }),
     ({ context: current, predictions, commands }, previous) => {
       state.mentionMenu.syncDirectory(current.mentionDirectory);
+      state.mentionMenu.syncPluginSource(current.mentionPluginSource);
       const before = previous?.commands;
       if (
         previous &&

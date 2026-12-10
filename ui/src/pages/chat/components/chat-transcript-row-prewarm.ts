@@ -21,7 +21,7 @@ export function prewarmGroupedMessage(
   message: unknown,
   opts: Pick<
     GroupedMessageOptions,
-    "onOpenImage" | "linkFavicons" | "fetchLinkFavicon" | "skillCommands"
+    "onOpenImage" | "linkFavicons" | "fetchLinkFavicon" | "skillCommands" | "pluginReferences"
   >,
   mode: MarkdownPrewarmMode = "cold-fragment",
 ): boolean {
@@ -87,7 +87,7 @@ export function createTranscriptRowPrewarmer() {
       message: unknown,
       options: Pick<
         GroupedMessageOptions,
-        "onOpenImage" | "linkFavicons" | "fetchLinkFavicon" | "skillCommands"
+        "onOpenImage" | "linkFavicons" | "fetchLinkFavicon" | "skillCommands" | "pluginReferences"
       >,
     ) => {
       const currentMode = mode === "fragment" && position >= 8 ? "cold-fragment" : mode;
