@@ -70,10 +70,12 @@ later with `openclaw configure --section memory`. See
 
 The wizard localizes fixed onboarding copy. It uses the first nonblank value from
 `OPENCLAW_LOCALE`, `LC_ALL`, `LC_MESSAGES`, and `LANG`, in that order, then
-falls back to English. Supported locales: `en`, `zh-CN`, `zh-TW`.
+falls back to English. Supported locales: `en`, `pt-PT`, `zh-CN`, and `zh-TW`.
+The wizard accepts `pt_PT.UTF-8`; `pt` and `pt-BR` still use English.
 
 ```bash
 OPENCLAW_LOCALE=zh-CN openclaw onboard
+OPENCLAW_LOCALE=pt-PT openclaw onboard
 OPENCLAW_LOCALE=en openclaw onboard # Explicit English override
 ```
 
