@@ -60,6 +60,7 @@ import {
   snapshotChatAttachments,
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
+import { freezeQueuedAgentMentions } from "./chat-send-agent-mentions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
@@ -669,7 +670,12 @@ export async function handleSendChat(
       ...(replyToId ? { replyToId } : {}),
       asyncQuestionItemId: inlineEdit?.source.asyncQuestionItemId ?? opts.asyncQuestionItemId,
     };
-    if (attachments) {
+    // Derived once at admission: the outbox replays these exact spans on every retry.
+    const agentMentions = freezeQueuedAgentMentions(host, queued, submittedSessionKey);
+    if (agentMentions) {
+      queued.agentMentions = agentMentions;
+    }
+    if (queued.attachments?.length) {
       const payload = await prepareOutboxPayload(host, queued);
       if (!submissionOwnerIsCurrent() || !editIsCurrent()) {
         if (payload.status === "ready") {

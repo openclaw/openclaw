@@ -272,6 +272,7 @@ function prepareSanitizedMarkdown(
           markdownLocal,
           renderOptions.humanMentions,
           markdownParser.utils.normalizeReference,
+          renderOptions.agentMentions,
         )
       : { source: markdownLocal, tokens: [] };
   renderOptions.humanMentionTokens = prepared.tokens;
