@@ -438,7 +438,9 @@ When the run deadline stops a command, run history retains its captured output a
 
 If a Linux Gateway crashes during a command, its native process owner stops the command and its descendants. For ordinary jobs using a spawn broker or a build that lacks the native owner, cleanup covers the command’s original process group. The next Gateway records the interrupted run without replaying it.
 
-On Linux, the command starts as the leader of its own process group. After an ordinary command exits successfully and its output pipes close, the Gateway stops children that remain in that group. A service started in a new session with `setsid` can keep running. Scheduled backups on Linux require a native process owner that can confirm every descendant has stopped. If only process-group cleanup is available, the backup fails before its command starts. Once a backup starts, maintenance waits for confirmed cleanup, including when the backup is canceled during startup.
+On Linux, the command starts as the leader of its own process group. After an ordinary command exits successfully and its output pipes close, the Gateway stops children that remain in that group. A service started in a new session with `setsid` can keep running.
+
+Scheduled backups on Linux require a native process owner that can confirm every descendant has stopped. If only process-group cleanup is available, the backup fails before its command starts. [Install and start the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative), then retry the backup there. Once a backup starts, maintenance waits for confirmed cleanup, including when the backup is canceled during startup.
 
 ### Script payloads
 

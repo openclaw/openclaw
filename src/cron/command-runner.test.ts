@@ -237,7 +237,14 @@ it.runIf(process.platform === "linux")(
       const marker = path.join(dir, "started");
       const result = await runDeclaredBackup(["/usr/bin/touch", marker]);
       await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(result).toMatchObject({ status: "error", error: expect.stringContaining("native") });
+      expect(result).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("Install and start the full OpenClaw Gateway on Linux"),
+        diagnostics: { summary: result.error },
+      });
+      expect(result.error).toContain(
+        "https://docs.openclaw.ai/platforms/linux#cli-and-ssh-alternative",
+      );
       expect(readLifecycleWriteCustody()).toEqual([]);
     });
   },

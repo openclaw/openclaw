@@ -86,7 +86,9 @@ export async function createServiceChildRelayAdapter(
 
   if (commandOptions && params.retainNativeCustody && !retainNativeCustody) {
     throw new Error(
-      "Cannot start this command without a native Linux process owner to confirm descendant cleanup",
+      "The job did not start because this build cannot track every process it launches. " +
+        "Install and start the full OpenClaw Gateway on Linux, then retry the job there. " +
+        "Learn more at https://docs.openclaw.ai/platforms/linux#cli-and-ssh-alternative",
     );
   }
   assertServiceChildSpawn(params);
