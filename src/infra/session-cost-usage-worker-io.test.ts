@@ -874,7 +874,11 @@ it("loads multiple session summaries and fractional model costs from one durable
     await probe.clear();
     await refreshUsage({ agentId: "main", sessionFiles: [sessions[0]!.sessionFile] });
     expect(
-      (await probe.read()).flatMap((entry) => (entry.kind === "cache-row" ? [entry.key] : [])),
+      (await probe.read()).flatMap((entry) =>
+        entry.kind === "cache-row" && (entry.valueBytes > 0 || entry.blobBytes > 0)
+          ? [entry.key]
+          : [],
+      ),
     ).toEqual([sessions[0]!.sessionFile]);
     expect(readRows("main").some((row) => row.key.endsWith("unrequested.jsonl"))).toBe(true);
 

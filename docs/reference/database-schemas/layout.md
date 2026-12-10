@@ -84,7 +84,7 @@ The background-process registry owns `durable_background_processes` in the share
 state database for Linux Gateway execution with systemd 250 or newer. Each row contains its opaque `id` primary key and registry-owned `record_json`.
 The typed record binds the systemd unit to
 an agent, session key, and exact session ID. It retains a generic command
-summary, working directory, log path, start and end times, terminal status, exit code,
+summary and an optional display title, working directory, log path, start and end times, terminal status, exit code,
 signal and reason, notification policy and settlement, cancellation intent, the
 captured output and result-retention bounds, and the requester's saved operator source
 (the same bounded value a queued message keeps), which the exit admits again against

@@ -1080,6 +1080,33 @@ CLI
     },
   );
 
+  it.each(["node", "bun"])("preserves strict %s Gateway probe diagnostics", (runtime) => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      VERIFY_INSTALL=1; OPENCLAW_BIN=claw
+      claw() {
+        if [[ "$1" == --version ]]; then echo 1.0.0; return; fi
+        echo 'status subprocess warning' >&2
+        if [[ "$INSTALL_RUNTIME" == bun ]]; then
+          echo '{"ok":false,"error":{"type":"cli_error","message":"Gateway status failed: configuration is unreadable"}}'
+          return 1
+        fi
+        echo '{"rpc":{"ok":true,"server":{"buildId":"installed"}}}'
+      }
+      NPM_GATEWAY_RELEASE='{"buildId":"installed"}' verify_installation true resume
+    `,
+      { OPENCLAW_RUNTIME: runtime, OPENCLAW_BUN_PATH: process.execPath },
+    );
+    if (runtime === "bun") {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Gateway status failed: configuration is unreadable");
+    } else {
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain("status subprocess warning");
+    }
+  });
+
   it("requires a legacy Gateway listener to belong to the replacement service", () => {
     const root = tempDirs.make("openclaw-legacy-listener-");
     const { dev, ino } = statSync(root, { bigint: true });
@@ -3223,7 +3250,7 @@ EOF
     expect(result.stdout).toContain(`npm=${join(npmBin, "openclaw")}`);
   });
 
-  it("fails verification and names the selected binary when the Gateway cannot answer", () => {
+  it("requires an RPC reply only when the visible Gateway is the install target", () => {
     const tmp = tempDirs.make("openclaw-install-gateway-guidance-");
     const currentBin = join(tmp, "current bin");
     const staleBin = join(tmp, "stale-bin");
@@ -3234,7 +3261,8 @@ EOF
       openclawBin,
       `#!/bin/sh
 case "$*" in
-  'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"state":"active"}}}' ;;
+  'daemon status --no-probe --json') printf '{"service":{"loaded":true,"targetRole":"%s","runtime":{"state":"active"}}}' "$SERVICE_ROLE" ;;
+  'gateway install '*) touch "$0.$SERVICE_ROLE" ;;
   'daemon status --json') exec sleep 10 ;;
   'gateway status --deep --require-rpc') exit 1 ;;
 esac
@@ -3244,7 +3272,9 @@ esac
     chmodSync(openclawBin, 0o755);
     chmodSync(join(staleBin, "openclaw"), 0o755);
 
-    const result = runInstallShell(`
+    const verify = (role: string) =>
+      runInstallShell(
+        `
       set -euo pipefail
       source "${SCRIPT_PATH}"
       OPENCLAW_BIN=${JSON.stringify(openclawBin)}
@@ -3253,13 +3283,85 @@ esac
       OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS=1
       refresh_gateway_service_if_loaded
       verify_installation true
-    `);
+    `,
+        { SERVICE_ROLE: role },
+      );
 
+    const result = verify("target");
     const quotedBin = openclawBin.replace(/ /g, "\\ ");
     expect(result.status).toBe(1);
     expect(result.stdout).not.toContain(`Run: ${quotedBin} gateway restart`);
     expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep --require-rpc`);
+
+    const diagnostic = verify("diagnostic-only");
+    expect(diagnostic.status, diagnostic.stdout + diagnostic.stderr).toBe(0);
+    expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
+
+  it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      cd -P "$HOME"
+      git init -q checkout
+      mkdir -p checkout/dist
+      touch checkout/dist/index.js
+      git -C checkout add dist/index.js
+      git -C checkout -c user.name=test -c user.email=test@example.invalid commit -qm base
+      release="$PWD/git-install/releases/selected/openclaw"
+      git -C checkout worktree add -q --detach "$release"
+      git init -q other
+      gateway_install_root="$PWD/checkout"
+      status() { printf '{"service":{"loaded":true,"runtime":{"status":"%s"},"command":{},"layout":{"packageRootReal":"%s","entrypointReal":"%s/dist/index.js"}}}' "$state" "$root" "$root"; }
+      state=stopped; root="$release"
+      gateway_before_install="$(status | macos_gateway_runtime_from_status node "$gateway_install_root" git)"
+      gateway_service_refresh_plan status
+      root="$gateway_install_root"
+      gateway_service_refresh_plan status
+      root="$release"
+      status | macos_gateway_runtime_from_status node "$PWD/other" git
+      state=running
+      status | macos_gateway_runtime_from_status node "$gateway_install_root" git
+    `);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual(["stopped", "stopped", "unknown", "unknown"]);
+  });
+
+  it.each([
+    ["stopped", true, "enabled", "stopped"],
+    ["running", true, "enabled", "resume 28789"],
+    ["running", false, "enabled", "load"],
+    ["running", false, "disabled", "disabled"],
+    ["running", false, "unreadable", "policy-unknown"],
+  ] as const)(
+    "plans a same-install rerun after %s with registration %s and launchd policy %s",
+    (before, loaded, policy, expected) => {
+      const root = process.cwd();
+      const service = {
+        loaded,
+        targetRole: "target",
+        command: { sourcePath: "/Library/LaunchAgents/ai.openclaw.work.plist" },
+        runtime: { status: "stopped", state: "not running" },
+        layout: { packageRootReal: root, entrypointReal: join(root, "openclaw.mjs") },
+      };
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      gateway_before_install="${before}"; gateway_install_root="$PWD"
+      cat > "$HOME/launchctl" <<'SH'
+#!/bin/sh
+${policy === "unreadable" ? "exit 1" : `echo '"ai.openclaw.work" => ${policy}'`}
+SH
+      chmod +x "$HOME/launchctl"; export PATH="$HOME:$PATH"
+      fixture() { echo '${JSON.stringify({ service, gateway: { portSource: "service args", port: 28789 } })}'; }
+      mode="$(gateway_service_refresh_plan fixture)"
+      echo "$mode"
+      if [[ "$mode" == disabled ]]; then
+        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture NPM_GATEWAY_RELEASE='{"buildId":"new"}' verify_installation true "$mode" >&2
+      fi
+    `);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe(expected);
+    },
+  );
 
   it.runIf(process.platform === "linux").each([
     { loaded: false, runtime: { state: "active" } },
@@ -3278,7 +3380,7 @@ esac
         esac
       }
       refresh_gateway_service_if_loaded
-      if [[ -e "$HOME/activated" ]] || gateway_service_should_restart "$OPENCLAW_BIN"; then exit 2; fi
+      if [[ -e "$HOME/activated" ]] || [[ "$(gateway_service_refresh_plan "$OPENCLAW_BIN")" == restart ]]; then exit 2; fi
       verify_installation true
     `);
     expect(result.status, result.stderr || result.stdout).toBe(1);
@@ -4111,6 +4213,31 @@ describe("install.sh duplicate OpenClaw install detection", () => {
     expect(result.status).toBe(0);
     const stdinState = readFileSync(marker, "utf8").trim();
     expect(stdinState).toBe("ISOLATED");
+  });
+});
+
+describe("install.sh final Gateway readiness", () => {
+  it.each(["restart", "verify", "stage"])("honors the %s lifecycle mode", (mode) => {
+    const result = runInstallShell(
+      [
+        "source " + JSON.stringify(SCRIPT_PATH),
+        'VERIFY_INSTALL=1; OPENCLAW_BIN=openclaw; GUM=""',
+        'gateway_service_refresh_plan() { printf "%s\\n" "$TEST_MODE"; }',
+        "openclaw() {",
+        '  case "$*" in',
+        "    --version) return 0 ;;",
+        '    "gateway start") touch "$HOME/ready" ;;',
+        '    "gateway status --deep --require-rpc") [[ "$TEST_MODE" == verify || -f "$HOME/ready" ]] ;;',
+        "    *) return 77 ;;",
+        "  esac",
+        "}",
+        "verify_installation true",
+        'if [[ -f "$HOME/ready" ]]; then echo readiness-waited; else echo not-started; fi',
+      ].join("\n"),
+      { TEST_MODE: mode },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain(mode === "restart" ? "readiness-waited" : "not-started");
   });
 });
 

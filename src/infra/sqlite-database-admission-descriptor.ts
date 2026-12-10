@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { threadId } from "node:worker_threads";
 import { createDeferredCore } from "../shared/deferred.js";
 import { hasErrnoCode } from "./errno.js";
+import { runWithMainThreadTask } from "./main-thread-stall.js";
 import {
   readSqliteCleanCloseSealAsync,
   type SqliteCleanCloseSealRefusal,
@@ -224,11 +225,7 @@ export function createSqliteDatabaseDescriptorOwner(
           }
         }
         params.assertCurrent();
-        const current = state.registry.records.get(identity(opened));
-        const record =
-          !privateStaging && current && !isRetired(current)
-            ? current
-            : state.registry.retainDescriptor(physical.canonicalPath, descriptor, opened);
+        const record = state.registry.retainDescriptor(physical.canonicalPath, descriptor, opened);
         rollbackDescriptor = undefined;
         state.registry.observeLocation(filename, record.identity);
         if (exists) {
@@ -277,42 +274,43 @@ export function createSqliteDatabaseDescriptorOwner(
   /** Consume already prepared physical custody without beginning another filesystem operation. */
   function retainPreparedSqliteDatabaseAdmissionLocation(
     location: string,
-    expectedIdentity?: DatabaseFileIdentity,
+    expectedIdentity?: DatabaseFileIdentity | "recorded",
     observedLocation?: SqliteDatabaseAdmissionLocation,
   ): boolean {
-    const bound = !observedLocation && state.registry.forLocation(location);
-    const boundCustody = bound && state.registry.getDescriptorCustody(bound.identity);
-    if (
-      bound &&
-      expectedIdentity?.birthtime !== undefined &&
-      bound.physicalIdentity.key === expectedIdentity.key &&
-      bound.physicalIdentity.birthtime === expectedIdentity.birthtime &&
-      boundCustody &&
-      boundCustody.descriptor === bound.descriptor &&
-      seals.isLoaded(boundCustody)
-    ) {
-      // Bound workers already checked this identity; unbound opens discover the current file.
-      seals.load(bound);
-      return true;
+    const bound = observedLocation
+      ? state.registry.forIdentity(observedLocation.identity)
+      : expectedIdentity !== undefined
+        ? state.registry.forLocation(location)
+        : undefined;
+    const expected = expectedIdentity === "recorded" ? bound?.physicalIdentity : expectedIdentity;
+    const custodyIdentity = observedLocation?.identity ?? bound?.identity;
+    const custody = custodyIdentity && state.registry.getDescriptorCustody(custodyIdentity);
+    if (!custody || !seals.isLoaded(custody)) {
+      return false;
     }
-    const custody =
-      observedLocation && state.registry.getDescriptorCustody(observedLocation.identity);
-    if (observedLocation && custody && seals.isLoaded(custody)) {
-      if (expectedIdentity) {
-        assertDatabaseFileIdentity(custody.file, expectedIdentity);
+    if (observedLocation) {
+      if (expected) {
+        assertDatabaseFileIdentity(custody.file, expected);
       }
-      const current = state.registry.records.get(observedLocation.identity);
+      const canonicalPath = observedLocation.canonicalPath;
       const retained =
-        current && !isRetired(current)
-          ? current
-          : state.registry.retainDescriptor(
-              observedLocation.canonicalPath,
-              custody.descriptor,
-              custody.file,
-            );
-      // Native open already checked this identity; descriptor custody survives generation retirement.
+        bound?.racingDescriptor === custody.racingDescriptor
+          ? bound
+          : state.registry.retainDescriptor(canonicalPath, custody.descriptor, custody.file);
+      state.registry.observeLocation(canonicalPath, retained.identity);
       state.registry.observeLocation(location, retained.identity);
       seals.markLoaded(retained);
+      return true;
+    }
+    if (
+      bound &&
+      expected?.birthtime !== undefined &&
+      bound.physicalIdentity.key === expected.key &&
+      bound.physicalIdentity.birthtime === expected.birthtime &&
+      custody.descriptor === bound.descriptor
+    ) {
+      // Bound workers already checked this identity; unbound opens discover the current file.
+      seals.markLoaded(bound);
       return true;
     }
     return false;
@@ -334,7 +332,7 @@ export function createSqliteDatabaseDescriptorOwner(
         exchange(
           location,
           undefined,
-          false,
+          undefined,
           physicalIdentity !== undefined && threadId !== 0
             ? { identity: physicalIdentity, canonicalPath: fs.realpathSync.native(location) }
             : undefined,
@@ -345,7 +343,11 @@ export function createSqliteDatabaseDescriptorOwner(
         seals.load(retained);
         return retained;
       }
-      const observed = fs.statSync(location, { bigint: true });
+      const observed = runWithMainThreadTask(
+        "sync-wait",
+        () => fs.statSync(location, { bigint: true }),
+        "sqlite-path-admission",
+      );
       if (!observed.isFile()) {
         return undefined;
       }

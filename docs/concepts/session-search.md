@@ -58,6 +58,9 @@ from the current session, that does not rule out earlier work. Retry with a few
 distinctive topic words, or use `sessions_list` to find a likely session and
 `sessions_history` to read it.
 
+If OpenClaw can't confirm that the index is up to date quickly, the tool returns
+the matches it has with a completeness warning. Retry shortly to check again.
+
 Each transcript search request allows up to 90 seconds, leaving dispatch and
 authorization headroom around the reader's 60-second budget, including worker admission.
 If it times out, retry `sessions_search` with a `sessionKey` to search one session

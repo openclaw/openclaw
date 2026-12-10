@@ -711,18 +711,19 @@ export function createAgentEventHandler({
     delivery: ChatDelivery,
     input: NonNullable<ReturnType<typeof resolveAssistantTextInput>>,
     source: AgentEventRuntimePayload["assistantSource"],
+    appendBase: string | undefined,
     isCurrent?: () => boolean,
   ) => {
     const { clientRunId, sourceRunId } = delivery;
     const run = chatRunState.getOrCreate(clientRunId);
-    const previousRawText = run.rawBuffer ?? "";
-    const mergedRawText = chatRunState.updateBuffer(clientRunId, input, source);
-    if (!mergedRawText && !previousRawText) {
+    const hadRawText = Boolean(run.rawBuffer);
+    const hasRawText = chatRunState.updateBuffer(clientRunId, input, source, appendBase) > 0;
+    if (!hasRawText && !hadRawText) {
       return;
     }
     const now = Date.now();
     run.bufferIsCurrent = isCurrent;
-    if (!mergedRawText) {
+    if (!hasRawText) {
       broadcastChatDelta(delivery, "");
       return;
     }
@@ -1036,10 +1037,7 @@ export function createAgentEventHandler({
         return;
       }
       const assistantLiveChatInput = evt.assistantProjection
-        ? resolveAssistantTextInput({
-            ...evt.assistantProjection,
-            managedMediaUrls: evt.data.managedMediaUrls,
-          })
+        ? resolveAssistantTextInput(evt.assistantProjection, evt.data.managedMediaUrls)
         : evt.stream === "assistant"
           ? resolveAssistantTextInput(evt.data)
           : undefined;
@@ -1052,11 +1050,13 @@ export function createAgentEventHandler({
         const input = suppressAssistant
           ? { ...assistantLiveChatInput, text: "", delta: "" }
           : assistantLiveChatInput;
+        const appendBase =
+          !suppressAssistant && !evt.assistantProjection ? evt.assistantAppendBase : undefined;
         if (isControlUiVisible || hasSessionMessageSubscribers) {
-          emitChatDelta(chatDelivery, input, evt.assistantSource, isCurrent);
+          emitChatDelta(chatDelivery, input, evt.assistantSource, appendBase, isCurrent);
         } else {
           // Joining a hidden run still needs the display prefix preceding its next delta.
-          chatRunState.updateBuffer(clientRunId, input, evt.assistantSource);
+          chatRunState.updateBuffer(clientRunId, input, evt.assistantSource, appendBase);
           chatRunState.getOrCreate(clientRunId).bufferIsCurrent = isCurrent;
         }
       }

@@ -202,11 +202,25 @@ export function captureBoardRequestAuthority(
 }
 
 export function respondBoardError(
+  method: string,
   error: unknown,
   respond: GatewayHandlerInvocation["respond"],
 ): void {
   if (error instanceof BoardGatewayUnavailableError) {
     respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, error.message));
+    return;
+  }
+  if (
+    method === "board.get" &&
+    error instanceof BoardValidationError &&
+    error.code === "conflict"
+  ) {
+    // A fresh read resolves the current store. Writes must preserve their original outcome.
+    respond(
+      false,
+      undefined,
+      errorShape(ErrorCodes.UNAVAILABLE, error.message, { retryable: true }),
+    );
     return;
   }
   if (error instanceof BoardValidationError || error instanceof BoardEventPayloadError) {
@@ -254,7 +268,7 @@ async function invokeGatewayHandler(
         errorShape(ErrorCodes.INVALID_REQUEST, `${method} did not return a result`),
       );
     } else if (outcome.kind === "thrown") {
-      respondBoardError(outcome.error, publish);
+      respondBoardError(method, outcome.error, publish);
     } else if (!outcome.ok) {
       publish(
         false,

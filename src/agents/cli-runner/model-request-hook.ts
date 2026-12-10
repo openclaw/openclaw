@@ -159,7 +159,12 @@ export function createCliRunModelRequestGate(params: {
   hookContext: PluginHookAgentContext;
   run: Pick<
     RunCliAgentParams,
-    "provider" | "inputProvenance" | "senderIsOwner" | "userTurnTranscriptRecorder"
+    | "provider"
+    | "inputProvenance"
+    | "senderIsOwner"
+    | "userTurnTranscriptRecorder"
+    | "controlOperation"
+    | "cliForkHistorySource"
   >;
   model: string;
   prompt: string;
@@ -175,6 +180,8 @@ export function createCliRunModelRequestGate(params: {
     hookContext: { ...params.hookContext, modelProviderId: run.provider, modelId: params.model },
     provider: run.provider,
     model: params.model,
+    requestKind:
+      run.cliForkHistorySource || run.controlOperation === "fork" ? "side_question" : "turn",
     messages: async () => {
       currentTurn ??= Promise.resolve(run.userTurnTranscriptRecorder?.resolveMessage()).then(
         (message) =>

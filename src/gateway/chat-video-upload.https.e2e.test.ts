@@ -92,11 +92,15 @@ test("posts one caption with the original large video after a retried upload", a
           const upload = (ticket: string, body: Buffer) =>
             fetch("https://127.0.0.1:" + claim.port + "/gateway/api/chat/video-upload", {
               method: "PUT",
-              headers: { Authorization: "Bearer " + ticket },
+              headers: {
+                Authorization: "Basic cHJveHk6cGFzcw==",
+                "X-OpenClaw-Gateway-Authorization": "Bearer " + ticket,
+              },
               body,
               dispatcher,
             });
           const initial = await reserve();
+          expect((await upload(token, bytes)).status).toBe(404);
           // Drop a real TLS connection after writing only the first part of the declared file.
           await new Promise<void>((resolve, reject) => {
             const req = httpsRequest({

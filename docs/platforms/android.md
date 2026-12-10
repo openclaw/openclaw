@@ -109,15 +109,31 @@ until they are ready. Send remains disabled during preparation. **Queuing messag
 covers local send admission; the message's outbox status then shows delivery or
 any failure. Offline messages still use the durable queue.
 
+Choose attachments within these Android composer limits (sizes are decoded bytes):
+
+- Documents and audio: up to 8 MiB per file.
+- Video: up to 20 MiB per file.
+- Each message: up to 8 attachments, with at most 20 MiB combined. All non-video
+  attachments, including images, share an 8 MiB combined budget within that message.
+
+The per-Gateway offline queue budget does not raise these per-message limits.
+If a file cannot be staged, try a smaller file or split the
+attachments across messages. A file within the size limit must still be a supported
+type, and Gateway transport limits can reject it separately.
+
 ## Wear OS companion
 
 After a Gateway outage, the watch can return to the chat it had open even when the phone has a different chat open. If the watch loses contact with its phone, it reopens that chat when the same phone confirms it on the same Gateway. Older phones that cannot identify the Gateway use the phone’s active chat on reconnect. If a refresh fails, the next chat event can retry it. A chat identifier is never used to look up that chat on a different Gateway. Update both apps if you need the watch to reopen a chat outside the recent list. They negotiate an optional Gateway-scoped lookup on wire version 1. Without it, the watch can fall back to the phone’s active chat. Reading a listed chat and sending a reply do not require that capability.
+
+Expand a watch reply notification and tap **Open** to read its chat. With a phone that identifies its Gateway, the watch opens the originating chat instead of the previously selected one. If that phone or Gateway is no longer selected, the watch asks you to refresh instead of opening an unrelated chat.
 
 The Wear OS companion uses the paired Android phone's authenticated Gateway connection; the watch never receives or stores Gateway credentials. It can select agents and sessions, read bounded transcripts, send text or dictated replies, abort an active run, start realtime Talk inside the selected session, and connect or disconnect the paired phone's Gateway. It also offers local reply notifications, dark or light appearance, and optional automatic speech for replies. Agent and Gateway controls are capability-negotiated for staggered phone/watch updates. Realtime Talk streams microphone and playback audio over a temporary Wear OS Data Layer channel and stops when the selected phone, Gateway connection, or audio channel is lost.
 
 If you switch Gateways on the phone while typing or dictating on the watch, Send still uses the chat where you started. The watch confirms when the original chat accepts the message. If that Gateway is unavailable, the text stays in the original chat as a draft. Return to that chat to edit or send it; opening it does not send the draft.
 
 If a reply finishes silently, fails or times out before answering, or is stopped on another device, the watch may still show it as running. Refresh the chat. With both apps updated, you can send again once the phone confirms that reply has ended.
+
+If a reply sent from a watch notification fails, the watch shows **Reply not sent**, even if the app is closed and the phone already confirmed the send. If the original chat’s Gateway is offline, reconnect it on your phone first. Tap **Send again** to retry the same text without typing or dictating it again. **Reply** starts a new message instead. If the phone couldn’t confirm delivery, the original reply may still arrive. If the reply was cancelled and the watch can’t identify its original chat, tap the notification to choose that chat and enter your reply again.
 
 With a phone that identifies its Gateway, the watch keeps an unconfirmed message in its original chat. If the connection drops, reopen that chat after reconnecting. Tap **Send again** to retry the same message. To change it, tap **Edit as a new message**, edit the text, then tap **Send new message**. The first message may still arrive.
 
@@ -388,9 +404,18 @@ In the Android app:
 
 Gateway tokens, bootstrap tokens, passwords, and setup codes are masked and accept paste. The app requests password input with autocorrection disabled, but cannot guarantee how a third-party keyboard stores or learns from input.
 
+For an HTTPS reverse proxy that requires HTTP Basic login, choose **Proxy
+authentication → HTTP Basic → Configure** during setup. Saved logins are under
+**Settings → Gateway**. Proxy credentials stay separate from Gateway credentials
+and pairing. With a newer Gateway, image and source-preview requests can use
+both credentials independently. If chat works but those resources fail, update
+the Gateway and check [HTTP authentication behind a proxy](/gateway/config-gateway#http-authentication-behind-a-proxy).
+
 After the first successful pairing, Android auto-reconnects on launch to the active paired Gateway (best-effort for discovered Gateways, which must be visible on the network).
 
-Android retries temporary connection losses automatically. For a fresh attempt with the saved endpoint, open **Settings → Gateway** and tap **Reconnect**. **Disconnect** stops the connections and suppresses automatic reconnect for the current app session; it does not forget the pairing. Authentication or pairing errors can pause retries until you address the reported problem.
+Android retries temporary connection losses automatically. When Android reports a newly available network, the app checks an already connected socket with a lightweight health request. Any incoming message keeps that socket in use; if it remains silent for the normal 15-second request timeout, the app reconnects. Repeated network notifications share the pending check. A connection still completing its handshake is left alone, and network changes do not resume retries paused by authentication or pairing errors.
+
+For a fresh attempt with the saved endpoint, open **Settings → Gateway** and tap **Reconnect**. **Disconnect** stops the connections and suppresses automatic reconnect for the current app session; it does not forget the pairing. Authentication or pairing errors can pause retries until you address the reported problem.
 
 Each socket admits at most 256 inbound frames (including the active handler),
 25 MiB per frame, and 50 MiB of retained UTF-8 frame data. If a burst exceeds a

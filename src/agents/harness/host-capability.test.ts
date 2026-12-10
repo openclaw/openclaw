@@ -13,6 +13,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { prepareSessionSourceAuthority } from "../../config/sessions/session-source-authority.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
@@ -438,6 +439,41 @@ describe("agent harness host capability", () => {
     expect(getAdmittedRunDelegatedAuthority(attempt.admittedRunContext)).toBeUndefined();
   });
 
+  it("shares the configuration owner across turns", async () => {
+    const config = captureRuntimeConfig({ tools: { loopDetection: { enabled: true } } });
+    for (const runId of ["first", "next"]) {
+      const { attempt } = await admittedAttempt(runId, { config });
+      const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+      try {
+        await host.capabilities.runBeforeToolCall({ toolName: "read", params: {} });
+        expect(mockRunBefore.mock.lastCall?.[0].ctx?.config).toBe(config);
+      } finally {
+        host.close();
+      }
+    }
+  });
+
+  it("isolates mutable plugin data even when config has been captured", async () => {
+    const config = captureRuntimeConfig({
+      plugins: { entries: { fixture: { config: { values: new Map([["before", true]]) } } } },
+    });
+    const values = config.plugins?.entries?.fixture?.config?.values;
+    expect(values).toBeInstanceOf(Map);
+    const { attempt } = await admittedAttempt("plugin-config", { config });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+    try {
+      if (values instanceof Map) {
+        values.set("after", true);
+      }
+      await host.capabilities.runBeforeToolCall({ toolName: "read", params: {} });
+      expect(
+        mockRunBefore.mock.lastCall?.[0].ctx?.config?.plugins?.entries?.fixture?.config?.values,
+      ).toEqual(new Map([["before", true]]));
+    } finally {
+      host.close();
+    }
+  });
+
   it("keeps policy snapshots independent from later attempt mutation", async () => {
     const config = { tools: { loopDetection: { enabled: true } } };
     const skill = createCanonicalFixtureSkill({
@@ -488,6 +524,8 @@ describe("agent harness host capability", () => {
   });
 
   it("closes prepared mutable-file approval revalidators with the admitted run", async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-host-binding-"));
     try {
       fs.writeFileSync(path.join(cwd, "script.sh"), "#!/bin/sh\necho approved\n");
