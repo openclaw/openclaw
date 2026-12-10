@@ -25,7 +25,11 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   formatProviderRefusalText,
 } from "../shared/assistant-error-format.js";
-import { readRunFailureCause, readRunFailureNotice } from "../shared/run-failure-notice.js";
+import {
+  readRunFailureCause,
+  readRunFailureNotice,
+  RUN_FAILURE_FALLBACK_SUMMARY,
+} from "../shared/run-failure-notice.js";
 import { preserveCollectedSubagentCompletions } from "../shared/subagent-completion.js";
 import {
   isOpenClawMessageToolMirrorAssistantMessage,
@@ -64,6 +68,11 @@ import type {
 } from "./current-user-profile-display.js";
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 import { projectTranscriptImageArtifacts } from "./transcript-image-artifacts.js";
+import {
+  MAX_RECONCILIATION_FILE_BYTES,
+  OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX,
+  RECOVERABLE_WORKSPACE_FILE_SUFFIX,
+} from "./worker-environments/workspace-inventory-limits.js";
 
 export type ChatDisplayProjectionOptions = {
   resolveCronJobName?: (jobId: string) => string | undefined;
@@ -479,6 +488,22 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
   };
 }
 
+// Stored failure diagnostics can lose their middle, including the recovery command.
+// Only the file-size error with the local recovery owner's preserved suffix qualifies.
+function recoverableWorkspaceFileSummary(error: unknown): string | undefined {
+  if (
+    typeof error === "string" &&
+    error.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX) &&
+    error.endsWith(RECOVERABLE_WORKSPACE_FILE_SUFFIX)
+  ) {
+    return (
+      `A workspace file exceeds the ${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB limit.\n` +
+      "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session."
+    );
+  }
+  return undefined;
+}
+
 /** Only the terminal lifecycle owner may turn attempt diagnostics into a notice. */
 function projectRunFailureNotices(
   messages: Array<Record<string, unknown>>,
@@ -496,16 +521,23 @@ function projectRunFailureNotices(
       const desktopNotice = details?.desktopNotice;
       const desktopSummary =
         typeof desktopNotice === "string" && desktopNotice.trim() ? desktopNotice : undefined;
+      const summaryAsTitle = notice?.summaryAsTitle || details?.summaryAsTitle === true;
+      const recovery =
+        summary === RUN_FAILURE_FALLBACK_SUMMARY &&
+        !notice &&
+        !desktopSummary &&
+        !cause &&
+        !summaryAsTitle
+          ? recoverableWorkspaceFileSummary(details?.error)
+          : undefined;
       return runId && summary
         ? [
             {
               ...message,
               openclawRunError: {
                 runId,
-                summary,
-                ...(notice?.summaryAsTitle || details?.summaryAsTitle === true
-                  ? { summaryAsTitle: true }
-                  : {}),
+                summary: recovery ?? summary,
+                ...(summaryAsTitle || recovery ? { summaryAsTitle: true } : {}),
                 ...(desktopSummary ? { desktopSummary } : {}),
                 ...(cause ? { cause } : {}),
               },

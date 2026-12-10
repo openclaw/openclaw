@@ -12,6 +12,7 @@ import {
 } from "./local-workspace-projection.js";
 import type { projectionOperations } from "./local-workspace-state.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
+import { RECOVERABLE_WORKSPACE_FILE_SUFFIX } from "./workspace-inventory-limits.js";
 import {
   OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX,
   workspaceSizeRecoveryPaths,
@@ -132,7 +133,8 @@ export async function describeLocalWorkspaceRecovery(
           shellEscape(owner.sessionKey) +
           " --path " +
           shellEscape(selectedPath) +
-          "\nRun this command in Bash or zsh on the Gateway host, then retry the session. The selected file is preserved outside workspace synchronization. Repeat for another selected file if the remaining payload is still too large.",
+          "\nRun this command in Bash or zsh on the Gateway host, then retry the session. " +
+          RECOVERABLE_WORKSPACE_FILE_SUFFIX,
         { cause: error },
       );
     } catch {

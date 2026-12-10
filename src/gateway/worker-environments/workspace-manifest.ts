@@ -55,7 +55,7 @@ export type WorkerWorkspaceReconciliationJournalAdapter = {
 
 // A complete rebase can replace every entry in both valid inventories.
 export const MAX_RECONCILIATION_ENTRIES = MAX_WORKSPACE_INVENTORY_ENTRIES * 2;
-export const MAX_RECONCILIATION_FILE_BYTES = 64 * 1024 * 1024;
+export { MAX_RECONCILIATION_FILE_BYTES } from "./workspace-inventory-limits.js";
 export const MAX_RECONCILIATION_TOTAL_BYTES = 768 * 1024 * 1024;
 // Keep the durable SQLite rollback blob bounded independently of raw file bytes.
 export const MAX_RECONCILIATION_PACK_BYTES = 256 * 1024 * 1024;

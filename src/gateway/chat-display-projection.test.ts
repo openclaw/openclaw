@@ -7,6 +7,7 @@ import {
   projectLiveSessionMessage,
 } from "../../packages/gateway-client/src/session-projection.js";
 import { getMediaDir } from "../media/store.js";
+import { truncateSessionRunError } from "../sessions/session-run-error-format.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { extractTextFromMessage } from "../tui/tui-formatters.js";
 import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
@@ -705,6 +706,60 @@ it.each([undefined, "", "   ", "Desktop-specific failure details"])(
     }
   },
 );
+
+describe("recoverable oversized workspace receipts", () => {
+  const fallback = "Your request couldn't be completed.";
+  const path = `private-fixture/${"archive-".repeat(40)}.tgz`;
+  const prefix = "Cloud workspace result is too large: ";
+  const suffix =
+    "The selected file is preserved outside workspace synchronization. Repeat for another selected file if the remaining payload is still too large.";
+  const full = [
+    prefix + path,
+    "The file limit is 64 MiB. Move this file outside the workspace or reduce its size, then retry.",
+    "Pending workspace changes were preserved. Ask a Gateway administrator to run:",
+    `openclaw sandbox recover --session fixture-session --path '${path}'`,
+    "Run this command in Bash or zsh on the Gateway host, then retry the session.",
+    suffix,
+  ].join(" ");
+  const clipped = truncateSessionRunError(full, 512);
+  const project = (error: string, content = fallback, details: Record<string, unknown> = {}) =>
+    projectChatDisplayMessages([
+      { ...terminal(), content, details: { runId: "run-a", error, ...details } },
+    ])[0];
+
+  it.each([
+    ["unclipped", full],
+    ["clipped", clipped],
+  ])("shows only the safe size and recovery steps for a %s receipt", (_label, error) => {
+    const row = project(error);
+    const notice = readRunFailureNotice(row, { audience: "desktop" });
+    expect(notice).toEqual({
+      runId: "run-a",
+      summary:
+        "A workspace file exceeds the 64 MiB limit.\n" +
+        "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
+      summaryAsTitle: true,
+    });
+    expect(JSON.stringify(row)).not.toMatch(/private-fixture|openclaw sandbox|fixture-session/);
+  });
+
+  it("keeps the existing notice when recovery was not offered or another summary was selected", () => {
+    expect(clipped).toContain(" ... ");
+    expect(clipped).not.toContain("openclaw sandbox recover");
+    const read = (row: unknown) => readRunFailureNotice(row, { audience: "desktop" })?.summary;
+    expect(read(project(prefix + path))).toBe(fallback);
+    expect(read(project("Cloud workspace staged result exceeds its byte limit: " + suffix))).toBe(
+      fallback,
+    );
+    expect(read(project(clipped, "Operator notice."))).toBe("Operator notice.");
+    expect(
+      read(project(clipped, fallback, { cause: { provider: "fixture", failoverReason: "auth" } })),
+    ).toBe(fallback);
+    expect(read(project(clipped, fallback, { desktopNotice: "Desktop notice." }))).toBe(
+      "Desktop notice.",
+    );
+  });
+});
 
 const projectedIds = (messages: unknown[]) =>
   projectChatDisplayMessages(messages).map((message) => message["__openclaw"]);
