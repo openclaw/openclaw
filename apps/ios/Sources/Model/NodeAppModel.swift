@@ -1178,7 +1178,7 @@ final class NodeAppModel {
         else { return false }
         do {
             guard !self.hasHeldWatchMessages(for: gatewayID),
-                  try WatchMessageLegacyDefaults.finishForget(gatewayID, defaults: .standard)
+                  !WatchMessageLegacyDefaults.hasQueuedSource(.standard)
             else {
                 throw WatchMessagingError.admissionUnavailable
             }
@@ -1360,7 +1360,9 @@ final class NodeAppModel {
                 directoryURL: directoryURL,
                 mediaCacheDirectoryURL: Self.chatMediaCacheDirectory,
                 legacyDirectoryURLs: legacyDirectories,
-                registeredGatewayIDs: registeredGatewayIDs)
+                registeredGatewayIDs: registeredGatewayIDs,
+                forgetWatchReplyLinks: { try WatchMessageLegacyDefaults.forgetReplyLinks(for: $0, defaults: .standard)
+                })
         } catch {
             clientDatabaseLogger.error(
                 "client databases unavailable: \(error.localizedDescription, privacy: .public)")

@@ -44,16 +44,19 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     let composerDraftWrites = ComposerDraftWriteChain()
     public let watchMessages: OpenClawWatchMessageJournal
     private let legacyDirectoryURLs: [URL]
+    private let forgetWatchReplyLinks: (@Sendable (String) throws -> Void)?
 
     public init(
         directoryURL: URL,
         mediaCacheDirectoryURL: URL? = nil,
         legacyDirectoryURLs: [URL] = [],
-        registeredGatewayIDs: [String]? = nil) throws
+        registeredGatewayIDs: [String]? = nil,
+        forgetWatchReplyLinks: (@Sendable (String) throws -> Void)? = nil) throws
     {
         self.directoryURL = directoryURL
         self.mediaCache = mediaCacheDirectoryURL.map(OpenClawChatMediaCache.init(directoryURL:))
         self.legacyDirectoryURLs = legacyDirectoryURLs
+        self.forgetWatchReplyLinks = forgetWatchReplyLinks
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
         let stateURL = directoryURL.appendingPathComponent(Self.clientStateFilename, isDirectory: false)
@@ -251,6 +254,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 sql: "DELETE FROM gateway_routing_identity WHERE gateway_id = ?",
                 arguments: [gatewayID])
         }
+        try self.forgetWatchReplyLinks?(gatewayID)
         try self.cacheQueue.write { db in
             try db.execute(
                 sql: "DELETE FROM cached_agent_sessions WHERE gateway_id = ?",

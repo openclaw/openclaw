@@ -2718,6 +2718,26 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(saved.phase == (hasModernCommand ? .queued : .tombstone))
     }
 
+    @Test(arguments: ["modern", "same batch", "ID-only receipt", "reused after expiry"])
+    func `an ambiguous retirement preserves every disputed legacy body`(history: String) async throws {
+        let first = OpenClawWatchMessageLegacyImport.Message(
+            id: "shared", gatewayStableID: "gw-a", text: "First", submittedAtMs: 1)
+        let second = OpenClawWatchMessageLegacyImport.Message(
+            id: first.id, gatewayStableID: "gw-b", text: "Second", submittedAtMs: 2)
+        if history == "ID-only receipt" || history == "reused after expiry" {
+            try await self.journal.importLegacy(.init(messages: [], recentMessageIDs: [first.id]), nowMs: 0)
+        }
+        let hasModernCommand = history == "modern" || history == "reused after expiry"
+        if hasModernCommand {
+            _ = try await self.journal.pruneExpired(nowMs: self.now)
+            _ = try await self.journal.admit(self.command(id: first.id), nowMs: self.now)
+        }
+        let messages = hasModernCommand ? [first] : [first, second]
+        let held = try await self.journal.importLegacy(
+            .init(messages: messages, recentMessageIDs: [first.id]), nowMs: self.now)
+        #expect(held.compactMap(\.displayText) == messages.map(\.text))
+    }
+
     @Test func `an expired modern row cannot consume the only legacy body`() async throws {
         let command = try await self.command()
         _ = try await self.journal.admit(command, nowMs: self.now)

@@ -86,8 +86,9 @@ After commit the phone checks both captured blobs and clears the executable
 queue. The recent-ID metadata stays readable by the older app across cleanup
 and Discard. Confirmed Forget removes only that connection's old prompt links;
 held messages for the connection or with unknown ownership are recoverable
-before removal. A newly written queue must be reconciled before irreversible
-cleanup. Full onboarding reset clears both old preference keys and client state.
+before removal. The durable Forget operation also clears those links when it
+resumes after a restart. A newly written queue must be reconciled before
+irreversible cleanup. Full onboarding reset clears both old preference keys and client state.
 
 New commands and their reply replay instead have
 an immutable 48-hour deadline. Dismiss hides a completed card without changing

@@ -71,26 +71,29 @@ extension OpenClawWatchMessageJournal {
             recent.removeAll { $0.utf8.elementsEqual(id.utf8) }
             recent.append(id)
         }
-        let recentIDs = Array(recent.suffix(128))
-        let retiredIDs = Set(recentIDs.map { Data($0.utf8) })
+        let recentIDs = recent.suffix(128).map { ($0, Self.legacyIDHash($0)) }
+        let retiredIDs = Set(recentIDs.map(\.1))
+        let messages = prepared.messages.map { ($0, Self.legacyIDHash($0.id), Self.legacyContentHash($0)) }
+        var lastBodyByID = [String: String]()
+        var conflictingIDs = Set<String>()
+        for (_, idHash, bodyHash) in messages {
+            if let previous = lastBodyByID.updateValue(bodyHash, forKey: idHash), previous != bodyHash {
+                conflictingIDs.insert(idHash)
+            }
+        }
         return try self.queue.write { db in
-            var importedIDs = Set<Data>()
-            var matchingRetirements = Set<Data>()
-            var disputedRetirements = Set<Data>()
-            for message in prepared.messages {
-                let idHash = Self.legacyIDHash(message.id)
-                let contentHash = Self.legacyContentHash(message)
-                let key = Data(message.id.utf8)
-                let retired = retiredIDs.contains(key)
+            var importedIDs = Set<String>()
+            var matchingRetirements = Set<String>()
+            for (message, idHash, contentHash) in messages {
+                let retired = retiredIDs.contains(idHash)
                 var hold = false
-                if let receipt = try Row.fetchOne(
+                let receipt = try Row.fetchOne(
                     db,
                     sql: "SELECT content_hash FROM watch_message_legacy_imports WHERE command_id_hash = ?",
                     arguments: [idHash])
-                {
-                    guard let original: String = receipt["content_hash"] else { continue }
+                if let original: String = receipt?["content_hash"] {
                     if original == contentHash {
-                        if retired { matchingRetirements.insert(key) }
+                        if retired { matchingRetirements.insert(idHash) }
                         continue
                     }
                     hold = true
@@ -118,39 +121,43 @@ extension OpenClawWatchMessageJournal {
                     } else if let saved {
                         if saved["retired"] as Bool {
                             originalHash = nil
+                            hold = conflictingIDs.contains(idHash)
                         } else {
-                            hold = !retired
+                            hold = true
                         }
-                    } else if !retired {
+                    } else if retired || receipt != nil {
+                        hold = conflictingIDs.contains(idHash)
+                    } else {
                         if let gatewayID = message.gatewayStableID {
                             hold = try Table("forgotten_gateways")
                                 .exists(db, key: OpenClawClientDatabases.gatewayIdentityHash(gatewayID))
                         }
                         if !hold { try Self.saveLegacyText(db, message, heldReceipt: nil, nowMs: nowMs) }
                     }
-                    try db.execute(
-                        sql: "INSERT INTO watch_message_legacy_imports(command_id_hash, content_hash) VALUES (?, ?)",
-                        arguments: [idHash, originalHash])
-                    importedIDs.insert(key)
+                    if receipt == nil {
+                        try db.execute(
+                            sql: """
+                            INSERT INTO watch_message_legacy_imports(command_id_hash, content_hash) VALUES (?, ?)
+                            """,
+                            arguments: [idHash, originalHash])
+                        importedIDs.insert(idHash)
+                    }
                 }
                 if hold {
                     try Self.saveLegacyText(db, message, heldReceipt: "held:\(contentHash)", nowMs: nowMs)
                     if retired {
-                        disputedRetirements.insert(key)
                         try db.execute(
                             sql: "INSERT OR IGNORE INTO watch_message_legacy_imports(command_id_hash) VALUES (?)",
                             arguments: ["disputed-retirement:\(idHash)"])
                     }
                 }
             }
-            for id in recentIDs {
-                let idHash = Self.legacyIDHash(id)
-                let key = Data(id.utf8)
+            for (id, idHash) in recentIDs {
                 try db.execute(
                     sql: "INSERT OR IGNORE INTO watch_message_legacy_imports(command_id_hash) VALUES (?)",
                     arguments: [idHash])
-                let firstImport = db.changesCount > 0 || importedIDs.contains(key)
-                let matchesOriginal = matchingRetirements.contains(key) && !disputedRetirements.contains(key)
+                let firstImport = db.changesCount > 0 || importedIDs.contains(idHash)
+                let matchesOriginal = matchingRetirements.contains(idHash) && !conflictingIDs.contains(idHash)
                 try db.execute(
                     sql: """
                     DELETE FROM watch_message_journal WHERE command_id = ? AND phase = 'needsReview' AND kind IS NULL

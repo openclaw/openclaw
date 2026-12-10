@@ -63,23 +63,24 @@ enum WatchMessageLegacyDefaults {
         return true
     }
 
-    static func finishForget(_ gatewayID: String, defaults: UserDefaults) throws -> Bool {
-        guard try self.data(self.queueKey, defaults: defaults) == nil else { return false }
-        guard let data = try self.data(self.metadataKey, defaults: defaults) else { return true }
+    static func hasQueuedSource(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: self.queueKey) != nil
+    }
+
+    static func forgetReplyLinks(for gatewayID: String, defaults: UserDefaults) throws {
+        guard let data = try self.data(self.metadataKey, defaults: defaults) else { return }
         guard var metadata = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw WatchMessagingError.admissionUnavailable
         }
-        guard let routes = metadata["promptRoutes"] as? [Any] else { return true }
+        guard let routes = metadata["promptRoutes"] as? [Any] else { return }
         let remaining = routes.filter {
             let route = $0 as? [String: Any]
-            let owner = (route?["gatewayStableID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !GatewayStableIdentifier.matches(owner, gatewayID)
+            return !GatewayStableIdentifier.matches(route?["gatewayStableID"] as? String, gatewayID)
         }
         if remaining.count != routes.count {
             metadata["promptRoutes"] = remaining
             try defaults.set(JSONSerialization.data(withJSONObject: metadata), forKey: self.metadataKey)
         }
-        return true
     }
 
     static func removeAll(_ defaults: UserDefaults) {

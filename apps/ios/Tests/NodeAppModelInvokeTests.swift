@@ -7464,7 +7464,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let oldQueue = defaults.object(forKey: queue)
         let oldMetadata = defaults.object(forKey: metadata)
         let owner = "watch-owner-\(UUID())"
-        let other = "watch-other-\(UUID())"
+        let other = " \(owner) "
         let id = UUID().uuidString
         let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
         let db = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
@@ -7491,9 +7491,12 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(held.displayText == "Different")
         #expect(defaults.object(forKey: queue) == nil)
         #expect(await model.stageChatOfflineDataRemoval(gatewayID: other))
-        #expect(model.commitChatOfflineDataRemoval(gatewayID: other))
-        let afterForget = try #require(try JSONSerialization.jsonObject(with: #require(defaults.data(forKey: metadata)))
-            as? [String: Any])
+        let (_, relaunched) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        defer { relaunched.disconnectGateway() }
+        _ = try #require(await relaunched.prepareClientDatabases())
+        #expect(!db.hasPendingGatewayRemoval(gatewayID: other))
+        let metadataBytes = try #require(defaults.data(forKey: metadata))
+        let afterForget = try #require(try JSONSerialization.jsonObject(with: metadataBytes) as? [String: Any])
         #expect(afterForget["promptRoutes"] as? [[String: String]] == [[
             "promptID": "second",
             "gatewayStableID": owner,
