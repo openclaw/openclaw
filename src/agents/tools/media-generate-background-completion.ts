@@ -436,7 +436,8 @@ async function wakeMediaGenerationTaskCompletionOnce(
       .catch(() => []);
     for (const event of events) {
       const message = asOptionalRecord(asOptionalRecord(event)?.message);
-      if (asOptionalRecord(message?.openclawDeliveryMirror)?.kind !== "message-tool-source-reply") {
+      const mirror = asOptionalRecord(message?.openclawDeliveryMirror);
+      if (mirror?.kind !== "message-tool-source-reply" || mirror.final !== true) {
         continue;
       }
       const urls = asOptionalRecord(message?.openclawDelivery)?.mediaUrls;

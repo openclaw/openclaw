@@ -246,6 +246,23 @@ it("settles without a second send when the message tool already delivered the me
   ).resolves.toEqual({ status: "delivered" });
   expect(announce).not.toHaveBeenCalled();
 });
+it("still wakes the requester after a nonfinal message-tool media send", async () => {
+  const path = "/tmp/generated-preview-sent.png";
+  transcriptMocks.events = [
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        openclawDelivery: { mediaUrls: [path] },
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+      },
+    },
+  ];
+  await imageGenerationTaskLifecycle.wakeTaskCompletion(
+    completion("image", `Generated an image.\nMEDIA:${path}`, [path]),
+  );
+  expect(announce).toHaveBeenCalledOnce();
+});
 it("admits the exact successful image outputs, not paths from completion text or media URLs", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", mediaTempDirs.make("openclaw-image-completion-input-"));
   try {
