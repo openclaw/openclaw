@@ -129,10 +129,8 @@ export function ChatRunFailureNotice(props: {
           trigger={
             <>
               <span
-                class={[
-                  "chat-run-failure__icon",
-                  { "chat-run-failure__icon--waiting": schedule()?.waiting },
-                ]}
+                class="chat-run-failure__icon"
+                style={{ color: schedule()?.waiting ? "inherit" : undefined }}
                 aria-hidden="true"
               >
                 <Icon name={schedule()?.waiting ? "clock" : "circleX"} />
