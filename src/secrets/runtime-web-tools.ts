@@ -463,12 +463,12 @@ export async function resolveRuntimeWebTools(params: {
     const metadata = webTools[kind];
     const isSearch = kind === "search";
     let configuredBundledPluginId = configuredBundledPluginIdHint;
-    const resolveManifestOwner = async () => {
+    const resolveManifestOwner = async (origin?: "bundled") => {
       const { resolveManifestContractOwnerPluginId } = await loadRuntimeWebToolsManifest();
       return resolveManifestContractOwnerPluginId({
         contract,
         value: rawProvider,
-        origin: "bundled",
+        origin,
         config: params.sourceConfig,
         env: { ...process.env, ...params.context.env },
         manifestRecords: params.context.manifestRegistry?.plugins,
@@ -488,7 +488,7 @@ export async function resolveRuntimeWebTools(params: {
         }),
       );
     if (!configuredBundledPluginId && rawProvider) {
-      configuredBundledPluginId = await resolveManifestOwner();
+      configuredBundledPluginId = await resolveManifestOwner("bundled");
     }
     let allProviders = await resolveProviders();
     if (
@@ -504,8 +504,31 @@ export async function resolveRuntimeWebTools(params: {
       !configuredBundledPluginId &&
       !allProviders.some((provider) => provider.id === rawProvider)
     ) {
-      configuredBundledPluginId = await resolveManifestOwner();
+      configuredBundledPluginId = await resolveManifestOwner("bundled");
       allProviders = await resolveProviders();
+    }
+    if (
+      kind === "fetch" &&
+      rawProvider &&
+      hasCustomPluginRisk &&
+      !allProviders.some((provider) => provider.id === rawProvider)
+    ) {
+      const configuredPluginId = await resolveManifestOwner();
+      if (configuredPluginId) {
+        const { resolvePluginWebFetchProviders } = await loadRuntimeWebToolsFallbackProviders();
+        const configuredProviders = await resolvePluginWebFetchProviders({
+          config: params.sourceConfig,
+          env,
+          onlyPluginIds: [configuredPluginId],
+          manifestRecords: params.context.manifestRegistry?.plugins,
+          installRecords: providerInstallRecords,
+          pendingStateMigrations: await loadMigrationReadiness(),
+        });
+        allProviders = sortPluginEntriesForAutoDetect([
+          ...allProviders,
+          ...configuredProviders.filter((provider) => provider.id === rawProvider),
+        ]);
+      }
     }
     const hasConfiguredSurface =
       Boolean(toolConfig) ||
