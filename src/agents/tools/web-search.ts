@@ -20,6 +20,10 @@ const WebSearchSchema = {
   required: ["query"],
   properties: {
     query: { type: "string", description: "Search query." },
+    objective: {
+      type: "string",
+      description: "Search goal, preferred sources, and facts to find.",
+    },
     count: {
       type: "number",
       description: "Result count.",
