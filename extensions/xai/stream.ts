@@ -12,7 +12,6 @@ import {
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveXaiFastModelId } from "./fast-mode.js";
 import { XAI_BASE_URL } from "./model-definitions.js";
 import { isXaiGrokProxyBaseUrl } from "./provider-catalog.js";
 import { isXaiProviderId } from "./provider-id.js";
@@ -268,27 +267,6 @@ export function wrapXaiProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
     (streamFn) => xaiReasoning.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn ?? streamSimple,
     createXaiToolPayloadCompatibilityWrapper,
     createXaiGifCompatibilityWrapper,
-    Boolean(
-      extraParams &&
-      (Object.hasOwn(extraParams, "fastMode") || Object.hasOwn(extraParams, "fast_mode")),
-    ) &&
-      ((streamFn) => {
-        const underlying = streamFn ?? streamSimple;
-        return (model, context, options) => {
-          const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
-          const resolved = typeof raw === "function" ? (raw as () => unknown)() : raw;
-          if (resolved !== true && resolved !== "ultrafast") {
-            return underlying(model, context, options);
-          }
-
-          const fastModelId = resolveXaiFastModelId(model);
-          if (!fastModelId) {
-            return underlying(model, context, options);
-          }
-
-          return underlying({ ...model, id: fastModelId }, context, options);
-        };
-      }),
     createPlainTextToolCallCompatWrapper,
     (streamFn) => createToolStreamWrapper(streamFn, toolStreamEnabled),
   );

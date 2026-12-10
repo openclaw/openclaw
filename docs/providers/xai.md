@@ -235,20 +235,6 @@ images retained from `view_image` on later turns. Stored image bytes are unchang
 PNG, JPEG, and WebP inputs keep their existing formats. Encoding errors use the
 existing request failure handling.
 
-### Legacy fast-mode compatibility
-
-`/fast on` or `agents.defaults.models["xai/<model>"].params.fastMode: true`
-still rewrites older xAI configurations as follows. These target ids are
-kept only for compatibility; use current selectable models for new
-configurations.
-
-| Source model  | Fast-mode target   |
-| ------------- | ------------------ |
-| `grok-3`      | `grok-3-fast`      |
-| `grok-3-mini` | `grok-3-mini-fast` |
-| `grok-4`      | `grok-4-fast`      |
-| `grok-4-0709` | `grok-4-fast`      |
-
 ### Legacy compatibility and moving aliases
 
 Older aliases normalize as follows:

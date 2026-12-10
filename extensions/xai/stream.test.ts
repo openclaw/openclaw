@@ -2,7 +2,6 @@ import { streamSimple, type Model } from "openclaw/plugin-sdk/llm";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { describe, expect, it } from "vitest";
 import { XAI_BASE_URL } from "./model-definitions.js";
-import { resolveFastModeSupport } from "./provider-policy-api.js";
 import { applyXaiRuntimeModelCompat } from "./runtime-model-compat.js";
 import { wrapXaiProviderStream, wrapXaiSimpleCompletionStream } from "./stream.js";
 import { captureXaiRequest, xaiModel } from "./test-helpers.js";
@@ -43,27 +42,6 @@ function toolCall(call_id: string) {
 function imagePart(image_url = "data:image/png;base64,QUJDRA==") {
   return { type: "input_image", image_url };
 }
-
-it.each([
-  { modelId: "grok-4-0709", target: "grok-4-fast", supported: true },
-  { modelId: "grok-4.3", target: "grok-4.3", supported: false },
-])("publishes the actual Fast mapping for $modelId", ({ modelId, target, supported }) => {
-  expect(
-    resolveFastModeSupport({
-      modelId,
-      provider: "xai",
-      api: "openai-responses",
-      runtimeId: "openclaw",
-      requestCapabilities: { endpointClass: "xai-native", allowsAnthropicServiceTier: false },
-    }),
-  ).toBe(supported);
-  const capture = (fastMode: boolean | "ultrafast" | (() => "ultrafast")) =>
-    captureXaiRequest(xaiModel({ id: modelId }), { extraParams: { tool_stream: false, fastMode } })
-      .modelId;
-  expect([capture(true), capture("ultrafast"), capture(() => "ultrafast"), capture(false)]).toEqual(
-    [target, target, target, modelId],
-  );
-});
 
 describe("xai stream wrappers", () => {
   it("adds the Grok OAuth proxy request contract", () => {

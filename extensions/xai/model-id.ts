@@ -62,8 +62,6 @@ const XAI_MODEL_ALIASES = new Map<string, string>([
   ["grok-code-fast-1", "grok-build-0.1"],
   ["grok-code-fast", "grok-build-0.1"],
   ["grok-code-fast-1-0825", "grok-build-0.1"],
-  ["grok-4-fast-reasoning", "grok-4-fast"],
-  ["grok-4-1-fast-reasoning", "grok-4-1-fast"],
 ]);
 
 export function normalizeXaiModelId(id: string): string {
