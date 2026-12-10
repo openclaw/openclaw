@@ -195,8 +195,8 @@ OpenClaw can send its [inbox notifications](/web/notifications#receive-notificat
 
 1. **Share a server with the bot.** Discord only lets a bot message people who are in a server with it and allow direct messages from that server's members (**Server settings → Privacy settings → Direct Messages**, on by default).
 2. **Link your Discord account to your profile.** Any of these works:
-   - An administrator approves your [DM pairing request](/channels/pairing) in the Control UI and links it to you.
-   - In the Control UI, open **Profile → Channel accounts**, choose **Connect** for the Discord bot account, and send the bot the `link` code it shows, for example `link ABCD-EFGH`. Send the code on its own, in a DM with the bot.
+   - An administrator approves your [DM pairing request](/channels/pairing) in the Control UI and chooses **Link to person** for you.
+   - Once the bot accepts your direct messages (an approved pairing request or a DM allowlist entry), open **Profile → Channel accounts** in the Control UI, choose **Connect** for the Discord bot account, and send the bot the `link` code it shows, for example `link ABCD-EFGH`. Send the code on its own, in a DM with the bot. Under `dmPolicy: "pairing"`, a sender the bot doesn't accept yet gets a pairing code instead, and the `link` code is not read.
    - An administrator links your numeric Discord user ID to your profile. Link the numeric ID (with Developer Mode on, right-click your name and choose **Copy User ID**), not your username: bots can't open a DM by username.
 3. **Turn the account on** in **Settings → Notifications → Chat apps**. A linked account stays off until you do.
 
