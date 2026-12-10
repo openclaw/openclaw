@@ -471,9 +471,9 @@ function readCurrentSource(
     if (node && entry) {
       queries.sourceFacts({
         sourceId: created,
-        // SAFETY: the binder normalizes every field it reads from the stored entry.
         facts: bindSessionUsageSourceFacts(
           node.session_key,
+          // SAFETY: the binder normalizes every field it reads from the stored entry.
           entry as Parameters<typeof bindSessionUsageSourceFacts>[1],
         ),
       });
