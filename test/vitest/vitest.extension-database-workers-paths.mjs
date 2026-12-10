@@ -497,6 +497,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/reef/src/replay-state.test.ts",
   "extensions/reef/src/transport-capacity-recovery.test.ts",
   "extensions/reef/src/trust-store.test.ts",
+  "extensions/reef/src/v1-upgrade-recovery.test.ts",
   "extensions/signal/src/reply-authors.test.ts",
   "extensions/signal/src/monitor/event-handler.partial-delivery.test.ts",
   "extensions/signal/src/approval-handler.runtime.test.ts",
