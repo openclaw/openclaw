@@ -298,7 +298,9 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
   it("closes live v2 extension and CDP sockets at the grace deadline", async () => {
     const deadline = Date.parse(gatewayRuntime.resolveRuntimeServiceBuiltAt()!) + 14 * 86_400_000;
     vi.useFakeTimers({ now: deadline - 1, toFake: ["Date", "setTimeout", "clearTimeout"] });
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     const extension = await authenticateV2Extension(handle);
     onTestFinished(() => extension.terminate());
