@@ -615,6 +615,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             task: nextTask,
             generation,
             createdAt: now,
+            taskCreatedAt: preserveCompletedRun
+              ? undefined
+              : (source.taskCreatedAt ?? source.createdAt),
             ...(childSessionIdentity ? { childSessionIdentity } : {}),
             sessionStartedAt,
             accumulatedRuntimeMs,

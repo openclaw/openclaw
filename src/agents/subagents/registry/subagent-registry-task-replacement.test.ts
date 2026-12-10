@@ -47,6 +47,7 @@ import { subagentRuns } from "./subagent-registry-memory.js";
 import * as persistence from "./subagent-registry-persistence.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import { listSubagentRunsForRequester } from "./subagent-registry-read.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import {
   adoptPausedSubagentRunForFollowUp,
@@ -117,6 +118,42 @@ function updateRun(
     return { value: undefined, postimages: new Map([[runId, draft]]) };
   });
 }
+
+it("keeps a resumed worker in its spawning turn's findings without including a later task", async () => {
+  const parent = "agent:main:subagent:parent";
+  const worker = "agent:main:subagent:worker";
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  onTestFinished(() => clock.mockRestore());
+  await register("parent", parent, "parent");
+  now += 10;
+  await register("spawn", worker, "worker", { requesterSessionKey: parent });
+  await updateRun("spawn", (row) => {
+    row.pauseReason = "sessions_yield";
+    row.execution = { ...row.execution, status: "terminal", endedAt: now };
+  });
+  await updateRun("parent", (row) => {
+    row.execution = { ...row.execution, status: "terminal", endedAt: now };
+  });
+  now += 10;
+  await adoptPausedSubagentRunForFollowUp({
+    childSessionKey: worker,
+    runId: "resume",
+    task: "finish",
+  });
+  await updateRun("resume", (row) => {
+    row.execution = {
+      ...row.execution,
+      status: "terminal",
+      endedAt: now,
+      outcome: { status: "ok" },
+    };
+  });
+  expect(await replaceRun("resume", "new-task", { preserveCompletedRun: true })).toBe(true);
+  expect(
+    listSubagentRunsForRequester(parent, { requesterRunId: "parent" }).map((row) => row.runId),
+  ).toEqual(["resume"]);
+});
 
 it("keeps the parent's observed CLI tools for a resumed child but not a new task on its session", async () => {
   const childSessionKey = "agent:main:subagent:cli-child";
