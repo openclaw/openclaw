@@ -160,16 +160,17 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       !boundGatewayContext || callerIdentity?.gatewayContextResolver?.() !== undefined,
     inactiveError,
   });
+  const userTurnEntryId = () =>
+    !attempt.suppressNextUserMessagePersistence && attempt.trigger !== "memory"
+      ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
+      : undefined;
   const callerIdentity = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: attempt.admittedRunContext,
     receiptAuthority: assertActive,
     approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
-    userTurnEntryId:
-      !attempt.suppressNextUserMessagePersistence && attempt.trigger !== "memory"
-        ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
-        : undefined,
+    userTurnEntryId: userTurnEntryId(),
     runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
@@ -562,9 +563,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     },
     openToolLoopback: async (options) => {
       assertActive();
-      if (denyToolCalls) {
+      // The loopback cannot apply a required workspace floor to its tools: serve none.
+      if (denyToolCalls || requiredWorkspace) {
         return undefined;
       }
+      await workspaceReadiness.capability?.waitUntilReady();
       return await withCaller(() =>
         openHarnessToolLoopback({
           attempt,
@@ -572,6 +575,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           assertActive,
           signal: lifetime.bindAbortSignal(attemptSignal),
           questionAnswerAuthority: resolveAgentQuestionAnswerAuthority(capabilities),
+          skillsSnapshot,
+          userTurnEntryId: userTurnEntryId(),
           options,
         }),
       );

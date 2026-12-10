@@ -50,6 +50,9 @@ vi.mock("../agent-tools.before-tool-call.js", async (importOriginal) => ({
   runBeforeToolCallHook: vi.fn(async ({ params }) => ({ blocked: false, params })),
 }));
 const mockRunBefore = vi.mocked(runBeforeToolCallHook);
+const openLoopback = vi.hoisted(() => vi.fn(async () => ({})));
+// mock-isolation: the real module starts the Gateway MCP loopback server.
+vi.mock("./host-tool-loopback.js", () => ({ openHarnessToolLoopback: openLoopback }));
 
 const fixture = admissionFixture(workspaceDefaults);
 const closeAdmissions = fixture.closeAdmissions;
@@ -262,6 +265,23 @@ describe("agent harness workspace readiness and boundaries", () => {
       expect(tools.map((tool) => tool.name)).toEqual(
         expect.arrayContaining(["read", "exec", "process"]),
       );
+    } finally {
+      host.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it("serves no tool loopback under a required workspace floor it cannot apply", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-rooted-loopback-"));
+    const { attempt } = await admittedAttempt("required-loopback", {
+      workspaceDir: root,
+      cwd: root,
+      sessionRoot: root,
+      requireWorkspaceOnly: true,
+    });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "acpx" });
+    try {
+      await expect(host.capabilities.openToolLoopback?.()).resolves.toBeUndefined();
+      expect(openLoopback).not.toHaveBeenCalled();
     } finally {
       host.close();
       fs.rmSync(root, { recursive: true, force: true });

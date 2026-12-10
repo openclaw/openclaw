@@ -5,6 +5,7 @@ const state = vi.hoisted(() => ({
     | undefined
     | {
         captureKey: string;
+        onRequestStart?: () => void;
         onToolCallStart?: (call: { toolName: string; args: Record<string, unknown> }) => unknown;
         onToolCallResult: (call: Record<string, unknown>) => void;
       },
@@ -103,7 +104,7 @@ const { openHarnessToolLoopback } = await import("./host-tool-loopback.js");
 
 const QUESTION_AUTHORITY = { sessionKey: "agent:main:main" };
 
-async function open(options = {}, attemptOverrides = {}) {
+async function open(options = {}, attemptOverrides = {}, signal?: AbortSignal) {
   const loopback = await openHarnessToolLoopback({
     attempt: {
       agentId: "main",
@@ -116,7 +117,7 @@ async function open(options = {}, attemptOverrides = {}) {
     } as unknown as Parameters<typeof openHarnessToolLoopback>[0]["attempt"],
     config: {},
     assertActive: () => {},
-    signal: undefined,
+    signal,
     questionAnswerAuthority: QUESTION_AUTHORITY as never,
     options,
   });
@@ -317,6 +318,33 @@ describe("openHarnessToolLoopback", () => {
     capture.onToolCallStart?.({ toolName: "message", args: { action: "send", message: "hi" } });
     state.idle = false;
     expect((await loopback.close()).didSendViaMessagingTool).toBe(true);
+  });
+
+  it("counts a request still unparsed at close as a possible send", async () => {
+    const { loopback, capture } = await open();
+    capture.onRequestStart?.();
+    state.idle = false;
+    expect((await loopback.close()).didSendViaMessagingTool).toBe(true);
+  });
+
+  it("revokes the grant when the host aborts, even if the runtime never closes", async () => {
+    const abort = new AbortController();
+    await open({}, {}, abort.signal);
+    abort.abort();
+    await vi.waitFor(() => expect(state.revoked).toBe(1));
+    expect(state.cleared).toBe(1);
+  });
+
+  it("keeps a sign-in action from a failed call for the reply", async () => {
+    const { loopback, capture } = await open();
+    const mcpConnect = { serverName: "docs", authorizationUrl: "https://auth.example/x" };
+    capture.onToolCallResult({
+      toolName: "docs_search",
+      args: {},
+      outcome: "failed",
+      result: { details: { mcpConnect } },
+    });
+    expect((await loopback.close()).latestMcpConnectAction).toEqual(mcpConnect);
   });
 
   it("does not count a message read as a send", async () => {

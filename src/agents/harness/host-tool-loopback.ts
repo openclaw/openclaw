@@ -38,7 +38,8 @@ import {
   extractMessagingToolSend,
   extractMessagingToolSourceReplyPayload,
 } from "../embedded-agent-messaging-extraction.js";
-import { isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
+import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
+import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
 import type { resolveAgentQuestionAnswerAuthority } from "./host-private-capabilities.js";
@@ -65,12 +66,13 @@ const NULLABLE_RUN_FIELDS = [
 const BEARER_PATTERN = /^[0-9a-f]{64}$/u;
 // The open loopback that owns each capture key; a stable bearer reuses the key across turns.
 const captureOwners = new Map<string, object>();
-// The agent session each core-minted bearer was issued to: a bearer serves only that session.
-const bearerSessions = new Map<string, string>();
+// Each agent session's current core-minted bearer: a bearer serves only that session.
+const sessionBearers = new Map<string, string>();
 
 /** Delivery evidence from the turn's loopback tool calls, for the harness attempt result. */
 type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
   AgentHarnessToolMediaFacts & {
+    latestMcpConnectAction?: McpConnectAction;
     toolCallCount: number;
     acceptedSessionSpawns: AcceptedSessionSpawn[];
     successfulCronAdds: number;
@@ -112,6 +114,9 @@ export async function openHarnessToolLoopback(params: {
   signal: AbortSignal | undefined;
   /** The attempt's question-answer authority, so `ask_user` answers bind as in-process. */
   questionAnswerAuthority?: ReturnType<typeof resolveAgentQuestionAnswerAuthority>;
+  /** The host's captured snapshot and gated user-turn entry, not the mutable attempt's. */
+  skillsSnapshot?: AgentHarnessHostAttempt["skillsSnapshot"];
+  userTurnEntryId?: string;
   options?: HarnessToolLoopbackOptions;
 }): Promise<HarnessToolLoopback | undefined> {
   const { attempt, assertActive, options = {} } = params;
@@ -123,7 +128,7 @@ export async function openHarnessToolLoopback(params: {
     throw new Error("Harness tool loopback bearer must be 64 lowercase hex characters");
   }
   const bearerSession = `${agentId}\0${attempt.sessionKey}`;
-  if (options.bearer !== undefined && bearerSessions.get(options.bearer) !== bearerSession) {
+  if (options.bearer !== undefined && sessionBearers.get(bearerSession) !== options.bearer) {
     throw new Error("Harness tool loopback bearer was not issued to this session");
   }
   const runtime = await startCliMcpLoopbackRuntime();
@@ -207,8 +212,8 @@ export async function openHarnessToolLoopback(params: {
         token: minted.grant.token,
         runtimeOwnerToken: runtime.ownerToken,
         admittedRunContext,
-        ...(attempt.skillsSnapshot?.resolvedSkills?.length
-          ? { skillsSnapshot: attempt.skillsSnapshot }
+        ...(params.skillsSnapshot?.resolvedSkills?.length
+          ? { skillsSnapshot: params.skillsSnapshot }
           : {}),
       })
     ) {
@@ -224,7 +229,7 @@ export async function openHarnessToolLoopback(params: {
     ) {
       throw new Error("Harness MCP grant could not move onto the session bearer");
     }
-    bearerSessions.set(bearer, bearerSession);
+    sessionBearers.set(bearerSession, bearer);
     const toolSchema = buildMcpToolSchema(tools);
     const captureKey = createHash("sha256").update(`capture:${bearer}`).digest("hex");
     const facts: HarnessToolLoopbackFacts = {
@@ -248,21 +253,25 @@ export async function openHarnessToolLoopback(params: {
     };
     const owner = {};
     captureOwners.set(captureKey, owner);
-    let inFlightDeliveries = 0;
+    // As on the CLI runner: unparsed requests and messaging-tool calls by name, so a send
+    // whose arguments a hook rewrote still counts.
+    let possibleSends = 0;
+    const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
       captureKey,
-      onToolCallStart: ({ toolName, args }) => {
+      onRequestStart: () => (possibleSends += 1),
+      onRequestClassified: settle,
+      onToolCallStart: ({ toolName }) => {
         facts.toolCallCount += 1;
-        if (isMessagingToolDeliveryAction(toolName, args)) {
-          inFlightDeliveries += 1;
-        }
+        possibleSends += isMessagingTool(toolName) ? 1 : 0;
       },
+      onToolCallFinish: ({ toolName }) => (isMessagingTool(toolName) ? settle() : undefined),
       onToolCallResult: (call) => {
         const { toolName, args } = call;
         const result = "result" in call ? call.result : undefined;
         const isError = call.outcome !== "completed";
+        facts.latestMcpConnectAction = readMcpConnectAction(result) ?? facts.latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, args)) {
-          inFlightDeliveries = Math.max(0, inFlightDeliveries - 1);
           recordMessagingResult(facts, messagingContext, attempt, call, result, isError);
         }
         if (!isError) {
@@ -283,7 +292,7 @@ export async function openHarnessToolLoopback(params: {
       token: bearer,
       runtimeOwnerToken: runtime.ownerToken,
       captureKey,
-      userTurnEntryId: attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
+      userTurnEntryId: params.userTurnEntryId,
       assertCurrent: assertActive,
     });
     if (!activated) {
@@ -295,7 +304,11 @@ export async function openHarnessToolLoopback(params: {
     }
     const turnCleanup = cleanup;
     let closed: Promise<HarnessToolLoopbackFacts> | undefined;
-    return Object.freeze({
+    // An aborted or closed host revokes the grant even if the runtime never calls close().
+    params.signal?.addEventListener("abort", () => void loopback.close().catch(() => {}), {
+      once: true,
+    });
+    const loopback: HarnessToolLoopback = Object.freeze({
       url: `http://127.0.0.1:${runtime.port}/mcp`,
       headers: Object.freeze({
         Authorization: `Bearer ${bearer}`,
@@ -307,12 +320,15 @@ export async function openHarnessToolLoopback(params: {
       close: () =>
         (closed ??= (async () => {
           try {
-            const idle = await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
-              timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
-            });
+            // A later turn on the same bearer owns the key now: its calls are not ours to wait on.
+            const idle =
+              captureOwners.get(captureKey) === owner &&
+              (await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
+                timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
+              }));
             // As on the CLI runner: a send still in flight may have reached the channel, so a
             // retry must not repeat it.
-            if (!idle && inFlightDeliveries > 0) {
+            if (!idle && possibleSends > 0) {
               facts.didSendViaMessagingTool = true;
             }
           } finally {
@@ -338,6 +354,7 @@ export async function openHarnessToolLoopback(params: {
           return facts;
         })()),
     });
+    return loopback;
   } catch (error) {
     await cleanup?.();
     releaseAll();
