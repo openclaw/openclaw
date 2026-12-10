@@ -93,56 +93,27 @@ it.each([{ binds: ["/g:/g:ro"] }, { binds: undefined }])(
 it.each([
   "slirp4netns:allow_host_loopback=true",
   "pasta:--map-host-loopback=10.0.2.2",
-  "pasta:-T,8080",
-])("rejects Podman host access through %s without changing Docker", (network) => {
-  const docker = { network, dangerouslyAllowContainerNamespaceJoin: true };
-  expect(validateSandbox({ backend: "podman", docker }).ok).toBe(false);
-  expect(validateSandbox({ backend: "podman" }, { docker }).ok).toBe(false);
-  expect(validateSandbox({ docker }, { backend: "podman" }).ok).toBe(false);
-  expect(validateSandbox({ backend: "docker", docker }).ok).toBe(true);
-  expect(validateSandbox({ backend: "podman", docker, dangerous_network_mode: true }).ok).toBe(
-    true,
-  );
-  expect(validateSandbox({ docker }, { backend: "podman", dangerous_network_mode: true }).ok).toBe(
-    true,
-  );
-});
-
-it.each([
-  "bridge",
-  "none",
-  "my-custom-network",
-  "slirp4netns",
-  "pasta",
-  "ns:/proc/1/ns/net",
   "pasta:--map-gw",
-  "pasta:-U,53",
-])("preserves safe Podman network %s", (network) => {
-  expect(validateSandbox({ backend: "podman", docker: { network } }).ok).toBe(true);
+  "pasta:-T,8080",
+])("keeps stored Podman host-access config valid without granting consent: %s", (network) => {
+  const docker = { network };
+  for (const [defaults, agent] of [
+    [{ mode: "off", backend: "podman", docker }, undefined],
+    [{ mode: "all", backend: "podman", docker }, { docker: { network: "none" } }],
+    [{ backend: "podman" }, { docker }],
+    [{ docker }, { backend: "podman" }],
+  ]) {
+    const result = validateSandbox(defaults, agent);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.config.agents?.defaults?.sandbox?.dangerous_network_mode).toBeUndefined();
+      expect(result.config.agents?.entries?.main?.sandbox?.dangerous_network_mode).toBeUndefined();
+    }
+  }
 });
 
-it("honors agent network overrides and shared scope when checking Podman networks", () => {
-  const docker = { network: "slirp4netns:allow_host_loopback=true" };
-  expect(validateSandbox({ docker }, { backend: "podman", docker: { network: "none" } }).ok).toBe(
-    true,
-  );
-  expect(
-    validateSandbox({ scope: "shared", docker }, { backend: "podman", docker: { network: "none" } })
-      .ok,
-  ).toBe(false);
-  expect(validateSandbox({ backend: "podman" }, { backend: "docker", docker }).ok).toBe(true);
-  expect(
-    validateSandbox(
-      { docker, dangerous_network_mode: true },
-      { backend: "podman", dangerous_network_mode: false },
-    ).ok,
-  ).toBe(false);
-  expect(
-    validateSandbox(
-      { scope: "shared", docker, dangerous_network_mode: true },
-      { backend: "podman", dangerous_network_mode: false },
-    ).ok,
-  ).toBe(true);
+it("keeps Podman consent typed and respects shared-scope inheritance", () => {
+  expect(validateSandbox({ dangerous_network_mode: "true" }).ok).toBe(false);
   expect(
     resolveSandbox({ dangerous_network_mode: true }, { dangerous_network_mode: false })
       .dangerous_network_mode,

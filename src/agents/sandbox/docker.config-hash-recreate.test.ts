@@ -92,6 +92,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
 
   it.each([
     "slirp4netns:allow_host_loopback=true",
+    "pasta:--map-gw",
     "pasta:--map-host-loopback=10.0.2.2",
     "pasta:-T,8080",
   ])("blocks unsafe Podman network %s before container creation", async (network) => {
@@ -110,6 +111,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     "refuses to reuse a Podman container that still has host access through %s",
     async (flag) => {
       cfg.backend = "podman";
+      cfg.scope = "session";
       const network = "slirp4netns:allow_host_loopback=true";
       spawnState.networkMode = "slirp4netns";
       spawnState.createCommand = [
@@ -117,10 +119,28 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         "create",
         ...(flag.endsWith("=") ? [flag + network] : [flag, network]),
       ];
-      await expect(ensure(podmanParams())).rejects.toThrow(network);
+      await expect(
+        ensure({ ...podmanParams(), scopeKey: "agent:main:network-proof" }),
+      ).rejects.toThrow("openclaw sandbox recreate --session agent:main:network-proof");
+      cfg.dangerous_network_mode = true;
+      await expect(ensure(podmanParams())).rejects.toThrow(
+        `restore sandbox.docker.network="${network}"`,
+      );
       expectNoMutation();
     },
   );
+
+  it("propagates a blocked Podman network through backend preparation", async () => {
+    const { createSandboxBackend } = await import("./backend.js");
+    cfg.backend = "podman";
+    cfg.docker.network = "pasta:--map-gw";
+    prepareCreation(true);
+    await expect(
+      createSandboxBackend({ ...containerParams(), sessionKey: "shared" }),
+    ).rejects.toThrow("openclaw sandbox recreate --session shared");
+    expectNoMutation();
+    expect(spawnState.calls.some((call) => call.command === "docker")).toBe(false);
+  });
 
   it("serializes provisioning and inspects each admitted container once", async () => {
     cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);

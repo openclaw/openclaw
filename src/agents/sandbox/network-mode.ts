@@ -7,20 +7,81 @@ export function normalizeNetworkMode(network: string | undefined): string | unde
   return normalized || undefined;
 }
 
+const PASTA_ARGUMENT_OPTIONS = new Set(
+  "log-file socket fd ns-ifname pcap pid mtu address netmask mac-addr gateway interface outbound dns search hostname tcp-ports udp-ports tcp-ns udp-ns userns netns ns-mac-addr dns-forward runas log-size outbound-if4 outbound-if6 map-host-loopback map-guest-addr dns-host socket-path fqdn repair-path stats conf-path".split(
+    " ",
+  ),
+);
+const PASTA_OPTIONS = [
+  ...PASTA_ARGUMENT_OPTIONS,
+  ..."debug quiet foreground stderr help no-tcp no-udp no-icmp no-dhcp no-dhcpv6 no-ndp no-ra no-splice splice-only freebind no-map-gw ipv4-only ipv6-only one-off dhcp-dns no-dhcp-dns dhcp-search no-dhcp-search no-netns-quit trace version config-net no-copy-routes no-copy-addrs netns-only host-lo-to-ns-lo vhost-user print-capabilities migrate-exit migrate-no-linger chroot-fallback".split(
+    " ",
+  ),
+];
+
 function hasPastaHostAccess(options: string[]): boolean {
-  return options.some((option, index) => {
-    const equals = option.indexOf("=");
-    const name = equals === -1 ? option : option.slice(0, equals);
-    const hostOption = ["--map-host-loopback", "--tcp-ns"].some(
-      (fullName) => name.length >= 7 && fullName.startsWith(name),
-    );
-    if (hostOption) {
-      const value = equals === -1 ? options[index + 1] : option.slice(equals + 1);
-      return value !== "none";
+  const mapGateway = options.includes("--map-gw");
+  const args = options.filter((option) => option !== "--map-gw");
+  let noMapGateway = false;
+  let mapsLoopback = false;
+  let forwardsTcp = false;
+  let unclassifiedOption = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const option = args[index] ?? "";
+    if (option === "--" && !unclassifiedOption) {
+      break;
     }
-    const shortOption = /^-[dqfeh461]*T(.*)$/.exec(option);
-    return shortOption !== null && (shortOption[1] || options[index + 1]) !== "none";
-  });
+    let name: string | undefined;
+    let value: string | undefined;
+    if (option.startsWith("--") && option !== "--") {
+      const equals = option.indexOf("=");
+      const requested = option.slice(2, equals === -1 ? undefined : equals);
+      const matches = PASTA_OPTIONS.includes(requested)
+        ? [requested]
+        : PASTA_OPTIONS.filter((candidate) => candidate.startsWith(requested));
+      if (matches.length !== 1) {
+        unclassifiedOption = true;
+        continue;
+      }
+      name = matches[0];
+      if (name && PASTA_ARGUMENT_OPTIONS.has(name)) {
+        if (equals !== -1) {
+          value = option.slice(equals + 1);
+        } else if (!unclassifiedOption || name === "map-host-loopback" || name === "tcp-ns") {
+          value = args[++index];
+        }
+      }
+    } else if (option.startsWith("-") && option !== "-") {
+      for (let offset = 1; offset < option.length; offset += 1) {
+        const flag = option.charAt(offset);
+        if ("lscFIpPmanMgioDSHtuTU".includes(flag)) {
+          name = flag === "T" ? "tcp-ns" : undefined;
+          value =
+            option.slice(offset + 1) ||
+            (!unclassifiedOption || name === "tcp-ns" ? args[++index] : undefined);
+          break;
+        }
+        if (!"dqfeh461".includes(flag)) {
+          unclassifiedOption = true;
+        }
+      }
+    } else if (!unclassifiedOption) {
+      break;
+    }
+    if (name === "no-map-gw" && !unclassifiedOption) {
+      noMapGateway = true;
+    } else if (name === "map-host-loopback") {
+      if (value !== "none") {
+        mapsLoopback = true;
+      } else if (!unclassifiedOption) {
+        mapsLoopback = false;
+        noMapGateway = true;
+      }
+    } else if (name === "tcp-ns") {
+      forwardsTcp ||= value !== "none";
+    }
+  }
+  return (mapGateway && !noMapGateway) || mapsLoopback || forwardsTcp;
 }
 
 export function getBlockedNetworkModeReason(params: {
@@ -62,9 +123,19 @@ export function isDangerousNetworkMode(network: string | undefined, backend?: st
   return getBlockedNetworkModeReason({ network, backend }) !== null;
 }
 
-export function formatPodmanNetworkBlockedMessage(network: string | undefined): string {
+export function formatPodmanNetworkBlockedMessage(
+  network: string | undefined,
+  recreateHint = "openclaw sandbox recreate --session <scope-key>",
+  configuredNetwork?: string,
+): string {
+  const restoreNetwork =
+    configuredNetwork !== undefined && configuredNetwork !== network
+      ? `restore sandbox.docker.network="${network}" and `
+      : "";
   return (
     `Podman network mode "${network}" is blocked because it can reach services on the host. ` +
-    "To allow it, set sandbox.dangerous_network_mode=true for this agent or in agents.defaults."
+    `To allow it, ${restoreNetwork}set sandbox.dangerous_network_mode=true for this agent or in agents.defaults. ` +
+    'Otherwise choose a safe sandbox.docker.network such as "none" or "bridge", preserve any needed container data, ' +
+    `stop the Gateway through its service owner, then run ${recreateHint}.`
   );
 }

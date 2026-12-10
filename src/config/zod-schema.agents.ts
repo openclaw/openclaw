@@ -1,10 +1,6 @@
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
-import {
-  formatPodmanNetworkBlockedMessage,
-  getBlockedNetworkModeReason,
-} from "../agents/sandbox/network-mode.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { AgentDefaultsSchema } from "./zod-schema.agent-defaults.js";
 import { AgentEntrySchema } from "./zod-schema.agent-runtime.js";
@@ -69,36 +65,6 @@ export const AgentsSchema = z
   })
   .superRefine((value, ctx) => {
     const entries = Object.entries(value.entries ?? {});
-    const defaults = value.defaults?.sandbox;
-    const sandboxEntries = [
-      { sandbox: defaults, path: ["defaults", "sandbox"] },
-      ...entries.map(([id, entry]) => ({
-        sandbox: entry.sandbox,
-        path: ["entries", id, "sandbox"],
-      })),
-    ];
-    const reportedNetworks = new Set<string>();
-    for (const { sandbox, path } of sandboxEntries) {
-      const backend = sandbox?.backend?.trim() || defaults?.backend?.trim() || "docker";
-      const shared = (sandbox?.scope ?? defaults?.scope) === "shared";
-      const network = (shared ? undefined : sandbox?.docker?.network) ?? defaults?.docker?.network;
-      const allowDangerousNetworkMode =
-        (shared ? undefined : sandbox?.dangerous_network_mode) ?? defaults?.dangerous_network_mode;
-      const reason = getBlockedNetworkModeReason({ network, backend, allowDangerousNetworkMode });
-      const networkPath =
-        !shared && sandbox?.docker?.network !== undefined
-          ? [...path, "docker", "network"]
-          : ["defaults", "sandbox", "docker", "network"];
-      const reportKey = networkPath.join(".");
-      if (reason === "podman_host_loopback" && !reportedNetworks.has(reportKey)) {
-        reportedNetworks.add(reportKey);
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: networkPath,
-          message: formatPodmanNetworkBlockedMessage(network),
-        });
-      }
-    }
     if (entries.length === 0) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

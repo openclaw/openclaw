@@ -20,7 +20,7 @@ import {
   withSandboxContainerLifecycle,
   type ContainerSourceLease,
 } from "./container-lifecycle.js";
-import { handleHotSandboxConfigMismatch } from "./current-config.js";
+import { formatSandboxRecreateHint, handleHotSandboxConfigMismatch } from "./current-config.js";
 import type { InspectedSandboxMount } from "./docker-mount-source.js";
 import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
@@ -32,6 +32,7 @@ import {
   prepareSandboxMountPlan,
   type SandboxMountPlan,
 } from "./mount-plan.js";
+import { isDangerousNetworkMode } from "./network-mode.js";
 import type { DockerPersistentExecTarget } from "./persistent-exec.types.js";
 import {
   assertPodmanSandboxTarget,
@@ -163,6 +164,10 @@ async function ensureSandboxContainerLifecycle<T>(
       backend: configuredEngine.id,
       allowContainerNamespaceJoin: params.cfg.docker.dangerouslyAllowContainerNamespaceJoin,
       allowDangerousNetworkMode: params.cfg.dangerous_network_mode,
+      recreateHint: formatSandboxRecreateHint({
+        scope: "session",
+        sessionKey: params.scopeKey,
+      }),
     });
   }
   const podmanRuntimeInfo =
@@ -284,7 +289,14 @@ async function ensureSandboxContainerLifecycle<T>(
         validateNetworkMode(network, {
           backend: engine.id,
           allowContainerNamespaceJoin: params.cfg.docker.dangerouslyAllowContainerNamespaceJoin,
-          allowDangerousNetworkMode: params.cfg.dangerous_network_mode,
+          allowDangerousNetworkMode:
+            params.cfg.dangerous_network_mode === true &&
+            isDangerousNetworkMode(params.cfg.docker.network, engine.id),
+          configuredNetwork: params.cfg.docker.network,
+          recreateHint: formatSandboxRecreateHint({
+            scope: "session",
+            sessionKey: params.scopeKey,
+          }),
         });
       }
     }

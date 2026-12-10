@@ -6,6 +6,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { ensureContainerImage } from "./container-image.js";
+import { formatSandboxRecreateHint } from "./current-config.js";
 import type { SandboxMountPlan } from "./mount-plan.js";
 import type { SandboxPersistentExecCommand } from "./persistent-exec.types.js";
 import {
@@ -66,6 +67,7 @@ export function buildSandboxCreateArgs(params: {
     ...params.cfg,
     backend: params.backend,
     dangerous_network_mode: params.dangerous_network_mode,
+    recreateHint: formatSandboxRecreateHint({ scope: "session", sessionKey: params.scopeKey }),
     allowedSourceRoots: params.bindSourceRoots,
     allowSourcesOutsideAllowedRoots: params.cfg.dangerouslyAllowExternalBindSources === true,
     allowReservedContainerTargets: params.cfg.dangerouslyAllowReservedContainerTargets === true,

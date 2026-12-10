@@ -1,17 +1,22 @@
 // Hot sandbox config mismatches stay live for normal sessions but fail closed for delegation.
 import { formatCliCommand } from "../../cli/command-format.js";
+import { quoteCliArg } from "../../cli/quote-cli-arg.js";
 import { defaultRuntime } from "../../runtime.js";
 import { resolveSandboxAgentId } from "./shared.js";
 import type { SandboxScope } from "./types.js";
 
-function formatSandboxRecreateHint(params: Parameters<typeof handleHotSandboxConfigMismatch>[0]) {
+export function formatSandboxRecreateHint(params: {
+  scope: SandboxScope;
+  sessionKey: string;
+  browser?: boolean;
+}) {
   const command = `openclaw sandbox recreate${params.browser ? " --browser" : ""}`;
   if (params.scope === "session") {
-    return formatCliCommand(`${command} --session ${params.sessionKey}`);
+    return formatCliCommand(`${command} --session ${quoteCliArg(params.sessionKey)}`);
   }
   if (params.scope === "agent") {
     const agentId = resolveSandboxAgentId(params.sessionKey) ?? "main";
-    return formatCliCommand(`${command} --agent ${agentId}`);
+    return formatCliCommand(`${command} --agent ${quoteCliArg(agentId)}`);
   }
   return formatCliCommand(`${command} --all`);
 }

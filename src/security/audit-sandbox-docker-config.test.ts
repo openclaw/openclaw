@@ -87,6 +87,7 @@ describe("security audit sandbox docker config", () => {
 
 it.each([
   "slirp4netns:allow_host_loopback=true",
+  "pasta:--map-gw",
   "pasta:--map-host-loopback=10.0.2.2",
   "pasta:-T,8080",
 ])("reports Podman host access through %s, including inherited settings", (network) => {
