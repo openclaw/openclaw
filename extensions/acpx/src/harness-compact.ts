@@ -37,7 +37,7 @@ export async function sendAcpCompact(params: {
       failure: { reason: "unsupported_harness_compaction" },
     };
   }
-  let tokensAfter: number | undefined;
+  let reported: number | undefined;
   let denied = false;
   const turn: AcpRuntimeTurnInput &
     Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
@@ -59,7 +59,7 @@ export async function sendAcpCompact(params: {
     onBeforePrompt: assertActive,
     onEvent: (event) => {
       if (event.type === "status" && event.tag === "usage_update" && Number.isFinite(event.used)) {
-        tokensAfter = event.used;
+        reported = event.used;
       }
     },
   });
@@ -83,8 +83,7 @@ export async function sendAcpCompact(params: {
     compacted: true,
     compactionKind: "native-harness",
     result: {
-      tokensBefore: params.tokensBefore ?? 0,
-      ...(tokensAfter !== undefined ? { tokensAfter } : {}),
+      tokensBefore: reported ?? params.tokensBefore ?? 0,
       sessionId: params.sessionId,
     },
   };
