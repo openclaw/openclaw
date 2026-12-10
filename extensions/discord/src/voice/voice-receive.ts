@@ -116,6 +116,7 @@ export class DiscordVoiceReceive {
     const capture = entry.transcripts;
     const realtime =
       entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : undefined;
+    const realtimeConversation = realtime !== undefined || entry.pendingRealtime !== undefined;
     const playing = entry.audio.playerStatus === "playing";
     // Scans cannot recover unsubscribed packets. Only a native start may admit
     // conversation for a new receive stream; already-owned streams keep their admission.
@@ -135,7 +136,7 @@ export class DiscordVoiceReceive {
     entry.capture.set(userId, reservation);
     try {
       let realtimeIngress: Promise<DiscordVoiceIngressContext | null> | undefined;
-      if (realtime && !capture) {
+      if (realtimeConversation && !capture) {
         realtimeIngress = this.resolveDiscordVoiceIngressContext(entry, userId);
         const admitted = await waitForVoiceCaptureAdmission({
           capture: reservation,
@@ -203,8 +204,11 @@ export class DiscordVoiceReceive {
   ): Promise<void> {
     const realtime =
       entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : undefined;
+    const pendingRealtime = realtime ? undefined : entry.pendingRealtime;
+    const realtimeConversation = realtime !== undefined || pendingRealtime !== undefined;
+    let activeRealtime = realtime;
     const protectedPlayback = () =>
-      entry.audio.playerStatus === "playing" && !realtime?.canReceiveDuringPlayback();
+      entry.audio.playerStatus === "playing" && !activeRealtime?.canReceiveDuringPlayback();
     entry.audio.enablePassthrough(
       `speaker ${userId} start`,
       DAVE_RECEIVE_PASSTHROUGH_REARM_EXPIRY_SECONDS,
@@ -212,7 +216,7 @@ export class DiscordVoiceReceive {
     // Bind one budget before subscribing to the speaking edge. Frames already admitted
     // retain their chunk size and realtime fallback when a later speaker sees a reload.
     const audioInputBudget = entry.readAudioInputBudget();
-    if (!audioInputBudget.enabled && !realtime) {
+    if (!audioInputBudget.enabled && !realtimeConversation) {
       logger.warn(
         "discord voice: capture skipped: audio understanding is disabled; enable tools.media.audio.enabled to transcribe voice.",
       );
@@ -286,20 +290,36 @@ export class DiscordVoiceReceive {
     stream.on("end", endInput);
     stream.on("close", endInput);
     stream.on("error", onError);
-    const realtimeRecording = realtime
+    const realtimeRecording = realtimeConversation
       ? new DiscordRealtimeRecordingInput(!audioInputBudget.enabled)
       : undefined;
+    let speakerIngress = admittedIngress;
     const conversation = conversationAllowed
       ? entry.conversations.start({
-          authorize: () =>
-            admittedIngress ??
-            (realtime
+          authorize: async () => {
+            speakerIngress ??= realtimeConversation
               ? this.resolveDiscordVoiceIngressContext(entry, userId)
-              : resolveDiscordVoiceIngressContext(this.responseContext(entry, userId))),
+              : resolveDiscordVoiceIngressContext(this.responseContext(entry, userId));
+            const context = await speakerIngress;
+            if (!context || !pendingRealtime) {
+              return context;
+            }
+            const readyRealtime = await pendingRealtime;
+            if (!readyRealtime) {
+              return null;
+            }
+            activeRealtime = readyRealtime;
+            return context;
+          },
           isCurrent: () => this.params.isEntryCurrent(entry),
           canAdmit: () => !protectedPlayback(),
-          createTurn: realtime
-            ? (context) => realtime.beginSpeakerTurn(context, userId, realtimeRecording)
+          createTurn: realtimeConversation
+            ? (context) => {
+                if (!activeRealtime) {
+                  throw new Error("Discord realtime voice session is not active");
+                }
+                return activeRealtime.beginSpeakerTurn(context, userId, realtimeRecording);
+              }
             : undefined,
           warn: (message) => logger.warn(message),
         })
@@ -311,9 +331,9 @@ export class DiscordVoiceReceive {
       userId,
       isInputComplete: () => !failed,
       minimumSeconds: () => (aborted ? 0.2 : MIN_SEGMENT_SECONDS),
-      canConverse: () => !realtime && conversation?.ingress != null,
+      canConverse: () => !realtimeConversation && conversation?.ingress != null,
       resolveIngressContext: async () => {
-        if (realtime || !conversation) {
+        if (realtimeConversation || !conversation) {
           return null;
         }
         return await conversation.authorizeSegment(() =>
@@ -323,7 +343,7 @@ export class DiscordVoiceReceive {
       resolveSpeaker: () => this.params.speakerContext.resolveIdentity(entry.guildId, userId),
       onSegment: (outcome) => {
         realtimeRecording?.observeBatch(outcome);
-        if (!realtime) {
+        if (!realtimeConversation) {
           conversation?.addSegment(outcome);
         }
       },
@@ -331,7 +351,7 @@ export class DiscordVoiceReceive {
         if (audioInputBudget.enabled) {
           realtimeRecording?.exclude();
         }
-        if (!realtime) {
+        if (!realtimeConversation) {
           conversation?.retire();
         }
       },
@@ -354,16 +374,24 @@ export class DiscordVoiceReceive {
             }
             const { pcm, receipt } = frame;
             if (!receipt.capture && conversation && !conversation.ingress) {
-              const admitted = await waitForVoiceCaptureAdmission({
-                capture: reservation,
-                conversationAuthorized: conversation.ready.then(
-                  () => conversation.ingress !== null,
-                ),
-                isRecordingCurrent: () => entry.transcripts?.isCurrent() === true,
-              });
-              if (!admitted) {
+              if (conversation.retired) {
                 stream.destroy();
                 continue;
+              }
+              if (!pendingRealtime || !admittedIngress) {
+                const admitted = await waitForVoiceCaptureAdmission({
+                  capture: reservation,
+                  conversationAuthorized: pendingRealtime
+                    ? (speakerIngress?.then(
+                        (context) => context !== null && !conversation.retired,
+                      ) ?? Promise.resolve(false))
+                    : conversation.ready.then(() => conversation.ingress !== null),
+                  isRecordingCurrent: () => entry.transcripts?.isCurrent() === true,
+                });
+                if (!admitted) {
+                  stream.destroy();
+                  continue;
+                }
               }
             }
             if (failed) {
@@ -371,6 +399,10 @@ export class DiscordVoiceReceive {
             }
             realtimeRecording?.noteReceipt(receipt);
             conversation?.sendAudio(pcm, receipt);
+            if (!receipt.capture && conversation?.retired && !entry.transcripts?.isCurrent()) {
+              stream.destroy();
+              continue;
+            }
             await recording.append(pcm, receipt);
           } finally {
             stream.acknowledge(frame.frame);
@@ -384,7 +416,7 @@ export class DiscordVoiceReceive {
       // the reservation; conversation completion has independent ownership.
       stream.destroy();
       if (conversation) {
-        if (realtime) {
+        if (realtimeConversation) {
           conversationCompletion = entry.conversations.finishAudio(conversation);
         } else if (!failed) {
           const recordingComplete = recording.completion;
