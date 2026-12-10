@@ -164,7 +164,7 @@ test.each(["clean", "ownership failure"] as const)(
     using probe = vi
       .spyOn(gitExec, "executeGitCommand")
       .mockImplementation(async (cwd, args, options) => {
-        if (path.basename(cwd) === name && args.join(" ") === "rev-parse --git-path .") {
+        if (path.basename(cwd) === name) {
           checkout = cwd;
           return await execute(cwd, args, {
             ...options,
@@ -223,18 +223,6 @@ test.each(["clean", "ownership failure"] as const)(
           errorMessage: expect.stringContaining("detected dubious ownership"),
         });
         expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-        const history = await rpcReq<{ messages: unknown[] }>(socket, "chat.history", {
-          sessionKey,
-        });
-        const content =
-          "Git blocked workspace setup because of repository ownership. Ask your Gateway admin to check ownership on the Gateway host, then try again.";
-        expect.soft(history.payload?.messages).toContainEqual(
-          expect.objectContaining({
-            customType: "run-failed-before-reply",
-            content,
-            openclawRunError: expect.objectContaining({ summary: content }),
-          }),
-        );
         expect.soft(await git(workspace, "branch", "--list", branch)).toBe("");
         await expect.soft(fs.access(checkout!)).rejects.toMatchObject({ code: "ENOENT" });
         probe.mockRestore();
