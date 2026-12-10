@@ -80,6 +80,14 @@ edited or the job is recreated. Agent-created script payloads, condition trigger
 whose creator captured Codex app authority store the creating turn's tools instead: scripts
 reach MCP only through servers their list names, and app authority is bound to that list.
 
+A Gateway client can set `payload.toolsAllowExact: true` next to a finite
+`payload.toolsAllow` to read each entry as one tool name. Each run then leaves
+out wildcards, tool groups, and any entry that is the id of a plugin with tools,
+so installing a plugin never widens the list. Replacing the list without the
+flag, or clearing it, clears the flag. Knowledge sets it on the scribes other
+plugins supply. Without the flag, a plugin id in the list still means every
+tool that plugin provides.
+
 When authoring a finite `payload.toolsAllow` for Codex Gateway shell access, use
 the canonical capabilities `exec` and `process` (CLI: `--tools exec,process`).
 Codex exposes those OpenClaw tools as `gateway_exec` and `gateway_process`

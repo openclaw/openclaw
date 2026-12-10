@@ -543,7 +543,7 @@ code doesn't run for this, and the plugin name shown is the manifest `name`.
         "work": "Follow \"Learn from GBrain\" in the knowledge-gbrain-ingest skill, for the pages in the settings.",
         "counts": "pages read, imported and left pending",
         "schedule": "0 * * * *",
-        "tools": ["exec"],
+        "tools": ["exec", "knowledge_record"],
         "settings": [
           {
             "id": "since",
@@ -588,15 +588,18 @@ code doesn't run for this, and the plugin name shown is the manifest `name`.
   each, and at most 64 combinations. Choices in a setting need their own
   `value` and their own `words`.
 - `tools` is optional: up to 16 exact tool names the skill needs beyond
-  `knowledge` and `skills_read`, such as `exec`. Tool groups, plugin ids and
-  `*` are not allowed.
+  `knowledge_status` and `skills_read`, such as `exec` and the Knowledge tools
+  the skill writes with, such as `knowledge_record`. Tool groups and `*` are
+  not allowed, and a name that is also the id of a plugin with tools is left
+  out of the runs.
 - A scribe with a field Knowledge can't read, `null` included, is left out
   whole, and a recipe that is not version 1 is ignored.
 - Discovering a scribe grants nothing. **Set up** shows the plugin, the exact
   tools the scribe can use (**Can use**) and the full run instructions before
-  **Start**. A supplied scribe's automation is limited to `knowledge`,
-  `skills_read` (so the run can load its skill) and the recipe's `tools`, and
-  the agent's own tool policy still applies. A built-in scribe's automation
+  **Start**. A supplied scribe's automation is limited to exactly
+  `knowledge_status` (the run's access check), `skills_read` (so the run can
+  load its skill) and the recipe's `tools`, and the agent's own tool policy
+  still applies. A built-in scribe's automation
   records the all-tools cap.
 
 The run message and tool list an automation saves are what later runs follow,

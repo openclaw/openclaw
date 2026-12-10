@@ -1,8 +1,14 @@
 // Cron payload merge rules applied when cron.update patches an existing job.
 import type { CronPayload, CronPayloadPatch } from "../types.js";
 
-type CronPayloadToolAllow = Pick<CronPayload, "toolsAllow" | "toolsAllowIsDefault">;
-type CronPayloadToolAllowPatch = Pick<CronPayloadPatch, "toolsAllow" | "toolsAllowIsDefault">;
+type CronPayloadToolAllow = Pick<
+  CronPayload,
+  "toolsAllow" | "toolsAllowIsDefault" | "toolsAllowExact"
+>;
+type CronPayloadToolAllowPatch = Pick<
+  CronPayloadPatch,
+  "toolsAllow" | "toolsAllowIsDefault" | "toolsAllowExact"
+>;
 
 function applyToolsAllowPatch(
   payload: CronPayloadToolAllow,
@@ -32,9 +38,15 @@ function applyToolsAllowPatch(
     } else {
       delete payload.toolsAllowIsDefault;
     }
+    if (patch.toolsAllowExact === true) {
+      payload.toolsAllowExact = true;
+    } else {
+      delete payload.toolsAllowExact;
+    }
   } else if (patch.toolsAllow === null) {
     delete payload.toolsAllow;
     delete payload.toolsAllowIsDefault;
+    delete payload.toolsAllowExact;
   }
 }
 
@@ -47,6 +59,9 @@ export function mergeCronPayload(existing: CronPayload, patch: CronPayloadPatch)
       next.toolsAllow = [...existing.toolsAllow];
       if (existing.toolsAllowIsDefault === true) {
         next.toolsAllowIsDefault = true;
+      }
+      if (existing.toolsAllowExact === true) {
+        next.toolsAllowExact = true;
       }
     }
     return next;

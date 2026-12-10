@@ -86,7 +86,7 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
   const dialog = page.querySelector("dialog")!;
   expect(dialog.textContent).toContain("Every hour, on the hour");
   expect(dialog.textContent).toContain("daily-notes skill · ships with Notes A");
-  expect(dialog.textContent).toContain("Can useknowledge, skills_read, exec");
+  expect(dialog.textContent).toContain("Can useknowledge_status, skills_read, exec");
   expect(dialog.querySelector("details")!.open).toBe(true);
   const since = dialog.querySelector("select")!;
   since.value = "all";
@@ -101,7 +101,8 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
     schedule: { kind: "cron", expr: "0 * * * *" },
   });
   expect(add.payload).toMatchObject({
-    toolsAllow: ["knowledge", "skills_read", "exec"],
+    toolsAllow: ["knowledge_status", "skills_read", "exec"],
+    toolsAllowExact: true,
   });
   const message = (add.payload as { message: string }).message;
   expect(message).toContain("- Notes: every note.");
@@ -285,5 +286,6 @@ it.each([
   const update = writes(world.calls).find(([method]) => method === "cron.update")![1]!;
   expect((update.patch as { payload: unknown }).payload).toMatchObject({
     toolsAllow: parse("Notes A", next)!.supplied!.tools,
+    toolsAllowExact: true,
   });
 });

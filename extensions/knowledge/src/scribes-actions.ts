@@ -81,7 +81,6 @@ type Declaration = {
   saved?: ReturnType<typeof savedOptions>;
   /** Set it on or off; left out, an automation kept stays as it is and a replaced pause carries over. */
   enabled?: boolean;
-  /** A new tool cap the administrator approved; left out, the saved one is kept. */
   toolsAllow?: readonly string[];
 };
 
@@ -130,7 +129,10 @@ async function declareScribe(
           payload: {
             kind: "agentTurn",
             message: declaration.runMessage,
-            ...(declaration.toolsAllow && { toolsAllow: declaration.toolsAllow }),
+            ...(declaration.toolsAllow && {
+              toolsAllow: declaration.toolsAllow,
+              toolsAllowExact: true,
+            }),
           },
         },
         ...(keep.configRevision ? { expectedConfigRevision: keep.configRevision } : {}),
@@ -143,12 +145,17 @@ async function declareScribe(
         agentId,
         declarationKey: scribeDeclarationKey(scribe.id),
         // An explicit cap records the administrator's authority for a built-in scribe's tools,
-        // channel reads included; a supplied scribe is held to Knowledge, skill reading and the
-        // exact tools its recipe lists, and a saved or newly approved cap replaces either.
+        // channel reads included; a supplied scribe is held to the exact tools its run message
+        // and recipe name, and a saved or newly approved cap replaces either.
         payload: {
-          toolsAllow: scribe.supplied ? [...scribe.supplied.tools] : ["*"],
+          ...(scribe.supplied
+            ? { toolsAllow: [...scribe.supplied.tools], toolsAllowExact: true }
+            : { toolsAllow: ["*"] }),
           ...declaration.saved?.payload,
-          ...(declaration.toolsAllow && { toolsAllow: declaration.toolsAllow }),
+          ...(declaration.toolsAllow && {
+            toolsAllow: declaration.toolsAllow,
+            toolsAllowExact: true,
+          }),
           kind: "agentTurn",
           message: declaration.runMessage,
         },
