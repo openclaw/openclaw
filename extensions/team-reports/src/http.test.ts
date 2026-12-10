@@ -522,6 +522,7 @@ describe("per-member session links through HTTP", () => {
     expect(response.body).toContain('data-work-session-key="agent:writer:dashboard:alice-work"');
     expect(response.body).toContain("not activity from this report period");
     expect(response.body).toContain("?person=alice");
+    expect(response.body).not.toContain('id="report-owned-sessions"');
     expect(workSessions).toHaveBeenCalledExactlyOnceWith(0, 3, "alice-profile");
     expect(dispatchGatewayMethod).toHaveBeenCalledExactlyOnceWith("users.list", {});
   });
@@ -530,6 +531,7 @@ describe("per-member session links through HTTP", () => {
     workSessions.mockResolvedValue({ available: true, sessions: [], nextOffset: 80 });
     const response = await fetchPath("/reports/sessions/?person=ALICE-ALIAS&offset=40");
     expect(response.body).toContain("owned sessions for @alice");
+    expect(response.body).toContain('href="/reports/people/alice/">Back to @alice');
     expect(response.body).toContain("person=alice&offset=80");
     expect(response.body).toContain("person=alice&offset=0");
     expect(workSessions).toHaveBeenCalledExactlyOnceWith(40, 40, "alice-profile");

@@ -830,6 +830,16 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       return membership.published;
     },
     getPolicyConfig,
+    exactSharingTarget(config: typeof cfg, query: Omit<records.Lookup, "storePath">) {
+      if (!isReady() || config !== cfg) {
+        return undefined;
+      }
+      const storePath = scope.singleAgentStore(query.agentId);
+      const state = storePath && membershipRead.sharingTargetState({ ...query, storePath });
+      return state && state.status === "ready" && state.target.canonicalKey === query.key
+        ? state.target
+        : undefined;
+    },
     get sharingRevision() {
       return disposed || topologyDirty ? undefined : revisions.sharing();
     },
