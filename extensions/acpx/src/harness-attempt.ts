@@ -12,7 +12,6 @@ import {
   buildEmbeddedForegroundPromptContext,
   clearActiveEmbeddedRun,
   emitAgentEvent,
-  execPolicy,
   formatErrorMessage,
   resolveBootstrapContextForRun,
   resolveAgentDir,
@@ -52,13 +51,12 @@ export async function runAcpHarnessAttempt(params: {
   const agentId = input.agentId;
   const sessionKey = input.sessionKey;
   const startedAtMs = Date.now();
-  const access = execPolicy.resolveExecModePolicy({
-    mode: input.execOverrides?.mode,
-    security: input.execOverrides?.security ?? "full",
-    ask: input.execOverrides?.ask ?? "off",
-  });
+  const exec = input.execOverrides;
   const fullAccess =
-    input.permissionMode === "full" && access.security === "full" && access.ask === "off";
+    input.permissionMode === "full" &&
+    (exec?.mode ?? "full") === "full" &&
+    (exec?.security ?? "full") === "full" &&
+    (exec?.ask ?? "off") === "off";
   const hookContext = {
     runId: input.runId,
     config: input.config,

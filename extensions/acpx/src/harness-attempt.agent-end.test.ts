@@ -533,7 +533,10 @@ describe("runAcpHarnessAttempt native permission requests", () => {
 
   it.each([
     ["the default permissions", {}],
-    ["Full access tightened to ask", { permissionMode: "full", execOverrides: { ask: "always" } }],
+    [
+      "Full access tightened to ask",
+      { permissionMode: "full", execOverrides: { mode: "full", ask: "always" } },
+    ],
   ])("asks for approval under %s", async (_label, overrides) => {
     const { decision, requestApproval } = await answerPermission(overrides);
     expect(requestApproval).toHaveBeenCalledTimes(1);
