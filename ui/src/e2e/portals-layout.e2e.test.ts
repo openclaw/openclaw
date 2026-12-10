@@ -398,6 +398,27 @@ suite.define(() => {
           expect(await headerName.evaluate((label) => getComputedStyle(label).fontSize)).toBe(
             "19.6px",
           );
+
+          const short = { ...second, id: "p3002", title: "Cobalt notes" };
+          await gateway.setMethodResponse("portal.list", { portals: [portal, second, short] });
+          await gateway.emitGatewayEvent("ui.command", {
+            command: { kind: "panel", panel: "portal", open: true, portalId: short.id },
+            sessionKey,
+          });
+          await headerName.getByText(short.title, { exact: true }).waitFor();
+          const textOffset = await headerName.evaluate((label) => {
+            const title = label.querySelector("bdi");
+            const originElement = label.nextElementSibling?.firstElementChild;
+            if (!title || !originElement) {
+              throw new Error("Missing Portal header identity");
+            }
+            const range = document.createRange();
+            range.selectNodeContents(title);
+            const titleLeft = range.getBoundingClientRect().left;
+            range.selectNodeContents(originElement);
+            return Math.abs(titleLeft - range.getBoundingClientRect().left);
+          });
+          expect(textOffset).toBeLessThanOrEqual(1);
         }
       },
     );
