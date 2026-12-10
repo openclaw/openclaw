@@ -75,6 +75,7 @@ suite.define(() => {
         const researchListQuery = {
           source: "sidebar",
           excludeDock: true,
+          excludeSubagentKeys: true,
           agentId: "research",
           archivedFilter: "archived",
           limit: pageSize,

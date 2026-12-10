@@ -192,6 +192,7 @@ suite.define(() => {
           const filteredMatch = { agentId: "research", archived: "all" };
           const refreshMatch = {
             ...filteredMatch,
+            excludeSubagentKeys: true,
             includeDerivedTitles: true,
             includeLastMessage: true,
           };
@@ -250,13 +251,20 @@ suite.define(() => {
             agentId: "research",
             reason: "create",
           });
-          const readsBeforeReturn = await countLists(researchMatch);
+          const returnMatch = {
+            ...researchMatch,
+            ...(filter === "Active" ? { excludeSubagentKeys: true } : {}),
+          };
+          const readsBeforeReturn = await countLists(returnMatch);
           await selectResearchAgent();
-          const returnedList = await waitForList(researchMatch, readsBeforeReturn);
+          const returnedList = await waitForList(returnMatch, readsBeforeReturn);
           expect(returnedList.params).toMatchObject({
             limit: filter === "All" ? pageSize : retainedLimit,
           });
           await ui.visible(rowFor(newRow.key));
+          if (filter === "Active") {
+            await ui.visible(rowFor(researchRows[2]!.key));
+          }
           await ui.expectCount(rowFor(olderRow.key), 0);
           await loadMore.click();
           if (filter === "All" && operation === "rename") {

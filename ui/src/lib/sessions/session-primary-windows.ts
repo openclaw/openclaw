@@ -87,7 +87,10 @@ export function createSessionPrimaryWindows(
       // Keep invalidation dormant until observed again, without runnable queued work.
       entry.coordinator.setActive(false, entry.queued !== null);
       entry.queued = null;
-      entry.retainSnapshot = false;
+      entry.retainSnapshot &&=
+        entry.scope.source === "sidebar" &&
+        entry.query.excludeSubagentKeys === true &&
+        isPrimarySessionListQuery({ ...entry.scope, excludeSubagentKeys: false });
       // Admitted requests release their entry through the same guarded owner on settlement.
       release(entry);
     };

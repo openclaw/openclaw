@@ -98,38 +98,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (!connection) {
       return false;
     }
-    let entry = this.continuation;
-    const held = !entry && new Set(this.sessionsResult?.sessions.map((row) => row.key));
-    if (!entry) {
-      const scope = {
-        ...prepareSessionRefreshOptions(
-          this.sessionListQuery(this.inputs.expandedAgentId()),
-          this.context.gateway.snapshot,
-        ),
-        excludeSubagentKeys: true,
-      };
-      entry = { scope, snapshot: sessions.listSnapshot(scope) };
-      this.continuation = entry;
-      this.continuationSessionListError = entry.snapshot.error;
-      const current = entry;
-      entry.observation = sessions.observeList(scope, (snapshot) => {
-        if (this.continuation !== current) {
-          return;
-        }
-        if (current.snapshot.error !== snapshot.error) {
-          this.continuationSessionListError = snapshot.error;
-        }
-        current.snapshot = snapshot;
-        if (hasSidebarListFilter(this.inputs)) {
-          publishFilteredSidebarSessionList(
-            this,
-            sessions.listSnapshot(this.sessionListQuery(this.inputs.expandedAgentId())),
-          );
-        } else {
-          this.updateSessions(sessions);
-        }
-      });
-    }
+    const held = !this.continuation && new Set(this.sessionsResult?.sessions.map((row) => row.key));
+    const entry =
+      this.continuation ?? this.observeSidebarContinuation(this.sidebarContinuationQuery());
     for (;;) {
       await sessions.refreshList({ ...entry.scope, append: true });
       const { snapshot } = entry;
@@ -146,6 +117,44 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         return true;
       }
     }
+  }
+
+  private sidebarContinuationQuery(): SessionListOptions {
+    return {
+      ...prepareSessionRefreshOptions(
+        this.sessionListQuery(this.inputs.expandedAgentId()),
+        this.context.gateway.snapshot,
+      ),
+      excludeSubagentKeys: true,
+    };
+  }
+
+  private observeSidebarContinuation(scope: SessionListOptions) {
+    const sessions = this.context.sessions;
+    const entry: NonNullable<typeof this.continuation> = {
+      scope,
+      snapshot: sessions.listSnapshot(scope),
+    };
+    this.continuation = entry;
+    this.continuationSessionListError = entry.snapshot.error;
+    entry.observation = sessions.observeList(scope, (snapshot) => {
+      if (this.continuation !== entry) {
+        return;
+      }
+      if (entry.snapshot.error !== snapshot.error) {
+        this.continuationSessionListError = snapshot.error;
+      }
+      entry.snapshot = snapshot;
+      if (hasSidebarListFilter(this.inputs)) {
+        publishFilteredSidebarSessionList(
+          this,
+          sessions.listSnapshot(this.sessionListQuery(this.inputs.expandedAgentId())),
+        );
+      } else if (sessions.presentation.agentId === scope.agentId) {
+        this.updateSessions(sessions);
+      }
+    });
+    return entry;
   }
 
   private retireSidebarContinuation(): void {
@@ -711,6 +720,11 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.retireFilteredSessions();
     this.sessionListScopeKey = scopeKey;
     if (!hasSidebarListFilter(this.inputs)) {
+      const scope = this.sidebarContinuationQuery();
+      if (sessions.listSnapshot(scope).result) {
+        this.observeSidebarContinuation(scope);
+        void sessions.refreshList({ ...scope, force: true });
+      }
       return;
     }
     this.unsubscribeFilteredSessions = subscribeFilteredSidebarSessions(
