@@ -134,8 +134,11 @@ it("keeps a native consult running when far-side speech arrives during silent mo
     consultResult.resolve({ text: "Finished" });
   }
 });
+const CHECK_IN = expect.stringContaining("Line: Hello? Are you still there?");
 it("pauses speech-idle hang-up while an agent consult is in flight", async () => {
-  const { handler, endCall, request } = await connectCall("CA-idle", { idleHangupMs: 1_000 });
+  const { handler, endCall, request, triggerGreeting } = await connectCall("CA-idle", {
+    idleHangupMs: 1_000,
+  });
   const consulted = createDeferred<{ text: string }>();
   handler.registerToolHandler("openclaw_agent_consult", () => consulted.promise);
   request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
@@ -146,9 +149,13 @@ it("pauses speech-idle hang-up while an agent consult is in flight", async () =>
     args: { question: "Check it" },
   });
   await vi.advanceTimersByTimeAsync(2_000);
+  expect(triggerGreeting).not.toHaveBeenCalledWith(CHECK_IN);
   expect(endCall).not.toHaveBeenCalled();
   consulted.resolve({ text: "Done" });
   await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
+  expect(endCall).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(endCall).toHaveBeenCalledWith("call-1", { reason: "timeout" });
 });
@@ -158,52 +165,77 @@ it("keeps the call alive while buffered assistant audio is still playing out", a
   request.onAudio(Buffer.alloc(24_000, Buffer.from([0x00, 0x80])));
   await vi.advanceTimersByTimeAsync(2_500);
   expect(endCall).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(2_000);
+  // Silence after the audio gets the check-in first, then the hangup.
+  await vi.advanceTimersByTimeAsync(3_000);
   expect(endCall).toHaveBeenCalledWith("call-1", { reason: "timeout" });
 });
 /** Loud 8 kHz mu-law model audio lasting `ms`; the pacer plays it out over that long. */
 const modelAudio = (ms: number) => Buffer.alloc(8 * ms, Buffer.from([0x00, 0x80]));
-async function silenceUntilGoodbye(providerCallId: string) {
-  const fixture = await connectCall(providerCallId, { idleHangupMs: 1_000, idleCheckIn: true });
-  fixture.request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
+it("asks whether the caller is still there before hanging up for silence", async () => {
+  const { endCall, request, triggerGreeting } = await connectCall("CA-check-in", {
+    idleHangupMs: 1_000,
+  });
+  // The caller says something, then the line goes quiet.
+  request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
   await vi.advanceTimersByTimeAsync(1_000);
-  expect(fixture.triggerGreeting).toHaveBeenLastCalledWith(
-    expect.stringContaining("Line: Hello? Are you still there?"),
-  );
-  fixture.request.onAudio(modelAudio(1_000));
-  await vi.advanceTimersByTimeAsync(2_000);
-  expect(fixture.triggerGreeting).toHaveBeenLastCalledWith(
-    expect.stringContaining("Line: Looks like we got disconnected."),
-  );
-  expect(fixture.endCall).not.toHaveBeenCalled();
-  fixture.request.onAudio(modelAudio(2_000));
-  return fixture;
-}
-it("checks whether the caller is still there before hanging up for silence", async () => {
-  const { endCall } = await silenceUntilGoodbye("CA-check-in");
-  await vi.advanceTimersByTimeAsync(5_000);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
+  expect(endCall).not.toHaveBeenCalled();
+  // The question itself is speech: the silence is timed again from its end.
+  request.onAudio(modelAudio(1_000));
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(endCall).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(600);
+  expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
+  // One question, and no goodbye after it.
+  expect(
+    triggerGreeting.mock.calls.filter(([line]) => String(line).includes("Line: ")),
+  ).toHaveLength(1);
+});
+it("keeps the call when the caller answers, and asks again at the next silence", async () => {
+  const { endCall, request, triggerGreeting } = await connectCall("CA-still-here", {
+    idleHangupMs: 1_000,
+  });
+  // The caller says something, then the line goes quiet.
+  request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
+  triggerGreeting.mockClear();
+  await vi.advanceTimersByTimeAsync(500);
+  request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
+  await vi.advanceTimersByTimeAsync(900);
+  expect(endCall).not.toHaveBeenCalled();
+  expect(triggerGreeting).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
+  expect(endCall).not.toHaveBeenCalled();
+});
+it("asks on an outbound call only once the other side has spoken", async () => {
+  const { endCall, request, triggerGreeting } = await connectCall("CA-outbound-check-in", {
+    call: outbound({}),
+    idleHangupMs: 1_000,
+  });
+  request.onTranscript?.("assistant", "Hello, is anyone there?", true);
+  request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
   expect(endCall).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
 });
-it("keeps the call when the caller speaks up over the idle goodbye", async () => {
-  const { endCall, request, triggerGreeting } = await silenceUntilGoodbye("CA-still-here");
-  await vi.advanceTimersByTimeAsync(1_000);
-  request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
-  await vi.advanceTimersByTimeAsync(2_500);
-  expect(endCall).not.toHaveBeenCalled();
-  expect(triggerGreeting).toHaveBeenLastCalledWith(
-    expect.stringContaining("Line: Hello? Are you still there?"),
-  );
-});
 it("keeps the call alive during sustained caller speech and ends after silence", async () => {
-  const { ws, endCall } = await connectCall("CA-sustained-speech", { idleHangupMs: 1_000 });
+  const { ws, endCall, triggerGreeting } = await connectCall("CA-sustained-speech", {
+    idleHangupMs: 1_000,
+  });
   for (let index = 0; index < 5; index += 1) {
     await sendFrames(ws, 1);
     await vi.advanceTimersByTimeAsync(600);
     expect(endCall).not.toHaveBeenCalled();
   }
   await vi.advanceTimersByTimeAsync(399);
+  expect(triggerGreeting).not.toHaveBeenCalledWith(CHECK_IN);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
+  await vi.advanceTimersByTimeAsync(999);
   expect(endCall).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
@@ -218,7 +250,7 @@ it.each([
   "ends an unanswered outbound call despite continuous silent media (%s)",
   async (_scenario, idleHangupMs, loudFrames) => {
     const close = vi.fn();
-    const { ws, endCall, request, handler } = await connectCall("CA-unanswered", {
+    const { ws, endCall, request, handler, triggerGreeting } = await connectCall("CA-unanswered", {
       call: outbound({}),
       idleHangupMs,
       bridge: { close },
@@ -238,6 +270,8 @@ it.each([
     const closed = waitForClose(ws);
     await vi.advanceTimersByTimeAsync(1);
     expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
+    // Nobody answered, so there is no one to ask whether they are still there.
+    expect(triggerGreeting).not.toHaveBeenCalledWith(CHECK_IN);
     await closed;
     expect(close).toHaveBeenCalledOnce();
     expect(handler.speak("call-1", "Too late").success).toBe(false);

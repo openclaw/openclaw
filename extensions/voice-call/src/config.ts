@@ -200,13 +200,11 @@ const VoiceCallRealtimeConfigSchema = z
     provider: z.string().min(1).optional(),
     /** Optional override for the local WebSocket route path. */
     streamPath: z.string().min(1).optional(),
-    /** End an active realtime call after this much speech inactivity. */
-    idleHangupMs: z.number().int().positive().optional(),
     /**
-     * Before a speech-idle hangup, ask once whether the caller is still there, and say goodbye
-     * before hanging up if the silence continues. Each step waits idleHangupMs.
+     * End an active realtime call after this much speech inactivity. The caller is asked whether
+     * they are still there first, and the call ends if that goes unanswered for as long again.
      */
-    idleCheckIn: z.boolean().optional(),
+    idleHangupMs: z.number().int().positive().optional(),
     /** System instructions passed to the realtime provider. */
     instructions: z.string().default(DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS),
     /** Tool policy for the shared OpenClaw agent consult tool. */

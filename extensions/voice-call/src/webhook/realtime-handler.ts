@@ -772,7 +772,7 @@ export class RealtimeCallHandler {
         initialGreetingInstructions,
         hostOwnsOpening,
         holdOpeningMaxMs: this.holdOpeningMaxMs,
-        realtimeConfig: this.config,
+        idleHangupMs: this.config.idleHangupMs,
         getSession: () => nativeConsultOwner,
         isClosed: () => sessionClosed,
         closeForInactivity: () => {
