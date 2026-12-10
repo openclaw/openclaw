@@ -14,7 +14,11 @@ import {
   analyzeCommandSecretAssignmentsFromSnapshot,
   type CommandSecretAssignment,
 } from "./command-config.js";
-import { isMcpHeaderSecretPath, sealMcpHeaderSecretValue } from "./mcp-secret-values.js";
+import {
+  isMcpSecretTargetEligible,
+  isMcpSecretPath,
+  sealMcpSecretValue,
+} from "./mcp-secret-values.js";
 import { setPathExistingStrict } from "./path-utils.js";
 import { resolveSecretRefValue } from "./resolve.js";
 import { createResolverContext } from "./runtime-shared.js";
@@ -155,8 +159,11 @@ async function resolveForcedActiveCommandSecretTargets(params: {
     if (!activePaths.has(target.path)) {
       continue;
     }
+    if (!isMcpSecretTargetEligible(params.sourceConfig, target.pathSegments)) {
+      continue;
+    }
     if (
-      isMcpHeaderSecretPath(target.pathSegments) &&
+      isMcpSecretPath(target.pathSegments) &&
       typeof target.value === "string" &&
       getConfigResolutionFacts(params.sourceConfig) === null
     ) {
@@ -190,7 +197,7 @@ async function resolveForcedActiveCommandSecretTargets(params: {
       setPathExistingStrict(
         params.resolvedConfig,
         target.pathSegments,
-        sealMcpHeaderSecretValue({ pathSegments: target.pathSegments, value: resolved }),
+        sealMcpSecretValue({ pathSegments: target.pathSegments, value: resolved }),
       );
       copyConfigResolutionFactsExcept(params.resolvedConfig, params.resolvedConfig, [target.path]);
     } catch {

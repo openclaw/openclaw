@@ -22,6 +22,7 @@ import {
 } from "../process/owned-stdio.js";
 import { runWithSpawnBrokerAdmission } from "../process/spawn-broker/admission.js";
 import type { ProcessCleanupResult } from "../process/supervisor/types.js";
+import { readMcpSecretValue } from "../secrets/mcp-secret-values.js";
 import { parseMcpDockerCommand } from "./mcp-docker-command.js";
 import { McpStdioFrameDecoder } from "./mcp-stdio-frame-decoder.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
@@ -104,9 +105,18 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
     }
 
     try {
+      const explicitEnv = Object.fromEntries(
+        Object.entries(this.serverParams.env ?? {}).map(([key, value]) => {
+          const resolved = readMcpSecretValue(value);
+          if (value !== undefined && resolved === undefined) {
+            throw new Error(`MCP environment value for ${key} could not be prepared.`);
+          }
+          return [key, resolved];
+        }),
+      );
       const env = this.serverParams.exactEnv
-        ? mergeProcessEnv([this.serverParams.env])
-        : mergeProcessEnv([getDefaultEnvironment(), this.serverParams.env]);
+        ? mergeProcessEnv([explicitEnv])
+        : mergeProcessEnv([getDefaultEnvironment(), explicitEnv]);
       const parsed = parseMcpDockerCommand(this.serverParams.command, this.serverParams.args);
       if (parsed.kind === "unsafe") {
         log.warn(

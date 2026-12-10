@@ -63,10 +63,54 @@ until any containers from an interrupted Gateway have been reclaimed.
 <Warning>
 **Stdio env safety filter**
 
-OpenClaw rejects interpreter-startup, loader-hijack, and shell-init env keys before spawning a stdio MCP server, even if they appear in a server's `env` block. This uses the same host environment security policy as other OpenClaw-spawned processes: it blocks known interpreter startup hooks (for example `NODE_OPTIONS`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `BASHOPTS`, `KSH_ENV`), shared-library and function-injection prefixes (`DYLD_*`, `LD_*`, `BASH_FUNC_*`), and similar runtime-control variables. Startup drops these silently and logs a warning so they cannot inject an implicit prelude, swap the interpreter, enable a debugger, or hijack the dynamic linker against the stdio process. An explicit allowlist keeps ordinary MCP credential env vars usable (`GITHUB_TOKEN`, `GH_TOKEN`, `GITLAB_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`, `DATABASE_URL`, `MONGODB_URI`, `REDIS_URL`, `AMQP_URL`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`), along with ordinary proxy and server-specific env vars (`HTTP_PROXY`, custom `*_API_KEY`, etc.). Other `AWS_*` keys such as `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` remain blocked because they point at credential files rather than carry a credential value directly.
+OpenClaw rejects interpreter-startup, loader-hijack, and shell-init env keys before spawning a stdio MCP server, even if they appear in a server's `env` block. This uses the same host environment security policy as other OpenClaw-spawned processes: it blocks known interpreter startup hooks (for example `NODE_OPTIONS`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `BASHOPTS`, `KSH_ENV`), shared-library and function-injection prefixes (`DYLD_*`, `LD_*`, `BASH_FUNC_*`), and similar runtime-control variables. Startup drops these silently and logs a warning so they cannot inject an implicit prelude, swap the interpreter, enable a debugger, or hijack the dynamic linker against the stdio process. An explicit allowlist keeps ordinary MCP credential env vars usable (`GITHUB_TOKEN`, `GH_TOKEN`, `GITLAB_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`, `DATABASE_URL`, `MONGODB_URI`, `REDIS_URL`, `AMQP_URL`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`), along with ordinary proxy and server-specific env vars (`HTTP_PROXY`, custom `*_API_KEY`, etc.). The exact blocked-key set follows the shared host environment security policy.
 
-If your MCP server genuinely needs one of the blocked variables, set it on the gateway host process instead of under the stdio server's `env`.
+The same filter applies to SecretRef-backed entries.
 </Warning>
+
+## Stdio environment SecretRefs
+
+Core stdio MCP servers accept complete-field [SecretRefs](/gateway/secrets/secretref-contract)
+in `mcp.servers.<name>.env.<key>`, alongside existing scalar values:
+
+```json5
+{
+  mcp: {
+    servers: {
+      localTools: {
+        command: "example-mcp-server",
+        env: {
+          API_KEY: { source: "store", provider: "default", id: "LOCAL_MCP_API_KEY" },
+        },
+      },
+    },
+  },
+}
+```
+
+Only enabled, effective stdio servers and allowed environment keys resolve refs.
+The safety filter above still applies: blocked keys do not execute a provider.
+Provider output is terminal data, not another template or reference, and must be
+a non-NUL string. Existing scalar normalization and environment substitution are
+unchanged. An unresolved explicit ref fails before spawn; it never falls back to
+the inherited environment.
+
+The shared secrets snapshot keeps these values opaque, even when model-provider
+sentinels are disabled. The final launch boundary gives plaintext only to the
+intended MCP child's environment, without modifying the Gateway's environment.
+This is not process isolation: that child can read and use its credential.
+
+Use `openclaw secrets reload` after source rotation. The existing per-server
+cold/stale/strict/forced-cold policy applies, not guaranteed revocation. Successful
+activation retires only changed connections/processes, including affected
+in-flight calls; failed calls are never replayed. Saving configuration is not
+proof it has been applied to a running connection.
+
+These refs use the same Gateway-owned tool bridges and native-export restrictions
+as header refs below. No upstream credential is written into generated CLI config
+or argv. Node Host MCP env remains scalar-only; Gateway refs are not exported to
+remote nodes. Auxiliary native App/fork, Agents API, and native non-tool parity
+remain unsupported.
 
 ## SSE / HTTP transport
 
@@ -172,10 +216,10 @@ forwarding do not support SecretRef-backed servers and report that limitation
 instead of exporting plaintext. This does not add native resources, prompts, or
 App capabilities to a tool-only bridge.
 
-Core stdio `env` references and `nodeHost.mcp.servers` are not enabled by HTTP
-header support. Plugin-owned surfaces, such as ACPX MCP environment inputs,
-retain their separate contracts. Older OpenClaw versions cannot parse these new
-core header objects; plan any downgrade before saving them.
+`nodeHost.mcp.servers` remains scalar-only. Plugin-owned surfaces, such as ACPX
+MCP environment inputs, retain their separate contracts. Older OpenClaw versions
+cannot parse these core header or env reference objects; plan any downgrade
+before saving them.
 
 ## OAuth workflow
 

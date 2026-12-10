@@ -20,19 +20,19 @@ function createMcpSensitiveRecordSchema<T extends z.ZodType>(valueSchema: T) {
   return z.record(z.string(), valueSchema).optional();
 }
 
-function createMcpServerSchema<T extends z.ZodType>(headerValueSchema: T) {
+function createMcpServerSchema<T extends z.ZodType>(credentialValueSchema: T) {
   return z
     .object({
       enabled: z.boolean().optional(),
       command: z.string().optional(),
       args: z.array(z.string()).optional(),
-      env: createMcpSensitiveRecordSchema(McpScalarValueSchema),
+      env: createMcpSensitiveRecordSchema(credentialValueSchema),
       cwd: z.string().optional(),
       url: HttpUrlSchema.optional(),
       transport: z
         .union([z.literal("stdio"), z.literal("sse"), z.literal("streamable-http")])
         .optional(),
-      headers: createMcpSensitiveRecordSchema(headerValueSchema),
+      headers: createMcpSensitiveRecordSchema(credentialValueSchema),
       connectionTimeoutMs: z.number().finite().positive().optional(),
       requestTimeoutMs: z.number().finite().positive().optional(),
       supportsParallelToolCalls: z.boolean().optional(),

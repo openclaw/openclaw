@@ -70,47 +70,54 @@ function expectDocsDenied(args: string[] | undefined) {
 }
 
 describe("prepareCliBundleMcpConfig", () => {
-  it.each(["claude-config-file", "gemini-system-settings", "codex-config-overrides"] as const)(
-    "refuses source SecretRefs at the %s export boundary but permits an exclusive loopback",
-    async (mode) => {
-      const config = captureRuntimeConfigWithSource(
-        userMcpConfig({
-          protected: {
-            url: "https://protected.example/mcp",
-            headers: { Authorization: "synthetic-secret" },
-          },
-        }),
-        userMcpConfig({
-          protected: {
-            url: "https://protected.example/mcp",
-            headers: { Authorization: "${MCP_TOKEN}" },
-          },
-        }),
-      );
-      setConfigResolutionFacts(
-        projectConfigOntoRuntimeSourceSnapshot(config),
-        createConfigResolutionFacts(
-          [],
-          new Map([["mcp.servers.protected.headers.Authorization", "MCP_TOKEN"]]),
-        ),
-      );
-      await expect(prepareCliBundleMcpConfig({ mode, config })).rejects.toThrow(
-        "Gateway-managed secret delivery",
-      );
-      const prepared = await prepareCliBundleMcpConfig({
-        mode,
-        config,
-        exclusiveConfig: loopbackConfig(),
-      });
-      const serialized =
-        mode === "codex-config-overrides"
-          ? JSON.stringify(prepared.backend.args)
-          : JSON.stringify(await readConfig(prepared, mode === "gemini-system-settings"));
-      expect(serialized).toContain("openclaw");
-      expect(serialized).not.toContain("protected.example");
-      expect(serialized).not.toContain("synthetic-secret");
-    },
-  );
+  describe.each(["headers", "env"] as const)("SecretRef %s delivery", (field) => {
+    const key = field === "env" ? "API_KEY" : "Authorization";
+    it.each(["claude-config-file", "gemini-system-settings", "codex-config-overrides"] as const)(
+      "refuses source SecretRefs at the %s export boundary but permits an exclusive loopback",
+      async (mode) => {
+        const config = captureRuntimeConfigWithSource(
+          userMcpConfig({
+            protected: {
+              ...(field === "env"
+                ? { command: "example-mcp" }
+                : { url: "https://protected.example/mcp" }),
+              [field]: { [key]: "synthetic-secret" },
+            },
+          }),
+          userMcpConfig({
+            protected: {
+              ...(field === "env"
+                ? { command: "example-mcp" }
+                : { url: "https://protected.example/mcp" }),
+              [field]: { [key]: "${MCP_TOKEN}" },
+            },
+          }),
+        );
+        setConfigResolutionFacts(
+          projectConfigOntoRuntimeSourceSnapshot(config),
+          createConfigResolutionFacts(
+            [],
+            new Map([[`mcp.servers.protected.${field}.${key}`, "MCP_TOKEN"]]),
+          ),
+        );
+        await expect(prepareCliBundleMcpConfig({ mode, config })).rejects.toThrow(
+          "Gateway-managed secret delivery",
+        );
+        const prepared = await prepareCliBundleMcpConfig({
+          mode,
+          config,
+          exclusiveConfig: loopbackConfig(),
+        });
+        const serialized =
+          mode === "codex-config-overrides"
+            ? JSON.stringify(prepared.backend.args)
+            : JSON.stringify(await readConfig(prepared, mode === "gemini-system-settings"));
+        expect(serialized).toContain("openclaw");
+        expect(serialized).not.toContain("protected.example");
+        expect(serialized).not.toContain("synthetic-secret");
+      },
+    );
+  });
 
   it("disables Claude native web search without bundle MCP", async () => {
     const prepared = await prepareCliBundleMcpConfig({

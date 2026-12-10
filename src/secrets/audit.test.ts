@@ -504,8 +504,27 @@ describe("secrets audit", () => {
     await writeConfig({
       mcp: {
         servers: {
+          disabled: {
+            enabled: false,
+            command: "example",
+            env: {
+              SKIPPED: { source: "exec", provider: "unused", id: "disabled" },
+              API_KEY: "synthetic-disabled-residue",
+            },
+          },
+          local: {
+            command: "example",
+            env: {
+              API_KEY: "synthetic-plaintext",
+              NODE_OPTIONS: { source: "exec", provider: "unused", id: "blocked" },
+              REGION: "us-west",
+              COUNT: 3,
+              ROUTE: { source: "env", provider: "default", id: "MISSING_MCP_ROUTE" },
+            },
+          },
           docs: {
             url: "https://mcp.example.test",
+            env: { SKIPPED: { source: "exec", provider: "unused", id: "non-stdio" } },
             headers: {
               Authorization: "Bearer synthetic-plaintext",
               "X-Region": "us-west",
@@ -517,17 +536,22 @@ describe("secrets audit", () => {
         },
       },
     });
-    const report = await audit();
+    const report = await audit(true);
     const mcpFindings = report.findings.filter((finding) => finding.jsonPath?.startsWith("mcp."));
     expect(mcpFindings.map(({ code, jsonPath }) => ({ code, jsonPath }))).toEqual(
       expect.arrayContaining([
         { code: "PLAINTEXT_FOUND", jsonPath: "mcp.servers.docs.headers.Authorization" },
         { code: "REF_UNRESOLVED", jsonPath: "mcp.servers.docs.headers.X-Route" },
+        { code: "PLAINTEXT_FOUND", jsonPath: "mcp.servers.local.env.API_KEY" },
+        { code: "PLAINTEXT_FOUND", jsonPath: "mcp.servers.disabled.env.API_KEY" },
+        { code: "REF_UNRESOLVED", jsonPath: "mcp.servers.local.env.ROUTE" },
       ]),
     );
     expect(
       mcpFindings.some((finding) =>
-        ["X-Region", "X-Retry", "X-Enabled"].some((name) => finding.jsonPath?.endsWith(name)),
+        ["X-Region", "X-Retry", "X-Enabled", "REGION", "COUNT", "SKIPPED", "NODE_OPTIONS"].some(
+          (name) => finding.jsonPath?.endsWith(name),
+        ),
       ),
     ).toBe(false);
   });
