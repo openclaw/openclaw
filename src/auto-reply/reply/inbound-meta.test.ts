@@ -864,7 +864,7 @@ describe("buildInboundUserContext", () => {
   it("deduplicates reply chain entries already covered by chat window while keeping uncovered ancestors", () => {
     const text = buildInboundUserContext(
       createChatWindowContext({
-        chatType: "direct",
+        chatType: "private",
         label: "Conversation context",
         context: {
           Provider: "telegram",
