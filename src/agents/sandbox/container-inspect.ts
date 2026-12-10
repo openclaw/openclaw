@@ -193,10 +193,10 @@ export async function containerState(
     for (let i = 0; i < data.CreateCommand.length; i += 1) {
       const arg: unknown = data.CreateCommand[i];
       const next: unknown = data.CreateCommand[i + 1];
-      if (arg === "--network" && typeof next === "string") {
+      if ((arg === "--network" || arg === "--net") && typeof next === "string") {
         configuredNetworks.push(next);
-      } else if (typeof arg === "string" && arg.startsWith("--network=")) {
-        configuredNetworks.push(arg.slice("--network=".length));
+      } else if (typeof arg === "string" && /^--(?:network|net)=/.test(arg)) {
+        configuredNetworks.push(arg.slice(arg.indexOf("=") + 1));
       }
     }
   }

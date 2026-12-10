@@ -106,14 +106,21 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(call.args).toContain(network);
   });
 
-  it("refuses to reuse a Podman container that still has host access", async () => {
-    cfg.backend = "podman";
-    const network = "slirp4netns:allow_host_loopback=true";
-    spawnState.networkMode = "slirp4netns";
-    spawnState.createCommand = ["podman", "create", "--network", network];
-    await expect(ensure(podmanParams())).rejects.toThrow(network);
-    expectNoMutation();
-  });
+  it.each(["--network", "--net", "--network=", "--net="])(
+    "refuses to reuse a Podman container that still has host access through %s",
+    async (flag) => {
+      cfg.backend = "podman";
+      const network = "slirp4netns:allow_host_loopback=true";
+      spawnState.networkMode = "slirp4netns";
+      spawnState.createCommand = [
+        "podman",
+        "create",
+        ...(flag.endsWith("=") ? [flag + network] : [flag, network]),
+      ];
+      await expect(ensure(podmanParams())).rejects.toThrow(network);
+      expectNoMutation();
+    },
+  );
 
   it("serializes provisioning and inspects each admitted container once", async () => {
     cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
