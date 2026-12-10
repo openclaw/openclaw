@@ -629,6 +629,27 @@ describe("canonical model-reference migration", () => {
         },
       },
     ],
+    [
+      "a hook CLI override beside a bare channel override inheriting the agent's API provider",
+      {
+        agents: {
+          defaults: {
+            model: "anthropic/claude-sonnet-4-6",
+          },
+          entries: {
+            chat: {},
+          },
+        },
+        channels: {
+          modelByChannel: {
+            discord: { "*": "claude-opus-4-7" },
+          },
+        },
+        hooks: {
+          mappings: [{ match: { path: "triage" }, agentId: "chat", model: cli }],
+        },
+      },
+    ],
   ])("keeps legacy CLI refs beside %s", (_case, config) => {
     const changes: string[] = [];
     const warnings: string[] = [];

@@ -325,11 +325,12 @@ function resolveScopeModelRef(params: {
   aliasIndex: ModelAliasIndex;
   agentId?: string;
   agentModels?: Record<string, unknown>;
+  defaultProvider?: string;
 }): string {
-  const { cfg, ref, aliasIndex, agentId, agentModels } = params;
+  const { cfg, ref, aliasIndex, agentId, agentModels, defaultProvider = DEFAULT_PROVIDER } = params;
   const resolved = resolveModelRefFromString({
     raw: ref,
-    defaultProvider: DEFAULT_PROVIDER,
+    defaultProvider,
     aliasIndex,
     cfg,
   });
@@ -349,7 +350,7 @@ function resolveScopeModelRef(params: {
           ...(agentId && agentModels ? { entries: { [agentId]: { models: agentModels } } } : {}),
         },
       } as OpenClawConfig,
-      defaultProvider: DEFAULT_PROVIDER,
+      defaultProvider,
       agentId,
     });
     if (inferred) {
@@ -365,6 +366,7 @@ function resolveScopeModelRefs(params: {
   aliasIndex: ModelAliasIndex;
   agentId?: string;
   agentModels?: Record<string, unknown>;
+  defaultProvider?: string;
 }): string[] {
   return params.refs.map((ref) => resolveScopeModelRef({ ...params, ref }));
 }
@@ -411,6 +413,12 @@ function* routeGroups(
   const unscopedExternalRefs = externalEntries
     .filter((entry) => !entry.agentId)
     .map((entry) => entry.ref);
+  const getScopePrimaryProvider = (agentId?: string) =>
+    resolveConfiguredModelRef({
+      cfg,
+      defaultProvider: DEFAULT_PROVIDER,
+      agentId,
+    })?.provider ?? DEFAULT_PROVIDER;
   const external = externalEntries.map(({ ref, agentId }) =>
     resolveScopeModelRef({
       cfg,
@@ -418,6 +426,7 @@ function* routeGroups(
       aliasIndex: getScopeAliases(agentId),
       agentId,
       agentModels: agentId ? agentModelsById.get(agentId) : undefined,
+      defaultProvider: getScopePrimaryProvider(agentId),
     }),
   );
   const externalLegacy = external.filter((ref) => migrate(ref));
@@ -434,6 +443,7 @@ function* routeGroups(
     const isDefaults = agent === defaults;
     const scopeAliases = isDefaults ? defaultAliases : getScopeAliases(agentId);
     const agentModels = isRecord(agent.models) ? agent.models : undefined;
+    const scopePrimaryProvider = getScopePrimaryProvider(agentId);
     const effective = resolveScopeModelRefs({
       cfg,
       refs: selections(agent).flatMap((refs, index) =>
@@ -452,6 +462,7 @@ function* routeGroups(
             aliasIndex: scopeAliases,
             agentId,
             agentModels,
+            defaultProvider: scopePrimaryProvider,
           });
     const rawAllow = isRecord(agent.modelPolicy) ? agent.modelPolicy.allow : undefined;
     const allow = resolveScopeModelRefs({
