@@ -68,6 +68,7 @@ type SubagentForkedTurnOutcome = {
 
 export type SubagentForkedTurnParams<T> = {
   sessionKey: string;
+  readOnly?: boolean;
   /**
    * The completed transcript entry the fork reads through; the session's latest message when
    * omitted. Refused when `sessionId` is no longer the session's current id or the entry is no

@@ -29,6 +29,7 @@ export function createCodingToolsGatewayCaller(params: {
   sessionKey?: string;
   accountId?: string;
   capabilityProfile: ResolvedConversationCapabilityProfile;
+  readOnly?: boolean;
   tools?: readonly AnyAgentTool[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
 }) {
@@ -72,6 +73,7 @@ export function createCodingToolsGatewayCaller(params: {
       ? {
           agentId,
           sessionKey: sessionKey.trim(),
+          readOnly: params.readOnly,
           requesterOrigin:
             activeCaller?.agentId === agentId && activeCaller.sessionKey === sessionKey.trim()
               ? (activeCaller.requesterOrigin ?? capabilityProfile.requesterOrigin)

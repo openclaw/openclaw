@@ -169,6 +169,13 @@ describe("gateway caller context wrapper", () => {
     );
   });
 
+  it.each(["outer", "inner"] as const)("retains %s read-only restrictions", async (restricted) => {
+    await withCallers(
+      ["outer", "inner", "wrapper"].map((scope) => ({ readOnly: scope === restricted })),
+      () => expect(getCaller()?.readOnly).toBe(true),
+    );
+  });
+
   it.each(["full", "guarded"] as const)(
     "retains default permissions through %s wrappers",
     async (permissionMode) => {

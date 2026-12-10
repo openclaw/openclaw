@@ -6,7 +6,7 @@ import { listWorkshopChanges } from "openclaw/plugin-sdk/skill-workshop-host-run
 import { resolveSkillWorkshopConfig } from "./config.js";
 import { buildSkillExperienceReviewPrompt } from "./experience-review-prompt.js";
 import type { ExperienceReviewCandidate } from "./experience-review-scheduler.js";
-import { postWorkshopChangeNotice } from "./review-outcome.js";
+import { postWorkshopChangeNotice, postWorkshopProposalNotice } from "./review-outcome.js";
 import { workshopReviewRunId } from "./review-undo.js";
 import { getWorkshopRuntime, readWorkshopRuntimeConfig } from "./runtime.js";
 
@@ -65,6 +65,7 @@ export async function runSkillExperienceReview(
     // notice of skills the review already committed.
     await runtime.subagent.runForkedTurn({
       sessionKey: source.sessionKey,
+      readOnly: candidate.readOnly,
       through: { sessionId: source.sessionId, entryId: source.entryId },
       prompt: buildSkillExperienceReviewPrompt({
         ...candidate,
@@ -92,6 +93,13 @@ export async function runSkillExperienceReview(
               runId,
               changes,
             });
+            if (candidate.readOnly && outcome.ok) {
+              await postWorkshopProposalNotice({
+                generation: { ...current, ...outcome.source },
+                runId,
+                text: outcome.text,
+              });
+            }
           }
         } catch (error) {
           cleanupFailure = error;

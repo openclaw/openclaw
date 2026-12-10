@@ -4,8 +4,12 @@
 import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentConfig } from "./agent-scope.js";
+import type { ParticipationCeiling } from "./participation-ceiling.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
-import { resolveSessionPermissionCoreToolPolicy } from "./session-permission-exec-mode.js";
+import {
+  resolveEffectiveSessionReadOnly,
+  resolveSessionPermissionCoreToolPolicy,
+} from "./session-permission-exec-mode.js";
 import type { PreparedSessionPermissionPolicy, ToolFsPolicy } from "./tool-fs-policy.types.js";
 import { isToolAllowedByPolicies } from "./tool-policy-match.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "./tool-policy.js";
@@ -57,17 +61,22 @@ export function resolveOpenClawToolsFsPolicy(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
+  participationCeiling?: ParticipationCeiling;
   /** Host-owned roots read-only tools may consume, such as a subagent attachment root. */
   attachmentReadRoot?: string;
 }): ToolFsPolicy | undefined {
-  const workspaceOnly = params.sessionPermissionPolicy
-    ? resolveSessionPermissionCoreToolPolicy(params.sessionPermissionPolicy).workspaceOnly
-    : resolveEffectiveToolFsWorkspaceOnly(params);
+  const sessionPolicy = params.sessionPermissionPolicy
+    ? resolveSessionPermissionCoreToolPolicy(params.sessionPermissionPolicy)
+    : undefined;
+  const workspaceOnly =
+    params.participationCeiling !== undefined ||
+    (sessionPolicy?.workspaceOnly ?? resolveEffectiveToolFsWorkspaceOnly(params));
   if (!workspaceOnly) {
     return undefined;
   }
   return {
     workspaceOnly: true,
+    readOnly: resolveEffectiveSessionReadOnly(params),
     ...(params.sessionPermissionPolicy ? { root: params.sessionPermissionPolicy.root } : {}),
     ...(params.attachmentReadRoot ? { readOnlyRoots: [params.attachmentReadRoot] } : {}),
   };

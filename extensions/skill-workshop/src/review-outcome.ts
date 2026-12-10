@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
+import { isSilentReplyText } from "openclaw/plugin-sdk/reply-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { WorkshopChange } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { resolveSkillWorkshopConfig } from "./config.js";
@@ -25,6 +26,29 @@ const ACTION_VERB: Record<WorkshopChange["action"], SkillWorkshopNoticeAction> =
   archive: "archived",
   restore: "restored",
 };
+
+export async function postWorkshopProposalNotice(params: {
+  generation: WorkshopSessionGeneration;
+  runId: string;
+  text?: string;
+}): Promise<void> {
+  const proposal = params.text?.trim();
+  if (!proposal || isSilentReplyText(proposal)) {
+    return;
+  }
+  const result = await getWorkshopRuntime().system.postSessionNotice({
+    generation: params.generation,
+    notice: {
+      type: "skill-proposal",
+      text: `Suggested skill improvement. Nothing was applied.\n\n${proposal}`,
+      data: { runId: params.runId },
+    },
+    idempotencyKey: `skill-workshop-proposal:${params.runId}`,
+  });
+  if (result.status === "failed") {
+    workshopLog().warn(`skill workshop proposal ${result.stage} failed: ${result.error}`);
+  }
+}
 
 /** The notice keeps a creation or latest edit; undo keeps the version before the first edit. */
 function formatWorkshopChangeNotice(
