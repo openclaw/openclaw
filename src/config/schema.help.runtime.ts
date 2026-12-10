@@ -113,7 +113,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.exec.mode":
     'Normalized exec policy selector. Use "auto" for classifier-reviewed approval misses, "ask" for human-reviewed misses, "allowlist" for commands approved by fixed rules, or "full" for trusted local operation.',
   "tools.exec.reviewer":
-    "Model-backed exec reviewer used by auto mode before human approval fallback. Configure a narrow model override here when you want exec review isolated from the main agent model.",
+    "Model-backed exec reviewer used by auto mode before human approval fallback. Configure a separate model override here to isolate exec review from the main agent model; choose a model strong enough to resist prompt injection in untrusted commands.",
   "tools.exec.reviewer.model":
     "Optional provider/model override for the exec reviewer agent. Omit to reuse the configured primary model for the target agent.",
   "tools.exec.reviewer.thinking":
