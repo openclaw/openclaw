@@ -71,11 +71,7 @@ export class SessionLinkTitler {
   private readonly waiting = new Map<RegisteredTitle, (admitted: boolean) => void>();
   private presentationScope: number | undefined;
   private readonly registered = new Map<HTMLElement, RegisteredTitle>();
-  // Titles a reader still sees after the preview cache expired. Transcript search
-  // compares the displayed label, so it reads these before giving up on a link.
   private readonly shownTitles = new Map<string, { scope: object; title: string }>();
-  // A URL whose reference cache entry expired still displays the title it resolved to, so
-  // remember which session each resolved reference pointed at.
   private readonly referenceSessions = new Map<string, { scope: object; sessionKey: string }>();
   private refreshQueued = false;
   private readonly titledAnchors = new WeakMap<
