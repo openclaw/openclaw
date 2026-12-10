@@ -201,6 +201,7 @@ async function migrateOneStore(params: {
     return { changes, warnings };
   }
 
+  const { importLegacyMcpOAuthStore } = await import("./state-migrations.mcp-oauth-store.js");
   let result: LegacyMcpOAuthImportResult;
   let restoreSource = true;
   try {
@@ -213,7 +214,6 @@ async function migrateOneStore(params: {
     }
     // Only the worker's definite pre-commit outcome can release this claim back to legacy code.
     restoreSource = false;
-    const { importLegacyMcpOAuthStore } = await import("./state-migrations.mcp-oauth-store.js");
     const outcome = await importLegacyMcpOAuthStore(params.context, {
       sourceKey,
       sourcePath: params.sourcePath,

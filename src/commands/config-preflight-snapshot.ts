@@ -382,7 +382,6 @@ export async function readAdmittedConfigSnapshot(params: {
           // Later config discovery cannot redirect the admitted state preparation.
           env = cloneEnvWithPlatformSemantics(params.env);
           if (selected.valid) {
-            // Overlap child-process schema reader boot with plugin-config and state-upgrade.
             const { prestartGatewayStateSchemaReader } =
               await import("../state/openclaw-agent-schema-inspection-worker.js");
             stateReader = prestartGatewayStateSchemaReader(env);
