@@ -95,6 +95,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
   let directory: string;
   let current: McpEventsService | undefined;
   let now: number;
+  let fixtureSourceIdentity: string;
   let authorizationId: number;
   let authorityUnavailable: boolean;
   let sources: EventSourceSnapshot[];
@@ -153,6 +154,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
     directory = await mkdtemp(join(tmpdir(), "openclaw-mcp-events-"));
     vi.stubEnv("OPENCLAW_STATE_DIR", directory);
     now = epoch;
+    fixtureSourceIdentity = "generation-a";
     authorizationId = 1;
     authorityUnavailable = false;
     secret = "";
@@ -178,7 +180,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
     subscribed = [];
     unsubscribed = [];
     const assertCurrent = () => {
-      if (!sources[0]?.enabled || sources[0].sourceIdentity !== "generation-a") {
+      if (!sources[0]?.enabled || sources[0].sourceIdentity !== fixtureSourceIdentity) {
         throw new Error("Source revoked");
       }
     };
@@ -305,6 +307,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
   afterEach(async () => {
     await current?.stop();
     current = undefined;
+    await state.closeOpenClawStateDatabaseAsync();
     state.closeOpenClawStateDatabaseForTest();
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
@@ -352,6 +355,80 @@ describe("MCP Events callback and subscription lifecycle", () => {
   }
   const diagnostics = () => getMcpEventsDiagnostics(current!);
   const pending = () => queue().listPending();
+
+  it("carries a subscribed webhook payload through the real cron automation run", async () => {
+    const { CronService } = await import("../../../src/cron/service.js");
+    const { cronTestDeps, cronTestInput } =
+      await import("../../../src/cron/service.fixture-builders.test-support.js");
+    const { createPluginServiceCronGetter } = await import("../../../src/plugins/service-cron.js");
+    const { createPluginRuntimeCapabilityLease } =
+      await import("../../../src/plugins/capability-lease.js");
+    const runIsolatedAgentJob = vi.fn(async (_input: { message: string }) => ({
+      status: "ok" as const,
+    }));
+    const serviceDeps = cronTestDeps({
+      storePath: join(directory, "cron", "jobs.json"),
+      defaultAgentId: "main",
+      runIsolatedAgentJob,
+    });
+    const cron = new CronService(serviceDeps);
+    const lease = createPluginRuntimeCapabilityLease("mcp-events");
+    try {
+      await cron.start();
+      const options = {
+        server: "configured-server",
+        name: "comment.created",
+        arguments: { document_id: "doc-1" },
+      };
+      const job = await cron.add(
+        cronTestInput({
+          name: "Report comments",
+          schedule: { kind: "event", source: "mcp-events", options },
+          payload: { kind: "agentTurn", message: "Summarize the comment." },
+        }),
+      );
+      const capability = createPluginServiceCronGetter({
+        getCron: () => cron,
+        lease,
+        isStopping: () => false,
+        pluginId: "mcp-events",
+      })();
+      assert(capability);
+      sources = await capability.readEventSources();
+      assert(sources[0]);
+      fixtureSourceIdentity = sources[0].sourceIdentity;
+      const admit = vi.fn(capability.runEvent);
+      current = new McpEventsService({
+        ...deps,
+        cron: { readEventSources: capability.readEventSources, runEvent: admit },
+      });
+      await current.start();
+      expect(subscribed).toMatchObject([
+        { name: options.name, arguments: options.arguments, delivery: { mode: "webhook" } },
+      ]);
+      const body = { ...event(), data: { text: "Comment for the webhook control" } };
+      expect((await post(JSON.stringify(body))).status).toBe(200);
+      await runSchedule("drain");
+      expect(admit).toHaveBeenCalledTimes(1);
+      const result = await admit.mock.results[0]?.value;
+      assert(result?.kind === "transferred", JSON.stringify(result));
+      expect(await cron.waitForManualRun(result.runId, 10000)).toBe(true);
+      expect(runIsolatedAgentJob).toHaveBeenCalledTimes(1);
+      expect(runIsolatedAgentJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          job: expect.objectContaining({ id: job.id }),
+          message: expect.stringContaining(body.data.text),
+        }),
+      );
+    } finally {
+      await current?.stop();
+      current = undefined;
+      lease.revoke();
+      cron.stop();
+      await cron.waitForIdle();
+      await serviceDeps.scheduler.stop();
+    }
+  });
 
   it("registers a ready callback and reacts to Cron replacement/removal through its real hooks", async () => {
     current = undefined;

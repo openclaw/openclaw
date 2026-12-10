@@ -197,6 +197,79 @@ function expectInvalidCronPatternError(respond: ReturnType<typeof vi.fn>): void 
 }
 
 describe("cron method validation", () => {
+  describe("persisted MCP event schedules", () => {
+    const valid = {
+      kind: "event",
+      source: "mcp-events",
+      options: { server: "kitchen", name: "diner.customer", arguments: {} },
+    };
+    const options = { event: "diner.customer", kind: "arrived" };
+
+    it.each(["kitchen", "mcp-events"])(
+      "rejects malformed %s schedules on add and update",
+      async (source) => {
+        const registry = createTestRegistry();
+        registry.plugins.push(createPluginRecord({ id: "mcp-events", services: ["mcp-events"] }));
+        setActivePluginRegistry(registry);
+        const { storePath } = await makeStorePath();
+        const scheduler = createTestGatewayScheduler();
+        const cron = new CronService({
+          scheduler,
+          storePath,
+          cronEnabled: false,
+          defaultAgentId: "main",
+          log: cronLogger,
+          enqueueSystemEvent: vi.fn(),
+          runIsolatedAgentJob: vi.fn(),
+        });
+        const context = createDirectChatContext({
+          cron,
+          cronStorePath: storePath,
+          getRuntimeConfig,
+        });
+        const readRows = () =>
+          loadCronRows(openOpenClawStateDatabase().db, cronStoreKey(storePath));
+        const call = async (
+          method: "cron.add" | "cron.update",
+          params: Record<string, unknown>,
+        ) => {
+          const respond = vi.fn();
+          await expectDefined(
+            cronHandlers[method],
+            method,
+          )({
+            req: { type: "req", id: method, method, params },
+            params,
+            respond,
+            context,
+            client: null,
+            isWebchatConnect: () => false,
+          });
+          return respond;
+        };
+        try {
+          const added = await call("cron.add", agentTurnCronParams({ schedule: valid }));
+          expectCronReply(added, expect.objectContaining({ schedule: valid }), "last");
+          const initial = readRows();
+          expect(initial).toHaveLength(1);
+          const row = expectDefined(initial[0], "persisted valid event job");
+          const schedule = { kind: "event", source, options };
+          const rejectedAdd = await call("cron.add", agentTurnCronParams({ schedule }));
+          expect.soft(rejectedAdd.mock.lastCall?.[0], "cron.add response").toBe(false);
+          expect.soft(rejectedAdd.mock.lastCall?.[2]?.code).toBe("INVALID_REQUEST");
+          expect.soft(readRows(), "rows after cron.add").toEqual(initial);
+          const updated = await call("cron.update", { id: row.job_id, patch: { schedule } });
+          expect.soft(updated.mock.lastCall?.[0], "cron.update response").toBe(false);
+          expect.soft(updated.mock.lastCall?.[2]?.code).toBe("INVALID_REQUEST");
+          expect.soft(readRows(), "rows after cron.update").toEqual(initial);
+        } finally {
+          cron.stop();
+          await scheduler.stop();
+        }
+      },
+    );
+  });
+
   it("persists canonical delivery for published cron.add and cron.update request aliases", async () => {
     const { storePath } = await makeStorePath();
     getRuntimeConfig.mockReturnValue(telegramConfig());
