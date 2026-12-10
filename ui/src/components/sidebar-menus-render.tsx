@@ -534,7 +534,17 @@ function renderSidebarMenus(
               const actionSignal = pluginActionSignal();
               const batch = batchRows();
               if (batch) {
-                void runBatchSessionAction(view.sessionOrganizer, action, batch, allUnread());
+                const previewCategory =
+                  action.kind === "move-to-group" &&
+                  action.category !== null &&
+                  view.canPreviewBatchGroupMove(action.category, batch);
+                void runBatchSessionAction(
+                  view.sessionOrganizer,
+                  action,
+                  batch,
+                  allUnread(),
+                  previewCategory,
+                );
                 return;
               }
               switch (action.kind) {

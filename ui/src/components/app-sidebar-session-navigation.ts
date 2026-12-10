@@ -558,6 +558,58 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return this.visibleSessionRowsInOrder().filter((row) => this.selectedSessionKeys.has(row.key));
   }
 
+  canPreviewBatchGroupMove(category: string, rows: readonly SidebarRecentSession[]): boolean {
+    if (
+      this.sidebarSnapshot ||
+      this.effectiveSessionsGrouping() !== "category" ||
+      this.sessionsStatusFilter !== "active" ||
+      this.sessionOwnerFilterActive ||
+      this.sessionInvolvingMeFilterActive ||
+      !this.knownSessionGroups().includes(category)
+    ) {
+      return false;
+    }
+    const { sections } = this.zonedVisibleSections(
+      this.selectedAgentSessionRows(this.getSessionNavigationState()),
+    );
+    const destination = sections.find((section) => section.id === "category:" + category);
+    if (
+      !destination?.renderHeader ||
+      destination.revealOnOpen ||
+      this.collapsedSessionSections.has(destination.id) ||
+      destination.totalRowCount !== destination.visibleRowCount
+    ) {
+      return false;
+    }
+    let moving = 0;
+    for (const row of rows) {
+      if (
+        row.kind !== "direct" ||
+        !row.sessionId ||
+        !row.category ||
+        row.snapshot ||
+        row.pinned ||
+        this.sessionOrganizer.isPersonalSessionPin(row.key) ||
+        row.isChild ||
+        row.spawnedBy ||
+        row.sidebarRoot ||
+        row.offPageRoot ||
+        !row.pinnable ||
+        row.childSessionKeys.length > 0 ||
+        row.children.length > 0 ||
+        row.incognito ||
+        row.archived ||
+        !sections.some(
+          (section) => section.id === "category:" + row.category && section.rows.includes(row),
+        )
+      ) {
+        return false;
+      }
+      moving += Number(row.category !== category);
+    }
+    return moving > 1 && destination.visibleRowCount + moving <= destination.visibleLimit;
+  }
+
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession) {
     handleSidebarSessionRowClick(event, session, this.sessionSelection, (key) =>
       this.selectSession(key, undefined, session),

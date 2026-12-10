@@ -145,6 +145,23 @@ describe("patchSessionRows", () => {
     ]);
   });
 
+  it("does not prune a personal pin on the admitted unpinned preview path", async () => {
+    const h = createHarness();
+    const rows = [sessionRow(0), sessionRow(1)];
+    await runBatchSessionAction(
+      h.host,
+      { kind: "move-to-group", category: "Planning" },
+      rows,
+      false,
+      h.scope,
+      true,
+    );
+    expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
+      { targets: rows.map(sessionTarget), patch: { category: "Planning" } },
+    ]);
+    expect(h.pruneSidebarSessionEntry).not.toHaveBeenCalled();
+  });
+
   it("rejects a hidden worker as a tree root before reading or changing descendants", async () => {
     const h = createHarness();
     const root = {

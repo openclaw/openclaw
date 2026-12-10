@@ -138,6 +138,7 @@ export async function runBatchSessionAction(
   action: SessionMenuAction,
   rows: SidebarRecentSession[],
   allUnread: boolean,
+  previewCategory = false,
 ): Promise<void> {
   if (action.kind === "new-group") {
     await createSessionGroup(organizer, rows);
@@ -145,7 +146,14 @@ export async function runBatchSessionAction(
   }
   await organizer.runOperation(
     (operations, scope) =>
-      operations.runBatchSessionAction(organizer.deps, action, rows, allUnread, scope),
+      operations.runBatchSessionAction(
+        organizer.deps,
+        action,
+        rows,
+        allUnread,
+        scope,
+        previewCategory,
+      ),
     action.kind === "toggle-archived" || action.kind === "delete",
   );
 }

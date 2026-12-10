@@ -373,6 +373,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
   const patchMany = async (
     targets: SessionsPatchManyParams["targets"],
     patchParams: SessionsPatchManyParams["patch"],
+    previewCategory?: boolean,
   ): Promise<SessionsPatchManyResult | null> => {
     const scope = host.connection.capture();
     if (!scope) {
@@ -380,7 +381,14 @@ export function createSessionMutations(host: SessionMutationsHost) {
     }
     const snapshot = host.snapshot();
     return withSessionMutationOperations((runtime) =>
-      runtime.patchSessionBatch(host, scope, snapshot, targets, patchParams),
+      runtime.patchSessionBatch(
+        host,
+        scope,
+        snapshot,
+        targets,
+        patchParams,
+        previewCategory ? optimisticCategories : undefined,
+      ),
     );
   };
 
