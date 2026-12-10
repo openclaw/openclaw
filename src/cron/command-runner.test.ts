@@ -1,5 +1,17 @@
-import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { access, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  fixtureReceiptClientSource,
+  openFixtureReceiptChannel,
+} from "../../test/helpers/fixture-receipts.js";
+import { waitForDead } from "../../test/helpers/process-wait.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import {
   getGatewaySuspendStatus,
   prepareGatewaySuspend,
@@ -12,6 +24,14 @@ import type { SpawnResult } from "../process/exec-result.js";
 import * as execSpawn from "../process/exec-spawn.js";
 import * as processExecution from "../process/exec.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
+import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
+import * as relayTransport from "../process/spawn-broker/relay-integration.js";
+import { captureChildProcessSpawnDiagnostics } from "../process/spawn-diagnostics.test-support.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../process/supervisor/cancellation-policy.js";
+import { bindInheritedNativeProcessOwner } from "../process/supervisor/inherited-process-lineage.js";
+import { isPidAlive, readLinuxProcessStat } from "../shared/pid-alive.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import { runCronCommandJob } from "./command-runner.js";
 import { buildCronCommandShellArgv } from "./command-shell.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
@@ -73,6 +93,214 @@ function captureCustody() {
     });
   return { release: () => release?.(), restore: () => spy.mockRestore() };
 }
+
+function runDeclaredBackup(argv: string[], abortSignal?: AbortSignal) {
+  const job = makeCommandJob({ argv: SCHEDULED_BACKUP_COMMAND });
+  job.declarationKey = SCHEDULED_BACKUP_DECLARATION_KEY;
+  return execSpawn.withCommandProcessScope(
+    () => runCronCommandJob({ job, abortSignal }),
+    undefined,
+    undefined,
+    ({ env }) => ({ argv, env }),
+  );
+}
+
+const linuxTest = it.runIf(process.platform === "linux");
+
+function useProcessGroupFallback() {
+  vi.stubGlobal("WORKER_DEPLOY_BUILD", true);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+}
+
+linuxTest.for([
+  ["leaves a detached sleep running after a clean cron exit", "detached"],
+  ["stops a same-group sleep after a clean cron exit", "same-group"],
+  ["hands off a service launched by plain setsid", "setsid"],
+  ["hands off plain setsid with process-group ownership", "setsid", "group"],
+  ["stops a declared backup's detached sleep before releasing write custody", "backup"],
+  ...(!process.versions.bun
+    ? ([
+        ["stops a declared backup's detached sleep with a spawn broker", "backup", "broker"],
+      ] as const)
+    : []),
+] as const)("%s", async ([, mode, transport], { signal }) => {
+  if (transport === "group") {
+    useProcessGroupFallback();
+  }
+  const backup = mode === "backup";
+  const detached = mode !== "same-group";
+  using execution = vi.spyOn(processExecution, "runCommandWithTimeout");
+  const argv =
+    mode === "setsid"
+      ? [
+          "setsid",
+          "/bin/sh",
+          "-c",
+          `echo "$$ $(cut -d ' ' -f 22 /proc/$$/stat)"; exec /bin/sleep 60 </dev/null >/dev/null 2>&1`,
+        ]
+      : [
+          process.execPath,
+          "-e",
+          `
+    const child = require("node:child_process").spawn("/bin/sleep", ["60"], {
+      detached: ${detached}, stdio: "ignore",
+    });
+    child.unref();
+    const stat = require("node:fs").readFileSync("/proc/" + child.pid + "/stat", "utf8");
+    console.log(child.pid, stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);`,
+        ];
+  const broker = transport === "broker" ? createSpawnBrokerHost() : undefined;
+  if (broker) {
+    onTestFinished(() => broker.close());
+    await broker.ready();
+  }
+  const result = backup
+    ? await runWithSpawnBroker(broker, () => runDeclaredBackup(argv))
+    : await runCronCommandJob({
+        job: makeCommandJob({ argv, ...(mode === "setsid" && { timeoutSeconds: 3 }) }),
+      });
+  const [pidText, birth] = result.summary?.split(" ") ?? [];
+  const pid = Number(pidText);
+  const survived = readLinuxProcessStat(pid)?.startedAt === Number(birth) && isPidAlive(pid);
+  if (survived) {
+    process.kill(pid, "SIGTERM");
+    await waitForDead(pid, signal);
+  }
+  expect(result.status, result.error).toBe("ok");
+  expect(result.summary).toMatch(/^[1-9]\d* \d+$/);
+  expect(survived).toBe(detached && !backup);
+  if (detached) {
+    expect(await execution.mock.results[0]?.value).toMatchObject({
+      cleanup: backup ? "forced" : "normal",
+    });
+  }
+});
+
+linuxTest("joins a silent backup anchor before releasing write custody", async ({ signal }) => {
+  await withTempDir("cron-silent-anchor-", async (dir) => {
+    const receipts = await openFixtureReceiptChannel();
+    const peer = path.join(dir, "anchor.mjs");
+    await writeFile(
+      peer,
+      `${fixtureReceiptClientSource(receipts.endpoint)}
+      process.on("message", async () => {
+        sendReceipt("anchor", "waiting");
+        await awaitRelease("anchor", "finish");
+        process.exit(0);
+      });`,
+    );
+    const restore = bindInheritedNativeProcessOwner(pathToFileURL(peer).href);
+    const custody = captureCustody();
+    const controller = new AbortController();
+    const run = runDeclaredBackup(["/bin/true"], controller.signal);
+    const finished = run.catch(() => {});
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(
+          receipts.waitFor("anchor", "waiting"),
+          run,
+          "backup ended before the anchor started",
+        ),
+        signal,
+      );
+      expect(readLifecycleWriteCustody()).toEqual([{ phase: "backup", count: 1 }]);
+      controller.abort();
+      await expect
+        .poll(() => readLifecycleWriteCustody().length, { timeout: GRACEFUL_CANCEL_TIMEOUT_MS })
+        .toBe(0);
+      await withinTest(receipts.waitForExit("anchor"), signal);
+      expect(await run).toMatchObject({ status: "error" });
+    } finally {
+      controller.abort();
+      receipts.release("anchor", "finish");
+      restore();
+      try {
+        await withinTest(finished, signal);
+      } finally {
+        custody.release();
+        custody.restore();
+        await receipts.close();
+      }
+    }
+  });
+});
+
+linuxTest("requires a whole-tree owner before starting a declared backup", async () => {
+  useProcessGroupFallback();
+  await withTempDir("cron-backup-admission-", async (dir) => {
+    const marker = path.join(dir, "started");
+    const result = await runDeclaredBackup(["/usr/bin/touch", marker]);
+    await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(result).toMatchObject({
+      status: "error",
+      error: expect.stringContaining("Install and start the full OpenClaw Gateway on Linux"),
+      diagnostics: { summary: result.error },
+    });
+    expect(result.error).toContain(
+      "https://docs.openclaw.ai/platforms/linux#cli-and-ssh-alternative",
+    );
+    expect(readLifecycleWriteCustody()).toEqual([]);
+  });
+});
+
+linuxTest("reports normal cleanup for an empty backup tree", async () => {
+  using execution = vi.spyOn(processExecution, "runCommandWithTimeout");
+  expect(await runDeclaredBackup(["/bin/true"])).toMatchObject({ status: "ok" });
+  const completed = await execution.mock.results[0]?.value;
+  expect(completed?.code).toBe(0);
+  expect(completed?.cleanup).toBe("normal");
+});
+
+linuxTest("records the scheduled payload spawn once and delivers stdin", async () => {
+  const sample = captureChildProcessSpawnDiagnostics();
+  try {
+    const job = makeCommandJob({ argv: ["git", "stripspace"], input: "\nrelay input  \n\n" });
+    expect(await runCronCommandJob({ job })).toMatchObject({
+      status: "ok",
+      summary: "relay input",
+    });
+    sample.sampleAt(90_000);
+    expect(sample.events.filter((event) => event.family === "git")).toMatchObject([{ count: 1 }]);
+  } finally {
+    sample.stop();
+    vi.restoreAllMocks();
+  }
+});
+
+linuxTest("retains late inherited output after a successful root exit", async () => {
+  const writer = "setTimeout(() => process.stdout.write('late output'), 7000)";
+  const result = await runNode(
+    `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], {stdio: ["ignore", "inherit", "inherit"]}).unref()`,
+    { timeoutSeconds: 30 },
+    0,
+  );
+  expect(result).toMatchObject({ status: "ok", summary: "late output" });
+});
+
+linuxTest("releases backup custody after cancellation during relay startup", async () => {
+  const controller = new AbortController();
+  const launch = relayTransport.spawnServiceChildRelay;
+  using relaySpawn = vi.spyOn(relayTransport, "spawnServiceChildRelay");
+  relaySpawn.mockImplementationOnce((params) => {
+    const started = launch(params);
+    started.child.once("spawn", () => controller.abort());
+    return started;
+  });
+  const custody = captureCustody();
+  const job = makeCommandJob({ argv: SCHEDULED_BACKUP_COMMAND, env: { PATH: "/nonexistent" } });
+  job.declarationKey = SCHEDULED_BACKUP_DECLARATION_KEY;
+  try {
+    const result = await runCronCommandJob({ job, abortSignal: controller.signal });
+    expect(controller.signal.aborted).toBe(true);
+    expect(result.status).toBe("error");
+    expect(readLifecycleWriteCustody()).toEqual([]);
+  } finally {
+    custody.release();
+    custody.restore();
+  }
+});
 
 it.each([
   ["owned", SCHEDULED_BACKUP_COMMAND, SCHEDULED_BACKUP_DECLARATION_KEY, true],
@@ -225,7 +453,13 @@ it.each<
 
 it.each([
   {
-    script: "process.stderr.write('bad thing'); process.exit(7)",
+    script: `
+      if (process.platform === "linux") {
+        require("node:child_process").spawn("sleep", ["20"], { stdio: "inherit" }).unref();
+      }
+      process.stderr.write("bad thing");
+      process.exit(7);
+    `,
     options: { timeoutSeconds: 5 },
     expected: {
       error: "command exited with code 7",
