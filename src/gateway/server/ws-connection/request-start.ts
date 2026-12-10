@@ -173,6 +173,8 @@ export function scheduleGatewayRequestStart(
       request.method === "cron.list" ||
       request.method === "push.web.vapidPublicKey" ||
       request.method === "sessions.github.options" ||
+      request.method === "progressCard.get" ||
+      request.method === "controlUi.sessionPullRequests.subscribe" ||
       request.method === "workboard.cards.list" ||
       request.method === "workboard.boards.list" ||
       request.method === "github.preview" ||
