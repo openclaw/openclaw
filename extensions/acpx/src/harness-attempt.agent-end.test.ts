@@ -51,6 +51,17 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
   };
 });
 
+const toolsMock = vi.hoisted(() => ({ close: vi.fn() }));
+vi.mock("./antigravity-tools.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./antigravity-tools.js")>()),
+  prepareAntigravityToolsTurn: async () => ({
+    reconnect: false,
+    mcpServers: [],
+    toolNames: ["message"],
+    close: toolsMock.close,
+  }),
+}));
+
 let testState: OpenClawTestState;
 const snapshotMessages: AgentMessage[] = [{ role: "user", content: "hello", timestamp: 1 }];
 
@@ -160,6 +171,32 @@ function installAgentEndHook() {
   );
   return agentEnd;
 }
+
+it("closes the turn's tools when it refuses a prompt-hook tool restriction", async () => {
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_prompt_build", handler: () => ({ toolsAllow: ["message"] }) },
+    ]),
+  );
+  toolsMock.close.mockReset().mockResolvedValue(undefined);
+  const result = await runInHarnessToolAuthorityForTest(makeInput(), "acpx", async (prepared) =>
+    runAcpHarnessAttempt({
+      input: prepared as AgentHarnessAttemptParamsV2,
+      runtime: makeRuntime(),
+      agent: "fixture",
+      harnessId: "acp-fixture",
+      label: "Fixture ACP",
+      command: ["fixture"],
+      generationSignal: new AbortController().signal,
+      antigravityTools: { enabled: true, includeShell: false },
+    }),
+  );
+  expect(result.terminal).toMatchObject({
+    kind: "failed",
+    error: expect.objectContaining({ message: expect.stringContaining("prompt-hook") }),
+  });
+  expect(toolsMock.close).toHaveBeenCalledWith(false);
+});
 
 describe("runAcpHarnessAttempt agent_end dispatch", () => {
   it("fires agent_end exactly once on success", async () => {
