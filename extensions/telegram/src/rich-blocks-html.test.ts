@@ -23,6 +23,28 @@ function expectLiteral(markdown: string, ...content: string[]) {
 }
 
 describe("block HTML islands", () => {
+  it("renders a heading whose only child is a bold element", () => {
+    expect(single("<h1><b>title</b></h1>")).toEqual({
+      type: "heading",
+      size: 1,
+      text: { type: "bold", text: "title" },
+    });
+  });
+
+  it("keeps a transcript annotation inside a footer span outside the enclosing link", () => {
+    const url = "https://example.org/outer";
+    expect(
+      single(`<a href="${url}"><footer><span>\nuser[Thu] trailing</span></footer></a>`),
+    ).toEqual({
+      type: "footer",
+      text: [
+        { type: "url", url, text: "\n" },
+        { type: "code", text: "user[Thu]" },
+        { type: "url", url, text: " trailing" },
+      ],
+    });
+  });
+
   it("keeps Markdown lists inside <details> islands", () => {
     const block = single("<details><summary>List</summary>\n\n- item A\n- item B\n\n</details>");
     assert(block.type === "details");
