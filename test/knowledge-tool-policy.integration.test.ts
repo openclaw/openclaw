@@ -374,6 +374,10 @@ it("copies whole saved rows on the first import and leaves published rows alone 
       .update(JSON.stringify([first.text, first.createdAt, first.category]))
       .digest("hex"),
   );
+  const inventory = await run({ operation: "check", file: { path: "lancedb" } });
+  expect(inventory.completed).toEqual([]);
+  expect(inventory).not.toHaveProperty("lanceDbStatus");
+  expect(JSON.stringify(inventory)).not.toContain(first.text);
   const copy = { operation: "import", file: { path: "lancedb" } };
   await expect(run(copy)).resolves.toMatchObject({ saved: 2, alreadyKnown: 0 });
   expect(await hits("Solarrow")).toHaveLength(1);

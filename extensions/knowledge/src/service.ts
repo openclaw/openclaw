@@ -491,7 +491,9 @@ export function createKnowledgeService(
               ? await listLanceDbImportSources(tool, check.cursor, context.signal)
               : undefined;
             if (page) {
-              return { lanceDbStatus: page.lanceDbStatus, completed: [] };
+              return page.lanceDbStatus
+                ? { lanceDbStatus: page.lanceDbStatus, completed: [] }
+                : { completed: [] };
             }
             const listedSource =
               sourcePath && batch
