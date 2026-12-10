@@ -15,6 +15,7 @@ import {
   DEFAULT_LLAMA_CPP_MODEL_URI,
   LLAMA_CPP_PROVIDER_ID,
 } from "./defaults.js";
+import { resolveManagedLlamaServerPaths } from "./llama-server-assets.js";
 import { resolveLlamaCppModelCandidates } from "./model-catalog.js";
 import { formatLlamaServerRuntimeError } from "./runtime-error.js";
 import { authContext, config, GIB, mocks, modelPath, tempRoot } from "./setup.test-support.js";
@@ -356,6 +357,29 @@ describe("llama.cpp managed setup", () => {
       modelRef: "llama-cpp/custom",
       detail: "Managed llama.cpp server ready",
     });
+  });
+
+  it("does not offer to reuse the retired managed runtime instead of upgrading it", async () => {
+    const cfg = await installedConfig();
+    const provider = providerFor(cfg);
+    provider.models[0] = makeModel("custom", { params: { modelPath } });
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot);
+    const { command, installDir } = resolveManagedLlamaServerPaths();
+    const legacyDirectory = path.resolve(
+      installDir,
+      "..",
+      "..",
+      "b10809",
+      path.basename(installDir),
+    );
+    const legacyCommand = path.join(legacyDirectory, path.basename(command));
+    await fs.mkdir(legacyDirectory, { recursive: true });
+    await fs.writeFile(legacyCommand, "legacy fixture");
+    provider.localService = { ...localService(), command: legacyCommand };
+    expect(
+      await prepareLlamaCppSetup({ config: cfg, env: {}, modelRef: "llama-cpp/custom" }),
+    ).toBeNull();
+    expectNoDownload();
   });
 
   it("does not detect chat from a cached model when the managed inventory is empty", async () => {

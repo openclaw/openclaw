@@ -282,9 +282,20 @@ export function resolveManagedLlamaServerPaths(asset = selectLlamaServerAsset())
   command: string;
   presetPath: string;
 } {
+  return resolveLlamaServerReleasePaths(asset, LLAMA_SERVER_RELEASE);
+}
+
+function resolveLlamaServerReleasePaths(
+  asset: LlamaServerAsset,
+  release: string,
+): {
+  installDir: string;
+  command: string;
+  presetPath: string;
+} {
   const installDir = path.join(
     resolveLlamaCppDataDir(),
-    LLAMA_SERVER_RELEASE,
+    release,
     `${asset.platform}-${asset.arch}${asset.backend === "cuda" ? "-cuda-12.4" : ""}`,
   );
   return {
@@ -306,4 +317,26 @@ export function findManagedLlamaServerAsset(
       asset.arch === arch &&
       resolveManagedLlamaServerPaths(asset).command === command,
   );
+}
+
+export function isLegacyManagedLlamaServerCommand(command: string): boolean {
+  return LLAMA_SERVER_ASSETS.some(
+    (asset) =>
+      asset.platform === process.platform &&
+      asset.arch === process.arch &&
+      resolveLlamaServerReleasePaths(asset, "b10809").command === command,
+  );
+}
+
+export function applyBundledLlamaServerOriginDefault(
+  args: string[],
+  env?: Record<string, string>,
+): string[] {
+  if (
+    env?.LLAMA_ARG_CORS_ORIGINS !== undefined ||
+    args.some((arg) => arg === "--cors-origins" || arg.startsWith("--cors-origins="))
+  ) {
+    return args;
+  }
+  return [...args, "--cors-origins", "localhost"];
 }

@@ -1,7 +1,9 @@
+import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
-import { inspectEmbeddingProviderSetup } from "./provider-policy-api.js";
+import { inspectEmbeddingProviderSetup, normalizeConfig } from "./provider-policy-api.js";
 import { buildLlamaCppProviderConfig } from "./src/defaults.js";
+import { resolveManagedLlamaServerPaths } from "./src/llama-server-assets.js";
 
 describe("llama.cpp embedding setup policy", () => {
   it("reports the direct-start managed setup blocker with the supported CLI remediation", () => {
@@ -38,5 +40,62 @@ describe("llama.cpp embedding setup policy", () => {
     expect(
       inspectEmbeddingProviderSetup({ config: {}, env: {}, agentId: "main", provider: "openai" }),
     ).toBeNull();
+  });
+});
+
+describe("saved managed server launch policy", () => {
+  const managed = () => ({
+    command: resolveManagedLlamaServerPaths().command,
+    args: ["--host", "127.0.0.1", "--port", "19432", "--models-preset", "/fixture/models.ini"],
+    env: { FLAG: "1" },
+  });
+  const normalize = (localService: ReturnType<typeof managed>) => {
+    const providerConfig = {
+      baseUrl: "http://127.0.0.1:19432/v1",
+      models: [],
+      localService,
+    };
+    return { providerConfig, result: normalizeConfig({ provider: "llama-cpp", providerConfig }) };
+  };
+
+  it("adds the default once to saved launcher configuration without changing the provider endpoint", () => {
+    const localService = managed();
+    const { providerConfig, result } = normalize(localService);
+    expect(result).toEqual({
+      ...providerConfig,
+      localService: {
+        ...localService,
+        args: [...localService.args, "--cors-origins", "localhost"],
+      },
+    });
+    expect(providerConfig.localService.args).not.toContain("--cors-origins");
+    expect(normalizeConfig({ provider: "llama-cpp", providerConfig: result })).toBe(result);
+  });
+
+  it("preserves external executables, retired runtimes, authored policy and non-default bindings", () => {
+    const localService = managed();
+    for (const service of [
+      { ...localService, command: path.resolve("/custom/llama-server") },
+      {
+        ...localService,
+        command: path.resolve(
+          path.dirname(localService.command),
+          "..",
+          "..",
+          "b10809",
+          path.basename(path.dirname(localService.command)),
+          path.basename(localService.command),
+        ),
+      },
+      { ...localService, args: [...localService.args, "--cors-origins=http://localhost:4000"] },
+      {
+        ...localService,
+        env: { ...localService.env, LLAMA_ARG_CORS_ORIGINS: "http://localhost:4000" },
+      },
+      { ...localService, args: ["--host=0.0.0.0"] },
+    ]) {
+      const { providerConfig, result } = normalize(service);
+      expect(result).toBe(providerConfig);
+    }
   });
 });

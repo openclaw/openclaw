@@ -31,6 +31,7 @@ import {
   resolveLlamaCppPresetPath,
 } from "./defaults.js";
 import {
+  applyBundledLlamaServerOriginDefault,
   findManagedLlamaServerAsset,
   resolveManagedLlamaServerPaths,
   type LlamaServerAsset,
@@ -663,6 +664,7 @@ export async function prepareManagedLlamaServer(params: {
       command = undefined;
     }
   }
+  const usesBundledRuntime = command === undefined || asset !== undefined;
   command ??= (
     await ensureLlamaServerInstalled({
       asset,
@@ -789,26 +791,30 @@ export async function prepareManagedLlamaServer(params: {
     }
     throw error;
   }
+  if (params.localService && !params.isolated) {
+    return { ...endpoint, embeddingWeightsChanged, args: params.localService.args ?? [] };
+  }
+  const args =
+    params.mediaModels && params.localService
+      ? buildIsolatedMediaRouterArgs(params.localService.args ?? [], port, presetPath)
+      : [
+          "--host",
+          "127.0.0.1",
+          "--port",
+          String(port),
+          "--models-preset",
+          presetPath,
+          "--models-max",
+          String(params.modelsMax ?? 2),
+          "--metrics",
+          "--no-ui",
+        ];
   return {
     ...endpoint,
     embeddingWeightsChanged,
-    args:
-      params.localService && !params.isolated
-        ? (params.localService.args ?? [])
-        : params.mediaModels && params.localService
-          ? buildIsolatedMediaRouterArgs(params.localService.args ?? [], port, presetPath)
-          : [
-              "--host",
-              "127.0.0.1",
-              "--port",
-              String(port),
-              "--models-preset",
-              presetPath,
-              "--models-max",
-              String(params.modelsMax ?? 2),
-              "--metrics",
-              "--no-ui",
-            ],
+    args: usesBundledRuntime
+      ? applyBundledLlamaServerOriginDefault(args, params.localService?.env)
+      : args,
   };
 }
 

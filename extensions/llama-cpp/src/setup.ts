@@ -34,6 +34,7 @@ import {
 } from "./embedding-config.js";
 import { detectLlamaCppHardware, formatLlamaCppMemory } from "./hardware.js";
 import {
+  isLegacyManagedLlamaServerCommand,
   resolveManagedLlamaServerPaths,
   selectLlamaServerAsset,
   type LlamaServerAsset,
@@ -216,6 +217,7 @@ export async function detectLlamaCppSetup(ctx: ProviderAppGuidedSetupContext) {
   if (
     !command ||
     !path.isAbsolute(command) ||
+    isLegacyManagedLlamaServerCommand(command) ||
     !(await safeStat(command))?.isFile() ||
     !presetPath ||
     !(await safeStat(presetPath))?.isFile()
