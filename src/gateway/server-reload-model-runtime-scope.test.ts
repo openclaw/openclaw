@@ -72,6 +72,7 @@ it.each(["plugin replacement", "channel activation"] as const)(
     const prepared = createGatewayModelRuntimeReload().prepare(plan, previous, next);
 
     expect(prepared).toMatchObject({ required: true, agentIds: undefined });
+    expect(prepared.scope.preservePluginGenerations).toBeUndefined();
   },
 );
 it.each<[changedPaths: string[], invalidates: boolean, reloadPlugins?: boolean]>([

@@ -36,6 +36,7 @@ const log = createSubsystemLogger("agents/prepared-model-runtime");
 
 export function refreshCommittedProviderCatalogs(
   owners: Iterable<PreparedModelRuntimeOwner>,
+  options: Pick<PreparedModelRuntimeRefreshOptions, "refreshWarmNativeCatalogs" | "agentIds"> = {},
 ): void {
   for (const owner of owners) {
     if (owner.provenance !== "configured" || owner.pending || owner.needsRefresh) {
@@ -50,7 +51,14 @@ export function refreshCommittedProviderCatalogs(
       continue;
     }
     owner.catalogRecovery = undefined;
-    void owner.snapshot?.loadFullModelCatalog?.({ changedOnly: true }).catch((error: unknown) => {
+    const refreshNative =
+      options.refreshWarmNativeCatalogs &&
+      isPreparedModelRuntimeOwnerInRefreshScope(owner, options.agentIds) &&
+      owner.catalogInventory?.catalog.entries.some((entry) => entry.nativeRuntime);
+    void Promise.all([
+      owner.snapshot?.loadFullModelCatalog?.({ changedOnly: true }),
+      refreshNative && owner.snapshot?.loadNativeModelCatalog?.(),
+    ]).catch((error: unknown) => {
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) &&
         !(error instanceof PreparedModelRuntimeClosedError)

@@ -235,7 +235,7 @@ export type PreparedModelRuntimeRefreshOptions = {
   joinSupersedingPublication?: boolean;
   /** Restricts replacement to configured owners whose normalized agent id is present. */
   agentIds?: ReadonlySet<string>;
-  /** Auth-only config publications rebuild credentials without replacing plugin capabilities. */
+  refreshWarmNativeCatalogs?: boolean;
   preservePluginGenerations?: boolean;
 };
 

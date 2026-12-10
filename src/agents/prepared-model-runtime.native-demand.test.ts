@@ -9,6 +9,8 @@ import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqli
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { diffConfigPaths } from "../gateway/config-diff.js";
+import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
 import { createModelsListTestContext } from "../gateway/server-methods/models-list-result.openai-routes.test-support.js";
 import { modelsHandlers } from "../gateway/server-methods/models.js";
@@ -17,6 +19,10 @@ import {
   loadPreparedGatewayModelCatalogSnapshot,
   readPreparedGatewayModelCatalogOwnerSnapshot,
 } from "../gateway/server-model-catalog.js";
+import {
+  createGatewayModelRuntimeReload,
+  refreshModelRuntimeAfterHotReload,
+} from "../gateway/server-reload-model-runtime-scope.js";
 import { createSessionActivitySummaries } from "../gateway/session-activity-summaries.js";
 import { prepareSessionUtilityRoute } from "../gateway/session-utility-route.js";
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
@@ -260,6 +266,66 @@ function createPicker(
     return respond;
   };
 }
+
+it("repopulates a warm ACP picker after a model alias hot reload", async () => {
+  const config = (alias: string) =>
+    nativeConfig("custom/saved-model", {
+      "custom/saved-model": { alias },
+    });
+  const before = config("Old alias");
+  const after = config("New alias");
+  const native = nativeModel("acp-test", "dynamic", "acp-test");
+  mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(({ reusableRegistry }) =>
+    reusableRegistry?.agentHarnesses.length
+      ? reusableRegistry
+      : harnessRegistry(native.nativeRuntime, {
+          authBootstrap: "harness",
+          loadModelCatalog: async () => [native],
+        }),
+  );
+  const listed = [
+    saved,
+    {
+      provider: native.provider,
+      id: native.id,
+      agentRuntime: expect.objectContaining({ id: native.nativeRuntime }),
+    },
+  ];
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
+  setRuntimeConfigSnapshot(before);
+  await refreshPreparedModelRuntimeSnapshots(before, {
+    gatewayLifecycle: true,
+    catalogMode: "static",
+    allowGatewaySubagentBinding: true,
+  });
+  const original = readSnapshot(fixture.agentInput("pro", before))!;
+  const originalDispatch = (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "pro" }))!;
+  await original.loadFullModelCatalog!();
+  expectModels(await createPicker(before)(), listed);
+
+  const reload = createGatewayModelRuntimeReload().prepare(
+    buildGatewayReloadPlan(diffConfigPaths(before, after)),
+    before,
+    after,
+  );
+  expect(reload.required).toBe(true);
+  setRuntimeConfigSnapshot(after);
+  await refreshModelRuntimeAfterHotReload({
+    config: after,
+    agentIds: reload.agentIds,
+    ...reload.scope,
+    pluginMetadataSnapshot: original.metadataSnapshot,
+  });
+  const refreshed = readSnapshot(fixture.agentInput("pro", after))!;
+  const dispatch = (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "pro" }))!;
+  expect.soft(dispatch.pluginGeneration === originalDispatch.pluginGeneration).toBe(true);
+  await vi.waitFor(() =>
+    expect(refreshed.readFullModelCatalog!()?.entries).toContainEqual(
+      expect.objectContaining(native),
+    ),
+  );
+  expectModels(await createPicker(after, { preparedOnly: true })(), listed);
+});
 
 it("keeps headless picker discovery scoped and cached before full demand", async () => {
   const config: OpenClawConfig = {

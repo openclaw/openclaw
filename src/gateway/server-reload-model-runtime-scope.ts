@@ -34,10 +34,7 @@ export function createGatewayModelRuntimeReload() {
       const changedPaths = [...plan.changedPaths, ...diffConfigPaths(baseline.config, nextConfig)];
       const preservePluginGenerations =
         !pluginCapabilitiesChanged &&
-        changedPaths.every(
-          (path) =>
-            !isProviderAuthRelevantReloadPath(path) || path === "auth" || path.startsWith("auth."),
-        );
+        !changedPaths.some((path) => /^(?:plugins|models|env|secrets)(?:\.|$)/.test(path));
       const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
       return {
         required:
@@ -109,6 +106,7 @@ export function refreshModelRuntimeAfterHotReload(params: {
   return refreshPreparedModelRuntimeSnapshots(params.config, {
     catalogMode: "static",
     joinSupersedingPublication: true,
+    refreshWarmNativeCatalogs: true,
     ...(params.preservePluginGenerations ? { preservePluginGenerations: true } : {}),
     ...(params.isPublicationCurrent ? { isPublicationCurrent: params.isPublicationCurrent } : {}),
     allowGatewaySubagentBinding: true,

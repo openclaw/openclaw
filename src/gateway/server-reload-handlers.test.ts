@@ -1477,6 +1477,7 @@ describe("managed reload transaction ownership", () => {
     expect(options).toEqual({
       catalogMode: "static",
       joinSupersedingPublication: true,
+      refreshWarmNativeCatalogs: true,
       allowGatewaySubagentBinding: true,
       pluginMetadataSnapshot,
     });
@@ -1497,6 +1498,7 @@ describe("gateway hot reload model state", () => {
       allowGatewaySubagentBinding: true,
       catalogMode: "static",
       joinSupersedingPublication: true,
+      refreshWarmNativeCatalogs: true,
       ...(agentIds ? { agentIds } : {}),
     });
   }
