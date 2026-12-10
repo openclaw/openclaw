@@ -287,14 +287,10 @@ async function checkHttpOperatorCredentials(
         );
         if (verified) {
           if (verified.person && getHeader(params.req, "x-openclaw-scopes") !== undefined) {
-            const scopes = intersectOperatorScopes(
+            verified.scopes = intersectOperatorScopes(
               verified.scopes,
               resolveTrustedHttpOperatorScopes(params.req, { trustDeclaredOperatorScopes: true }),
             );
-            verified.scopes = scopes;
-            if (verified.personDeviceAccess) {
-              verified.personDeviceAccess.scopes = scopes;
-            }
           }
           deviceToken = verified;
           limiter?.reset(clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);

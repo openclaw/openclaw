@@ -51,6 +51,7 @@ import {
 import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import { createOpenClawIdService } from "./openclaw-id/service.js";
 import { setOpenClawIdTunnelPrincipalResolver } from "./openclaw-id/tunnel-principal.js";
+import { normalizeOperatorScopeList } from "./operator-scopes.js";
 import { createRemoteControlUiIngressTestContext } from "./remote-control-ui.test-support.js";
 import {
   AUTH_TOKEN,
@@ -987,10 +988,104 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         const checked = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg }, true);
         assert(checked.ok);
         expect.soft(checked.requestAuth.deviceOperatorScopes).toEqual(declared ? [declared] : []);
-        expect
-          .soft(checked.requestAuth.personDeviceAccess?.scopes)
-          .toEqual(declared ? [declared] : []);
       }
+      const cappedReq = request(admin, "operator.read");
+      const capped = await authorizeControlUiReadRequestOrReply({
+        req: cappedReq,
+        res: createResponse(cappedReq).res,
+        auth,
+        trustedProxies,
+        cfg,
+      });
+      assert(capped);
+      const policy = await resolveAssistantMediaPolicy({
+        config: cfg,
+        agentId: "main",
+        requestAuth: capped,
+      });
+      assert(policy);
+      expect(policy.canAllow).toBe(false);
+      const inside = join(state.workspaceDir, "capped.png");
+      await fs.copyFile(outside, inside);
+      const { mediaTicket } = createAssistantMediaTicket({
+        source: inside,
+        agentId: "main",
+        reader: policy.reader,
+      });
+      policy.release();
+      assert(mediaTicket);
+      const savedMediaStatus = async () => {
+        const req = createRequest({
+          path:
+            "/__openclaw__/assistant-media?source=" +
+            encodeURIComponent(inside) +
+            "&mediaTicket=" +
+            encodeURIComponent(mediaTicket),
+          method: "HEAD",
+        });
+        const response = createResponse(req);
+        await handleControlUiAssistantMediaRequest(req, response.res, {
+          auth,
+          trustedProxies,
+          cfg,
+          config: cfg,
+          agentId: "main",
+        });
+        return response.res.statusCode;
+      };
+      expect.soft(await savedMediaStatus(), method + "/capped-saved-media").toBe(200);
+      const generation = resolveSharedGatewaySessionGeneration(auth, trustedProxies);
+      const cookieResponse = createResponse();
+      setControlUiPluginAuthCookie(
+        cookieResponse.res,
+        [
+          {
+            pluginId: "example",
+            path: "/plugins/example",
+            match: "prefix",
+            scopes: normalizeOperatorScopeList(capped.operatorScopes) ?? [],
+          },
+        ],
+        {
+          generation: resolveControlUiPluginAuthCookieGeneration(generation, cfg),
+          profileId: profile.id,
+          personDeviceAccess: capped.personDeviceAccess,
+        },
+      );
+      const cookies = cookieResponse.setHeader.mock.calls.find(
+        ([name]) => name === "Set-Cookie",
+      )?.[1];
+      const cookie = Array.isArray(cookies) ? cookies[0] : cookies;
+      assert(typeof cookie === "string");
+      const cookieReq = createRequest({
+        path: "/plugins/example",
+        headers: { cookie: cookie.split(";", 1)[0]! },
+      });
+      const cookieAuth = await prepareControlUiPluginCookieRequest(cookieReq, {
+        requestPath: "/plugins/example",
+        authGeneration: generation,
+        res: createResponse(cookieReq).res,
+      });
+      const grants = cookieAuth?.requestAuth.controlUiPluginGrants;
+      expect
+        .soft(grants, method + "/capped-plugin-cookie")
+        .toMatchObject([{ scopes: ["operator.read"] }]);
+      expect
+        .soft(
+          grants?.every(
+            (grant) =>
+              !authorizeOperatorScopesForMethod("exec.approvals.get", grant.scopes).allowed,
+          ),
+        )
+        .toBe(true);
+      await deviceTokens.revokeDeviceToken({ deviceId: "admin-browser", role: "operator" });
+      expect(await savedMediaStatus()).toBe(404);
+      expect(
+        authorizeControlUiPluginCookieRequest(cookieReq, {
+          requestPath: "/plugins/example",
+          authGeneration: generation,
+        }),
+      ).toBeNull();
       for (const [label, token] of [
         ["limited", limited],
         ["admin", admin],
