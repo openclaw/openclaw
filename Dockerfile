@@ -144,10 +144,8 @@ RUN sh scripts/docker/verify-native-addons.sh
 # Public source provenance supplied by release automation or local setup. Keep
 # these after the dependency layer so a new timestamp does not invalidate install.
 ARG GIT_COMMIT=""
-ARG OPENCLAW_BUILD_TIMESTAMP=""
 ARG OPENCLAW_DOCKER_BUILD_VERSION=""
-ENV GIT_COMMIT=${GIT_COMMIT} \
-    OPENCLAW_BUILD_TIMESTAMP=${OPENCLAW_BUILD_TIMESTAMP}
+ENV GIT_COMMIT=${GIT_COMMIT}
 
 COPY . .
 
@@ -163,6 +161,11 @@ RUN for dir in /app/${OPENCLAW_BUNDLED_PLUGIN_DIR} /app/.agent /app/.agents; do 
         find "$dir" -type f -exec chmod 644 {} +; \
       fi; \
     done
+
+# Defer the build timestamp below COPY and permission normalization so a fresh
+# timestamp reuses those layers and only invalidates the app build/metadata step.
+ARG OPENCLAW_BUILD_TIMESTAMP=""
+ENV OPENCLAW_BUILD_TIMESTAMP=${OPENCLAW_BUILD_TIMESTAMP}
 
 # Force pnpm for UI build (Bun may fail on ARM/Synology architectures)
 ENV OPENCLAW_PREFER_PNPM=1
