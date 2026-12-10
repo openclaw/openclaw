@@ -528,11 +528,18 @@ path without a path-rewriting proxy prefix.
 ## Relay authentication migration
 
 You can update OpenClaw, the Chrome extension, and mcporter in either order
-during the grace period. Matching local pairings refresh automatically. For remote connections and plaintext tunnels, run
-`openclaw browser extension pair --auth-version 3` on the intended destination,
-paste that string in extension Settings, and choose
-**Pair manually**. This keeps the tunnel address, saved key, and
-browser access mode while recording the real destination listener.
+during the grace period. Matching local pairings refresh automatically.
+
+For a manual upgrade, run the command on the host that owns the pairing.
+Use the path in your saved relay URL to choose the command.
+
+- For a direct relay or tunnel with the path `/extension`, run `openclaw browser extension pair --auth-version 3`.
+- For the Gateway path `/browser/extension`, run `openclaw browser extension pair --auth-version 3 --gateway-url wss://gateway.example.com`. Use your Gateway’s base URL, including its port if needed.
+
+If you selected a browser profile by name, put `--browser-profile <name>` immediately
+after `openclaw browser` in either command. Paste the result in extension Settings
+and choose **Pair manually**. Chrome keeps the saved address, key and tab access
+mode while recording the destination listener.
 
 For up to 14 days from the host build time, an older extension or external CDP
 client can reconnect with its existing pairing. Restarting the host does not
