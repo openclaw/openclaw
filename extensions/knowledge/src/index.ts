@@ -10,12 +10,12 @@ import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin
 import { Check } from "typebox/value";
 import { contract } from "./contract.js";
 import {
+  importClaimDates,
   MemoryImportProgressInput,
   SelectedMemoryImportProgressInput,
 } from "./memory-import-progress-contract.js";
 import { hasMemorySourceSelection, rejectMemoryImportInput } from "./memory-import-sources.js";
 import { schemaErrors } from "./model.js";
-import { RememberItem } from "./remember-contract.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
@@ -33,14 +33,12 @@ function prepareMemoryImportInput(input: unknown, savedMemories: boolean) {
   if (isRecord(result) && Array.isArray(result.items)) {
     let items: unknown[] | undefined;
     for (const [index, item] of result.items.entries()) {
-      if (
-        isRecord(item) &&
-        item.occurred_at !== undefined &&
-        !Check(RememberItem.properties.occurred_at, item.occurred_at)
-      ) {
-        items ??= [...result.items];
-        const { occurred_at: _occurrence, ...claim } = item;
-        items[index] = claim;
+      if (isRecord(item)) {
+        const prepared = importClaimDates(item);
+        if (prepared !== item) {
+          items ??= [...result.items];
+          items[index] = prepared;
+        }
       }
     }
     if (items) {

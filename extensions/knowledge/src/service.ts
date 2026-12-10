@@ -26,8 +26,7 @@ import {
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import {
-  importClaimOccurrence,
-  memoryImportDateCorrection,
+  importClaimDates,
   type CheckedMemorySource,
   type MemoryImportClaim,
   type MemoryImportItem,
@@ -429,14 +428,10 @@ export function createKnowledgeService(
         const batch = decision && "items" in decision ? decision : undefined;
         const suppliedPassage = batch?.excerpt;
         const outcomes: readonly MemoryImportItem[] | undefined = batch?.items;
-        const dateCorrection = outcomes && memoryImportDateCorrection(outcomes);
-        if (dateCorrection) {
-          return rejectMemoryImportInput(tool, dateCorrection);
-        }
         const claims = outcomes?.filter((item): item is MemoryImportClaim => item.kind !== "skip");
         const learning = claims?.length
           ? {
-              items: claims.map((claim) => importClaimOccurrence(claim, suppliedPassage ?? "")),
+              items: claims.map((claim) => importClaimDates(claim, suppliedPassage ?? "")),
               excerpt: suppliedPassage,
             }
           : undefined;

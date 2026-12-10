@@ -420,6 +420,87 @@ it("copies whole saved rows on the first import and leaves published rows alone 
   }
 });
 
+it("saves a time-only event on the first call when other optional dates are invented", async () => {
+  const { f, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
+  const excerpt = "The main expedition meets at noon.";
+  await writeFile(join(f.f.root, "MEMORY.md"), excerpt + "\n");
+  const [file] = (await check("workspace")).files;
+  const saved = await run({
+    operation: "save",
+    file,
+    result: {
+      excerpt,
+      items: [
+        {
+          text: excerpt,
+          kind: "event",
+          subject: "expedition",
+          occurred_at: "2026-12-10",
+          due_at: "2026-12-10T12:00:00Z",
+          valid_from: "2026-12-10T12:00:00Z",
+        },
+      ],
+    },
+  });
+  expect(saved.saved).toBe(1);
+  await run(saved.nextCall);
+  const [hit] = await hits("expedition");
+  const detail = await f.ui("record_detail", {
+    id: hit.record.id,
+    metadataView: "full",
+    includeEvidence: true,
+  });
+  for (const k of ["occurred_at", "due_at", "valid_from", "expires_at", "claim_occurrence"]) {
+    expect(detail.record.metadata[k]).toBeUndefined();
+  }
+  expect(detail.evidence[0]).toMatchObject({ verified: true, excerpt });
+});
+
+it("keeps dates in their cited temporal roles", async () => {
+  const { f, run, check } = await registerMemoryImport(() => ({ entries: [] }));
+  const due = "The Rowan filing is due by 2026-12-15.";
+  const window =
+    "The Birch pass is valid from 2026-12-01T00:00:00Z and expires at 2026-12-10T12:00:00Z.";
+  const excerpt = due + " " + window;
+  await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
+  const [file] = (await check("workspace")).files;
+  await run({
+    operation: "complete",
+    file,
+    result: {
+      excerpt,
+      items: [
+        { text: due, kind: "commitment", due_at: "2026-12-15", expires_at: "2026-12-10T12:00:00Z" },
+        {
+          text: window,
+          kind: "fact",
+          valid_from: "2026-12-01T00:00:00Z",
+          expires_at: "2026-12-10T12:00:00Z",
+        },
+      ],
+    },
+  });
+  const { entries } = await f.ui("history", {});
+  const records = await Promise.all(
+    entries.map(
+      async ({ id }: { id: string }) =>
+        (await f.ui("record_detail", { id, metadataView: "full" })).record,
+    ),
+  );
+  const metadata = (text: string) =>
+    expectDefined(
+      records.find((record) => record?.body?.trim() === text),
+      "saved claim",
+    ).metadata;
+  const commitment = metadata(due);
+  expect(commitment.due_at).toBe("2026-12-15");
+  expect(commitment.expires_at).toBeUndefined();
+  expect(metadata(window)).toMatchObject({
+    valid_from: "2026-12-01T00:00:00Z",
+    expires_at: "2026-12-10T12:00:00Z",
+  });
+});
+
 it("keeps the final assertion of a padded original discoverable in an ordinary record read", async () => {
   const marker = "Cedarregister",
     seal = "The final seal for Cedarregister is Sealsparrow.";

@@ -95,7 +95,17 @@ const dateExpression = new RegExp(
   "giu",
 );
 
-function datedAssertion(text: string, occurrence: string) {
+const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
+type ClaimDateField = (typeof dateFields)[number];
+const dateRoles = {
+  due_at: /\b(?:by|due(?:[ _]date)?(?:\s+(?:is|on|at|by))?|deadline(?:\s+(?:is|on|at))?)[\s:=]*$/iu,
+  valid_from:
+    /\b(?:valid[ _]from|effective(?:\s+(?:from|on|as of))?|takes effect(?:\s+(?:from|on))?)[\s:=]*$/iu,
+  expires_at:
+    /\b(?:expires?(?:[ _](?:at|on))?|expiry(?:[ _]date)?|expiration(?:[ _]date)?|valid (?:until|through))[\s:=]*$/iu,
+};
+
+function datedAssertion(text: string, occurrence: string, field: ClaimDateField) {
   let matched = false;
   let conflict = false;
   let offset = 0;
@@ -103,6 +113,12 @@ function datedAssertion(text: string, occurrence: string) {
   for (const match of text.matchAll(dateExpression)) {
     const g = match.groups;
     if (!g) {
+      continue;
+    }
+    if (
+      field !== "occurred_at" &&
+      !dateRoles[field].test(text.slice(0, match.index) + (g.qualifier ?? ""))
+    ) {
       continue;
     }
     let date = g.iso;
@@ -146,11 +162,16 @@ function datedAssertion(text: string, occurrence: string) {
   return { assertion, matched, conflict };
 }
 
-function citedOccurrence(value: string, excerpt: string, statement: string): boolean {
+function citedDate(
+  value: string,
+  excerpt: string,
+  statement: string,
+  field: ClaimDateField,
+): boolean {
   if (!isOccurrencePeriod(value) && !validSourceDate(value)) {
     return false;
   }
-  const claimDate = datedAssertion(statement, value);
+  const claimDate = datedAssertion(statement, value, field);
   if (claimDate.conflict) {
     return false;
   }
@@ -161,7 +182,7 @@ function citedOccurrence(value: string, excerpt: string, statement: string): boo
     return false;
   }
   const supports = (quote: string) => {
-    const source = datedAssertion(quote, value);
+    const source = datedAssertion(quote, value, field);
     return source.matched && !source.conflict && source.assertion === claimDate.assertion;
   };
   if (supports(excerpt)) {
@@ -177,13 +198,32 @@ function citedOccurrence(value: string, excerpt: string, statement: string): boo
   return false;
 }
 
-export function importClaimOccurrence(
-  { occurred_at, ...fields }: MemoryImportClaim,
-  excerpt: string,
-): MemoryImportClaim {
-  return typeof occurred_at === "string" && citedOccurrence(occurred_at, excerpt, fields.text)
-    ? { ...fields, occurred_at }
-    : fields;
+export function importClaimDates<
+  T extends Partial<Record<ClaimDateField | "kind" | "text" | "owner", unknown>>,
+>(item: T, excerpt?: string): T {
+  let result: T | undefined;
+  for (const field of dateFields) {
+    const value = item[field];
+    if (value === undefined) {
+      continue;
+    }
+    if (
+      typeof value === "string" &&
+      Check(claim.properties[field], value) &&
+      (field !== "due_at" || item.kind === "commitment") &&
+      (excerpt === undefined ||
+        (typeof item.text === "string" && citedDate(value, excerpt, item.text, field)))
+    ) {
+      continue;
+    }
+    result ??= { ...item };
+    delete result[field];
+  }
+  if (item.owner !== undefined && item.kind !== "commitment") {
+    result ??= { ...item };
+    delete result.owner;
+  }
+  return result ?? item;
 }
 const occurrenceDateHint =
   "Use the source’s stated year, year and month, calendar date or offset timestamp. Omit this field if the source gives no calendar date. Keep any time of day in the claim text.";
@@ -207,19 +247,6 @@ const importItem = Type.Object(
   ObjectOptions(claim),
 );
 export type MemoryImportItem = Static<typeof importItem>;
-export function memoryImportDateCorrection(
-  outcomes: readonly MemoryImportItem[],
-): string | undefined {
-  for (const [index, item] of outcomes.entries()) {
-    for (const field of ["valid_from", "expires_at"] as const) {
-      if (item[field] !== undefined && !Check(claim.properties[field], item[field])) {
-        return `Check result.items[${index}].${field}. ${timestampHint} Retry the same source with its supporting passage.`;
-      }
-    }
-  }
-  return undefined;
-}
-
 const selectedResult = Type.Object(
   {
     excerpt: Type.String({

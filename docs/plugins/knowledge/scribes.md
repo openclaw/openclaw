@@ -107,7 +107,7 @@ checks.
   Each saved row is retained byte for byte as one private source. Its text is searchable
   in claims citing that original. Long rows are indexed in source-aligned passages so a lookup can return the relevant text. Facts, preferences and decisions
   keep their kinds. The source attribution includes the row’s saved time. Workspace claims
-  keep an occurrence date only when their cited passage supports it. Long IDs and categories
+  keep an occurrence, deadline, or validity date only when their cited passage supports it. Long IDs and categories
   may appear as SHA-256 digests in citations. Importance scores and embedding vectors stay
   in LanceDB.
 - **Learn from Notion** reads Notion pages, read-only, through the
