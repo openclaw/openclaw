@@ -142,7 +142,7 @@ export class LinuxRelayChild extends EventEmitter {
         },
       },
       {
-        attach: (owner) => this.attach(owner),
+        attach: (child) => this.attach(child),
         forceKillAfterDelay:
           typeof options.forceKillAfterDelay === "number" ? options.forceKillAfterDelay : undefined,
         signal: options.cancelSignal,
