@@ -35,6 +35,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
+import { resolveIdentityOperatorScopes } from "./operator-identity-scopes.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
@@ -569,7 +570,12 @@ test.each([
   }
 
   await withIdentityServer(async ({ connect }) => {
-    const { ws, connected } = await connect({ scopes: scenario.deviceScopes });
+    const identityPath = deviceIdentityPath("identity-role-ceiling");
+    const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+    const { ws, connected } = await connect({
+      scopes: scenario.deviceScopes,
+      deviceIdentityPath: identityPath,
+    });
     try {
       if (scenario.expectedScopes.length === 0) {
         expect(connected).toMatchObject({
@@ -588,7 +594,23 @@ test.each([
       if (scenario.assignedRole === "read-only") {
         await expectWriteDenied(ws, "agent:main:denied");
       }
-      expect(responseAuth(connected)?.deviceToken).toBe(undefined);
+      const deviceToken = responseAuth(connected)?.deviceToken;
+      expect(deviceToken).toMatch(/^person\./);
+      const paired = await getPairedDevice(identity.deviceId);
+      expect(paired?.tokens?.operator?.person?.profileId).toBe(profile.id);
+      expect(paired?.tokens?.operator?.scopes).toEqual(scenario.expectedScopes.toSorted());
+      const { ws: replay, connected: reconnected } = await connect({
+        prePairDevice: false,
+        deviceIdentityPath: identityPath,
+        deviceToken,
+        scopes: scenario.expectedScopes,
+      });
+      expect(reconnected.ok, JSON.stringify(reconnected.error)).toBe(true);
+      expect(responseAuth(reconnected)?.scopes?.toSorted()).toEqual(
+        scenario.expectedScopes.toSorted(),
+      );
+      await expectProfile(replay, profile.id);
+      expect((await rpcReq(replay, "exec.approvals.get", {})).ok).toBe(false);
       expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(false);
       if (!scenario.assignedRole) {
         const upgrade = await rpcReq(ws, "device.scopes.requestUpgrade", {
@@ -607,7 +629,9 @@ test.each([
           scopes: ["operator.admin"],
         });
         expect(adminConnected.ok).toBe(true);
-        expect(responseAuth(adminConnected)?.deviceToken).toBeUndefined();
+        expect(responseAuth(adminConnected)?.deviceToken).toMatch(/^person\./);
+        await expectProfile(admin, profile.id);
+        expect((await rpcReq(admin, "exec.approvals.get", {})).ok).toBe(true);
         const registration = await rpcReq<{ requestId: string }>(
           ws,
           "device.scopes.requestUpgrade",
@@ -745,17 +769,24 @@ test("adds a case-insensitive trusted-proxy email grant without changing pairing
   await expectUnchangedPairing(identity.deviceId, ["operator.write"]);
 });
 
+test("keeps opaque identity grants case-sensitive", () => {
+  expect(resolveIdentityOperatorScopes("peter", { peter: ["operator.admin"] })).toEqual([
+    "operator.admin",
+  ]);
+  expect(resolveIdentityOperatorScopes("peter", { Peter: ["operator.admin"] })).toEqual([]);
+});
+
 test.each<[string, OperatorScope[]]>([
-  ["peter", ["operator.read", "operator.admin"]],
-  ["Peter", ["operator.read"]],
+  ["peter@passkey", ["operator.read", "operator.admin"]],
+  ["other@passkey", ["operator.read"]],
 ])(
-  "matches verified Tailscale identity peter exactly (%s)",
+  "matches the verified Tailscale provider identity (%s)",
   async (configuredIdentity, expectedScopes) => {
     await configureTailscale({ identityScopes: { [configuredIdentity]: ["operator.admin"] } });
-    testTailscaleWhois.value = { login: "peter", name: "Peter" };
+    testTailscaleWhois.value = { login: "peter@passkey", name: "Peter" };
 
     await withIdentityServer(async ({ tailscale }) => {
-      const { connected } = await tailscale("peter");
+      const { connected } = await tailscale("peter@passkey");
       expectScopes(connected, expectedScopes);
     });
   },
@@ -875,11 +906,8 @@ test("keeps a verified GitHub person signed in while anonymous GitHub quota is e
       expect((await rpcReq(ws, "sessions.list")).ok).toBe(true);
     });
     await withPerson("eve@github", async (ws, connected) => {
-      expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
-      for (const method of ["users.self", "sessions.list"]) {
-        const response = await rpcReq(ws, method);
-        expect(response.error, method).toMatchObject(GITHUB_RATE_LIMITED_ERROR);
-      }
+      expect(connected).toMatchObject({ ok: false, error: GITHUB_RATE_LIMITED_ERROR });
+      expect(await waitForWsClose(ws, 1_000)).toBe(true);
     });
   });
   expect(github.requests).toEqual(["/users/ada", "/users/ada"]);
