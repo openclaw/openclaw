@@ -3,7 +3,9 @@ import { afterEach, expect, it } from "vitest";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
+import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { installNativeWebChrome } from "./native-nav.test-support.ts";
 
@@ -101,6 +103,30 @@ suite.define(() => {
         titleBox.x >= toolbar.x + toolbar.width || titleBox.x + titleBox.width <= toolbar.x,
       ).toBe(true);
     }
+  });
+
+  it("keeps the native Systems title below the titlebar without moving the frame", async () => {
+    context = await suite.browser.newContext({
+      locale: "en-US",
+      serviceWorkers: "block",
+      viewport: { height: 900, width: 1280 },
+    });
+    const page = await context.newPage();
+    await installNativeWebChrome(page);
+    await installMockGateway(page);
+    await page.goto(`${suite.server.baseUrl}new`);
+    await waitForControlUiRoute(page, { routeId: "new-session" });
+    const main = page.locator("#control-ui-main");
+    const frame = await main.boundingBox();
+    const shifts = await observeLayoutShifts(page);
+    await page.evaluate(() => window.openclawControlUi!.navigate("systems"));
+    await waitForControlUiRoute(page, { routeId: "systems" });
+    const title = main.locator(".systems-heading > .page-title");
+    await title.waitFor();
+    const observed = await shifts.evaluate((probe) => probe.read());
+    expect(observed.entries).toEqual([]);
+    expect(await main.boundingBox()).toEqual(frame);
+    expect((await title.boundingBox())!.y).toBe(56);
   });
 
   it.each([
