@@ -19,6 +19,8 @@ import type {
   QuestionResourceActionResult,
 } from "../../../../../packages/gateway-protocol/src/question-resource.js";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
+import { Icon } from "../../../components/solid/icon.tsx";
+import { MiddleTruncated } from "../../../components/solid/middle-truncated.tsx";
 import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -28,6 +30,7 @@ import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { assertUploadsEnabled } from "../../../lib/uploads.ts";
 import { admitAttachmentFiles, resolveChatAttachmentLimits } from "./chat-attachment-admission.ts";
+import { splitWorkspaceFilename } from "./chat-session-workspace-catalog.ts";
 
 registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
@@ -46,6 +49,27 @@ type OperationScope = { live: boolean; abort: AbortController | undefined };
 const ResourcePreview = lazy(() => import("../../../components/mcp-app-view.tsx"), {
   export: "McpAppView",
 });
+const filenameSegments = new Intl.Segmenter();
+
+function UploadedFilename(props: { name: string }) {
+  const parts = createMemo(() => {
+    const { stem, extension } = splitWorkspaceFilename(props.name);
+    const trailingStemLength = Math.min(8, Math.max(0, 16 - extension.length));
+    const cut =
+      filenameSegments.segment(stem).containing(Math.max(0, stem.length - trailingStemLength))
+        ?.index || stem.length;
+    return { head: stem.slice(0, cut), tail: stem.slice(cut) + extension };
+  });
+  return (
+    <details class="chat-question-panel__resource-name">
+      <summary aria-label={props.name}>
+        <MiddleTruncated head={parts().head} tail={parts().tail} />
+        <Icon name="chevronDown" />
+      </summary>
+      <span>{props.name}</span>
+    </details>
+  );
+}
 
 /** Local presentation only; the pending question and MCP view own all resource grants. */
 export function ChatQuestionResource(props: ResourceProps) {
@@ -310,7 +334,7 @@ export function ChatQuestionResource(props: ResourceProps) {
           <For each={uploaded.filter((entry) => props.selected.has(entry.uri))}>
             {(entry) => (
               <div class="chat-question-panel__selected-resource">
-                <span>{entry.name}</span>
+                <UploadedFilename name={entry.name} />
                 <button
                   class="btn btn--sm"
                   type="button"

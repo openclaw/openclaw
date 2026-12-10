@@ -623,10 +623,59 @@ openclaw-chat-question-panel {
 .chat-question-panel__selected-resource {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
+  align-items: start;
   gap: 8px;
 }
 
 .chat-question-panel__selected-resource > button {
+  min-width: 44px;
   min-height: 44px;
+}
+
+.chat-question-panel__resource-name > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.chat-question-panel__resource-name > summary::-webkit-details-marker {
+  display: none;
+}
+
+.chat-question-panel__resource-name > summary > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.chat-question-panel__resource-name[open] > summary > svg {
+  rotate: 180deg;
+}
+
+.chat-question-panel__resource-name .plugin-metadata__middle {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  white-space: pre;
+}
+
+.chat-question-panel__resource-name .plugin-metadata__middle > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-question-panel__resource-name .plugin-metadata__middle > span:last-child {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  max-width: 66.667%;
+  overflow: hidden;
+}
+
+.chat-question-panel__resource-name > span {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
