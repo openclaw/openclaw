@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql, type RawBuilder } from "kysely";
 import { INTERNAL_SESSION_EFFECTS_SEGMENT } from "../config/sessions/internal-session-key.js";
 import {
@@ -5,8 +6,9 @@ import {
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
 import { admitCanonicalSessionEntry } from "../config/sessions/session-entry-json.js";
+import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import { buildUsageSessionOwners, usageSessionIdentity } from "../sessions/usage-session-owners.js";
 import { createUsageCalendar } from "../shared/usage-calendar.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -72,11 +74,9 @@ export type UsageOverviewSqlFile = {
  * role that sees every shared session unless it was a draft.
  */
 export type UsageOverviewSqlViewer = {
-  visibleKeys: string[];
   /** The operator's profile and its aliases: a kept human creator among them is theirs. */
   creatorIds: string[];
-  /** Whether the operator's role sees shared sessions it neither created nor joined. */
-  shared: boolean;
+  sessionCap: "write" | "suggest" | "view" | "invited" | "none";
 };
 
 /** Stored creator and privacy of a source (`bindSessionUsageSourceFacts`). */
@@ -183,8 +183,7 @@ type UsageOverviewSqlRefusal =
   | "foreign-keys"
   | "split-quarters"
   | "busy"
-  | "private-sessions"
-  | "unreadable-entries";
+  | "private-sessions";
 
 type ReportRow = {
   kind: string;
@@ -211,16 +210,16 @@ type ReportRow = {
 type OverviewEntry = Pick<SessionEntry, (typeof SESSION_NODE_USAGE_FACT_FIELDS)[number]>;
 
 /**
- * The stored sessions that can own a transcript of `sessionIds`, keyed by session key, or
- * `undefined` when one needs migration. Ownership of those ids over these rows equals ownership
- * over the whole store: every row recording history, and the rows whose current session is one
- * of the ids or one that history claims. Each row's facts pass the canonical admission, as the
- * resident projection reads them; rows with an unreadable identity are skipped, as there.
+ * The stored sessions that can own a transcript of `sessionIds`, keyed by session key.
+ * Ownership of those ids over these rows equals ownership over the whole store: every row
+ * recording history, and the rows whose current session is one of the ids or one that history
+ * claims. Each row's facts pass the canonical admission, as the resident projection reads
+ * them; rows that fail it are skipped.
  */
 function readOverviewEntries(
   db: EngineConnection,
   sessionIds: Iterable<string>,
-): Map<string, OverviewEntry> | undefined {
+): Map<string, OverviewEntry> {
   const entries = new Map<string, OverviewEntry>();
   const decode = (query: ReturnType<typeof sessionNodeUsageFactsQuery>) => {
     for (const row of runStatement(db, query)) {
@@ -230,22 +229,60 @@ function readOverviewEntries(
           admitCanonicalSessionEntry(decodeSessionNodeUsageFacts(row.facts)),
         );
       } catch {
-        // Entries that need migration keep the per-session path and its own handling.
-        return false;
+        continue;
       }
     }
-    return true;
   };
-  if (!decode(sessionNodeUsageFactsQuery("history"))) {
-    return undefined;
-  }
+  decode(sessionNodeUsageFactsQuery("history"));
   const ids = new Set(sessionIds);
   for (const entry of entries.values()) {
     for (const id of entry.usageFamilySessionIds ?? []) {
       ids.add(id);
     }
   }
-  return decode(sessionNodeUsageFactsQuery([...ids])) ? entries : undefined;
+  decode(sessionNodeUsageFactsQuery([...ids]));
+  return entries;
+}
+
+/**
+ * Keys of `stored` the viewer's session boundary shows, by the session filter's rule
+ * (`createProfileSessionEntryFilter`): never incognito; its own sessions; others' non-draft
+ * sessions under a cap that shares them, and under `invited` only the sessions it joined.
+ */
+function readVisibleOverviewKeys(
+  db: EngineConnection,
+  stored: ReadonlyMap<string, OverviewEntry>,
+  viewer: UsageOverviewSqlViewer,
+): Set<string> {
+  const creatorIds = new Set(viewer.creatorIds);
+  const keys = [...stored.keys()].filter((key) => !isIncognitoSessionKey(key));
+  const rows = runStatement(
+    db,
+    /* kysely-allow-raw: visibility facts of the range's session rows, by primary key. */
+    sql<{ session_key: string; entry_json: string; member: number }>`SELECT n.session_key,
+      n.entry_json, ${
+        viewer.sessionCap === "invited"
+          ? sql`EXISTS (SELECT 1 FROM session_members m WHERE m.session_key = n.session_key
+            AND m.identity_id IN ${sqliteStringSet(viewer.creatorIds)})`
+          : sql`1`
+      } AS member
+      FROM session_nodes n WHERE n.session_key IN ${sqliteStringSet(keys)}`,
+  );
+  const visible = new Set<string>();
+  for (const row of rows) {
+    const entry: unknown = JSON.parse(row.entry_json);
+    if (!isRecord(entry) || entry.incognito === true) {
+      continue;
+    }
+    const creator = sessionCreatorProfileId(stored.get(row.session_key)!.createdActor);
+    if (
+      (creator !== undefined && creatorIds.has(creator)) ||
+      (viewer.sessionCap !== "none" && row.member === 1 && entry.visibility !== "draft")
+    ) {
+      visible.add(row.session_key);
+    }
+  }
+  return visible;
 }
 
 /**
@@ -274,6 +311,7 @@ function readUsageOverviewSqlInDatabase(
     /** Retained transcript files beside the store since the range start, from usage discovery. */
     files: readonly UsageOverviewSqlFile[];
     viewer?: UsageOverviewSqlViewer;
+    creators?: readonly string[];
     /** Whether a session marker's store is this database, so its window lives here. */
     isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
     sessionFileOf: (sessionId: string) => string;
@@ -295,6 +333,7 @@ function readUsageOverviewSqlInDatabase(
     return "no-fact-columns";
   }
   const run = <T>(query: RawBuilder<T>) => runStatement(db, query);
+  const restricted = params.viewer !== undefined || params.creators !== undefined;
   const one = (query: RawBuilder<{ count: number }>) => run(query)[0]?.count ?? 0;
   const internal = internalKey();
   const windows = sql`session_windows w WHERE w.transcript_updated_at >= ${params.startMs} AND NOT ${internal}`;
@@ -323,9 +362,6 @@ function readUsageOverviewSqlInDatabase(
     ...keptSources.map((source) => source.session_id),
     ...fileIds,
   ]);
-  if (!stored) {
-    return "unreadable-entries";
-  }
   const targets = new Map([...stored.keys()].map((key) => [key, { agentId: params.agentId }]));
   const ownersOf = (entries: Record<string, OverviewEntry>) => {
     const { storeByIdentity, familyOwners } = buildUsageSessionOwners(entries, targets);
@@ -334,7 +370,7 @@ function readUsageOverviewSqlInDatabase(
   const everyOwner = ownersOf(Object.fromEntries(stored));
   // A restricted view resolves each session among the rows it may see, as the session filter
   // does: aliases sharing a session id (a cron job and its run) settle on the visible one.
-  const visible = params.viewer && new Set(params.viewer.visibleKeys);
+  const visible = params.viewer && readVisibleOverviewKeys(db, stored, params.viewer);
   const store = Object.fromEntries(
     visible ? [...stored].filter(([key]) => visible.has(key)) : stored,
   );
@@ -430,10 +466,21 @@ function readUsageOverviewSqlInDatabase(
     channel: (entry && sessionDeliveryChannel(entry)) ?? null,
     accountId: (entry && sessionDeliveryOrigin(entry)?.accountId) ?? null,
   });
+  // A creator selection keeps the rows of its stored creator groups only.
+  const keptCreators = params.creators && new Set(params.creators);
+  const keepsCreator = (creator: UsageOverviewSqlCreator) =>
+    !keptCreators ||
+    keptCreators.has(JSON.stringify([creator.actor, creator.channel, creator.accountId]));
+  const dropped = new Set<number>();
   for (const [rowId, key] of rowKeys.entries()) {
     const row = ownerless.get(rowId);
+    const creator = entryCreator(row ? row.creator : store[key]);
+    if (!keepsCreator(creator)) {
+      dropped.add(rowId);
+      continue;
+    }
     if (row) {
-      rowAttributes.push(`${rowId}:${row.mtimeMs}::${creatorFor(entryCreator(row.creator))}`);
+      rowAttributes.push(`${rowId}:${row.mtimeMs}::${creatorFor(creator)}`);
       continue;
     }
     const entry = store[key]!;
@@ -444,8 +491,7 @@ function readUsageOverviewSqlInDatabase(
       channelId = channelIds.get(channel) ?? channelIds.size;
       channelIds.set(channel, channelId);
     }
-    const creatorId = creatorFor(entryCreator(entry));
-    rowAttributes.push(`${rowId}:${entry.updatedAt}:${channelId ?? ""}:${creatorId}`);
+    rowAttributes.push(`${rowId}:${entry.updatedAt}:${channelId ?? ""}:${creatorFor(creator)}`);
     for (const [kind, value] of [
       ["p", entry.modelProvider],
       ["p", entry.providerOverride],
@@ -470,8 +516,15 @@ function readUsageOverviewSqlInDatabase(
         facts.created_actor_id !== null &&
         viewerIds.has(facts.created_actor_id)
       ) &&
-      !(params.viewer!.shared && facts.private === 0)
+      !(
+        params.viewer!.sessionCap !== "none" &&
+        params.viewer!.sessionCap !== "invited" &&
+        facts.private === 0
+      )
     ) {
+      return null;
+    }
+    if (!keepsCreator(keptCreator(facts))) {
       return null;
     }
     const rowId = nextRow++;
@@ -481,7 +534,7 @@ function readUsageOverviewSqlInDatabase(
   const keptMembers: string[] = [];
   for (const [index, source] of keptSources.entries()) {
     const rowId = keptSourceRows[index] === undefined ? keptRow(source) : keptSourceRows[index];
-    if (rowId !== null) {
+    if (rowId !== null && !dropped.has(rowId)) {
       keptMembers.push(`${rowId}:${source.source_id}`);
     }
   }
@@ -491,18 +544,21 @@ function readUsageOverviewSqlInDatabase(
       fileRows[index] === undefined
         ? keptRow({ created_actor_type: null, created_actor_id: null, private: 1 })
         : fileRows[index];
-    if (rowId !== null) {
+    if (rowId !== null && !dropped.has(rowId)) {
       fileMembers.push(`${rowId}:${Math.trunc(file.mtimeMs)}:${index}:${file.rollupKey}`);
     }
   }
-  const members = [...memberRows.keys()];
+  const members = [...memberRows].flatMap(([member, rowId]) =>
+    dropped.has(rowId) ? [] : [member],
+  );
   const selectedRows = params.page.selected.flatMap((key) => {
     const id = rowIds.get(key);
-    return id === undefined ? [] : [String(id)];
+    return id === undefined || dropped.has(id) ? [] : [String(id)];
   });
   // The table's last order key: the session key, ascending in a descending table.
   const ties = rowKeys
     .map((key, rowId) => [key, rowId] as const)
+    .filter(([, rowId]) => !dropped.has(rowId))
     .toSorted(([left], [right]) => (left < right ? 1 : left > right ? -1 : 0))
     .map(([, rowId], tie) => `${rowId}:${tie}`);
   const entries = (values: readonly string[]) =>
@@ -832,7 +888,7 @@ miss AS MATERIALIZED (
 tq AS MATERIALIZED (
   SELECT t.source_id, t.tool, min(t.quarter_time) AS quarter_time, sum(t.calls) AS calls
   FROM (${
-    params.viewer
+    restricted
       ? sql`SELECT DISTINCT source_id FROM pop WHERE state < 2 AND source_id IS NOT NULL`
       : sql`SELECT r.source_id FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q WHERE ${quarterRange}) r
     JOIN session_usage_sources s ON s.source_id = r.source_id
@@ -879,7 +935,7 @@ UNION ALL SELECT ${columns({
   ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id, pop.file_idx
 UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx` })}
   FROM pop WHERE pop.state > 0 GROUP BY pop.session_id, pop.file_idx${
-    params.viewer
+    restricted
       ? sql`
 UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
   FROM pop WHERE pop.state < 2 GROUP BY pop.source_id`
@@ -1030,8 +1086,8 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
   if (!hasRows) {
     return { report, tools };
   }
-  if (params.viewer) {
-    // The operator's sums cover exactly the sources of the rows it sees.
+  if (restricted) {
+    // A restricted overview sums exactly the sources of the rows it keeps.
     return {
       report,
       tools,
@@ -1195,6 +1251,8 @@ export type UsageOverviewSqlOperation = {
   page: UsageOverviewSqlPageOrder;
   /** The operator's view when a session boundary limits it. */
   viewer?: UsageOverviewSqlViewer;
+  /** Stored creator groups (`[actor, channel, account]` JSON) whose sessions the overview keeps. */
+  creators?: string[];
 };
 
 export type UsageOverviewSqlResult =
@@ -1257,6 +1315,7 @@ export async function readUsageOverviewSqlInWorker(params: {
         page: operation.page,
         files,
         ...(operation.viewer ? { viewer: operation.viewer } : {}),
+        ...(operation.creators ? { creators: operation.creators } : {}),
         isCacheStore: params.isCacheStore,
         sessionFileOf: params.sessionFileOf,
       });
