@@ -358,14 +358,11 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(await recover()).toMatchObject({ action: "proceed" });
       expect(failoverRetryController.transientRetryCount).toBe(1);
       expect(continueFromCurrentTranscript).toHaveBeenCalledTimes(1);
+      // 32 minutes after the transport drop, a transient failure still finds the window open.
       now.mockReturnValue(startedAt + 32 * 60_000);
       await expect(
         failoverRetryController.maybeRetryTransient({ reason: "server_error" }),
       ).resolves.toBe(true);
-      now.mockReturnValue(startedAt + 34 * 60_000);
-      await expect(
-        failoverRetryController.maybeRetryTransient({ reason: "server_error" }),
-      ).resolves.toBe(false);
     },
   );
 

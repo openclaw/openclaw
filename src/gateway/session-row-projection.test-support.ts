@@ -503,6 +503,7 @@ export function createSessionRowProjectionFixture(params: {
     },
     isCurrent: (row) => rows.get(id(row))?.generation === row.generation,
     selectEntries,
+    residentAgentIds: () => new Set(Array.from(rows.values(), (row) => row.agentId)).keys(),
     withExactEntrySelection(consume) {
       const scope = projection.state.scope({});
       return consume((key, agentQualified) => {
