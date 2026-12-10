@@ -5,6 +5,7 @@ param(
     [switch]$DiagnosticOnly
 )
 $ErrorActionPreference = 'Stop'
+Write-Output ('HARNESS-ENTRY ' + [DateTime]::UtcNow.ToString('o') + ' powershell=' + $PSVersionTable.PSVersion)
 . (Join-Path $PSScriptRoot 'windows-proof-environment.ps1')
 $pathSnapshot = Read-NativeProofPath
 $fixtureWatch = [Diagnostics.Stopwatch]::StartNew()

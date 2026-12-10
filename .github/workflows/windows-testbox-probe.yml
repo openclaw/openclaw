@@ -411,9 +411,21 @@ jobs:
 
           $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'core.autocrlf'; $env:GIT_CONFIG_VALUE_0 = 'false'
           try {
-            $diagnosticArgs = if ($diagnosticOnly) { @('-DiagnosticOnly') } else { @() }
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harness -ProofCase head -CandidateTarball $tarball -CandidateSha256 $sha @diagnosticArgs 2>&1 | Tee-Object (Join-Path $evidence 'harness.log')
-            if ($LASTEXITCODE -ne 0) { throw 'Native root-refresh proof failed' }
+            $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $arguments = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + $harness + '"'),'-ProofCase','head','-CandidateTarball',('"' + $tarball + '"'),'-CandidateSha256',$sha)
+            if ($diagnosticOnly) { $arguments += '-DiagnosticOnly' }
+            $stdout = Join-Path $evidence 'harness.stdout.txt'
+            $stderr = Join-Path $evidence 'harness.stderr.txt'
+            @{executable=$powershell;version=(Get-Item $powershell).VersionInfo.FileVersion;script=$harness;scriptSha256=(Get-FileHash $harness -Algorithm SHA256).Hash;diagnostic=$diagnosticOnly} | ConvertTo-Json | Set-Content (Join-Path $evidence 'harness-start.json')
+            $process = Start-Process -FilePath $powershell -ArgumentList $arguments -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
+            $null = $process.Handle
+            $completed = $process.WaitForExit(3300000)
+            if (-not $completed) { & taskkill.exe /PID $process.Id /T /F; throw 'Native harness outer execution budget exhausted; cleanup follows' }
+            $process.WaitForExit()
+            @{exitCode=$process.ExitCode;stdoutBytes=(Get-Item $stdout).Length;stderrBytes=(Get-Item $stderr).Length} | ConvertTo-Json | Set-Content (Join-Path $evidence 'harness-exit.json')
+            Get-Content $stdout
+            Get-Content $stderr
+            if ($process.ExitCode -ne 0) { throw "Native root-refresh proof failed with exit $($process.ExitCode); inspect captured stdout/stderr" }
             $result = Get-Content (Join-Path $runtime 'guest-result.json') -Raw | ConvertFrom-Json
             $assertions = @($result.assertions.PSObject.Properties)
             $expectedAssertions = if ($diagnosticOnly) { 7 } else { 8 }
