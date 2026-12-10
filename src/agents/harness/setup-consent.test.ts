@@ -21,10 +21,11 @@ describe("native runtime setup consent", () => {
     [[], false, false],
     [["other"], false, true],
   ] as const)("replaces default consent with the agent list %j", (list, fixture, other) => {
-    const agents = AgentsSchema.parse({
+    const agents = {
       defaults: { nativeRuntimeConsent: [harness.id] },
-      entries: { MAIN: list ? { nativeRuntimeConsent: list } : {} },
-    });
+      entries: { MAIN: list ? { nativeRuntimeConsent: [...list] } : {} },
+    } satisfies NonNullable<OpenClawConfig["agents"]>;
+    expect(AgentsSchema.parse(agents)).toEqual(agents);
     expect(Boolean(resolveRememberedNativeRuntimeConsent({ agents }, "main", harness.id))).toBe(
       fixture,
     );

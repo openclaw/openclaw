@@ -84,7 +84,13 @@ it.each(["before preparation", "during tool construction"])(
           if (deletionTiming === "before preparation") {
             beginDeletion();
           }
-          const prepared = await prepareHarness(params, harness, false, () => {}, false);
+          const prepared = await prepareHarness(
+            params,
+            harness,
+            async () => false,
+            () => {},
+            false,
+          );
           const tools = await buildDynamicToolsForTest(prepared, workspaceDir, {
             onPersistentWebSearchPolicyResolved: (value) => (persistent = value),
             onWebSearchPolicyResolved: (value) => (allowed = value),

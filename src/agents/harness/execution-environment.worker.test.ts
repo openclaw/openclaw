@@ -1,11 +1,15 @@
 import { expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { captureSessionActorStorageOwner } from "../../config/sessions/session-actor-storage-binding.js";
 import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { expectNoMainThreadSql as withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { assertAgentHarnessExecutionEnvironment } from "./execution-environment.js";
+import {
+  assertAgentHarnessExecutionEnvironment,
+  resolveAgentHarnessSessionExecutionRestriction,
+} from "./execution-environment.js";
 import type { AgentHarness } from "./types.js";
 
 const harness: AgentHarness = {
@@ -70,6 +74,52 @@ it("evaluates agent-scoped remembered consent each turn without copying it into 
     await update({ sandboxMode: "off" });
     config.agents.entries.main.nativeRuntimeConsent = [];
     await check(params).resolves.toBe(false);
+  });
+});
+
+it("resolves inherited consent for a model-selected host harness on the worker storage path", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const model = { provider: "fixture", modelId: "selected" };
+    const ref = model.provider + "/" + model.modelId;
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          nativeRuntimeConsent: [harness.id],
+          model: { primary: ref },
+          models: { [ref]: { agentRuntime: { id: harness.id } } },
+        },
+        entries: { main: {} },
+      },
+    };
+    setRuntimeConfigSnapshot(config);
+    const scope = { agentId: "main", sessionKey: "agent:main:model-selected" };
+    const sessionId = "model-selected";
+    const entry = await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
+    expect(entry?.sessionId).toBe(sessionId);
+    expect(entry?.agentRuntimeOverride).toBeUndefined();
+    expect(
+      captureSessionActorStorageOwner(scope, { assertCurrent() {}, authorize() {} }),
+    ).toBeUndefined();
+    const owner = { ...scope, ...model, sessionId, config, senderIsOwner: true };
+    expect(
+      resolveAgentHarnessSessionExecutionRestriction({
+        ...scope,
+        ...model,
+        cfg: config,
+        harness,
+        entry: entry!,
+        callerCanConsent: true,
+        preparedSessionCapabilityEntry: { sessionKey: scope.sessionKey, entry: entry! },
+      }),
+    ).toBeUndefined();
+    await withoutMainThreadSql(() => check(owner).resolves.toBe(true));
+    await expect(assertAgentHarnessExecutionEnvironment(harness, owner, false)).resolves.toBe(
+      false,
+    );
+    await check({
+      ...owner,
+      config: { ...config, tools: { fs: { workspaceOnly: true } } },
+    }).rejects.toThrow("workspace-only");
   });
 });
 
