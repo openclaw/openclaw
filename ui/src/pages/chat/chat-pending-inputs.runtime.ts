@@ -47,8 +47,12 @@ export async function drainRetriedChatQueueItem(
   itemId: string | undefined,
   routingSessionKey: string,
   retriesFailedDelivery: boolean,
+  connectionIsCurrent: () => boolean,
   canDispatch?: () => boolean,
 ): Promise<void> {
+  if (!connectionIsCurrent() || (canDispatch && !canDispatch())) {
+    return;
+  }
   const options: QueuedChatSendOptions | undefined = itemId
     ? {
         routingSessionKey,

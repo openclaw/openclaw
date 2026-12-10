@@ -299,15 +299,13 @@ export async function retryQueuedChatMessage(
   const { drainRetriedChatQueueItem } = await retryControlUiImport(
     () => import("./chat-pending-inputs.runtime.ts"),
   );
-  if (!connectionIsCurrent() || (canDispatch && !canDispatch())) {
-    return;
-  }
   await drainRetriedChatQueueItem(
     host,
     outbox,
     explicitAdmission ? retry.id : undefined,
     routingSessionKey,
     retriesFailedDelivery,
+    connectionIsCurrent,
     canDispatch,
   );
 }
