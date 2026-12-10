@@ -49,6 +49,7 @@ import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./servi
 
 const OTLP_HTTP_PROTOBUF_PROTOCOL = "http/protobuf";
 const DEFAULT_SERVICE_NAME = "openclaw";
+const PROVIDER_SHUTDOWN_TIMEOUT_MS = 3_000;
 const OTEL_EXPORTER_OTLP_ENDPOINT_ENV = "OTEL_EXPORTER_OTLP_ENDPOINT";
 const OTEL_EXPORTER_OTLP_PROTOCOL_ENV = "OTEL_EXPORTER_OTLP_PROTOCOL";
 const RESOURCE_DETECTORS = [
@@ -170,11 +171,25 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
       current.stopActiveTrustedSpans,
       current.unregisterOwnedSdkRuntime,
     );
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      deadlineTimer = setTimeout(
+        () =>
+          reject(
+            new Error(
+              `diagnostics-otel provider shutdown exceeded ${PROVIDER_SHUTDOWN_TIMEOUT_MS}ms`,
+            ),
+          ),
+        PROVIDER_SHUTDOWN_TIMEOUT_MS,
+      );
+      deadlineTimer.unref?.();
+    });
     const providerFailures = await settle(
-      () => current.logProvider?.shutdown(),
-      () => current.traceProvider?.shutdown(),
-      () => current.meterProvider?.shutdown(),
+      ...[current.logProvider, current.traceProvider, current.meterProvider].map(
+        (provider) => provider && (() => Promise.race([provider.shutdown(), deadline])),
+      ),
     );
+    clearTimeout(deadlineTimer);
     failures.push(...providerFailures);
     if (!options?.preserveExporterRoutes) {
       current.retireExporterRoutes?.(providerFailures.length > 0);

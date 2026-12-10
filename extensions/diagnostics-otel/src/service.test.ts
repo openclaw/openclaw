@@ -936,6 +936,26 @@ describe("diagnostics-otel service", () => {
     }
   });
 
+  test("stops waiting for a provider that cannot finish its final export", async () => {
+    const { service, ctx } = await startServiceFixture(["traces", "metrics", "logs"]);
+    vi.useFakeTimers();
+    try {
+      meterProviderShutdown.mockReturnValueOnce(new Promise(() => {}));
+
+      const stopped = Promise.resolve(service.stop?.(ctx)).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      await expect(stopped).resolves.toMatchObject({
+        message: "diagnostics-otel provider shutdown exceeded 3000ms",
+      });
+      expect(logShutdown).toHaveBeenCalledOnce();
+      expect(traceProviderShutdown).toHaveBeenCalledOnce();
+      expect(unhandledRejectionHandlerState.getHandlers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("retires an exporter failure retained after shutdown rejects", async () => {
     const { events, unsubscribe } = captureExporterEvents();
     const { service, ctx } = await startServiceFixture(["traces"]);
