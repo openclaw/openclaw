@@ -37,7 +37,7 @@ import { formatForLog, formatPeerTextForLog } from "../../ws-log.js";
 import { truncateCloseReason } from "../close-reason.js";
 import { resolveSharedGatewaySessionGeneration } from "../ws-shared-generation.js";
 import { resolveConnectAuthDecision, resolveConnectAuthState } from "./auth-context.js";
-import { formatGatewayAuthFailureMessage } from "./auth-messages.js";
+import { formatGatewayAuthFailureMessage, trustedProxyRejectionReasons } from "./auth-messages.js";
 import {
   admitGatewayConnect,
   applyConnectionScopeCap,
@@ -321,11 +321,22 @@ async function authenticateGatewayConnectCore(
     if (decision.kind === "reject-control-ui-insecure-auth") {
       const errorMessage =
         "web app requires device identity (use HTTPS or localhost secure context)";
+      const reasons =
+        !authOk && resolvedAuth.mode === "trusted-proxy"
+          ? trustedProxyRejectionReasons(
+              authResult.reason,
+              resolvedAuth.trustedProxy?.requiredHeaders,
+            )
+          : undefined;
       markHandshakeFailure("control-ui-insecure-auth", {
         insecureAuthConfigured: false,
+        ...(reasons ? { authReason: reasons.log } : {}),
       });
       sendHandshakeErrorResponse(ErrorCodes.INVALID_REQUEST, errorMessage, {
-        details: { code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED },
+        details: {
+          code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
+          ...(reasons ? { authReason: reasons.client } : {}),
+        },
       });
       close(1008, errorMessage);
       return false;

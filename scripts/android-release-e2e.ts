@@ -200,7 +200,7 @@ export async function main(argv = process.argv.slice(2)) {
     source: { clean: false },
     phases: [],
     coverage: compatibility
-      ? "Stable-release-source-rebuild phone and Wear application behavior through a controlled Google Data Layer boundary, real protocol, phone bridge/controller, candidate Gateway and local provider."
+      ? "Stable-release-source-rebuild phone and Wear application behavior through a controlled Google Data Layer boundary, real protocol, phone bridge/controller, candidate Gateway and local provider, with the qualification harness's instrumentation UI helper."
       : "Native phone and Wear application behavior through a controlled Google Data Layer boundary, real protocol, phone bridge/controller, published Gateway and local provider.",
     exclusions: [
       "Google capability discovery",
@@ -418,22 +418,40 @@ export async function main(argv = process.argv.slice(2)) {
       }
     }
     phase("build");
-    await command(
-      process.execPath,
-      [
-        "--import",
-        "./scripts/tsx.mjs",
-        "scripts/run-android-gradle.mts",
-        ":app:assemblePlayDebug",
-        ":app:assemblePlayDebugAndroidTest",
-        ":wear:assembleDebug",
-        ":wear:assembleDebugAndroidTest",
-        "--no-daemon",
-        "--max-workers=2",
-      ],
-      1_200_000,
-      { cwd: clientRoot },
-    );
+    const androidTestUiHelper =
+      "apps/android/release-validation/src/main/java/ai/openclaw/releasevalidation/ReleaseValidationUi.kt";
+    const clientUiHelper = path.join(clientRoot, androidTestUiHelper);
+    const overlay = compatibility
+      ? {
+          frozen: await readFile(clientUiHelper),
+          harness: await readFile(path.join(repo, androidTestUiHelper)),
+        }
+      : undefined;
+    try {
+      if (overlay) {
+        await writeFile(clientUiHelper, overlay.harness);
+      }
+      await command(
+        process.execPath,
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "scripts/run-android-gradle.mts",
+          ":app:assemblePlayDebug",
+          ":app:assemblePlayDebugAndroidTest",
+          ":wear:assembleDebug",
+          ":wear:assembleDebugAndroidTest",
+          "--no-daemon",
+          "--max-workers=2",
+        ],
+        1_200_000,
+        { cwd: clientRoot },
+      );
+    } finally {
+      if (overlay) {
+        await writeFile(clientUiHelper, overlay.frozen);
+      }
+    }
     async function apk(relative: string) {
       const directory = path.join(clientRoot, "apps/android", relative);
       const metadata = JSON.parse(

@@ -434,6 +434,9 @@ export function evaluateJsonlReplaySummary(payload: unknown): QaConfidenceLaneEv
   if (!isRecord(payload) || !Array.isArray(payload.transcripts)) {
     return unknownLaneEvaluation("jsonl replay summary missing transcripts array");
   }
+  if (payload.status !== "executed") {
+    return unknownLaneEvaluation("No runtime replay was recorded in the JSONL summary");
+  }
   if (payload.transcripts.length === 0) {
     return unknownLaneEvaluation("jsonl replay summary has no transcripts");
   }

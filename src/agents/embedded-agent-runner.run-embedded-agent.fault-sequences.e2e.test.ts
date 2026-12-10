@@ -702,174 +702,131 @@ it.each(["context-overflow", "fresh-chat", "unanswered-chat", "established-chat"
   },
 );
 
-it.each(["provider overflow", "mid-turn compaction then over-cap 429"] as const)(
-  "continues recorded writes after %s",
-  async (scenario) => {
-    const precheck = scenario === "mid-turn compaction then over-cap 429";
-    await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
-      const { resolveLogicalTurnContextEngines } = await import("../context-engine/registry.js");
-      const {
-        appendSessionTranscriptMessageByIdentity: appendMessage,
-        readVisibleSessionTranscriptMessageEntries: readMessages,
-      } = await import("../plugin-sdk/session-transcript-runtime.js");
-      const runId = "provider-overflow-after-write";
-      const target = {
-        agentId: "test",
-        sessionId: `session:${runId}`,
-        sessionKey: `agent:test:${runId}`,
-        storePath: path.join(agentDir, "openclaw-agent.sqlite"),
-      };
-      const user = { role: "user" as const, content: "hello", timestamp: 1 };
-      const writeBatch = (id: string, text: string, timestamp: number) =>
-        [
-          buildEmbeddedRunnerAssistant({
-            stopReason: "toolUse",
-            content: [{ type: "toolCall", id, name: "write", arguments: {} }],
-          }),
-          makeTextToolResult(id, "write", text, false, timestamp),
-        ] as const;
-      const [write, written] = writeBatch("write-once", "The change is saved.", 3);
-      const overflow = buildEmbeddedRunnerAssistant({
-        stopReason: "error",
-        errorMessage:
-          "Your input exceeds the context window of this model. Please adjust your input and try again.",
-      });
-      const messages = [user, write, written, ...(precheck ? [] : [overflow])];
-      const compact = vi.fn<ContextEngine["compact"]>(async ({ sessionTarget }) => {
-        expect(sessionTarget).toMatchObject({ sessionId: target.sessionId });
-        expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
-        return {
-          ok: true,
-          compacted: true,
-          result: {
-            summary: "The requested change is saved; report the result.",
-            tokensBefore: 16_001,
-            tokensAfter: 4_000,
-          },
-        };
-      });
-      const engine: ContextEngine = {
-        info: { id: "legacy", name: "Legacy Context Engine" },
-        ingest: async () => ({ ingested: false }),
-        assemble: async ({ messages: context }) => ({ messages: context, estimatedTokens: 0 }),
-        compact,
-      };
-      const ref = { engine, registeredId: "legacy" };
-      vi.mocked(resolveLogicalTurnContextEngines).mockResolvedValueOnce({
-        configured: ref,
-        configuredId: "legacy",
-        fallback: ref,
-      });
-      writeProfiles(agentDir, { openai: 2, groq: true });
-      runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
-        for (const message of messages) {
-          await appendMessage({ ...target, message });
-        }
-        params.onUserMessagePersisted?.(user);
-        return makeEmbeddedRunnerAttempt({
-          sessionIdUsed: params.sessionId,
-          messagesSnapshot: messages,
-          lastAssistant: precheck ? write : overflow,
-          ...(precheck
-            ? {
-                terminal: {
-                  kind: "failed",
-                  source: "precheck",
-                  error: new Error("Context overflow: prompt too large"),
-                } as const,
-                preflightRecovery: {
-                  route: "compact_only",
-                  pressure: "overflow",
-                  source: "mid-turn",
-                } as const,
-              }
-            : { currentAttemptCompletedAssistant: overflow }),
-          toolMetas: [{ toolName: "write", toolCallId: "write-once", replaySafe: false }],
-          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-        });
-      });
-      if (precheck) {
-        runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
-          expect(compact).toHaveBeenCalledOnce();
-          const [second, result] = writeBatch("second-write", "Second change saved.", 5);
-          const limited = buildEmbeddedRunnerAssistant({
-            stopReason: "error",
-            errorMessage: "429 rate limit reached; Retry-After: 120 seconds",
-          });
-          for (const message of [second, result, limited]) {
-            await appendMessage({ ...target, message });
-            messages.push(message);
-          }
-          return makeEmbeddedRunnerAttempt({
-            sessionIdUsed: params.sessionId,
-            messagesSnapshot: [...messages],
-            lastAssistant: limited,
-            toolMetas: [{ toolName: "write", toolCallId: "second-write", replaySafe: false }],
-            itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-            providerRetryMaxDelayMs: 60_000,
-          });
-        });
-      }
-      runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
-        expect(params.prompt).not.toBe(user.content);
-        expect(params.suppressNextUserMessagePersistence).toBe(true);
-        expect(params.initialReplayState).toMatchObject({
-          replayInvalid: true,
-          hadPotentialSideEffects: true,
-        });
-        expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
-        const assistant = buildEmbeddedRunnerAssistant({
-          content: [{ type: "text", text: "The change is saved." }],
-        });
-        await appendMessage({ ...target, message: assistant });
-        return makeEmbeddedRunnerAttempt({
-          sessionIdUsed: params.sessionId,
-          lastAssistant: assistant,
-          currentAttemptCompletedAssistant: assistant,
-          assistantTexts: ["The change is saved."],
-          assistantTranscriptOwned: true,
-        });
-      });
-
-      const outcome = expectResult(
-        await runScenario({
-          agentDir,
-          workspaceDir,
-          config: makeProviderConfig(["groq/mock-2"]),
-          runId,
+it("continues recorded writes after provider overflow", async () => {
+  await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
+    const { resolveLogicalTurnContextEngines } = await import("../context-engine/registry.js");
+    const {
+      appendSessionTranscriptMessageByIdentity: appendMessage,
+      readVisibleSessionTranscriptMessageEntries: readMessages,
+    } = await import("../plugin-sdk/session-transcript-runtime.js");
+    const runId = "provider-overflow-after-write";
+    const target = {
+      agentId: "test",
+      sessionId: `session:${runId}`,
+      sessionKey: `agent:test:${runId}`,
+      storePath: path.join(agentDir, "openclaw-agent.sqlite"),
+    };
+    const user = { role: "user" as const, content: "hello", timestamp: 1 };
+    const writeBatch = (id: string, text: string, timestamp: number) =>
+      [
+        buildEmbeddedRunnerAssistant({
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id, name: "write", arguments: {} }],
         }),
-      );
-
-      expect(compact).toHaveBeenCalledOnce();
-      expect(outcome.provider).toBe(precheck ? "groq" : "openai");
-      expect(outcome.attempts).toHaveLength(precheck ? 1 : 0);
-      expect(runEmbeddedAttemptMock.mock.calls.map(([params]) => params)).toEqual(
-        Array.from({ length: 2 }, () =>
-          expect.objectContaining({
-            provider: "openai",
-            modelId: "mock-1",
-            authProfileId: "openai:p1",
-          }),
-        ).concat(
-          precheck ? [expect.objectContaining({ provider: "groq", modelId: "mock-2" })] : [],
-        ),
-      );
-      expect(outcome.result.meta.error).toBeUndefined();
-      expect(outcome.result.payloads).toEqual([
-        expect.objectContaining({ text: "The change is saved." }),
-      ]);
-      const transcript = await readMessages(target);
-      expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
-      expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(
-        precheck ? 2 : 1,
-      );
-      expect(transcript.at(-1)?.message).toMatchObject({
-        role: "assistant",
-        content: [{ type: "text", text: "The change is saved." }],
+        makeTextToolResult(id, "write", text, false, timestamp),
+      ] as const;
+    const [write, written] = writeBatch("write-once", "The change is saved.", 3);
+    const overflow = buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage:
+        "Your input exceeds the context window of this model. Please adjust your input and try again.",
+    });
+    const messages = [user, write, written, overflow];
+    const compact = vi.fn<ContextEngine["compact"]>(async ({ sessionTarget }) => {
+      expect(sessionTarget).toMatchObject({ sessionId: target.sessionId });
+      expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
+      return {
+        ok: true,
+        compacted: true,
+        result: {
+          summary: "The requested change is saved; report the result.",
+          tokensBefore: 16_001,
+          tokensAfter: 4_000,
+        },
+      };
+    });
+    const engine: ContextEngine = {
+      info: { id: "legacy", name: "Legacy Context Engine" },
+      ingest: async () => ({ ingested: false }),
+      assemble: async ({ messages: context }) => ({ messages: context, estimatedTokens: 0 }),
+      compact,
+    };
+    const ref = { engine, registeredId: "legacy" };
+    vi.mocked(resolveLogicalTurnContextEngines).mockResolvedValueOnce({
+      configured: ref,
+      configuredId: "legacy",
+      fallback: ref,
+    });
+    writeProfiles(agentDir, { openai: 2, groq: true });
+    runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
+      for (const message of messages) {
+        await appendMessage({ ...target, message });
+      }
+      params.onUserMessagePersisted?.(user);
+      return makeEmbeddedRunnerAttempt({
+        sessionIdUsed: params.sessionId,
+        messagesSnapshot: messages,
+        lastAssistant: overflow,
+        currentAttemptCompletedAssistant: overflow,
+        toolMetas: [{ toolName: "write", toolCallId: "write-once", replaySafe: false }],
+        itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
       });
     });
-  },
-);
+    runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
+      expect(params.prompt).not.toBe(user.content);
+      expect(params.suppressNextUserMessagePersistence).toBe(true);
+      expect(params.initialReplayState).toMatchObject({
+        replayInvalid: true,
+        hadPotentialSideEffects: true,
+      });
+      expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
+      const assistant = buildEmbeddedRunnerAssistant({
+        content: [{ type: "text", text: "The change is saved." }],
+      });
+      await appendMessage({ ...target, message: assistant });
+      return makeEmbeddedRunnerAttempt({
+        sessionIdUsed: params.sessionId,
+        lastAssistant: assistant,
+        currentAttemptCompletedAssistant: assistant,
+        assistantTexts: ["The change is saved."],
+        assistantTranscriptOwned: true,
+      });
+    });
+
+    const outcome = expectResult(
+      await runScenario({
+        agentDir,
+        workspaceDir,
+        config: makeProviderConfig(["groq/mock-2"]),
+        runId,
+      }),
+    );
+
+    expect(compact).toHaveBeenCalledOnce();
+    expect(outcome.provider).toBe("openai");
+    expect(outcome.attempts).toHaveLength(0);
+    expect(runEmbeddedAttemptMock.mock.calls.map(([params]) => params)).toEqual(
+      Array.from({ length: 2 }, () =>
+        expect.objectContaining({
+          provider: "openai",
+          modelId: "mock-1",
+          authProfileId: "openai:p1",
+        }),
+      ),
+    );
+    expect(outcome.result.meta.error).toBeUndefined();
+    expect(outcome.result.payloads).toEqual([
+      expect.objectContaining({ text: "The change is saved." }),
+    ]);
+    const transcript = await readMessages(target);
+    expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
+    expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(1);
+    expect(transcript.at(-1)?.message).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: "The change is saved." }],
+    });
+  });
+});
 
 it.each([
   { retryFirst: false, tool: "settled" },

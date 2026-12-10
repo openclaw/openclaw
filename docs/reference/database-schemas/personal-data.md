@@ -159,17 +159,17 @@ inside the app's sandbox. Tests supply an isolated URL. This file uses
 separate client-credential format: node enrollment has its own app lifecycle and
 contains no client/operator credentials.
 
-The named initialization `apple-node-enrollments-v1` creates two STRICT tables
-and sets `PRAGMA user_version = 1` atomically, only in an empty version-zero
-database. The schema is unshipped and edited in place; there is no upgrade path
-from earlier development schemas. Pre-release local stores must be recreated and
-the node re-enrolled. An unrecognized database, a different version, or an
-incompatible schema is refused unchanged.
+The named initialization `apple-node-enrollments-v2` creates two STRICT tables
+and sets `PRAGMA user_version = 2` atomically in an empty database. Version 1
+upgrades in one transaction, preserving existing pins and enrollments. Its binding
+Gateway key is recovered from the snapshot key only when both binding sequences
+match; otherwise it remains unknown until a binding is verified. An unrecognized
+database, a different version, or an incompatible schema is refused unchanged.
 The shared `openclaw_id_node_targets` table has these columns:
 
 - `hostname TEXT NOT NULL PRIMARY KEY`
 - `claw_id TEXT NOT NULL`, `root_fingerprint TEXT NOT NULL`
-- `binding_sequence INTEGER NOT NULL`
+- `binding_sequence INTEGER NOT NULL`, nullable `binding_gateway_key TEXT`
 - `snapshot_sequence INTEGER NOT NULL`, `snapshot_issued_at INTEGER NOT NULL`
 - `snapshot_binding_sequence INTEGER NOT NULL`, nullable `snapshot_gateway_key TEXT`
 
@@ -187,7 +187,10 @@ or future-dated; those refused snapshots do not advance snapshot state.
 Target commits validate against the current row, not a prior read. Cancellation,
 revoked attempt authority, and persistence failure never yield a dial target.
 `synchronous = FULL` retains the SQLite power-loss durability contract. There is
-no timed pruning of trust pins or high-water marks.
+no timed pruning of trust pins or high-water marks. A verified owner reset stops
+old access without adopting the new root. Only explicit enrollment, anchored by
+a new kit, handoff, or invitation and the verified signed succession from the
+current pin, replaces that hostname’s trust and retires its old restart rows.
 
 `enrollment_id` selects a dedicated `ai.openclaw.node-enrollment` Keychain item.
 The node key W is generated separately per enrollment identity, including on iOS;

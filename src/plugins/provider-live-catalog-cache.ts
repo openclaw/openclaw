@@ -13,6 +13,7 @@ import {
 } from "./provider-catalog-expiry.js";
 
 type LiveCatalogCacheEntry<T> = {
+  key: string;
   expiresAt: number;
   result: { state: "pending"; value: Promise<T> } | { state: "fulfilled"; value: T };
   retained: boolean;
@@ -84,7 +85,7 @@ async function consumeLiveCatalog<T>(entry: LiveCatalogCacheEntry<T>, signal?: A
     (aborted) => aborted.reason,
   );
   if (entry.retained) {
-    recordLiveCatalogExpiry(entry.expiresAt);
+    recordLiveCatalogExpiry(entry.expiresAt, entry.key);
   }
   return value;
 }
@@ -135,6 +136,7 @@ export async function getCachedLiveCatalogValue<T>(params: {
   // Read-only metadata may finish and warm the cache after every observer cancels.
   const pending = { state: "pending" as const, value: params.load() };
   const entry: LiveCatalogCacheEntry<T> = {
+    key,
     expiresAt: rawNow + ttlMs,
     retained: false,
     result: pending,
@@ -180,6 +182,15 @@ export async function getCachedLiveCatalogValue<T>(params: {
  */
 export function clearLiveCatalogCacheForTests(): void {
   clearLiveCatalogCache(cache);
+}
+
+/** Retire both completed responses and their in-flight aliases after a catalog worker refresh. */
+export function invalidateLiveCatalogResponses(keys: ReadonlySet<string>): void {
+  for (const [alias, entry] of liveCatalogCache) {
+    if (keys.has(entry.key)) {
+      liveCatalogCache.delete(alias);
+    }
+  }
 }
 
 /** Count owner-held payloads without exposing cache keys or inspecting pending work. */

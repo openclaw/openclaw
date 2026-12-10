@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { resolveGatewayWebSocketUrl } from "../../lib/gateway-websocket-url.ts";
 import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
@@ -132,7 +133,9 @@ type RfbConstructor = new (
 const loadDefaultRfb = async () => {
   // @novnc/novnc 1.7 exports RFB from the package root; keeping this import
   // here ensures the substantial client stays in the lazy desktop chunk.
-  const module = (await import("@novnc/novnc")) as { default: RfbConstructor };
+  const module = (await retryControlUiImport(() => import("@novnc/novnc"))) as {
+    default: RfbConstructor;
+  };
   return module.default;
 };
 

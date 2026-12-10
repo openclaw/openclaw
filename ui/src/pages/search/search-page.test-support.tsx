@@ -3,13 +3,16 @@ import { flush } from "solid-js";
 import { expect, onTestFinished, vi } from "vitest";
 import type { WebSearchStatusResult } from "../../../../packages/gateway-protocol/src/schema/web-search.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import type { ShellViewHost } from "../../app/app-shell-view-state.ts";
 import type {
   ApplicationContext,
   ApplicationGateway,
   ApplicationGatewaySnapshot,
 } from "../../app/context.ts";
+import { ShellSettingsFeedback } from "../../components/settings-sidebar-shell.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import {
   createGatewayRequestMock,
   createTestGatewayClient,
@@ -126,6 +129,7 @@ export async function mountSearch<R>(options: {
     router: createRouter({ routes: [] }),
     gateway: connection.gateway,
     runtimeConfig: runtime,
+    overlays: { snapshot: { updateRunning: false, updateReconciliationPending: false } },
     settingsAgentSelection: { ...selection, set: setAgent },
     navigate,
     agents: {
@@ -183,6 +187,17 @@ export async function mountSearch<R>(options: {
   return {
     element,
     runtime,
+    mountSettingsFeedback: () => {
+      const feedback = mountSolid(() => {
+        const host = {
+          context,
+          shellRevision: projectOwner(context.runtimeConfig, (owner) => owner.state).revision,
+        } as ShellViewHost;
+        return <ShellSettingsFeedback host={host} />;
+      });
+      onTestFinished(feedback.unmount);
+      return feedback;
+    },
     navigate,
     snapshot,
     gateway: connection,

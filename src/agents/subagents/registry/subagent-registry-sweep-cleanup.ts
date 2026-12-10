@@ -1,3 +1,4 @@
+import { getRuntimeConfig } from "../../../config/config.js";
 import type { callGateway } from "../../../gateway/call.js";
 import {
   getAgentEventLifecycleGeneration,
@@ -7,6 +8,7 @@ import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-requ
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { assertionSucceeds } from "../../../shared/assertion.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { listAgentIds } from "../../agent-roster.js";
 import {
   resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
@@ -104,6 +106,11 @@ export function createSubagentSweepContext(
     if (!identity) {
       return "pending" as const;
     }
+    const childAgentId = resolveSubagentChildAgentId(entry);
+    // A removed agent's sessions.delete fails forever; retire the row and leave its store on disk.
+    if (childAgentId && !listAgentIds(getRuntimeConfig()).includes(childAgentId)) {
+      return "changed" as const;
+    }
     let failure: unknown;
     const outcome = await deleteSubagentSessionForCleanup({
       callGateway: options.callGateway,
@@ -115,7 +122,7 @@ export function createSubagentSweepContext(
         return isCleanupCurrent(runs.get(entry.runId), entry);
       },
       childSessionKey: entry.childSessionKey,
-      childAgentId: resolveSubagentChildAgentId(entry),
+      childAgentId,
       expectedSessionId: identity.sessionId,
       expectedLifecycleRevision: identity.lifecycleRevision,
       onError: (error) => {

@@ -186,6 +186,45 @@ describe("list preparation", () => {
     });
   });
 
+  it("returns a complete compact archive page larger than the exact-read queue", async () => {
+    await withListState(async () => {
+      const sessionKeys = Array.from(
+        { length: 8_193 },
+        (_, index) => `agent:main:archive-${index}`,
+      );
+      await sessions.applySessionEntryLifecycleMutation({
+        agentId: "main",
+        storePath: agentDb.openOpenClawAgentDatabase({ agentId: "main" }).path,
+        upserts: sessionKeys.map((sessionKey, index) => ({
+          sessionKey,
+          entry: { sessionId: `archive-${index}`, updatedAt: index + 1, archivedAt: 1 },
+        })),
+        skipMaintenance: true,
+      });
+      using _ = holdForeground();
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+      const respond = vi.fn();
+      await requestSessionRow(
+        sessionReadHandlers["sessions.list"]!,
+        context,
+        "sessions.list",
+        { limit: 10_000, offset: 0, archived: true, rowMode: "compact" },
+        respond,
+      );
+
+      expect(respond).toHaveBeenCalledOnce();
+      const [ok, result, error] = respond.mock.calls[0]!;
+      expect(error).toBeUndefined();
+      expect(ok).toBe(true);
+      expect(result).toMatchObject({
+        count: sessionKeys.length,
+        nextOffset: null,
+        sessions: sessionKeys.toReversed().map((key) => ({ key })),
+      });
+    });
+  });
+
   it("bounds archived residency across pages and evicts the least recently read rows", ({
     signal,
     onTestFinished,

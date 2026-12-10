@@ -372,6 +372,7 @@ const ModelProviderSchema = z.strictObject({
   params: z.record(z.string(), z.unknown()).optional(),
   /** Optional default agent execution runtime for models under this provider. */
   agentRuntime: AgentRuntimePolicySchema,
+  nativeCodexRouting: z.boolean().optional(),
   /** Optional local service to start before calling this provider. */
   localService: ModelProviderLocalServiceSchema,
   /** Override locality for watchdog timing only, including localService-managed relays. */

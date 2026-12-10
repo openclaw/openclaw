@@ -1,0 +1,867 @@
+import assert from "node:assert/strict";
+import type { AcpRuntimeEvent } from "acpx/runtime";
+import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
+import type {
+  AgentHarnessAttemptParamsV2,
+  AgentMessage,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "openclaw/plugin-sdk/hook-runtime";
+import {
+  createMockPluginRegistry,
+  runInHarnessToolAuthorityForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runAcpHarnessAttempt } from "./harness-attempt.js";
+import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+
+const streamMock = vi.hoisted(() => ({
+  consume: vi.fn(),
+}));
+vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/acp-runtime")>();
+  return { ...actual, consumeAcpTurnStream: streamMock.consume };
+});
+
+const sessionMock = vi.hoisted(() => ({
+  openModelContext: vi.fn(),
+}));
+vi.mock("openclaw/plugin-sdk/agent-sessions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/agent-sessions")>();
+  return {
+    ...actual,
+    SessionManager: {
+      openModelContextAsync: sessionMock.openModelContext,
+    },
+  };
+});
+
+const transcriptMock = vi.hoisted(() => ({
+  appendStrict: vi.fn(),
+}));
+vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
+  return {
+    ...actual,
+    appendSessionTranscriptMessageByIdentityStrict: transcriptMock.appendStrict,
+  };
+});
+
+const toolsMock = { open: vi.fn(), close: vi.fn() };
+const loopback = (bearer = "b1") => ({
+  url: "http://127.0.0.1:1/mcp",
+  headers: { Authorization: `Bearer ${bearer}` },
+  toolNames: ["message"],
+  close: toolsMock.close,
+});
+
+let testState: OpenClawTestState;
+const snapshotMessages: AgentMessage[] = [{ role: "user", content: "hello", timestamp: 1 }];
+
+beforeEach(async () => {
+  testState = await createOpenClawTestState({ prefix: "acpx-agent-end-", applyEnv: true });
+  resetGlobalHookRunner();
+  streamMock.consume.mockReset();
+  toolsMock.open.mockReset().mockImplementation(async () => loopback());
+  toolsMock.close.mockReset().mockResolvedValue(undefined);
+  sessionMock.openModelContext.mockReset();
+  sessionMock.openModelContext.mockImplementation(async () => ({
+    getBranch: () => [],
+    buildSessionContext: () => ({ messages: snapshotMessages }),
+  }));
+  transcriptMock.appendStrict.mockReset();
+  transcriptMock.appendStrict.mockImplementation(
+    async (params: {
+      agentId: string;
+      sessionId: string;
+      sessionKey: string;
+      storePath: string;
+      message: AgentMessage;
+    }) => ({
+      kind: "result" as const,
+      result: {
+        message: params.message,
+        anchor: {
+          agentId: params.agentId,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+          storePath: params.storePath,
+          entryId: "assistant-entry-1",
+        },
+      },
+    }),
+  );
+});
+
+afterEach(async () => {
+  resetGlobalHookRunner();
+  vi.restoreAllMocks();
+  await testState.cleanup();
+});
+
+function makeRecorder() {
+  let persisted = false;
+  return {
+    hasPersisted: () => persisted,
+    isBlocked: () => false,
+    getAdmissionReceipt: () => ({ entryId: "user-entry-1" }),
+    persistApproved: vi.fn(async () => {
+      persisted = true;
+    }),
+    markSentToProvider: vi.fn(),
+  } as unknown as NonNullable<AgentHarnessAttemptParamsV2["userTurnTranscriptRecorder"]>;
+}
+
+function makeInput(overrides: Record<string, unknown> = {}): AgentHarnessAttemptParamsV2 {
+  return {
+    agentId: "agent-1",
+    config: {},
+    hostCapabilities: {
+      assertActive: () => {},
+      requestApproval: vi.fn(),
+      waitForApproval: vi.fn(),
+    },
+    model: { api: "acp", id: "test-model", contextWindow: 128_000 },
+    modelId: "test-model",
+    prompt: "hello",
+    provider: "acpx",
+    runId: "run-1",
+    sessionFile: "session.json",
+    sessionId: "session-1",
+    sessionKey: "agent:agent-1:session-1",
+    timeoutMs: 5_000,
+    userTurnTranscriptRecorder: makeRecorder(),
+    workspaceDir: testState.workspaceDir,
+    ...overrides,
+  } as unknown as AgentHarnessAttemptParamsV2;
+}
+
+function makeRuntime(): CompleteAcpRuntime {
+  return {
+    ensureSession: vi.fn(async () => ({ sessionKey: "native-session-1" })),
+    advertisesHttpMcp: vi.fn(async () => false),
+    getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
+    setModel: vi.fn(async () => {}),
+    shutdown: vi.fn(async () => {}),
+  } as unknown as CompleteAcpRuntime;
+}
+
+async function runAttempt(input: AgentHarnessAttemptParamsV2, runtime = makeRuntime()) {
+  return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
+    runAcpHarnessAttempt({
+      input: prepared as AgentHarnessAttemptParamsV2,
+      runtime,
+      agent: "fixture",
+      harnessId: "acp-fixture",
+      label: "Fixture ACP",
+      command: ["fixture"],
+      generationSignal: new AbortController().signal,
+    }),
+  );
+}
+
+function installAgentEndHook() {
+  const agentEnd = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "agent_end", handler: agentEnd }]),
+  );
+  return agentEnd;
+}
+
+function withTools(input = makeInput()) {
+  input.hostCapabilities = { ...input.hostCapabilities, openToolLoopback: toolsMock.open };
+  return input;
+}
+
+function toolsRuntime() {
+  return Object.assign(makeRuntime(), {
+    advertisesHttpMcp: vi.fn(async () => true),
+    close: vi.fn(async () => {}),
+    getStatus: vi.fn(async () => ({
+      models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+    })),
+  });
+}
+
+async function runToolsTurn(input = makeInput(), runtime: CompleteAcpRuntime = toolsRuntime()) {
+  return await runAttempt(withTools(input), runtime);
+}
+
+it("closes the turn's tools when it refuses a prompt-hook tool restriction", async () => {
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_prompt_build", handler: () => ({ toolsAllow: ["message"] }) },
+    ]),
+  );
+  const result = await runToolsTurn();
+  expect(result.terminal).toMatchObject({
+    kind: "failed",
+    error: expect.objectContaining({ message: expect.stringContaining("prompt-hook") }),
+  });
+  expect(toolsMock.close).toHaveBeenCalled();
+});
+
+function failedToolStream(final?: string) {
+  streamMock.consume.mockImplementation(
+    async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+      await params.onOutputEvent({
+        type: "tool_call",
+        toolCallId: "t-1",
+        status: "failed",
+        text: "Send failed",
+      });
+      if (final) {
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: final });
+      }
+      return { sawOutput: true, terminalStatus: "completed" };
+    },
+  );
+}
+
+it.each([undefined, "NO_REPLY"])(
+  "still explains a failed tool when the only send was a progress post (final %s)",
+  async (final) => {
+    toolsMock.close.mockResolvedValue({ didSendViaMessagingTool: true });
+    failedToolStream(final);
+    await runToolsTurn();
+    const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
+      [{ message: { content: Array<{ text?: string }> } }]
+    >;
+    expect(calls[0]?.[0].message.content.at(-1)?.text).toContain(
+      "reported a failed tool operation",
+    );
+  },
+);
+
+it("commits nothing when a Stop lands during the final status lookup", async () => {
+  const controller = new AbortController();
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const runtime = toolsRuntime();
+  let lookups = 0;
+  runtime.getStatus.mockImplementation(async () => {
+    if (++lookups === 2) {
+      controller.abort();
+    }
+    return { models: { currentModelId: "test-model", availableModelIds: ["test-model"] } };
+  });
+  const result = await runToolsTurn(makeInput({ abortSignal: controller.signal }), runtime);
+  expect(result.terminal.kind).toBe("aborted");
+  expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+});
+
+it("commits nothing when a Stop lands while the tools drain", async () => {
+  const controller = new AbortController();
+  toolsMock.close.mockImplementation(async () => {
+    controller.abort();
+    return undefined;
+  });
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const result = await runToolsTurn(makeInput({ abortSignal: controller.signal }));
+  expect(result.terminal.kind).toBe("aborted");
+  expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+});
+
+it("offers no tool server to an agent that does not advertise HTTP MCP", async () => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const runtime = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
+  await runToolsTurn(makeInput(), runtime);
+  expect(toolsMock.open).not.toHaveBeenCalled();
+  expect(runtime.close).not.toHaveBeenCalled();
+  expect(vi.mocked(runtime.ensureSession).mock.calls).toEqual([
+    [
+      expect.objectContaining({
+        bridgeSession: { agentId: "agent-1", sessionKey: expect.any(String), native: true },
+      }),
+    ],
+  ]);
+});
+
+it("keeps a completed reply while the tools drain past the deadline", async () => {
+  const onAttemptTimeout = vi.fn();
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  toolsMock.close.mockImplementation(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 150);
+    });
+    return undefined;
+  });
+  const result = await runToolsTurn(makeInput({ timeoutMs: 50, onAttemptTimeout }));
+  expect(onAttemptTimeout).not.toHaveBeenCalled();
+  expect(result.terminal.kind).not.toBe("timeout");
+  expect(transcriptMock.appendStrict).toHaveBeenCalled();
+});
+
+it("re-attaches the session with each turn's own bearer before the prompt", async () => {
+  toolsMock.open.mockResolvedValueOnce(loopback("b1")).mockResolvedValueOnce(loopback("b2"));
+  const runtime = toolsRuntime();
+  const order: string[] = [];
+  vi.mocked(runtime.ensureSession).mockImplementation(async (input) => {
+    const target: typeof input & {
+      bridgeSession?: { mcpServers?: Array<{ headers: unknown }> };
+    } = input;
+    const servers = target.bridgeSession?.mcpServers;
+    order.push(servers ? `ensure ${JSON.stringify(servers[0]?.headers)}` : "ensure");
+    return { sessionKey: "native-session-1" } as never;
+  });
+  runtime.close.mockImplementation(async () => {
+    order.push("close");
+  });
+  streamMock.consume.mockImplementation(async () => {
+    order.push("prompt");
+    return { sawOutput: true, terminalStatus: "completed" };
+  });
+  await runToolsTurn(makeInput(), runtime);
+  await runToolsTurn(makeInput(), runtime);
+  const bearer = (value: string) => `ensure ${JSON.stringify([{ name: "Authorization", value }])}`;
+  expect(order).toEqual([
+    "ensure",
+    "close",
+    bearer("Bearer b1"),
+    "prompt",
+    "ensure",
+    "close",
+    bearer("Bearer b2"),
+    "prompt",
+  ]);
+  expect(toolsMock.open).toHaveBeenCalledWith({ excludedTools: ["sessions_yield"] });
+});
+
+it("allows OpenClaw tool permission requests and keeps native ones behind approval", async () => {
+  const outcomes: unknown[] = [];
+  streamMock.consume.mockImplementation(
+    async (params: {
+      turn: {
+        onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown>;
+      };
+    }) => {
+      for (const title of ["openclaw_message", "bash"]) {
+        outcomes.push(
+          await params.turn.onPermissionRequest(
+            {
+              inferredKind: "other",
+              raw: {
+                toolCall: { toolCallId: title, title, kind: "other", rawInput: {} },
+                options: [{ optionId: "once", kind: "allow_once", name: "Allow once" }],
+              },
+            },
+            { signal: new AbortController().signal },
+          ),
+        );
+      }
+      return { sawOutput: true, terminalStatus: "completed" };
+    },
+  );
+  const input = makeInput();
+  await runToolsTurn(input);
+  expect(outcomes).toEqual([{ outcome: "allow_once" }, { outcome: "reject_once" }]);
+  expect(input.hostCapabilities.requestApproval).toHaveBeenCalledTimes(1);
+  expect(input.hostCapabilities.requestApproval).toHaveBeenCalledWith(
+    expect.objectContaining({ toolCallId: "bash" }),
+  );
+});
+
+it("reports the message tool's delivery facts in the attempt result", async () => {
+  const target = { tool: "message", provider: "telegram", to: "123" };
+  toolsMock.close.mockResolvedValue({
+    didSendViaMessagingTool: true,
+    messagingToolSentTexts: ["sent by tool"],
+    messagingToolSentMediaUrls: [],
+    messagingToolSentTargets: [target],
+    messagingToolSourceReplyPayloads: [],
+    toolMediaUrls: [],
+    didDeliverSourceReplyViaMessageTool: true,
+    sourceReplyDelivered: true,
+    acceptedSessionSpawns: [],
+    successfulCronAdds: 1,
+    toolCallCount: 2,
+  });
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const result = await runToolsTurn();
+  expect(result).toMatchObject({
+    didSendViaMessagingTool: true,
+    messagingToolSentTexts: ["sent by tool"],
+    messagingToolSentTargets: [target],
+    didDeliverSourceReplyViaMessageTool: true,
+    sourceReplyDelivered: true,
+    successfulCronAdds: 1,
+    replayMetadata: { hadPotentialSideEffects: true },
+  });
+  expect(result).not.toHaveProperty("toolCallCount");
+});
+
+describe("runAcpHarnessAttempt agent_end dispatch", () => {
+  it("fires agent_end exactly once on success", async () => {
+    const agentEnd = installAgentEndHook();
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: (params: { authoritative: boolean }) => Promise<void>;
+        onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
+      }) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "assistant",
+          text: "Hello back",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+
+    const result = await runAttempt(makeInput());
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(agentEnd).toHaveBeenCalledTimes(1);
+    const [event, ctx] = agentEnd.mock.calls[0] as [
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
+    expect(event).toMatchObject({ runId: "run-1", success: true });
+    expect(event.error).toBeUndefined();
+    expect(event.messages).toEqual(snapshotMessages);
+    expect(typeof event.durationMs).toBe("number");
+    expect(ctx).toMatchObject({
+      agentId: "agent-1",
+      sessionId: "session-1",
+      sessionKey: "agent:agent-1:session-1",
+    });
+  });
+
+  it("fires agent_end exactly once with the error on failure", async () => {
+    const agentEnd = installAgentEndHook();
+    streamMock.consume.mockRejectedValue(new Error("acp runtime exploded"));
+
+    const result = await runAttempt(makeInput());
+
+    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    expect(agentEnd).toHaveBeenCalledTimes(1);
+    const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
+    expect(event).toMatchObject({ runId: "run-1", success: false });
+    expect(String(event.error)).toContain("acp runtime exploded");
+  });
+
+  it("fires agent_end exactly once on cancellation", async () => {
+    const agentEnd = installAgentEndHook();
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "cancelled" });
+
+    const result = await runAttempt(makeInput());
+
+    expect(result.terminal).toMatchObject({ kind: "aborted", source: "external" });
+    expect(agentEnd).toHaveBeenCalledTimes(1);
+    const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
+    expect(event).toMatchObject({ runId: "run-1", success: false });
+    expect(event.error).toBeUndefined();
+  });
+
+  it("fires agent_end exactly once with a timeout error on timeout", async () => {
+    const agentEnd = installAgentEndHook();
+    let consumerReady!: () => void;
+    const consumerStarted = new Promise<void>((resolve) => {
+      consumerReady = resolve;
+    });
+    streamMock.consume.mockImplementation(
+      (params: { turn: { signal: AbortSignal } }) =>
+        new Promise((_resolve, reject) => {
+          if (params.turn.signal.aborted) {
+            consumerReady();
+            reject(new Error("turn aborted"));
+            return;
+          }
+          params.turn.signal.addEventListener("abort", () => reject(new Error("turn aborted")), {
+            once: true,
+          });
+          consumerReady();
+        }),
+    );
+
+    // The attempt arms its deadline before async bootstrap; inject the clock and
+    // only advance it once the consumer has attached its abort listener.
+    vi.useFakeTimers();
+    try {
+      const attempt = runAttempt(makeInput({ timeoutMs: 30 }));
+      await consumerStarted;
+      await vi.advanceTimersByTimeAsync(30);
+      const result = await attempt;
+
+      expect(result.terminal).toMatchObject({ kind: "timeout", aborted: true });
+      expect(agentEnd).toHaveBeenCalledTimes(1);
+      const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
+      expect(event).toMatchObject({ runId: "run-1", success: false });
+      expect(String(event.error)).toContain("timed out");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still dispatches agent_end for channel-bound turns", async () => {
+    const agentEnd = installAgentEndHook();
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+
+    const result = await runAttempt(
+      makeInput({ messageChannel: "telegram", messageProvider: "telegram" }),
+    );
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledTimes(1));
+    const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
+    expect(event).toMatchObject({ runId: "run-1", success: true });
+  });
+});
+
+it("sends saved images to a fresh native session without replaying them on continuation", async () => {
+  const historical: AgentMessage = { role: "user", content: "Earlier screenshot", timestamp: 1 };
+  const savedImage = { type: "image" as const, mimeType: "image/png", data: "saved-image" };
+  const currentImage = { ...savedImage, data: "current-image" };
+  const input = makeInput({
+    images: [currentImage],
+    model: { api: "acp", id: "test-model" },
+  });
+  input.hostCapabilities = {
+    ...input.hostCapabilities,
+    prepareBoundedSeed: async () => [historical],
+    prepareContextMedia: async ({ maxChars }) => {
+      assert(Number.isFinite(maxChars) && maxChars > 0);
+      return { text: "Saved screenshot", images: [savedImage] };
+    },
+  };
+  streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+  const runtime = makeRuntime();
+  await runAttempt(input, runtime);
+  const first = streamMock.consume.mock.calls[0]?.[0];
+  assert(first, "The first prompt must reach the ACP boundary");
+  expect(first.turn.attachments).toEqual([
+    { data: "saved-image", mediaType: "image/png" },
+    { data: "current-image", mediaType: "image/png" },
+  ]);
+  expect(first.turn.text).toContain("Earlier screenshot");
+
+  vi.mocked(runtime.getStatus).mockResolvedValue({
+    models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+    lastRequestId: "previous-user:acp:completed",
+  });
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () => [{ type: "message", id: "previous-user", message: historical }],
+    buildSessionContext: () => ({ messages: [historical] }),
+  });
+  await runAttempt(
+    { ...input, images: undefined, userTurnTranscriptRecorder: makeRecorder() },
+    runtime,
+  );
+  const continuation = streamMock.consume.mock.calls[1]?.[0];
+  assert(continuation, "The continuation must reach the ACP boundary");
+  expect(continuation.turn.attachments).toBeUndefined();
+});
+
+it("bounds restored attachments together without a host-bounded seed", async () => {
+  const history: AgentMessage[] = [
+    { role: "user", content: "Older document", timestamp: 1 },
+    { role: "user", content: "Newer document", timestamp: 2 },
+  ];
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () =>
+      history.map((message, index) => ({
+        type: "message",
+        id: `saved-${index}`,
+        parentId: index ? "saved-0" : null,
+        message,
+      })),
+    buildSessionContext: () => ({ messages: history }),
+  });
+  const input = makeInput({ contextTokenBudget: 4_000, prompt: "Question ".repeat(100) });
+  input.hostCapabilities = {
+    ...input.hostCapabilities,
+    prepareContextMedia: async ({ message, maxChars }) => ({
+      text: `FILE_CONTENT_${message.timestamp} `.repeat(300).slice(0, maxChars),
+      images: [{ type: "image", mimeType: "image/png", data: `image-${message.timestamp}` }],
+    }),
+  };
+  streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+  await runAttempt(input);
+  const first = streamMock.consume.mock.calls[0]?.[0];
+  assert(first, "The bounded prompt must reach the ACP boundary");
+  expect(
+    Buffer.byteLength(first.turn.text) + first.turn.attachments.length * IMAGE_BLOCK_TOKENS * 4,
+  ).toBeLessThanOrEqual(4_000 * 4);
+  expect(first.turn.text).toContain("FILE_CONTENT_2");
+  expect(first.turn.text).not.toContain("FILE_CONTENT_1");
+  expect(first.turn.text).toContain("Earlier attachment contents omitted");
+  expect(first.turn.attachments).toEqual([{ data: "image-2", mediaType: "image/png" }]);
+});
+
+describe("runAcpHarnessAttempt assistant segments", () => {
+  const chunk = (text: string, messageId?: string): AcpRuntimeEvent => ({
+    type: "text_delta",
+    stream: "output",
+    text,
+    ...(messageId ? { messageId } : {}),
+  });
+  const tool: AcpRuntimeEvent = {
+    type: "tool_call",
+    toolCallId: "read-1",
+    status: "completed",
+    text: "Read complete",
+  };
+  it.each([
+    {
+      name: "repeated silent segments",
+      events: [chunk("NO_REPLY"), tool, chunk("NO_REPLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "split silent segments",
+      events: [chunk("NO_"), chunk("REPLY"), tool, chunk("NO"), chunk("_REPLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "visible segments",
+      events: [chunk("First."), tool, chunk("Second.")],
+      text: "First.Second.",
+      visible: "First.Second.",
+    },
+    {
+      name: "literal repeated token",
+      events: [chunk("NO_REPLYNO_REPLY")],
+      text: "NO_REPLYNO_REPLY",
+      visible: "NO_REPLYNO_REPLY",
+    },
+    {
+      name: "punctuated token",
+      events: [chunk("NO_REPLY."), tool, chunk("Visible.")],
+      text: "NO_REPLY.Visible.",
+      visible: "NO_REPLY.Visible.",
+    },
+    {
+      name: "mixed text after a token",
+      events: [chunk("NO_REPLY"), tool, chunk("Visible.")],
+      text: "NO_REPLYVisible.",
+      visible: "NO_REPLYVisible.",
+    },
+    {
+      name: "mixed text before a token",
+      events: [chunk("Visible."), tool, chunk("NO_REPLY")],
+      text: "Visible.NO_REPLY",
+      visible: "Visible.NO_REPLY",
+    },
+    {
+      name: "punctuation after an anonymous interleaved tool update",
+      events: [chunk("NO_REPLY"), tool, chunk(".")],
+      text: "NO_REPLY.",
+      visible: "NO_REPLY.",
+    },
+    {
+      name: "identified message across a tool update",
+      events: [chunk("NO_REPLY", "one"), tool, chunk(" is literal.", "one")],
+      text: "NO_REPLY is literal.",
+      visible: "NO_REPLY is literal.",
+    },
+    {
+      name: "identified silent messages without tools",
+      events: [chunk("NO_REPLY", "one"), chunk("NO_REPLY", "two")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "partial token across anonymous tool updates",
+      events: [chunk("NO_"), tool, chunk("REPLY is literal.")],
+      text: "NO_REPLY is literal.",
+      visible: "NO_REPLY is literal.",
+    },
+  ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        for (const event of scenario.events) {
+          await params.onOutputEvent?.(event);
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onAgentEvent = vi.fn();
+    const onPartialReply = vi.fn();
+    const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual([scenario.text]);
+    expect(result.lastAssistant?.content).toEqual([{ type: "text", text: scenario.text }]);
+    expect(onAgentEvent.mock.calls.map(([event]) => event.data.delta).join("")).toBe(
+      scenario.visible,
+    );
+    expect(onPartialReply.mock.calls.at(-1)?.[0].text ?? "").toBe(scenario.visible);
+  });
+  it("does not flush a buffered prefix after Stop", async () => {
+    const controller = new AbortController();
+    const lateText: string[] = [];
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        await params.onOutputEvent(chunk("NO_"));
+        controller.abort();
+        return { sawOutput: true, terminalStatus: "cancelled" };
+      },
+    );
+    const result = await runAttempt(
+      makeInput({
+        abortSignal: controller.signal,
+        onAgentEvent: (event: { data: { text: string } }) => {
+          if (controller.signal.aborted) {
+            lateText.push(event.data.text);
+          }
+        },
+      }),
+    );
+    expect(result.terminal.kind).toBe("aborted");
+    expect(lateText).toEqual([]);
+  });
+});
+
+describe("runAcpHarnessAttempt native permission requests", () => {
+  const permissionRequest = {
+    sessionId: "native-session-1",
+    inferredKind: "edit",
+    raw: {
+      sessionId: "native-session-1",
+      toolCall: { toolCallId: "tool-1", title: "Write notes.md" },
+      options: [
+        { optionId: "allow", kind: "allow_once", name: "Allow" },
+        { optionId: "reject", kind: "reject_once", name: "Reject" },
+      ],
+    },
+  };
+
+  async function answerPermission(
+    overrides: Record<string, unknown>,
+    request: unknown = permissionRequest,
+  ) {
+    const input = makeInput(overrides);
+    const requestApproval = vi.fn(async () => ({ id: "approval-1" }));
+    const waitForApproval = vi.fn(async () => ({
+      decision: "allow-once" as const,
+      terminalReason: "user" as const,
+    }));
+    input.hostCapabilities = { ...input.hostCapabilities, requestApproval, waitForApproval };
+    let decision: unknown;
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        decision = await params.turn.onPermissionRequest(request, {
+          signal: new AbortController().signal,
+        });
+        return { sawOutput: false, terminalStatus: "completed" };
+      },
+    );
+    await runAttempt(input);
+    return { decision, requestApproval };
+  }
+
+  it("allows native tool requests without an approval prompt under Full access", async () => {
+    const { decision, requestApproval } = await answerPermission({
+      permissionMode: "full",
+      execOverrides: { mode: "full", host: "gateway" },
+    });
+    expect(decision).toEqual({ outcome: "allow_once" });
+    expect(requestApproval).not.toHaveBeenCalled();
+  });
+
+  it("allows a request that offers only a standing grant under Full access", async () => {
+    const { decision, requestApproval } = await answerPermission(
+      { permissionMode: "full" },
+      {
+        ...permissionRequest,
+        raw: {
+          ...permissionRequest.raw,
+          options: [
+            { optionId: "always", kind: "allow_always", name: "Always" },
+            { optionId: "reject", kind: "reject_once", name: "Reject" },
+          ],
+        },
+      },
+    );
+    expect(requestApproval).not.toHaveBeenCalled();
+    expect(decision).toEqual({ outcome: "allow_once" });
+  });
+
+  it.each([
+    ["an unconsented default chat", {}],
+    [
+      "Full access tightened to ask",
+      { permissionMode: "full", execOverrides: { mode: "full", ask: "always" } },
+    ],
+    [
+      "Full access tightened to an allowlist",
+      { permissionMode: "full", execOverrides: { mode: "full", security: "allowlist" } },
+    ],
+  ])("asks for approval under %s", async (_label, overrides) => {
+    const { decision, requestApproval } = await answerPermission(overrides);
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(decision).toEqual({ outcome: "allow_once" });
+  });
+
+  it("fails the turn when a denied request leaves no answer", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        await params.turn.onPermissionRequest(permissionRequest, {
+          signal: new AbortController().signal,
+        });
+        return { sawOutput: false, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput());
+    assert.ok(result.terminal.kind === "failed");
+    expect(result.terminal.error).toMatchObject({
+      userMessage: "Fixture ACP could not complete this turn because permission was not granted.",
+    });
+    expect(result.assistantTexts).toEqual([]);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+});
+
+describe("runAcpHarnessAttempt host liveness and continuations", () => {
+  it("owns liveness only while its native turn is streaming", async () => {
+    const owned: boolean[] = [];
+    let handle: { ownsLiveness?: () => boolean } | undefined;
+    vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "setActiveEmbeddedRun",
+    ).mockImplementation((_sessionId, registered) => {
+      handle = registered;
+      owned.push(registered.ownsLiveness?.() === true);
+      return undefined as never;
+    });
+    streamMock.consume.mockImplementation(
+      async (params: { onPromptStarted?: (params: { authoritative: boolean }) => void }) => {
+        params.onPromptStarted?.({ authoritative: true });
+        owned.push(handle?.ownsLiveness?.() === true);
+        return { sawOutput: false, terminalStatus: "completed" };
+      },
+    );
+    await runAttempt(makeInput());
+    owned.push(handle?.ownsLiveness?.() === true);
+    expect(owned).toEqual([false, true, false]);
+  });
+
+  it("runs an internal transcript continuation without a user-turn recorder", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent?: (event: Record<string, unknown>) => Promise<void> }) => {
+        await params.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: "Resumed" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(
+      makeInput({
+        userTurnTranscriptRecorder: undefined,
+        suppressNextUserMessagePersistence: true,
+      }),
+    );
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual(["Resumed"]);
+  });
+});

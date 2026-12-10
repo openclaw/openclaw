@@ -36,9 +36,7 @@ import {
 } from "./repository-policy-node.test-support.js";
 import * as support from "./service.test-support.js";
 
-support.setupWorkerEnvironmentServiceSuite((_config, root) => {
-  vi.stubEnv("OPENCLAW_STATE_DIR", root);
-});
+support.setupWorkerEnvironmentServiceSuite();
 afterEach(() => {
   resetPluginRuntimeStateForTest();
   clearGitHubCredentialVerificationCache();

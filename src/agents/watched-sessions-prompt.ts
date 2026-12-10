@@ -215,6 +215,8 @@ export async function prepareWatchedSessionsPromptAsync(
   }
 }
 
+export const WATCHED_SESSIONS_HEADING = "## Watched Sessions";
+
 /** Renders the shared Watched Sessions block used by every prompt-assembly surface. */
 export function buildWatchedSessionsPromptLines(
   prepared?: PreparedWatchedSessionsPrompt,
@@ -224,7 +226,7 @@ export function buildWatchedSessionsPromptLines(
   }
   const listHint = prepared.listToolAvailable ? "; rows appear in sessions_list" : "";
   return [
-    "## Watched Sessions",
+    WATCHED_SESSIONS_HEADING,
     `Group/topic sessions this session ambiently watches. Readable now (read-only) via ${prepared.readToolNames.join("/")}${listHint}.`,
     ...prepared.sessions.map((session) => {
       const title = session.title ? ` — ${sanitizeForPromptLiteral(session.title)}` : "";

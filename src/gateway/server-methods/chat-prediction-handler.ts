@@ -10,7 +10,6 @@ import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-so
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
-import { withReadySessionRows } from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
 import { readChatHistoryPage } from "./chat-history-pages.js";
@@ -123,7 +122,7 @@ export const chatPredictionHandlers: GatewayRequestHandlers = {
       if (!selection) {
         return;
       }
-      const { selectedSession, entry, rowProjection, queries, readCurrentSharing } = selection;
+      const { selectedSession, entry, rowProjection, readCurrentSharing } = selection;
       const { cfg, agentId, canonicalKey, storePath } = selectedSession;
       if (!entry) {
         respond(true, { text: null });
@@ -173,11 +172,7 @@ export const chatPredictionHandlers: GatewayRequestHandlers = {
         assertCompletedAnchor(row?.storedEntry ?? row?.entry);
       };
       assertCompletedAnchor(entry);
-      if (
-        !(await withReadySessionRows(rowProjection, queries, (read) =>
-          Boolean(readCurrentSharing(read)),
-        ))
-      ) {
+      if (!(await selection.readRows((read) => Boolean(readCurrentSharing(read))))) {
         return;
       }
       assertCurrent();

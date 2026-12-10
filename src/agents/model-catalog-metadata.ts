@@ -5,11 +5,8 @@ import {
   type ThinkingCatalogPolicyCarrier,
 } from "../plugins/provider-thinking-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
-import {
-  modelTransportRoutesMatch,
-  normalizeCatalogRouteBaseUrl,
-  resolveCatalogOwnedModelCompat,
-} from "./model-compat-catalog.js";
+import { modelTransportRoutesMatch, normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
+import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
 
 function mergeCatalogFields<T extends object>(
   base: T | undefined,

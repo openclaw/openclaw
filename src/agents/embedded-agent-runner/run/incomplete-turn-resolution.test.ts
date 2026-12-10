@@ -36,6 +36,38 @@ function refusalAttempt(provider: string, replaySafe: boolean) {
 }
 
 describe("incomplete-turn terminal metadata", () => {
+  it.each(["length", "visible", "tool"] as const)(
+    "does not replace the existing %s outcome with a hidden-reasoning notice",
+    (kind) => {
+      const assistant = buildEmbeddedRunnerAssistant({
+        stopReason: kind === "length" ? "length" : "stop",
+        content:
+          kind === "visible"
+            ? [{ type: "text", text: "Hi." }]
+            : kind === "tool"
+              ? [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }]
+              : [],
+        diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+      });
+      const text = payloadText(
+        makeEmbeddedRunnerAttempt({
+          currentAttemptAssistant: assistant,
+          lastAssistant: assistant,
+        }),
+        kind === "visible" ? 1 : 0,
+      );
+      if (kind === "length") {
+        expect(text).toBe(
+          "⚠️ The model reached its output token limit before generating an answer. Please try again.",
+        );
+      } else if (kind === "visible") {
+        expect(text).toBeNull();
+      } else {
+        expect(text ?? "").not.toContain("returned only reasoning");
+      }
+    },
+  );
+
   it("accepts a completed speech-only answer with provider reasoning", () => {
     const assistant = buildEmbeddedRunnerAssistant({
       content: [
@@ -51,6 +83,29 @@ describe("incomplete-turn terminal metadata", () => {
     });
 
     expect(payloadText(attempt, 1)).toBeNull();
+  });
+
+  it("keeps the tool-effects warning with reasoning-disabled configuration advice", () => {
+    const assistant = buildEmbeddedRunnerAssistant({
+      provider: "local",
+      model: "proof-model",
+      stopReason: "error",
+      errorCode: "reasoning_disabled",
+      content: [],
+      diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+    });
+    const attempt = makeEmbeddedRunnerAttempt({
+      currentAttemptAssistant: assistant,
+      lastAssistant: assistant,
+      toolMetas: [{ toolName: "write" }],
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+
+    expect(payloadText(attempt)).toBe(
+      "local/proof-model returned only reasoning while configured reasoning: false. " +
+        "Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model. " +
+        "Note: some tool actions may have already been executed — please verify before retrying.",
+    );
   });
 
   it("keeps the side-effect warning when the terminal error is a provider refusal", () => {
