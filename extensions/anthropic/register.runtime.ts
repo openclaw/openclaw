@@ -88,16 +88,6 @@ function classifyAnthropicFailoverDescriptor(value: string | undefined) {
 }
 const ANTHROPIC_1M_CONTEXT_TOKENS = 1_000_000;
 const ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS = 128_000;
-const ANTHROPIC_4X_TEMPLATE_REPLACEMENTS = Object.entries({
-  "claude-opus-4-8": "claude-opus-4-7",
-  "claude-opus-4.8": "claude-opus-4.7",
-  "claude-opus-4-7": "claude-opus-4-6",
-  "claude-opus-4.7": "claude-opus-4.6",
-  "claude-opus-4-6": "claude-opus-4-7",
-  "claude-opus-4.6": "claude-opus-4-6",
-  "claude-sonnet-4-6": "claude-sonnet-4-6",
-  "claude-sonnet-4.6": "claude-sonnet-4-6",
-});
 function buildAnthropicCatalogProvider() {
   return buildManifestModelProviderConfig({
     providerId: PROVIDER_ID,
@@ -145,38 +135,6 @@ function resolveAnthropicModelCost(modelId: string) {
   return manifest.modelCatalog.providers.anthropic.models.find((model) => model.id === id)?.cost
     ? resolveAnthropicManifestModel(id)?.cost
     : undefined;
-}
-
-function resolveAnthropic4xForwardCompatModel(
-  ctx: ProviderResolveDynamicModelContext,
-): ProviderRuntimeModel | undefined {
-  const trimmedModelId = ctx.modelId.trim();
-  const lower = normalizeLowercaseStringOrEmpty(trimmedModelId);
-  if (trimmedModelId !== lower) {
-    return undefined;
-  }
-  const replacement = ANTHROPIC_4X_TEMPLATE_REPLACEMENTS.find(
-    ([modelId]) => lower === modelId || lower.startsWith(`${modelId}-`),
-  );
-  if (!replacement) {
-    return undefined;
-  }
-  const [modelId, templateId] = replacement;
-  const family = modelId.startsWith("claude-sonnet-") ? "sonnet" : "opus";
-  return cloneFirstTemplateModel({
-    providerId: PROVIDER_ID,
-    modelId: trimmedModelId,
-    templateIds: [
-      lower.replace(modelId, templateId),
-      `claude-${family}-4-6`,
-      `claude-${family}-4.6`,
-    ],
-    ctx,
-    patch:
-      normalizeLowercaseStringOrEmpty(ctx.provider) === CLAUDE_CLI_BACKEND_ID
-        ? { provider: CLAUDE_CLI_BACKEND_ID }
-        : undefined,
-  });
 }
 
 function resolveAnthropicSnapshotModel(
@@ -349,16 +307,6 @@ function isAnthropic128kOutputModel(modelId: string): boolean {
   return isAnthropicExact1MClaude5Model(modelId) || supportsClaude1MContext({ id: modelId });
 }
 
-function isAnthropicMythosPreviewModel(modelId: string): boolean {
-  return /(?:^|-)claude-mythos-preview(?=$|[^a-z0-9])/.test(
-    resolveClaudeModelIdentity({ id: modelId }),
-  );
-}
-
-function supportsAnthropicNativeMaxEffort(modelId: string): boolean {
-  return supportsClaudeNativeMaxEffort({ id: modelId }) || isAnthropicMythosPreviewModel(modelId);
-}
-
 function hasConfiguredModelOverride(
   config: ProviderNormalizeResolvedModelContext["config"],
   provider: string,
@@ -385,9 +333,7 @@ function hasConfiguredModelOverride(
 }
 
 function matchesAnthropicModernModel(modelId: string): boolean {
-  return (
-    isReleasedAdaptiveClaudeGeneration({ id: modelId }) || isAnthropicMythosPreviewModel(modelId)
-  );
+  return isReleasedAdaptiveClaudeGeneration({ id: modelId });
 }
 
 function normalizeAnthropicResolvedModel(
@@ -428,9 +374,8 @@ function normalizeAnthropicResolvedModel(
   ) {
     patch.maxTokens = ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS;
   }
-  if (supportsAnthropicNativeMaxEffort(contractModelId)) {
+  if (supportsClaudeNativeMaxEffort({ id: contractModelId })) {
     const current = model.thinkingLevelMap;
-    const preview = isAnthropicMythosPreviewModel(contractModelId);
     const mandatory = requiresClaudeMandatoryAdaptiveThinking({ id: contractModelId });
     const remapsMinimal =
       mandatory ||
@@ -438,20 +383,16 @@ function normalizeAnthropicResolvedModel(
       resolveClaudeHaiku55ModelIdentity({ id: contractModelId }) !== undefined;
     if (
       current?.max === undefined ||
-      (!preview &&
-        (current?.xhigh === undefined || (remapsMinimal && current?.minimal === undefined)))
+      current?.xhigh === undefined ||
+      (remapsMinimal && current?.minimal === undefined)
     ) {
       patch.thinkingLevelMap = {
-        ...(preview
-          ? { max: "max" as const }
-          : {
-              ...(remapsMinimal ? { minimal: "low" as const } : {}),
-              xhigh:
-                mandatory || supportsClaudeNativeXhighEffort({ id: contractModelId })
-                  ? ("xhigh" as const)
-                  : null,
-              max: "max" as const,
-            }),
+        ...(remapsMinimal ? { minimal: "low" as const } : {}),
+        xhigh:
+          mandatory || supportsClaudeNativeXhighEffort({ id: contractModelId })
+            ? ("xhigh" as const)
+            : null,
+        max: "max" as const,
         ...current,
       };
     }
@@ -601,10 +542,7 @@ export function buildAnthropicProvider(): ProviderPlugin {
       normalizeAnthropicProviderConfigForProvider({ provider, providerConfig }),
     applyConfigDefaults: ({ config, env }) => applyAnthropicConfigDefaults({ config, env }),
     resolveDynamicModel: (ctx) => {
-      const model =
-        resolveAnthropicSnapshotModel(ctx) ??
-        resolveAnthropic4xForwardCompatModel(ctx) ??
-        buildAnthropicForwardCompatModel(ctx);
+      const model = resolveAnthropicSnapshotModel(ctx) ?? buildAnthropicForwardCompatModel(ctx);
       if (!model) {
         return undefined;
       }
