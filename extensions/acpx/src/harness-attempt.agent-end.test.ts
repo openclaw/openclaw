@@ -290,14 +290,29 @@ it("commits nothing when a Stop lands while the tools drain", async () => {
   expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
 });
 
-it("gives Antigravity no tool server on a turn core serves no tools", async () => {
+it("gives Antigravity an empty tool-server override on a turn core serves no tools", async () => {
   toolsMock.open.mockResolvedValue(undefined);
   streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
   const runtime = toolsRuntime();
   await runToolsTurn(makeInput({ sessionId: "no-tools" }), runtime);
-  expect(vi.mocked(runtime.ensureSession).mock.calls[0]?.[0]).not.toHaveProperty(
-    "bridgeSession.mcpServers",
-  );
+  expect(vi.mocked(runtime.ensureSession).mock.calls[0]?.[0]).toMatchObject({
+    bridgeSession: { mcpServers: [] },
+  });
+});
+
+it("keeps a completed reply while the tools drain past the deadline", async () => {
+  const onAttemptTimeout = vi.fn();
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  toolsMock.close.mockImplementation(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 150);
+    });
+    return undefined;
+  });
+  const result = await runToolsTurn(makeInput({ timeoutMs: 50, onAttemptTimeout }));
+  expect(onAttemptTimeout).not.toHaveBeenCalled();
+  expect(result.terminal.kind).not.toBe("timeout");
+  expect(transcriptMock.appendStrict).toHaveBeenCalled();
 });
 
 it("moves Antigravity onto a fresh bearer when its tool list changes", async () => {

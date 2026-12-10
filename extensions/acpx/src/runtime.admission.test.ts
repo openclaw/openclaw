@@ -133,6 +133,16 @@ it("adds the Gateway tool server to a native session's configured servers", asyn
   );
 }, 25_000);
 
+it("keeps the Gateway's managed tool bridges away when core serves a native session no tools", async () => {
+  await withFixture(async ({ runtime }) => {
+    const handle = await runtime.ensureSession({
+      ...admissionInput,
+      bridgeSession: { ...admissionTarget, native: true, mcpServers: [] },
+    });
+    expect(await readContext(runtime, handle)).toMatchObject({ mcpServers: [] });
+  });
+}, 25_000);
+
 it("refuses the Gateway tool server when the agent does not advertise HTTP tool servers", async () => {
   await withFixture(async ({ runtime }) => {
     await expect(

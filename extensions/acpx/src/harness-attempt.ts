@@ -181,14 +181,19 @@ export async function runAcpHarnessAttempt(params: {
       const oldBearer = toolsBefore?.split(" ")[2];
       loopback = await open?.({ bearer: oldBearer, excludedTools: ["sessions_yield"] });
       const served = () =>
-        loopback && `${loopback.url} ${loopback.catalogFingerprint} ${loopback.bearer}`;
+        loopback
+          ? `${loopback.url} ${loopback.catalogFingerprint} ${loopback.bearer}`
+          : params.nativeTools
+            ? "none"
+            : undefined;
       if (
         open &&
+        loopback &&
         toolsBefore !== undefined &&
         served() !== toolsBefore &&
         loopback?.bearer === oldBearer
       ) {
-        await loopback?.close();
+        await loopback.close();
         assertActive();
         loopback = await open({ excludedTools: ["sessions_yield"] });
       }
@@ -228,19 +233,21 @@ export async function runAcpHarnessAttempt(params: {
         agentId,
         sessionKey,
         native: true,
-        ...(loopback
+        ...(params.nativeTools
           ? {
-              mcpServers: [
-                {
-                  type: "http" as const,
-                  name: "openclaw",
-                  url: loopback.url,
-                  headers: Object.entries(loopback.headers).map(([name, value]) => ({
-                    name,
-                    value,
-                  })),
-                },
-              ],
+              mcpServers: loopback
+                ? [
+                    {
+                      type: "http" as const,
+                      name: "openclaw",
+                      url: loopback.url,
+                      headers: Object.entries(loopback.headers).map(([name, value]) => ({
+                        name,
+                        value,
+                      })),
+                    },
+                  ]
+                : [],
             }
           : {}),
       },
@@ -609,6 +616,7 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
+    clearTimeout(timer);
     toolFacts = await loopback?.close();
     assertActive();
     cancelled = outcome.terminalStatus === "cancelled";

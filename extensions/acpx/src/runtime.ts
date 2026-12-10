@@ -420,9 +420,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             }
             if (target?.mcpServers) {
               const replaced = new Set([
-                ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME,
-                ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME,
-                ...target.mcpServers.map((server) => server.name),
+                ...(this.pluginToolsMcpBridgeEnabled ? [ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME] : []),
+                ...(this.openclawToolsMcpBridgeEnabled
+                  ? [ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME]
+                  : []),
               ]);
               return [
                 ...servers.filter((server) => !replaced.has(server.name)),
@@ -905,6 +906,22 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           });
         }
         this.generationRegistry.assertCurrentGeneration(generation);
+        if (
+          resolveBridgeSession(input)?.mcpServers?.length &&
+          (await this.sessionStore.load(handle.acpxRecordId ?? resource).catch(() => undefined))
+            ?.agentCapabilities?.mcpCapabilities?.http !== true
+        ) {
+          await this.close({
+            handle,
+            reason: "native-tools-unsupported",
+            discardPersistentState: false,
+          });
+          throw new AcpRuntimeError(
+            "ACP_SESSION_INIT_FAILED",
+            "OpenClaw tools in Antigravity need agy 1.5.26 or newer. " +
+              "Update agy, or turn off the acpx nativeToolsMcpBridge setting.",
+          );
+        }
         return handle;
       }),
     );
@@ -998,16 +1015,6 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           },
         }),
     });
-    if (resolveBridgeSession(logicalInput)?.mcpServers?.length) {
-      const record = await this.sessionStore.load(handle.acpxRecordId ?? input.sessionKey);
-      if (record?.agentCapabilities?.mcpCapabilities?.http !== true) {
-        throw new AcpRuntimeError(
-          "ACP_SESSION_INIT_FAILED",
-          "OpenClaw tools in Antigravity need agy 1.5.26 or newer. " +
-            "Update agy, or turn off the acpx nativeToolsMcpBridge setting.",
-        );
-      }
-    }
     return {
       ...handle,
       ...logicalTarget,

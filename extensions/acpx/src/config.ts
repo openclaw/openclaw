@@ -214,6 +214,9 @@ export function resolveAcpxPluginConfig(params: {
   const pluginToolsMcpBridge = normalized.pluginToolsMcpBridge === true;
   const openClawToolsMcpBridge = normalized.openClawToolsMcpBridge === true;
   const nativeToolsMcpBridge = normalized.nativeToolsMcpBridge === true;
+  if (nativeToolsMcpBridge && normalized.mcpServers?.openclaw) {
+    throw new Error("mcpServers.openclaw is reserved when nativeToolsMcpBridge=true");
+  }
   const mcpServers = resolveConfiguredMcpServers({
     mcpServers: normalized.mcpServers,
     pluginToolsMcpBridge,
