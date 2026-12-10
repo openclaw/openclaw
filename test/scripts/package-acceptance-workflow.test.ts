@@ -6903,10 +6903,22 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
     expect(events).toContain("verify:workflow=refs/tags/release-publish/aaaaaaaaaaaa-42");
   });
 
-  it.each(["success", "binding", "assets"] as const)(
+  const completionOutcomes = [
+    "success",
+    "binding",
+    "assets",
+    "recovery",
+    "recovery-run",
+    "recovery-attempt",
+    "recovery-target",
+  ] as const;
+
+  it.each(completionOutcomes)(
     "keeps verifier success separate from postpublish %s completion",
     (outcome) => {
       const version = "2026.9.1";
+      const recovery = outcome.startsWith("recovery");
+      const bindingFailed = outcome === "binding" || (recovery && outcome !== "recovery");
       const fixture = createReleasePublishFixture(
         {
           RELEASE_TAG: `v${version}`,
@@ -6950,12 +6962,28 @@ if (args[0] === "view") {
       }
       const manifest = join(fixture.root, "manifest");
       mkdirSync(manifest);
-      writeJson(join(manifest, "full-release-validation-manifest.json"), {
-        runId: "66",
-        runAttempt: outcome === "binding" ? "4" : "3",
+      symlinkSync(
+        resolve("scripts/lib/release-evidence-identity.mjs"),
+        join(fixture.root, ".release-harness/scripts/lib/release-evidence-identity.mjs"),
+        "file",
+      );
+      const manifestPath = join(manifest, "full-release-validation-manifest.json");
+      writeJson(manifestPath, {
+        runId: outcome === "recovery" ? "55" : "66",
+        runAttempt: outcome === "binding" ? "4" : outcome === "recovery" ? "1" : "3",
         workflowRef: "release-ci/tooling",
-        targetSha: "a".repeat(40),
+        targetSha: (outcome === "recovery-target" ? "b" : "a").repeat(40),
+        ...(recovery && {
+          recovery: {
+            producer: {
+              runId: outcome === "recovery-run" ? 77 : 66,
+              runAttempt: outcome === "recovery-attempt" ? 4 : 3,
+              workflowHeadBranch: "main",
+            },
+          },
+        }),
       });
+      const manifestBytes = readFileSync(manifestPath, "utf8");
       const job = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
       const env = {
         PATH: `${bin}:${process.env.PATH}`,
@@ -6966,12 +6994,17 @@ if (args[0] === "view") {
       expect(initialized.status, initialized.stderr).toBe(0);
       const completed = fixture.run(workflowStep(job, "Complete publish workflows"), env);
       expect(completed.status, completed.stderr).toBe(
-        outcome === "success" ? 0 : outcome === "assets" ? 17 : 1,
+        bindingFailed ? 1 : outcome === "assets" ? 17 : 0,
       );
+      if (bindingFailed) {
+        expect(completed.stderr).toContain(
+          "Release validation evidence changed after prepublish validation.",
+        );
+      }
       const terminal = fixture.run(workflowStep(job, "Record postpublish outcome"), {
         ...env,
-        COMPLETION_OUTCOME: outcome === "success" ? "success" : "failure",
-        PUBLISH_JOB_STATUS: outcome === "success" ? "success" : "failure",
+        COMPLETION_OUTCOME: completed.status === 0 ? "success" : "failure",
+        PUBLISH_JOB_STATUS: completed.status === 0 ? "success" : "failure",
       });
       expect(terminal.status, terminal.stderr).toBe(0);
       const diagnostic = readJson(
@@ -6982,17 +7015,17 @@ if (args[0] === "view") {
         stages: {
           coreNpm: { state: "success" },
           clawHub: { state: "skipped" },
-          binding: { state: outcome === "binding" ? "failure" : "success" },
+          binding: { state: bindingFailed ? "failure" : "success" },
           assets: {
-            state:
-              outcome === "binding" ? "unattempted" : outcome === "assets" ? "failure" : "success",
+            state: bindingFailed ? "unattempted" : outcome === "assets" ? "failure" : "success",
           },
         },
-        jobOutcomeBeforeArtifactUploads: outcome === "success" ? "success" : "failure",
+        jobOutcomeBeforeArtifactUploads: completed.status === 0 ? "success" : "failure",
       });
       const canonical = join(fixture.root, "evidence/release-postpublish-evidence.json");
-      expect(existsSync(canonical)).toBe(outcome !== "binding");
-      if (outcome !== "binding") {
+      expect(readFileSync(manifestPath, "utf8")).toBe(manifestBytes);
+      expect(existsSync(canonical)).toBe(!bindingFailed);
+      if (!bindingFailed) {
         const receipt = readJson(canonical);
         expect(receipt).toMatchObject({
           version: 1,
@@ -7002,11 +7035,15 @@ if (args[0] === "view") {
               id: "66",
               runAttempt: "3",
               targetSha: "a".repeat(40),
+              url: "https://github.com/openclaw/openclaw/actions/runs/66",
+              workflowRef: recovery ? "main" : "release-ci/tooling",
             }),
           ]),
         });
         expect(receipt.kind).toBeUndefined();
         expect(fixture.outputs().postpublish_evidence_ready).toBe("true");
+      } else {
+        expect(fixture.outputs().postpublish_evidence_ready).toBeUndefined();
       }
     },
   );
@@ -12788,7 +12825,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     const main = workflowJob(RELEASE_CHECKS_WORKFLOW, "windows_node_main_e2e");
     const reusableWorkflow =
       "openclaw/openclaw-windows-node/.github/workflows/release-candidate-e2e.yml";
-    const releaseWorkflowSha = "76a48a68607d8cb7cc0ae607dbc46c920f07495a";
+    const releaseWorkflowSha = "15b4276c7d2ce696918d5fa7a4cf5010db25c6a4";
     const mainWorkflowSha = "3ca6ac4b313cc4f8bf600f8f5466ccb11ce431d2";
 
     expect(resolver.outputs).toMatchObject({

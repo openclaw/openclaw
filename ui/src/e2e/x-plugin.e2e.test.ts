@@ -75,6 +75,56 @@ suite.define(() => {
     );
   });
 
+  it("keeps Refresh focused so keyboard users can retry a failed X replies read", async () => {
+    await suite.withPage({ viewport: desktop, serviceWorkers: "block" }, async ({ page }) => {
+      const gateway = await installNativePluginMockGateway(page, {
+        nativePlugins: [{ pluginId: "x", rootDir: pluginRoot, source: "src/control-ui.tsx" }],
+        operatorScopes: ["operator.admin"],
+        featureMethods: [...defaultControlUiFeatureMethods, "x.allowlist.list"],
+        methodResponses: { "x.allowlist.list": snapshot() },
+      });
+      await page.goto(`${suite.server.baseUrl}plugin?plugin=x&id=replies`);
+      const surface = page.locator(".x-replies");
+      const refresh = surface.getByRole("button", { name: "Refresh", exact: true });
+      const focused = () => refresh.evaluate((button) => button === document.activeElement);
+      const error = surface.getByText("Couldn’t load X replies. Select Refresh to try again.");
+      await surface.getByText("@example_maint", { exact: true }).waitFor();
+      await refresh.focus();
+
+      const pending = await gateway.deferNext("x.allowlist.list");
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest("x.allowlist.list", { after: pending })).params).toEqual(
+        {
+          accountId: "primary",
+        },
+      );
+      await expect.poll(() => refresh.isDisabled()).toBe(true);
+      expect(await focused()).toBe(true);
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      expect(await gateway.getRequests("x.allowlist.list")).toHaveLength(2);
+
+      await gateway.rejectDeferred("x.allowlist.list", {
+        code: "UNAVAILABLE",
+        message: "Synthetic fixture interruption",
+      });
+      await error.waitFor();
+      await expect.poll(() => refresh.isEnabled()).toBe(true);
+      expect(await focused()).toBe(true);
+
+      const recovered = snapshot();
+      recovered.entries[0]!.username = "example_recovered";
+      await gateway.setMethodResponse("x.allowlist.list", recovered);
+      await page.keyboard.press("Enter");
+      await surface.getByText("@example_recovered", { exact: true }).waitFor();
+      await error.waitFor({ state: "hidden" });
+      const reads = await gateway.getRequests("x.allowlist.list");
+      expect(reads).toHaveLength(3);
+      expect(reads.at(-1)?.params).toEqual({ accountId: "primary" });
+      expect(await focused()).toBe(true);
+    });
+  });
+
   it("builds and mounts X, manages accounts, and retires pending reads with their authority", async () => {
     await suite.withPage(
       { viewport: desktop, locale: "en-US", serviceWorkers: "block" },

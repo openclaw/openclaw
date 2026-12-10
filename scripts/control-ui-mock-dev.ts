@@ -88,7 +88,10 @@ import {
   startSessionDesignSandbox,
   type SessionDesignSandbox,
 } from "./control-ui-mock-session-design.ts";
-import { buildSessionsHubFixture } from "./control-ui-mock-sessions-hub.ts";
+import {
+  buildSessionsHubFixture,
+  SESSIONS_HUB_AVATAR_IMAGES,
+} from "./control-ui-mock-sessions-hub.ts";
 import { skillLibraryMockInitScript } from "./control-ui-mock-skill-library.ts";
 import { skillWorkshopMockInitScript } from "./control-ui-mock-skill-workshop.js";
 import { buildProfileUsageMocks } from "./control-ui-mock-usage.ts";
@@ -3513,6 +3516,7 @@ async function createChatPickerScenario(
   if (fixture === "sessions-hub") {
     const hub = buildSessionsHubFixture(Date.now());
     scenario.sessions = hub.sessions;
+    scenario.models = [...modelProviders.models, ...hub.models];
     scenario.repeatingSessionEvents = { events: [] };
     scenario.sessionGroups = [...hub.groups];
     scenario.bootstrapPreferences = {
@@ -3522,10 +3526,15 @@ async function createChatPickerScenario(
     scenario.methodResponses = {
       ...scenario.methodResponses,
       "agents.list": {
-        agents: hub.agents.map(({ id, name, theme, emoji }) => ({
-          id,
-          name,
-          identity: { name, theme, emoji },
+        agents: hub.agents.map((agent) => ({
+          id: agent.id,
+          name: agent.name,
+          identity: {
+            name: agent.name,
+            theme: agent.theme,
+            emoji: agent.emoji,
+            avatar: "avatar" in agent ? agent.avatar : undefined,
+          },
           model: { primary: "example/model-small" },
         })),
         defaultId: "main",
@@ -3533,9 +3542,17 @@ async function createChatPickerScenario(
         scope: "per-sender",
       },
       "agent.identity.get": {
-        cases: hub.agents.map(({ id, name, theme, emoji }) => ({
-          match: { agentId: id },
-          response: { agentId: id, name, theme, emoji, avatarStatus: "none" },
+        cases: hub.agents.map((agent) => ({
+          match: { agentId: agent.id },
+          response: {
+            agentId: agent.id,
+            name: agent.name,
+            theme: agent.theme,
+            emoji: agent.emoji,
+            ...("avatar" in agent
+              ? { avatar: agent.avatar, avatarStatus: "local" }
+              : { avatarStatus: "none" }),
+          },
         })),
       },
       "sessions.list": { cases: buildSessionListCases(hub.sessions, {}, hub.owners) },
@@ -3834,6 +3851,19 @@ async function createMockGatewayPlugin(
       : "";
   return {
     configureServer(server) {
+      if (fixture === "sessions-hub") {
+        server.middlewares.use((req, res, next) => {
+          const pathname = new URL(req.url ?? "/", "http://openclaw.invalid").pathname;
+          const image = SESSIONS_HUB_AVATAR_IMAGES[pathname];
+          if (!image) {
+            next();
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader("content-type", "image/svg+xml");
+          res.end(image);
+        });
+      }
       if (fixture === "avatars") {
         const avatarFills = new Map(
           MOCK_AVATAR_PROFILES.map(({ fill, id }) => [`/api/users/${id}/avatar`, fill]),
