@@ -22,8 +22,6 @@ contracts for [model request hooks](/plugins/hooks/prompt-and-session#final-mode
 plus `PluginMetricFamilyDeclaration`, `PluginMetricLabels`, `PluginMetrics`, and
 `PluginMetricFamily` for [plugin metrics](/gateway/prometheus#plugin-metric-families).
 
-`gateway-config-runtime.resolveLocalHostIdentityV1()` returns the local device ID. V3 discovery includes that identity so CDP clients can recognize a host after its relay key rotates. `resolveAuthenticatedLocalGatewayTargetV1()` reuses the service-status owner and authenticated RPC probe to return the selected local listener without exposing service credentials or raw service configuration.
-
 Gateway adapters use the existing `core` or `gateway-runtime`
 `GatewayRequestHandlerOptions.context.githubPublicationService` contract for
 GitHub publication. Prepare its required capabilities with

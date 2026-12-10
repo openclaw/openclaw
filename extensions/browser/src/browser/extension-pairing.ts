@@ -116,38 +116,39 @@ export async function buildBrowserExtensionPairing(params: {
     throw new Error("Gateway TLS pairing requires --gateway-url wss://<certificate-host>[:port]");
   }
   const nativeGateway = !gateway && !configuredRemote && params.localTransport === "gateway";
-  const nativeTarget =
-    nativeGateway && authVersion === 3 ? await resolveAuthenticatedLocalGatewayTargetV1() : null;
+  const rpcTarget = params.gatewayRpc?.port || params.gatewayRpc?.url;
+  const local =
+    authVersion === 3 && (nativeGateway || (gateway && !rpcTarget))
+      ? await resolveAuthenticatedLocalGatewayTargetV1()
+      : null;
+  const gatewayPort = local?.port ?? resolveGatewayPort(params.cfg);
   const gatewayHint =
     gateway ||
     configuredRemote ||
-    nativeTarget?.url ||
-    `${params.cfg.gateway?.tls?.enabled ? "wss" : "ws"}://127.0.0.1:${resolveGatewayPort(params.cfg)}`;
+    local?.url ||
+    `${params.cfg.gateway?.tls?.enabled ? "wss" : "ws"}://127.0.0.1:${gatewayPort}`;
   // Native local bootstrap needs the Gateway to wake Browser control. Manual
   // local pairing and browser nodes target an already-running host relay.
   const relayUrl =
-    gateway || (!configuredRemote && params.localTransport === "gateway")
+    gateway || nativeGateway
       ? buildGatewayExtensionRelayUrl(gatewayHint)
       : new URL(`ws://127.0.0.1:${relayPort}/extension`);
-  if (!gateway && params.profile && relayUrl.pathname === GATEWAY_EXTENSION_RELAY_PATH) {
+  if (authVersion === 2 && nativeGateway && params.profile) {
     relayUrl.searchParams.set("profile", params.profile);
   }
   relayUrl.searchParams.set("gateway", gatewayHint);
   if (authVersion === 3) {
     let listener = nativeGateway
-      ? relayListenerAudience("gateway", nativeTarget?.port ?? resolveGatewayPort(params.cfg))
+      ? relayListenerAudience("gateway", gatewayPort)
       : relayListenerAudience("relay", relayPort);
     if (gateway) {
-      let rpc = params.gatewayRpc;
-      if (!rpc?.port && !rpc?.url) {
-        const local = await resolveAuthenticatedLocalGatewayTargetV1();
-        const selected = new URL(gatewayHint);
-        rpc = local
+      const rpc = rpcTarget
+        ? params.gatewayRpc
+        : local
           ? { port: String(local.port), expectUrl: local.url }
-          : selected.protocol === "ws:" && isLoopbackHost(selected.hostname)
-            ? { port: selected.port || "80" }
-            : { url: gatewayHint };
-      }
+          : relayUrl.protocol === "ws:"
+            ? { port: relayUrl.port || "80" }
+            : { url: gateway };
       const { callGatewayFromCli } = await import("openclaw/plugin-sdk/gateway-runtime");
       const running = gatewayListener.parse(
         await callGatewayFromCli(
@@ -173,7 +174,7 @@ export async function buildBrowserExtensionPairing(params: {
       relayUrl.searchParams.set("profile", name);
     }
     relayUrl.searchParams.set("listener", listener);
-    if (nativeGateway || relayUrl.pathname === "/extension") {
+    if (!gateway) {
       const owner = await readServingRelayStatus(relayPort, name ?? "default", token);
       const releasedOwner = owner && owner.v2Deadline === undefined;
       if (releasedOwner && !nativeGateway) {

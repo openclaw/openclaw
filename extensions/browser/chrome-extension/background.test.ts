@@ -53,57 +53,29 @@ afterEach(async () => {
 });
 
 describe("native extension bootstrap", () => {
-  it("pairs through the released native helper when it rejects the new request", async () => {
+  it("keeps the released pairing on v2 until the host upgrades", async () => {
+    const relayUrl = "ws://127.0.0.1:18797/extension";
+    let modern = false;
     const h = await loadBackground({
-      storedConfig: {},
+      storedConfig: { ...relayConfig("selected"), relayUrl, groupColor: "blue" },
       nativeMessage: async (request) =>
-        typeof request === "object" &&
-        request &&
-        Object.hasOwn(request, "op") &&
-        Reflect.get(request, "op") === "bootstrap" &&
-        !Object.hasOwn(request, "authVersion")
-          ? nativeSuccess(request)
+        modern
+          ? {
+              ...nativeSuccess(request),
+              pairingString: `${relayUrl}?listener=relay%3A18797#${TEST_RELAY_KEY}`,
+            }
           : { v: 1, ok: false, code: "invalid_request" },
     });
+    await h.authenticate(h.relaySockets[0]!);
+    modern = true;
+    h.alarmListener({ name: "openclaw-relay-watchdog" });
     await vi.waitFor(() =>
-      expect(h.storageValues).toMatchObject({ token: TEST_RELAY_KEY, authVersion: 2 }),
+      expect(h.relaySockets.at(-1)?.protocols).toEqual(["openclaw-extension-relay.v3"]),
     );
-  });
-  it("migrates a saved local address without making selected tabs public", async () => {
-    const relayUrl = "wss://localhost:18797/extension";
-    const h = await loadBackground({
-      storedConfig: { ...relayConfig("selected"), relayUrl, groupColor: "blue" },
-      nativeMessage: async (request) => ({
-        ...nativeSuccess(request),
-        pairingString: `ws://127.0.0.1:18789/browser/extension?profile=chrome&relayPort=18797&listener=gateway%3A18789#${TEST_RELAY_KEY}`,
-      }),
-    });
-    await vi.waitFor(() =>
-      expect(h.storageValues).toMatchObject({
-        relayUrl,
-        listener: "relay:18797",
-        authVersion: 3,
-        accessMode: "selected",
-        groupColor: "blue",
-      }),
-    );
-  });
-
-  it("keeps a different-port tunnel until the user supplies its destination pairing", async () => {
-    const relayUrl = "ws://127.0.0.1:17777/extension";
-    const h = await loadBackground({
-      storedConfig: { ...relayConfig("selected"), relayUrl, groupColor: "blue" },
-    });
-    expect(h.storageValues.authVersion).toBe(2);
-    expect(
-      await runtime(h, "pair", {
-        pairingString: `ws://127.0.0.1:18797/extension?listener=relay%3A18797#${TEST_RELAY_KEY}`,
-        accessMode: "all",
-      }),
-    ).toMatchObject({ ok: true });
+    await h.authenticate(h.relaySockets.at(-1)!);
     expect(h.storageValues).toMatchObject({
       relayUrl,
-      listener: "relay:18797",
+      token: TEST_RELAY_KEY,
       authVersion: 3,
       accessMode: "selected",
       groupColor: "blue",
@@ -287,26 +259,6 @@ describe("relay pairing and authentication", () => {
     expect(h.relaySockets).toHaveLength(0);
     expect(h.storageValues).not.toHaveProperty("relayUrl");
   });
-  it("reconnects after transport refusal without reporting a failed authentication proof", async () => {
-    vi.useFakeTimers();
-    const h = await loadBackground({
-      storedConfig: {
-        ...relayConfig("selected"),
-        authVersion: 3,
-        listener: "relay:18797",
-      },
-    });
-    h.relaySockets[0]!.close();
-    await expect(runtime(h, "getStatus")).resolves.toMatchObject({
-      state: "connecting",
-      hint: "OpenClaw is unavailable. Reconnecting automatically.",
-    });
-    await vi.advanceTimersByTimeAsync(1000);
-    await vi.waitFor(() => expect(h.relaySockets).toHaveLength(2));
-    await h.authenticate(h.relaySockets[1]!);
-    await expect(runtime(h, "getStatus")).resolves.toMatchObject({ state: "on" });
-  });
-
   it("cancels the opening deadline when the socket-close fallback ends the relay", async () => {
     const h = await loadBackground({ relayNegotiatedProtocol: "unsupported" });
     const socket = h.relaySockets[0]!;
@@ -318,10 +270,6 @@ describe("relay pairing and authentication", () => {
     socket.open();
     await vi.waitFor(() => expect(socket.close).toHaveBeenCalledTimes(2));
     expect(h.clearAlarm).toHaveBeenCalledOnce();
-    await expect(runtime(h, "getStatus")).resolves.toMatchObject({
-      state: "error",
-      hint: expect.stringContaining("couldn’t verify"),
-    });
   });
   it("revokes synchronously while an older manual pair is stalled", async () => {
     const h = await loadBackground({
@@ -392,18 +340,12 @@ describe("standalone relay wake-up", () => {
     ["automatic setup opt-out", "ws://127.0.0.1:18798/extension", true],
   ])("does not wake a daemon for %s", async (_label, relayUrl, nativeBootstrapDisabled) => {
     const h = await loadBackground({
-      storedConfig: {
-        relayUrl,
-        token: TEST_RELAY_KEY,
-        nativeBootstrapDisabled,
-        authVersion: 3,
-        listener: relayUrl.startsWith("wss:") ? "gateway:18789" : "relay:18798",
-      },
+      storedConfig: { relayUrl, token: TEST_RELAY_KEY, nativeBootstrapDisabled },
     });
     await vi.waitFor(() => expect(h.relaySockets).toHaveLength(1));
     h.relaySockets.at(-1)?.close();
     await vi.advanceTimersByTimeAsync(1000);
-    await vi.waitFor(() => expect(h.relaySockets).toHaveLength(2));
+    expect(h.relaySockets).toHaveLength(2);
     expectUnused(h.sendNativeMessage);
   });
 });
@@ -449,27 +391,6 @@ async function attach(h: Awaited<ReturnType<typeof ready>>, ...tabIds: number[])
 }
 
 describe("relay command authorization", () => {
-  it("keeps the retained v3 connection when a stale replacement is rejected", async () => {
-    const config = { ...relayConfig("selected"), authVersion: 3, listener: "relay:18797" };
-    const harness = await ready("selected", [45], { storedConfig: config });
-    const minimum = structuredClone(harness.storageValues.relayProtocolMinimumV1);
-    expect(
-      await runtime(harness, "pair", {
-        pairingString: `ws://127.0.0.1:18797/extension#${TEST_RELAY_KEY}`,
-        accessMode: "all",
-      }),
-    ).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("pairing is out of date"),
-    });
-    expect(harness.storageValues).toMatchObject(config);
-    expect(harness.storageValues.relayProtocolMinimumV1).toEqual(minimum);
-    expect(harness.socket.close).not.toHaveBeenCalled();
-    expect(harness.relaySockets).toHaveLength(1);
-    expect(harness.socket.protocols).toEqual(["openclaw-extension-relay.v3"]);
-    expect(await harness.request({ type: "ping" })).toMatchObject({ type: "pong" });
-    await expectAccess(harness, 45, false);
-  });
   it("closes the old selected relay before a replacement pairing widens access", async () => {
     const harness = await ready("selected", [45]);
     const oldSocket = harness.socket;

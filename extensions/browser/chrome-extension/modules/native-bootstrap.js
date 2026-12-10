@@ -211,9 +211,6 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
         pairing: nextPairing,
         accessMode: oldPairing?.accessMode ?? ACCESS_MODE_ALL,
         source: oldPairing ? "native-migration" : "native",
-        ...(oldPairing
-          ? { expectedPairing: { relayUrl: oldPairing.relayUrl, token: oldPairing.token } }
-          : {}),
         isCurrent,
       });
       if (!isCurrent()) {

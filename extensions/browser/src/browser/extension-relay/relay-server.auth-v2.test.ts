@@ -9,9 +9,7 @@ import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-config-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createExtensionRelayAuthClient } from "../../../chrome-extension/modules/relay-auth-v2.js";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
-import { browserRelayV2Deadline } from "./auth-release.js";
 import {
   createRelayProof,
   randomRelayNonce,
@@ -19,10 +17,7 @@ import {
   type BrowserRelayAuthChallenge,
 } from "./auth-v2-crypto.js";
 import {
-  BROWSER_RELAY_AUTH_CHALLENGE_PATH as CHALLENGE_PATH,
-  BROWSER_RELAY_AUTH_COMPLETE_PATH as COMPLETE_PATH,
   BROWSER_RELAY_CHALLENGE_TTL_MS as CHALLENGE_TTL_MS,
-  BROWSER_RELAY_EXTENSION_SUBPROTOCOL as EXTENSION_PROTOCOL,
   BrowserRelayAuthAuthority,
   getBrowserRelayAuthAuthority,
   invalidateBrowserRelayAuthAuthority,
@@ -30,7 +25,6 @@ import {
 } from "./auth-v2.js";
 import {
   authenticateExtension,
-  exchange,
   authenticateRelayHttp,
   maskedFrame,
   RawHttpConnection,
@@ -43,6 +37,9 @@ import {
 
 const KEY = "0123456789abcdef".repeat(4);
 const SOURCE = "127.0.0.1";
+const EXTENSION_PROTOCOL = "openclaw-extension-relay.v2";
+const CHALLENGE_PATH = "/_openclaw/relay/auth/v2/challenge";
+const COMPLETE_PATH = "/_openclaw/relay/auth/v2/complete";
 const hello = (tabs: unknown[] = [], userAgent = "test", browserVersion = "Chrome/test") => ({
   type: "hello",
   userAgent,
@@ -58,12 +55,12 @@ const tab = (title: string, tabId = 1, url = "https://example.test", active = tr
 });
 const authHello = (clientNonce = randomRelayNonce()) => ({
   type: "auth.hello",
-  v: 3,
+  v: 2,
   keyId: relayKeyIdFromHex(KEY),
   clientNonce,
 });
 const completion = (challenge: BrowserRelayAuthChallenge) => ({
-  v: 3,
+  v: 2,
   sessionId: challenge.sessionId,
   clientProof: createRelayProof(KEY, "client", challenge),
 });
@@ -71,11 +68,10 @@ const authResponse = (challenge: BrowserRelayAuthChallenge) => ({
   type: "auth.response",
   ...completion(challenge),
 });
-const httpHello = (port: number, clientNonce = randomRelayNonce()) => ({
-  v: 3,
+const httpHello = (clientNonce = randomRelayNonce()) => ({
+  v: 2,
   keyId: relayKeyIdFromHex(KEY),
   clientNonce,
-  audience: `relay:${port}`,
   role: "cdp",
   transport: "connection",
   method: "GET",
@@ -107,14 +103,14 @@ async function openExtensionSocket(
   protocols: string | string[],
 ): Promise<WebSocket> {
   const ws = new WebSocket(`ws://127.0.0.1:${handle.port}/extension`, protocols, {
-    origin: "chrome-extension://relay-auth-v3-test",
+    origin: "chrome-extension://relay-auth-v2-test",
   });
   ws.on("error", () => {});
   await once(ws, "open");
   return ws;
 }
 
-async function authenticateV3Extension(handle: ExtensionRelayHandle): Promise<WebSocket> {
+async function authenticateV2Extension(handle: ExtensionRelayHandle): Promise<WebSocket> {
   const ws = await openExtensionSocket(handle, EXTENSION_PROTOCOL);
   await authenticateExtension(ws, KEY);
   return ws;
@@ -141,6 +137,7 @@ function createWebSocketAuthHarness(
     ws: socket,
     authority,
     source: SOURCE,
+    authVersion: 2,
     audience: "relay:18797",
     resource: "/extension",
     prepareAuthenticated,
@@ -149,7 +146,7 @@ function createWebSocketAuthHarness(
   return { authority, close, issueChallenge, prepareAuthenticated, send, socket };
 }
 
-async function sendRawV3Frames(params: {
+async function sendRawV2Frames(params: {
   port: number;
   subsequentFrames?: Buffer[];
 }): Promise<string> {
@@ -168,7 +165,7 @@ async function sendRawV3Frames(params: {
       "Sec-WebSocket-Version: 13",
       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
       `Sec-WebSocket-Protocol: ${EXTENSION_PROTOCOL}`,
-      "Origin: chrome-extension://relay-auth-v3-test",
+      "Origin: chrome-extension://relay-auth-v2-test",
       "",
       "",
     ].join("\r\n"),
@@ -184,7 +181,7 @@ async function sendRawV3Frames(params: {
   return Buffer.concat(received).toString("utf8");
 }
 
-describe("extension relay WebSocket auth v3 frame boundary", () => {
+describe("extension relay WebSocket auth v2 frame boundary", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
   it.each([
@@ -252,7 +249,7 @@ describe("extension relay WebSocket auth v3 frame boundary", () => {
   });
 });
 
-describe("extension relay HTTP auth v3", { concurrent: false }, () => {
+describe("extension relay HTTP auth v2", { concurrent: false }, () => {
   let stateDir: string;
   let previousStateDir: string | undefined;
   let handle: ExtensionRelayHandle | null = null;
@@ -270,8 +267,12 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
   }
 
   beforeEach(async () => {
+    const build = vi
+      .spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt")
+      .mockReturnValue(new Date().toISOString());
+    onTestFinished(() => build.mockRestore());
     previousStateDir = process.env.OPENCLAW_STATE_DIR;
-    stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-relay-auth-v3-"));
+    stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-relay-auth-v2-"));
     process.env.OPENCLAW_STATE_DIR = stateDir;
     await fs.mkdir(path.join(stateDir, "credentials"), { recursive: true });
     await fs.writeFile(
@@ -294,49 +295,15 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     await fs.rm(stateDir, { recursive: true, force: true });
   });
 
-  it("bounds v2 to the 14 days starting at the build timestamp", () => {
-    using build = vi
-      .spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt")
-      .mockReturnValue("2030-01-01T00:00:00Z");
-    const deadline = Date.parse("2030-01-15T00:00:00Z");
-    expect(browserRelayV2Deadline(deadline - 1)).toBe(deadline);
-    expect(browserRelayV2Deadline(deadline)).toBe(0);
-    build.mockReturnValue(null);
-    expect(browserRelayV2Deadline(deadline)).toBe(0);
-  });
-
-  it("serves existing v2 extension and CDP sockets until the build deadline", async () => {
-    using built = vi.spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt");
-    built.mockReturnValue(new Date(Date.now() - 14 * 86_400_000 + 2_000).toISOString());
+  it("serves the released CDP client and its v3 upgrade on the same host", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
-    const relayUrl = `ws://127.0.0.1:${handle.port}/extension`;
-    const open = () =>
-      new WebSocket(relayUrl, "openclaw-extension-relay.v2", {
-        origin: "chrome-extension://relay-grace-test",
-      });
-    const ext = open();
-    onTestFinished(() => ext.terminate());
-    await once(ext, "open");
-    const client = await createExtensionRelayAuthClient({ token: KEY, relayUrl });
-    const reply = await client.acceptChallenge(await exchange(ext, client.start()));
-    await client.acceptOk(await exchange(ext, reply));
-    sendJson(ext, hello());
-    await expect.poll(() => handle?.bridge.extensionConnected).toBe(true);
-    const http = await connect();
-    const request = await authenticateRelayHttp(http, KEY, "cdp", 2);
-    expect(await request("/json/version")).toMatchObject({ Browser: "Chrome/test" });
-    expect((await http.upgrade("/cdp")).status).toBe(101);
-    await once(ext, "close", { signal: AbortSignal.timeout(5_000) });
-    await expect.poll(() => http.socket.destroyed).toBe(true);
-    await expect(once(open(), "open")).rejects.toThrow("426");
-  });
-  it("requires the listener’s own audience for CDP discovery", async () => {
-    handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
-    const client = await connect();
-    const otherPort = handle.port === 18797 ? 18798 : 18797;
-    expect(
-      (await client.request("POST", CHALLENGE_PATH, JSON.stringify(httpHello(otherPort)))).status,
-    ).toBe(400);
+    attachTestExtension(handle);
+    for (const version of [2, 3] as const) {
+      const connection = await connect();
+      const request = await authenticateRelayHttp(connection, KEY, "cdp", version);
+      expect(await request("/json/version")).toMatchObject({ Browser: "Chrome/test" });
+      expect((await connection.upgrade("/cdp")).status).toBe(101);
+    }
   });
 
   it("does not keep a one-shot process alive while it listens", async () => {
@@ -370,7 +337,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     attachTestExtension(handle);
     const connection = await connect();
-    await authenticateRelayHttp(connection, KEY, "cdp");
+    await authenticateRelayHttp(connection, KEY, "cdp", 2);
     const version = await connection.request("GET", "/json/version");
     expect(version.status).toBe(200);
     expect(JSON.parse(version.body).webSocketDebuggerUrl).toBe(`ws://127.0.0.1:${handle.port}/cdp`);
@@ -390,7 +357,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
       attachTestExtension(handle);
       const connection = await connect();
       if (auth === "v2") {
-        await authenticateRelayHttp(connection, KEY, "cdp");
+        await authenticateRelayHttp(connection, KEY, "cdp", 2);
         expect((await connection.request("GET", "/json/version")).status).toBe(200);
       }
       expect(
@@ -428,7 +395,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
       const denied = await connect();
       expect((await denied.upgrade("/cdp", { Authorization: `Bearer ${KEY}` })).status).toBe(401);
       const allowed = await connect();
-      await authenticateRelayHttp(allowed, nextKey, "cdp");
+      await authenticateRelayHttp(allowed, nextKey, "cdp", 2);
       expect((await allowed.request("GET", "/json/version")).status).toBe(200);
       expect((await allowed.upgrade("/cdp")).status).toBe(101);
     },
@@ -438,7 +405,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     const issueChallenge = vi.spyOn(getBrowserRelayAuthAuthority(KEY), "issueChallenge");
     // Client frames must be masked. This fails inside ws, before the auth parser.
-    const response = await sendRawV3Frames({
+    const response = await sendRawV2Frames({
       port: handle.port,
       subsequentFrames: [Buffer.from([0x81, 0x00])],
     });
@@ -471,7 +438,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
       );
     }
     expect(Buffer.concat(fragments).byteLength).toBe(17_470);
-    const response = await sendRawV3Frames({ port: handle.port, subsequentFrames: fragments });
+    const response = await sendRawV2Frames({ port: handle.port, subsequentFrames: fragments });
 
     expect(response).not.toContain("auth.challenge");
     expect(response).not.toContain("auth.ok");
@@ -479,9 +446,9 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     expect(handle.bridge.extensionConnected).toBe(false);
   });
 
-  it("keeps the 64 MiB application receiver after v3 authentication", async () => {
+  it("keeps the 64 MiB application receiver after v2 authentication", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
-    const socket = await authenticateV3Extension(handle);
+    const socket = await authenticateV2Extension(handle);
     sendJson(
       socket,
       hello([
@@ -501,7 +468,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
       token: KEY,
       allowLegacyAuth: false,
     });
-    const extension = await authenticateV3Extension(handle);
+    const extension = await authenticateV2Extension(handle);
     let client: WebSocket | undefined;
     let versionConnection: RawHttpConnection | undefined;
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -602,7 +569,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     sendJson(active, hello([]));
     await vi.waitFor(() => expect(handle?.bridge.extensionConnected).toBe(true));
 
-    // Alias equivalence is covered at the authority boundary in auth-v3.test.ts.
+    // Alias equivalence is covered at the authority boundary in auth-v2.test.ts.
     // Real sockets use the configured loopback address on every platform.
     const attacker = await Promise.all(
       Array.from({ length: 32 }, () => openExtensionSocket(handle!, EXTENSION_PROTOCOL)),
@@ -611,7 +578,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     expect(handle.bridge.extensionConnected).toBe(true);
 
     const overflow = new WebSocket(`ws://127.0.0.1:${handle.port}/extension`, EXTENSION_PROTOCOL, {
-      origin: "chrome-extension://relay-auth-v3-test",
+      origin: "chrome-extension://relay-auth-v2-test",
     });
     overflow.on("error", () => {});
     const overflowClosed = once(overflow, "close");
@@ -624,7 +591,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     const released = once(attacker[0]!, "close");
     attacker[0]!.close();
     await released;
-    const promoted = await authenticateV3Extension(handle);
+    const promoted = await authenticateV2Extension(handle);
     sendJson(promoted, hello([], "test-v2", "Chrome/test-v2"));
     await vi.waitFor(() => expect(handle?.bridge.extensionConnected).toBe(true));
 
@@ -641,7 +608,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
       handle = await startExtensionRelayServer({ port: 0, token: KEY });
       const first = await connect();
       const second = await connect();
-      const body = JSON.stringify(httpHello(handle.port));
+      const body = JSON.stringify(httpHello());
       const response = await first.request("POST", CHALLENGE_PATH, body);
       expect(response.status).toBe(200);
       if (replay === "replayed client nonce") {
@@ -659,7 +626,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     attachTestExtension(handle);
     const connection = await connect();
-    await authenticateRelayHttp(connection, KEY, "json-list");
+    await authenticateRelayHttp(connection, KEY, "json-list", 2);
     const list = await connection.request("GET", "/json/list");
     expect(list.status).toBe(200);
     expect(JSON.parse(list.body)).toEqual([]);

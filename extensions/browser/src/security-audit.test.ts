@@ -20,7 +20,7 @@ it.each([true, false])("reports legacy relay authentication only when enabled=%s
   if (enabled) {
     expect(result).toMatchObject({
       severity: "warn",
-      remediation: expect.stringMatching(/Browser Relay Authentication v3.*allowLegacyAuth=false/u),
+      remediation: expect.stringContaining("allowLegacyAuth=false"),
     });
   } else {
     expect(result).toBeUndefined();

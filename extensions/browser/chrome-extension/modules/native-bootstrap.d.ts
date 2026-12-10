@@ -21,7 +21,6 @@ export function createNativeBootstrapController(params: {
     pairing: import("./relay-core.js").BrowserRelayPairing;
     accessMode: "all" | "selected";
     source: "native" | "native-migration";
-    expectedPairing?: { relayUrl: string; token: string };
     isCurrent(): boolean;
   }): Promise<{ ok?: boolean; existing?: boolean } | undefined>;
 }): {

@@ -40,7 +40,7 @@ it.each(["port", "profile", "owner", "key"] as const)(
       authority.registerPendingConnection(ws, () => ws.terminate(), "127.0.0.1");
       ws.on("message", (raw) => {
         observed.push(rawDataToString(raw));
-        const hello = parseRelayAuthHello(parseStrictJsonObject(rawDataToString(raw)));
+        const hello = parseRelayAuthHello(parseStrictJsonObject(rawDataToString(raw)), 3);
         if (!hello) {
           throw new Error("Expected auth hello only");
         }

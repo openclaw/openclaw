@@ -42,7 +42,6 @@ export function createPopupMessageHandler({
     pairingString,
     accessMode,
     source = "manual",
-    expectedPairing,
     isCurrent = () => true,
   }) {
     const generation = pairingGeneration;
@@ -62,8 +61,8 @@ export function createPopupMessageHandler({
         (source === "native" && currentPairing.relayUrl) ||
         (source === "native-migration" &&
           (currentPairing.authVersion !== 2 ||
-            currentPairing.relayUrl !== expectedPairing?.relayUrl ||
-            currentPairing.token !== expectedPairing?.token))
+            currentPairing.relayUrl !== parsed.relayUrl ||
+            currentPairing.token !== parsed.token))
       ) {
         return { ok: false, existing: true };
       }

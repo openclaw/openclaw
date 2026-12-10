@@ -190,8 +190,8 @@ it.each(["current", "re-enabled"])(
     expect(port.postMessage).toHaveBeenCalledWith({
       v: 1,
       op: "bootstrap",
-      nonce: "ABEiM0RVZneImaq7zN3u_w",
       authVersion: 3,
+      nonce: "ABEiM0RVZneImaq7zN3u_w",
     });
     await vi.advanceTimersByTimeAsync(29_999);
     expect(local.values).toEqual({});
@@ -239,21 +239,4 @@ describe("requestRelayEnsure", () => {
     ensureChromeApi("disconnect");
     await expect(requestRelayEnsure(20123)).rejects.toThrow("Native messaging host disconnected.");
   });
-});
-
-it("keeps a saved remote v2 pairing independent of the native host", async () => {
-  const connectNative = vi.fn();
-  vi.stubGlobal("chrome", { storage: { local: storageArea() }, runtime: { connectNative } });
-  const controller = createNativeBootstrapController({
-    getPairing: async () => ({
-      relayUrl: "wss://remote.example/browser/extension",
-      token: "a".repeat(64),
-      authVersion: 2,
-    }),
-    applyPairing: vi.fn(),
-  });
-  await expect(controller.attempt({ refreshExisting: true })).resolves.toEqual({
-    status: "existing",
-  });
-  expect(connectNative).not.toHaveBeenCalled();
 });

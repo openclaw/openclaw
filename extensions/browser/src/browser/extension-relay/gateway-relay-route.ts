@@ -18,10 +18,8 @@ import {
 import { describeBrowserControlUnavailable } from "../../plugin-enabled.js";
 import { resolveFirstExtensionProfileName, resolveProfile } from "../config.js";
 import { getProfileLifecycle } from "../server-context.lifecycle.js";
-import { admitBrowserRelayV2 } from "./auth-release.js";
-import { trackAuthenticatedRelaySocket } from "./auth-v2-websocket.js";
+import { admitRelayProtocol, trackAuthenticatedRelaySocket } from "./auth-v2-websocket.js";
 import {
-  BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
   getBrowserRelayAuthAuthority,
   invalidateBrowserRelayAuthAuthority,
   parseExtensionRelayResource,
@@ -137,14 +135,8 @@ export async function handleGatewayExtensionUpgrade(
   }
 
   const protocols = requestProtocols(req);
-  const isV2 = protocols.length === 1 && protocols[0] === "openclaw-extension-relay.v2";
-  if (
-    protocols.includes("openclaw-extension-relay.v2") &&
-    (!isV2 || !admitBrowserRelayV2(socket, () => socket.destroy()))
-  ) {
-    rejectWebSocketUpgrade(socket, { status: 426 });
-    return true;
-  }
+  const version = admitRelayProtocol(protocols, socket);
+  if (version === "rejected") return true;
   // Gateway records trusted-proxy attribution before plugin dispatch; direct harnesses
   // outside the Gateway fall back to the raw peer.
   const source = resolveRequestClientIp(req) ?? "unknown";
@@ -154,17 +146,17 @@ export async function handleGatewayExtensionUpgrade(
     rejectWebSocketUpgrade(socket, { status: 401 });
     return true;
   }
-  const isV3 = protocols.length === 1 && protocols[0] === BROWSER_RELAY_EXTENSION_SUBPROTOCOL;
   const assertAuthenticated = () => {
     if (
       readExtensionRelayToken() !== token ||
-      (!isV3 && !isV2 && getRuntimeConfig().browser?.extensionRelay?.allowLegacyAuth === false)
+      (version === "legacy" &&
+        getRuntimeConfig().browser?.extensionRelay?.allowLegacyAuth === false)
     ) {
       throw new Error("browser relay authentication changed");
     }
   };
 
-  if (isV3 || isV2) {
+  if (version !== "legacy") {
     const port = req.socket.localPort;
     if (!port) {
       rejectWebSocketUpgrade(socket, { status: 503 });
@@ -182,7 +174,7 @@ export async function handleGatewayExtensionUpgrade(
             ws,
             authority,
             source,
-            authVersion: isV2 ? 2 : 3,
+            authVersion: version,
             audience: relayListenerAudience("gateway", port),
             resource,
             removePreAuthGuard,
@@ -203,11 +195,6 @@ export async function handleGatewayExtensionUpgrade(
     ) {
       rejectWebSocketUpgrade(socket, { status: 400 });
     }
-    return true;
-  }
-
-  if (protocols.includes(BROWSER_RELAY_EXTENSION_SUBPROTOCOL)) {
-    rejectWebSocketUpgrade(socket, { status: 400 });
     return true;
   }
 

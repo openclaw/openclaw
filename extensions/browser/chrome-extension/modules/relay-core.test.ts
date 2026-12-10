@@ -99,19 +99,6 @@ describe("persisted pairing storage", () => {
     });
   });
 
-  it("remembers an upgraded pairing across disconnect, host aliases and key rotation", async () => {
-    const { store } = pairingStore();
-    await store.save({ ...localPairing, listener: "relay:18797" }, "blue", "selected");
-    await store.clear();
-    const resumed = createPairingConfigStore();
-    await expect(
-      resumed.save({ ...localPairing, relayUrl: "ws://localhost:18797/extension" }, "blue"),
-    ).rejects.toThrow("pairing is out of date");
-    await expect(resumed.save({ ...localPairing, token: "b".repeat(64) }, "blue")).rejects.toThrow(
-      "pairing is out of date",
-    );
-  });
-
   it("defaults a newly saved pairing to all tabs", async () => {
     const { store, stored } = pairingStore();
     await store.save(localPairing, "orange");

@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-config-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const resolveRequestClientIpMock = vi.fn();
@@ -116,8 +117,8 @@ function relayReq(token = TOKEN, headers: Record<string, string> = {}): Incoming
   });
 }
 
-function v3Req(url = RELAY_PATH): IncomingMessage {
-  return req(url, { "sec-websocket-protocol": "openclaw-extension-relay.v3" });
+function v2Req(url = RELAY_PATH): IncomingMessage {
+  return req(url, { "sec-websocket-protocol": "openclaw-extension-relay.v2" });
 }
 
 function stateWithExtensionProfile() {
@@ -132,6 +133,9 @@ function stateWithExtensionProfile() {
 }
 
 beforeEach(() => {
+  vi.spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt").mockReturnValue(
+    new Date().toISOString(),
+  );
   configState.allowLegacyAuth = true;
   resolveRequestClientIpMock.mockReturnValue(undefined);
   readExtensionRelayTokenMock.mockReturnValue(TOKEN);
@@ -196,7 +200,7 @@ describe("handleGatewayExtensionUpgrade", () => {
     expect(ensureExtensionRelayForProfileMock).not.toHaveBeenCalled();
   });
 
-  it("does not lazy-start or attach v3 before the in-band client proof succeeds", async () => {
+  it("does not lazy-start or attach v2 before the in-band client proof succeeds", async () => {
     resolveRequestClientIpMock.mockReturnValue("203.0.113.20");
     getBrowserControlStateMock.mockReturnValue(null);
     startBrowserControlServiceFromConfigMock.mockResolvedValue(stateWithExtensionProfile());
@@ -204,7 +208,7 @@ describe("handleGatewayExtensionUpgrade", () => {
     ensureExtensionRelayForProfileMock.mockResolvedValue({ bridge });
     await mockSuccessfulUpgrade();
 
-    const { handled } = await upgrade(v3Req());
+    const { handled } = await upgrade(v2Req());
     expect(handled).toBe(true);
     expect(authenticateExtensionWebSocketMock).toHaveBeenCalledOnce();
     expect(startBrowserControlServiceFromConfigMock).not.toHaveBeenCalled();
@@ -216,11 +220,7 @@ describe("handleGatewayExtensionUpgrade", () => {
       resource: string;
       source: string;
     };
-    expect(authParams).toMatchObject({
-      audience: "gateway:18789",
-      resource: "/browser/extension",
-      source: "203.0.113.20",
-    });
+    expect(authParams).toMatchObject({ resource: "/browser/extension", source: "203.0.113.20" });
     const attach = await authParams.prepareAuthenticated();
     expect(startBrowserControlServiceFromConfigMock).toHaveBeenCalledOnce();
     expect(ensureExtensionRelayForProfileMock).toHaveBeenCalledOnce();
@@ -236,7 +236,7 @@ describe("handleGatewayExtensionUpgrade", () => {
   });
 
   it("rejects oversized direct-Gateway upgrade-head data before ws auth or lazy startup", async () => {
-    const result = await upgrade(v3Req(), maskedFrame(Buffer.alloc(18 * 1024, 0x20)));
+    const result = await upgrade(v2Req(), maskedFrame(Buffer.alloc(18 * 1024, 0x20)));
     const { response } = result;
     expect(result).toMatchObject({ handled: true, destroyed: true });
     expect(response.startsWith("HTTP/1.1 400 Bad Request\r\n")).toBe(true);
@@ -248,30 +248,22 @@ describe("handleGatewayExtensionUpgrade", () => {
     expect(attachExtensionWebSocketMock.mock.calls.length).toBe(0);
   });
 
-  it("binds v3 to the actual listener and exact profile resource and refuses downgrade", async () => {
+  it("binds v2 to the exact profile resource and refuses mixed-protocol downgrade", async () => {
     await mockSuccessfulUpgrade();
-    await upgrade(v3Req("/browser/extension?profile=chrome"));
+    await upgrade(v2Req("/browser/extension?profile=chrome"));
     expect(authenticateExtensionWebSocketMock.mock.calls[0]?.[0]).toMatchObject({
-      audience: "gateway:18789",
       resource: "/browser/extension?profile=chrome",
     });
 
-    const duplicate = await upgrade(v3Req("/browser/extension?profile=chrome&profile=other"));
+    const duplicate = await upgrade(v2Req("/browser/extension?profile=chrome&profile=other"));
     expect(duplicate.response).toContain("400");
 
     const mixed = await upgrade(
       req("/browser/extension", {
-        "sec-websocket-protocol": `openclaw-extension-relay.v3, openclaw-extension-relay, openclaw-extension-token.${TOKEN}`,
+        "sec-websocket-protocol": `openclaw-extension-relay.v2, openclaw-extension-relay, openclaw-extension-token.${TOKEN}`,
       }),
     );
-    expect(mixed.response).toContain("400");
-    const retired = await upgrade(
-      req(RELAY_PATH, {
-        "sec-websocket-protocol": "openclaw-extension-relay.v2",
-        host: "127.0.0.1:19001",
-      }),
-    );
-    expect(retired.response).toContain("426");
+    expect(mixed.response).toContain("426");
   });
 
   it("accepts legacy only while the explicit migration gate is enabled", async () => {

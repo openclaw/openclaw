@@ -23,20 +23,18 @@ import { firstHeader } from "../http-auth.js";
 import { admitBrowserRelayV2, browserRelayMinimumAuthVersion } from "./auth-release.js";
 import { randomRelayId } from "./auth-v2-crypto.js";
 import {
+  admitRelayProtocol,
   authenticateExtensionWebSocket,
   closeRotatedRelaySocket,
   trackAuthenticatedRelaySocket,
 } from "./auth-v2-websocket.js";
 import {
-  BROWSER_RELAY_AUTH_CHALLENGE_PATH,
-  BROWSER_RELAY_AUTH_COMPLETE_PATH,
   BROWSER_RELAY_CHALLENGE_TTL_MS,
-  BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
   getBrowserRelayAuthAuthority,
   invalidateBrowserRelayAuthAuthority,
   parseExtensionRelayResource,
-  parseRelayHttpChallengeRequest,
-  parseRelayHttpCompleteRequest,
+  isRelayHttpChallengeRequest,
+  isRelayHttpCompleteRequest,
   type BrowserRelayAuthAuthority,
 } from "./auth-v2.js";
 import { RELAY_OWNER_PATH, relayOwnerResource } from "./owner-protocol.js";
@@ -298,8 +296,9 @@ export async function startExtensionRelayServer(params: {
       const authority = currentAuthority();
 
       const authVersion = path.startsWith("/_openclaw/relay/auth/v2/") ? 2 : 3;
-      const challengePath = BROWSER_RELAY_AUTH_CHALLENGE_PATH.replace("/v3/", `/v${authVersion}/`);
-      const completePath = BROWSER_RELAY_AUTH_COMPLETE_PATH.replace("/v3/", `/v${authVersion}/`);
+      const authPath = `/_openclaw/relay/auth/v${authVersion}`;
+      const challengePath = `${authPath}/challenge`;
+      const completePath = `${authPath}/complete`;
       if (
         authVersion === 2 &&
         (path === challengePath
@@ -327,13 +326,10 @@ export async function startExtensionRelayServer(params: {
         }
         const respond = beginAuthResponse(socket, res);
         const raw = await readAuthBody(req);
-        const request =
-          raw === null
-            ? null
-            : parseRelayHttpChallengeRequest(parseStrictJsonObject(raw), authVersion);
+        const request = raw === null ? null : parseStrictJsonObject(raw);
         const audience = relayListenerAudience("relay", resolvedPort());
         if (
-          !request ||
+          !isRelayHttpChallengeRequest(request, authVersion) ||
           request.keyId !== authority.keyId ||
           (authVersion === 3 && request.audience !== audience)
         ) {
@@ -383,11 +379,8 @@ export async function startExtensionRelayServer(params: {
         }
         const respond = beginAuthResponse(socket, res);
         const raw = await readAuthBody(req);
-        const request =
-          raw === null
-            ? null
-            : parseRelayHttpCompleteRequest(parseStrictJsonObject(raw), authVersion);
-        const completed = request
+        const request = raw === null ? null : parseStrictJsonObject(raw);
+        const completed = isRelayHttpCompleteRequest(request, authVersion)
           ? existingState.authority.completeChallenge(socket, {
               type: "auth.response",
               ...request,
@@ -491,19 +484,14 @@ export async function startExtensionRelayServer(params: {
         : null;
       const authority = currentAuthority();
       const protocols = requestProtocols(req);
-      const v2Owner = protocols.length === 1 && protocols[0] === "openclaw-extension-relay.v2";
-      if (v2Owner && !admitBrowserRelayV2(socket, () => socket.destroy())) {
-        rejectWebSocketUpgrade(socket, { status: 426 });
-        return;
-      }
+      const version = protocols.length === 1 ? admitRelayProtocol(protocols, socket) : "legacy";
+      if (version === "rejected") return;
       if (
         !resource ||
         req.url !== resource ||
         !authority ||
         readExtensionRelayToken() !== params.token ||
-        retired ||
-        protocols.length !== 1 ||
-        (!v2Owner && protocols[0] !== BROWSER_RELAY_EXTENSION_SUBPROTOCOL)
+        version === "legacy"
       ) {
         rejectWebSocketUpgrade(socket, { status: 403 });
         return;
@@ -519,7 +507,7 @@ export async function startExtensionRelayServer(params: {
             authority,
             source,
             audience: relayListenerAudience("relay", resolvedPort()),
-            authVersion: v2Owner ? 2 : 3,
+            authVersion: version,
             resource: `${resource}&owner=${owner}`,
             binding: { role: "cdp", flow: "owner" },
             removePreAuthGuard,
@@ -551,20 +539,10 @@ export async function startExtensionRelayServer(params: {
         return;
       }
       const protocols = requestProtocols(req);
-      const isV2 = protocols.length === 1 && protocols[0] === "openclaw-extension-relay.v2";
-      if (
-        protocols.includes("openclaw-extension-relay.v2") &&
-        (!isV2 || !admitBrowserRelayV2(socket, () => socket.destroy()))
-      ) {
-        rejectWebSocketUpgrade(socket, { status: 426 });
-        return;
-      }
+      const version = admitRelayProtocol(protocols, socket);
+      if (version === "rejected") return;
       const resource = parseExtensionRelayResource(req.url ?? "/", "/extension");
-      if (
-        protocols.length === 1 &&
-        (protocols[0] === BROWSER_RELAY_EXTENSION_SUBPROTOCOL || isV2) &&
-        resource
-      ) {
+      if (version !== "legacy" && resource) {
         const authority = currentAuthority();
         if (!authority) {
           rejectWebSocketUpgrade(socket, { status: 401 });
@@ -581,7 +559,7 @@ export async function startExtensionRelayServer(params: {
                 ws,
                 authority,
                 source,
-                authVersion: isV2 ? 2 : 3,
+                authVersion: version,
                 audience: relayListenerAudience("relay", resolvedPort()),
                 resource,
                 removePreAuthGuard,
@@ -597,7 +575,7 @@ export async function startExtensionRelayServer(params: {
         }
         return;
       }
-      if (protocols.includes(BROWSER_RELAY_EXTENSION_SUBPROTOCOL)) {
+      if (version === 3) {
         rejectWebSocketUpgrade(socket, { status: 400 });
         return;
       }

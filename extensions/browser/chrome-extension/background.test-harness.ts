@@ -512,23 +512,23 @@ export async function loadBackground({
         serverNonce: AUTH_SERVER_NONCE,
         issuedAtMs,
         expiresAtMs: issuedAtMs + 10_000,
-        audience: relayListenerAudience(
-          extensionRelayListenerKind(new URL(socket.url)),
-          Number(new URL(socket.url).port || 443),
-        ),
+        ...(hello.v === 3 && {
+          audience: relayListenerAudience(
+            extensionRelayListenerKind(new URL(socket.url)),
+            Number(new URL(socket.url).port || 443),
+          ),
+        }),
         role: "extension",
         transport: "websocket",
         method: "GET",
         resource: new URL(socket.url).pathname + new URL(socket.url).search,
         flow: "extension",
       };
-      const { audience: _audience, ...v2Fields } = fields;
-      const wireFields = hello.v === 3 ? fields : v2Fields;
       socket.receive({
         type: "auth.challenge",
         v: hello.v,
-        ...wireFields,
-        serverProof: await computeRelayAuthProof(String(storageValues.token), "server", wireFields),
+        ...fields,
+        serverProof: await computeRelayAuthProof(String(storageValues.token), "server", fields),
       });
       await waitForBackgroundState(() => {
         expect(
@@ -549,7 +549,7 @@ export async function loadBackground({
         acceptProof: await computeRelayAuthProof(
           String(storageValues.token),
           "accept",
-          wireFields,
+          fields,
           response.clientProof,
         ),
       });

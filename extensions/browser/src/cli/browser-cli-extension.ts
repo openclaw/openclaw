@@ -33,9 +33,9 @@ import {
 } from "../browser/extension-setup.js";
 import { runBrowserCliCommand, type BrowserParentOpts } from "./browser-cli-shared.js";
 
-function requestedRelayAuthVersion(value: unknown): 2 | 3 {
+function requestedRelayAuthVersion(value: unknown, minimum?: 2 | 3): 2 | 3 {
   if (value === undefined) {
-    return browserRelayMinimumAuthVersion();
+    return minimum ?? browserRelayMinimumAuthVersion();
   }
   if (value === "2" || value === "3") {
     return value === "3" ? 3 : 2;
@@ -53,11 +53,11 @@ async function buildCdpEndpoint(
   const token = await ensureExtensionRelayToken();
   const owner = await readServingRelayStatus(relayPort, name ?? "default", token);
   const minimumAuthVersion = owner?.v2Deadline === 0 ? 3 : browserRelayMinimumAuthVersion();
-  const requestedVersion =
-    requested === undefined ? minimumAuthVersion : requestedRelayAuthVersion(requested);
+  const requestedVersion = requestedRelayAuthVersion(requested, minimumAuthVersion);
   const servingV2 = requestedVersion === 3 && owner !== null && owner.v2Deadline === undefined;
   const authVersion = servingV2 ? 2 : requestedVersion;
   const browserUrl = `http://127.0.0.1:${relayPort}`;
+  const authUrl = `${browserUrl}/_openclaw/relay/auth/v${authVersion}`;
   if (legacyBearer && !resolved.extensionRelay.allowLegacyAuth) {
     throw new Error(
       "Legacy browser relay auth is disabled; remove --legacy-bearer and use Browser Relay Authentication v3.",
@@ -83,8 +83,8 @@ async function buildCdpEndpoint(
       version: authVersion,
       keyId: relayKeyIdFromHex(token),
       ...(authVersion === 3 && { audience: relayListenerAudience("relay", relayPort) }),
-      challengeUrl: `${browserUrl}/_openclaw/relay/auth/v${authVersion}/challenge`,
-      completeUrl: `${browserUrl}/_openclaw/relay/auth/v${authVersion}/complete`,
+      challengeUrl: `${authUrl}/challenge`,
+      completeUrl: `${authUrl}/complete`,
       role: "cdp",
       transport: "connection",
       method: "SEQUENCE",

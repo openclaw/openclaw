@@ -1,10 +1,17 @@
+import type { Duplex } from "node:stream";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
-import type { RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import {
+  rejectWebSocketUpgrade,
+  type RawData,
+  type WebSocket,
+} from "openclaw/plugin-sdk/websocket-runtime";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
+import { admitBrowserRelayV2 } from "./auth-release.js";
 import type { BrowserRelayProofFields } from "./auth-v2-crypto.js";
 import {
   BROWSER_RELAY_CHALLENGE_TTL_MS,
+  BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
   parseRelayAuthHello,
   parseRelayAuthResponse,
   type BrowserRelayAuthAuthority,
@@ -14,6 +21,22 @@ import {
   MAX_WEBSOCKET_AUTH_MESSAGE_BYTES,
 } from "./preauth-websocket-guard.js";
 const log = createSubsystemLogger("browser").child("extension-relay");
+
+export function admitRelayProtocol(protocols: string[], socket: Duplex) {
+  const version = protocols.includes("openclaw-extension-relay.v2")
+    ? 2
+    : protocols.includes(BROWSER_RELAY_EXTENSION_SUBPROTOCOL)
+      ? 3
+      : undefined;
+  if (!version) return "legacy";
+  if (
+    protocols.length === 1 &&
+    (version === 3 || admitBrowserRelayV2(socket, () => socket.destroy()))
+  )
+    return version;
+  rejectWebSocketUpgrade(socket, { status: version === 2 ? 426 : 400 });
+  return "rejected";
+}
 
 export function closeRotatedRelaySocket(ws: WebSocket): void {
   ws.close(4003, "browser relay key rotated");
@@ -37,7 +60,7 @@ export function authenticateExtensionWebSocket(params: {
   ws: WebSocket;
   authority: BrowserRelayAuthAuthority;
   source: string;
-  authVersion?: 2 | 3;
+  authVersion: 2 | 3;
   audience: NonNullable<BrowserRelayProofFields["audience"]>;
   resource: string;
   binding?: Pick<BrowserRelayProofFields, "role" | "flow">;

@@ -304,19 +304,16 @@ describe("BrowserRelayAuthAuthority", () => {
 
 describe("browser relay auth v2 wire validation", () => {
   it("accepts only exact hello and response shapes", () => {
-    expect(parseRelayAuthHello(hello(), 2)).toEqual(hello());
-    expect(parseRelayAuthHello({ ...hello(), extra: true }, 2)).toBeNull();
-    expect(parseRelayAuthHello({ ...hello(), v: 1 }, 2)).toBeNull();
+    expect(parseRelayAuthHello(hello())).toEqual(hello());
+    expect(parseRelayAuthHello({ ...hello(), extra: true })).toBeNull();
+    expect(parseRelayAuthHello({ ...hello(), v: 1 })).toBeNull();
     expect(
-      parseRelayAuthResponse(
-        {
-          type: "auth.response",
-          v: 2,
-          sessionId: "EREREREREREREREREREREQ",
-          clientProof: "A".repeat(43),
-        },
-        2,
-      ),
+      parseRelayAuthResponse({
+        type: "auth.response",
+        v: 2,
+        sessionId: "EREREREREREREREREREREQ",
+        clientProof: "A".repeat(43),
+      }),
     ).not.toBeNull();
   });
 

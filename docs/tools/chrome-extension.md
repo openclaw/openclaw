@@ -314,9 +314,8 @@ update replaces or removes the installation it was started from. Attached CDP
 clients must reconnect. The extension's reconnect starts a daemon from the
 current installation, usually within a minute.
 
-The standalone daemon defaults to **v3 authentication**. The migration build
-also accepts v2 for 14 days from build time, independently of the Gateway
-relay's legacy default. Only an explicit
+The standalone daemon uses **Browser Relay Authentication v3** with the
+[v2 upgrade window](#relay-authentication-migration). Only an explicit
 [`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser)
 enables legacy authentication.
 An unset value, `false`, or a config-read failure never enables it. Prefer v3
@@ -554,12 +553,9 @@ finish, run `mcporter daemon stop`, then retry the refused call.
 
 ## External CDP clients
 
-The relay supports Browser Relay Authentication v3 clients. During the migration
-release, existing v2 clients also work, independently of `allowLegacyAuth`.
-During that period, `openclaw browser extension cdp --json` returns the
-published v2 discovery format. Capable clients request
-`openclaw browser extension cdp --json --auth-version 3` for schema-1 host and
-listener metadata. When a relay is running, discovery checks which version it serves. For a separately installed v2 daemon, the versioned response reports `servingAuthVersion: 2` and the existing v2 endpoint. After the deadline, the host requires v3.
+During the upgrade window, `openclaw browser extension cdp --json` keeps the released v2 format.
+Clients request listener-bound metadata with `--auth-version 3`. If a separately installed v2
+daemon serves the port, the CLI reports `servingAuthVersion: 2` with its existing endpoint.
 OpenClaw and an external client can stay connected together. When a client
 enables Runtime, the extension checks current tab access before the relay
 replays existing execution contexts to that new subscriber. This does not

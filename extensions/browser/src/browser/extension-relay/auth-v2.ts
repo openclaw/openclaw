@@ -17,8 +17,6 @@ import {
 } from "./auth-v2-crypto.js";
 
 export const BROWSER_RELAY_EXTENSION_SUBPROTOCOL = "openclaw-extension-relay.v3";
-export const BROWSER_RELAY_AUTH_CHALLENGE_PATH = "/_openclaw/relay/auth/v3/challenge";
-export const BROWSER_RELAY_AUTH_COMPLETE_PATH = "/_openclaw/relay/auth/v3/complete";
 export const BROWSER_RELAY_CHALLENGE_TTL_MS = 10_000;
 
 const MAX_PENDING_AUTH_CONNECTIONS = 128;
@@ -83,17 +81,19 @@ type ChallengeState = {
   fields: BrowserRelayProofFields;
 };
 
+function isRelayKeyId(value: unknown): value is string {
+  return typeof value === "string" && value.length === 22 && isBase64UrlText(value);
+}
+
 export function parseRelayAuthHello(
   record: unknown,
-  version: 2 | 3 = 3,
+  version: 2 | 3 = 2,
 ): BrowserRelayAuthHello | null {
   if (
     !hasExactKeys(record, ["type", "v", "keyId", "clientNonce"]) ||
     record.type !== "auth.hello" ||
     record.v !== version ||
-    typeof record.keyId !== "string" ||
-    record.keyId.length !== 22 ||
-    !isBase64UrlText(record.keyId) ||
+    !isRelayKeyId(record.keyId) ||
     !isCanonicalBase64UrlBytes(record.clientNonce, 32)
   ) {
     return null;
@@ -108,7 +108,7 @@ export function parseRelayAuthHello(
 
 export function parseRelayAuthResponse(
   record: unknown,
-  version: 2 | 3 = 3,
+  version: 2 | 3 = 2,
 ): BrowserRelayAuthResponse | null {
   if (
     !hasExactKeys(record, ["type", "v", "sessionId", "clientProof"]) ||
@@ -127,10 +127,10 @@ export function parseRelayAuthResponse(
   };
 }
 
-export function parseRelayHttpChallengeRequest(
+export function isRelayHttpChallengeRequest(
   record: unknown,
-  version: 2 | 3 = 3,
-): BrowserRelayHttpChallengeRequest | null {
+  version: 2 | 3,
+): record is BrowserRelayHttpChallengeRequest {
   if (
     !hasExactKeys(record, [
       "v",
@@ -144,52 +144,31 @@ export function parseRelayHttpChallengeRequest(
       "flow",
     ]) ||
     record.v !== version ||
-    typeof record.keyId !== "string" ||
-    record.keyId.length !== 22 ||
-    !isBase64UrlText(record.keyId) ||
+    !isRelayKeyId(record.keyId) ||
     !isCanonicalBase64UrlBytes(record.clientNonce, 32) ||
     (version === 3 && !isRelayListenerAudience(record.audience, "relay")) ||
     record.role !== "cdp" ||
-    record.transport !== "connection" ||
-    !(
-      (record.flow === "cdp" &&
-        record.method === "SEQUENCE" &&
-        record.resource === "/json/version -> /cdp") ||
-      (record.flow === "json-list" && record.method === "GET" && record.resource === "/json/list")
-    )
-  ) {
-    return null;
-  }
-  return {
-    v: version,
-    keyId: record.keyId,
-    clientNonce: record.clientNonce,
-    ...(isRelayListenerAudience(record.audience, "relay") ? { audience: record.audience } : {}),
-    role: "cdp",
-    transport: "connection",
-    method: record.flow === "cdp" ? "SEQUENCE" : "GET",
-    resource: record.flow === "cdp" ? "/json/version -> /cdp" : "/json/list",
-    flow: record.flow,
-  };
+    record.transport !== "connection"
+  )
+    return false;
+  return (
+    (record.flow === "cdp" &&
+      record.method === "SEQUENCE" &&
+      record.resource === "/json/version -> /cdp") ||
+    (record.flow === "json-list" && record.method === "GET" && record.resource === "/json/list")
+  );
 }
 
-export function parseRelayHttpCompleteRequest(
+export function isRelayHttpCompleteRequest(
   record: unknown,
-  version: 2 | 3 = 3,
-): BrowserRelayHttpCompleteRequest | null {
-  if (
-    !hasExactKeys(record, ["v", "sessionId", "clientProof"]) ||
-    record.v !== version ||
-    !isCanonicalBase64UrlBytes(record.sessionId, 16) ||
-    !isCanonicalBase64UrlBytes(record.clientProof, 32)
-  ) {
-    return null;
-  }
-  return {
-    v: version,
-    sessionId: record.sessionId,
-    clientProof: record.clientProof,
-  };
+  version: 2 | 3,
+): record is BrowserRelayHttpCompleteRequest {
+  return (
+    hasExactKeys(record, ["v", "sessionId", "clientProof"]) &&
+    record.v === version &&
+    isCanonicalBase64UrlBytes(record.sessionId, 16) &&
+    isCanonicalBase64UrlBytes(record.clientProof, 32)
+  );
 }
 
 export function parseExtensionRelayResource(rawUrl: string, expectedPath: string): string | null {

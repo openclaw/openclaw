@@ -242,9 +242,9 @@ async function pairingPins(pairing) {
   ];
 }
 
-async function checkMinimum(pairing, pinned = []) {
+async function pairingMinimum(pairing, pinned = []) {
   if (!Array.isArray(pinned)) {
-    throw new Error(OUTDATED_PAIRING);
+    return null;
   }
   if (!pairing.listener && pinned.length === 0) {
     return pinned;
@@ -254,7 +254,7 @@ async function checkMinimum(pairing, pinned = []) {
     return [...new Set([...pinned, ...ids])];
   }
   if (ids.some((id) => pinned.includes(id))) {
-    throw new Error(OUTDATED_PAIRING);
+    return null;
   }
   return pinned;
 }
@@ -279,7 +279,7 @@ export function createPairingConfigStore() {
           "groupColor",
         ]);
         const hasPairing = PAIRING_STORAGE_KEYS.some((key) => Object.hasOwn(stored, key));
-        const pairing = hasPairing ? parseStoredPairing(stored) : null;
+        let pairing = hasPairing ? parseStoredPairing(stored) : null;
         let pairingStatus =
           stored[PAIRING_STATUS_KEY] === UNSUPPORTED_PROXY_PREFIX_STATUS
             ? UNSUPPORTED_PROXY_PREFIX_STATUS
@@ -322,32 +322,29 @@ export function createPairingConfigStore() {
             await storage.remove([PAIRING_STATUS_KEY]).catch(() => undefined);
           }
         }
-        let blocked = false;
-        if (pairing && !pairing.listener && stored[MINIMUM_KEY]) {
-          try {
-            await checkMinimum(pairing, stored[MINIMUM_KEY]);
-          } catch {
-            blocked = true;
-          }
+        let pairingStatusHint =
+          pairingStatus === UNSUPPORTED_PROXY_PREFIX_STATUS ? UNSUPPORTED_PROXY_PREFIX_HINT : "";
+        if (
+          pairing &&
+          !pairing.listener &&
+          stored[MINIMUM_KEY] &&
+          !(await pairingMinimum(pairing, stored[MINIMUM_KEY]).catch(() => null))
+        ) {
+          pairing = null;
+          pairingStatusHint = OUTDATED_PAIRING;
         }
-        const usable = blocked ? null : pairing;
         return {
-          listener: usable?.listener,
-          relayUrl: usable?.relayUrl ?? "",
-          token: usable?.token ?? "",
-          gatewayUrl: usable?.gatewayUrl ?? "",
-          authVersion: usable ? (usable.listener ? 3 : 2) : undefined,
-          accessMode: usable
-            ? stored[ACCESS_MODE_KEY] === ACCESS_MODE_ALL
+          listener: pairing?.listener,
+          relayUrl: pairing?.relayUrl ?? "",
+          token: pairing?.token ?? "",
+          gatewayUrl: pairing?.gatewayUrl ?? "",
+          authVersion: pairing ? (pairing.listener ? 3 : 2) : undefined,
+          accessMode:
+            pairing && stored[ACCESS_MODE_KEY] === ACCESS_MODE_ALL
               ? ACCESS_MODE_ALL
-              : ACCESS_MODE_SELECTED
-            : ACCESS_MODE_SELECTED,
+              : ACCESS_MODE_SELECTED,
           groupColor: typeof stored.groupColor === "string" ? stored.groupColor : "orange",
-          pairingStatusHint: blocked
-            ? OUTDATED_PAIRING
-            : pairingStatus === UNSUPPORTED_PROXY_PREFIX_STATUS
-              ? UNSUPPORTED_PROXY_PREFIX_HINT
-              : "",
+          pairingStatusHint,
         };
       }),
     save: (pairing, groupColor, accessMode = ACCESS_MODE_ALL) =>
@@ -360,7 +357,8 @@ export function createPairingConfigStore() {
         ) {
           throw new Error(OUTDATED_PAIRING);
         }
-        const pinned = await checkMinimum(pairing, saved[MINIMUM_KEY]);
+        const pinned = await pairingMinimum(pairing, saved[MINIMUM_KEY]);
+        if (!pinned) throw new Error(OUTDATED_PAIRING);
         await storage.set({
           relayUrl: pairing.relayUrl,
           token: pairing.token,
