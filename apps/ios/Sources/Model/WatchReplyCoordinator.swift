@@ -51,13 +51,17 @@ enum WatchMessageLegacyDefaults {
             promptOwners: [])
 
         func concerns(_ gatewayID: String, at index: Int) -> Bool {
-            if let key = GatewayStableIdentifier.key(gatewayID), self.promptOwners.contains(key) { return true }
             guard let owner = self.legacyImport.messages[index].gatewayStableID else { return true }
             return GatewayStableIdentifier.matches(owner, gatewayID)
         }
 
+        func hasPromptRoutes(for gatewayID: String) -> Bool {
+            GatewayStableIdentifier.key(gatewayID).map(self.promptOwners.contains) == true
+        }
+
         func blocksForget(_ gatewayID: String) -> Bool {
-            self.legacyImport.messages.indices.contains { self.concerns(gatewayID, at: $0) }
+            self.hasPromptRoutes(for: gatewayID) ||
+                self.legacyImport.messages.indices.contains { self.concerns(gatewayID, at: $0) }
         }
 
         func matches(_ defaults: UserDefaults) throws -> Bool {
@@ -127,6 +131,28 @@ enum WatchMessageLegacyDefaults {
     static func removeAll(_ defaults: UserDefaults) {
         defaults.removeObject(forKey: self.queueKey)
         defaults.removeObject(forKey: self.metadataKey)
+    }
+
+    static func removePromptRoutes(
+        for gatewayID: String, in snapshot: Snapshot, defaults: UserDefaults) throws -> Snapshot?
+    {
+        guard try snapshot.matches(defaults), let gatewayKey = GatewayStableIdentifier.key(gatewayID),
+              snapshot.promptOwners.contains(gatewayKey),
+              let data = snapshot.metadataData,
+              var metadata = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let routes = metadata["promptRoutes"] as? [[String: Any]]
+        else { return nil }
+        metadata["promptRoutes"] = routes.filter {
+            let owner = ($0["gatewayStableID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !GatewayStableIdentifier.matches(owner, gatewayID)
+        }
+        let updated = try JSONSerialization.data(withJSONObject: metadata)
+        defaults.set(updated, forKey: self.metadataKey)
+        return Snapshot(
+            legacyImport: snapshot.legacyImport,
+            queueData: snapshot.queueData,
+            metadataData: updated,
+            promptOwners: snapshot.promptOwners.subtracting([gatewayKey]))
     }
 }
 

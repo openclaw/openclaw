@@ -7453,6 +7453,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             snapshot, retaining: IndexSet(integer: 1), defaults: defaults))
         #expect(retained.blocksForget("forgotten"))
         #expect(retained.blocksForget("linked"))
+        #expect(!retained.concerns("linked", at: 0))
         #expect(!retained.blocksForget("other"))
         #expect(defaults.data(forKey: metadataKey) == metadata)
         let remaining = try #require(defaults.data(forKey: queueKey))
@@ -7488,12 +7489,23 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         try defaults.set(makeLegacyWatchQueue(id, gateway: owner, text: "Saved"), forKey: queue)
         _ = try await model.refreshWatchMessageJournal()
         try defaults.set(makeLegacyWatchQueue(id, gateway: owner, text: "Different"), forKey: queue)
+        try defaults.set(JSONSerialization.data(withJSONObject: [
+            "recentMessageIDs": ["retired"],
+            "promptRoutes": [
+                ["promptID": "first", "gatewayStableID": other],
+                ["promptID": "second", "gatewayStableID": owner],
+            ],
+        ]), forKey: metadata)
         #expect(await model.stageChatOfflineDataRemoval(gatewayID: owner) == false)
         let source = model.retainedWatchSource
         try #require(source.legacyImport.messages.map(\.text) == ["Different"])
+        #expect(try model.removeLegacyWatchPromptRoutes(for: other, in: source))
+        let remaining = model.retainedWatchSource
+        #expect(remaining.hasPromptRoutes(for: owner))
+        #expect(remaining.legacyImport.recentMessageIDs == ["retired"])
         #expect(await model.stageChatOfflineDataRemoval(gatewayID: other))
         #expect(model.commitChatOfflineDataRemoval(gatewayID: other))
-        #expect(try model.discardRetainedWatchMessage(in: source, at: 0))
+        #expect(try model.discardRetainedWatchMessage(in: remaining, at: 0))
         #expect(await model.stageChatOfflineDataRemoval(gatewayID: owner))
         #expect(model.commitChatOfflineDataRemoval(gatewayID: owner))
     }

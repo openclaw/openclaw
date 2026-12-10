@@ -567,8 +567,9 @@ paste it into Chat to send it yourself. An unseen message from a forgotten
 connection stays available there too.
 
 If an older copy needs attention before Forget, **Recover Watch messages**
-appears under the affected saved connection. Other connections can still be
-forgotten when the retained data is unrelated to them.
+appears under the affected saved connection. If an old Watch prompt still
+links to that connection, you can remove its reply link there while keeping
+messages from other connections.
 **Reset Onboarding** deliberately erases all local
 client state, including the old queue and its import markers; it is not a
 targeted message deletion.

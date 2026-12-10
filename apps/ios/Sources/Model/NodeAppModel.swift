@@ -6928,6 +6928,16 @@ extension NodeAppModel {
         return true
     }
 
+    func removeLegacyWatchPromptRoutes(for gatewayID: String, in snapshot: WatchMessageLegacyDefaults.Snapshot)
+        throws -> Bool
+    {
+        guard self.preparedWatchJournal != nil, let remaining = try WatchMessageLegacyDefaults.removePromptRoutes(
+            for: gatewayID, in: snapshot, defaults: .standard)
+        else { return false }
+        self.retainedWatchSource = remaining
+        return true
+    }
+
     func watchMessageJournal() async throws -> OpenClawWatchMessageJournal {
         var databaseOwner = self.clientDatabases
         do {

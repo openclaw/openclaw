@@ -550,8 +550,7 @@ extension SettingsProTab {
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Recover Watch messages").font(SettingsType.label)
-                                Text(
-                                    "Copy what you need, then discard the older copies to forget this connection.")
+                                Text("Review older Watch data before forgetting this connection.")
                                     .font(SettingsType.description)
                                     .foregroundStyle(SettingsInk.secondary)
                             }

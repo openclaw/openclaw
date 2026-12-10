@@ -50,7 +50,11 @@ struct WatchMessageJournalView: View {
                                     .font(OpenClawType.body)
                                     .lineLimit(8)
                                     .textSelection(.enabled)
-                                self.messageActions(text: text, discard: { self.discard(source, at: index) })
+                                self.messageActions(text: text, discard: {
+                                    self.updateSource {
+                                        try self.appModel.discardRetainedWatchMessage(in: source, at: index)
+                                    }
+                                })
                             }
                             .padding(.vertical, 4)
                         }
@@ -60,9 +64,23 @@ struct WatchMessageJournalView: View {
                         Text("Copy the text into Chat to send it, or save it elsewhere before discarding this copy.")
                             .font(OpenClawType.footnote)
                     }
-                } else if self.recoveringFor != nil {
+                }
+                if let gatewayID = self.recoveringFor, source.hasPromptRoutes(for: gatewayID) {
+                    Section {
+                        Button {
+                            self.updateSource {
+                                try self.appModel.removeLegacyWatchPromptRoutes(for: gatewayID, in: source)
+                            }
+                        } label: {
+                            Text("Remove old Watch reply links").font(OpenClawType.body)
+                        }
+                    } footer: {
+                        Text("Older Watch prompts link to this connection. Remove their links before forgetting it.")
+                            .font(OpenClawType.footnote)
+                    }
+                } else if indices.isEmpty, self.recoveringFor != nil {
                     Text("You can forget this connection now.").font(OpenClawType.body)
-                } else if self.entries.isEmpty {
+                } else if indices.isEmpty, self.entries.isEmpty {
                     Text("No saved Watch messages")
                         .font(OpenClawType.body)
                         .foregroundStyle(.secondary)
@@ -178,9 +196,9 @@ struct WatchMessageJournalView: View {
         .buttonStyle(.borderless)
     }
 
-    private func discard(_ source: WatchMessageLegacyDefaults.Snapshot, at index: Int) {
+    private func updateSource(_ change: () throws -> Bool) {
         do {
-            if try !self.appModel.discardRetainedWatchMessage(in: source, at: index) {
+            if try !change() {
                 self.notice = String(localized: "The message changed. Refresh its delivery status before trying again.")
             }
         } catch {

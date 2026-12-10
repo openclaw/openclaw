@@ -77,12 +77,15 @@ Other entries commit in the same transaction. If a modern row expires and is
 pruned, a later import can save the remaining text as **Needs review** when no
 receipt or Forget marker prevents it. While any entry remains, the
 phone keeps the old metadata, including its recent IDs, for the older reader.
-Message Delivery can copy or discard retained text without dispatching it.
+Message Delivery can copy or discard retained text without dispatching it. When
+incoming text conflicts with a saved legacy message, a recent ID alone cannot
+retire either copy.
 
 Forget checks the exact queue and metadata against the reconciled snapshot.
-A retained message with no identified connection, a message for the connection
-being forgotten, or an old prompt route naming that connection needs recovery
-before removal. Unrelated retained source stays intact. A later legacy write
+A retained message with no identified connection or a message for the connection
+being forgotten needs recovery before removal. Old prompt routes for that
+connection can be cleared separately. Other routes, recent IDs, and unrelated
+messages stay intact during that action. A later legacy write
 must be reconciled before irreversible cleanup.
 
 Discard, Gateway Forget, and an old recent-ID record can retire imported text.

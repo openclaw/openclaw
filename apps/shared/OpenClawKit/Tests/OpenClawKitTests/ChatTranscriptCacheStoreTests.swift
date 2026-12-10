@@ -2692,7 +2692,7 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
             _ = try await self.journal.admit(command, nowMs: self.now)
         }
         let changed = OpenClawWatchMessageLegacyImport.Message(
-            id: original.id, gatewayStableID: original.gatewayStableID, text: "changed", submittedAtMs: 1)
+            id: original.id, gatewayStableID: "gw-b", text: "changed", submittedAtMs: 1)
         let fresh = OpenClawWatchMessageLegacyImport.Message(
             id: "batch-new", gatewayStableID: "gw-a", text: "new text", submittedAtMs: nil)
         let source = OpenClawWatchMessageLegacyImport(messages: [original, changed, fresh], recentMessageIDs: [])
@@ -2705,9 +2705,10 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let next = try await self.command(id: "next-watch-send")
         #expect(try await self.journal.admit(next, nowMs: self.now).phase == .queued)
         let retirement = OpenClawWatchMessageLegacyImport(messages: [changed], recentMessageIDs: [original.id])
-        #expect(try await self.journal.importLegacy(retirement, nowMs: self.now).isEmpty)
-        let retired = try #require(try await self.journal.entries().first { $0.commandId == original.id })
-        #expect(retired.phase == (hasModernCommand ? .queued : .tombstone))
+        #expect(try await self.journal.importLegacy(retirement, nowMs: self.now) ==
+            (hasModernCommand ? IndexSet() : IndexSet(integer: 0)))
+        let saved = try #require(try await self.journal.entries().first { $0.commandId == original.id })
+        #expect(saved.displayText == (hasModernCommand ? "modern command" : original.text))
     }
 
     @Test func `an expired modern row cannot consume the only legacy body`() async throws {

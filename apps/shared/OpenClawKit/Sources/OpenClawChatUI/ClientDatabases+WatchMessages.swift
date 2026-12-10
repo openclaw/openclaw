@@ -84,7 +84,12 @@ extension OpenClawWatchMessageJournal {
                     arguments: [idHash])
                 if let receipt {
                     let previousHash: String? = receipt["content_hash"]
-                    if !retired, let previousHash, previousHash != contentHash { retained.insert(index) }
+                    if let previousHash, previousHash != contentHash,
+                       try !retired || !Table("watch_message_journal")
+                           .filter(key: message.id).filter(Column("phase") == "needsReview").isEmpty(db)
+                    {
+                        retained.insert(index)
+                    }
                     continue
                 }
                 let saved = try Row.fetchOne(
@@ -107,7 +112,7 @@ extension OpenClawWatchMessageJournal {
                         text: text,
                         submittedAtMs: saved["submitted_at_ms"])
                     importHash = Self.legacyContentHash(original)
-                    if !retired, importHash != contentHash { retained.insert(index) }
+                    if importHash != contentHash { retained.insert(index) }
                 } else if saved != nil, !retired, !retiredRow {
                     retained.insert(index)
                     continue
@@ -135,7 +140,8 @@ extension OpenClawWatchMessageJournal {
             }
             // A legacy recent ID has no route or execution proof. It can only
             // block replay; it must never become a command or a successful receipt.
-            for id in recentIDs {
+            let disputedIDs = Set(retained.map { Data(prepared.messages[$0].id.utf8) })
+            for id in recentIDs where !disputedIDs.contains(Data(id.utf8)) {
                 // Never replace an imported body's fingerprint with ID-only metadata.
                 try db.execute(
                     sql: "INSERT OR IGNORE INTO watch_message_legacy_imports(command_id_hash) VALUES (?)",
