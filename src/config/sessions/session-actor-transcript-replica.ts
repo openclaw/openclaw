@@ -15,8 +15,7 @@ import { freezeTranscriptSnapshot } from "./transcript-snapshot.js";
 import { isCanonicalSessionTranscriptEntry } from "./transcript-tree.js";
 
 type Bounded = Extract<PreparedSessionTranscriptHydration, { kind: "bounded" }>;
-/** Retained selections are keyed by their whole contract, including the opt-in boundary scope. */
-type Limits = { maxBytes: number; maxEvents: number; boundaryScoped?: true };
+type Limits = { maxBytes: number; maxEvents: number };
 type ContextWindow = {
   header?: SessionActorTranscriptRow;
   rows: SessionActorTranscriptRow[];
@@ -477,10 +476,7 @@ export function readSessionActorTranscriptContext(
     retained.sessionId !== hot.entry?.sessionId ||
     !sameSessionTranscriptContextVersion(retained.version, hot.transcript.version) ||
     context.limits.maxBytes !== limits.maxBytes ||
-    context.limits.maxEvents !== limits.maxEvents ||
-    // A boundary-scoped checkpoint and an ordinary bounded view select different conversations
-    // under identical caps, so neither may serve the other's retained snapshot.
-    (context.limits.boundaryScoped === true) !== (limits.boundaryScoped === true)
+    context.limits.maxEvents !== limits.maxEvents
   ) {
     return undefined;
   }

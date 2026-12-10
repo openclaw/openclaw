@@ -231,8 +231,6 @@ it("scopes a bounded checkpoint to the post-reset window so stale pre-reset hist
     const seed = SessionManager.fromEntries([
       createSessionTranscriptHeader({ cwd: state.workspaceDir, sessionId: scope.sessionId }),
     ]);
-    // Cumulative pre-reset history alone exceeds the bounded event cap, mirroring a
-    // long-lived main session whose in-place resets never rotated the session id.
     for (let i = 0; i <= MAX_VISIBLE_MESSAGE_MAX_MESSAGES; i += 1) {
       seed.appendMessage({ role: "user", content: `Stale pre-reset record ${i}`, timestamp: i });
     }
@@ -261,8 +259,6 @@ it("scopes a bounded checkpoint to the post-reset window so stale pre-reset hist
       runId: "bounded-reset-helper",
       workspaceDir: state.workspaceDir,
     });
-    // The detached checkpoint sees only the current post-reset conversation, not the
-    // overflowing pre-reset history that an in-place reset left active.
     const flushed = memory.sessionManager.buildSessionContext().messages;
     expect(flushed.map((message) => message.role)).toEqual(["user", "assistant"]);
     expect(flushed[0]).toMatchObject({ content: "Fresh post-reset topic" });

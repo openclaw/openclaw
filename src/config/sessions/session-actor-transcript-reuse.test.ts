@@ -18,7 +18,6 @@ import type { SessionActor, SessionActorAuthority } from "./session-actor-contra
 import { createSessionActorFactory } from "./session-actor-durable.js";
 import { summaryFacts, transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
-import type { SessionTranscriptContextSelection } from "./session-history-read.types.js";
 import { recordSessionParticipantInWorker } from "./session-sharing-store.async.js";
 import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
@@ -682,96 +681,4 @@ it("rereads an admitted turn from resident context when the target names the ses
       historyReads.mockRestore();
       await actor.release();
     }
-  }));
-
-it("keeps a boundary-scoped checkpoint and an ordinary bounded view from reusing each other", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
-    const caps = { maxBytes: 1024 * 1024, maxEvents: 6 };
-    const scopedSelection: SessionTranscriptContextSelection = {
-      ...caps,
-      boundaryScoped: true,
-    };
-    // An in-place reset leaves the oversized pre-reset history active under the same session id,
-    // mirroring the long-lived main session that broke the pre-compaction memory flush.
-    const runOrder = async (scopedFirst: boolean) => {
-      const fixture = createSessionCompoundWorkerFixture();
-      const scope = { ...fixture.scope, env };
-      const header = { type: "session", id: scope.sessionId, version: 3, cwd: "/synthetic" };
-      const stale = Array.from({ length: 5 }, (_, index) =>
-        messageEvent(`stale-${index}`, index === 0 ? null : `stale-${index - 1}`, {
-          role: index % 2 === 0 ? "user" : "assistant",
-          content: `Stale pre-reset message ${index}`,
-        }),
-      );
-      const boundary = {
-        type: "reset",
-        id: "reset-boundary",
-        parentId: "stale-4",
-        reason: "new",
-        timestamp: "2026-01-01T00:00:00.000Z",
-      };
-      const fresh = [
-        messageEvent("fresh-input", "reset-boundary", {
-          role: "user",
-          content: "Fresh post-reset topic",
-        }),
-        messageEvent("fresh-reply", "fresh-input", {
-          role: "assistant",
-          content: "Fresh post-reset reply",
-        }),
-      ];
-      await replaceTranscriptEvents(scope, [header, ...stale, boundary, ...fresh]);
-      const { actor, database } = await acquireActor(fixture, env);
-      const historyReads = vi.spyOn(historyLane.pool, "run");
-      try {
-        await actor.read(authority);
-        await withOwnedSessionTranscriptWrites(
-          {
-            sessionTarget: scope,
-            sessionActor: { actor, database },
-            withTranscriptWrite: async (write) => write(),
-          },
-          async () => {
-            const readIds = async (selection: SessionTranscriptContextSelection) => {
-              const prepared = await prepareSessionTranscriptHydration(scope, selection).read();
-              assert(prepared.kind === "bounded", "Expected a bounded hydration read");
-              return prepared.snapshot.events.map((event) =>
-                event && typeof event === "object" && "id" in event ? String(event.id) : "?",
-              );
-            };
-            const readScoped = async () => {
-              const ids = await readIds(scopedSelection);
-              expect(ids).toContain("reset-boundary");
-              expect(ids).toContain("fresh-reply");
-              expect(ids.filter((id) => id.startsWith("stale-"))).toEqual([]);
-              return ids;
-            };
-            const readOrdinary = async () => {
-              const ids = await readIds(caps);
-              // The ordinary bounded view still pages across the reset divider.
-              expect(ids).toContain("stale-4");
-              expect(ids).toContain("fresh-reply");
-              return ids;
-            };
-            if (scopedFirst) {
-              await readScoped();
-              historyReads.mockClear();
-              await readOrdinary();
-            } else {
-              await readOrdinary();
-              historyReads.mockClear();
-              await readScoped();
-            }
-            // The second selection differs only in boundary scope, so the retained snapshot
-            // cannot serve it; the reader must go back to canonical storage.
-            expect(historyReads).toHaveBeenCalled();
-          },
-        );
-      } finally {
-        historyReads.mockRestore();
-        await actor.release();
-      }
-    };
-    await runOrder(true);
-    await runOrder(false);
   }));

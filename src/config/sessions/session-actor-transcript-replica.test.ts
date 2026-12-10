@@ -140,20 +140,6 @@ describe("actor transcript context replica", () => {
     expect(() => prepared.snapshot.parents.delete("reply")).toThrow(TypeError);
   });
 
-  it("keeps boundary scope part of the retained snapshot identity", () => {
-    const { hot, prepared } = fixture();
-    delete prepared.residentRows;
-    const scoped = { ...limits, boundaryScoped: true as const };
-    const retainedScoped = seed(undefined, hot, prepared, scoped);
-    expect(readContext(retainedScoped, hot, scoped)?.snapshot).toBe(prepared.snapshot);
-    // An ordinary bounded read with the same caps must not reuse the scoped checkpoint.
-    expect(readContext(retainedScoped, hot, limits)).toBeUndefined();
-    // A scoped checkpoint must not reuse an ordinary truncated snapshot either.
-    const retainedOrdinary = seed(undefined, hot, prepared, limits);
-    expect(readContext(retainedOrdinary, hot, limits)?.snapshot).toBe(prepared.snapshot);
-    expect(readContext(retainedOrdinary, hot, scoped)).toBeUndefined();
-  });
-
   it("advances a complete linear path using the receipt's stored byte sizes", () => {
     const { hot, prepared } = fixture();
     const retained = seed(undefined, hot, prepared, limits);

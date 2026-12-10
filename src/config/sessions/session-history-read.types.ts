@@ -45,18 +45,7 @@ export type SessionModelContextLimits = {
 
 /** Compaction keeps the complete semantic window, independent of replay byte limits. */
 export type SessionTranscriptContextSelection =
-  | {
-      maxBytes: number;
-      maxEvents: number;
-      /**
-       * Scope the bounded read to the active post-reset/compaction window while still
-       * enforcing the hard byte/event caps. Pre-boundary history stays active after an
-       * in-place reset, so without this it would count toward truncation even when the
-       * current conversation fits. Callers that intentionally page across reset dividers
-       * (e.g. UI history scrollback) leave this unset.
-       */
-      boundaryScoped?: true;
-    }
+  | { maxBytes: number; maxEvents: number }
   | { compaction: true };
 
 export type SessionTranscriptModelContext = {

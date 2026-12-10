@@ -31,9 +31,6 @@ export function readSessionActorBoundedHistory(
 ): Extract<PreparedSessionTranscriptHydration, { kind: "bounded" }> {
   const version = { ...state.hot.transcript.version };
   const boundedLimits = normalizeBoundedContextLimits(limits);
-  // Opt-in: scope to the active post-boundary window while still enforcing hard caps.
-  const boundaryScoped = "boundaryScoped" in limits && limits.boundaryScoped === true;
-  const scopeToBoundary = !boundedLimits || boundaryScoped;
   const navigation = scanSessionTranscriptTree(state.events.map((row) => row.event));
   const active = selectSessionTranscriptTreePathNodes(navigation, navigation.leafId)
     .filter((node) => shouldProjectActiveEvent(node.entry))
@@ -61,7 +58,7 @@ export function readSessionActorBoundedHistory(
     ({ event }) => isRecord(event) && (event.type === "reset" || event.type === "compaction"),
   );
   const boundary = boundaries.at(-1);
-  const boundaryEvent = scopeToBoundary && boundary?.event;
+  const boundaryEvent = boundary?.event;
   const firstKept = isRecord(boundaryEvent)
     ? active.find((row) => row.node.id === boundaryEvent.firstKeptEntryId)
     : undefined;
@@ -85,7 +82,7 @@ export function readSessionActorBoundedHistory(
       : [],
   );
   const eligible = active.filter((row) => {
-    if (scopeToBoundary && boundary && row.activePosition < boundary.activePosition) {
+    if (boundary && row.activePosition < boundary.activePosition) {
       return resetKept
         ? resetKept.has(row.event)
         : row.activePosition >= contextStart && transcriptEventContextEligibility(row.event) === 1;

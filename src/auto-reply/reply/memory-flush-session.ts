@@ -59,11 +59,6 @@ export async function prepareMemoryFlushSession(params: {
         cwd: params.workspaceDir,
         maxBytes: MAX_VISIBLE_MESSAGE_MAX_BYTES,
         maxEvents: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
-        // Scope the checkpoint to the active post-reset/compaction window. In-place resets
-        // keep prior history active under the same session id, so without this the cumulative
-        // pre-reset transcript would overflow the bound and permanently fail the flush even
-        // when the current conversation is small.
-        boundaryScoped: true,
         onTruncated: () => {
           throw new Error("Memory flush exceeds the bounded conversation view.");
         },
