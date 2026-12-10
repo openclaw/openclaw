@@ -142,6 +142,37 @@ describe("createDeepSeekTextFilter", () => {
     expect(text).toBe(expected);
   });
 
+  /**
+   * A full marker in prose is a delimiter only when a DSML element name follows
+   * it. Text that quotes the marker — an answer about the format itself, or a
+   * comparison like "a > b" after it — is prose and must reach the reader.
+   */
+  it.each([
+    {
+      name: "prose quoting the marker, one chunk",
+      chunks: ["DeepSeek writes <|DSML| before tool names."],
+      expected: "DeepSeek writes <|DSML| before tool names.",
+    },
+    {
+      name: "prose quoting the marker with a later > in the sentence",
+      chunks: ["If <|DSML| appears and a > b, say so."],
+      expected: "If <|DSML| appears and a > b, say so.",
+    },
+    {
+      name: "prose quoting the full-width marker",
+      chunks: ["the block opens with <｜DSML｜ and closes later"],
+      expected: "the block opens with <｜DSML｜ and closes later",
+    },
+    {
+      name: "prose quoting the marker, streamed across it",
+      chunks: ["DeepSeek writes <|DS", "ML| before tool names."],
+      expected: "DeepSeek writes <|DSML| before tool names.",
+    },
+  ])("keeps prose: $name", ({ chunks, expected }) => {
+    const text = filteredText(chunks);
+    expect(text).toBe(expected);
+  });
+
   it("still drops a marker-bearing tail at flush", () => {
     const filter = createDeepSeekTextFilter();
     const mid = filter.push("visible text</｜DSML｜ par");
