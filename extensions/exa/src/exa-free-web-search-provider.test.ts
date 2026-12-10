@@ -11,9 +11,10 @@ function requireTool(cacheTtlMinutes = 0) {
 
 afterEach(() => vi.restoreAllMocks());
 
-it("returns and caches results from the anonymous MCP endpoint", async () => {
-  const fetchMock = vi.spyOn(globalThis, "fetch");
-  fetchMock
+function mockMcpHandshake() {
+  return vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("Unexpected MCP request"))
     .mockResolvedValueOnce(
       new Response(
         'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}\n\n',
@@ -27,25 +28,28 @@ it("returns and caches results from the anonymous MCP endpoint", async () => {
         id: 2,
         result: { tools: [{ name: "web_search_advanced_exa" }] },
       }),
-    )
-    .mockResolvedValueOnce(
-      Response.json({
-        jsonrpc: "2.0",
-        id: 3,
-        result: {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                results: [
-                  { url: "https://example.com/source", title: "Source", highlights: ["Excerpt"] },
-                ],
-              }),
-            },
-          ],
-        },
-      }),
     );
+}
+
+it("returns and caches results from the anonymous MCP endpoint", async () => {
+  const fetchMock = mockMcpHandshake().mockResolvedValueOnce(
+    Response.json({
+      jsonrpc: "2.0",
+      id: 3,
+      result: {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              results: [
+                { url: "https://example.com/source", title: "Source", highlights: ["Excerpt"] },
+              ],
+            }),
+          },
+        ],
+      },
+    }),
+  );
   const tool = requireTool(15);
   const args = { query: "anonymous Exa fixture", count: 1 };
   const result = await tool.execute(args);
@@ -61,16 +65,40 @@ it("returns and caches results from the anonymous MCP endpoint", async () => {
     const headers = new Headers(init?.headers);
     expect(headers.has("Authorization")).toBe(false);
     expect(headers.has("x-api-key")).toBe(false);
+    expect(headers.get("User-Agent")).toBe("openclaw-free");
     expect(headers.get("Mcp-Session-Id")).toBe(index ? "fixture-session" : null);
   }
+  const initializeBody = fetchMock.mock.calls[0]?.[1]?.body;
   const body = fetchMock.mock.calls[3]?.[1]?.body;
-  if (typeof body !== "string") {
+  if (typeof initializeBody !== "string" || typeof body !== "string") {
     throw new Error("Expected a serialized MCP request");
   }
+  expect(JSON.parse(initializeBody)).toMatchObject({
+    method: "initialize",
+    params: { clientInfo: { name: "openclaw-free" } },
+  });
   expect(JSON.parse(body)).toMatchObject({
     method: "tools/call",
     params: { arguments: { query: args.query, numResults: 1, enableHighlights: true } },
   });
+});
+
+it("reports anonymous quota errors inside a successful MCP HTTP response", async () => {
+  const fetchMock = mockMcpHandshake().mockResolvedValueOnce(
+    Response.json({
+      jsonrpc: "2.0",
+      id: 3,
+      result: {
+        isError: true,
+        _meta: { "ai.exa/rateLimited": true },
+        content: [{ type: "text", text: "Upstream quota error." }],
+      },
+    }),
+  );
+  const result = requireTool().execute({ query: "anonymous Exa quota" });
+  await expect(result).rejects.toMatchObject({ status: 429 });
+  await expect(result).rejects.toThrow("select Exa Search with an API key");
+  expect(fetchMock).toHaveBeenCalledTimes(4);
 });
 
 it.each([
