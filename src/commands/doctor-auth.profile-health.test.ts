@@ -185,6 +185,36 @@ describe("inspectAuthProfileHealth", () => {
     }
   });
 
+  it.each([
+    { remainingMs: 3_600_000, status: "expiring" },
+    { remainingMs: -60_000, status: "expired" },
+  ])(
+    "warns for MiniMax access $status without a refresh endpoint",
+    async ({ remainingMs, status }) => {
+      const expires = now + remainingMs;
+      useLocalStore(
+        createAuthProfileStoreFixture({
+          "minimax-portal:legacy": createOAuthRefreshCredential({
+            provider: "minimax-portal",
+            expires,
+          }),
+          "minimax-portal:configured": createOAuthRefreshCredential({
+            provider: "minimax-portal",
+            expires,
+            tokenEndpoint: "https://account.minimax.io/oauth2/token",
+          }),
+        }),
+      );
+      expect(await collectAuthProfileHealthFindings({ cfg: configForAgents("main") })).toEqual([
+        expect.objectContaining({
+          target: "minimax-portal:legacy",
+          severity: "warning",
+          message: expect.stringContaining(`is ${status}`),
+        }),
+      ]);
+    },
+  );
+
   it("maps disabled auth profiles to structured findings", async () => {
     writeAuthStore(mainDir);
     authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockImplementation(

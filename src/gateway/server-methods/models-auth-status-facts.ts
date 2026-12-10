@@ -192,6 +192,7 @@ function buildModelAuthStatusFacts(
     buildAuthHealthSummary({
       store,
       cfg,
+      oauthRefreshConfigured: preparedSnapshot.oauthRefreshConfigured,
       providers: statusProviderIds.size > 0 ? [...statusProviderIds] : undefined,
       authAliasLookupParams,
     });

@@ -30,6 +30,7 @@ vi.mock("./provider-auth-aliases.js", () => ({
 
 import {
   buildAuthHealthSummary,
+  captureOAuthRefreshConfigured,
   DEFAULT_OAUTH_WARN_MS,
   formatRemainingShort,
 } from "./auth-health.js";
@@ -100,6 +101,26 @@ describe("buildAuthHealthSummary", () => {
       provider?.profiles.find((profile) => profile.profileId === "anthropic:expired")?.status,
     ).toBe("expired");
   });
+
+  it.each([
+    { offset: 60_000, configured: false, status: "expiring" },
+    { offset: -60_000, configured: false, status: "expired" },
+    { offset: -60_000, configured: true, status: "ok" },
+  ])(
+    "uses provider renewal prerequisites ($configured, $offset)",
+    ({ offset, configured, status }) => {
+      const profileId = "minimax-portal:default";
+      const credential = oauth(now + offset, "minimax-portal");
+      const prerequisites = captureOAuthRefreshConfigured(
+        [[profileId, credential]],
+        undefined,
+        () => () => configured,
+      );
+      expect(
+        health({ [profileId]: credential }, { oauthRefreshConfigured: prerequisites }).profiles[0],
+      ).toMatchObject({ status });
+    },
+  );
 
   it.each<[string, AuthProfileCredential, string, string?]>([
     [

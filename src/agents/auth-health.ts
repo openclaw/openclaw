@@ -7,6 +7,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ProviderPlugin } from "../plugins/provider-plugin.types.js";
 import {
   DEFAULT_OAUTH_REFRESH_MARGIN_MS,
   type AuthCredentialReasonCode,
@@ -124,6 +125,27 @@ function isExpiredReason(reasonCode: AuthCredentialReasonCode): boolean {
   return reasonCode === "expired" || reasonCode === "refresh_failed";
 }
 
+export function captureOAuthRefreshConfigured(
+  profiles: Iterable<readonly [string, AuthProfileCredential]>,
+  cfg: OpenClawConfig | undefined,
+  resolveCheck: (provider: string) => ProviderPlugin["isOAuthRefreshConfigured"],
+): ReadonlyMap<string, boolean> {
+  const configured = new Map<string, boolean>();
+  for (const [profileId, credential] of profiles) {
+    if (credential.type !== "oauth") {
+      continue;
+    }
+    const check = resolveCheck(credential.provider);
+    if (check) {
+      configured.set(
+        profileId,
+        check(resolveEffectiveOAuthCredential({ profileId, credential }), cfg),
+      );
+    }
+  }
+  return configured;
+}
+
 /** Build profile and provider auth health rollups from an auth profile store. */
 export function buildAuthHealthSummary(params: {
   store: AuthProfileStore;
@@ -131,6 +153,7 @@ export function buildAuthHealthSummary(params: {
   warnAfterMs?: number;
   providers?: string[];
   runtimeCredentialsByProvider?: ReadonlyMap<string, AuthProfileCredential>;
+  oauthRefreshConfigured?: ReadonlyMap<string, boolean>;
   /** Exact prepared metadata for request paths that must not rediscover plugin aliases. */
   authAliasLookupParams?: ProviderAuthAliasLookupParams;
 }): AuthHealthSummary {
@@ -235,7 +258,10 @@ export function buildAuthHealthSummary(params: {
         } satisfies Partial<AuthProfileHealth>);
       }
 
-      if (hasRefreshableOAuthGrant(effectiveCredential, now)) {
+      if (
+        params.oauthRefreshConfigured?.get(profileId) !== false &&
+        hasRefreshableOAuthGrant(effectiveCredential, now)
+      ) {
         return effectiveCredential.refreshExpiresAt === undefined
           ? Object.assign({}, profile, { status: "ok" } satisfies Partial<AuthProfileHealth>)
           : expiringProfileHealth(effectiveCredential.refreshExpiresAt, warnAfterMs);

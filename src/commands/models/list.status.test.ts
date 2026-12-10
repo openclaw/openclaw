@@ -695,6 +695,31 @@ describe("modelsStatusCommand auth overview", () => {
     }
   });
 
+  it.each([
+    { remainingMs: 3_600_000, status: "expiring" },
+    { remainingMs: -60_000, status: "expired" },
+  ])("keeps MiniMax access $status without a refresh endpoint", async ({ remainingMs, status }) => {
+    const expires = Date.now() + remainingMs;
+    configureStatus({
+      primary: "minimax-portal/MiniMax-M2.7",
+      profiles: {
+        "minimax-portal:legacy": createOAuthRefreshCredential({
+          provider: "minimax-portal",
+          expires,
+        }),
+        "minimax-portal:configured": createOAuthRefreshCredential({
+          provider: "minimax-portal",
+          expires,
+          tokenEndpoint: "https://account.minimax.io/oauth2/token",
+        }),
+      },
+    });
+    expect((await jsonStatus()).payload.auth.oauth.profiles).toEqual([
+      expect.objectContaining({ profileId: "minimax-portal:configured", status: "ok" }),
+      expect.objectContaining({ profileId: "minimax-portal:legacy", status, expiresAt: expires }),
+    ]);
+  });
+
   it("explains a failed OAuth refresh and prints a shared model warning once", async () => {
     const primary = "openai/gpt-6.2-astra";
     const profileId = "openai:work";

@@ -13,6 +13,7 @@ import {
   resolveAgentWorkspaceDir,
 } from "../../agents/agent-scope.js";
 import { buildAuthHealthSummary, formatRemainingShort } from "../../agents/auth-health.js";
+import { prepareOAuthRefreshConfigured } from "../../agents/auth-profiles/oauth-provider-operations.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths.js";
 import {
@@ -67,7 +68,10 @@ import {
 import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import { getShellEnvAppliedKeys, shouldEnableShellEnvFallback } from "../../infra/shell-env.js";
 import type { ProviderModelRouteCandidate } from "../../plugin-sdk/provider-model-types.js";
-import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
+import {
+  runOutsidePluginMetadataSnapshotScope,
+  withPluginMetadataSnapshotScope,
+} from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
 import { prepareProviderSyntheticAuthWithPlugin } from "../../plugins/provider-runtime.js";
 import { resolveRuntimeSyntheticAuthProviderRefs } from "../../plugins/synthetic-auth.runtime.js";
@@ -355,6 +359,18 @@ async function runModelsStatusCommand(
             readOnly: true,
           })
         : await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+      const runtimeAuthStore = getRuntimeAuthProfileStoreSnapshot(agentDir);
+      const healthStore = runtimeAuthStore
+        ? {
+            ...store,
+            profiles: { ...store.profiles, ...runtimeAuthStore.profiles },
+          }
+        : store;
+      const oauthRefreshConfigured = await prepareOAuthRefreshConfigured(
+        Object.entries(healthStore.profiles),
+        cfg,
+        workspaceDir,
+      );
       const providersFromStore = new Set(
         Object.values(store.profiles)
           .map((profile) => normalizeProviderId(profile.provider))
@@ -676,6 +692,22 @@ async function runModelsStatusCommand(
           .map(([provider, auth]) => [provider, syntheticAuthCredential(provider, auth)] as const)
           .filter((entry): entry is readonly [string, AuthProfileCredential] => Boolean(entry[1])),
       );
+      const runtimeHealthProfiles = Object.entries(healthStore.profiles).flatMap(
+        ([profileId, credential]) => {
+          const runtimeCredential = runtimeCredentialsByProvider.get(
+            normalizeProviderId(credential.provider),
+          );
+          if (runtimeCredential) {
+            oauthRefreshConfigured.delete(profileId);
+          }
+          return runtimeCredential ? [[profileId, runtimeCredential] as const] : [];
+        },
+      );
+      for (const [profileId, configured] of await runOutsidePluginMetadataSnapshotScope(() =>
+        prepareOAuthRefreshConfigured(runtimeHealthProfiles, cfg, workspaceDir),
+      )) {
+        oauthRefreshConfigured.set(profileId, configured);
+      }
       const nativeCodexMode = syntheticAuthByProvider.get("codex")?.mode;
       if (runtimeCredentialsByProvider.size > 0 || nativeCodexMode) {
         const syntheticProfiles = Object.fromEntries(
@@ -733,17 +765,11 @@ async function runModelsStatusCommand(
         kind: "missing",
         detail: "missing",
       };
-      const runtimeAuthStore = getRuntimeAuthProfileStoreSnapshot(agentDir);
-      const healthStore = runtimeAuthStore
-        ? {
-            ...store,
-            profiles: { ...store.profiles, ...runtimeAuthStore.profiles },
-          }
-        : store;
       const authHealth = buildAuthHealthSummary({
         store: healthStore,
         cfg,
         runtimeCredentialsByProvider,
+        oauthRefreshConfigured,
       });
       const authProfileHealthById = new Map(
         authHealth.profiles.map((profile) => [profile.profileId, profile]),

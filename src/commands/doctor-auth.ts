@@ -15,6 +15,7 @@ import {
   resolveApiKeyForProfile,
 } from "../agents/auth-profiles.js";
 import { formatAuthDoctorHint } from "../agents/auth-profiles/doctor.js";
+import { prepareOAuthRefreshConfigured } from "../agents/auth-profiles/oauth-provider-operations.js";
 import {
   buildAuthProfileUnusableHint,
   buildOAuthRefreshFailureLoginCommand,
@@ -391,11 +392,16 @@ async function loadAuthProfileHealth(params: {
     }
     profiles[profileId] = local;
   }
+  const oauthRefreshConfigured = await prepareOAuthRefreshConfigured(
+    Object.entries(profiles),
+    params.cfg,
+  );
   return {
     store,
     summary: buildAuthHealthSummary({
       store: { ...store, profiles },
       cfg: params.cfg,
+      oauthRefreshConfigured,
     }),
   };
 }
