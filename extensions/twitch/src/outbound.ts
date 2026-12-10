@@ -46,7 +46,7 @@ export const twitchOutbound = {
       return {
         ok: false,
         error: new Error(
-          'Twitch allowFrom has no valid channel entries. Use a channel name or "*".',
+          "Direct-message addresses are unsupported in Twitch allowFrom. Use Twitch user IDs.",
         ),
       };
     }

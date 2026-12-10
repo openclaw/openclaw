@@ -119,7 +119,8 @@ describe("outbound", () => {
       ).toEqual({
         ok: false,
         error: expect.objectContaining({
-          message: 'Twitch allowFrom has no valid channel entries. Use a channel name or "*".',
+          message:
+            "Direct-message addresses are unsupported in Twitch allowFrom. Use Twitch user IDs.",
         }),
       });
     },
