@@ -347,9 +347,8 @@ export async function resolveSlackThreadContextData(params: {
             });
       let filteredThreadHistory = visibleThreadHistory;
       if (params.forceInitialHistory && !shouldSeedInitialThreadContext) {
-        const { filterAnsweredChannelHistory } = await import(
-          "openclaw/plugin-sdk/session-transcript-runtime"
-        );
+        const { filterAnsweredChannelHistory } =
+          await import("openclaw/plugin-sdk/session-transcript-runtime");
         const remaining = await filterAnsweredChannelHistory({
           agentId: params.agentId,
           sessionKey: params.sessionKey,
