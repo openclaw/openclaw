@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -10,6 +11,7 @@ registerChatMessageMetadataEnglish();
 
 export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   routeMessageId?: string = undefined;
+  revealedMessage: { sessionId: string; keys: ReadonlySet<string> } | undefined = undefined;
   private activeReplyNavigation: symbol | null = null;
   replyNavigationSessionKey: string | null = null;
   replyNavigationId: string | null = null;
@@ -70,6 +72,10 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     return {
       revision: this.replyMessageRevision,
       navigationId: this.currentReplyNavigationId(sessionKey),
+      revealedMessageKeys:
+        this.revealedMessage?.sessionId === this.state?.currentSessionId
+          ? this.revealedMessage?.keys
+          : undefined,
       read: this.readReplyMessage,
       status: this.replyMessageStatus,
       open: this.openReplyMessage,
@@ -79,6 +85,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   protected retireReplyMessages(): void {
     this.replyMessages.clear();
     this.replyMessageSource = undefined;
+    this.revealedMessage = undefined;
   }
 
   protected resetReplyNavigation(): void {
@@ -87,12 +94,26 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.replyNavigationId = null;
   }
 
+  revealHistoryRetry(): void {
+    this.transcript.scrollToOffset(0, ({ scrollTop }) => {
+      this.transcriptScrollTop = scrollTop;
+    });
+  }
+
   readonly openReplyMessage = async (messageId: string, route?: URL): Promise<void> => {
     const state = this.state;
     if (!state || parseCatalogSessionKey(state.sessionKey)) {
       return;
     }
     const { sessionKey, currentSessionId } = state;
+    if (!route && this.active && this.presented && currentSessionId && this.routeFace) {
+      const destination = new URL(window.location.href);
+      destination.searchParams.set("message", messageId);
+      destination.searchParams.set("transcript", currentSessionId);
+      destination.hash = "";
+      this.context.replace(this.routeFace, destination);
+      return;
+    }
     const navigation = Symbol("message-navigation");
     this.activeReplyNavigation = navigation;
     this.replyNavigationSessionKey = sessionKey;
@@ -103,7 +124,9 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
       areUiSessionKeysEquivalent(state.sessionKey, sessionKey) &&
       state.currentSessionId === currentSessionId;
     try {
-      const { revealOriginalMessage } = await import("./reveal-original-message.ts");
+      const { revealOriginalMessage } = await retryControlUiImport(
+        () => import("./reveal-original-message.ts"),
+      );
       await revealOriginalMessage(this, state, messageId, route, current, () =>
         this.loadOlderMessages(),
       );

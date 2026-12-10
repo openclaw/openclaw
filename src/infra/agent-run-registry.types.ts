@@ -17,6 +17,7 @@ export type { AutomationResult } from "../../packages/gateway-protocol/src/schem
 
 /** Per-run metadata used to stamp events and gate Control UI visibility. */
 export type AgentRunContext = {
+  execSourceRunId?: string;
   onRestartResumeSaved?: RestartResumeNotice;
   /** Trusted refusal fact consumed only by this run's existing terminal mutation. */
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
@@ -29,6 +30,8 @@ export type AgentRunContext = {
   sessionKey?: string;
   /** Resolved agent owner, including for unscoped session keys. */
   agentId?: string;
+  /** The chat conversation this run's reply is delivered to; presentation only. */
+  replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
   /** Owning run's sessionId; stamped onto lifecycle events. */
   sessionId?: string;
   /** Gateway lifecycle generation captured when the run was registered. */
@@ -44,11 +47,6 @@ export type AgentRunContext = {
    * Later candidates of this run continue the transcript instead of resubmitting input.
    */
   transcriptContinuation?: { unsettledTail: boolean };
-  /** Accepted human input owns a reply even when the run began as an optional wake. */
-  acceptedUserReply?: {
-    operationalRunInstance: AgentRunDelegatedAuthority["operationalRunInstance"];
-    expectation: "required" | "result-required";
-  };
   /** Active provider-owned local wait; cleared on first response or call settlement. */
   localModelWait?: { requestId: string };
   activeModel?: AgentRunModel;
@@ -63,6 +61,8 @@ export type AgentRunContext = {
   projectSessionMessages?: boolean;
   /** Whether lifecycle events may update the shared session row. */
   projectSessionLifecycle?: boolean;
+  /** Publish the run lifecycle without counting it as new conversation activity. */
+  preserveSessionActivity?: true;
   /** Sticky diagnostic provenance only; never authorization for recovery work. */
   mainSessionRestartRecovery?: true;
   /** Active invocation state by job; admission permits one invocation per job. */

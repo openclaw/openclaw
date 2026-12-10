@@ -11,7 +11,7 @@ import {
   transferCoreTtsToolResultProvenance,
 } from "../../tools/tts-tool-result-provenance.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
-import { hasRunContinuationEvidence, YIELD_DIAGNOSTIC_TEXT } from "./incomplete-turn-resolution.js";
+import { hasRunContinuationEvidence } from "./incomplete-turn-resolution.js";
 import type { buildEmbeddedRunPayloads } from "./payloads.js";
 import {
   assistantMessage,
@@ -458,8 +458,17 @@ describe("prepareEmbeddedRunTerminal", () => {
       const actual = await vi.importActual<typeof import("./payloads.js")>("./payloads.js");
       payloadMocks.buildEmbeddedRunPayloads.mockImplementation(actual.buildEmbeddedRunPayloads);
     });
+    it("retains pre-tool narration as commentary, not final replies, on a clean yield", async () => {
+      const assistantTexts = ["Reading the notes.", "Waiting for the specialist."];
+      const prepared = await prepareAttempt({
+        attempt: attemptResult({ assistantTexts, yieldDetected: true }),
+      });
+      expect(prepared.payloadsWithToolMedia).toEqual(
+        assistantTexts.map((text) => expect.objectContaining({ text, isCommentary: true })),
+      );
+    });
     it.each([true, false])(
-      "preserves paused payloads and reports missing continuation (%s)",
+      "keeps paused turns free of synthetic replies with or without continuation (%s)",
       async (continuation) => {
         const assistant = {
           ...assistantMessage("aborted"),
@@ -507,9 +516,7 @@ describe("prepareEmbeddedRunTerminal", () => {
           livenessState: "paused",
         });
         expect(result.result.meta.error).toBeUndefined();
-        expect(result.result.payloads ?? []).toEqual(
-          continuation ? [] : [{ text: YIELD_DIAGNOSTIC_TEXT }],
-        );
+        expect(result.result.payloads).toBeUndefined();
         expect(terminal.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
       },
     );
@@ -548,9 +555,7 @@ describe("prepareEmbeddedRunTerminal", () => {
         expect(hasRunContinuationEvidence(attempt)).toBe(false);
         const result = await resolveEmbeddedRunTerminal({ ...terminal, prepared });
         expectComplete(result);
-        expect(result.result.payloads ?? []).toEqual(
-          yieldAcknowledgment?.trim() ? [] : [{ text: YIELD_DIAGNOSTIC_TEXT }],
-        );
+        expect(result.result.payloads).toBeUndefined();
         if (yieldAcknowledgment?.trim()) {
           expect(result.result.meta).toMatchObject({ yielded: true, yieldAcknowledgment });
         }
@@ -592,35 +597,35 @@ describe("prepareEmbeddedRunTerminal", () => {
         const result = await resolveEmbeddedRunTerminal({ ...terminal, prepared });
         expectComplete(result);
         expect(result.result.meta).toMatchObject({ yielded: true });
-        expect(result.result.payloads ?? []).toEqual(
-          yieldExecWakeArmed ? [] : [{ text: YIELD_DIAGNOSTIC_TEXT }],
-        );
+        expect(result.result.payloads).toBeUndefined();
       },
     );
     it.each([
-      {
+      ...["exec", "node_exec", "gateway_exec", "sandbox_exec"].map((toolName) => ({
+        toolName,
         errorCode: "SYSTEM_RUN_DENIED",
         error: "SYSTEM_RUN_DENIED: approval required",
         fatal: true,
-      },
+      })),
       {
+        toolName: "exec",
         errorCode: undefined,
         error: "The fetched page says SYSTEM_RUN_DENIED in its troubleshooting section.",
         fatal: false,
       },
     ])(
       "classifies typed cron denial without trusting fetched prose ($fatal)",
-      async ({ errorCode, error, fatal }) => {
+      async ({ toolName, errorCode, error, fatal }) => {
         const prepared = await prepareAttempt({
           runParams: { trigger: "cron" },
-          attempt: attemptResult({ lastToolError: { toolName: "exec", errorCode, error } }),
+          attempt: attemptResult({ lastToolError: { toolName, errorCode, error } }),
         });
         expect(prepared.failureSignal).toEqual(
           fatal
             ? {
                 kind: "execution_denied",
                 source: "tool",
-                toolName: "exec",
+                toolName,
                 code: errorCode,
                 message: error,
                 fatalForCron: true,

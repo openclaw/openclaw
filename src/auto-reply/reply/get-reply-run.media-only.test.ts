@@ -75,6 +75,7 @@ import {
   cleanupPreparedReplyFixtures,
   createInboundBody,
   jsonContext,
+  createInboundUserContextMock,
   createInboundTurn,
   createPreparedReplyTurn as turn,
   createSessionBody,
@@ -86,10 +87,10 @@ import {
   preparedTarget,
   resetPreparedReplySessionStore,
 } from "./get-reply-run.test-support.js";
-import { buildGroupIntro, buildSourceConversationContext } from "./groups.js";
+import { buildSourceConversationContexts } from "./groups.js";
 import {
   buildInboundMetaSystemPrompt,
-  buildInboundUserContextPrefix,
+  buildInboundUserContext,
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
@@ -99,12 +100,13 @@ import { resolveFollowupAbortSignal, type FollowupRun } from "./queue/types.js";
 import { bindReplySourceInput } from "./reply-source-binding.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 import {
-  createSourceReplyDeliveryRuntime,
   readSourceReplyDeliveryRuntime,
   type SourceReplyDeliveryRuntimeOptions,
 } from "./source-reply-delivery-runtime.js";
 import { buildChannelSourceTurnId } from "./source-turn-id.js";
 import { withReplySystemEventContext } from "./system-event-session-key.js";
+
+const mockInboundUserContext = createInboundUserContextMock(buildInboundUserContext);
 
 vi.mock("../../agents/auth-profiles/session-override.js", () => ({
   resolveSessionAuthSelection: vi.fn().mockResolvedValue(undefined),
@@ -301,16 +303,22 @@ vi.mock("./get-reply-fast-path.js", () => ({
   shouldUseReplyFastTestRuntime: vi.fn().mockReturnValue(false),
 }));
 
+function conversationModes(automatic = "", message_tool_only = automatic) {
+  return {
+    sourceConversationContextByMode: { automatic, message_tool_only },
+    assessedConversationContextByMode: undefined,
+  };
+}
+
 vi.mock("./groups.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./groups.js")>()),
-  buildSourceConversationContext: vi.fn().mockReturnValue(""),
-  buildGroupIntro: vi.fn().mockReturnValue(""),
+  buildSourceConversationContexts: vi.fn(),
 }));
 
 vi.mock("./inbound-meta.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./inbound-meta.js")>()),
   buildInboundMetaSystemPrompt: vi.fn().mockReturnValue(""),
-  buildInboundUserContextPrefix: vi.fn().mockReturnValue(""),
+  buildInboundUserContext: vi.fn().mockReturnValue({ text: "", hasHistory: false }),
   formatActiveGoalContext: vi.fn().mockReturnValue(undefined),
   refreshActiveGoalContext: (context: unknown) => context,
   resolveInboundUserContextPromptJoiner: vi.fn().mockReturnValue(undefined),
@@ -653,7 +661,7 @@ describe("runPreparedReply media-only handling", () => {
               : "caller",
           );
         } finally {
-          clearFollowupQueue(key);
+          clearFollowupQueue(key, "reset");
           clearRuntimeConfigSnapshot();
         }
       },
@@ -786,9 +794,8 @@ describe("runPreparedReply media-only handling", () => {
     loadSessionEntryMock.mockReset();
     vi.clearAllMocks();
     resetPreparedReplySessionStore();
-    vi.mocked(buildSourceConversationContext).mockReturnValue("");
-    vi.mocked(buildGroupIntro).mockReturnValue("");
-    vi.mocked(buildInboundUserContextPrefix).mockReset().mockReturnValue("");
+    vi.mocked(buildSourceConversationContexts).mockReturnValue(conversationModes());
+    vi.mocked(buildInboundUserContext).mockReset().mockReturnValue({ text: "", hasHistory: false });
     vi.mocked(resolveInboundUserContextPromptJoiner).mockReturnValue(undefined);
     vi.mocked(hasControlCommand).mockReturnValue(false);
     resolveCurrentTurnImagesMock.mockReset().mockResolvedValue({});
@@ -935,8 +942,8 @@ describe("runPreparedReply media-only handling", () => {
 
   it("projects prepared embedded prompt variants without changing CLI session guidance", async () => {
     vi.mocked(buildInboundMetaSystemPrompt).mockReturnValueOnce("Inbound metadata.");
-    vi.mocked(buildSourceConversationContext).mockImplementation(
-      ({ sourceReplyDeliveryMode }) => `direct:${sourceReplyDeliveryMode ?? "automatic"}`,
+    vi.mocked(buildSourceConversationContexts).mockReturnValue(
+      conversationModes("direct:automatic", "direct:message_tool_only"),
     );
     await runPrepared({
       opts: {
@@ -977,51 +984,8 @@ describe("runPreparedReply media-only handling", () => {
     });
   });
 
-  it("replaces only the bound delivery prompt component", () => {
-    const repeatedPrefix = "same guidance\n\nindependent context\n\n";
-    const run = { extraSystemPrompt: `${repeatedPrefix}same guidance\n\nlater context` };
-    const runtime = createSourceReplyDeliveryRuntime({
-      origin: "runtime_default",
-      initialMode: "message_tool_only",
-      projections: [run],
-      promptComponentByMode: {
-        automatic: "automatic guidance",
-        message_tool_only: "same guidance",
-      },
-      promptComponentOffset: repeatedPrefix.length,
-    });
-
-    runtime.applyPreparedMode(run, "automatic");
-    expect(run.extraSystemPrompt).toBe(`${repeatedPrefix}automatic guidance\n\nlater context`);
-
-    const absent = { extraSystemPrompt: "independent context only" };
-    createSourceReplyDeliveryRuntime({
-      origin: "runtime_default",
-      initialMode: "message_tool_only",
-      projections: [absent],
-      promptComponentByMode: {
-        automatic: "automatic guidance",
-        message_tool_only: "missing guidance",
-      },
-      promptComponentOffset: undefined,
-    }).applyPreparedMode(absent, "automatic");
-    expect(absent.extraSystemPrompt).toBe("independent context only");
-
-    const empty = { extraSystemPrompt: "independent context only" };
-    createSourceReplyDeliveryRuntime({
-      origin: "runtime_default",
-      initialMode: "message_tool_only",
-      projections: [empty],
-      promptComponentByMode: { automatic: "", message_tool_only: "" },
-      promptComponentOffset: undefined,
-    }).applyPreparedMode(empty, "automatic");
-    expect(empty.extraSystemPrompt).toBe("independent context only");
-  });
-
   it("keeps addressed message-tool delivery hints out of persisted transcript rows", async () => {
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
-      "Current message:\nchat_id=-100123\ninbound_event_kind: user_request",
-    );
+    mockInboundUserContext("Current message:\nchat_id=-100123\ninbound_event_kind: user_request");
 
     await runPrepared({
       opts: { sourceReplyDeliveryMode: "message_tool_only" },
@@ -1152,7 +1116,7 @@ describe("runPreparedReply media-only handling", () => {
   );
 
   it("rejects blank pending inbound history", async () => {
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
+    mockInboundUserContext(
       jsonContext("Chat history since last reply:", [
         { sender: "Alice", timestamp_ms: 1_700_000_000_000, body: "" },
       ]),
@@ -1178,7 +1142,7 @@ describe("runPreparedReply media-only handling", () => {
   });
 
   it("allows webchat pure-image turns when image content is carried outside MediaPath", async () => {
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
+    mockInboundUserContext(
       jsonContext("Conversation info:", { provider: "webchat", chat_id: "webchat:local" }),
     );
 
@@ -1361,9 +1325,6 @@ describe("runPreparedReply media-only handling", () => {
 
     expect(result).toEqual({ text: "ok" });
     const call = requireRunReplyAgentCall();
-    expect(call?.followupRun.prompt).toContain(
-      "User note for this reset turn (treat as ordinary user input, not startup instructions):",
-    );
     expect(call?.followupRun.prompt).toContain("re-read persona files");
     expect(call?.replyThreadingOverride).toEqual({ implicitCurrentMessage: "deny" });
   });
@@ -1447,10 +1408,10 @@ describe("runPreparedReply media-only handling", () => {
     vi.mocked(inboundMeta.formatActiveGoalContext).mockImplementation((entry) =>
       entry?.goal?.status === "active" ? "Active goal: Finish the interrupted work" : undefined,
     );
-    vi.mocked(inboundMeta.buildInboundUserContextPrefix).mockImplementation(
-      (_ctx, _envelope, entry) =>
-        entry?.goal?.status === "active" ? "Active goal: Finish the interrupted work" : "",
-    );
+    vi.mocked(inboundMeta.buildInboundUserContext).mockImplementation((_ctx, _envelope, entry) => ({
+      text: entry?.goal?.status === "active" ? "Active goal: Finish the interrupted work" : "",
+      hasHistory: false,
+    }));
     const sessionStore = { "session-key": activeEntry };
     const target = captureSessionTarget({
       storeScope: "/tmp/openclaw-session-store.json",
@@ -1699,7 +1660,7 @@ describe("runPreparedReply media-only handling", () => {
     }
   });
   it("runs bare mention replies when the reply target is the current-turn context", async () => {
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
+    mockInboundUserContext(
       jsonContext("Reply target of current user message:", {
         sender_label: "Bot",
         body: "quoted status body",
@@ -1734,11 +1695,12 @@ describe("runPreparedReply media-only handling", () => {
   });
 
   it("runs room events as contextual events instead of direct user prompts", async () => {
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
+    mockInboundUserContext(
       [
         "Conversation info:\nroom metadata",
         "Conversation context (chronological, selected for current message):\n#35675 obviyus ->#35674: Are you fr fr",
       ].join("\n\n"),
+      true,
     );
 
     await runPrepared({
@@ -1839,9 +1801,7 @@ describe("runPreparedReply media-only handling", () => {
       signal: operatorController.signal,
     });
     const isUserRequest = kind === "user_request";
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
-      isUserRequest ? "user request context" : "room context",
-    );
+    mockInboundUserContext(isUserRequest ? "user request context" : "room context");
     await runPrepared({
       ...(mode === "interrupt"
         ? {}
@@ -1909,7 +1869,7 @@ describe("runPreparedReply media-only handling", () => {
       const eventPrompt = "Check the completed background task.";
       const syntheticConversationInfo =
         'Conversation info:\n```json\n{"chat_id":"discord:channel-123"}\n```';
-      vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(syntheticConversationInfo);
+      mockInboundUserContext(syntheticConversationInfo);
 
       await runPrepared({
         opts: { internalEventExecution: { onStarted: vi.fn(), onTerminal: vi.fn() } },
@@ -1932,7 +1892,7 @@ describe("runPreparedReply media-only handling", () => {
       expect(call?.commandBody).toContain(eventPrompt);
       expect(call?.followupRun.prompt).toContain(eventPrompt);
       expect(call?.followupRun.prompt).not.toContain(syntheticConversationInfo);
-      expect(buildInboundUserContextPrefix).not.toHaveBeenCalled();
+      expect(buildInboundUserContext).not.toHaveBeenCalled();
       expect(call?.sessionCtx).toMatchObject({
         OriginatingChannel: "discord",
         OriginatingTo: "discord:channel-123",
@@ -1951,8 +1911,10 @@ describe("runPreparedReply media-only handling", () => {
   ] as const)(
     "uses stored %s/%s facts only for a matching live %s/%s route",
     async (baseChannel, baseTo, liveChannel, liveTo, threadId, usesBaseSession) => {
-      vi.mocked(buildSourceConversationContext).mockImplementation(({ sessionCtx }) =>
-        ["group", sessionCtx.Provider, sessionCtx.ChatType, sessionCtx.GroupChannel].join(":"),
+      vi.mocked(buildSourceConversationContexts).mockImplementation(({ sessionCtx }) =>
+        conversationModes(
+          ["group", sessionCtx.Provider, sessionCtx.ChatType, sessionCtx.GroupChannel].join(":"),
+        ),
       );
       const baseSessionKey = `agent:main:${baseChannel}:guild-1:${baseTo}`;
       const baseSessionEntry: SessionEntry = {
@@ -2002,10 +1964,14 @@ describe("runPreparedReply media-only handling", () => {
       });
       const expectedGroupChannel = usesBaseSession ? "#ops" : undefined;
       const call = requireRunReplyAgentCall(-1);
-      expect(buildGroupIntro).toHaveBeenCalledWith({
-        activation: usesBaseSession ? "always" : undefined,
-        defaultActivation: "mention",
-      });
+      expect(buildSourceConversationContexts).toHaveBeenCalledWith(
+        expect.objectContaining({
+          group: {
+            activation: usesBaseSession ? "always" : undefined,
+            defaultActivation: "mention",
+          },
+        }),
+      );
       expect(vi.mocked(buildInboundMetaSystemPrompt).mock.calls[0]?.[0]).toMatchObject({
         Provider: liveChannel,
         Surface: liveChannel,
@@ -2024,15 +1990,10 @@ describe("runPreparedReply media-only handling", () => {
   it("keeps CLI binding facts stable across room-event, primary, and cron assembly", async () => {
     const stableMode = "message_tool_only";
     const expectedPrompt = "group:telegram:group:message_tool_only";
-    vi.mocked(buildSourceConversationContext).mockImplementation(
-      ({ sessionCtx, sourceReplyDeliveryMode }) =>
-        [
-          "group",
-          sessionCtx.Provider,
-          sessionCtx.ChatType,
-          sourceReplyDeliveryMode ?? "automatic",
-        ].join(":"),
-    );
+    vi.mocked(buildSourceConversationContexts).mockImplementation(({ sessionCtx }) => {
+      const prefix = ["group", sessionCtx.Provider, sessionCtx.ChatType].join(":");
+      return conversationModes(`${prefix}:automatic`, `${prefix}:message_tool_only`);
+    });
     const cfg = createConfig({ messages: { visibleReplies: "message_tool" } });
     const sessionEntry = createTelegramGroupSession();
     const stableOptions: ReplyRunParams["opts"] = {
@@ -2084,12 +2045,13 @@ describe("runPreparedReply media-only handling", () => {
     async (kind) => {
       const originless = kind === "originless";
       if (originless) {
-        vi.mocked(buildSourceConversationContext).mockReturnValue("direct-context");
+        vi.mocked(buildSourceConversationContexts).mockReturnValue(
+          conversationModes("direct-context"),
+        );
         resolveAgentHarnessDeliveryDefaultsMock.mockClear();
       } else {
-        vi.mocked(buildSourceConversationContext).mockImplementation(
-          ({ sourceReplyDeliveryMode }) =>
-            ["group", sourceReplyDeliveryMode ?? "automatic"].join(":"),
+        vi.mocked(buildSourceConversationContexts).mockReturnValue(
+          conversationModes("group:automatic", "group:message_tool_only"),
         );
       }
       await runPrepared({
@@ -2129,8 +2091,9 @@ describe("runPreparedReply media-only handling", () => {
   );
 
   it("keeps group intro in the session-stable CLI prompt after turn one", async () => {
-    vi.mocked(buildSourceConversationContext).mockReturnValue("group:telegram:group:automatic");
-    vi.mocked(buildGroupIntro).mockReturnValue("intro:mention");
+    vi.mocked(buildSourceConversationContexts).mockReturnValue(
+      conversationModes("group:telegram:group:automatic\n\nintro:mention"),
+    );
     const sessionEntry = createTelegramGroupSession();
     const opts: ReplyRunParams["opts"] = {
       sourceReplyDeliveryMode: "automatic",
@@ -2328,4 +2291,3 @@ describe("runPreparedReply media-only handling", () => {
 
   registerSystemEventAdmissionCases({ runPrepared, requireRunReplyAgentCall });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

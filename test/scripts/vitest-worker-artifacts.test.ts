@@ -89,9 +89,7 @@ function heldWorkerBorrowingProbe(directory: string) {
 }
 
 describe.concurrent("fresh compiled subprocess invocation", () => {
-  it("keeps source-host SDK imports native in state and maintenance workers", ({
-    workerArtifacts,
-  }) =>
+  it("keeps source-host SDK imports native in compiled subprocesses", ({ workerArtifacts }) =>
     workerArtifacts.fixtureLifetime.run(async () => {
       const { node, prepareWorkers } = workerArtifacts.createFixtureCommands();
       const owner = workerArtifacts.createWorkerRun();
@@ -111,6 +109,8 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
             assert(native.ok,'source-host SDK must load natively: '+sdk);
             const imported=await import(sdk);
             assert.equal(native.moduleExport,imported,'source SDK must retain one module identity');
+            const alias='openclaw/plugin-sdk/'+sdk.slice(sdk.lastIndexOf('/')+1,-3);
+            assert.equal(await import(alias),imported,'source SDK aliases must retain native identity');
           }
           parentPort.postMessage('native-sdk-ready');
           parentPort.close();
@@ -132,6 +132,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
               'commands/doctor-database-engine-inspection.worker.js',
               'snapshot/database-backup.worker.js',
               'infra/database-engine/port-command.entry.worker.js',
+              'cli/daemon-cli.js',
             ]) {
               const worker=new Worker(pathToFileURL(probe),{
                 execArgv:[],

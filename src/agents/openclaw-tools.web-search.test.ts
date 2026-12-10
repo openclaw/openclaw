@@ -29,7 +29,6 @@ const { resolveProviders } = vi.hoisted(() => ({
 // mock-isolation: Only fixture providers participate in tool availability, not host credentials.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: resolveProviders,
-  resolveRuntimeWebSearchProviders: resolveProviders,
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -170,6 +169,13 @@ it.each([
     });
   },
 );
+
+it("constructs tools when excluded search providers cannot initialize", async () => {
+  resolveProviders.mockImplementation(() => {
+    throw new Error("Search provider failed to initialize");
+  });
+  await expectSearch(false, undefined, { config: { tools: { allow: ["automations"] } } });
+});
 
 it.each([true, false])(
   "uses the prepared auth owner (available=%s) without standalone admission",

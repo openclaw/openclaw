@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputAuthorityFacts } from "../config/sessions/session-pending-input-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import {
@@ -17,6 +18,7 @@ import * as methods from "./session-method-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { createSessionParticipationAuthorization } from "./session-participation-authorization.js";
 import { resolveParticipantRunTarget } from "./session-principal-run-authority.js";
+import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
@@ -52,6 +54,7 @@ import {
   createSessionListEntryFilter,
   createSessionSharingInputAuthority,
   createSessionSharingConsumption,
+  prepareProjectedSessionSharing,
   type PreparedSessionSharingTargetFacts,
 } from "./session-sharing-read.js";
 import {
@@ -96,7 +99,10 @@ export {
   resolveSessionVisibility,
 } from "./session-sharing-policy.js";
 
-export function resolveSessionMutationAuthorization(request: SessionMutationAuthorizationParams): {
+export function resolveSessionMutationAuthorization(
+  request: SessionMutationAuthorizationParams,
+  resident?: SessionRowProjection,
+): {
   authorization?: SessionMutationAuthorization;
   error: ErrorShape | null;
 } {
@@ -127,9 +133,17 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
     sharing: params.preparedSharing,
     getProfiles: () => params.preparedProfiles,
   });
-  const { policy: preparedPolicy, consume: consumeSharing } = consuming;
+  const { consume: consumeSharing } = consuming;
+  const preparedPolicy: typeof consuming.policy = (cfg, members, access) =>
+    resident
+      ? prepareProjectedSessionSharing({
+          cfg,
+          client: params.client,
+          isMember: (target, id) => resident.hasMembership(target.storePath, target.storeKey, id),
+        })
+      : consuming.policy(cfg, members, access);
   const sessionCap = (cfg: OpenClawConfig) =>
-    consuming.sharing || consuming.profiles
+    resident || consuming.sharing || consuming.profiles
       ? preparedPolicy(cfg)?.sessionCap
       : operatorSessionCap(params.client, cfg);
   const participation = createSessionParticipationAuthorization(params);
@@ -202,6 +216,24 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
       }
       consuming.sharing = retained.read();
       return { target: consuming.sharing.target };
+    }
+    if (resident) {
+      const agent = resolveRequestedSessionAgentId(
+        getCfg(),
+        targetRef.sessionKey,
+        targetRef.agentId,
+        admission,
+      );
+      if (!agent.ok) {
+        return { error: agent.error };
+      }
+      const target = resident.exactSharingTarget(getCfg(), {
+        key: targetRef.sessionKey,
+        agentId: agent.agentId,
+      });
+      return target
+        ? { target }
+        : { error: sessionMutationTargetChanged(params.method, targetRef.sessionKey).error };
     }
     return consuming.sharing
       ? { target: (consuming.sharing.assertCurrent(), consuming.sharing.target) }
@@ -363,6 +395,7 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
   }
   consuming.sharing = undefined;
   const targetChanged = (key: string) => sessionMutationTargetChanged(params.method, key);
+  const reportChangedFacts = createAuthorizationFactReporter();
   const assertTalkTargetCurrent = captureSessionSharingTalkAuthority({
     request: params,
     input: talkInput,
@@ -471,6 +504,26 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
           (!(bindsLifecycle || expected.created) ||
             current.entry.lifecycleRevision === expected.lifecycleRevision));
     if (!sameResolvedTarget) {
+      const identityFacts = (
+        target: AuthorizedSessionMutationTarget["resolved"] | undefined,
+        identity:
+          | Pick<AuthorizedSessionMutationTarget, "sessionId" | "lifecycleRevision">
+          | undefined,
+      ) => ({
+        agentId: target?.agentId,
+        canonicalKey: target?.canonicalKey,
+        storeKey: target?.storeKey,
+        storePath: target?.storePath,
+        databaseIdentity: target?.readSource?.databaseIdentity,
+        databaseBirthtime: target?.readSource?.databaseBirthtime,
+        sessionId: identity?.sessionId,
+        lifecycleRevision: identity?.lifecycleRevision,
+      });
+      reportChangedFacts("session-target", {
+        publicationState: "committed",
+        before: identityFacts(expectedResolved, expected),
+        after: identityFacts(current ?? undefined, current?.entry),
+      });
       throw targetChanged(targetRef.sessionKey);
     }
     if (!bindSessionIdentity) {

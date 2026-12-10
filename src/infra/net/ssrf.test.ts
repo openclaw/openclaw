@@ -109,7 +109,7 @@ describe("SSRF policy and pinning", () => {
     expect(() => assertHostnameAllowedWithPolicy("db.internal...")).toThrow(/blocked/i);
   });
 
-  // #74351: dual-stack fake-IP proxies need independent benchmark and ULA exemptions.
+  // Dual-stack fake-IP proxies need independent benchmark and ULA exemptions.
   it.each([
     ["::ffff:198.18.0.1", { allowRfc2544BenchmarkRange: true }, false],
     ["fdff::dead:beef", { allowIpv6UniqueLocalRange: true }, false],
@@ -125,7 +125,7 @@ describe("SSRF policy and pinning", () => {
   ])("compares %s semantically", (key, a, b) => {
     expect(isSameSsrFPolicy({ [key]: a }, { [key]: b })).toBe(true);
   });
-  // #74351: changing ULA policy must invalidate consumers' policy caches.
+  // Changing ULA policy must invalidate consumers' policy caches.
   it.each<[SsrFPolicy, SsrFPolicy, boolean]>([
     [{}, { blockedHostnames: [] }, true],
     [{}, { blockedHostnames: ["a"] }, false],

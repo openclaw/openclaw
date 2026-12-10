@@ -38,6 +38,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public let directoryURL: URL
     let cacheQueue: DatabaseQueue
+    public let mediaCache: OpenClawChatMediaCache?
     let stateQueue: DatabaseQueue
     let outboxChangeHub = OutboxChangeHub()
     let composerDraftWrites = ComposerDraftWriteChain()
@@ -46,10 +47,12 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public init(
         directoryURL: URL,
+        mediaCacheDirectoryURL: URL? = nil,
         legacyDirectoryURLs: [URL] = [],
         registeredGatewayIDs: [String]? = nil) throws
     {
         self.directoryURL = directoryURL
+        self.mediaCache = mediaCacheDirectoryURL.map(OpenClawChatMediaCache.init(directoryURL:))
         self.legacyDirectoryURLs = legacyDirectoryURLs
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
@@ -84,6 +87,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 DELETE FROM cached_session_rosters;
                 DELETE FROM cached_transcripts;
                 DELETE FROM cached_agent_identities;
+                DELETE FROM cached_settings_accounts;
                 """)
                 return .commit
             }
@@ -104,6 +108,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         SELECT EXISTS (SELECT 1 FROM cached_sessions)
             OR EXISTS (SELECT 1 FROM cached_agent_sessions)
             OR EXISTS (SELECT 1 FROM cached_session_rosters WHERE sidebar_json IS NOT NULL)
+            OR EXISTS (SELECT 1 FROM cached_settings_accounts)
         """) ?? false
         let filename = Self.gatewayCacheFilename
         let bytes = try [filename, filename + "-wal", filename + "-shm"].reduce(into: Int64(0)) { total, name in
@@ -258,7 +263,9 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             try db.execute(
                 sql: "DELETE FROM cached_agent_identities WHERE gateway_id = ?",
                 arguments: [gatewayID])
+            try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
         }
+        try self.mediaCache?.remove(gatewayID: gatewayID)
         try self.removeLegacyGatewayDatabaseFiles(gatewayID: gatewayID)
         // secure_delete scrubs deleted cells; truncating both WALs removes
         // pre-delete frames while preserving every other gateway's rows.
@@ -411,6 +418,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     /// files. Gateway-scoped deletion keeps the shared handles open.
     public func close() throws {
         self.outboxChangeHub.finish()
+        try self.mediaCache?.close()
         try self.cacheQueue.close()
         try self.stateQueue.close()
     }
@@ -502,6 +510,7 @@ extension OpenClawClientDatabases {
         self.registerWatchMessageJournalMigration(&migrator)
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
+        self.registerOutboxReplyMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }
@@ -545,6 +554,15 @@ extension OpenClawClientDatabases {
             CREATE TABLE IF NOT EXISTS cache_metadata(
                 id INTEGER NOT NULL PRIMARY KEY CHECK(id = 1),
                 format_version INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cached_settings_accounts(
+                gateway_id TEXT PRIMARY KEY NOT NULL,
+                credential_binding TEXT NOT NULL,
+                profile_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                detail TEXT,
+                avatar_revision INTEGER,
+                avatar BLOB
             );
             CREATE TABLE IF NOT EXISTS cached_sessions(
                 gateway_id TEXT NOT NULL,

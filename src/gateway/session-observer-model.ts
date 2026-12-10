@@ -4,7 +4,6 @@ import {
   SESSION_OBSERVER_HEALTH_VALUES,
   type SessionObserverDigest,
   type SessionObserverHealth,
-  type SessionObserverPlanProgress,
 } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
@@ -35,7 +34,10 @@ import type {
 } from "./server-chat-state.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
-import type { resolveSessionUtilityPrimary } from "./session-utility-route.js";
+import type {
+  projectSessionUtilitySelection,
+  resolveSessionUtilityPrimary,
+} from "./session-utility-route.js";
 
 const HEADLINE_MAX_CHARS = 120;
 const ASSESSMENT_MAX_CHARS = 320;
@@ -77,6 +79,7 @@ export type SessionObserverState = SessionActivityNoteState & {
   reader?: SessionObserverRead;
   /** Session selection at admission; streaming events never reload it to route model work. */
   sessionPrimary?: ReturnType<typeof resolveSessionUtilityPrimary>;
+  sessionSelection?: ReturnType<typeof projectSessionUtilitySelection>;
   sessionKey: string;
   sessionId?: string;
   lifecycleRevision?: string;
@@ -256,13 +259,14 @@ export const SESSION_OBSERVER_SYSTEM_PROMPT = [
   "Do not transcribe the activity log. Summarize what it is doing and how it is going.",
   "Use American English and present tense. Do not use markdown in string values.",
   'Set health to exactly one of "on-track", "grinding", "stuck", "waiting-on-user", "wrapping-up", "done", or "failed".',
-  'Return one raw JSON object only, without Markdown fences or surrounding text, for example: {"headline":"Checking the fix","assessment":"Tests are passing.","health":"on-track","planProgress":{"completed":2,"total":3}}. Omit optional fields instead of setting them to null.',
+  'Return one raw JSON object only, without Markdown fences or surrounding text, for example: {"headline":"Checking the fix","assessment":"Tests are passing.","health":"on-track"}. Omit optional fields instead of setting them to null.',
 ].join(" ");
 
 const ModelDigestSchema = z.strictObject({
   headline: z.string().min(1),
   assessment: z.string().min(1).optional(),
   health: z.enum(SESSION_OBSERVER_HEALTH_VALUES),
+  // Plan progress comes from the run's plan events. A model copy is tolerated but ignored.
   planProgress: z
     .strictObject({
       completed: z.number().int().nonnegative(),
@@ -448,7 +452,6 @@ export function normalizeSessionObserverModelOutput(text: string): {
   headline: string;
   assessment?: string;
   health: SessionObserverHealth;
-  planProgress?: SessionObserverPlanProgress;
 } | null {
   const trimmed = text.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
@@ -467,6 +470,5 @@ export function normalizeSessionObserverModelOutput(text: string): {
     headline,
     ...(assessment ? { assessment } : {}),
     health: digest.health,
-    ...(digest.planProgress ? { planProgress: digest.planProgress } : {}),
   };
 }

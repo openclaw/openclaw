@@ -91,7 +91,7 @@ it.each([
 });
 
 it("hands the notice back when the owner turn failed before replying", async () => {
-  // The owner's models are out of quota too, so the repair turn starts and fails silently (#208152).
+  // The owner's models are out of quota too, so the repair turn starts and fails silently.
   mocks.enqueueSessionEventForHost.mockReturnValue({
     accepted: Promise.resolve({ ok: true }),
     settled: Promise.resolve({ status: "failed", executionStarted: true, delivered: false }),

@@ -1,5 +1,8 @@
 import { DEFAULT_PROVIDER as CORE_DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { resolveThinkingDefaultWithRuntimeCatalogCore } from "../agents/model-thinking-default.js";
+import {
+  resolveThinkingDefault as resolveThinkingDefaultCore,
+  resolveThinkingDefaultWithRuntimeCatalogCore,
+} from "../agents/model-thinking-default.js";
 import {
   readPreparedModelCatalog,
   refreshExpiredPreparedModelCatalog,
@@ -10,6 +13,7 @@ import {
  * and avoid adding new imports here.
  */
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import type { PluginRuntimeCore } from "../plugins/runtime/types-core.js";
 
 export {
   resolveAgentEffectiveModelPrimary,
@@ -186,4 +190,19 @@ export {
   resolveDefaultAgentId,
 } from "../agents/agent-scope-config.js";
 export { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
-export { resolveThinkingDefault } from "../agents/model-thinking-default.js";
+type SdkThinkingDefaultParams = Parameters<
+  PluginRuntimeCore["agent"]["resolveThinkingDefault"]
+>[0] &
+  Pick<
+    Parameters<typeof resolveThinkingDefaultCore>[0],
+    | "agentId"
+    | "agentRuntime"
+    | "withoutAgentThinkingDefault"
+    | "providerPolicySource"
+    | "catalogResolver"
+  >;
+
+// Keep the shipped catalog rows and resolver options on the public SDK.
+export const resolveThinkingDefault: (
+  params: SdkThinkingDefaultParams,
+) => ReturnType<typeof resolveThinkingDefaultCore> = resolveThinkingDefaultCore;

@@ -24,6 +24,7 @@ import { defaultConfigSelection, type ConfigPageId } from "./config-sections.ts"
 import { mcpSettingsSchema, readMcpAppsEnabled } from "./mcp-schema.ts";
 import { memorySettingsSchema } from "./memory-schema.ts";
 import type { ConfigRouteData } from "./route-data.ts";
+import { talkSettingsSchema } from "./talk-schema.ts";
 import { preloadConfigSection } from "./view-lazy.ts";
 import { ConfigReadError, ConfigReadLoading } from "./view-readiness.tsx";
 import type { ConfigProps } from "./view-types.ts";
@@ -98,11 +99,7 @@ function renderConfigPageSubtitle(pageId: ConfigPageId) {
         </>
       );
     case "talk":
-      return (
-        <>
-          {t("subtitles.talk")} <LearnMoreLink url="https://docs.openclaw.ai/nodes/talk" />
-        </>
-      );
+      return <LearnMoreLink url="https://docs.openclaw.ai/nodes/talk" />;
     default:
       return subtitleForRoute(pageId);
   }
@@ -175,17 +172,33 @@ function ConfigBody(props: {
     </>
   );
   const config = createMemo(() => ({ ...props.config, renderSection, sectionPrelude: prelude }));
-  const editor = (section: string, label: string, schema = config().schema) => (
-    <Config
-      {...config()}
-      schema={schema}
-      activeSection={section}
-      activeSubsection={null}
-      showModeToggle={false}
-      embeddedEditor
-      navRootLabel={label}
-    />
-  );
+  const EmbeddedEditor = (editor: { section: "memory" | "talk"; label: string }) => {
+    const schema = createMemo(() =>
+      (editor.section === "talk" ? talkSettingsSchema : memorySettingsSchema)(config().schema),
+    );
+    return (
+      <Config
+        {...config()}
+        schema={schema()}
+        uiHints={
+          editor.section === "talk"
+            ? {
+                ...config().uiHints,
+                "talk.realtime.speakerVoiceId": {
+                  ...config().uiHints["talk.realtime.speakerVoiceId"],
+                  advanced: false,
+                },
+              }
+            : config().uiHints
+        }
+        activeSection={editor.section}
+        activeSubsection={null}
+        showModeToggle={false}
+        embeddedEditor
+        navRootLabel={editor.label}
+      />
+    );
+  };
   return (
     <>
       <Show when={props.pageId === "updates"}>
@@ -198,6 +211,7 @@ function ConfigBody(props: {
           statusRead={props.state.updates.read()}
           onCheckStatus={props.state.updates.refresh}
           captureCommandPresentation={props.state.updates.captureCommandPresentation}
+          full={props.routeData?.tab === "history"}
         />
       </Show>
       <Show when={props.pageId === "memory"}>
@@ -208,17 +222,17 @@ function ConfigBody(props: {
           memoryImportHref={pathForRoute("memory-import", context().basePath)}
           routeData={props.routeData}
           admittedRoute={props.state.admittedRoute}
-          buildEditor={() =>
-            editor("memory", t("tabs.memory"), memorySettingsSchema(config().schema))
-          }
+          buildEditor={() => <EmbeddedEditor section="memory" label={t("tabs.memory")} />}
         />
       </Show>
       <Show when={props.pageId === "talk"}>
         <TalkSettingsPage
           presentationRetired={props.config.presentationRetired}
           configObject={props.configObject}
+          settingsDisclosed={props.config.configReadAccess !== "denied"}
           mutationDisabled={props.state.mutationDisabled()}
-          buildEditor={() => editor("talk", t("tabs.talk"))}
+          schema={config().schema}
+          buildEditor={() => <EmbeddedEditor section="talk" label={t("tabs.talk")} />}
         />
       </Show>
       <Show when={props.pageId === "mcp"}>
@@ -261,7 +275,7 @@ function ConfigBody(props: {
               <McpServerEditor
                 config={config()}
                 linkedSetting={props.routeData?.targetBlockId}
-                server={server}
+                server={server()}
                 onRenamed={onRenamed}
               />
             </Loading>

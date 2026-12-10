@@ -223,13 +223,8 @@ export function planTargetedDockerLaneGroups({
     if (BASELINE_SHARDED_LANES.has(lane) && requestedScenarios.length > 1) {
       flushPending();
       for (const baselineSpec of baselineSpecs.length > 0 ? baselineSpecs : [undefined]) {
-        // Filter at the policy owner before partitioning so old baselines cannot
-        // receive a shard containing only scenarios they never supported.
-        const scenarios = survivorScenarios.filter((scenario) =>
-          supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec),
-        );
         const label = [lane, baselineSpec].filter(Boolean).map(sanitizeLabel).join("-");
-        for (const [index, scenario] of scenarios.entries()) {
+        for (const [index, scenario] of survivorScenarios.entries()) {
           addGroup({
             docker_lanes: lane,
             label: `${label}-scenarios-${index + 1}`,

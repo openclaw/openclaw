@@ -133,7 +133,7 @@ async function normalizeProviders(params: {
     // Reverse-lookup: if apiKey looks like a resolved secret value (not an env
     // var name), check whether it matches the canonical env var for this provider.
     // This prevents resolveConfigEnvVars()-resolved secrets from being persisted
-    // to models.json as plaintext. (Fixes #38757)
+    // to models.json as plaintext.
     normalizedProvider = normalizeResolvedEnvApiKey({
       providerKey: normalizedKey,
       provider: normalizedProvider,
@@ -243,6 +243,7 @@ async function resolveProvidersForModelsJson(params: {
   const { agentDir, env } = context;
   const explicitProviders = stripBlankProviderBaseUrls(
     materializeConfiguredProviderCatalogModels(context.cfg.models?.providers, {
+      useListing: context.cfg.models?.mode !== "replace",
       manifestPlugins: context.pluginMetadataSnapshot,
     }) ?? {},
   );
@@ -252,7 +253,7 @@ async function resolveProvidersForModelsJson(params: {
   const sourceModelFields = buildSourceModelFields(explicitProviders);
   // When models.mode is "replace" the user opts out of provider discovery, so
   // skip the (potentially slow) implicit-provider resolver entirely and return
-  // only the explicit providers. See openclaw#66957.
+  // only the explicit providers.
   if (cfg.models?.mode === "replace") {
     return mergeProviders({ implicit: {}, explicit: explicitProviders });
   }

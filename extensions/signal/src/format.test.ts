@@ -134,16 +134,67 @@ describe("Signal formatting", () => {
     ]);
   });
 
-  it("keeps the quote prefix when a transcript-role header starts a chunk", () => {
-    const header = "user[2026-07-02]";
-    const chunks = markdownToSignalTextChunks(`> > padding padding ${header} question`, 25);
-    const roleChunk = chunks.find((chunk) => chunk.text.includes(header));
+  it("keeps quote depth and transcript header ranges across message splits", () => {
+    const seed = 0x51a1cafe;
+    let state = seed;
+    const next = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state >>> 16;
+    };
 
-    expect(roleChunk?.text).toBe(`> > ${header}`);
-    expect(roleChunk?.styles).toContainEqual({
-      start: "> > ".length,
-      length: header.length,
-      style: "MONOSPACE",
-    });
+    for (const chunkMode of ["length", "newline"] as const) {
+      for (const nestedDepth of [2, 3, 4]) {
+        const limit = 64 + (next() % 65);
+        const day = String(1 + (next() % 28)).padStart(2, "0");
+        const paragraphs = [
+          { depth: nestedDepth - 1, text: "Opening note" },
+          { depth: nestedDepth, header: `user[2026-07-${day}]`, text: "nested reply" },
+          { depth: nestedDepth - 1, header: `[2026-07-${day}] assistant:`, text: "outer reply" },
+          { depth: 0, text: "Unquoted footer" },
+        ].map(({ depth, header, text }) => {
+          const prefix = "> ".repeat(depth);
+          // Fill one rendered packet before the inline header. The split, not
+          // the Markdown line boundary, makes the header eligible for styling.
+          const width = limit - prefix.length;
+          const padding =
+            "notes ".repeat(Math.floor((width - 1) / 6)) + "review".slice(0, ((width - 1) % 6) + 1);
+          return { depth, prefix, header, text: header ? `${padding} ${header} ${text}` : text };
+        });
+        const input = paragraphs.map(({ prefix, text }) => prefix + text).join("\n\n");
+        const chunks = markdownToSignalTextChunks(input, limit, { chunkMode });
+        const label = `seed=0x${seed.toString(16)} mode=${chunkMode} depth=${nestedDepth} limit=${limit}`;
+
+        for (const { prefix, header } of paragraphs) {
+          if (!header) {
+            continue;
+          }
+          const packet = chunks.find(({ text }) => text.includes(header));
+          expect(packet?.text.slice(0, prefix.length + header.length), label).toBe(prefix + header);
+          expect(packet?.styles, label).toContainEqual({
+            start: prefix.length,
+            length: header.length,
+            style: "MONOSPACE",
+          });
+        }
+        expect(
+          chunks.every(({ text }) => text.length <= limit),
+          label,
+        ).toBe(true);
+        const wordsWithDepth = (text: string, depth: number) =>
+          text
+            .split(/\s+/u)
+            .filter(Boolean)
+            .map((word) => [depth, word]);
+        const actual = chunks.flatMap(({ text }) =>
+          text.split("\n").flatMap((line) => {
+            const prefix = /^(?:> )*/u.exec(line)?.[0] ?? "";
+            return wordsWithDepth(line.slice(prefix.length), prefix.length / 2);
+          }),
+        );
+        expect(actual, label).toEqual(
+          paragraphs.flatMap(({ depth, text }) => wordsWithDepth(text, depth)),
+        );
+      }
+    }
   });
 });

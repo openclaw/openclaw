@@ -11,7 +11,6 @@ import {
   type ProviderStateScope,
   type SessionResourceOwner,
 } from "../session-resources.js";
-import { getResponsesCompactionInputIdentity } from "./openai-responses-compaction-window.js";
 import type { OpenAIResponsesRequestParams } from "./openai-responses-contracts.js";
 import {
   hasSameResponsesInputPrefix,
@@ -41,7 +40,15 @@ import { sha256Hex } from "./transport-utils.js";
 const HTTP_CONTINUATION_IDLE_TTL_MS = 90 * 60 * 1000;
 const MAX_HTTP_CONTINUATION_READY_ENTRIES = 1000;
 const MAX_HTTP_CONTINUATION_RETAINED_BYTES = 64 * 1024 * 1024;
-const TURN_HEADERS = new Set(["traceparent", "x-openclaw-turn-id", "x-openclaw-turn-attempt"]);
+// Per-turn and per-run identity headers stay out of the connection identity; the slot key
+// carries the conversation's session, and a fork sends its own run's session headers.
+const RUN_HEADERS = new Set([
+  "traceparent",
+  "x-openclaw-turn-id",
+  "x-openclaw-turn-attempt",
+  "x-openclaw-session-id",
+  "x-client-request-id",
+]);
 
 export type ResponsesContinuationRequest = Record<string, unknown> &
   Pick<OpenAIResponsesRequestParams, "service_tier" | "max_output_tokens"> & {
@@ -275,14 +282,18 @@ function normalizeAssistantReplayInput(
 // Compare tool results by their uniquely identified call occurrence, not a lossy ID alias.
 type NormalizedContinuationHistory = {
   items: unknown[];
-  callOwners: Map<number, object>;
+  callOwners: (number | string | undefined)[];
 };
+
+function callOwnerJson(owner: number | string) {
+  return typeof owner === "number" ? { callOwner: owner } : { unknownCallId: owner };
+}
 
 function normalizeContinuationHistory(
   input: readonly unknown[],
 ): NormalizedContinuationHistory | undefined {
   const normalized = normalizeAssistantReplayInput(input);
-  const callOwners = new Map<number, object>();
+  const callOwners: NormalizedContinuationHistory["callOwners"] = [];
   const calls = responseToolCalls(input);
   const ownerByReplayShape = toolCallOwnerByReplayShape(calls);
   let callIndex = 0;
@@ -291,7 +302,7 @@ function normalizeContinuationHistory(
     if (!isRecord(item) || !isRecord(normalizedItem)) {
       continue;
     }
-    let callId: object;
+    let callId: number | string;
     if (item.type === "function_call") {
       if (typeof normalizedItem.call_id !== "string") {
         return undefined;
@@ -300,44 +311,56 @@ function normalizeContinuationHistory(
       if (callOwner !== callIndex) {
         return undefined;
       }
-      callId = { callOwner };
+      callId = callOwner;
       callIndex += 1;
     } else if (item.type === "function_call_output" && typeof item.call_id === "string") {
       const owner = ownerByReplayShape.get(item.call_id);
       if (owner === null) {
         return undefined;
       }
-      callId =
-        owner === undefined
-          ? { unknownCallId: canonicalizeToolCallId(item.call_id, undefined) }
-          : { callOwner: owner };
+      callId = owner ?? String(canonicalizeToolCallId(item.call_id, undefined));
     } else {
       continue;
     }
     if (normalizedItem === item && !("toJSON" in normalized)) {
-      callOwners.set(index, callId);
+      callOwners[index] = callId;
     } else {
       const ownedItem = normalizedItem === item ? { ...normalizedItem } : normalizedItem;
-      ownedItem.call_id = callId;
+      ownedItem.call_id = callOwnerJson(callId);
       normalized[index] = ownedItem;
     }
   }
   return { items: normalized, callOwners };
 }
 
-function projectContinuationHistory(history: NormalizedContinuationHistory): unknown {
-  const projected = projectJsonObject(history.items);
-  // Immutable tool sources project before replacing their call IDs. Copy the cached
-  // projection so call ownership remains request-local and cannot poison later comparisons.
-  if (Array.isArray(projected)) {
-    for (const [index, callId] of history.callOwners) {
-      const item: unknown = projected[index];
-      if (isRecord(item)) {
-        projected[index] = { ...item, call_id: callId };
-      }
-    }
+function equalContinuationHistory(
+  current: NormalizedContinuationHistory,
+  previous: NormalizedContinuationHistory,
+): boolean {
+  const left = projectJsonObject(current.items);
+  const right = projectJsonObject(previous.items);
+  // A hook-provided serializer can change the projected array's shape.
+  if (!Array.isArray(left) || !Array.isArray(right)) {
+    return projectedJsonEqual(left, right);
   }
-  return projected;
+  return (
+    left.length === right.length &&
+    left.every((item: unknown, index) => {
+      const other: unknown = right[index];
+      const owner = current.callOwners[index];
+      const otherOwner = previous.callOwners[index];
+      return item === other && isRecord(item)
+        ? owner === otherOwner
+        : projectedJsonEqual(
+            owner !== undefined && isRecord(item)
+              ? { ...item, call_id: callOwnerJson(owner) }
+              : item,
+            otherOwner !== undefined && isRecord(other)
+              ? { ...other, call_id: callOwnerJson(otherOwner) }
+              : other,
+          );
+    })
+  );
 }
 
 export function responsesContinuationRequestFingerprint(
@@ -353,6 +376,7 @@ const prefixCheckpoints = new WeakMap<object, ResponsesPrefixCheckpoint>();
 function appendPrefixValues(digest: Hash, values: readonly unknown[], offset: number): void {
   let text = "";
   let index = offset;
+  const ancestors = new Map<object, boolean>();
   const write = (chunk: string) => {
     text += chunk;
     if (text.length >= 16_384) {
@@ -364,7 +388,7 @@ function appendPrefixValues(digest: Hash, values: readonly unknown[], offset: nu
     if (index > 0) {
       write(",");
     }
-    writeStableStringify(projectJsonValue(value, String(index++), new Map()) ?? null, write);
+    writeStableStringify(projectJsonValue(value, String(index++), ancestors) ?? null, write);
   }
   digest.update(text);
 }
@@ -384,12 +408,9 @@ export function responsesContinuationPrefixFingerprint(
     if (!item || typeof item !== "object") {
       break;
     }
-    const compactionIdentity = getResponsesCompactionInputIdentity(item);
-    const identity = compactionIdentity ?? item;
-    let next = prefixCheckpoints.get(identity);
+    let next = prefixCheckpoints.get(item);
     if (
       !next &&
-      !compactionIdentity &&
       !isSanitizedFrozenResponsesInput(item) &&
       !immutable?.isDeeplyFrozenPlainData(item)
     ) {
@@ -397,7 +418,7 @@ export function responsesContinuationPrefixFingerprint(
     }
     if (next?.previous !== prefix) {
       next = { previous: prefix };
-      prefixCheckpoints.set(identity, next);
+      prefixCheckpoints.set(item, next);
     }
     prefix = next;
     length++;
@@ -529,10 +550,7 @@ export function resolveResponsesContinuationRequest(
     if (
       normalizedPrevious === undefined ||
       normalizedCurrent === undefined ||
-      !projectedJsonEqual(
-        projectContinuationHistory(normalizedCurrent),
-        projectContinuationHistory(normalizedPrevious),
-      )
+      !equalContinuationHistory(normalizedCurrent, normalizedPrevious)
     ) {
       return { request, continuationStatus: "history_changed" };
     }
@@ -674,7 +692,7 @@ type HttpContinuationIdentity = {
 function connectionIdentity(params: HttpContinuationIdentity): string {
   const headers = Object.entries(resolveAiTransportHeaderSentinels(params.headers) ?? {})
     .map(([name, value]) => [name.toLowerCase(), value] as const)
-    .filter(([name]) => !TURN_HEADERS.has(name))
+    .filter(([name]) => !RUN_HEADERS.has(name))
     .toSorted(([a], [b]) => a.localeCompare(b));
   return sha256Hex(
     JSON.stringify([
@@ -683,6 +701,37 @@ function connectionIdentity(params: HttpContinuationIdentity): string {
       headers,
     ]),
   );
+}
+
+function continuationKey(sessionId: string, identity: HttpContinuationIdentity): string {
+  const owner = getSessionResourceOwnerId(getAiTransportHost());
+  return `${owner}\0${sessionId}\0${connectionIdentity(identity)}`;
+}
+
+/**
+ * A run that reads a conversation without writing it (a session fork) continues from the
+ * writer's last stored response, so it reads the writer's server-side prefix, which can hold
+ * more than a full replay of the same history. Like a steering create it keeps its own settings;
+ * the history check still binds its input to that response. It claims and records nothing, so
+ * the writer's next turn continues its own chain. Without a ready baseline it sends full input.
+ */
+export function readOpenAIResponsesHttpContinuation(
+  params: HttpContinuationIdentity & { sessionId: string; request: ResponsesContinuationRequest },
+): ResponsesContinuationRequest | undefined {
+  const entry = httpContinuationEntries.get(continuationKey(params.sessionId, params));
+  if (
+    entry?.kind !== "ready" ||
+    entry.state.lastRequest.store === false ||
+    params.request.store === false
+  ) {
+    return undefined;
+  }
+  const resolved = resolveResponsesContinuationRequest(
+    entry.state,
+    params.request,
+    "required-input",
+  );
+  return resolved.continuationStatus === "continued" ? resolved.request : undefined;
 }
 
 /** Only the conversation writer's scope reaches the slot; every other run sends full input. */
@@ -695,7 +744,7 @@ export function claimOpenAIResponsesHttpContinuation(
 ) {
   const { sessionId } = params.scope;
   const owner = getAiTransportHost();
-  const key = `${getSessionResourceOwnerId(owner)}\0${sessionId}\0${connectionIdentity(params)}`;
+  const key = continuationKey(sessionId, params);
   const previous = httpContinuationEntries.get(key);
   if (previous?.kind === "claimed") {
     return undefined;

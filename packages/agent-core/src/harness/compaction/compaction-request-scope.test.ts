@@ -5,7 +5,7 @@ import {
   collectCompactionPreparationEntryFact,
   prepareCompactionEntryFacts,
 } from "./compaction-preparation.js";
-import { compactWithoutSummary, prepareCompaction } from "./compaction.js";
+import { prepareCompaction } from "./compaction.js";
 import {
   createContextUsage,
   createMessageEntry as messageEntry,
@@ -53,15 +53,6 @@ describe("manual compaction requests", () => {
       throw new Error("expected compactable history");
     }
     expect(prepared.value.latestUnresolvedUserRequest).toBeUndefined();
-
-    const fallback = compactWithoutSummary(prepared.value);
-    expect(fallback.ok).toBe(true);
-    if (fallback.ok) {
-      expect(fallback.value.summary).toContain(
-        `## Latest unresolved user request\n${JSON.stringify(request)}`,
-      );
-      expect(fallback.value.summary).toContain("Prior work continues.");
-    }
   });
 });
 
@@ -78,11 +69,6 @@ describe("run-owned compaction requests", () => {
     expect(preparation.requestSelection).toEqual({ state: "none" });
     expect(preparation.latestUnresolvedUserRequest).toBeUndefined();
     expect(preparation.isSplitTurn).toBe(true);
-    const result = compactWithoutSummary(preparation);
-    if (!result.ok) {
-      throw result.error;
-    }
-    expect(result.value.summary).toContain(`[Inter-session input]: ${source}`);
   });
 
   it("keeps the admitted human request across later internal updates", () => {
@@ -134,14 +120,6 @@ describe("run-owned compaction requests", () => {
     const preparation = prepare(entries);
     expect(preparation.requestSelection).toEqual({ state: "none" });
     expect(preparation.latestUnresolvedUserRequest).toBeUndefined();
-    const fallback = compactWithoutSummary(preparation);
-    expect(fallback.ok).toBe(true);
-    if (fallback.ok) {
-      expect(fallback.value.summary).not.toContain("Old human ask");
-      expect(fallback.value.summary).toContain("Generated recovery context.");
-      expect(fallback.value.summary).toContain("## Pending user asks\nNone.");
-      expect(fallback.value.summary).toContain("Prior work completed.");
-    }
   });
 });
 

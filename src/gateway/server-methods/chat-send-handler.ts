@@ -86,6 +86,7 @@ export async function handleTrustedInternalChatSend(
     ChatSendInternalOptions,
     | "transcript"
     | "toolsAllow"
+    | "readCompletionError"
     | "deferWorkspaceBootstrap"
     | "templateSetup"
     | "prepareAssistantTranscriptMessage"

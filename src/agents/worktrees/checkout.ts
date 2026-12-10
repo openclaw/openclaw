@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
@@ -180,6 +181,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
             ...templateOptions,
             destination,
             commit,
+            expectedContentKey: contentKey,
             git,
             gitOptions: gitOptions(templateOptions),
           })) !== contentKey
@@ -210,6 +212,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
               ...templateOptions,
               destination: existing.path,
               commit: existing.sourceCommit,
+              expectedContentKey: existing.contentKey,
               git,
               gitOptions: gitOptions({ ...options, ...templateOptions }),
             })) !== existing.contentKey
@@ -252,6 +255,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
               ...options,
               destination: existing.path,
               commit,
+              expectedContentKey: contentKey,
               git,
               gitOptions: gitOptions(templateOptions),
             })) !== contentKey
@@ -676,8 +680,28 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     outcome = { error };
   }
   await timeWorktreePreparationPhase("templateRelease", async () => {
-    const error = "error" in outcome ? outcome.error : undefined;
-    await retainedTemplate?.record.release(error);
+    try {
+      await retainedTemplate?.record.release("error" in outcome ? outcome.error : undefined);
+    } catch (releaseError) {
+      const result = "result" in outcome ? outcome.result : undefined;
+      // Preserve native settlement and lease errors, even if their cause is a database lock.
+      if (
+        result?.termination === "exit" &&
+        result.code !== null &&
+        result.code !== 0 &&
+        result.cleanup !== "uncertain" &&
+        isSqliteLockError(releaseError) &&
+        !hasWorktreeUnknownOutcome(releaseError)
+      ) {
+        throw new Error(
+          `Git checkout exited with code ${result.code} and template reader release failed`,
+          {
+            cause: releaseError,
+          },
+        );
+      }
+      throw releaseError;
+    }
   });
   const failures = "error" in outcome ? [outcome.error] : [];
   if (

@@ -132,7 +132,7 @@ export function canonicalizeLegacySessionKeyForAgent(
   // "agent:main:<mainKey>" in a store belonging to a different agent (e.g.
   // "ops"). Only remap provable orphan aliases — other agent:main:* keys
   // (hooks, subagents, cron, per-sender) may be intentional cross-agent
-  // references and must not be touched (#29683).
+  // references and must not be touched.
   const defaultPrefix = `agent:${DEFAULT_AGENT_ID}:`;
   if (
     rawLower.startsWith(defaultPrefix) &&

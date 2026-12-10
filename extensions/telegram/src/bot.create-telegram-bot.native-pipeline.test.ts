@@ -1,6 +1,7 @@
 import { webhookCallback, type Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "openclaw/plugin-sdk/agent-runtime";
+import { readDirectChannelInputProvenance } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -229,6 +230,48 @@ it("enforces sender identity for ordinary senderless messages", async () => {
   expect(harness.replySpy.mock.calls.map(([ctx]) => [ctx.SessionKey, ctx.RawBody])).toEqual([
     ["agent:main:main", message.text],
   ]);
+});
+
+it("attributes only directly authored Telegram forum requests without changing requester policy", async () => {
+  const bot = await configuredBot(
+    { groupPolicy: "open", groups: { [groupChat.id]: { requireMention: false } } },
+    { commands: { ownerAllowFrom: [`telegram:${from.id}`] } },
+  );
+  const inlineBot = { id: 92001, is_bot: true, first_name: "Inline bot" };
+  const requests = [
+    { text: "direct request" },
+    { text: "forwarded", forward_origin: { type: "user", sender_user: from, date: 1736380700 } },
+    { text: "relayed", via_bot: inlineBot },
+    { text: "on behalf of a chat", sender_chat: groupChat },
+    { text: "bot-authored", from: inlineBot },
+  ];
+  await admitSpooledUpdates(
+    bot,
+    requests.map((request) => ({
+      update_id: nextTelegramTestMessageId(),
+      message: {
+        ...messageBase,
+        message_id: nextTelegramTestMessageId(),
+        chat: groupChat,
+        is_topic_message: true,
+        message_thread_id: 99,
+        ...request,
+      },
+    })),
+  );
+  const contexts = harness.replySpy.mock.calls.map(([ctx]) => ctx);
+  expect(contexts).toHaveLength(requests.length);
+  expect(new Set(contexts.map((ctx) => ctx.RawBody))).toEqual(new Set(requests.map((r) => r.text)));
+  expect(contexts.find((ctx) => ctx.RawBody === "direct request")).toMatchObject({
+    SessionKey: "agent:main:telegram:group:-10042001:topic:99",
+  });
+  for (const ctx of contexts) {
+    expect(ctx.InputProvenance).toBeUndefined();
+    expect(ctx).not.toHaveProperty("RecordedInputProvenance");
+    expect(readDirectChannelInputProvenance({ ...ctx })?.kind).toBe(
+      ctx.RawBody === "direct request" ? "external_user" : undefined,
+    );
+  }
 });
 
 it("inherits named-account group access and composes exact-topic overrides on wildcard scope", async () => {
@@ -494,7 +537,7 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
         kind === "text"
           ? bounded
           : kind === "voice"
-            ? '[Audio transcript (machine-generated, untrusted)]: "Plan a hiking trip"'
+            ? '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "Plan a hiking trip"'
             : kind === "photo"
               ? "<media:image>"
               : "<media:audio>",

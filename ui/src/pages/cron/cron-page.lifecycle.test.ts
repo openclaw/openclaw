@@ -465,11 +465,20 @@ it.each(["disconnect", "reconnect", "agent scope", "gateway source", "unmount"])
     }
     await page.settle();
     expect(callsFor(request, "models.list")).toHaveLength(0);
-    const count = request.mock.calls.length;
+    let expectedCalls = request.mock.calls.length;
+    if (change === "agent scope") {
+      const writerReads = () =>
+        callsFor(request, "cron.list").filter(
+          ([, params]) => asOptionalRecord(params)?.agentId === "writer",
+        );
+      // Only the writer's inventory may still be queued at this point.
+      expectedCalls += 1 - writerReads().length;
+      await waitForCronPage(() => expect(writerReads()).toHaveLength(1));
+    }
     held.resolve();
     await settle();
     await page.settle();
-    expect(request).toHaveBeenCalledTimes(count);
+    expect(request).toHaveBeenCalledTimes(expectedCalls);
     if (change === "unmount") {
       expect(page.isConnected).toBe(false);
       expect(page.childElementCount).toBe(0);
@@ -672,7 +681,7 @@ it.each(["hello", "roster after same-scope intent", "roster after editor opens"]
         expect(page.cronCatalogModels).toEqual([]);
       }
       await waitForCronPage(() => {
-        expect(text(page, ".cron-detail-title") ?? "").toContain(job.name);
+        expect(text(page, ".cron-detail-title")).toBe("Edit automation");
         expect(page.querySelector("details.cron-advanced > summary")).not.toBeNull();
         expect(inputValue(page, "#cron-name")).toBe(edited ? "Unsaved name" : job.name);
       });
@@ -728,7 +737,7 @@ it("refreshes off-page condition activity without replacing unsaved settings", a
   expect(page.cron.cronJobs).toEqual([]);
   expect(page.cron.cronEditingJob).toBe(definition);
   expect(page.cron.cronEditingJob?.configRevision).toBe("saved-definition");
-  expect(text(page, ".cron-detail-title")).toContain("Saved automation");
+  expect(text(page, ".cron-detail-title")).toBe("Edit automation");
   expect(page.cron.cronForm).toBe(draft);
   expect(inputValue(page, "#cron-name")).toBe("Unsaved automation");
   // Leaving the settings shows the refreshed runtime facts in the header and history.

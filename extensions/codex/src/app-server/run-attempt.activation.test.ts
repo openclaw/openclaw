@@ -46,14 +46,8 @@ describe("runCodexAppServerAttempt activation ownership", () => {
     const harness = createStartedThreadHarness();
     const params = createTestParams();
     setRuntimeConfigSnapshot(params.config ?? {});
-    params.permissionChange = {
-      owner: {},
-      baseExecOverrides: {},
-      request: async () => false,
-      applied: () => {
-        throw new Error("activation failed");
-      },
-      recordApplied: () => {},
+    params.registerPluginRuntimeRefreshConsumer = () => {
+      throw new Error("activation failed");
     };
     await expect(runCodexAppServerAttempt(params)).rejects.toThrow("activation failed");
     expect(

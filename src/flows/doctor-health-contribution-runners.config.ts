@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import nodePath from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { restoreDoctorConfigReferences } from "../commands/doctor/shared/config-flow-steps.js";
 import { shouldSkipLegacyUpdateDoctorConfigWrite } from "../commands/doctor/shared/update-phase.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import { resolveIsConfigReadOnly, resolveIsNixMode } from "../config/paths.js";
@@ -13,6 +14,7 @@ import {
   runUpdateDoctorIncludeWrite,
 } from "../infra/update-doctor-result.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import {
   cronModelRefsAfterConfigWriteParams,
   hasInitialConfigWrite,
@@ -131,11 +133,11 @@ export async function runWriteConfigHealth(
     const deferredPluginMigrations = await readDeferredPluginMigrationsAsync({
       env: ctx.env ?? process.env,
     });
-    const { restoreDoctorConfigEnvRefs } =
-      await import("../commands/doctor/shared/config-flow-steps.js");
-    const { preparePluginDoctorContractModules } =
-      await import("../plugins/doctor-contract-preparation.js");
-    await preparePluginDoctorContractModules({ config: ctx.cfg, surfaces: ["configRepair"] });
+    let contracts = await readPluginDoctorContracts({
+      config: ctx.cfg,
+      surface: "configRepair",
+      deferredPluginMigrations,
+    });
     const { prepareDoctorConfigWriteStage } =
       await import("../commands/doctor/shared/roster-include-write.js");
     let stageSnapshot = configResultWritePending
@@ -148,7 +150,8 @@ export async function runWriteConfigHealth(
     let stage = stageSnapshot
       ? prepareDoctorConfigWriteStage({
           snapshot: stageSnapshot,
-          nextConfig: restoreDoctorConfigEnvRefs(
+          nextConfig: restoreDoctorConfigReferences(
+            contracts,
             ctx.cfg,
             ctx.configResult.referenceSource,
             ctx.configResult.explicitSetPaths,
@@ -179,7 +182,7 @@ export async function runWriteConfigHealth(
     const { assertInstalledPluginIdRecoveryCurrent } =
       await import("../commands/doctor/shared/installed-plugin-id-recovery.js");
     const installedPluginIdRecovery = ctx.configResult.referenceSource?.installedPluginIdRecovery;
-    let committed: Awaited<ReturnType<typeof transformConfigFile>>;
+    let committed: Awaited<ReturnType<typeof transformConfigFile<string | undefined>>>;
     let stagedWriteCommitted = false;
     try {
       while (stage && stageSnapshot) {
@@ -270,8 +273,13 @@ export async function runWriteConfigHealth(
         });
       }
       const { path, hash } = confirmedConfigSource;
-      await preparePluginDoctorContractModules({ config: ctx.cfg, surfaces: ["configRepair"] });
-      const nextConfig = restoreDoctorConfigEnvRefs(
+      contracts = await readPluginDoctorContracts({
+        config: ctx.cfg,
+        surface: "configRepair",
+        deferredPluginMigrations,
+      });
+      const nextConfig = restoreDoctorConfigReferences(
+        contracts,
         ctx.cfg,
         ctx.configResult.referenceSource,
         ctx.configResult.explicitSetPaths,
@@ -321,8 +329,11 @@ export async function runWriteConfigHealth(
               ctx.env ?? process.env,
             );
             assertCurrent();
+            const currentBoundary =
+              includeBoundary || snapshot.includeProvenance?.length
+                ? resolveIncludeBoundary(snapshot)
+                : null;
             if (includeBoundary) {
-              const currentBoundary = resolveIncludeBoundary(snapshot);
               // baseHash fences authored bytes and include targets. Resolved values may
               // legitimately change with the environment while this plan still owns the revision.
               if (!isDeepStrictEqual(currentBoundary, includeBoundary)) {
@@ -343,7 +354,7 @@ export async function runWriteConfigHealth(
             for (const change of cronOwnerChanges) {
               ctx.runtime.log(change);
             }
-            return { nextConfig };
+            return { nextConfig, result: currentBoundary?.includePath };
           },
           afterWrite: { mode: "auto" },
           writeOptions: {
@@ -531,8 +542,28 @@ export async function runWriteConfigHealth(
       ctx.configResultWriteCommitted = true;
     }
     delete ctx.configResult.providerRenames;
-    // logConfigUpdated already prints the `.bak` backup line when it exists.
-    logConfigUpdated(ctx.runtime);
+    const includePath = committed.result;
+    const writtenPath = includePath
+      ? nodePath.resolve(nodePath.dirname(committed.path), includePath)
+      : committed.path;
+    let backupPath: string | undefined;
+    if (ctx.originalCapture) {
+      const { readVerifiedOriginalConfigPath } =
+        await import("../infra/update-recovery-backup-reader.js");
+      backupPath = await readVerifiedOriginalConfigPath(ctx.originalCapture, includePath).catch(
+        (error: unknown) => {
+          createSubsystemLogger("doctor").debug(formatErrorMessage(error));
+          return undefined;
+        },
+      );
+    }
+    logConfigUpdated(ctx.runtime, {
+      path: writtenPath,
+      backupPath: backupPath ?? false,
+      suffix: backupPath
+        ? undefined
+        : "(original backup unavailable; check the rolling .bak history)",
+    });
     const preUpdateSnapshotPath = `${ctx.configPath}.pre-update`;
     if (updateDoctorRun && fs.existsSync(preUpdateSnapshotPath)) {
       ctx.runtime.log(

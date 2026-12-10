@@ -341,18 +341,20 @@ test("requires a default for GitHub role assignments, including an empty mapping
 });
 
 test.each(["read", "suggest", "send"] as const)(
-  "accepts the opt-in invited ceiling %s only on invited roles",
+  "accepts the opt-in invited ceiling %s only on invited, view, and suggest roles",
   (maxInvitedAccess) => {
-    const definition = { ...validRole, sessions: { others: "invited", maxInvitedAccess } };
-    expect(
-      validated(rolesConfig({ definitions: { guest: definition } })).gateway?.roles?.definitions
-        .guest?.sessions,
-    ).toEqual(definition.sessions);
-    for (const others of ["none", "view", "suggest", "write"]) {
+    for (const others of ["invited", "view", "suggest"]) {
+      const definition = { ...validRole, sessions: { others, maxInvitedAccess } };
+      expect(
+        validated(rolesConfig({ definitions: { guest: definition } })).gateway?.roles?.definitions
+          .guest?.sessions,
+      ).toEqual(definition.sessions);
+    }
+    for (const others of ["none", "write"]) {
       expect(
         OpenClawSchema.safeParse(
           rolesConfig({
-            definitions: { guest: { ...definition, sessions: { others, maxInvitedAccess } } },
+            definitions: { guest: { ...validRole, sessions: { others, maxInvitedAccess } } },
           }),
         ).success,
       ).toBe(false);
@@ -412,17 +414,24 @@ test.each([
   );
 });
 
-test("validates invited permission only on invited-session roles", () => {
+test("validates invited permission only on roles that accept invitations", () => {
   for (const invitedPermission of ["read-only", "guarded", "workspace", "full"]) {
     for (const others of ["none", "invited", "view", "suggest", "write"]) {
-      const cfg = {
-        gateway: {
-          roles: {
-            definitions: { guest: { ...validRole, sessions: { others, invitedPermission } } },
+      for (const maxInvitedAccess of [undefined, "send"]) {
+        const cfg = {
+          gateway: {
+            roles: {
+              definitions: {
+                guest: { ...validRole, sessions: { others, invitedPermission, maxInvitedAccess } },
+              },
+            },
           },
-        },
-      };
-      expect(OpenClawSchema.safeParse(cfg).success).toBe(others === "invited");
+        };
+        expect(OpenClawSchema.safeParse(cfg).success).toBe(
+          others === "invited" ||
+            (maxInvitedAccess !== undefined && (others === "view" || others === "suggest")),
+        );
+      }
     }
   }
 });

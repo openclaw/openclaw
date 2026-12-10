@@ -24,6 +24,48 @@ class ChatControllerTerminalAckTest {
   private val json = chatControllerTestJson
 
   @Test
+  fun privateCommandSurvivesCanonicalHistoryAndRetiresOnDisconnect() =
+    runTest {
+      val key = "agent:main:main"
+      val safe = "Setup code: [login code redacted]"
+      val canonical = """{"role":"assistant","content":[{"type":"text","text":"$safe"}],"__openclaw":{"id":"pair-reply","runId":"pair-run"}}"""
+      val notices = mutableListOf<String>()
+      val controller =
+        createChatController(onAssistantReplyFinalized = { _, _, text -> notices += text }) { method, _ ->
+          when (method) {
+            "chat.history" -> """{"sessionId":"session-one","messages":[$canonical]}"""
+            "chat.send" -> """{"runId":"pair-run","status":"started"}"""
+            else -> emptyChatGatewayResponse(method)
+          }
+        }
+      controller.prepareMainSessionKey(key)
+      controller.load(key)
+      runCurrent()
+      assertTrue(controller.sendMessageAwaitAcceptance("/pair", "off", emptyList()))
+      val privateMessage = """{"role":"assistant","content":[{"type":"text","text":"Setup code: synthetic-requester-code"}],"__openclaw":{"id":"pair-reply","runId":"pair-run"},"openclawPrivateCommand":{"content":[{"type":"text","text":"$safe"}],"text":"$safe"}}"""
+      controller.handleGatewayEvent("chat", """{"state":"final","sessionKey":"$key","runId":"pair-run","message":$privateMessage}""")
+      runCurrent()
+      assertEquals(
+        "Setup code: synthetic-requester-code",
+        controller.messages.value
+          .single { it.role == "assistant" }
+          .content
+          .single()
+          .text,
+      )
+      assertEquals(listOf(safe), notices)
+      controller.onDisconnected("disconnected")
+      assertEquals(
+        safe,
+        controller.messages.value
+          .single { it.role == "assistant" }
+          .content
+          .single()
+          .text,
+      )
+    }
+
+  @Test
   fun finalAssistantEventPublishesVerifiedRoutingOwnerOnce() =
     runTest {
       val finalized = mutableListOf<Triple<ChatComposerOwner, String, String>>()

@@ -10,7 +10,10 @@ import type { SafeBinProfileFixture } from "../infra/exec-safe-bin-policy.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
 import type { OperationalRunInstanceRef } from "./admitted-run-context.js";
-import type { ExecApprovalFollowupOutcome } from "./bash-tools.exec-result.types.js";
+import type {
+  ExecApprovalFollowupOutcome,
+  ExecToolApprovalReview,
+} from "./bash-tools.exec-result.types.js";
 import type { ExecToolRoutingDefaults } from "./bash-tools.exec-routing.types.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import type { EmbeddedFullAccessBlockedReason } from "./embedded-agent-runner/types.js";
@@ -36,6 +39,8 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   scratchRoot?: string;
   hasCronTool?: boolean;
   mode?: ExecMode;
+  /** Explicit session consent retained by effective tool-policy preparation. */
+  sessionFullAccessConsent?: boolean;
   bypassHostApprovalFloors?: boolean;
   trigger?: string;
   pathPrepend?: string[];
@@ -142,7 +147,9 @@ export type ExecHostCommandParams = {
   trigger?: string;
   agentId?: string;
   sessionKey?: string;
+  runId?: string;
   toolCallId?: string;
+  onApprovalReview?: (review: ExecToolApprovalReview) => void;
   /** Session UUID active when the approval was requested; pins the followup. */
   sessionId?: string;
   /** Session-store template, so the direct/denied followup can detect a rebind. */

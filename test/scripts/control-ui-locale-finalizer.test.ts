@@ -72,7 +72,7 @@ it.each([
     const workerIds = r.workerRequests.flatMap((request) => request.ids);
     expect(workerIds).toHaveLength(26);
     expect(new Set(workerIds).size).toBe(26);
-    expect(r.workerRequests.flatMap((request) => request.ids)).toContain(id("keep"));
+    expect(workerIds).toContain(id("keep"));
     expect(r.providerRequests.flatMap((request) => request.ids).includes(id("keep"))).toBe(
       retranslatesKeep,
     );

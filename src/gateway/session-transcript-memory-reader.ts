@@ -23,6 +23,7 @@ type MemoryTranscriptReader = SessionTranscriptReader &
 /** Adapt the selected actor's history operations to the shared Gateway reader contract. */
 export function createSessionActorTranscriptReader(
   memory: NonNullable<ReturnType<typeof captureSessionActorTranscriptRead>>,
+  visitorPurpose: SessionActorMemoryHistoryReads["session.history.visitor-source"]["input"]["purpose"] = "source",
 ): MemoryTranscriptReader {
   const read = async <Key extends keyof SessionActorMemoryHistoryReads>(
     type: Key,
@@ -209,7 +210,11 @@ export function createSessionActorTranscriptReader(
       let count = 0;
       let offset: number | undefined;
       do {
-        const page = await read("session.history.visitor-source", { offset }, { messages: [] });
+        const page = await read(
+          "session.history.visitor-source",
+          { offset, purpose: visitorPurpose },
+          { messages: [] },
+        );
         for (const { message, seq } of page.messages) {
           memory.assertCurrent();
           visit(message, seq);

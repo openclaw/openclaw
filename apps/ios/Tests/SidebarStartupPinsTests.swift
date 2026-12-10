@@ -1,13 +1,112 @@
-import OpenClawChatUI
+import GRDB
 import OpenClawKit
+import os
 import SwiftUI
 import UIKit
 import Vision
 import XCTest
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 @MainActor
 final class SidebarStartupPinsTests: XCTestCase {
+    func testConfirmedRosterWritesOnlyChangedRowsAndKeepsScope() async throws {
+        let databases = try self.makeRosterDatabases()
+        let cache = databases.store(gatewayID: "gateway-a")
+        let otherGateway = databases.store(gatewayID: "gateway-b")
+        let first = OpenClawChatSessionEntry(key: "first", kind: "direct", updatedAt: 3, label: "First")
+        let second = OpenClawChatSessionEntry(key: "second", kind: "direct", updatedAt: 2, label: "Second")
+        let removed = OpenClawChatSessionEntry(key: "third", kind: "direct", updatedAt: 1, label: "Third")
+        let updated = OpenClawChatSessionEntry(key: second.key, kind: "direct", updatedAt: 2, label: "Renamed")
+        let peer = OpenClawChatSessionEntry(key: second.key, kind: "direct", updatedAt: 2, label: "Peer")
+        let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "viewer", credentialBinding: "binding", pinKeys: [second.key])
+        await cache.storeSidebarSessions([first, second, removed], agentID: "main", roster: roster)
+        await cache.storeSidebarSessions([peer], agentID: "other", roster: roster)
+        await otherGateway.storeSidebarSessions([peer], agentID: "main", roster: roster)
+        try await databases.cacheQueue.write { db in
+            try db.execute(sql: """
+            CREATE TABLE roster_writes(operation TEXT NOT NULL, session_key TEXT NOT NULL);
+            CREATE TRIGGER track_roster_inserts AFTER INSERT ON cached_agent_sessions
+            BEGIN INSERT INTO roster_writes VALUES ('insert', NEW.session_key); END;
+            CREATE TRIGGER track_roster_updates AFTER UPDATE ON cached_agent_sessions
+            BEGIN INSERT INTO roster_writes VALUES ('update', NEW.session_key); END;
+            CREATE TRIGGER track_roster_deletes AFTER DELETE ON cached_agent_sessions
+            BEGIN INSERT INTO roster_writes VALUES ('delete', OLD.session_key); END;
+            """)
+        }
+
+        await cache.storeSidebarSessions([first, updated, removed], agentID: "main", roster: roster)
+        await cache.storeSidebarSessions([first, updated, removed], agentID: "main", roster: roster)
+        let firstWrites = try await self.rosterWrites(databases)
+        XCTAssertEqual(firstWrites, ["update:second"])
+
+        await cache.storeSidebarSessions([updated, first], agentID: "main", roster: roster)
+        let stored = await cache.loadSidebarSessions(agentID: "main", credentialBinding: "binding", profileID: "viewer")
+        XCTAssertEqual(stored?.rows.map(\.key), [second.key, first.key])
+        XCTAssertEqual(stored?.rows.map(\.label), ["Renamed", "First"])
+        let writes = try await self.rosterWrites(databases)
+        XCTAssertEqual(writes, ["update:second", "update:second", "update:first", "delete:third"])
+
+        let wrongCredential = await cache.loadSidebarSessions(
+            agentID: "main", credentialBinding: "other-binding", profileID: "viewer")
+        let wrongProfile = await cache.loadSidebarSessions(
+            agentID: "main", credentialBinding: "binding", profileID: "other-viewer")
+        let scopedToOtherAgent = await cache.loadSidebarSessions(
+            agentID: "other", credentialBinding: "binding", profileID: "viewer")
+        let scopedToOtherGateway = await otherGateway.loadSidebarSessions(
+            agentID: "main", credentialBinding: "binding", profileID: "viewer")
+        XCTAssertNil(wrongCredential)
+        XCTAssertNil(wrongProfile)
+        XCTAssertEqual(scopedToOtherAgent?.rows.map(\.label), ["Peer"])
+        XCTAssertEqual(scopedToOtherGateway?.rows.map(\.label), ["Peer"])
+    }
+
+    func testRosterWriteFailureRollsBackRowsAndConfirmation() async throws {
+        let databases = try self.makeRosterDatabases()
+        let cache = databases.store(gatewayID: "gateway")
+        let keep = OpenClawChatSessionEntry(key: "keep", kind: "direct", label: "Original")
+        let remove = OpenClawChatSessionEntry(key: "remove", kind: "direct", label: "Removal rejected")
+        let changed = OpenClawChatSessionEntry(key: keep.key, kind: "direct", label: "Changed")
+        let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "viewer", credentialBinding: "binding", pinKeys: [keep.key])
+        await cache.storeSidebarSessions([keep, remove], agentID: "main", roster: roster)
+        try await databases.cacheQueue.write { db in
+            try db.execute(sql: """
+            CREATE TRIGGER reject_roster_removal BEFORE DELETE ON cached_agent_sessions
+            WHEN OLD.session_key = 'remove'
+            BEGIN SELECT RAISE(ABORT, 'test prevents row removal'); END;
+            """)
+        }
+        let attemptedRoster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "replacement", credentialBinding: "new-binding", pinKeys: [])
+        await cache.storeSidebarSessions([changed], agentID: "main", roster: attemptedRoster)
+        let original = await cache.loadSidebarSessions(
+            agentID: "main", credentialBinding: "binding", profileID: "viewer")
+        let attempted = await cache.loadSidebarSessions(
+            agentID: "main", credentialBinding: "new-binding", profileID: "replacement")
+        XCTAssertEqual(original?.rows.map(\.key), [keep.key, remove.key])
+        XCTAssertEqual(original?.rows.map(\.label), ["Original", "Removal rejected"])
+        XCTAssertEqual(original?.roster.pinKeys, [keep.key])
+        XCTAssertNil(attempted)
+    }
+
+    private func makeRosterDatabases() throws -> OpenClawClientDatabases {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        self.addTeardownBlock {
+            try databases.close()
+            try FileManager.default.removeItem(at: directory)
+        }
+        return databases
+    }
+
+    private func rosterWrites(_ databases: OpenClawClientDatabases) async throws -> [String] {
+        try await databases.cacheQueue.read { db in
+            try String.fetchAll(db, sql: "SELECT operation || ':' || session_key FROM roster_writes ORDER BY rowid")
+        }
+    }
+
     func testColdLaunchShowsOlderPersonalPinsBeforeGatewayResponds() async {
         let gateway = UUID().uuidString
         let rows = (0..<54).map { index in
@@ -53,6 +152,21 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(cold.displayedSidebarPins?.positions.sorted { $0.value < $1.value }.map(\.key), order)
         XCTAssertEqual(Set(drawer.sessions.map(\.key)), Set((Array(rows.suffix(50)) + [rows[0], rows[1]]).map(\.key)))
         XCTAssertFalse(drawer.isSessionRosterComplete, "A restored subset is not a full Gateway roster")
+        cold.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        let retained = drawer.sessions.map(\.key)
+        let newOrder = [rows[2].key] + order + [rows[3].key]
+        let updatedPins = IOSSidebarPins(entries: newOrder.map { "session:\($0)" })
+        drawer.testRosterLoad = { .init(sessions: [rows[2]], isCached: false, isComplete: false) }
+        await drawer.refresh(appModel: cold) { _ in updatedPins }
+        XCTAssertEqual(drawer.sessions.map(\.key), retained + [rows[2].key])
+        let saved = await cold.loadConfirmedSidebar()
+        XCTAssertEqual(saved?.pins.orderedKeys, newOrder)
+        XCTAssertEqual(saved?.snapshot.sessions.map(\.key), retained + [rows[2].key])
+
+        drawer.testRosterLoad = { .init(sessions: [rows[2], rows[3]], isCached: false, isComplete: false) }
+        await drawer.refreshSessions(appModel: cold)
+        let repaired = await cold.loadConfirmedSidebar()
+        XCTAssertEqual(repaired?.snapshot.sessions.map(\.key), retained + [rows[2].key, rows[3].key])
         XCTAssertTrue(GatewaySettingsStore.saveGatewayCredentials(
             token: UUID().uuidString,
             bootstrapToken: nil,
@@ -86,6 +200,7 @@ final class SidebarStartupPinsTests: XCTestCase {
             gatewayID: gateway)
         defer { DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway) }
         let binding = try XCTUnwrap(app.sidebarCredentialBinding)
+        await app.prepareClientDatabases()
         let cache = try XCTUnwrap(app.makeChatOfflineStore())
         let pin = OpenClawChatSessionEntry(key: "agent:main:atlas", kind: "direct", label: "Atlas")
         let account = GatewaySessionInfo(profileID: "viewer")
@@ -126,7 +241,32 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertFalse(model.showsRefreshIndicator(for: model.pendingRosterOwner(appModel: app)))
     }
 
-    func testChatCacheWriteCannotReplaceConfirmedSidebarRoster() async throws {
+    func testGenericRosterWritesOnlyUntilSidebarRosterIsConfirmed() async throws {
+        let model = NodeAppModel()
+        model.connectedGatewayID = UUID().uuidString
+        model.gatewayDefaultAgentId = "main"
+        await model.prepareClientDatabases()
+        let cache = try XCTUnwrap(model.makeChatOfflineStore())
+        let rows = (0..<2000).map { index in
+            OpenClawChatSessionEntry(key: "agent:main:session-\(index)", kind: "direct", updatedAt: Double(index))
+        }
+        await cache.storeSessions(rows, agentID: "main")
+        let unconfirmed = await cache.loadSessions(agentID: "main")
+        let expected = rows.suffix(OpenClawChatSQLiteTranscriptCache.maxCachedSessions).reversed()
+        XCTAssertEqual(unconfirmed.map(\.key), expected.map(\.key))
+
+        let pin = rows[0]
+        let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "viewer", credentialBinding: "test-binding", pinKeys: [pin.key])
+        await cache.storeSidebarSessions([pin], agentID: "main", roster: roster)
+        await cache.storeSessions(rows, agentID: "main")
+        let retained = await cache.loadSidebarSessions(
+            agentID: "main", credentialBinding: roster.credentialBinding, profileID: roster.profileID)
+        XCTAssertEqual(retained?.rows.map(\.key), [pin.key])
+        XCTAssertEqual(retained?.roster.pinKeys, [pin.key])
+    }
+
+    func testAgentSwitchRestoresCachedPinsOfflineAndShowsPartialResultsOnline() async throws {
         let gateway = UUID().uuidString
         let model = NodeAppModel()
         model.connectedGatewayID = gateway
@@ -138,7 +278,8 @@ final class SidebarStartupPinsTests: XCTestCase {
             token: UUID().uuidString,
             gatewayID: gateway)
         defer { DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway) }
-        model.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        let account = GatewaySessionInfo(profileID: "viewer")
+        model.apply(.connected(account), to: .operator, route: nil)
         let recent = OpenClawChatSessionEntry(key: "agent:main:recent", kind: "direct", updatedAt: 2)
         let pin = OpenClawChatSessionEntry(key: "agent:main:pin", kind: "direct", updatedAt: 1)
         let drawer = RootSidebarModel()
@@ -147,11 +288,29 @@ final class SidebarStartupPinsTests: XCTestCase {
             return .init(sessions: [recent, pin], isCached: false)
         }
         await drawer.refresh(appModel: model) { _ in IOSSidebarPins(entries: ["session:\(pin.key)"]) }
+        await model.prepareClientDatabases()
         let cache = try XCTUnwrap(model.makeChatOfflineStore())
         // This is the same cache operation the chat's bounded sessions.list response calls.
         await cache.storeSessions([recent], agentID: "main")
-        let retained = await model.loadCachedChatSessions(gatewayID: gateway, agentID: "main")
-        XCTAssertEqual(retained.map(\.key), [recent.key, pin.key])
+
+        model.setSelectedAgentId("other")
+        let other = OpenClawChatSessionEntry(key: "agent:other:notes", kind: "direct")
+        drawer.testRosterLoad = { .init(sessions: [other], isCached: false) }
+        await drawer.refresh(appModel: model) { _ in IOSSidebarPins() }
+        model.apply(.dropped, to: .operator, route: nil)
+        model.setSelectedAgentId("main")
+        drawer.testRosterLoad = nil
+        await drawer.refresh(appModel: model)
+        XCTAssertEqual(drawer.sessions.map(\.key), [recent.key, pin.key])
+        XCTAssertEqual(model.displayedSidebarPins?.orderedKeys, [pin.key])
+
+        model.apply(.connected(account), to: .operator, route: nil)
+        model.setSelectedAgentId("other")
+        let fresh = OpenClawChatSessionEntry(key: "agent:other:new", kind: "direct")
+        drawer.testRosterLoad = { .init(sessions: [fresh], isCached: false, isComplete: false) }
+        await drawer.refresh(appModel: model)
+        XCTAssertEqual(drawer.sessions.map(\.key), [fresh.key])
+        XCTAssertNotNil(drawer.sessionErrorText)
     }
 
     func testColdLaunchKeepsConfirmedPinChangesWithoutRosterRefresh() async throws {
@@ -212,7 +371,23 @@ final class SidebarStartupPinsTests: XCTestCase {
                 line: line)
         }
 
-        try await app.setPersonalSidebarPin(old, pinned: false)
+        let prefsRead = AsyncTestGate()
+        drawer.testRosterLoad = {
+            await prefsRead.wait()
+            try await app.setPersonalSidebarPin(old, pinned: false)
+            await checkRelaunch(pins: [])
+            return .init(sessions: rows, isCached: false)
+        }
+        await drawer.refresh(appModel: app) { model in
+            let prior = await model.readPersonalSidebarPins()
+            XCTAssertEqual(prior?.orderedKeys, [old])
+            prefsRead.open()
+            return prior
+        }
+        XCTAssertEqual(
+            app.displayedSidebarPins?.orderedKeys,
+            [],
+            "The held roster must preserve the acknowledged unpin")
         await checkRelaunch(pins: [])
         server.requestHandler = { _, method, _ in
             guard method == "users.prefs.get" else { return nil }
@@ -220,7 +395,27 @@ final class SidebarStartupPinsTests: XCTestCase {
         }
         await app.refreshPersonalSidebarPins()
         await checkRelaunch(pins: [added])
+        drawer.testRosterLoad = { .init(sessions: [], isCached: false, isComplete: false) }
+        await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
+        await checkRelaunch(pins: [])
         XCTAssertTrue(drawer.isSessionRosterComplete)
+
+        await app.prepareClientDatabases()
+        let store = try XCTUnwrap(app.makeChatOfflineStore())
+        // Delete this gateway's saved roster as soon as the pin update's first transaction commits.
+        try await store.databases.cacheQueue.writeWithoutTransaction { db in
+            db.afterNextTransaction { db in
+                do {
+                    try db.execute(sql: "DELETE FROM cached_session_rosters WHERE gateway_id = ?", arguments: [gateway])
+                    XCTAssertEqual(db.changesCount, 1, "The interleaved clear must delete the seeded roster")
+                } catch {
+                    XCTFail("Could not delete the cached roster: \(error)")
+                }
+            }
+        }
+        await app.refreshPersonalSidebarPins()
+        let cleared = await app.loadConfirmedSidebar()
+        XCTAssertNil(cleared?.pins.orderedKeys, "A pin update must not restore a cleared sidebar")
         await app.operatorSession.disconnect()
     }
 
@@ -234,7 +429,7 @@ final class SidebarStartupPinsTests: XCTestCase {
         let principal = try CloudflareAccessPrincipal.verified(
             from: CloudflareAccessTestTokens().session(application: application))
         let origin = application.origin
-        let url = URL(string: "wss://gateway.example.test:8443")!
+        let url = try XCTUnwrap(URL(string: "wss://gateway.example.test:8443"))
         XCTAssertTrue(GatewaySettingsStore.upsertGatewayRegistryEntry(
             .init(
                 stableID: gateway,
@@ -259,6 +454,7 @@ final class SidebarStartupPinsTests: XCTestCase {
             profile: .primary))
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.deviceAuthGatewayID = gateway
+        let ingressIsCurrent = OSAllocatedUnfairLock(initialState: true)
         let config = GatewayConnectConfig(
             url: url,
             stableID: gateway,
@@ -272,7 +468,7 @@ final class SidebarStartupPinsTests: XCTestCase {
                 revision: 1,
                 registrationID: UUID(),
                 headers: { _ in [:] },
-                isCurrent: { true },
+                isCurrent: { ingressIsCurrent.withLock { $0 } },
                 dashboardCookie: { _ in nil },
                 checkResponse: { _ in },
                 load: { request, operation in try await operation(request) }))
@@ -280,6 +476,10 @@ final class SidebarStartupPinsTests: XCTestCase {
         warm.activeGatewayConnectConfig = config
         warm.selectedAgentId = "main"
         let binding = try XCTUnwrap(warm.sidebarCredentialBinding)
+        ingressIsCurrent.withLock { $0 = false }
+        XCTAssertNil(warm.sidebarCredentialBinding, "An expired ingress cannot select the saved sidebar")
+        ingressIsCurrent.withLock { $0 = true }
+        await warm.prepareClientDatabases()
         let store = try XCTUnwrap(warm.makeChatOfflineStore())
         let pin = OpenClawChatSessionEntry(key: "agent:main:atlas", kind: "direct", label: "Atlas")
         await store.storeSidebarSessions(
@@ -305,9 +505,33 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(drawer.sessions.map(\.key), [pin.key])
     }
 
+    func testDrawerShowsOpenClawBrandBeforeFirstRoster() throws {
+        let app = NodeAppModel()
+        app.connectedGatewayID = UUID().uuidString
+        let sidebar = RootSidebar(
+            model: RootSidebarModel(), selectedDestination: .chat, isSidebarVisible: true,
+            selectDestination: { _ in }, selectSession: { _ in }, openPagesEditor: {}, openSearch: {})
+            .environment(app)
+            .environment(GatewayConnectionController(appModel: app, startDiscovery: false))
+        let host = UIHostingController(rootView: sidebar)
+        let bounds = CGRect(x: 0, y: 0, width: 340, height: 850)
+        let window = UIWindow(frame: bounds)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(size: bounds.size).image { _ in
+            host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+        }
+        let words = try Self.words(in: Self.labels(in: image))
+        XCTAssertTrue(words.contains("Sessions"), "The drawer must be visible")
+        XCTAssertTrue(words.contains("OpenClaw"), "Before the first roster, the drawer shows the product brand")
+        XCTAssertFalse(words.contains("Agent"))
+    }
+
     func testDrawerDoesNotExposePartialPinsWhileReconnecting() async throws {
         for scheme: ColorScheme in [.light, .dark] {
-            try await exerciseDrawer(scheme: scheme)
+            try await self.exerciseDrawer(scheme: scheme)
         }
     }
 
@@ -351,6 +575,11 @@ final class SidebarStartupPinsTests: XCTestCase {
         await model.refreshSessions(appModel: app)
         XCTAssertEqual(model.sessions.map(\.key), [row.key], "A partial event refresh cannot displace a confirmed pin")
         XCTAssertNil(model.sessionErrorText, "A partial refresh keeps the confirmed rows without an alert")
+
+        let changedPins = IOSSidebarPins(entries: ["session:\(fresh.key)"])
+        await model.refresh(appModel: app) { _ in changedPins }
+        XCTAssertEqual(model.sessions.map(\.key), [row.key, fresh.key], "Keep the confirmed row and add the new pin")
+        XCTAssertEqual(app.displayedSidebarPins, changedPins, "Apply the confirmed unpin even when page two fails")
 
         model.testRosterLoad = { .init(sessions: [fresh, row], isCached: false) }
         await model.refresh(appModel: app)
@@ -449,10 +678,9 @@ final class SidebarStartupPinsTests: XCTestCase {
             selectDestination: { _ in },
             selectSession: { _ in },
             openPagesEditor: {},
-            openSearch: {}
-        )
-        .environment(app).environment(controller).defaultAppStorage(defaults)
-        .environment(\.colorScheme, scheme)
+            openSearch: {})
+            .environment(app).environment(controller).defaultAppStorage(defaults)
+            .environment(\.colorScheme, scheme)
         let host = UIHostingController(rootView: sidebar)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 340, height: 850))
         host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
@@ -526,8 +754,7 @@ final class SidebarStartupPinsTests: XCTestCase {
         attach(dropped, "dropped")
         XCTAssertTrue(
             try Self.words(in: Self.labels(in: dropped)).contains("Atlas"),
-            "Between reconnect attempts, show the cached roster"
-        )
+            "Between reconnect attempts, show the cached roster")
     }
 
     private static func labels(in image: UIImage) throws -> [String: CGRect] {

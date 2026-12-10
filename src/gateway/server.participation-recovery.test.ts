@@ -98,6 +98,7 @@ it("readmits persisted participant work after restart without substituting the c
             action: "add",
             job: {
               name: "Retained invitation",
+              declarationKey: "status",
               schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
               sessionTarget: `session:${key}`,
               wakeMode: "now",
@@ -133,6 +134,31 @@ it("readmits persisted participant work after restart without substituting the c
         sessionKey: key,
         source: { agentId: "main" },
       });
+      // The inviter retries the same key in the same chat and account, not Carol's definition.
+      const declare = () =>
+        sender.request<{ job: { id: string }; created: boolean }>(
+          "cron.add",
+          {
+            declarationKey: "status",
+            name: "Inviter status",
+            agentId: "main",
+            owner: job.owner,
+            enabled: false,
+            schedule: job.schedule,
+            sessionTarget: `session:${key}`,
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: "INVITER_STATUS" },
+            delivery: { mode: "none" },
+          },
+          { signal },
+        );
+      const inviter = await declare();
+      expect(inviter).toMatchObject({ created: true, job: { ownerProfileId: fixture.alice.id } });
+      expect(await declare()).toMatchObject({ created: false, job: { id: inviter.job.id } });
+      const afterRetry = (await loadCronJobsStore()).jobs;
+      expect(afterRetry).toHaveLength(2);
+      expect(afterRetry.find(({ id }) => id === job.id)).toEqual(job);
+      await sender.request("cron.remove", { id: inviter.job.id }, { signal });
       // With send retained, startup resumes the requester, never the creator.
       const resumeReached = createDeferred();
       const queuedModel = createDeferred();

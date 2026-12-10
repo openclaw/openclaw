@@ -37,6 +37,55 @@ describe("processLineMessage table cards", () => {
   });
 });
 describe("processLineMessage", () => {
+  it.each(
+    [10, 11, 12, 13].flatMap((rowCount) => [
+      { rowCount, layout: "receipt", columns: 2, emphasizedRow: -1, capacity: 12 },
+      { rowCount, layout: "bold first", columns: 2, emphasizedRow: 0, capacity: 10 },
+      { rowCount, layout: "bold last", columns: 2, emphasizedRow: rowCount - 1, capacity: 10 },
+      { rowCount, layout: "three columns", columns: 3, emphasizedRow: -1, capacity: 10 },
+    ]),
+  )(
+    "preserves every cell across $layout with $rowCount rows",
+    ({ rowCount, columns, emphasizedRow, capacity }) => {
+      const headers = ["Name", "Value", "Extra"].slice(0, columns);
+      const cells = Array.from({ length: rowCount }, (_, index) =>
+        [`row-${index}`, `value-${index}`, `extra-${index}`].slice(0, columns),
+      );
+      const rows = cells.map(
+        (row, index) =>
+          `| ${row.map((cell, column) => (index === emphasizedRow && column === 0 ? `**${cell}**` : cell)).join(" | ")} |`,
+      );
+      const source = [
+        "Header\n",
+        `| ${headers.join(" | ")} |`,
+        `| ${headers.map(() => "---").join(" | ")} |`,
+        ...rows,
+        "\nFooter",
+      ].join("\n");
+      const result = processLineMessage(source);
+      if (rowCount > capacity) {
+        const expected = cells.flatMap(([name, ...values]) => [
+          name,
+          ...values.map((value, index) => `• ${headers[index + 1]}: ${value}`),
+        ]);
+        expect(result.flexMessages).toHaveLength(0);
+        expect(result.text.split("\n").filter((line) => line.length > 0)).toEqual([
+          "Header",
+          ...expected,
+          "Footer",
+        ]);
+      } else {
+        expect(result.flexMessages).toHaveLength(1);
+        expect(result.segments.map((segment) => segment.type)).toEqual(["text", "flex", "text"]);
+        expect(result.text).toBe("Header\n\nFooter");
+        const payload = JSON.stringify(result.flexMessages);
+        const positions = cells.flat().map((cell) => payload.indexOf(JSON.stringify(cell)));
+        expect(positions.every((position) => position >= 0)).toBe(true);
+        expect(positions).toEqual(positions.toSorted((left, right) => left - right));
+      }
+    },
+  );
+
   it("keeps valid tables and code cards while downgrading only an oversized sibling table", () => {
     const value = "z".repeat(30_000);
     const result = processLineMessage(

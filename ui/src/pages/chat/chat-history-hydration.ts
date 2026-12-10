@@ -91,8 +91,11 @@ export async function hydrateChatHistory(
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
   const previousRunId = state.chatRunId;
-  // An append refresh keeps the current recall round. Never carry it into a new scope.
-  if (!getAcceptedChatHistorySession(state) || requests.windowReset?.isCurrent()) {
+  // A new pane can already own the dock’s composer before its first history arrives.
+  if (
+    (requests.acceptedHistory && !getAcceptedChatHistorySession(state)) ||
+    requests.windowReset?.isCurrent()
+  ) {
     state.resetChatInputHistoryNavigation?.();
   }
   state.chatLoading = true;
@@ -274,8 +277,10 @@ export async function hydrateChatHistory(
         return undefined;
       }
     }
+    const nextSessionId = historySessionId(response);
     if (
-      historySessionId(response) !== state.currentSessionId ||
+      !nextSessionId ||
+      nextSessionId !== state.chatInputRecall?.sessionId ||
       (!isHistoryCursor(response) && response.windowReset)
     ) {
       state.resetChatInputHistoryNavigation?.();
@@ -374,7 +379,6 @@ export async function hydrateChatHistory(
         : undefined;
     const messages = Array.isArray(res.messages) ? res.messages : [];
     const nextPagination = resolveChatHistoryPagination(res);
-    const nextSessionId = historySessionId(res);
     const visibleMessages = visibleChatHistoryMessages(messages);
     const previousTerminalMessages = reconcileAuthoritativeTerminalHistory({
       host: state,

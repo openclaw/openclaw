@@ -62,7 +62,7 @@ For **runtime fixes** (e.g., closure leaks in long-running services like the gat
 
 - Direct comparison:
   - `node .agents/skills/openclaw-test-heap-leaks/scripts/heapsnapshot-delta.mjs before.heapsnapshot after.heapsnapshot`
-- Auto-select earliest/latest snapshots per PID within one lane:
+- Compare the earliest and latest snapshots for one process in a lane. Use `--pid` to select it; otherwise the helper chooses the PID with the most snapshots:
   - `node .agents/skills/openclaw-test-heap-leaks/scripts/heapsnapshot-delta.mjs --lane-dir <snapshot-directory>`
 - Useful flags:
   - `--top 40`

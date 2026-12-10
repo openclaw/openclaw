@@ -389,20 +389,26 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       startupTrace,
     });
   if (
-    !enforceGatewayRunFutureConfigGuard({
+    !(await enforceGatewayRunFutureConfigGuard({
       opts,
       runtime: defaultRuntime,
       snapshot,
-    })
+    }))
   ) {
     return;
   }
   const { applyFinalGatewayRunConfigEnv } = await import("./pre-bootstrap.js");
+  let pruneRecoveryImages:
+    | import("../../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup
+    | undefined;
   if (
     !(await applyFinalGatewayRunConfigEnv({
       lowerPrecedenceEnv,
       runtime: defaultRuntime,
       snapshot,
+      acceptRecoveryCleanup: (cleanup) => {
+        pruneRecoveryImages = cleanup;
+      },
     }))
   ) {
     return;
@@ -416,7 +422,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   };
   let finalConfigAllowed: boolean;
   try {
-    finalConfigAllowed = enforceGatewayRunFutureConfigGuard({
+    finalConfigAllowed = await enforceGatewayRunFutureConfigGuard({
       opts,
       runtime: defaultRuntime,
       snapshot,
@@ -475,7 +481,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       );
       // A repeated stale-kill on a managed host can be the symptom of two
       // supervisors (a user-scope + a system-scope systemd unit) evicting each
-      // other in a restart loop (issue #79375). Surface the dueling condition
+      // other in a restart loop. Surface the dueling condition
       // with concrete remediation instead of letting it look like routine
       // cleanup. Gated on an actual eviction so clean starts pay no cost.
       if (process.platform === "linux") {
@@ -793,6 +799,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
             ...startupOptions,
             ...(requestHotReloadRecovery ? { hotReloadRecovery: requestHotReloadRecovery } : {}),
             startupConfigSnapshotRead: startupConfigSnapshotReadForThisStart,
+            pruneRecoveryImages,
             ...(envSidecarStartupMode !== "start" ? { sidecarStartup: envSidecarStartupMode } : {}),
             ...(channelAutostartSuppression ? { channelAutostartSuppression } : {}),
             ...(channelAutostartSuppression ? { tryRecoverChannelAutostartSuppression } : {}),
@@ -882,4 +889,3 @@ const testing = {
 if (process.env.VITEST || process.env.NODE_ENV === "test") {
   (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.gatewayRunTestApi")] = testing;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

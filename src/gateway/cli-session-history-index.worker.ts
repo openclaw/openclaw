@@ -328,7 +328,7 @@ export class CliSessionHistoryIndex {
         ),
     );
     const candidates = () =>
-      this.db.selectFrom("messages").select(["id", "text", "metadata", "role"]);
+      this.db.selectFrom("messages").select(["id", "text", "metadata", "role", "external_key"]);
     const matchExternal = prepareSqliteQueryTakeFirstSync<string, HistoryMatch>(
       this.database,
       (parameter) =>

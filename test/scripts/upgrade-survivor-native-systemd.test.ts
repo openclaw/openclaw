@@ -8,25 +8,33 @@ import {
   assertNativeUpdate,
   measureNativeDowntime,
   planNativeUpgradeSurvivor,
-  prepareNativeRuntimePath,
 } from "../../scripts/e2e/lib/upgrade-survivor/native-systemd-contract.mjs";
+import { execNodeEvalSync } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("native upgrade survivor", () => {
-  it("runs the selected Node from the fixture's own runtime", () => {
+  it("runs the selected Node and npm from the fixture's own runtime", () => {
     const runtime = realpathSync(tempDirs.make("survivor-native-runtime-"));
+    const prepared = execNodeEvalSync(
+      `import { prepareNativeRuntimePath } from "./scripts/e2e/lib/upgrade-survivor/native-systemd-contract.mjs";
+       console.log(process.version);
+       console.log(prepareNativeRuntimePath(${JSON.stringify(runtime)}));`,
+    );
+    const [version, fixturePath] = prepared.trimEnd().split("\n");
     const result = spawnSync(
       "node",
       ["-p", "JSON.stringify({version:process.version,execPath:process.execPath})"],
-      { env: { PATH: prepareNativeRuntimePath(runtime) }, encoding: "utf8" },
+      { env: { PATH: fixturePath }, encoding: "utf8" },
     );
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
-      version: process.version,
+      version,
       execPath: path.join(runtime, "node"),
     });
+    const npm = spawnSync("npm", ["--version"], { env: { PATH: runtime }, encoding: "utf8" });
+    expect(npm.status, npm.stderr).toBe(0);
   });
 
   it("selects sequential systemd cells with restart enabled and the extended-channel hop", () => {

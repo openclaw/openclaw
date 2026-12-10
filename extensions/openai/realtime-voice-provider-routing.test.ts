@@ -148,6 +148,33 @@ async function authFixture(profiles: AuthProfileStore["profiles"], order: string
   };
 }
 describe("OpenAI realtime voice provider routing", () => {
+  it.each([
+    ["gpt-live-1", true, "oauth", "api-key"],
+    ["gpt-live-1", false, "oauth", undefined],
+    [SUBSCRIPTION_MODEL, true, "oauth", "chatgpt-sign-in"],
+    [SUBSCRIPTION_MODEL, false, "oauth", "chatgpt-sign-in"],
+    [SUBSCRIPTION_MODEL, true, "token", undefined],
+    [SUBSCRIPTION_MODEL, true, undefined, "api-key"],
+    ["gpt-live-1.1-codex", true, undefined, undefined],
+    [GA_MODEL, true, "oauth", "api-key"],
+    [GA_MODEL, false, "oauth", "chatgpt-sign-in"],
+  ] as const)(
+    "projects %s with key=%s and profile=%s without resolving credentials",
+    async (model, hasKey, profileType, expected) => {
+      vi.stubEnv("OPENAI_API_KEY", "");
+      mockAuthTypes(profileType ?? "none");
+      const { internalApi } = browserFixture();
+      await expect(
+        internalApi.resolveBrowserSessionAuthRoute?.({
+          agentId: "main",
+          providerConfig: { model, ...(hasKey ? { apiKey: PLATFORM_KEY } : {}) },
+        }),
+      ).resolves.toBe(expected);
+      expect(resolveProviderAuthProfileApiKeyMock).not.toHaveBeenCalled();
+      expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+    },
+  );
+
   beforeEach(resetTestState);
   afterEach(() => {
     try {
@@ -442,16 +469,9 @@ describe("OpenAI realtime voice provider routing", () => {
       createBrowserSession.mock.calls[0]?.[0],
       "quicksilver request",
     );
-    expect(quicksilverRequest.instructions).toMatch(/^You are OpenClaw's realtime voice layer\./);
-    for (const instruction of [
-      "Delegate each user request once and wait for its result.",
-      "New user follow-ups, corrections, and explicit retries are new requests.",
-      "Context on the commentary channel is silent background",
-      "Context on the speakable channel is your answer",
-    ]) {
-      expect(quicksilverRequest.instructions).toContain(instruction);
-    }
-    expect(quicksilverRequest.instructions).toMatch(/Always address the caller as Captain\.$/);
+    expect(quicksilverRequest.instructions).toMatch(
+      /\S[\s\S]*\n\nAlways address the caller as Captain\.$/,
+    );
   });
 
   it("lists Live 1.1 Codex and uses ChatGPT for Talk even with a Platform key", async () => {

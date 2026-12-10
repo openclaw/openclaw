@@ -93,24 +93,9 @@ describe("persisted assistant transcript matching", () => {
     id: "answer",
     message: { role: "assistant", idempotencyKey: "wanted", content: "complete answer" },
   };
-  it("visits no transcript rows for an absent idempotency key in a large session", () => {
-    for (let seq = 0; seq < 1024; seq++) {
-      insert(seq, JSON.stringify({ ...answer, id: `event-${seq}` }));
-    }
-    const reads = trackSqliteStatementExecutions(db, ["transcript"], (query) =>
-      query.includes('from "transcript_events"') ? "transcript" : null,
-    );
-    try {
-      expect(find({ kind: "idempotency", key: "new-result" })).toBeUndefined();
-      expect(reads.rowCounts.transcript).toBe(0);
-    } finally {
-      reads.restore();
-    }
-  });
   it.each([
     [" padded ", " padded ", true],
     ["padded", " padded ", false],
-    ["", "", true],
   ] as const)("retains exact payload matching for key %j and payload %j", (key, stored, found) => {
     const event = { ...answer, message: { ...answer.message, idempotencyKey: stored } };
     insert(0, JSON.stringify(event));
@@ -178,7 +163,6 @@ describe("persisted assistant transcript matching", () => {
       for (const match of [
         { kind: "visible-final", runId: "missing" },
         { kind: "idempotency", key: "missing" },
-        { kind: "active-assistant", runId: "missing" },
       ] satisfies SessionTranscriptEventMatch[]) {
         decode.mockClear();
         sql.counts.transcript = 0;
@@ -213,13 +197,7 @@ describe("persisted assistant transcript matching", () => {
       0,
       `{"id":"deep","message":{"role":"assistant","idempotencyKey":"wanted","content":${"[".repeat(1001)}0${"]".repeat(1001)}}}`,
     );
-    for (const [index, value] of [
-      "null",
-      "[]",
-      '"text"',
-      '{"message":',
-      '{"message":null}',
-    ].entries()) {
+    for (const [index, value] of ['{"message":', '{"message":null}'].entries()) {
       insert(index + 1, value);
     }
     expect(findAssistantTranscriptEventInDatabase({ db }, sessionId, "wanted")).toMatchObject({

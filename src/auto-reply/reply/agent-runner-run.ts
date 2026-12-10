@@ -49,8 +49,10 @@ import {
 } from "./agent-runner-presentation.js";
 import { runReplyQuestionInput } from "./agent-runner-question-input.js";
 import { touchQueuedReplySessionActivity } from "./agent-runner-session-activity.js";
-import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
-import type { CompactionNoticePhase } from "./compaction-notice.js";
+import {
+  runActiveReplySteer,
+  yieldPlanFollowupToQueuedInput,
+} from "./agent-runner-steer-adoption.js";
 import { createFollowupRunner, createFollowupTyping } from "./followup-runner.js";
 import { REPLY_RUN_STILL_SHUTTING_DOWN_TEXT } from "./get-reply-run-queue.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
@@ -319,6 +321,8 @@ export async function runReplyAgent(
           ),
       });
       if (shouldQueueUnavailableSteer) {
+        const supersededPlanFollowup =
+          enqueued && yieldPlanFollowupToQueuedInput(followupRun, activeReplyOperation);
         diagnosticLogger.warn("steering rejected; applying follow-up policy", {
           reason:
             messageInjectionDisposition === "rejected"
@@ -332,6 +336,7 @@ export async function runReplyAgent(
           ...(opts?.messageInjectionRejection?.errorMessage
             ? { error: opts.messageInjectionRejection.errorMessage.slice(0, 512) }
             : {}),
+          ...(supersededPlanFollowup ? { superseded: "plan-followup" } : {}),
           disposition: enqueued
             ? "followup-queued"
             : replyOperationRunState?.admission?.status === "skipped" &&
@@ -398,9 +403,6 @@ export async function runReplyAgent(
         });
     let callerOwnedReplyOperation = providedReplyOperation;
     const pendingCompactionNotices: ReplyPayload[] = [];
-    let directCompactionNotice:
-      | ((phase: CompactionNoticePhase, text?: string) => Promise<void>)
-      | undefined;
     const preparation = await prepareReplyAgentTurn({
       queued: followupRun,
       defaults: {
@@ -447,19 +449,11 @@ export async function runReplyAgent(
         return Boolean(providedReplyOperation);
       },
       configure: (cfg) => {
-        const presentation = prepareReplyRunPresentation(
-          params,
-          cfg,
-          pendingCompactionNotices,
-          blockReplyTimeoutMs,
-        );
+        const presentation = prepareReplyRunPresentation(params, cfg, blockReplyTimeoutMs);
         preparationResources.stopBlockReply = presentation.blockReplyPipeline?.stop;
-        directCompactionNotice = presentation.sendDirectCompactionNotice;
         return presentation;
       },
       signalRunStart: typingSignals.signalRunStart,
-      trace: traceAgentPhase,
-      onCompactionNotice: async (phase, text) => await directCompactionNotice?.(phase, text),
     });
     if (preparation.kind === "skipped") {
       if (preparation.operation && preparation.operation !== callerOwnedReplyOperation) {
@@ -557,6 +551,15 @@ export async function runReplyAgent(
       },
     });
     try {
+      if (preparation.kind === "observed") {
+        if (replyOperationRunState) {
+          replyOperationRunState.replyCompletion = resolveReplyCompletion(
+            replyExpectation,
+            "silent",
+          );
+        }
+        return returnWithQueuedFollowupDrain(undefined);
+      }
       // Channel admission rethrows its memoized preflight failure in the execution handler.
       if (turn.preflightError && !isChannelRunAuthorizationError(turn.preflightError)) {
         throw turn.preflightError;
@@ -593,7 +596,6 @@ export async function runReplyAgent(
           returnWithQueuedFollowupDrain,
           runFollowupTurn,
           preflightCompactionApplied: turn.preflightCompactionApplied,
-          recoveryMemoryFlushAttempted: turn.memoryFlushAttempted,
           setRunFollowupTurn: (runner) => {
             runFollowupTurn = runner;
           },
@@ -635,6 +637,7 @@ export async function runReplyAgent(
         resolvedVerboseLevel,
         returnWithQueuedFollowupDrain,
         sessionCtx,
+        audience: followupRun.providerFailureAudience,
       });
       return prependCompactionNotices(result, pendingCompactionNotices, replyOperation);
     } finally {

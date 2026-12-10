@@ -36,7 +36,7 @@ type ProviderModelRouteObservation = {
   requestTransportOverrides?: ProviderRouteOverridePresence;
 };
 
-type ProviderModelRoutesResolver = (
+export type ProviderModelRoutesResolver = (
   observed?: ProviderModelRouteObservation,
 ) => ProviderModelRouteResolution | null;
 

@@ -7,6 +7,7 @@ import { desktopSourceForEnvironment } from "./desktop-source.ts";
 import type { DesktopHostSetup } from "./host-desktop-setup.ts";
 
 type DesktopViewFacts = {
+  clipboardText?: string;
   host: DesktopPanelInputs;
   surfaceRef: (target: HTMLElement | undefined) => void;
   environments: EnvironmentSummary[];
@@ -84,6 +85,7 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
   const unresolvedSource = automaticPicker && !currentId && !hostSetup;
   const checkingSource = unresolvedSource && (phase === "picker" || phase === "inventory-error");
   return {
+    clipboardText: facts.clipboardText,
     documentMode: host.documentMode,
     embedded: host.embedded,
     surfaceRef,

@@ -9,11 +9,12 @@ import {
 } from "../../../../src/auto-reply/reply/commands-slash-parse.js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewaySessionRow, SessionGoal } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type {
-  ChatGoalAction,
+  ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalMutationAction,
   ChatGoalRecovery,
@@ -298,18 +299,22 @@ export function bindChatGoalActions(
   host: ChatHost,
   goal: SessionGoal | null | undefined,
   isCurrentAgent: () => boolean,
-) {
+): ChatGoalActionHandler {
   const { sessionKey, currentSessionId } = host;
   const expectedResumeStatus = goal?.status;
   const presentedId = goal?.id;
-  return (goalId: string, action: ChatGoalAction) => {
+  return (goalId, action, note) => {
     if (
       isCurrentAgent() &&
       host.sessionKey === sessionKey &&
       host.currentSessionId === currentSessionId &&
       presentedId === goalId
     ) {
-      void mutateChatGoal(host, { action, goalId, expectedResumeStatus });
+      void mutateChatGoal(host, {
+        goalId,
+        expectedResumeStatus,
+        ...(action === "resume" ? { action, note } : { action }),
+      });
     }
   };
 }
@@ -356,10 +361,10 @@ export function chatGoalResumeBusy(host: ChatHost, row: GatewaySessionRow | unde
 export async function replaceExistingChatGoal(
   host: ChatHost,
   objective: string,
-): Promise<boolean | undefined> {
+): Promise<boolean | { id: string; updatedAt: number } | undefined> {
   const row = currentChatGoalSession(host);
   const goal = row?.goal;
-  if (!goal || goal.status === "complete") {
+  if (!goal) {
     return undefined;
   }
   const sessionKey = host.sessionKey;
@@ -379,7 +384,9 @@ export async function replaceExistingChatGoal(
     agentId,
   };
   try {
-    const { confirmChatGoalReplacement } = await import("./chat-goal-operations.runtime.ts");
+    const { confirmChatGoalReplacement } = await retryControlUiImport(
+      () => import("./chat-goal-operations.runtime.ts"),
+    );
     return await confirmChatGoalReplacement(host, objective, capture);
   } catch (error) {
     if (scopeIsCurrent()) {
@@ -468,6 +475,7 @@ export async function mutateChatGoal(
   if (operation?.retired && action) {
     return false;
   }
+  const note = action?.action === "resume" ? action.note : undefined;
   if (operation && action) {
     const params = operation.params;
     if (
@@ -476,6 +484,7 @@ export async function mutateChatGoal(
       ("action" in params ? params.action : "clear") !== action.action ||
       ((action.action === "edit" || action.action === "replace") &&
         (!("objective" in params) || params.objective !== action.objective)) ||
+      (action.action === "resume" && ("note" in params ? params.note : undefined) !== note) ||
       (action.action === "replace" &&
         (!("action" in params) ||
           params.action !== "replace" ||
@@ -537,7 +546,7 @@ export async function mutateChatGoal(
               }
             : action.action === "edit"
               ? { ...identity, action: "edit", objective: action.objective }
-              : { ...identity, action: action.action },
+              : { ...identity, action: action.action, ...(note ? { note } : {}) },
       pending: false,
     };
     const validate =
@@ -566,7 +575,9 @@ export async function mutateChatGoal(
   }
   const admittedOperation = operation;
   try {
-    const { executeChatGoalOperation } = await import("./chat-goal-operations.runtime.ts");
+    const { executeChatGoalOperation } = await retryControlUiImport(
+      () => import("./chat-goal-operations.runtime.ts"),
+    );
     return await executeChatGoalOperation(
       host,
       target,

@@ -8,6 +8,7 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
   newChatPage,
+  queueMessages,
   requireRecord,
   requireString,
   scrollChatThreadToTop,
@@ -45,6 +46,22 @@ async function openHistory(prefix: string, options: Parameters<typeof installMoc
 }
 
 suite.define(() => {
+  it("keeps the reader's place when saving a queued edit", async () => {
+    const { page, gateway } = await openHistory("Queued edit history");
+    await gateway.setOnline(false);
+    await gateway.closeLatest();
+    await queueMessages(page, ["Original follow-up"]);
+    const row = page.locator(".chat-queue__item");
+    await scrollChatThreadToTop(page);
+    expect(await chatThreadDistanceFromBottom(page)).toBeGreaterThan(0);
+    await row.dblclick();
+    await row.locator(".chat-queue__edit-input").fill("Edited follow-up");
+    await row.locator(".chat-queue__edit-submit").click();
+    await row.getByText("Edited follow-up", { exact: true }).waitFor();
+    await waitForChatScrollIdle(page);
+    expect(await scrollTop(page.locator(".chat-thread"))).toBe(0);
+  });
+
   it("keeps transcript wheels native while forwarding composer and overlay scrolling", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const baseTs = Date.now() - 100_000;

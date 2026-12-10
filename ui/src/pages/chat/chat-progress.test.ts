@@ -48,6 +48,25 @@ describe("resolveWorkingProgress", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    [null, 1_000],
+    ["initial-turn", 11_000],
+  ] as const)(
+    "uses the attempt clock only for the placement turn (%s)",
+    (placementTurnId, startedAt) => {
+      expect(
+        progress(
+          null,
+          11_000,
+          [{ ...send("run", 1_000, "sending"), id: "initial-turn" }],
+          [],
+          [],
+          placementTurnId,
+        ),
+      ).toMatchObject({ startedAt });
+    },
+  );
+
   it.each(["failed", "held", "waiting-idle"] as const)(
     "does not let an older %s send identify an unknown active turn",
     (sendState) => {

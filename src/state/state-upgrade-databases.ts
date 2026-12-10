@@ -18,13 +18,17 @@ import {
   resolveConfiguredAgentDatabaseTargets,
   resolveConfiguredSessionStoreTargets,
 } from "../config/sessions/targets.js";
+import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-migration-inspection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
+import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
@@ -69,17 +73,11 @@ import {
 } from "./artifact-preserving-state-reads.js";
 import { readAgentDatabasePreflightTargets } from "./openclaw-agent-db-registry.read.js";
 import { readExistingAgentSchemaMeta } from "./openclaw-agent-db-schema-read.js";
-import {
-  AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
-  getAgentMemberAccessMinReader,
-} from "./openclaw-agent-member-access-schema.js";
-import {
-  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
-  OPENCLAW_AGENT_SCHEMA_VERSION,
-} from "./openclaw-schema-versions.js";
+import { agentReaderFloor, OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
-  readStateSchemaContentVersionRow,
+  readStateSchemaVersionMetadata,
   readStateSchemaMinReader,
 } from "./openclaw-state-db-schema-version.js";
 import { resolveOpenClawRegisteredAgentDatabasePath } from "./openclaw-state-db.paths.js";
@@ -91,25 +89,38 @@ export type DatabaseTarget = {
   version: number;
   minReader: number;
   engine: "sqlite" | "postgres";
-  postgres?: { namespace: string; physicalBytes: number };
 };
 
 export type StateUpgradeInventory = {
   targets: DatabaseTarget[];
   metadataRows: PluginMetadataStateRow[];
+  registeredAgents: { agentId: string; path: string }[];
+  legacySources?: boolean;
+  stateAppVersion?: string;
 };
 
-function readVersion(db: DatabaseSync, kind: DatabaseTarget["kind"]): number {
+function readVersion(
+  db: DatabaseSync,
+  kind: DatabaseTarget["kind"],
+): { version: number; appVersion?: string } {
   const user = readSqliteUserVersion(db);
   if (kind !== "state") {
-    return user;
+    return { version: user };
   }
   try {
-    const row = readStateSchemaContentVersionRow(db);
-    return Math.max(user, Number(row?.value_json ?? 0) || 0);
+    const row = readStateSchemaVersionMetadata(db);
+    return {
+      version: Math.max(user, Number(row?.value_json ?? 0) || 0),
+      appVersion: row?.app_version ?? undefined,
+    };
   } catch {
-    return user;
+    return { version: user };
   }
+}
+
+function hasRollbackJournal(pathname: string): boolean {
+  const physicalPath = fs.realpathSync.native(pathname);
+  return (fs.statSync(`${physicalPath}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
 }
 
 export async function discoverDatabases(
@@ -119,6 +130,7 @@ export async function discoverDatabases(
 ): Promise<StateUpgradeInventory> {
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
+  let stateAppVersion: string | undefined;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
   const add = async (kind: DatabaseTarget["kind"], inputPath: string, agentId?: string) => {
@@ -141,16 +153,12 @@ export async function discoverDatabases(
       targets.push({ kind, agentId, path: pathname, version: 0, minReader: 0, engine: "sqlite" });
       return;
     }
-    if (!isSqliteFile(pathname)) {
-      throw new Error(
-        `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
-      );
-    }
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
-      return {
-        engine: readEngineAnchorIdentity(db, pathname).engine,
-        version: readVersion(db, kind),
+      // One read snapshot: a serving Gateway may commit between these statements.
+      return runSqliteReadSnapshotSync(db, () => ({
+        anchor: readEngineAnchorIdentity(db, pathname),
+        ...readVersion(db, kind),
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -166,58 +174,52 @@ export async function discoverDatabases(
                 registered: readAgentDatabasePreflightTargets(db, pathname),
               }
             : undefined,
-      };
+      }));
     };
     let image;
-    if (
-      isArtifactPreservingStateRead() ||
-      (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
-    ) {
-      const prepared = await prepareSqliteReadOnlyLocation(pathname, {
-        preserveSourceArtifacts: true,
-      });
-      try {
-        image = inspect(prepared.location);
-      } finally {
-        await prepared.cleanupAsync();
+    try {
+      if (isArtifactPreservingStateRead() || hasRollbackJournal(pathname)) {
+        const prepared = await prepareSqliteReadOnlyLocation(pathname, {
+          preserveSourceArtifacts: true,
+        });
+        try {
+          image = inspect(prepared.location);
+        } finally {
+          await prepared.cleanupAsync();
+        }
+      } else {
+        image = inspect(pathname);
       }
-    } else {
-      image = inspect(pathname);
+    } catch (error) {
+      // SQLite checks the header on first read. A raw header probe here would close a
+      // descriptor of a live database and release this process's POSIX locks on it.
+      if (isSqliteNotADatabaseError(error)) {
+        throw new Error(
+          `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
+          { cause: error },
+        );
+      }
+      throw error;
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;
+      stateAppVersion = image.appVersion;
       retainedAgentIds = image.state.retainedIds;
       registeredAgents = image.state.registered;
     }
-    const { engine } = image;
-    if (engine === "postgres") {
-      const physical = await inspectPostgresUpgrade(pathname, config);
-      if (kind === "state") {
-        retainedAgentIds = new Set(physical.retainedAgentIds);
-        registeredAgents = physical.registeredAgentDatabases.map((entry) => ({
-          ...entry,
-          path: resolveOpenClawRegisteredAgentDatabasePath(pathname, entry.path),
-        }));
-      }
-      targets.push({
-        kind,
-        agentId,
-        path: pathname,
-        version: physical.version,
-        minReader: physical.minReader,
-        engine,
-        postgres: { namespace: physical.namespace, physicalBytes: physical.physicalBytes },
-      });
-    } else {
-      targets.push({
-        kind,
-        agentId,
-        path: pathname,
-        version: image.version,
-        minReader: image.minReader,
-        engine,
-      });
+    const { anchor } = image;
+    const physical =
+      anchor.engine === "postgres" ? await inspectPostgresUpgrade(anchor, config) : undefined;
+    if (physical && kind === "state") {
+      stateAppVersion = physical.appVersion;
+      retainedAgentIds = new Set(physical.retainedAgentIds);
+      registeredAgents = physical.registeredAgentDatabases.map((entry) => ({
+        ...entry,
+        path: resolveOpenClawRegisteredAgentDatabasePath(pathname, entry.path),
+      }));
     }
+    const { version, minReader } = physical ?? image;
+    targets.push({ kind, agentId, path: pathname, version, minReader, engine: anchor.engine });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
   let agents: string[] = [];
@@ -246,18 +248,19 @@ export async function discoverDatabases(
       await add("agent", target.path, target.agentId);
     }
   }
+  const inventory = { targets, metadataRows, stateAppVersion, registeredAgents };
   if (!targets.some((target) => target.version === 0)) {
-    return { targets, metadataRows };
+    return inventory;
   }
 
   // Fresh catalogs belong to bootstrap, not schema rollback. Only retained
   // legacy sources can make an import create them during this upgrade. Use
   // source owners here: the full detector needs already-migrated agent readers.
+  const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory);
   return {
-    targets: (await hasLegacyStateSources(stateDir, config, env, targets))
-      ? targets
-      : targets.filter((target) => target.version !== 0),
-    metadataRows,
+    ...inventory,
+    targets: legacySources ? targets : targets.filter((target) => target.version !== 0),
+    legacySources,
   };
 }
 
@@ -266,8 +269,17 @@ export async function hasLegacyStateSources(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  targets: readonly DatabaseTarget[],
+  { targets, registeredAgents }: StateUpgradeInventory,
 ): Promise<boolean> {
+  using scanResources = new DisposableStack();
+  const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
+  if (state && getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
+    // Short-lived readers share schema admission only for this stopped-owner scan.
+    const admission = retainSqliteDatabaseAdmissionForPath(state.path);
+    if (admission) {
+      scanResources.defer(admission.release);
+    }
+  }
   const doctorSources = { stateDir, env, doctorOnlyStateMigrations: true };
   let hasLegacySource = await withArtifactPreservingStateReads(
     async () =>
@@ -297,7 +309,13 @@ export async function hasLegacyStateSources(
           artifactPreservingReadOnly: true,
         })
       ).hasLegacy ||
-      (await detectLegacyWorkspaceState({ ...doctorSources, cfg: config })).hasLegacy ||
+      (
+        await detectLegacyWorkspaceState({
+          ...doctorSources,
+          cfg: config,
+          inspectSessions: (scope) => inspectWorkspaceMigrationSessions(scope, registeredAgents),
+        })
+      ).hasLegacy ||
       detectLegacyChannelPairingState({
         sourceDir: resolveOAuthDir(createConfigRuntimeEnv(config, env), stateDir),
         configuredChannelIds: Object.keys(config.channels ?? {}),
@@ -349,7 +367,7 @@ export async function hasLegacyStateSources(
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
           const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
-            artifactPreservingReadOnly: isArtifactPreservingStateRead(),
+            artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
           });
           if (rows.store || rows.state) {
             hasLegacySource = true;
@@ -409,13 +427,11 @@ export function outdatedDatabases(targets: readonly DatabaseTarget[]): DatabaseT
 export function floorRaisingDatabases(targets: readonly DatabaseTarget[]): DatabaseTarget[] {
   return targets.filter((target) => {
     const supported = expectedVersion(target);
-    // v44 and v45 add only nullable columns. Revisit this range when a later step raises the floor.
-    const additive =
-      target.kind === "agent" &&
-      target.version >= AGENT_MEMBER_ACCESS_SCHEMA_VERSION - 1 &&
-      supported <= AGENT_ARCHIVE_UNDO_SCHEMA_VERSION &&
-      getAgentMemberAccessMinReader() < AGENT_MEMBER_ACCESS_SCHEMA_VERSION;
-    return target.version < supported && !additive && supported > target.minReader;
+    const floor =
+      target.kind === "agent"
+        ? agentReaderFloor({ version: target.version, minReader: target.minReader }, supported)
+        : supported;
+    return target.version < supported && floor > target.minReader;
   });
 }
 
@@ -443,8 +459,8 @@ export async function preflightStateUpgrade(
 ): Promise<StateUpgradeInventory> {
   const stateDir = path.resolve(resolveStateDir(env));
   const inventory: StateUpgradeInventory = fs.existsSync(stateDir)
-    ? await withArtifactPreservingStateReads(() => discoverDatabases(stateDir, config, env))
-    : { targets: [], metadataRows: [] };
+    ? await discoverDatabases(stateDir, config, env)
+    : { targets: [], metadataRows: [], registeredAgents: [] };
   for (const target of inventory.targets) {
     const supported = expectedVersion(target);
     if (target.minReader > supported) {
@@ -466,17 +482,6 @@ export async function preflightStateUpgrade(
     );
   }
   return inventory;
-}
-
-function isSqliteFile(pathname: string): boolean {
-  const header = Buffer.from("SQLite format 3\0", "latin1");
-  const fd = fs.openSync(pathname, "r");
-  try {
-    const actual = Buffer.alloc(header.length);
-    return fs.readSync(fd, actual, 0, actual.length, 0) === actual.length && actual.equals(header);
-  } finally {
-    fs.closeSync(fd);
-  }
 }
 
 /** Paths whose build-named image the frozen launcher can discover and rename. */

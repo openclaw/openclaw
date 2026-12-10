@@ -127,7 +127,7 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.openclawId":
     "Experimental OpenClaw ID remote access (Labs). When enabled, the Gateway supervises a tunnel child that accepts iroh connections from admitted devices and proxies them to this Gateway. Off by default; while off the Gateway starts no child process, opens no tunnel sockets, and contacts no OpenClaw ID, Discovery or relay service.",
   "gateway.openclawId.enabled":
-    "Turns on experimental OpenClaw ID remote access (default: false). Changes apply without restarting the Gateway. Remote access also needs relayUrl; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
+    "Turns on experimental OpenClaw ID remote access (default: false). Changes apply without restarting the Gateway. Remote access also needs relayUrl or relayUrls; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
   "gateway.openclawId.issuerUrl":
     "OpenClaw ID issuer used to sign in for identity only while linking a claw. It is never trusted for membership, device approval or which server a client dials.",
   "gateway.openclawId.clientId":
@@ -135,7 +135,9 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.openclawId.discoveryUrl":
     "Discovery service that mirrors the claw descriptor and membership snapshot and relays mailbox messages. It is untrusted: every statement it returns is verified against the claw's pinned owner root.",
   "gateway.openclawId.relayUrl":
-    "The only iroh relay in the tunnel endpoint's relay map (no public n0 relays, DNS or pkarr). Browsers reach the claw only through this relay.",
+    "Single iroh relay used when relayUrls is unset (no public n0 relays, DNS or pkarr).",
+  "gateway.openclawId.relayUrls":
+    "Nonempty list of iroh relays; overrides relayUrl. iroh selects a home relay and Discovery follows home changes. The first entry is published until a home is known.",
   "gateway.openclawId.loaderDomain":
     "Bare DNS domain of the OpenClaw ID loader; a linked claw is reachable at https://<name>-<account tag>.<loaderDomain> and its server binding is signed for that hostname.",
   "gateway.openclawId.ownerDeviceInactivityDays":
@@ -227,15 +229,15 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.roles.definitions.*.sessions":
     "Session-sharing permissions granted to this role for sessions created by other authenticated people; a person's own sessions remain owner-accessible.",
   "gateway.roles.definitions.*.sessions.others":
-    'Access to other people\'s sessions: "none" hides them even with explicit session membership, "invited" requires explicit membership, "view" allows reading, "suggest" permits the suggestion flow, and "write" permits participation without membership. Explicit session membership can raise "view" or "suggest" access for a specific session. Session creators and connections holding operator.admin retain their session access. A creator or admin can invite an explicitly configured "invited" profile with a selected human @mention; connection scopes and draft/incognito restrictions still apply.',
+    'Access to other people\'s sessions: "none" hides them even with explicit session membership, "invited" requires explicit membership, "view" allows reading, "suggest" permits the suggestion flow, and "write" permits participation without membership. Explicit session membership can raise "view" or "suggest" access for a specific session. Session creators and connections holding operator.admin retain their session access. A creator or admin can invite an explicitly configured "invited" profile, or a "view" or "suggest" profile whose role sets sessions.maxInvitedAccess, with a selected human @mention; connection scopes and draft/incognito restrictions still apply.',
   "gateway.roles.definitions.*.sessions.maxInvitedAccess":
-    'Opt-in Participate ceiling for explicit session invitations: "read", "suggest", or "send". Requires sessions.others="invited". Unspecified member levels resolve to "read"; omitting this setting preserves existing membership behavior. Connection scopes and draft/incognito restrictions remain independent.',
+    'Opt-in Participate ceiling for explicit session invitations: "read", "suggest", or "send". Requires sessions.others="invited", "view", or "suggest". With "view" or "suggest", it applies only to sessions where the person is a member; other sessions keep the role-wide access. Unspecified member levels resolve to "read"; omitting this setting preserves existing membership behavior. Connection scopes and draft/incognito restrictions remain independent.',
   "gateway.roles.definitions.*.sessions.invitedPermission":
-    "Permission ceiling for invited-session participant turns: read-only, guarded, workspace (default), or full. Requires sessions.others=invited. Intersects the session permission mode, model ceilings and host policy. Captured at admission; queued and recovered inputs cannot gain authority after a config change. Files remain inside the session root even in full mode. Approvals route only to the session creator or admins.",
+    "Permission ceiling for invited-session participant turns: read-only, guarded, workspace (default), or full. Requires sessions.others=invited or sessions.maxInvitedAccess. Intersects the session permission mode, model ceilings and host policy. Captured at admission; queued and recovered inputs cannot gain authority after a config change. Files remain inside the session root even in full mode. Approvals route only to the session creator or admins.",
   "gateway.roles.definitions.*.sessions.invitedTools":
-    "Replaces the invited participant tool defaults; an empty list permits no tools. Requires sessions.maxInvitedAccess and sessions.others=invited. Cannot coexist with invitedAlsoAllow, even as empty lists. Accepts ordinary tool names, groups, and wildcards for otherwise offered and authorized core, plugin, and MCP tools. Defaults: read, write, edit, apply_patch, ls, exec, process, sessions_spawn, sessions_yield, github_publish, skills_search, skills_read, web_search, web_fetch, tool_search, tool_describe, dispatch_action, view_image, progress_card. Explicit tools delegate agent/Gateway capabilities, not sandbox isolation. Existing role/scopes use the admitted participant. The openclaw tool and Gateway config, role, membership, and restart mutations remain denied even with wildcards. Agent policy, approvals, sandbox and root boundaries still apply; children remain hidden, same-agent, Gateway-local OpenClaw sessions. Queued and recovered inputs must satisfy retained and current tool policies independently.",
+    "Replaces the invited participant tool defaults; an empty list permits no tools. Requires sessions.maxInvitedAccess. Cannot coexist with invitedAlsoAllow, even as empty lists. Accepts ordinary tool names, groups, and wildcards for otherwise offered and authorized core, plugin, and MCP tools. Defaults: read, write, edit, apply_patch, ls, exec, process, sessions_spawn, sessions_yield, session_project, github_publish, skills_search, skills_read, web_search, web_fetch, tool_search, tool_describe, dispatch_action, view_image, progress_card. Explicit tools delegate agent/Gateway capabilities, not sandbox isolation. Existing role/scopes use the admitted participant. The openclaw tool and Gateway config, role, membership, and restart mutations remain denied even with wildcards. Agent policy, approvals, sandbox and root boundaries still apply; children remain hidden, same-agent, Gateway-local OpenClaw sessions. Queued and recovered inputs must satisfy retained and current tool policies independently.",
   "gateway.roles.definitions.*.sessions.invitedAlsoAllow":
-    "Adds to the invited participant tool defaults; an empty list keeps the defaults. Requires sessions.maxInvitedAccess and sessions.others=invited. Cannot coexist with invitedTools, even as empty lists. Uses the same tool names, groups, wildcards, authorization checks, and self-authority restrictions as invitedTools. Explicit tools may use agent-owned or shared plugin, MCP, desktop, or channel resources; this is not sandbox isolation. Captured per input; queued and recovered work cannot gain tools from a wider role policy. For different per-person policies, duplicate the role.",
+    "Adds to the invited participant tool defaults; an empty list keeps the defaults. Requires sessions.maxInvitedAccess. Cannot coexist with invitedTools, even as empty lists. Uses the same tool names, groups, wildcards, authorization checks, and self-authority restrictions as invitedTools. Explicit tools may use agent-owned or shared plugin, MCP, desktop, or channel resources; this is not sandbox isolation. Captured per input; queued and recovered work cannot gain tools from a wider role policy. For different per-person policies, duplicate the role.",
   "gateway.roles.definitions.*.sandbox":
     'Execution isolation for newly created sessions: "inherit" (default) uses the agent policy; "required" permanently requires a sandbox, even when the agent sandbox mode is off, and blocks execution if the backend is unavailable.',
   "gateway.roles.definitions.*.agents":
@@ -251,7 +253,7 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.roles.definitions.*.scopes":
     "Closed list of operator scopes granted as this role's maximum connection authority. Requested, paired, identity-granted, and upgraded scopes are intersected with this list.",
   "gateway.roles.definitions.*.projects":
-    'Registered projects this role may discover and open in addition to public GitHub repositories: set "*" for every registered project or list project IDs. Callers with operator.write already reach every project. Sessions and spawns reach a project granted only this way through an isolated managed worktree. Unknown IDs are ignored; folder browsing, repository URLs, and remote search stay unchanged. Grant edits apply to the next request without reconnecting clients or stopping runs.',
+    'Registered projects this role may discover and open in addition to public GitHub repositories: set "*" for every registered project or list project IDs. Local and non-GitHub projects are admitted as granted. A private GitHub repository is reachable this way only for people whose verified GitHub account can read it, checked with the Gateway GitHub service credential; no verified account, no credential, or no answer from GitHub denies. Callers with operator.write already reach every project. Sessions and spawns reach a project granted only this way through an isolated managed worktree. Unknown IDs are ignored; folder browsing, repository URLs, and remote search stay unchanged. Grant edits apply to the next request without reconnecting clients or stopping runs.',
   "gateway.roles.definitions.*.workerProfiles":
     "Cloud worker profiles this role may explicitly dispatch its own sessions to. Omitted or empty denies cloud dispatch; administrators retain access. Setup and moves to cloud profiles remain administrator-only.",
   "gateway.roles.definitions.*.accessPolicyPlugin":
@@ -346,10 +348,12 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Talk reasoning strategy: agent-consult for Gateway-mediated agent help, direct-tools for local tool calls, or none.",
   "talk.realtime.consultRouting":
     "Gateway relay fallback for final user transcripts when the realtime provider skips openclaw_agent_consult. provider-direct preserves provider replies; force-agent-consult routes through OpenClaw.",
+  "talk.transcription.provider":
+    'Talk speech-to-text provider. Set to "media-understanding" to use configured audio models instead of streaming. Leave unset to keep automatic selection.',
   "talk.consultThinkingLevel":
-    "Use this to override the thinking level for the regular agent run behind Talk realtime consults.",
+    "Use this to override the thinking level for the agent run behind Talk realtime consults and speech-to-text plus voice replies.",
   "talk.consultFastMode":
-    "Use this to set true or false fast mode for the regular agent run behind Talk realtime consults.",
+    "Use this to set true or false fast mode for the agent run behind Talk realtime consults and speech-to-text plus voice replies.",
   "talk.speechLocale":
     'BCP 47 locale id for Talk speech recognition on device nodes and the iOS system-voice fallback, for example "ru-RU". Leave unset to use each device default.',
   "talk.interruptOnSpeech":
@@ -416,8 +420,6 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Focused per-agent-context budget defaults for selected high-volume excerpts and injected prompt blocks. Use this to tune bounded read/injection sizes without reopening any unbounded call paths.",
   "agents.defaults.contextLimits.memoryGetMaxChars":
     "Default max characters returned by memory_get before truncation metadata and continuation notice are added. Increase to approximate older larger excerpts, but keep it bounded.",
-  "agents.defaults.contextLimits.postCompactionMaxChars":
-    "Default max characters retained from AGENTS.md during post-compaction context refresh injection. Lower this to make compaction recovery cheaper, or raise it for agents that depend on longer startup guidance.",
   "agents.entries":
     "Explicit list of configured agents with IDs and optional overrides for model, tools, identity, and workspace. Keep IDs stable over time so bindings, approvals, and session routing remain consistent.",
   "agents.entries.*.skillsLimits":
@@ -428,8 +430,6 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Optional per-agent overrides for the focused context budget knobs. Omitted fields inherit agents.defaults.contextLimits.",
   "agents.entries.*.contextLimits.memoryGetMaxChars":
     "Per-agent override for the default memory_get max character budget.",
-  "agents.entries.*.contextLimits.postCompactionMaxChars":
-    "Per-agent override for the post-compaction AGENTS.md excerpt budget.",
   "agents.entries.*.thinkingDefault":
     "Optional per-agent default thinking level. Overrides agents.defaults.thinkingDefault for this agent when no per-message or session override is set.",
   "agents.entries.*.reasoningDefault":

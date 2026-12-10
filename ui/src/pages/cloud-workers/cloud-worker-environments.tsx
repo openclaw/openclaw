@@ -1,3 +1,5 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import {
   action,
@@ -70,6 +72,10 @@ const preparationErrors = new Map([
   ["invalid_profile", "invalidProfile"],
   ["profile_not_found", "invalidProfile"],
 ]);
+
+function isUnreadableEnvironment(environment: EnvironmentSummary) {
+  return environment.type === "worker" && environment.status === "error" && !environment.worker;
+}
 
 export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) {
   const context = useApplication();
@@ -239,7 +245,8 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
           draft.inventory = {
             ...inventory,
             environments: inventory.environments.filter(
-              (environment) => !dismissed.has(environment.id),
+              (environment) =>
+                isUnreadableEnvironment(environment) || !dismissed.has(environment.id),
             ),
           };
         });
@@ -310,7 +317,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
 
   function prepare(profileId: string, projectPath: string) {
     const scope = gateway.capture();
-    if (!scope || operations.preparing || !canCallNow("environments.prepare")) {
+    if (!scope || activeLoad || operations.preparing || !canCallNow("environments.prepare")) {
       return;
     }
     const eligible = view.result?.profiles.some(
@@ -513,7 +520,14 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         await mutate();
       } catch (error) {
         if (gateway.isCurrent(scope)) {
-          if (kind === "mutating") {
+          if (
+            kind === "mutating" ||
+            (kind === "preparing" &&
+              isGatewayProtocolResponseError(error) &&
+              error.gatewayCode === ErrorCodes.UNAVAILABLE &&
+              error.retryable &&
+              asNullableRecord(error.details)?.reason === "request-start-timeout")
+          ) {
             showToast({ severity: "error", message: formatUiError(error) });
           } else {
             const code =
@@ -569,6 +583,9 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         showPreparationRow(environment),
     ),
   );
+  const unreadableEnvironments = createMemo(() =>
+    (view.inventory?.environments ?? []).filter(isUnreadableEnvironment),
+  );
   const current = createMemo(() => {
     const key = selected();
     return key === null ? environments()[0] : environments().find((entry) => entry.key === key);
@@ -600,6 +617,13 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
               {notice()}
             </div>
           </Show>
+          <For each={unreadableEnvironments()} keyed={(environment) => environment.id}>
+            {(environment) => (
+              <InlineAlert tone="warning" role="alert">
+                {environment().label ?? environment().id}
+              </InlineAlert>
+            )}
+          </For>
           <Show
             when={environments().length}
             fallback={
@@ -643,9 +667,8 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
                     environment={environment()}
                     profiles={view.result?.profiles ?? []}
                     snapshotsKnown={snapshotsKnown()}
-                    busy={
-                      presentation().image.read() || presentation().preparing.read() || loading()
-                    }
+                    busy={presentation().image.read() || presentation().preparing.read()}
+                    refreshing={loading()}
                     canCall={canCall}
                     deleteReason={deleteReason}
                     onRebuild={prepare}

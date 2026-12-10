@@ -415,8 +415,24 @@ describe("adaptive CI prior restore", () => {
 
   it.each([
     ["source attempt", { sourceAttempt: 2 }],
-    ["context tree", { contextTree: "c".repeat(40) }],
     ["launch binding", { launchMismatch: true }],
+  ] as const)(
+    "discards an invalid %s before comparing repository trees",
+    async (_name, options) => {
+      const f = fixture(options);
+      const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
+      expect(bundle.candidates).toEqual([]);
+      expect(bundle.fallbackReasons).toContain("prior-artifact-unavailable");
+      expect(
+        f.requests.filter(
+          (request) => request.includes("/compare/") || request.includes("/git/trees/"),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["context tree", { contextTree: "c".repeat(40) }],
     ["unexpected archive member", { extraMember: true }],
     ["fresh fork provenance", { freshFork: true }],
     ["archive digest", { digestMismatch: true }],

@@ -1,16 +1,19 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { collectConfigSecretProviderErrors } from "../cli/config-cli-validation.js";
-import { planLegacyConfigForUpdateChannel } from "../commands/doctor/legacy-config-repair.js";
+import {
+  planLegacyConfigWithPluginContracts,
+  type LegacyConfigUpdatePlan,
+} from "../commands/doctor/legacy-config-repair.js";
 import {
   prepareDoctorConfigReferenceSource,
-  restoreDoctorConfigEnvRefs,
+  restoreDoctorConfigReferences,
 } from "../commands/doctor/shared/config-flow-steps.js";
 import { containsAuthoredInclude } from "../commands/doctor/shared/include-migration-ownership.js";
 import { collectConfigWriteChangedPaths } from "../config/config-change-paths.js";
 import { createConfigIO } from "../config/io.factory.js";
 import { validateConfigObjectRawWithPlugins } from "../config/validation.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 
 /** The deployment controller owns backup, journaling and publication after its managed stop. */
@@ -39,14 +42,14 @@ export async function projectUpdateConfig() {
     const sourceValidation = validateConfigObjectRawWithPlugins(snapshot.sourceConfig, {
       semanticValidation: "strict",
     });
-    let plan: ReturnType<typeof planLegacyConfigForUpdateChannel>;
+    let plan: LegacyConfigUpdatePlan | undefined;
+    const contracts = await readPluginDoctorContracts({
+      config: snapshot.sourceConfig,
+      surface: "configRepair",
+      artifactPreservingReadOnly: true,
+    });
     if (!sourceValidation.ok) {
-      await preparePluginDoctorContractModules({
-        config: snapshot.sourceConfig,
-        surfaces: ["configRepair"],
-        artifactPreservingReadOnly: true,
-      });
-      plan = planLegacyConfigForUpdateChannel(snapshot, {}, "strict");
+      plan = planLegacyConfigWithPluginContracts(contracts, snapshot, {}, "strict");
     }
     const validation = plan ? { ok: true as const, config: plan.config } : sourceValidation;
     const issues = validation.ok
@@ -63,7 +66,11 @@ export async function projectUpdateConfig() {
       );
     }
     const config = plan?.changes.length
-      ? restoreDoctorConfigEnvRefs(plan.nextConfig, prepareDoctorConfigReferenceSource(snapshot))
+      ? restoreDoctorConfigReferences(
+          contracts,
+          plan.nextConfig,
+          prepareDoctorConfigReferenceSource(snapshot),
+        )
       : snapshot.parsed;
     return {
       configPath: snapshot.path,

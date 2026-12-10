@@ -39,6 +39,74 @@ async function viewportIntersection(target: Locator): Promise<number> {
 }
 
 suite.define(() => {
+  it.each(["manual", "detected"])(
+    "returns a confirmed %s activation refusal to discovery",
+    async (entry) => {
+      await suite.withPage(
+        setupContext({ viewport: { width: 390, height: 844 } }),
+        async ({ page }) => {
+          const message = "OpenClaw setup is already in progress; try again when it finishes.";
+          const gateway = await installSetupGateway(page, {
+            featureMethods: [rpc.detect, rpc.activate, rpc.next, rpc.cancel],
+            methodResponses: {
+              [rpc.detect]: makeDetection(
+                entry === "manual"
+                  ? { manualProviders: [{ id: "openai", label: "OpenAI" }] }
+                  : {
+                      candidates: [
+                        candidate("provider-auto:local", "Local model", "local/example"),
+                      ],
+                    },
+              ),
+              [rpc.activate]: {
+                __mockError: {
+                  code: "UNAVAILABLE",
+                  message,
+                  retryable: true,
+                  details: { code: "SETUP_ADMISSION_BUSY" },
+                },
+              },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "settings/model-setup?firstRun=1");
+          await openModelSetup(page);
+          const discovery = page.locator(".model-setup-discovery");
+          const key = discovery.locator('input[type="password"]');
+          let activate: Locator;
+          if (entry === "manual") {
+            await discovery.locator(".model-setup-provider-select__trigger").click();
+            await discovery.locator('[data-manual-provider="openai"]').click();
+            await key.fill("synthetic-refused-draft");
+            activate = button(discovery, "Connect & verify");
+          } else {
+            activate = discovery
+              .locator('[data-candidate-kind="provider-auto:local"]')
+              .getByRole("button");
+          }
+          await activate.click();
+          expect((await gateway.waitForRequest(rpc.activate)).params).toMatchObject(
+            entry === "manual"
+              ? { kind: "api-key", authChoice: "openai", apiKey: "synthetic-refused-draft" }
+              : { kind: "provider-auto:local", modelRef: "local/example" },
+          );
+          const toast = page
+            .getByRole("dialog", { name: "Available models" })
+            .locator("openclaw-toast-host")
+            .getByRole("alert");
+          await toast.filter({ hasText: message }).waitFor();
+          expect(await page.locator(".model-setup__dialogs openclaw-modal-dialog").count()).toBe(0);
+          expect(await page.getByRole("alert").filter({ hasText: message }).count()).toBe(1);
+          if (entry === "manual") {
+            expect(await key.inputValue()).toBe("synthetic-refused-draft");
+          }
+          expect(await activate.isEnabled()).toBe(true);
+          await expectFocused(activate);
+          await expectRequestCounts(gateway, { [rpc.activate]: 1, [rpc.next]: 0, [rpc.cancel]: 0 });
+        },
+      );
+    },
+  );
+
   it("bootstraps chat after leaving Models discovery despite unavailable auth status", async () => {
     await suite.withPage(
       setupContext({ viewport: { width: 1280, height: 800 } }),

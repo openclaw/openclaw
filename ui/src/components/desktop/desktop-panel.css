@@ -144,9 +144,16 @@ openclaw-desktop-panel {
     border-bottom: 1px solid var(--border);
   }
   .desktop-toolbar--connection {
+    container-type: inline-size;
     flex-wrap: wrap;
     min-height: 42px;
     gap: 12px;
+  }
+  @container (max-width: 640px) {
+    .desktop-toolbar--connection .desktop-app-button__label,
+    .desktop-toolbar--connection .desktop-audio-label {
+      display: none;
+    }
   }
   .desktop-toolbar__spacer {
     flex: 1;
@@ -741,10 +748,12 @@ openclaw-desktop-panel {
     overflow: hidden;
     max-width: 100%;
     color: var(--muted);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 11px;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .desktop-session[data-identifier="true"] {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .desktop-note {
     padding: 7px 12px;

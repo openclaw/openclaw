@@ -65,6 +65,7 @@ export type SessionWorkspaceHost = {
   chatMessages?: readonly unknown[];
   sessionKey: string;
   readonly sessionWorkspaceReadDisabledReason?: string | null;
+  readonly sessionWorktreeRemoved?: boolean;
   sessions: SessionCapability;
   client: GatewayBrowserClient | null;
   connected: boolean;

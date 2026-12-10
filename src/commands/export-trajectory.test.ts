@@ -52,7 +52,7 @@ const sessionKey = "agent:main:telegram:direct:123";
 type Options = Parameters<typeof exportTrajectoryCommand>[0];
 const encode = (request: unknown) =>
   Buffer.from(JSON.stringify(request), "utf8").toString("base64url");
-const run = (options: Options = {}) =>
+const run = (options: Options) =>
   exportTrajectoryCommand({ sessionKey, workspace, output: "export", ...options }, runtime);
 async function expectTrajectoryFailure(options: Options, message: string) {
   const execution = run(options);

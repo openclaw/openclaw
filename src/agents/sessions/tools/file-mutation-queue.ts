@@ -6,7 +6,7 @@ import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
  *
  * Serializes reads and mutations targeting the same real file while allowing independent files to run in parallel.
  */
-import { resolveIdentityPathViaExistingAncestorSync } from "../../../infra/path-existence.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../../infra/path-existence.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { enqueueKeyedTask } from "../../../plugin-sdk/keyed-async-queue.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../../../shared/global-singleton.js";
@@ -33,7 +33,7 @@ export async function resolveFileMutationQueueKey(
   signal?: AbortSignal,
 ): Promise<string> {
   return await (resolveQueueKey?.(filePath, signal) ??
-    resolveIdentityPathViaExistingAncestorSync(filePath));
+    resolveIdentityPathViaExistingAncestor(filePath));
 }
 
 /**

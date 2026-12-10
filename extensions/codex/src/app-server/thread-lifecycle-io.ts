@@ -11,7 +11,7 @@ import {
   resolveCodexAppServerLocalHomeDir,
   usesManagedCodexThreadUnloading,
 } from "./auth-start-options.js";
-import { recordCodexThreadForkSettings } from "./client-fork-settings.js";
+import { recordThreadSettings } from "./client-fork-settings.js";
 import { hasCodexAppServerSiblingThreadWork } from "./client-runtime.js";
 import {
   createCodexEphemeralThreadPolicy,
@@ -258,7 +258,7 @@ export async function resumeExistingCodexThread(
       }),
     );
     acceptedConfiguration = configuration;
-    recordCodexThreadForkSettings(params.client, resumeBinding.threadId, resumeParams);
+    recordThreadSettings(params.client, resumeBinding.threadId, resumeParams, params.nativeConfig);
     assertCodexThreadAcceptsDirectInput(response.thread);
     configuration.assertConfigured();
     if (requestModelProvider && response.modelProvider !== requestModelProvider) {
@@ -555,7 +555,7 @@ export async function startFreshCodexThread(
     }
   });
   const response = assertCodexThreadStartResponse(threadStartResponse);
-  recordCodexThreadForkSettings(params.client, response.thread.id, startParams);
+  recordThreadSettings(params.client, response.thread.id, startParams, params.nativeConfig);
   const provisionalAppIds = pluginThreadConfig?.provisionalAppIds;
   const rejectUncommittedThread = async (cause: unknown): Promise<never> => {
     const cleanupConfirmed = await discardUnattestedCodexPluginThread({

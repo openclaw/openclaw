@@ -1,6 +1,7 @@
 /** Manages optional local provider processes; request leases keep shared services alive. */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import path from "node:path";
 import {
   clampPositiveTimerTimeoutMs,
@@ -30,11 +31,9 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import {
   captureLocalServiceOutput,
+  createLocalServiceError,
   createLocalServiceLease,
-  formatLocalServiceDiagnosticTail,
-  formatLocalServiceExit,
   type LocalServiceDiagnostics,
-  type LocalServiceExit,
 } from "./provider-local-service-diagnostics.js";
 import {
   forceStopLocalServiceProcess,
@@ -59,10 +58,28 @@ const DEFAULT_READY_TIMEOUT_MS = 120_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
 const PROBE_INTERVAL_MS = 250;
 
+const SDK_PLATFORM_NAMES = new Map([
+  ["android", "Android"],
+  ["darwin", "MacOS"],
+  ["freebsd", "FreeBSD"],
+  ["linux", "Linux"],
+  ["openbsd", "OpenBSD"],
+  ["win32", "Windows"],
+]);
+const SDK_ARCH_NAMES = new Map([
+  ["x32", "x32"],
+  ["x86_64", "x64"],
+  ["x64", "x64"],
+  ["arm", "arm"],
+  ["aarch64", "arm64"],
+  ["arm64", "arm64"],
+  ["", "unknown"],
+]);
+
 const MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL = Symbol.for("openclaw.modelProviderLocalService");
 
 type ModelWithProviderLocalService = {
-  [MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL]?: ModelProviderLocalServiceConfig;
+  [MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL]?: ProviderLocalServiceTarget["service"];
 };
 
 type ManagedLocalService = {
@@ -73,7 +90,6 @@ type ManagedLocalService = {
   startupAbort?: AbortController;
   active: number;
   idleTimer?: NodeJS.Timeout;
-  lastExit?: LocalServiceExit;
   diagnostics?: LocalServiceDiagnostics;
 };
 
@@ -93,7 +109,7 @@ export function createConfiguredProviderLocalServiceAcquirer(
 /** Attach local-service startup metadata to a model without mutating the original object. */
 export function attachModelProviderLocalService<TModel extends object>(
   model: TModel,
-  service: ModelProviderLocalServiceConfig | undefined,
+  service: ProviderLocalServiceTarget["service"],
 ): TModel {
   if (!service) {
     return model;
@@ -101,9 +117,7 @@ export function attachModelProviderLocalService<TModel extends object>(
   return { ...model, [MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL]: service };
 }
 
-export function getModelProviderLocalService(
-  model: object,
-): ModelProviderLocalServiceConfig | undefined {
+export function getModelProviderLocalService(model: object): ProviderLocalServiceTarget["service"] {
   return (model as ModelWithProviderLocalService)[MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL];
 }
 
@@ -112,18 +126,42 @@ export async function ensureModelProviderLocalService(
   probeHeaders?: HeadersInit,
   signal?: AbortSignal | null,
 ): Promise<ProviderLocalServiceLease | undefined> {
-  return await ensureProviderLocalService(
+  const headers = buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders);
+  const service = getModelProviderLocalService(model);
+  const diagnosticHeaders = service ? new Headers(headers) : undefined;
+  if (diagnosticHeaders) {
+    const platform = process.platform.toLowerCase();
+    const arch = process.arch;
+    const sdkHeaderValues = {
+      "x-stainless-arch": SDK_ARCH_NAMES.get(arch) ?? `other:${arch}`,
+      "x-stainless-lang": "js",
+      "x-stainless-os": platform.includes("ios")
+        ? "iOS"
+        : (SDK_PLATFORM_NAMES.get(platform) ?? (platform ? `Other:${platform}` : "Unknown")),
+      "x-stainless-retry-count": "0",
+      "x-stainless-runtime": "node",
+    };
+    // Exact SDK values are public. Keep differing configured or runtime values for redaction.
+    for (const [name, value] of Object.entries(sdkHeaderValues)) {
+      if (diagnosticHeaders.get(name) === value) {
+        diagnosticHeaders.delete(name);
+      }
+    }
+  }
+
+  return await ensureProviderLocalServiceWithDiagnostics(
     attachProviderAuthAuthority(
       {
         providerId: model.provider,
         baseUrl: model.baseUrl,
-        headers: buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders),
-        service: getModelProviderLocalService(model),
+        headers,
+        service,
         reconcile: getModelProviderLocalServiceReconciler(model),
       },
       getProviderAuthAuthority(model),
     ),
     signal,
+    diagnosticHeaders,
   );
 }
 
@@ -131,7 +169,15 @@ export async function ensureProviderLocalService(
   target: ProviderLocalServiceTarget,
   signal?: AbortSignal | null,
 ): Promise<ProviderLocalServiceLease | undefined> {
-  const lease = await acquireProviderLocalService(target, signal);
+  return await ensureProviderLocalServiceWithDiagnostics(target, signal);
+}
+
+async function ensureProviderLocalServiceWithDiagnostics(
+  target: ProviderLocalServiceTarget,
+  signal?: AbortSignal | null,
+  diagnosticHeaders?: Headers,
+): Promise<ProviderLocalServiceLease | undefined> {
+  const lease = await acquireProviderLocalService(target, signal, diagnosticHeaders);
   if (!lease || !target.reconcile) {
     return lease;
   }
@@ -149,6 +195,7 @@ export async function ensureProviderLocalService(
 async function acquireProviderLocalService(
   target: ProviderLocalServiceTarget,
   signal?: AbortSignal | null,
+  diagnosticHeaders?: Headers,
 ): Promise<ProviderLocalServiceLease | undefined> {
   const service = target.service;
   if (!service) {
@@ -163,6 +210,7 @@ async function acquireProviderLocalService(
   }
   const healthUrl = resolveHealthUrl(service, target.baseUrl);
   const healthHeaders = buildHealthProbeHeaders(target.headers);
+  const outputHeaders = diagnosticHeaders ?? healthHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
   installExitHandler();
   let current = services.get(key);
@@ -178,6 +226,7 @@ async function acquireProviderLocalService(
   managed.active += 1;
 
   let released = false;
+  let leasedProcess: ManagedLocalServiceProcess | undefined;
   let ownsStartup = false;
   let credentialRevoked = false;
   const authority = getProviderAuthAuthority(target);
@@ -196,8 +245,23 @@ async function acquireProviderLocalService(
       return;
     }
     released = true;
+    if (leasedProcess) {
+      leasedProcess.issuedLeases -= 1;
+    }
     managed.active -= 1;
     scheduleIdleStop(key, managed, service);
+  };
+  const leaseFor = (owned: ManagedLocalServiceProcess | undefined) => {
+    leasedProcess = owned;
+    if (owned) {
+      owned.issuedLeases += 1;
+    }
+    return createLocalServiceLease(
+      release,
+      owned ? managed.diagnostics : undefined,
+      healthHeaders,
+      outputHeaders,
+    );
   };
 
   try {
@@ -212,17 +276,16 @@ async function acquireProviderLocalService(
           : false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
-      // Startup failure retires the shared process. No caller may acquire a
-      // healthy lease until that startup has settled successfully.
+      // Pending acquisitions and leases on a previous child must not block recovery.
       if (
         !managed.starting &&
-        healthy &&
         currentProcess &&
+        (healthy || currentProcess.issuedLeases > 0) &&
         managed.process === currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
       ) {
-        return createLocalServiceLease(release, managed.diagnostics, healthHeaders);
+        return leaseFor(currentProcess);
       }
       if (!managed.starting) {
         ownsStartup = true;
@@ -233,6 +296,7 @@ async function acquireProviderLocalService(
           service,
           healthUrl,
           healthHeaders,
+          outputHeaders,
           managed,
           assertAuthCurrent,
         };
@@ -253,12 +317,10 @@ async function acquireProviderLocalService(
       ownsStartup = false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
-      return createLocalServiceLease(
-        release,
+      return leaseFor(
         managed.process && !hasLocalServiceProcessExited(managed.process.child)
-          ? managed.diagnostics
+          ? managed.process
           : undefined,
-        healthHeaders,
       );
     } finally {
       target.onReadinessWait?.(false);
@@ -398,9 +460,10 @@ async function probeHealth(
 async function startAndWaitForLocalService(params: {
   key: string;
   provider: string;
-  service: ModelProviderLocalServiceConfig;
+  service: NonNullable<ProviderLocalServiceTarget["service"]>;
   healthUrl: string;
   healthHeaders: HeadersInit | undefined;
+  outputHeaders: Headers | undefined;
   managed: ManagedLocalService;
   signal: AbortSignal;
   assertAuthCurrent?: () => void;
@@ -413,12 +476,23 @@ async function startAndWaitForLocalService(params: {
     return;
   }
   if (managed.process) {
+    // A caller can finish probing the previous child after its replacement starts serving.
+    if (
+      !managed.processStop &&
+      managed.process.issuedLeases > 0 &&
+      !hasLocalServiceProcessExited(managed.process.child)
+    ) {
+      return;
+    }
     log.info(`restarting unhealthy ${provider} local service`);
     await stopManagedProcess(managed, signal);
   }
 
   const startedAt = Date.now();
   const diagnostics: LocalServiceDiagnostics = {
+    serverName:
+      service.providerName ??
+      provider.replace(/[-_]+/gu, " ").replace(/^local(?: server)?$/iu, "local model"),
     healthUrl,
     stderrTail: "",
   };
@@ -440,23 +514,24 @@ async function startAndWaitForLocalService(params: {
   const owned = trackLocalServiceProcess(child);
   managed.process = owned;
   diagnostics.pid = child.pid;
-  managed.lastExit = undefined;
+  diagnostics.waitForExit = (waitSignal) => once(child, "exit", { signal: waitSignal });
   child.stdout?.resume();
-  captureLocalServiceOutput(child, diagnostics, service, healthHeaders);
+  captureLocalServiceOutput(child, diagnostics, service, params.outputHeaders);
   child.unref();
   child.once("exit", (code, signalLocal) => {
     const exit = { code, signal: signalLocal };
     log.info(
       `${provider} local service exited: ${signalLocal ? `signal=${signalLocal}` : `code=${code ?? 0}`}`,
     );
-    if (managed.process === owned) {
-      managed.lastExit = exit;
-    }
+    // Leases retain this child's facts even if a later request replaces it.
+    diagnostics.exit = exit;
   });
   const spawnError = await waitForSpawnResult(child, signal);
   if (spawnError) {
-    throw new Error(
-      `${provider} local service failed to start: ${spawnError.message}${formatLocalServiceDiagnosticTail(diagnostics)}`,
+    throw createLocalServiceError(
+      diagnostics,
+      `could not start (${spawnError.message})`,
+      spawnError,
     );
   }
   diagnostics.spawnedAt = Date.now();
@@ -480,15 +555,11 @@ async function startAndWaitForLocalService(params: {
       );
       return;
     }
-    if (managed.lastExit) {
-      throw new Error(
-        `${provider} local service exited before readiness with ${formatLocalServiceExit(
-          managed.lastExit,
-        )}${formatLocalServiceDiagnosticTail(diagnostics)}`,
-      );
+    if (diagnostics.exit) {
+      throw createLocalServiceError(diagnostics, "stopped during startup");
     }
     if (monotonicNow() >= deadline) {
-      throw new Error(`${provider} local service did not become ready at ${healthUrl}`);
+      throw createLocalServiceError(diagnostics, "did not become ready in time");
     }
     await sleepWithAbort(PROBE_INTERVAL_MS, signal, { ref: false });
   }
@@ -581,7 +652,6 @@ function stopManagedService(
 async function stopManagedProcess(managed: ManagedLocalService, signal?: AbortSignal) {
   throwIfAborted(signal);
   const owned = managed.process;
-  managed.lastExit = undefined;
   if (!owned) {
     return;
   }

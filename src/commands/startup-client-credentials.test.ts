@@ -421,6 +421,32 @@ describe("automatic client credential preparation", () => {
     },
   );
 
+  it("admits a released prompt permission for native startup and leaves its migration to Doctor", async () => {
+    const fixture = await bootstrap();
+    const config = JSON.stringify({
+      plugins: { entries: { "memory-core": { hooks: { allowPromptInjection: false } } } },
+    });
+    fs.writeFileSync(fixture.env.OPENCLAW_CONFIG_PATH, config);
+    await fixture.prepare({ prepareRuntimePins: true });
+    expect(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(config);
+  });
+
+  it("refuses native startup when the retired permission conflicts with the current grant", async () => {
+    const fixture = target();
+    const config = JSON.stringify({
+      plugins: {
+        entries: {
+          "memory-core": { hooks: { allowPromptInjection: false, allowPromptModification: true } },
+        },
+      },
+    });
+    fs.writeFileSync(fixture.env.OPENCLAW_CONFIG_PATH, config);
+    await expect(fixture.prepare({ prepareRuntimePins: true })).rejects.toThrow(
+      /allowPromptInjection must be a boolean and must agree/,
+    );
+    expect(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(config);
+  });
+
   it("refuses conflicting runtime intent even when credential preparation already completed", async () => {
     const fixture = await bootstrap();
     const key = "daemon-runtime-pin:" + "b".repeat(64);

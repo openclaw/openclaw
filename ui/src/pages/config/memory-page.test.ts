@@ -212,6 +212,18 @@ it("falls back to read-only add-on status rows without operator.admin", async ()
   expect(element.querySelector("a.memory-page__nav-row")?.textContent).toContain("All plugins");
 });
 
+it("skips plugins.list and config.schema.lookup without operator.read", async () => {
+  const { element, request, lookupSchemaPath, publishPluginGeneration } = createPage({
+    catalog: [addon("active-memory", true)],
+    scopes: ["operator.sessions.read"],
+  });
+  await waitForSolid(() => expect(addonStatus(element, "Active memory")).toBe("Unknown"));
+  publishPluginGeneration(1);
+  flush();
+  expect(request.mock.calls.map(([method]) => method)).not.toContain("plugins.list");
+  expect(lookupSchemaPath).not.toHaveBeenCalled();
+});
+
 it("ignores an older catalog reload from a parallel add-on mutation", async () => {
   const firstReload = deferred<{ plugins: readonly PluginCatalogItem[] }>();
   const secondReload = deferred<{ plugins: readonly PluginCatalogItem[] }>();
@@ -663,7 +675,7 @@ it.each([
   { configOwner: "custom-memory", catalog: "unavailable" },
   { configOwner: "memory-core", catalog: "same-ID override" },
 ])(
-  "keeps the complete presentation available for $configOwner with an unknown schema and $catalog catalog",
+  "shows settings while $configOwner support is unknown and names it when unsupported ($catalog catalog)",
   async ({ configOwner, catalog }) => {
     const schema = deferred<unknown>();
     const patchForm = vi.fn();
@@ -699,6 +711,11 @@ it.each([
       expect(runtimeConfig.removeFormValue).toHaveBeenCalledWith(frequencyPath);
       schema.resolve({ schema: { type: "object", additionalProperties: false }, children: [] });
       await waitText(element, "Not available for this engine");
+      expect(
+        [...element.querySelectorAll(".settings-row__desc")].map((row) => row.textContent),
+      ).toContain(
+        `The ${configOwner} plugin can’t save Dreaming settings. If you can change the memory engine, choose one that supports Dreaming.`,
+      );
       expect(element.querySelector('input[aria-label="Schedule (cron)"]')).toBeNull();
     } finally {
       schema.resolve({ type: "object" });

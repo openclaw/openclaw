@@ -15,7 +15,7 @@ import { observeWithdrawals } from "./retrieval.js";
 import { appendActivity } from "./session-activity.js";
 import { StorageBase } from "./storage-base.js";
 import type { StorageTables } from "./storage-tables.js";
-import { blocked, scopeKey, type Plan } from "./storage-types.js";
+import { blocked, scopeKey, type DuplicateRememberPlan, type Plan } from "./storage-types.js";
 import { checkpointKey } from "./store-manifest.js";
 import { textWindow } from "./text-window.js";
 import { digest } from "./vault.js";
@@ -51,16 +51,25 @@ export class StorageJournal extends StorageBase {
   }
   resume(access: VaultAccess, requestId: string): Receipt {
     access.assertCurrent();
+    let duplicateOnly = false;
     const published = this.store.withDatabase((db) => {
       const row = this.row(db, scopeKey(access.scope), requestId);
       if (!row) {
         throw new Error("Mutation unavailable in this scope.");
       }
-      const plan: Plan = JSON.parse(row.plan),
+      const plan: Plan | DuplicateRememberPlan = JSON.parse(row.plan),
         receipt: Receipt = JSON.parse(row.receipt);
       const files = new PublicationFiles(this.config.root);
       if (plan.scope !== scopeKey(access.scope)) {
         throw new Error("Mutation scope mismatch");
+      }
+      if ("duplicateOnly" in plan) {
+        if (row.state !== "published" || receipt.id || receipt.items?.length !== 0) {
+          throw new Error("Invalid duplicate-only remember receipt.");
+        }
+        this.identity(db, files);
+        duplicateOnly = true;
+        return receipt;
       }
       if (row.state === "accepted") {
         if (files.identity() !== plan.rootIdentity) {
@@ -134,7 +143,13 @@ export class StorageJournal extends StorageBase {
       }
       const after = JSON.stringify(plan.after),
         serializedReceipt = JSON.stringify(receipt);
+      // The publication hands its bounded excerpt to the exact-byte Git outbox.
+      const excerptPath = plan.rememberPlan && `${plan.scope}/artifacts/${requestId}/excerpt.txt`;
       const gitChanges = [...gitFiles].map(([path, raw]) => ({ path, raw }));
+      const publishedPlan =
+        receipt.state === "published" && excerptPath && gitFiles.has(excerptPath)
+          ? JSON.stringify({ ...plan, changes: plan.changes.filter((c) => c.path !== excerptPath) })
+          : null;
       this.hook("before-settlement");
       access.assertCurrent();
       // The accepted intent remains durable while files are published. The worker
@@ -172,17 +187,17 @@ export class StorageJournal extends StorageBase {
               this.publicationToken(plan.scope, requestId),
             );
           }
-          db.prepare("UPDATE mutations SET state=?,receipt=? WHERE scope=? AND request=?").run(
-            receipt.state,
-            serializedReceipt,
-            row.scope,
-            row.request,
-          );
+          db.prepare(
+            "UPDATE mutations SET state=?,receipt=?,plan=COALESCE(?,plan) WHERE scope=? AND request=?",
+          ).run(receipt.state, serializedReceipt, publishedPlan, row.scope, row.request);
           return receipt;
         },
         { operationLabel: "knowledge.resume" },
       );
     });
+    if (duplicateOnly) {
+      return published;
+    }
     this.hook("after-settlement");
     if (published.state === "published") {
       this.flushGit(access);
@@ -303,30 +318,30 @@ export class StorageJournal extends StorageBase {
       if (!row) {
         return { receipt: null, files: [] };
       }
-      const plan: Plan = JSON.parse(row.plan),
+      const plan: Plan | DuplicateRememberPlan = JSON.parse(row.plan),
         files = new PublicationFiles(this.config.root);
+      const changed =
+        "duplicateOnly" in plan ? [] : plan.changes.filter((c) => c.path !== "vault.json");
       return {
         // SAFETY: receipts are serialized Receipt values written by this storage layer.
         receipt: JSON.parse(row.receipt) as Receipt,
-        ...(plan.changes.filter((c) => c.path !== "vault.json").length > 3 ||
+        ...(changed.length > 3 ||
         input.includeFiles === false ||
         input.offset !== undefined ||
         input.limit !== undefined
           ? {
-              totalFiles: plan.changes.length - 1,
+              totalFiles: changed.length,
               nextOffset:
                 input.includeFiles === false
                   ? null
-                  : (input.offset ?? 0) + (input.limit ?? 3) < plan.changes.length - 1
+                  : (input.offset ?? 0) + (input.limit ?? 3) < changed.length
                     ? (input.offset ?? 0) + (input.limit ?? 3)
                     : null,
             }
           : {}),
         files: (input.includeFiles === false
           ? []
-          : plan.changes
-              .filter((c) => c.path !== "vault.json")
-              .slice(input.offset ?? 0, (input.offset ?? 0) + (input.limit ?? 3))
+          : changed.slice(input.offset ?? 0, (input.offset ?? 0) + (input.limit ?? 3))
         ).map((c) => {
           const window = (raw: string | null, field: "before" | "proposed" | "displaced") => {
             if (raw === null) {

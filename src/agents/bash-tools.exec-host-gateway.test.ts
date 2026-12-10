@@ -43,6 +43,7 @@ import {
   registerGatewayApprovalEventCases,
 } from "./bash-tools.exec-runtime.test-support.js";
 import type { ExecApprovalFollowupFactory } from "./bash-tools.exec-types.js";
+import { extractToolErrorCode } from "./embedded-agent-tool-results.js";
 import { captureSecurityEvents } from "./test-helpers/security-events.js";
 
 type SendExecApprovalFollowupResult =
@@ -233,6 +234,8 @@ describe("processGatewayAllowlist", () => {
   });
 
   beforeEach(() => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     resetGatewayWorkAdmission();
     resetDiagnosticEventsForTest();
     pendingResultMock.mockReset();
@@ -687,17 +690,14 @@ describe("processGatewayAllowlist", () => {
     await configurePlanBackedCommand({ command });
     const autoReviewer = vi.fn<ExecAutoReviewer>(() => new Promise(() => {}));
     const abortController = new AbortController();
-    const reviewStatuses: string[] = [];
+    const reviews: unknown[] = [];
     const unsubscribe = onAgentEvent((event) => {
       if (
         event.runId === "run-cancelled-review" &&
         event.stream === "tool" &&
         event.data.phase === "review"
       ) {
-        const review = event.data.review as { status?: unknown } | undefined;
-        if (typeof review?.status === "string") {
-          reviewStatuses.push(review.status);
-        }
+        reviews.push(event.data.review);
       }
     });
 
@@ -719,7 +719,10 @@ describe("processGatewayAllowlist", () => {
     } finally {
       unsubscribe();
     }
-    expect(reviewStatuses).toEqual(["in_progress", "aborted"]);
+    expect(reviews).toMatchObject([
+      { id: "guardian:tool-cancelled-review", status: "in_progress" },
+      { id: "guardian:tool-cancelled-review", status: "aborted" },
+    ]);
     expect(approvalRouteMock).not.toHaveBeenCalled();
   });
 
@@ -1020,6 +1023,48 @@ describe("processGatewayAllowlist", () => {
     } finally {
       unhandledRejections.restore();
     }
+  });
+
+  it.each([
+    ["approval-request-failed", new Error("approval service unavailable"), undefined],
+    ["run-aborted", runAbortedApprovalError, undefined],
+    ["user-denied", "deny", "SYSTEM_RUN_DENIED"],
+  ] as const)("reports the same-call approval outcome %s", async (reason, decision, code) => {
+    requiresApprovalMock.mockReturnValue(true);
+    if (decision instanceof Error) {
+      approvalDecisionMock.mockRejectedValueOnce(decision);
+    } else {
+      approvalDecisionMock.mockResolvedValueOnce(decision);
+    }
+
+    const { deniedResult } = await runGatewayAllowlist({
+      command: "echo ok",
+      turnSourceChannel: "webchat",
+    });
+
+    expect(deniedResult?.details).toMatchObject({ status: "failed", exitCode: null });
+    expect(deniedResult?.content[0]).toMatchObject({ text: expect.stringContaining(reason) });
+    expect(extractToolErrorCode(deniedResult)).toBe(code);
+    expectNoCalls(commitAuthorizationMock, runExecProcessMock, followupMock);
+  });
+
+  it("propagates local cancellation during a same-call approval wait without dispatch", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled during the decision wait");
+    requiresApprovalMock.mockReturnValue(true);
+    approvalDecisionMock.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return "allow-once";
+    });
+
+    await expect(
+      runGatewayAllowlist({
+        command: "echo ok",
+        turnSourceChannel: "webchat",
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
+    expectNoCalls(commitAuthorizationMock, runExecProcessMock, followupMock);
   });
 
   it("consumes rejected detached request-failure and fallback follow-ups", async () => {
@@ -1331,4 +1376,3 @@ describe("processGatewayAllowlist", () => {
     expect(commitAuthorizationMock).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -139,6 +139,8 @@ export type ChannelAccountSnapshot = SchemaContract<
     | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
+  /** WhatsApp: the last direct message the agent finished handling. */
+  lastDirectDispatchAt?: number | null;
   stateReason?: string;
   /**
    * Legacy channel-authored health label; channel plugins should publish `lifecycle` instead.
@@ -358,6 +360,7 @@ export type ChannelThreadingAdapter = {
     toolContext?: ChannelThreadingToolContext;
     replyToId?: string | null;
   }) => string | undefined;
+  /** Effective conversation for an outbound target with attached thread metadata. */
   resolveCurrentChannelId?: (params: {
     to: string;
     threadId?: string | number | null;
@@ -365,6 +368,9 @@ export type ChannelThreadingAdapter = {
   resolveReplyTransport?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
+    /** Original destination and session when routing a reply back to its source. */
+    to?: string;
+    sessionKey?: string;
     /** Originating inbound message in this routed channel; not an explicit reply target. */
     currentMessageId?: string;
     threadId?: string | number | null;
@@ -431,8 +437,47 @@ export type ChannelThreadingToolContext = {
   skipCrossContextDecoration?: boolean;
 };
 
+/** Outbound target that opens a direct message with one channel user. */
+export type ChannelDirectTarget = {
+  kind: "direct";
+  /** Channel-native `to` accepted by this channel's outbound send. */
+  to: string;
+  threadId?: string | number;
+};
+
+/** Result of mapping a channel user id to a direct-message target. */
+type ChannelDirectTargetResolution =
+  | ChannelDirectTarget
+  | {
+      /** The id names a user this channel knows it cannot message directly. */
+      kind: "unreachable";
+      reason: string;
+    };
+
 /** Channel-owned messaging helpers for target parsing, routing, and payload shaping. */
 export type ChannelMessagingAdapter = {
+  /**
+   * Map a channel user id, in the form inbound messages report as the sender,
+   * to the outbound target for a direct message with that user. Config-only:
+   * resolving a target does not prove a send will succeed, since some channels
+   * deliver only to a DM that already exists. Return `undefined` when the id
+   * is not a user this channel can address.
+   */
+  resolveDirectTarget?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    senderId: string;
+  }) => ChannelDirectTargetResolution | undefined;
+  /**
+   * Explain a refused send to a `resolveDirectTarget` result when the user must act before
+   * this channel can message them, such as a Telegram user who never started the bot. The
+   * reason is shown to that user. Return `undefined` for any other failure.
+   */
+  describeDirectSendFailure?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    error: unknown;
+  }) => string | undefined;
   /**
    * Provider prefixes accepted in explicit targets, including aliases not used
    * as channel-selection aliases. Core uses these to reject cross-channel
@@ -619,6 +664,7 @@ export type ChannelMessagingAdapter = {
   };
   formatTargetDisplay?: (params: {
     target: string;
+    threadId?: string | number;
     display?: string;
     kind?: ChannelDirectoryEntryKind;
   }) => string;
@@ -786,7 +832,11 @@ export type ChannelMessageActionAdapter = {
    */
   writeAuthorityActions?: readonly ChannelMessageActionName[];
   supportsAction?: (params: { action: ChannelMessageActionName }) => boolean;
-  resolveExecutionMode?: (params: { action: ChannelMessageActionName }) => "local" | "gateway";
+  resolveExecutionMode?: (params: {
+    action: ChannelMessageActionName;
+    /** Current action arguments; send arguments are normalized before final dispatch. */
+    args?: Readonly<Record<string, unknown>>;
+  }) => "local" | "gateway";
   resolveCliActionRequest?: (params: {
     action: ChannelMessageActionName;
     args: Record<string, unknown>;

@@ -73,6 +73,13 @@ function providerConfig(apiKey: ApiKey): OpenClawConfig {
   return { models: { providers: { runway: { baseUrl: "", models: [], apiKey } } } };
 }
 
+it("lists only a reference video for Aleph edits", () => {
+  expect(provider.catalogByModel?.aleph2).toEqual({
+    modes: ["videoToVideo"],
+    capabilities: { videoToVideo: expect.objectContaining({ enabled: true, maxInputVideos: 1 }) },
+  });
+});
+
 it("registers media-only API-key onboarding alongside video generation", async () => {
   expect(captured.modelCatalogProviders).toEqual([]);
 
@@ -128,11 +135,11 @@ it.each<[string, Request, Record<string, unknown>]>([
   [
     "video_to_video",
     {
-      model: "gen4_aleph",
+      model: "aleph2",
       inputVideos: [{ url: "https://example.com/input.mp4" }],
       aspectRatio: "1:1",
     },
-    { model: "gen4_aleph", videoUri: "https://example.com/input.mp4", ratio: "960:960" },
+    { model: "aleph2", videoUri: "https://example.com/input.mp4", targetAspectRatio: "1:1" },
   ],
 ])("submits %s, polls, and downloads the output", async (endpoint, request, body) => {
   vi.useFakeTimers();
@@ -165,7 +172,6 @@ it.each([
   ["veo3", 8],
   ["gen4.5", 5],
   ["gen4_turbo", 5],
-  ["gen3a_turbo", 5],
 ] as const)("defaults %s image requests to %i seconds", async (model, duration) => {
   mockSuccessfulTask();
   await generateVideo({
@@ -276,8 +282,8 @@ it("keeps the resolved proxy and private-network route while polling", async () 
 type FailureSetup = () => ReturnType<typeof mockSubmission>;
 const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
   "durationSeconds must be a positive duration": [{ durationSeconds: 0.4 }],
-  "Runway video-to-video currently requires model gen4_aleph.": [
-    { inputVideos: [{ url: "https://example.com/input.mp4" }] },
+  "Runway video-to-video currently requires model aleph2.": [
+    { model: "gen4_aleph", inputVideos: [{ url: "https://example.com/input.mp4" }] },
   ],
   "Runway video generation failed: malformed JSON response": () =>
     mockSubmission(response("{ not json", "application/json")),

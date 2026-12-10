@@ -403,13 +403,13 @@ jobs:
             packages/*/dist/
             extensions/*/src/host/**/.bundle.hash
             extensions/*/src/host/**/*.bundle.js
-          key: ${{ runner.os }}-npm-preflight-dist-v1-${{ steps.preflight_cache_key.outputs.sha }}-${{ hashFiles('pnpm-lock.yaml') }}
+          key: ${{ runner.os }}-npm-preflight-dist-v2-${{ steps.preflight_cache_key.outputs.sha }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Build
         if: steps.dist_build_cache.outputs.cache-hit != 'true'
         env:
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
-        run: pnpm build
+        run: pnpm build:package
 
       - name: Ensure Control UI release artifact
         if: steps.dist_build_cache.outputs.cache-hit != 'true'

@@ -23,6 +23,7 @@ import {
 import {
   readSessionInputCompletion,
   readSessionPendingInputByKey,
+  readSessionPendingInputCustodyByKey,
   writeSessionInputCompletion,
   type SessionPendingInputRow,
 } from "./session-accessor.sqlite-pending-inputs.js";
@@ -34,6 +35,7 @@ import {
 } from "./session-actor-transaction.js";
 import { readSessionPendingInputAuthorityFactsInTransaction } from "./session-pending-input-authority.kernel.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
+import { appendLegacyOwedOutputInTransaction } from "./session-pending-input-legacy-output.kernel.js";
 import type {
   PendingInputCustodyGrant,
   PendingInputMutation,
@@ -45,8 +47,10 @@ import { readPendingInputSourceInDatabase } from "./session-pending-input-source
 import {
   isFinalInputCompletion,
   parseSessionPendingInputMessage,
+  projectSessionPendingInputCustody,
   restagePendingInputMessageJson,
 } from "./session-pending-input-value.js";
+import type { SessionPendingInputCustodyRow } from "./session-pending-input.types.js";
 
 function readPendingInputStage(
   database: OpenClawAgentDatabase,
@@ -115,7 +119,17 @@ export function mutatePendingInput(
       [input.sessionKey, sqliteSessionIdWriteScope(input.sessionId)],
       () => {
         const actor = readSessionActorTransactionState(current, input);
-        const row = readSessionPendingInputByKey(current, input, input.idempotencyKey);
+        const needsBody =
+          input.kind === "stage" ||
+          (input.kind === "finish" && input.legacyOwedOutput !== undefined);
+        let row: SessionPendingInputRow | SessionPendingInputCustodyRow | undefined;
+        let bodyRow: SessionPendingInputRow | undefined;
+        if (needsBody) {
+          bodyRow = readSessionPendingInputByKey(current, input, input.idempotencyKey);
+          row = bodyRow;
+        } else {
+          row = readSessionPendingInputCustodyByKey(current, input, input.idempotencyKey);
+        }
         const entry =
           input.kind === "finish"
             ? undefined
@@ -134,7 +148,7 @@ export function mutatePendingInput(
         };
         const grant: PendingInputCustodyGrant = {
           kind: "pending-input-settlement-custody",
-          candidate: row,
+          candidate: row && projectSessionPendingInputCustody(row),
           receipt,
           ...(input.kind !== "finish" && input.authorityAgentId
             ? {
@@ -177,6 +191,9 @@ export function mutatePendingInput(
             "Pending input settlement lost its accepted owner",
           );
         }
+        if (input.kind === "finish" && input.legacyOwedOutput && !row) {
+          throw new SessionPendingInputCustodyError("Legacy output lost its accepted input");
+        }
         withoutSqliteDatabaseWriteScope(current.db, () => admit("transaction", grant));
         if (input.kind === "stage") {
           ensureSessionPendingInputsSchema(current.db);
@@ -192,11 +209,14 @@ export function mutatePendingInput(
                 // An ordinary restage keeps its bytes; an adopted owed row takes its turn's bytes.
                 .set({
                   state: "queued",
-                  message_json: restagePendingInputMessageJson(row.message_json, input.messageJson),
+                  message_json: restagePendingInputMessageJson(
+                    bodyRow?.message_json ?? input.messageJson,
+                    input.messageJson,
+                  ),
                   run_id: input.runId,
                   lifecycle_generation: input.lifecycleGeneration,
                   end_cause: null,
-                  origin_source_json: row.origin_source_json ?? input.originSourceJson ?? null,
+                  origin_source_json: bodyRow?.origin_source_json ?? input.originSourceJson ?? null,
                 })
                 .where("input_id", "=", row.input_id)
                 .returningAll(),
@@ -229,7 +249,10 @@ export function mutatePendingInput(
           }
           if (actor && receipt.stagedInput.consumed_event_id === null) {
             actor.pendingInputs = writableSessionActorMap(actor.pendingInputs);
-            actor.pendingInputs.set(input.idempotencyKey, receipt.stagedInput);
+            actor.pendingInputs.set(
+              input.idempotencyKey,
+              projectSessionPendingInputCustody(receipt.stagedInput),
+            );
           }
           const absorbed = input.absorbedIdempotencyKeys ?? [];
           if (absorbed.length > 0) {
@@ -255,6 +278,18 @@ export function mutatePendingInput(
           }
           receipt.outcome = writeSessionInputCompletion(current, input, input.outcome);
         } else if (row) {
+          if (input.legacyOwedOutput) {
+            if (!bodyRow) {
+              throw new SessionPendingInputCustodyError(
+                "Pending input body disappeared before legacy output recovery",
+              );
+            }
+            receipt.legacyOwedOutputAppended = appendLegacyOwedOutputInTransaction(
+              current,
+              input,
+              bodyRow,
+            );
+          }
           ensureSessionPendingInputsSchema(current.db);
           const changes = {
             state: input.disposition,
@@ -275,7 +310,10 @@ export function mutatePendingInput(
           }
           if (result.numAffectedRows === 1n && actor) {
             actor.pendingInputs = writableSessionActorMap(actor.pendingInputs);
-            actor.pendingInputs.set(input.idempotencyKey, { ...row, ...changes });
+            actor.pendingInputs.set(
+              input.idempotencyKey,
+              projectSessionPendingInputCustody({ ...row, ...changes }),
+            );
           }
         }
         withoutSqliteDatabaseWriteScope(current.db, () => {

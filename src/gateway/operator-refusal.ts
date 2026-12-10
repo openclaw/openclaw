@@ -1,5 +1,17 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/missing-scope-error.js";
+import { hasGatewayAdminScope } from "./operator-scopes.js";
+
+/** Explicit input attribution belongs to the producing host or an admin, not a write grant. */
+export function gatewayInputOriginScopeError(
+  client: Parameters<typeof hasGatewayAdminScope>[0],
+  trustedSystemInput: boolean | undefined,
+  fields: "system provenance" | "originating route",
+): string | undefined {
+  return trustedSystemInput || hasGatewayAdminScope(client)
+    ? undefined
+    : `${fields} fields require admin scope`;
+}
 
 const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
 
@@ -11,6 +23,10 @@ const refusalCauses = {
   "access-ended": {
     why: "Your access to this Gateway has ended.",
     nextStep: "Ask a Gateway admin to restore it.",
+  },
+  "access-check-unavailable": {
+    why: "Your access to this Gateway cannot be checked right now.",
+    nextStep: "Try again in a moment.",
   },
   "sign-in-ended": {
     why: "The sign-in it was started with is no longer valid.",
@@ -33,6 +49,14 @@ const refusalCauses = {
     why: "Your role on this Gateway does not include this agent.",
     nextStep: "Choose an allowed agent, or ask a Gateway admin to add it to your role.",
   },
+  "sandbox-required": {
+    why: "Your role requires a sandboxed session.",
+    nextStep: "Create a new sandboxed session, then start the task there.",
+  },
+  "automation-host-sandbox-required": {
+    why: "This automation runs on the computer running OpenClaw, but your role requires a sandbox.",
+    nextStep: "Create an agent-turn automation in a sandboxed session.",
+  },
   "tool-policy-denies": {
     why: "This session's current tool policy does not allow it.",
     nextStep: "Ask a Gateway admin to change the session's tool policy, or use another session.",
@@ -49,6 +73,10 @@ const refusalCauses = {
   "requester-access-ended": {
     why: "The access of the person who started it has ended.",
     nextStep: "Ask them or a Gateway admin to restore that access, then start the task again.",
+  },
+  "requester-source-unavailable": {
+    why: "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+    nextStep: "Send a new message to start the task with your current permissions.",
   },
   "invitation-ended": {
     why: "The invitation you joined this session with has ended.",
@@ -71,15 +99,32 @@ const refusalCauses = {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
   },
-  "automation-account-unrecorded": {
-    why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
+  "automation-channel-settings": {
+    why: "An agent created this automation in a conversation, so it cannot change channel settings.",
+    nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+  },
+  "automation-command-admin-only": {
+    why: "Changing command or on-exit automations needs a Control UI administrator or the configured channel owner.",
+    nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
+  "automation-agent-admin-only": {
+    why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
+    nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
+  "automation-account-missing": {
+    why: "Its pinned inference account no longer exists.",
     nextStep:
-      "Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+      "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  },
+  "automation-edit-chat-unrecorded": {
+    why: "This automation isn’t linked to a chat for editing.",
+    nextStep:
+      "To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   },
   "automation-owner-catalog-unavailable": {
     why: "The automation's human owner could not be checked because the profile catalog is not ready.",
@@ -93,6 +138,10 @@ const refusalCauses = {
   "workspace-not-owned": {
     why: "Only the person who started this conversation or an administrator can restore its workspace.",
     nextStep: "Ask an administrator to restore this workspace, or start a new conversation.",
+  },
+  "creator-read-shared-audience": {
+    why: "Other people can read this conversation, and your other sessions may be private to you.",
+    nextStep: "Ask me again in a Draft session, which only you can read.",
   },
 } as const satisfies Record<string, { why: string; nextStep: string }>;
 
@@ -121,6 +170,14 @@ export class OperatorRefusalError extends Error {
     super(operatorRefusalText(refusal, options?.action), options);
     this.name = "OperatorRefusalError";
   }
+}
+
+/** A scheduled run stops once, before inference, when the job's own pinned account is gone. */
+export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
+  return new OperatorRefusalError("automation-account-missing", {
+    action: "run this automation",
+    cause,
+  });
 }
 
 /** The model gets the person's sentence and is told not to retry, so it invents no other reason. */

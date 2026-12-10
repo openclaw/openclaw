@@ -98,9 +98,11 @@ export async function transcribeDeepgramAudio(
   });
 
   try {
-    await assertOkOrThrowHttpError(res, "Audio transcription failed");
+    await assertOkOrThrowHttpError(res, "Audio transcription failed", { requestHeaders: headers });
 
-    const payload = await readProviderJsonObjectResponse(res, "Audio transcription failed");
+    const payload = await readProviderJsonObjectResponse(res, "Audio transcription failed", {
+      requestHeaders: headers,
+    });
     const transcript = requireTranscriptionText(
       readDeepgramTranscript(payload),
       "Audio transcription response missing transcript",

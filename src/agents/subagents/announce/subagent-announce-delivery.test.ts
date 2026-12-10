@@ -395,7 +395,7 @@ type DeliveryFixtureParams = Partial<AnnouncementInput> & {
   isActive?: boolean;
   sessionId?: string;
   currentRequesterSessionId?: string | null;
-  requesterAbandonment?: "timeout" | "recovering_timeout";
+  requesterAbandonment?: "timeout";
   requesterEntry?: SessionEntry;
   origin?: AnnouncementInput["directOrigin"];
   requesterOrigin?: AnnouncementInput["directOrigin"];
@@ -1493,4 +1493,3 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

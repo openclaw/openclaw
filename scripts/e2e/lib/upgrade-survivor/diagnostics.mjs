@@ -83,6 +83,19 @@ const nativePluginUiLogs = ["", "native-ui-opt-out/"]
     "native-ui-opt-out/update.err",
     "native-ui-opt-out/candidate-gateway.log",
   ]);
+const formerlyBundledDoctorLogs = [
+  "registry.log",
+  ...[
+    "published-package",
+    "before-validate",
+    "before-plugins",
+    "doctor-fix",
+    "after-plugins",
+    "after-inspect",
+    "after-validate",
+  ].flatMap((step) => [`${step}.out`, `${step}.err`]),
+].map((name) => `formerly-bundled-doctor-${name}`);
+
 const logNames = [
   "baseline-install.log",
   "baseline-companion.json",
@@ -92,6 +105,19 @@ const logNames = [
   "install.log",
   "update.json",
   "update.err",
+  ...["update.json", "recovery-update.json"].flatMap((name) =>
+    [
+      ".serving-before",
+      ".trial",
+      ".trial.after",
+      ".status",
+      ".settled",
+      ".probe",
+      ".probe.err",
+    ].map((suffix) => `${name}${suffix}`),
+  ),
+  "pending-activation-launcher.log",
+  "pending-activation.json",
   "update-noop.json",
   "update-noop.err",
   ...siblingRefusalLogs,
@@ -113,6 +139,7 @@ const logNames = [
   "doctor-lint.json",
   "doctor-lint.err",
   "formerly-bundled-doctor.log",
+  ...formerlyBundledDoctorLogs,
   "volume-doctor-budget.json",
   "baseline-doctor.log",
   "workshop-doctor-recovery.json",
@@ -2089,6 +2116,7 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
         "recovery-update.json",
         ...(snapshot.scenario === "custom-plugin-siblings" ? siblingRefusalLogs : []),
         ...(snapshot.scenario === "legacy-operator-state" ? backupRollbackLogs : []),
+        ...(snapshot.scenario === "legacy-operator-state" ? formerlyBundledDoctorLogs : []),
         ...(pluginPolicy ? pluginPolicyLogs : []),
         ...(nativeAssignments?.status === "not-applicable"
           ? ["native-assignment-eligibility.json"]

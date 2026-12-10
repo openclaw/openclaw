@@ -1,11 +1,12 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { parseOAuthAuthorizationInput } from "../plugin-sdk/provider-oauth-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { oauthErrorHtml, renderOAuthPage } from "../shared/oauth-page.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { closeHttpServers } from "./http-server-lifecycle.js";
 import { OAUTH_PAGE_CSP } from "./oauth-page-csp.js";
 
-type OAuthLoopbackCallbackResult =
+export type OAuthLoopbackCallbackResult =
   | { type: "authorization_code"; code: string; state: string; parameters: URLSearchParams }
   | { type: "oauth_error"; error: string; errorDescription?: string };
 
@@ -378,4 +379,53 @@ export async function startOAuthLoopbackCallbackServer(params: {
       await close();
     },
   };
+}
+
+/**
+ * Waits for the browser to return to the loopback listener and, at the same time, for the
+ * person to paste the address the browser ended on. The first answer wins and the paste is
+ * cancelled. Without a listener (busy port) only the paste answers; a failed listener leaves
+ * the paste open. A failed paste (the person cancelled) ends the wait. `paste` resolves only
+ * with input that answers this sign-in; the pasted address's parameters reach the caller.
+ */
+export async function waitForOAuthRedirect(params: {
+  server: Pick<OAuthLoopbackCallbackServer, "waitForCallback"> | undefined;
+  paste: ((signal: AbortSignal) => Promise<string>) | undefined;
+  expectedState: string;
+  signInUrl?: string;
+  signal?: AbortSignal;
+}): Promise<OAuthLoopbackCallbackResult> {
+  params.signal?.throwIfAborted();
+  const pasteAbort = new AbortController();
+  const pasteSignal = params.signal
+    ? AbortSignal.any([params.signal, pasteAbort.signal])
+    : pasteAbort.signal;
+  const pasted = params.paste?.(pasteSignal).then((input): OAuthLoopbackCallbackResult => {
+    const { code } = parseOAuthAuthorizationInput(input, {
+      state: params.expectedState,
+      ...(params.signInUrl ? { signInUrl: params.signInUrl } : {}),
+    });
+    const value = input
+      .trim()
+      .replace(/^(["'`“‘])([\s\S]*)["'`”’]$/u, "$2")
+      .trim();
+    const parameters = URL.parse(value)?.searchParams ?? new URLSearchParams(value.split("#")[0]);
+    return { type: "authorization_code", code, state: params.expectedState, parameters };
+  });
+  const listened = params.server?.waitForCallback();
+  // The losing wait settles after the winner; its rejection is expected.
+  void pasted?.catch(() => undefined);
+  void listened?.catch(() => undefined);
+  const answers = [
+    ...(pasted ? [pasted] : []),
+    ...(listened ? [pasted ? listened.catch(() => new Promise<never>(() => {})) : listened] : []),
+  ];
+  if (answers.length === 0) {
+    throw new Error("Sign-in needs a loopback listener or a paste prompt");
+  }
+  try {
+    return await racePromiseWithAbortSignal(Promise.race(answers), params.signal);
+  } finally {
+    pasteAbort.abort();
+  }
 }

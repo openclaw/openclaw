@@ -36,7 +36,7 @@ import {
 } from "../worker-environments/session-placement-lifecycle.js";
 import {
   prepareSessionLifecycleDrain,
-  SessionLifecycleWorkspaceRecoveryError,
+  SessionLifecycleDrainError,
 } from "./sessions-lifecycle-drain.js";
 import type {
   SessionPatchArchivePreparation,
@@ -118,16 +118,6 @@ export async function releaseSessionPatchArchive(
   }
 }
 
-function archiveUnavailableError(key: string, message: "active" | "stopping"): ErrorShape {
-  return errorShape(
-    ErrorCodes.UNAVAILABLE,
-    message === "active"
-      ? `Session ${key} is still active; retry the archive.`
-      : `Session ${key} did not finish stopping; retry the archive.`,
-    { retryable: true },
-  );
-}
-
 function archiveTargetChanged(params: {
   baselineEntry: SessionEntry | undefined;
   currentEntry: SessionEntry | undefined;
@@ -138,7 +128,7 @@ function archiveTargetChanged(params: {
     (patch.expectedSessionId !== undefined &&
       currentEntry?.sessionId !== patch.expectedSessionId) ||
     (patch.expectedLifecycleRevision !== undefined &&
-      currentEntry?.lifecycleRevision !== patch.expectedLifecycleRevision) ||
+      (currentEntry?.lifecycleRevision ?? null) !== patch.expectedLifecycleRevision) ||
     (baselineEntry === undefined) !== (currentEntry === undefined) ||
     currentEntry?.sessionId !== baselineEntry?.sessionId ||
     currentEntry?.lifecycleRevision !== baselineEntry?.lifecycleRevision
@@ -367,6 +357,7 @@ async function prepareSessionPatchArchiveFromSource(
     ]),
   );
   let transferred = false;
+  let stoppingProcesses = false;
   try {
     const drain = await prepareSessionLifecycleDrain({
       action: "archive",
@@ -393,6 +384,7 @@ async function prepareSessionPatchArchiveFromSource(
         Boolean(identity),
       ),
     });
+    stoppingProcesses = true;
     try {
       // An archived chat is hidden, so nothing would manage what it still runs.
       await stopSessionExecProcesses(
@@ -407,10 +399,7 @@ async function prepareSessionPatchArchiveFromSource(
       }
     } catch (error) {
       drain.release();
-      sessionLog.warn(
-        `sessions.patch: archive could not stop processes for ${target.canonicalKey}: ${formatErrorMessage(error)}`,
-      );
-      return err(archiveUnavailableError(target.key, "stopping"));
+      throw error;
     }
     transferred = true;
     return ok({
@@ -428,10 +417,16 @@ async function prepareSessionPatchArchiveFromSource(
       ...(planningEntry ? { entry: planningEntry } : {}),
     });
   } catch (error) {
-    if (error instanceof SessionLifecycleWorkspaceRecoveryError) {
-      return err(error.error);
+    const blocker = error instanceof AggregateError ? error.cause : error;
+    if (blocker instanceof SessionLifecycleDrainError) {
+      if (!blocker.error.details) {
+        sessionLog.warn(
+          `sessions.patch: archive drain failed for ${target.canonicalKey}: ${formatErrorMessage(error)}`,
+        );
+      }
+      return err(blocker.error);
     }
-    if (error instanceof WorkerInferenceSessionDrainBusyError) {
+    if (blocker instanceof WorkerInferenceSessionDrainBusyError) {
       return err(
         errorShape(
           ErrorCodes.UNAVAILABLE,
@@ -440,19 +435,27 @@ async function prepareSessionPatchArchiveFromSource(
         ),
       );
     }
-    if (error instanceof SessionWorkerPlacementStopError) {
-      return err(errorShape(ErrorCodes.UNAVAILABLE, error.message, { retryable: true }));
+    if (blocker instanceof SessionWorkerPlacementStopError) {
+      return err(errorShape(ErrorCodes.UNAVAILABLE, blocker.message, { retryable: true }));
     }
     if (
-      error instanceof SessionMutationAuthorizationChangedError ||
-      error instanceof ModelAccountConnectAuthorityError
+      blocker instanceof SessionMutationAuthorizationChangedError ||
+      blocker instanceof ModelAccountConnectAuthorityError
     ) {
-      return err(unexpectedPatchError(target.key, error));
+      return err(unexpectedPatchError(target.key, blocker));
     }
     sessionLog.warn(
       `sessions.patch: archive drain failed for ${target.canonicalKey}: ${formatErrorMessage(error)}`,
     );
-    return err(archiveUnavailableError(target.key, "stopping"));
+    return err(
+      errorShape(
+        ErrorCodes.UNAVAILABLE,
+        stoppingProcesses
+          ? "Archive couldn't confirm command or MCP server shutdown. Check the session's running processes and ask a Gateway administrator to inspect cleanup errors."
+          : `Archive couldn't confirm cleanup for session ${target.key}. Ask a Gateway administrator to check the logs for this session.`,
+        { retryable: false },
+      ),
+    );
   } finally {
     if (!transferred) {
       placementValidation.release();
@@ -470,7 +473,11 @@ export function validateSessionPatchArchiveProjection(params: {
   primaryKey: string;
 }): ErrorShape | undefined {
   if (params.preparation.drain.hasAuthoritativeWork()) {
-    return archiveUnavailableError(params.key, "active");
+    return errorShape(
+      ErrorCodes.UNAVAILABLE,
+      `Session ${params.key} is still active. Wait for its work to finish before archiving.`,
+      { retryable: true },
+    );
   }
   if (
     params.primaryKey !== params.preparation.canonicalKey ||

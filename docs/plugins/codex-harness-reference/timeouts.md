@@ -29,7 +29,9 @@ OpenClaw-owned dynamic tool calls are bounded independently from
 first available timeout in this order (a tool whose schema allows no extra
 properties and does not declare the timeout argument does not receive it):
 
-- A positive per-call `timeoutMs` argument.
+- A positive per-call `timeoutMs` argument. For `browser`, that value is the
+  browser's own navigation or action wait, so the watchdog adds 30000 ms for the
+  browser to return its result.
 - A positive integer per-call `timeoutSeconds` argument, plus 30000 ms for setup
   and completion.
 - For `image_generate`, `agents.defaults.mediaModels.image.timeoutMs`.

@@ -1,5 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestLaunchAgentPlist } from "../daemon/launchd-install.test-support.js";
+import { decodeLaunchAgentPlistFixture } from "../daemon/launchd-plist.test-support.js";
 import {
   isGatewayWorkAdmissionClosed,
   resetGatewayWorkAdmission,
@@ -11,13 +13,33 @@ import { hasPendingGatewayRestart } from "./restart-pending.js";
 const spawnSyncMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
 
+type SpawnOptions = { input?: string };
+
 const launchdArgs = ["/usr/bin/node", "/state/git-install/openclaw-launcher.mjs", "gateway"];
+const launchdLabel = "ai.openclaw.gateway";
+const launchdPath = `/Users/test/Library/LaunchAgents/${launchdLabel}.plist`;
+function convertLaunchdFixture(
+  args: string[],
+  input?: string,
+  environment?: Record<string, string>,
+) {
+  const plist =
+    args.at(-1) === launchdPath
+      ? createTestLaunchAgentPlist({
+          label: launchdLabel,
+          programArguments: launchdArgs,
+          environment,
+        })
+      : (input ?? "");
+  return { status: 0, ...decodeLaunchAgentPlistFixture(plist, args[1]) };
+}
 function launchdPrint(args = launchdArgs, ...environment: string[]) {
   const uid = typeof process.getuid === "function" ? process.getuid() : 501;
   return {
     status: 0,
     stdout: [
       `gui/${uid}/ai.openclaw.gateway = {`,
+      `\tpath = ${launchdPath}`,
       `\tprogram = ${args[0]}`,
       "\targuments = {",
       ...args.map((arg) => `\t\t${arg}`),
@@ -82,9 +104,9 @@ it.each([0, 37])("handles launchctl bootstrap status %s", (bootstrapStatus) => {
     { VITEST: undefined, NODE_ENV: undefined, HOME: "/Users/test", OPENCLAW_PROFILE: "default" },
     () => {
       const failure = { status: 1, stdout: "" };
-      spawnSyncMock.mockImplementation((command: string, args: string[]) => {
+      spawnSyncMock.mockImplementation((command: string, args: string[], opts: SpawnOptions) => {
         if (command === "/usr/bin/plutil") {
-          return { status: 0, stdout: JSON.stringify({ ProgramArguments: launchdArgs }) };
+          return convertLaunchdFixture(args, opts.input);
         }
         if (command === "launchctl" && args[0] === "print") {
           return launchdPrint();
@@ -114,29 +136,24 @@ it.each([0, 37])("handles launchctl bootstrap status %s", (bootstrapStatus) => {
   );
 });
 
-it.each(["matching", "staged arguments", "staged inline environment", "duplicate key"] as const)(
+it.each(["matching", "staged arguments", "staged port", "duplicate key", "spaced key"] as const)(
   "uses the %s launchd definition for a Gateway's own restart",
   (definition) => {
     mockProcessPlatform("darwin");
     const notes = '{\n\t"group": {\n\t\t"enabled": true\n\t}\n\n}\n';
-    const mapping = "mapping = {\n\t\tCOLOR => blue\n}";
+    const mapping =
+      "mapping = {\n\t\tCOLOR => blue\n\t\tBuild mode => debug\n\t\tBuild mode => release\n}";
     withEnv(
       { VITEST: undefined, NODE_ENV: undefined, HOME: "/Users/test", OPENCLAW_PROFILE: "default" },
       () => {
-        spawnSyncMock.mockImplementation((command: string, args: string[]) => {
+        spawnSyncMock.mockImplementation((command: string, args: string[], opts: SpawnOptions) => {
           if (command === "/usr/bin/plutil") {
-            return {
-              status: 0,
-              stdout: JSON.stringify({
-                ProgramArguments: launchdArgs,
-                EnvironmentVariables: {
-                  NOTES: notes,
-                  MAPPING: mapping,
-                  OPENCLAW_GATEWAY_PORT:
-                    definition === "staged inline environment" ? "18882" : "18881",
-                },
-              }),
-            };
+            return convertLaunchdFixture(args, opts.input, {
+              "app.notes": notes,
+              1: mapping,
+              ...(definition === "spaced key" ? { "APP MODE": "production" } : {}),
+              OPENCLAW_GATEWAY_PORT: definition === "staged port" ? "18882" : "18881",
+            });
           }
           if (command === "launchctl" && args[0] === "print") {
             return launchdPrint(
@@ -145,8 +162,9 @@ it.each(["matching", "staged arguments", "staged inline environment", "duplicate
                 : launchdArgs,
               "\t\tOPENCLAW_GATEWAY_PORT => 18881",
               ...(definition === "duplicate key" ? ["\t\tOPENCLAW_GATEWAY_PORT => 18881"] : []),
-              `\t\tNOTES => ${notes}`,
-              `\t\tMAPPING => ${mapping}`,
+              `\t\tapp.notes => ${notes}`,
+              `\t\t1 => ${mapping}`,
+              ...(definition === "spaced key" ? ["\t\tAPP MODE => production"] : []),
             );
           }
           return { status: 0, stdout: "" };
@@ -157,7 +175,7 @@ it.each(["matching", "staged arguments", "staged inline environment", "duplicate
         const kickstarts = spawnSyncMock.mock.calls.filter(
           ([command, args]) => command === "launchctl" && args[0] === "kickstart",
         );
-        if (definition === "staged arguments" || definition === "staged inline environment") {
+        if (definition === "staged arguments" || definition === "staged port") {
           expect(kickstarts).toEqual([]);
           expect(spawnMock).toHaveBeenCalledWith(
             "/bin/sh",
@@ -208,6 +226,49 @@ it("does not emit an overflow-sized restart before its effective 60-second delay
   await vi.advanceTimersByTimeAsync(59_999);
   expect(killSpy).not.toHaveBeenCalled();
 });
+
+it("carries the update ID when an update coalesces into a scheduled restart", async () => {
+  vi.useFakeTimers();
+  const updateRunId = "f26dc4be-a0cb-43f9-a051-c33cab975ac4";
+  const emitRestart = vi.fn(() => ({ status: "failed" as const }));
+  scheduleGatewayRestart({ delayMs: 1_000, reason: "config.patch", emitHooks: { emitRestart } });
+  scheduleGatewayRestart({
+    delayMs: 0,
+    reason: "update.run",
+    updateRunId,
+    emitHooks: { emitRestart },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(emitRestart).toHaveBeenCalledExactlyOnceWith(
+    "update.run",
+    expect.objectContaining({ updateRunId }),
+  );
+});
+
+it.each([500, 1500])(
+  "does not guess the update ID when two runs coalesce at %i ms",
+  async (delayMs) => {
+    vi.useFakeTimers();
+    const emitRestart = vi.fn(() => ({ status: "failed" as const }));
+    const first = scheduleGatewayRestart({
+      delayMs: 1000,
+      reason: "update.run",
+      updateRunId: "f26dc4be-a0cb-43f9-a051-c33cab975ac4",
+      emitHooks: { emitRestart },
+    });
+    const second = scheduleGatewayRestart({
+      delayMs,
+      reason: "update.auto",
+      updateRunId: "a9458928-40de-4a4b-beca-da9949de1cf8",
+      emitHooks: { emitRestart },
+    });
+    await vi.advanceTimersByTimeAsync(Math.min(first.delayMs, second.delayMs));
+    expect(emitRestart).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.not.objectContaining({ updateRunId: expect.any(String) }),
+    );
+  },
+);
 
 it("retires live recovery after a scheduled custom emission fails", async () => {
   vi.useFakeTimers();
