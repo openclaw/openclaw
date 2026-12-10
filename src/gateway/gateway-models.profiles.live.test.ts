@@ -3663,6 +3663,41 @@ async function waitForSessionAssistantText(params: {
   throw new Error(`${timeoutLabel} timeout after ${timeoutMs}ms (${params.context})`);
 }
 
+function hasLiveToolResultMarkers(
+  messages: readonly unknown[],
+  markers: readonly [string, string],
+) {
+  return messages.some((message) => {
+    if (!isRecord(message) || message.role !== "toolResult" || message.isError === true) {
+      return false;
+    }
+    const text = extractTranscriptMessageText(message);
+    return markers.every((marker) => text.includes(marker));
+  });
+}
+
+it("accepts only a successful tool result with both markers from the probed turn", () => {
+  const markers = ["marker-a", "marker-b"] as const;
+  const result = { role: "toolResult", content: "marker-a marker-b" };
+  const prompt = "Read the tool-only fixture.";
+  const messages = [
+    result,
+    { role: "user", content: prompt },
+    { ...result, isError: true },
+    { ...result, role: "assistant" },
+    { ...result, content: "marker-a" },
+  ];
+  expect(
+    hasLiveToolResultMarkers(sessionMessagesAfterNextUserTurn(messages, 0, prompt), markers),
+  ).toBe(false);
+  expect(
+    hasLiveToolResultMarkers(
+      sessionMessagesAfterNextUserTurn([...messages, result], 0, prompt),
+      markers,
+    ),
+  ).toBe(true);
+});
+
 async function requestGatewayAgentText(params: {
   client: GatewayClient;
   sessionKey: string;
@@ -3671,7 +3706,7 @@ async function requestGatewayAgentText(params: {
   context: string;
   idempotencyKey: string;
   modelKey?: string;
-  toolOnlyReadMarker?: string;
+  toolOnlyResultMarkers?: readonly [string, string];
   attachments?: Array<{
     mimeType: string;
     fileName: string;
@@ -3680,7 +3715,7 @@ async function requestGatewayAgentText(params: {
 }) {
   const baselineMessageCount = (await readSessionMessagesForLiveProbe(params.sessionKey)).length;
   const runId = params.idempotencyKey;
-  const { toolOnlyReadMarker } = params;
+  const { toolOnlyResultMarkers } = params;
   const accepted = await withGatewayLiveProbeTimeout(
     params.client.request("agent", {
       sessionKey: params.sessionKey,
@@ -3688,7 +3723,7 @@ async function requestGatewayAgentText(params: {
       message: params.message,
       thinking: params.thinkingLevel,
       // A chat turn can explicitly finish silently; an unrouted command owes a visible result.
-      channel: toolOnlyReadMarker ? "webchat" : undefined,
+      channel: toolOnlyResultMarkers ? "webchat" : undefined,
       deliver: false,
       timeout: Math.ceil(GATEWAY_LIVE_AGENT_RUN_TIMEOUT_MS / 1_000),
       attachments: params.attachments,
@@ -3708,7 +3743,7 @@ async function requestGatewayAgentText(params: {
       `[ultra] accepted=${JSON.stringify({ runId, sessionKey: params.sessionKey, purpose: params.context })}`,
     );
   }
-  if (toolOnlyReadMarker) {
+  if (toolOnlyResultMarkers) {
     await waitForGatewayAgentRun({
       client: params.client,
       runId,
@@ -3722,14 +3757,8 @@ async function requestGatewayAgentText(params: {
       params.message,
     );
     expect(
-      turn.some(
-        (msg) =>
-          isRecord(msg) &&
-          msg.role === "toolResult" &&
-          msg.isError !== true &&
-          extractTranscriptMessageText(msg).includes(toolOnlyReadMarker),
-      ),
-      `${params.context}: expected a tool result containing the file marker`,
+      hasLiveToolResultMarkers(turn, toolOnlyResultMarkers),
+      `${params.context}: expected a successful tool result with both file markers in this turn`,
     ).toBe(true);
     return sessionAssistantEntriesForLiveProbe(turn, params.modelKey).at(-1)?.text ?? "";
   }
@@ -5530,11 +5559,12 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   idempotencyKey: `idem-${runId2}-1`,
                   modelKey,
                   message:
-                    `Use the advertised file-reading tool to read ${JSON.stringify(toolOnlyPath)} now. ` +
+                    "Follow the advertised tool interface; if tools are behind Code Mode, invoke them through Code Mode. " +
+                    `Use the available file-reading tool to read ${JSON.stringify(toolOnlyPath)} and include its contents in the tool result. ` +
                     `After the tool returns the file contents, end the turn with exactly ${SILENT_REPLY_TOKEN}. Do not print the contents.`,
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-first`,
-                  toolOnlyReadMarker: toolOnlyNonceA,
+                  toolOnlyResultMarkers: [toolOnlyNonceA, toolOnlyNonceB],
                 });
                 assertNoReasoningTags({
                   text: firstText,
@@ -5543,6 +5573,7 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   label: params.label,
                 });
 
+                await fs.rm(toolOnlyPath);
                 phase = "tool-only-followup";
                 const reply = await requestGatewayAgentText({
                   client,
