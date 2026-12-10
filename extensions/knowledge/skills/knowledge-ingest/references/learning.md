@@ -128,7 +128,10 @@ completed path with the same hash is already covered. Leave all originals intact
 2. Read each pending file with `knowledge_memory_import_progress`, passing
    `operation: "read"` and its returned `file`. Save facts from each page before
    continuing with the returned `nextOffset` as `offset`. The last page has no
-   `nextOffset`. A daily note’s date dates its facts unless the text gives another.
+   `nextOffset`. If the tool cannot read the workspace directly, follow its
+   workspace file tool instructions. A complete verbatim excerpt matching the
+   file’s hash can confirm a short note. Leave larger unverified files pending.
+   A daily note’s date dates its facts unless the text gives another.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned `file: {path, sha256}`, and
    `result: {excerpt, items}`. Quote a verbatim passage from **that source** as

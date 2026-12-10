@@ -204,17 +204,19 @@ export async function verifyMemoryImportSource(
     (!tool.workspaceDir && !tool.fsPolicy?.root && !tool.sandbox) ||
     (tool.sandboxed && !tool.sandbox)
   ) {
+    if (file.sha256 === undefined) {
+      return false;
+    }
     if (
-      file.sha256 &&
       createHash("sha256")
         .update(excerpt ?? "")
         .digest("hex") !== file.sha256
     ) {
       throw new Error(
-        "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint.",
+        "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return;
+    return true;
   }
   const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
   if (!found) {
@@ -224,6 +226,7 @@ export async function verifyMemoryImportSource(
   if (file.sha256 !== undefined && file.sha256 !== hash) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
+  return false;
 }
 
 const PAGE_BYTES = 12_000;
@@ -277,7 +280,17 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
     bytes = Buffer.from(result.stdout, "base64");
   } else {
     const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
-    const opened = workspace && !tool.sandboxed && (await openMemoryFile(workspace, file.path));
+    if (!workspace || tool.sandboxed) {
+      const canQuote =
+        hasMemorySourceSelection(tool.toolBindings?.knowledge_scribe) && file.path !== "DREAMS.md";
+      return {
+        completed: [],
+        nextAction: canQuote
+          ? `Read ${file.path} with the workspace file tool. To complete the file, pass its entire contents as result.excerpt with its items and observed hash. If the whole file does not fit, save individual passages without a hash and report the file as unfinished.`
+          : `Read ${file.path} with the workspace file tool and save its findings. Report the file as unfinished if this workspace cannot confirm its full contents.`,
+      };
+    }
+    const opened = await openMemoryFile(workspace, file.path);
     if (!opened) {
       throw new Error(`Could not read ${file.path} in this workspace.`);
     }

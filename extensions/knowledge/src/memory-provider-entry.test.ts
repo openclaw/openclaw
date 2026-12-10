@@ -364,7 +364,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   const f = await memoryFixture(tempDirs);
   const workspace = tempDirs.make("knowledge-daily-notes-");
   const text = "Orchidglass release notes require two signatures.";
-  const contents = text + "\r\n" + "☕".repeat(6000);
+  const contents = text + "\r\n" + "☕".repeat(4750);
   const file = {
     path: "memory/2026-12-07.md",
     sha256: createHash("sha256").update(contents).digest("hex"),
@@ -437,6 +437,16 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
     completed: [],
   });
+  f.tool.tool.sandboxed = true;
+  await expect(f.service.memory_import_progress({ ...complete, result }, f.tool)).rejects.toThrow(
+    /cannot verify/,
+  );
+  await expect(
+    f.service.memory_import_progress(
+      { ...complete, result: { ...result, excerpt: contents } },
+      f.tool,
+    ),
+  ).resolves.toMatchObject({ completed: [file.path] });
 });
 
 it("continues a selected directory after the last returned filename", async () => {

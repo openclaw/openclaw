@@ -409,23 +409,24 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            if (finishing) {
-              if (
-                decision &&
-                (!hasMemorySourceSelection(selection) ||
-                  (learning && finishing.file.path === "DREAMS.md"))
-              ) {
-                throw new Error(
-                  "Use the existing file-only or Dreaming diary workflow for this source.",
-                );
-              }
-              await verifyMemoryImportSource(
+            if (
+              finishing &&
+              decision &&
+              (!hasMemorySourceSelection(selection) ||
+                (learning && finishing.file.path === "DREAMS.md"))
+            ) {
+              throw new Error(
+                "Use the existing file-only or Dreaming diary workflow for this source.",
+              );
+            }
+            const wholeFileQuoted =
+              finishing &&
+              (await verifyMemoryImportSource(
                 tool,
                 finishing.file,
                 learning?.excerpt,
                 context.signal,
-              );
-            }
+              ));
             return await runtime.enqueue(access.assertCurrent, async () => {
               const key = (path: string) =>
                 JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
@@ -470,7 +471,7 @@ export function createKnowledgeService(
                   sha256 && offset !== null
                     ? nextMemoryImportRead(finishing.file, offset)
                     : undefined;
-                if (finishing.operation === "complete" && nextRead) {
+                if (finishing.operation === "complete" && nextRead && !wholeFileQuoted) {
                   throw new Error(`The scribe has not read all of ${path}. ${nextRead}`);
                 }
                 let counts;
@@ -536,17 +537,14 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        if (
-          typeof observe === "function" &&
-          (input.operation === "check" || input.operation === "complete")
-        ) {
+        if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             result,
-            input.operation === "complete" ? input.file : undefined,
+            input.operation === "check" ? undefined : input.file,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );
-          if (typeof nextAction === "string") {
+          if (typeof nextAction === "string" && !("nextAction" in result)) {
             return { ...result, nextAction };
           }
         }

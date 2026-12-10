@@ -6,6 +6,7 @@ type ImportProgress = {
   completed: readonly string[];
   noDurableFacts?: string;
   unchanged?: true;
+  nextAction?: string;
 };
 
 export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
@@ -19,7 +20,11 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
+    {
+      sha256?: string;
+      state: "unverified" | "skipped" | "processed" | "reviewed";
+      nextAction?: string;
+    }
   >();
   private workspaceChecked = false;
   private readonly missingWorkspace = new Set<string>();
@@ -40,22 +45,27 @@ export class MemoryScribeWork {
 
   observe = async (
     progress: ImportProgress,
-    completedFile?: ImportFile,
+    sourceFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | undefined> => {
-    if (completedFile) {
-      const checked = this.files.get(completedFile.path);
+    if (sourceFile) {
+      const checked = this.files.get(sourceFile.path);
       if (
         checked?.state === "unverified" &&
         checked.sha256 &&
-        checked.sha256 === completedFile.sha256
+        checked.sha256 === sourceFile.sha256
       ) {
-        checked.state = progress.unchanged
-          ? "skipped"
-          : progress.noDurableFacts
-            ? "reviewed"
-            : "processed";
+        if (progress.completed.includes(sourceFile.path)) {
+          delete checked.nextAction;
+          checked.state = progress.unchanged
+            ? "skipped"
+            : progress.noDurableFacts
+              ? "reviewed"
+              : "processed";
+        } else if (progress.nextAction) {
+          checked.nextAction = progress.nextAction;
+        }
       }
     } else if (progress.files) {
       const paths = requestedPaths ?? progress.files.map((file) => file.path);
@@ -83,15 +93,18 @@ export class MemoryScribeWork {
       for (const { path, sha256 } of progress.files) {
         const previous = this.files.get(path);
         if (
-          (previous?.state === "processed" || previous?.state === "reviewed") &&
-          previous.sha256 === sha256
+          previous &&
+          previous.sha256 === sha256 &&
+          (previous.state === "processed" ||
+            previous.state === "reviewed" ||
+            (previous.state === "unverified" && !completed.has(path)))
         ) {
           continue;
         }
         this.files.set(path, { sha256, state: completed.has(path) ? "skipped" : "unverified" });
       }
     }
-    return this.nextAction();
+    return progress.nextAction ?? this.nextAction();
   };
 
   private nextAction(): string | undefined {
@@ -101,6 +114,9 @@ export class MemoryScribeWork {
     for (const [path, file] of this.files) {
       if (file.state !== "unverified") {
         continue;
+      }
+      if (file.nextAction) {
+        return file.nextAction;
       }
       if (!file.sha256) {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
