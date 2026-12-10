@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { expect, it, vi } from "vitest";
 import { buildLlamaServerPreset } from "./llama-server-preset.js";
 import { LLAMA_CPP_MODEL_RECIPES, resolveLlamaCppCatalogArtifact } from "./model-catalog.js";
@@ -127,12 +128,13 @@ it.each([
         resolveLlamaCppCatalogArtifact(source)?.fileName ?? "embedding.gguf",
       );
     });
-    const result = await runLlamaCppSetup(ctx);
+    const setup = runLlamaCppSetup(ctx);
     if (scenario === "declined") {
-      expect(result).toEqual({ profiles: [] });
+      await expect(setup).rejects.toThrow(WizardCancelledError);
       expect(mocks.ensureModel.mock.calls.some(([input]) => input.download)).toBe(false);
       return;
     }
+    const result = await setup;
     const question = select.mock.calls[0]?.[0] as
       | {
           message: string;

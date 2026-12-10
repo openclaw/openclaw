@@ -14,6 +14,7 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { buildLlamaCppAuthProfileRemovalPatch } from "./auth-config.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
@@ -335,7 +336,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       "Configured agents resolve to different local embedding models. Set memory.search.local.modelPath and any per-agent overrides to the same value, then retry llama.cpp setup.",
       "Setup skipped",
     );
-    return { profiles: [] };
+    throw new WizardCancelledError("llama.cpp setup cancelled");
   }
   // Reclaim interrupted staging before free space constrains the recommendation.
   await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
@@ -583,17 +584,21 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   }
   const plan = await resolveSetupPlan();
   if (!plan) {
-    return { profiles: [] };
+    if (ctx.embeddingOnly) {
+      return { profiles: [] };
+    }
+    throw new WizardCancelledError("llama.cpp setup cancelled");
   }
   if (plan.kind === "chat" && plan.draft) {
     const on = plan.draft.enabled;
     const keep = { value: on, label: on ? "Keep it on" : "Leave it off" };
     const change = { value: !on, label: on ? "Turn it off" : "Turn it on" };
-    plan.draft.enabled = await ctx.prompter.select({
-      message: `The speed-up model is ${on ? "on" : "off"}. With it, ${plan.candidate.model.name} replies faster and runs on the NVIDIA graphics card instead of the CPU (${plan.draft.cost}).`,
-      options: [keep, change],
-      initialValue: on,
-    });
+    plan.draft.enabled =
+      (await ctx.prompter.select({
+        message: `The speed-up model is ${on ? "on" : "off"}. With it, ${plan.candidate.model.name} replies faster and runs on the NVIDIA graphics card instead of the CPU (${plan.draft.cost}).`,
+        options: [keep, change],
+        initialValue: on,
+      })) === true;
   }
 
   const progress = ctx.prompter.progress(

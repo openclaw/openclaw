@@ -190,11 +190,13 @@ function removeManagedDraft(section: string): string {
   );
   const written = new Set(blocks.flat());
   const removed = new Set<string>();
+  let inBlock = true;
   return lines
     .filter((line, index) => {
       const setting = text(line);
       const key = setting.split(" = ", 1)[0]!;
-      if (index < marker || (index > marker && (!written.has(setting) || removed.has(key)))) {
+      inBlock &&= index <= marker || !setting || (written.has(setting) && !removed.has(key));
+      if (index < marker || !inBlock || !setting) {
         return true;
       }
       removed.add(key);
