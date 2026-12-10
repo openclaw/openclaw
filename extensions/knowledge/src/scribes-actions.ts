@@ -2,7 +2,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
-import { draftedTools, isDrafted } from "./scribe-suggestions.js";
+import { draftedTools, isDrafted, offersReading } from "./scribe-suggestions.js";
 import {
   checkRunMessage,
   defaultOptions,
@@ -111,7 +111,7 @@ async function declareScribe(
     await turnOffScribe(host, job);
   }
   const enabled = declaration.enabled ?? keep?.enabled ?? !replaced.some((job) => !job.enabled);
-  const tools = isDrafted(scribe) && { toolsAllow: draftedTools(scribe) };
+  const tools = isDrafted(scribe) && offersReading(scribe) && { toolsAllow: draftedTools(scribe) };
   const definition = {
     name: scribeAutomationName(scribe),
     ...(scribe.supplied && {

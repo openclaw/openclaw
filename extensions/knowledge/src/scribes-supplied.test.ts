@@ -349,3 +349,27 @@ it("pauses a drafted scribe whose source is gone, keeping its history", async ()
   expect(detail.textContent).toContain("so Knowledge paused it");
   expect(buttonNamed(detail, "Run now")).toBeUndefined();
 });
+
+it("keeps a connection's drafted scribe running while its tools are not listed yet", async () => {
+  const job = {
+    id: "job-c",
+    name: "Knowledge scribe · Learn from CRM",
+    description: "Follows the knowledge-source-ingest skill from Knowledge.",
+    declarationKey: "knowledge:scribe:knowledge:p-crm",
+    enabled: true,
+    sessionKey: "s-c",
+    sessionTarget: "current",
+    schedule: { kind: "cron", expr: "0 7 * * *" },
+    payload: { kind: "agentTurn", message: "x", toolsAllow: [...DRAFTED_TOOLS, "crm__search"] },
+    state: {},
+  };
+  const cold = fixture({
+    jobs: [job],
+    plugins: [{ id: "crm", name: "CRM", enabled: true, origin: "global" }],
+    components: { crm: { mcpServers: ["crm"] } },
+  });
+  cold.ui.s.scribe = "knowledge:p-crm";
+  const detail = await cold.render();
+  expect(writes(cold.calls)).toEqual([]);
+  expect(detail.textContent).not.toContain("so Knowledge paused it");
+});

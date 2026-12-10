@@ -77,6 +77,9 @@ function draftScribe({ id, name, skills, tools }: Source): ScribeDefinition {
   };
 }
 
+export const offersReading = ({ drafted }: ScribeDefinition) =>
+  !drafted || drafted.skills.length > 0 || drafted.tools.length > 0;
+
 export const draftedTools = (scribe: ScribeDefinition) => [
   ...DRAFTED_TOOLS,
   ...(scribe.drafted?.tools.map((tool) => tool.id) ?? []),
@@ -210,6 +213,6 @@ export async function suggestScribes(
       : [];
   });
   return [...fromPlugins, ...fromClawHub].flatMap((source) =>
-    source && (source.skills.length || source.tools.length) ? [draftScribe(source)] : [],
+    source ? [draftScribe(source)] : [],
   );
 }

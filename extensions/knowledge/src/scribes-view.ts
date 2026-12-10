@@ -22,7 +22,7 @@ import {
 } from "./scribe-run-history.js";
 import { openScheduleDialog } from "./scribe-schedule-dialog.js";
 import { settingsValue } from "./scribe-settings-dialog.js";
-import { assessedScribe, isDrafted, suggestScribes } from "./scribe-suggestions.js";
+import { assessedScribe, isDrafted, offersReading, suggestScribes } from "./scribe-suggestions.js";
 import {
   needsUpgrade,
   replacesTurnCreated,
@@ -412,7 +412,7 @@ function list(ui: Page, snapshots: ScribeSnapshot[], detection: ScribeDetection)
     rest = snapshots.filter((entry) => !isOn(entry.status));
   for (const [heading, group] of [
     ["on", on],
-    ["suggested", rest.filter((entry) => entry.scribe.supplied)],
+    ["suggested", rest.filter((entry) => entry.scribe.supplied && offersReading(entry.scribe))],
     ["available", rest.filter((entry) => !entry.scribe.supplied)],
   ] as const) {
     if (!group.length) {
