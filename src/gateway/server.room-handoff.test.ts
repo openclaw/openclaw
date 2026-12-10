@@ -1,7 +1,6 @@
-// Only the model and the channel transport are substitutes. Bindings, Gateway permissions,
-// target input admission, the queue, and automatic final delivery are production owners.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
+import { nextcloudTalkPlugin } from "../../extensions/nextcloud-talk/api.js";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { deliverAgentCommandResult } from "../agents/command/delivery.js";
 import type { AgentCommandOpts } from "../agents/command/types.js";
@@ -9,7 +8,10 @@ import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-co
 import { createMessageTool } from "../agents/tools/message-tool-execution.js";
 import { registerMessageChannel } from "../agents/tools/message-tool-execution.test-support.js";
 import { captureRuntimeConfigAsyncReader, writeConfigFile } from "../config/config.js";
-import { prepareConversationRegistryScope } from "../config/sessions/conversation-registry.js";
+import {
+  prepareConversationRegistryScope,
+  resolveCurrentConversationByDelivery,
+} from "../config/sessions/conversation-registry.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -17,6 +19,7 @@ import {
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
+import { waitForAgentJob } from "./agent-turn/agent-job.js";
 import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
@@ -66,19 +69,15 @@ it("posts once, admits one distinct target input and automatically delivers its 
   const plugin = {
     ...createChannelTestPluginBase({
       id: channel,
-      capabilities: { chatTypes: ["group"], roomHandoff: true },
+      capabilities: nextcloudTalkPlugin.capabilities,
     }),
+    messaging: nextcloudTalkPlugin.messaging,
     outbound: {
       deliveryMode: "direct" as const,
       sendText: async ({ to, text }: { to: string; text: string }) => {
         writes.push({ to, text });
         return { channel, messageId: String(writes.length) };
       },
-    },
-    messaging: {
-      normalizeTarget: (value: string) =>
-        value.startsWith(channel + ":") ? value : channel + ":" + value,
-      targetResolver: { looksLikeId: () => true },
     },
   };
   registerMessageChannel(plugin);
@@ -105,9 +104,16 @@ it("posts once, admits one distinct target input and automatically delivers its 
       },
     );
   }
+  const address = { channel, accountId, target };
+  const initialRoom = expectDefined(
+    (await resolveCurrentConversationByDelivery(scope, address)).conversation,
+    "initial Talk room",
+  );
+  let targetRunId: string | undefined;
   agentCommandMock.mockReset();
   agentCommandMock.mockImplementationOnce(async (input) => {
     const opts = input as AgentCommandOpts;
+    targetRunId = opts.runId;
     expect(opts.sessionKey).toBe(targetKey);
     expect(writes).toEqual([{ to: target, text: question }]);
     expect(opts.message).toContain(question);
@@ -149,7 +155,9 @@ it("posts once, admits one distinct target input and automatically delivers its 
         gatewayContextResolver: () => context,
         assertToolAllowed: () => {},
         receiptAuthority: () => {
-          if (!validateAgentRunDelegatedAuthority(grant)) throw Error("source ended");
+          if (!validateAgentRunDelegatedAuthority(grant)) {
+            throw new Error("source ended");
+          }
         },
       },
       async () => {
@@ -181,9 +189,27 @@ it("posts once, admits one distinct target input and automatically delivers its 
         ]),
       { timeout: 15_000 },
     );
-    await expect
-      .poll(invoke, { timeout: 15_000 })
-      .toMatchObject({ post: "confirmed", turn: "accepted", final: "delivered" });
+    await expect(
+      waitForAgentJob({
+        runId: expectDefined(targetRunId, "admitted target run"),
+        source: "agent",
+        timeoutMs: 15_000,
+      }),
+    ).resolves.toMatchObject({ status: "ok" });
+    expect(await resolveCurrentConversationByDelivery(scope, address)).toMatchObject({
+      conversation: {
+        conversationRef: initialRoom.conversationRef,
+        sessionId: targetId,
+        sessionKey: targetKey,
+        target,
+      },
+    });
+    expect(await invoke()).toEqual({
+      requestId: "agenda-1",
+      post: "confirmed",
+      turn: "accepted",
+      final: "delivered",
+    });
     expect(agentCommandMock).toHaveBeenCalledTimes(1);
     expect(writes).toHaveLength(2);
   } finally {

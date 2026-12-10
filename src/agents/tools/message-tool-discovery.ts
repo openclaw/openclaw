@@ -18,6 +18,7 @@ import {
   runMessageActionDiscoveryAsync,
 } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
+import { getLoadedChannelPluginById } from "../../channels/plugins/registry-loaded.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { isDashboardDiscordRead } from "../../channels/scheduled-discord-read.js";
 import { listRouteBindings } from "../../config/bindings.js";
@@ -546,8 +547,7 @@ function* resolveMessageToolActionSchemaActionsSteps(
     allow.has("send_and_run") &&
     (params.preparedMessageToolCatalog
       ? params.preparedMessageToolCatalog.getChannel(channel)?.roomHandoff
-      : getLoadedChannelPlugin(channel as Parameters<typeof getLoadedChannelPlugin>[0])
-          ?.capabilities.roomHandoff)
+      : getLoadedChannelPluginById(channel)?.capabilities.roomHandoff)
   ) {
     filtered.push("send_and_run");
   }

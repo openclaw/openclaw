@@ -136,31 +136,30 @@ export async function executeRoomHandoff(params: {
     enforceSourceReplyOnlyTextDirectives(args);
     const message = args.message;
     phase = "post_permission_denied";
-    const assertPost = () => {
+    const assertSourceCurrent = () => {
       params.assertCurrent();
       signal?.throwIfAborted();
       if (released || getLoadedChannelPlugin(channel) !== plugin) {
         throw new Error("Room handoff source is no longer current.");
       }
-      caller.assertToolAllowed!("message");
-      caller.assertToolAllowed!("conversations_send");
-      const cfg = context.getRuntimeConfig();
-      for (const snapshot of new Set([config, cfg])) {
-        const allow = resolveAllowedMessageActions({ cfg: snapshot, agentId });
-        if (!allow?.includes("send") || !allow.includes("send_and_run")) {
-          throw new Error("Room handoff is not enabled.");
-        }
-        enforceCrossContextPolicy({
-          cfg: snapshot,
-          agentId,
-          action: "send",
-          args: { to: target },
-          channel,
-          toolContext,
-        });
-      }
     };
-    assertPost();
+    assertSourceCurrent();
+    caller.assertToolAllowed("message");
+    caller.assertToolAllowed("conversations_send");
+    for (const snapshot of new Set([config, context.getRuntimeConfig()])) {
+      const allow = resolveAllowedMessageActions({ cfg: snapshot, agentId });
+      if (!allow?.includes("send") || !allow.includes("send_and_run")) {
+        return reject(phase);
+      }
+      enforceCrossContextPolicy({
+        cfg: snapshot,
+        agentId,
+        action: "send",
+        args: { to: target },
+        channel,
+        toolContext,
+      });
+    }
     phase = "turn_permission_denied";
     caller.assertToolAllowed("sessions_send");
     const scope = await prepareConversationRegistryScope({ agentId, config });
@@ -169,7 +168,7 @@ export async function executeRoomHandoff(params: {
       accountId,
       target,
     });
-    assertPost();
+    assertSourceCurrent();
     if (resolved.ambiguous) {
       return reject("room_binding_ambiguous");
     }
@@ -226,7 +225,9 @@ export async function executeRoomHandoff(params: {
     const fingerprint = resolveConversationRouteFingerprint(room);
     const runId =
       "room-run-" +
-      sha256Hex(JSON.stringify([operationId, binding.sessionId, binding.sessionKey, fingerprint]));
+      sha256Hex(
+        JSON.stringify([operationId, room.conversationRef, binding.sessionKey, binding.sessionId]),
+      );
     const intent = {
       operationKind: "send" as const,
       conversationRef: room.conversationRef,
@@ -246,10 +247,6 @@ export async function executeRoomHandoff(params: {
       sourceTool: "message.send_and_run",
     };
     const dispatchMessage = annotateInterSessionPromptText(message, inputProvenance);
-    const assertSource = () => {
-      assertPost();
-      caller.assertToolAllowed!("sessions_send");
-    };
     const postBeforeInput: RoomPostBeforeInput = (admission) =>
       inSender(async () => {
         phase = "room_binding_changed";
@@ -268,7 +265,7 @@ export async function executeRoomHandoff(params: {
           throw new Error("Room handoff route changed.");
         }
         const assertCurrent = () => {
-          assertSource();
+          assertSourceCurrent();
           communication!.assertCurrent();
           admission.assertCurrent();
         };
@@ -342,7 +339,7 @@ export async function executeRoomHandoff(params: {
       message,
       dispatchMessage,
       inputProvenance,
-      assertSourceCurrent: assertSource,
+      assertSourceCurrent,
       access: { expectedSessionId: binding.sessionId },
       allowApproval: false,
       signal,
@@ -393,7 +390,7 @@ export async function executeRoomHandoff(params: {
         sourceReplyDeliveryMode: "automatic",
       },
       timeoutMs: 30_000,
-      sessionMutationCommitGuard: assertSource,
+      sessionMutationCommitGuard: assertSourceCurrent,
     });
     if (
       receipt.post === "confirmed" &&
