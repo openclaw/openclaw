@@ -1177,11 +1177,6 @@ final class NodeAppModel {
               let clientDatabases
         else { return false }
         do {
-            guard !self.hasHeldWatchMessages(for: gatewayID),
-                  !WatchMessageLegacyDefaults.hasQueuedSource(.standard)
-            else {
-                throw WatchMessagingError.admissionUnavailable
-            }
             try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID)
             self.quarantinedChatOfflineGatewayIDs.remove(gatewayKey)
             self.chatTranscriptCachesByGatewayID.removeValue(forKey: gatewayKey)
@@ -1361,8 +1356,7 @@ final class NodeAppModel {
                 mediaCacheDirectoryURL: Self.chatMediaCacheDirectory,
                 legacyDirectoryURLs: legacyDirectories,
                 registeredGatewayIDs: registeredGatewayIDs,
-                forgetWatchReplyLinks: { try WatchMessageLegacyDefaults.forgetReplyLinks(for: $0, defaults: .standard)
-                })
+                prepareWatchForget: { try WatchMessageLegacyDefaults.prepareForget($0, defaults: .standard) })
         } catch {
             clientDatabaseLogger.error(
                 "client databases unavailable: \(error.localizedDescription, privacy: .public)")

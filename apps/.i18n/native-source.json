@@ -1926,6 +1926,8 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatFullMessageReader.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.d1d1df0c31f5f561","source":"Full Message"},
     {"path":"apps/macos/Sources/OpenClaw/GatewayProcessManager.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.f18f55116767f264","source":"not linked"},
     {"path":"apps/macos/Sources/OpenClaw/GatewayProcessManager.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.f4c5b493be9f6510","source":"unknown error"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ClientDatabases.swift","kind":"ui-call","surface":"apple","id":"native.apple.bbff2efd1f60fe98","source":"gateway_id"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ClientDatabases.swift","kind":"ui-call","surface":"apple","id":"native.apple.20e950589213076e","source":"kind"},
     {"path":"apps/ios/Sources/Chat/PhotoAlbumFixture.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.b5b6e443a527479f","source":"Banner \\(index)"},
     {"path":"apps/ios/Sources/Chat/PhotoAlbumFixture.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.1ebef7b687b28d54","source":"Study \\(index)"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/GatewayProxyAuthentication.kt","kind":"ui-call","surface":"android","id":"native.android.e91fafc87c4d7fd4","source":"Cancel"},

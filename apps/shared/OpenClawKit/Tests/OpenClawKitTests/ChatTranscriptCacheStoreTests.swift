@@ -2710,8 +2710,11 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(after.first { $0.commandId == fresh.id }?.displayText == fresh.text)
         let next = try await self.command(id: "next-watch-send")
         #expect(try await self.journal.admit(next, nowMs: self.now).phase == .queued)
-        let disputed = OpenClawWatchMessageLegacyImport(messages: [changed], recentMessageIDs: [original.id])
-        try await self.journal.importLegacy(disputed, nowMs: self.now)
+        let bareID = OpenClawWatchMessageLegacyImport(messages: [], recentMessageIDs: [original.id])
+        try await self.journal.importLegacy(bareID, nowMs: self.now)
+        #expect(try await self.journal.entries().contains {
+            $0.commandId == original.id && $0.phase == (hasModernCommand ? .queued : .needsReview)
+        })
         let retirement = OpenClawWatchMessageLegacyImport(messages: [original], recentMessageIDs: [original.id])
         #expect(try await self.journal.importLegacy(retirement, nowMs: self.now) == held)
         let saved = try #require(try await self.journal.entries().first { $0.commandId == original.id })

@@ -144,12 +144,7 @@ extension OpenClawWatchMessageJournal {
                     }
                 }
                 if hold {
-                    try Self.saveLegacyText(db, message, heldReceipt: "held:\(contentHash)", nowMs: nowMs)
-                    if retired {
-                        try db.execute(
-                            sql: "INSERT OR IGNORE INTO watch_message_legacy_imports(command_id_hash) VALUES (?)",
-                            arguments: ["disputed-retirement:\(idHash)"])
-                    }
+                    try Self.saveLegacyText(db, message, heldReceipt: "held:\(idHash):\(contentHash)", nowMs: nowMs)
                 }
             }
             for (id, idHash) in recentIDs {
@@ -162,10 +157,10 @@ extension OpenClawWatchMessageJournal {
                     sql: """
                     DELETE FROM watch_message_journal WHERE command_id = ? AND phase = 'needsReview' AND kind IS NULL
                     AND (? OR NOT EXISTS (
-                        SELECT 1 FROM watch_message_legacy_imports WHERE command_id_hash = ?
+                        SELECT 1 FROM watch_message_legacy_imports WHERE command_id_hash GLOB ?
                     ))
                     """,
-                    arguments: [id, matchesOriginal, "disputed-retirement:\(idHash)"])
+                    arguments: [id, matchesOriginal, "held:\(idHash):*"])
                 guard firstImport || db.changesCount > 0 else { continue }
                 try db.execute(
                     sql: """

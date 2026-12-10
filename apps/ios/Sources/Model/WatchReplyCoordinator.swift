@@ -63,11 +63,8 @@ enum WatchMessageLegacyDefaults {
         return true
     }
 
-    static func hasQueuedSource(_ defaults: UserDefaults) -> Bool {
-        defaults.object(forKey: self.queueKey) != nil
-    }
-
-    static func forgetReplyLinks(for gatewayID: String, defaults: UserDefaults) throws {
+    static func prepareForget(_ gatewayID: String, defaults: UserDefaults) throws {
+        guard defaults.object(forKey: self.queueKey) == nil else { throw WatchMessagingError.admissionUnavailable }
         guard let data = try self.data(self.metadataKey, defaults: defaults) else { return }
         guard var metadata = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw WatchMessagingError.admissionUnavailable

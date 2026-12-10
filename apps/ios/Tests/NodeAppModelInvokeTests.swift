@@ -7290,8 +7290,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             }
             #expect(defaults.object(forKey: "watch.chat.command.queue.v1") == nil)
             let remainder = try WatchMessageLegacyDefaults.prepare(defaults)
-            #expect(remainder.legacyImport
-                .recentMessageIDs == (removedAfterCommit == "metadata" ? [] : ["old-delivered"]))
+            let metadataSurvived = removedAfterCommit == "none" || removedAfterCommit == "queue"
+            #expect(remainder.legacyImport.recentMessageIDs == (metadataSurvived ? ["old-delivered"] : []))
             // The committed import receipt must survive stale defaults after cleanup or discard.
             _ = try await fixture.journal.discard(id: entry.commandId, exactOwner: entry.owner)
             try await fixture.journal.importLegacy(snapshot.legacyImport, nowMs: WatchMessagingPayloadCodec.nowMs())
@@ -7518,7 +7518,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let previousMetadata = defaults.object(forKey: metadataKey)
         let gatewayID = "watch-legacy-forget-\(UUID().uuidString)"
         let firstID = UUID().uuidString
-        let laterID = UUID().uuidString
+        let laterID = writeAt == "before-commit" ? firstID : UUID().uuidString
         let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
         let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
         defer {
@@ -7541,8 +7541,19 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         } else {
             defaults.set(later, forKey: queueKey)
             #expect(model.commitChatOfflineDataRemoval(gatewayID: gatewayID) == false)
-            #expect(defaults.data(forKey: queueKey) == later)
-            #expect(try await journal.entries().contains { $0.commandId == firstID })
+            let (_, relaunched) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+            defer { relaunched.disconnectGateway() }
+            let reopened = try #require(await relaunched.prepareClientDatabases())
+            #expect(reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
+            #expect(try await journal.entries().contains { $0.displayText == "Already imported" })
+            let restored = try await relaunched.watchMessageJournal()
+            let held = try #require(relaunched.heldWatchMessages.first { $0.owner?.gatewayStableID == gatewayID })
+            reopened.resolvePendingGatewayRemovals(registeredGatewayIDs: [])
+            #expect(reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
+            #expect(held.displayText == "Written before Forget")
+            #expect(try await relaunched.discardWatchMessage(held, in: restored) == .applied)
+            reopened.resolvePendingGatewayRemovals(registeredGatewayIDs: [])
+            #expect(!reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
         }
     }
 

@@ -44,19 +44,19 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     let composerDraftWrites = ComposerDraftWriteChain()
     public let watchMessages: OpenClawWatchMessageJournal
     private let legacyDirectoryURLs: [URL]
-    private let forgetWatchReplyLinks: (@Sendable (String) throws -> Void)?
+    private let prepareWatchForget: (@Sendable (String) throws -> Void)?
 
     public init(
         directoryURL: URL,
         mediaCacheDirectoryURL: URL? = nil,
         legacyDirectoryURLs: [URL] = [],
         registeredGatewayIDs: [String]? = nil,
-        forgetWatchReplyLinks: (@Sendable (String) throws -> Void)? = nil) throws
+        prepareWatchForget: (@Sendable (String) throws -> Void)? = nil) throws
     {
         self.directoryURL = directoryURL
         self.mediaCache = mediaCacheDirectoryURL.map(OpenClawChatMediaCache.init(directoryURL:))
         self.legacyDirectoryURLs = legacyDirectoryURLs
-        self.forgetWatchReplyLinks = forgetWatchReplyLinks
+        self.prepareWatchForget = prepareWatchForget
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
         let stateURL = directoryURL.appendingPathComponent(Self.clientStateFilename, isDirectory: false)
@@ -235,6 +235,12 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 throw DatabaseError(message: "gateway removal was not staged")
             }
             if phase == GatewayRemovalPhase.staged.rawValue {
+                if let prepareWatchForget = self.prepareWatchForget {
+                    guard try Table("watch_message_journal").filter(Column("kind") == "legacyRecovery")
+                        .filter(Column("gateway_id") == nil || Column("gateway_id") == gatewayID).isEmpty(db)
+                    else { throw DatabaseError(message: "Open Message Delivery to recover older Watch messages.") }
+                    try prepareWatchForget(gatewayID)
+                }
                 try db.execute(
                     sql: """
                     UPDATE forgotten_gateways SET cleanup_phase = ?
@@ -254,7 +260,6 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 sql: "DELETE FROM gateway_routing_identity WHERE gateway_id = ?",
                 arguments: [gatewayID])
         }
-        try self.forgetWatchReplyLinks?(gatewayID)
         try self.cacheQueue.write { db in
             try db.execute(
                 sql: "DELETE FROM cached_agent_sessions WHERE gateway_id = ?",

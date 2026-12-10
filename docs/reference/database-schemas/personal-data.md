@@ -74,11 +74,10 @@ when known, text and submission time. The row has no command, route generation
 or expiry. Copy and confirmed Discard act on that row independently of the
 original delivery.
 
-The same transaction records a `held:<content hash>` receipt for each distinct
+The same transaction records a `held:<ID hash>:<content hash>` receipt for each distinct
 recovered body. Reopening the journal or restoring stale preferences cannot
-recreate a discarded copy. When a recent ID accompanies a contradictory body,
-a `disputed-retirement:<ID hash>` receipt keeps repeated metadata from retiring
-another saved message. A later retirement accompanied by the matching original
+recreate a discarded copy. Once two copies conflict, a bare recent ID cannot
+retire either body. A later retirement accompanied by the matching original
 body can retire that original independently. These tagged keys share the existing receipt table with
 ordinary ID hashes. All receipts contain hashes only and survive targeted Forget.
 
