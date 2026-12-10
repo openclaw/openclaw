@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { ServerResponse } from "node:http";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { verifyDeviceBootstrapToken } from "../infra/device-bootstrap.js";
@@ -23,12 +23,14 @@ import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
+  assertAssistantMediaPolicyCurrent,
   createAssistantMediaTicket,
   resolveAssistantMediaPolicy,
   verifyAssistantMediaTicket,
 } from "./assistant-media-policy.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
+import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
 import { handleControlUiAssistantMediaRequest } from "./control-ui-assistant-media-http.js";
 import { setControlUiPluginAuthCookie } from "./control-ui-plugin-auth-cookie.js";
 import { ScopeUpgradeCoordinator } from "./device-scope-upgrade.js";
@@ -105,6 +107,7 @@ async function issuePersonalBrowser(
     publicKey?: string;
     deviceScopes?: string[];
     authMethod?: "tailscale" | "trusted-proxy";
+    authModeOverride?: "token" | "trusted-proxy";
   } = {},
 ) {
   const {
@@ -124,6 +127,7 @@ async function issuePersonalBrowser(
       authPolicy: captureGatewayAuthPolicy(cfg, {
         role: "operator",
         authMethod,
+        authModeOverride: options.authModeOverride,
         verifiedIdentity: user,
       }),
     },
@@ -586,107 +590,125 @@ it("retains the original read-only ceiling when config.set is requested", async 
   });
 });
 
-it("retires saved media and plugin bytes minted by an active legacy credential", async () => {
-  await withOpenClawTestState({ label: "legacy-saved-access" }, async (state) => {
-    const cfg: OpenClawConfig = {
-      gateway: { auth: { ...AUTH_TOKEN, allowTailscale: true } },
-      agents: { defaults: { workspace: state.workspaceDir } },
-    };
-    setRuntimeConfigSnapshot(cfg);
-    const legacy = await pairBrowser(["operator.read"]);
-    const marker = "legacy protected bytes";
-    const source = join(state.workspaceDir, "legacy.txt");
-    await fs.writeFile(source, marker);
-    const media = async (query: Record<string, string>, token?: string) => {
-      const req = createRequest({
-        path:
-          "/__openclaw__/assistant-media?" + new URLSearchParams({ source, ...query }).toString(),
-        ...(token ? { authorization: "Bearer " + token } : {}),
-      });
-      const { res } = makeMockHttpResponse();
-      Object.assign(res, { req });
-      const chunks: Buffer[] = [];
-      res.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
-      await handleControlUiAssistantMediaRequest(req, res, {
-        auth: AUTH_TOKEN,
-        cfg,
-        config: cfg,
-        agentId: "main",
-      });
-      await finished(res);
-      return { status: res.statusCode, body: Buffer.concat(chunks).toString() };
-    };
-    const metadata = await media({ meta: "1" }, legacy);
-    expect(metadata.status).toBe(200);
-    const ticket = JSON.parse(metadata.body).mediaTicket as string;
-    expect(await media({ mediaTicket: ticket })).toEqual({ status: 200, body: marker });
-    const req = createRequest({ path: "/plugins/example", authorization: "Bearer " + legacy });
-    const admitted = await readBrowser(req, cfg);
-    assert(admitted?.authenticatedUserProfile);
-    const generation = resolveSharedGatewaySessionGeneration(AUTH_TOKEN, []);
-    const cookieReq = personalCookie(
-      cfg,
-      generation,
-      admitted.authenticatedUserProfile.profileId,
-      admitted.pairedDeviceAccess,
-    );
-    const registry = createGatewayTestRegistry();
-    registry.httpRoutes.push({
-      pluginId: "example",
-      source: "fixture",
-      path: "/plugins/example",
-      match: "prefix",
-      auth: "gateway",
-      gatewayRuntimeScopeSurface: "trusted-operator",
-      handler: async (_req, res) => {
-        res.end(marker);
-        return true;
-      },
-    });
-    const handlePluginRequest = createGatewayPluginRequestHandler({
-      registry,
-      log: createSubsystemLogger("test/legacy-saved-access"),
-    });
-    await withGatewayServer({
-      prefix: "legacy-saved-access-",
-      resolvedAuth: AUTH_TOKEN,
-      overrides: {
-        handlePluginRequest,
-        shouldEnforcePluginGatewayAuth: (path) => path.pathname === "/plugins/example",
-      },
-      run: async (server) => {
-        setRuntimeConfigSnapshot(cfg);
-        const plugin = (token?: string) =>
-          sendRequest(server, {
-            path: "/plugins/example",
-            ...(token
-              ? { authorization: "Bearer " + token }
-              : { headers: { cookie: String(cookieReq.headers.cookie) } }),
-          });
-        expect((await plugin()).getBody()).toBe(marker);
-        const user = "cutover@example.test";
-        const profile = await ensureCanonicalUserProfileForEmail(user);
-        const personal = await completeBrowserToken(
+it.each(["personal replacement", "tunnel binding"] as const)(
+  "retires saved media and plugin bytes after %s",
+  async (change) => {
+    await withOpenClawTestState({ label: "legacy-saved-access" }, async (state) => {
+      const cfg: OpenClawConfig = {
+        gateway: { auth: { ...AUTH_TOKEN, allowTailscale: true } },
+        agents: { defaults: { workspace: state.workspaceDir } },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const legacy = await pairBrowser(["operator.read"]);
+      const marker = "legacy protected bytes";
+      const source = join(state.workspaceDir, "legacy.txt");
+      await fs.writeFile(source, marker);
+      const media = async (query: Record<string, string>, token?: string) => {
+        const req = createRequest({
+          path:
+            "/__openclaw__/assistant-media?" + new URLSearchParams({ source, ...query }).toString(),
+          ...(token ? { authorization: "Bearer " + token } : {}),
+        });
+        const { res } = makeMockHttpResponse();
+        Object.assign(res, { req });
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+        await handleControlUiAssistantMediaRequest(req, res, {
+          auth: AUTH_TOKEN,
           cfg,
-          profile.id,
-          user,
-          ["operator.read"],
-          ["operator.read"],
-        );
-        assert(personal.deviceToken);
-        expect((await media({}, legacy)).status).toBe(401);
-        const savedMedia = await media({ mediaTicket: ticket });
-        expect.soft(savedMedia.status).toBe(404);
-        expect.soft(savedMedia.body).not.toContain(marker);
-        expect.soft((await plugin()).getBody()).not.toContain(marker);
-        expect(await media({}, personal.deviceToken.token)).toEqual({ status: 200, body: marker });
-        expect((await plugin(personal.deviceToken.token)).getBody()).toBe(marker);
-        expect(await media({}, AUTH_TOKEN.token)).toEqual({ status: 200, body: marker });
-        expect((await plugin(AUTH_TOKEN.token)).getBody()).toBe(marker);
-      },
+          config: cfg,
+          agentId: "main",
+        });
+        await finished(res);
+        return { status: res.statusCode, body: Buffer.concat(chunks).toString() };
+      };
+      const metadata = await media({ meta: "1" }, legacy);
+      expect(metadata.status).toBe(200);
+      const ticket = JSON.parse(metadata.body).mediaTicket as string;
+      expect(await media({ mediaTicket: ticket })).toEqual({ status: 200, body: marker });
+      const req = createRequest({ path: "/plugins/example", authorization: "Bearer " + legacy });
+      const admitted = await readBrowser(req, cfg);
+      assert(admitted?.authenticatedUserProfile);
+      const generation = resolveSharedGatewaySessionGeneration(AUTH_TOKEN, []);
+      const cookieReq = personalCookie(
+        cfg,
+        generation,
+        admitted.authenticatedUserProfile.profileId,
+        admitted.pairedDeviceAccess,
+      );
+      const registry = createGatewayTestRegistry();
+      registry.httpRoutes.push({
+        pluginId: "example",
+        source: "fixture",
+        path: "/plugins/example",
+        match: "prefix",
+        auth: "gateway",
+        gatewayRuntimeScopeSurface: "trusted-operator",
+        handler: async (_req, res) => {
+          res.end(marker);
+          return true;
+        },
+      });
+      const handlePluginRequest = createGatewayPluginRequestHandler({
+        registry,
+        log: createSubsystemLogger("test/legacy-saved-access"),
+      });
+      await withGatewayServer({
+        prefix: "legacy-saved-access-",
+        resolvedAuth: AUTH_TOKEN,
+        overrides: {
+          handlePluginRequest,
+          shouldEnforcePluginGatewayAuth: (path) => path.pathname === "/plugins/example",
+        },
+        run: async (server) => {
+          setRuntimeConfigSnapshot(cfg);
+          const plugin = (token?: string) =>
+            sendRequest(server, {
+              path: "/plugins/example",
+              ...(token
+                ? { authorization: "Bearer " + token }
+                : { headers: { cookie: String(cookieReq.headers.cookie) } }),
+            });
+          expect((await plugin()).getBody()).toBe(marker);
+          let currentToken = AUTH_TOKEN.token;
+          if (change === "tunnel binding") {
+            const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
+            await claw.authority.bindToken("browser", "operator", claw.w1);
+            const service = createOpenClawIdService({
+              getConfig: () => ({ enabled: false }),
+              getStateDir: () => state.stateDir,
+              getGatewayServer: () => undefined,
+              log: { info: () => {}, warn: () => {} },
+            });
+            onTestFinished(() => service.stop());
+            await service.loadTokenBindings();
+          } else {
+            const user = "cutover@example.test";
+            const profile = await ensureCanonicalUserProfileForEmail(user);
+            const personal = await completeBrowserToken(
+              cfg,
+              profile.id,
+              user,
+              ["operator.read"],
+              ["operator.read"],
+            );
+            assert(personal.deviceToken);
+            currentToken = personal.deviceToken.token;
+          }
+          expect((await media({}, legacy)).status).toBe(401);
+          const savedMedia = await media({ mediaTicket: ticket });
+          expect.soft(savedMedia.status).toBe(404);
+          expect.soft(savedMedia.body).not.toContain(marker);
+          expect.soft((await plugin()).getBody()).not.toContain(marker);
+          expect(await media({}, currentToken)).toEqual({ status: 200, body: marker });
+          expect((await plugin(currentToken)).getBody()).toBe(marker);
+          expect(await media({}, AUTH_TOKEN.token)).toEqual({ status: 200, body: marker });
+          expect((await plugin(AUTH_TOKEN.token)).getBody()).toBe(marker);
+        },
+      });
     });
-  });
-});
+  },
+);
 
 it("keeps a person's browser grant and saved reads personal and capped", async () => {
   await withOpenClawTestState({ label: "person-device-token" }, async () => {
@@ -974,7 +996,11 @@ it.each(["tailscale", "trusted-proxy"] as const)(
           : {
               mode: "trusted-proxy" as const,
               allowTailscale: false,
-              trustedProxy: { userHeader: "x-forwarded-user", allowLoopback: true },
+              trustedProxy: {
+                userHeader: "x-forwarded-user",
+                allowLoopback: true,
+                allowUsers: [user, "private-allowlist@example.test", "other@example.test"],
+              },
             };
       const cfg: OpenClawConfig = {
         gateway: { auth, trustedProxies, controlUi: { allowedOrigins: [allowedOrigin] } },
@@ -1197,6 +1223,10 @@ it.each(["tailscale", "trusted-proxy"] as const)(
       });
       policy.release();
       assert(mediaTicket);
+      if (method === "trusted-proxy") {
+        const decoded = Buffer.from(mediaTicket.split(".")[1]!, "base64url").toString("utf8");
+        expect.soft(decoded).not.toContain("private-allowlist@example.test");
+      }
       const savedMediaStatus = async () => {
         const req = createRequest({
           path:
@@ -1360,6 +1390,86 @@ it.each(["token", "password"] as const)(
   },
 );
 
+it("uses the running Gateway auth override for personal plugin cookies", async () => {
+  await withOpenClawTestState({ label: "plugin-cookie-auth-override" }, async () => {
+    const user = "override@example.test";
+    const cfg: OpenClawConfig = {
+      gateway: {
+        auth: {
+          ...AUTH_TOKEN,
+          trustedProxy: { userHeader: "x-forwarded-user", allowLoopback: true },
+        },
+        trustedProxies: ["127.0.0.1"],
+      },
+    };
+    const auth = resolveGatewayAuthForConfig({
+      config: cfg,
+      authOverride: { mode: "trusted-proxy" },
+    });
+    setRuntimeConfigSnapshot(cfg);
+    const profile = await ensureCanonicalUserProfileForEmail(user);
+    const grant = await issuePersonalBrowser(cfg, user, profile.id, ["operator.read"], {
+      authMethod: "trusted-proxy",
+      authModeOverride: "trusted-proxy",
+    });
+    const headers = {
+      "x-forwarded-for": "192.0.2.10",
+      "x-forwarded-proto": "https",
+      "x-forwarded-host": "gateway.example.test",
+      "x-forwarded-user": user,
+    };
+    const req = createRequest({
+      path: "/plugins/example",
+      authorization: "Bearer " + deviceAuthTokenForWire(grant),
+      headers,
+    });
+    const admitted = await readBrowser(req, cfg, auth);
+    assert(admitted?.pairedDeviceAccess);
+    const generation = resolveSharedGatewaySessionGeneration(auth, cfg.gateway?.trustedProxies);
+    const cookie = personalCookie(cfg, generation, profile.id, admitted.pairedDeviceAccess);
+    const marker = "startup override protected bytes";
+    const registry = createGatewayTestRegistry();
+    registry.httpRoutes.push({
+      pluginId: "example",
+      source: "fixture",
+      path: "/plugins/example",
+      match: "prefix",
+      auth: "gateway",
+      gatewayRuntimeScopeSurface: "trusted-operator",
+      handler: async (_req, res) => {
+        res.end(marker);
+        return true;
+      },
+    });
+    await withGatewayServer({
+      prefix: "plugin-cookie-auth-override-",
+      resolvedAuth: auth,
+      overrides: {
+        getRuntimeConfig: () => cfg,
+        handlePluginRequest: createGatewayPluginRequestHandler({
+          registry,
+          log: createSubsystemLogger("test/plugin-cookie-auth-override"),
+        }),
+        shouldEnforcePluginGatewayAuth: (path) => path.pathname === "/plugins/example",
+      },
+      run: async (server) => {
+        setRuntimeConfigSnapshot(cfg);
+        const bearer = await sendRequest(server, {
+          path: "/plugins/example",
+          authorization: "Bearer " + deviceAuthTokenForWire(grant),
+          headers,
+        });
+        expect(bearer.getBody()).toBe(marker);
+        const saved = await sendRequest(server, {
+          path: "/plugins/example",
+          headers: { ...headers, cookie: String(cookie.headers.cookie) },
+        });
+        expect(saved.getBody()).toBe(marker);
+      },
+    });
+  });
+});
+
 it("replaces a personal browser grant only after owner-approved scope upgrade", async () => {
   await withOpenClawTestState({ label: "personal-browser-upgrade" }, async () => {
     const user = "upgrade@example.test";
@@ -1502,12 +1612,27 @@ it("rejects a personal credential after its canonical profile becomes an alias",
     assert(media);
     const savedReader = media.reader;
     media.release();
+    const admittedMedia = await resolveAssistantMediaPolicy({ config: cfg, reader: savedReader });
+    assert(admittedMedia);
+    onTestFinished(() => admittedMedia.release());
+    expect(() =>
+      assertAssistantMediaPolicyCurrent({ config: cfg, reader: savedReader }, admittedMedia, false),
+    ).not.toThrow();
     const generation = resolveSharedGatewaySessionGeneration(AUTH_TOKEN, [])!;
     const cookieReq = personalCookie(cfg, generation, source.id, initial.pairedDeviceAccess);
     const cookieRead = () => readPersonalCookie(cookieReq, generation);
     expect(await cookieRead()).not.toBeNull();
     expect((await ws()).ok).toBe(true);
     await mergeCanonicalUserProfiles(source.id, target.id);
+    expect
+      .soft(() =>
+        assertAssistantMediaPolicyCurrent(
+          { config: cfg, reader: savedReader },
+          admittedMedia,
+          false,
+        ),
+      )
+      .not.toThrow();
     expect.soft(await http()).toBeNull();
     expect.soft((await ws()).ok).toBe(false);
     expect

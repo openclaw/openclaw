@@ -1,4 +1,6 @@
 // Shared auth rotation uses the real config writer and managed publication owner.
+import fs from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
 import { withinTest, withTestTimeout } from "../../test/helpers/promise.js";
@@ -190,7 +192,7 @@ describe("gateway shared auth rotation", () => {
       scopes,
       ...(params.browserClient ? { origin: `http://127.0.0.1:${port}` } : {}),
     });
-    return { ...connection, deviceId: identity.deviceId };
+    return { ...connection, deviceId: identity.deviceId, token: issued.token };
   }
 
   function requiredSharedGeneration() {
@@ -242,6 +244,36 @@ describe("gateway shared auth rotation", () => {
     expect(followUp.hash).toBe(ack.hash);
     expect(connection.closeEvents).toEqual([]);
     expect(connection.hellos()).toBe(1);
+  });
+
+  it("retires a saved media ticket when its shared-auth issuer rotates", async () => {
+    await startGateway();
+    const connection = await openDeviceTokenClient({
+      issuerGeneration: requiredSharedGeneration(),
+      browserClient: true,
+    });
+    const source = join(state.workspaceDir, "shared-issuer.txt");
+    const marker = "shared issuer protected bytes";
+    await fs.writeFile(source, marker);
+    const media = async (query: Record<string, string>, token?: string) => {
+      const response = await fetch(
+        `http://127.0.0.1:${port}/__openclaw__/assistant-media?` +
+          new URLSearchParams({ source, ...query }).toString(),
+        { headers: token ? { authorization: "Bearer " + token } : {} },
+      );
+      return { status: response.status, body: await response.text() };
+    };
+    const metadata = await media({ meta: "1" }, connection.token);
+    expect(metadata.status).toBe(200);
+    const ticket = JSON.parse(metadata.body).mediaTicket as string;
+    expect(await media({ mediaTicket: ticket })).toEqual({ status: 200, body: marker });
+    await rotateSharedToken(connection.client);
+    await expectAuthChangedClose(connection);
+    expect((await media({}, connection.token)).status).toBe(401);
+    const saved = await media({ mediaTicket: ticket });
+    expect.soft(saved.status).toBe(404);
+    expect.soft(saved.body).not.toContain(marker);
+    expect(await media({}, NEW_TOKEN)).toEqual({ status: 200, body: marker });
   });
 
   it.each([
