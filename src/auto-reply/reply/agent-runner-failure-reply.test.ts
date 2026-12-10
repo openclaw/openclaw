@@ -102,7 +102,7 @@ it.each([
 
 it("shows a harness's typed sign-in detail when an auth failure has no fallback", () => {
   const providerDetail =
-    "Google wants you to verify the Google account Google Antigravity uses: open the validation_url link from its log.";
+    "Antigravity needs its Google account verified before it can answer. For now, choose another model.";
   const harnessError = new Error(
     "Google Antigravity needs Google account verification (HTTP 403).",
     {

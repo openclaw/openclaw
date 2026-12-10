@@ -527,7 +527,8 @@ export async function runAcpHarnessAttempt(params: {
         `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ~/.gemini/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
         {
           cause: new ProviderAuthFailure("provider_unavailable", {
-            providerDetail: `Google wants you to verify the Google account ${params.label} uses: on the computer running OpenClaw, find the validation_url link in Antigravity's log folder ~/.gemini/antigravity-cli/log/ and open it in a browser signed in to that account.`,
+            providerDetail:
+              "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
           }),
         },
       );

@@ -612,9 +612,10 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     const signIn = error.cause as ProviderAuthFailure;
     expect(signIn.recovery).toBe("wait");
     expect(signIn.message).toContain(
-      "Google wants you to verify the Google account Antigravity uses",
+      "Antigravity needs its Google account verified before it can answer.",
     );
-    expect(signIn.message).toContain("validation_url");
+    expect(signIn.message).toContain("choose another model or add a fallback model");
+    expect(signIn.message).toContain("validation link from Antigravity's log");
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     expect(onPartialReply).not.toHaveBeenCalled();
     expect(result.assistantTexts).toEqual([]);
