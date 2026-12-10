@@ -227,7 +227,10 @@ export function resolveStartupRestartMarker(
   const stale =
     Boolean(selected.resumeAfterRestart || orphanedRun || parked || selected.mainRestartRecovery) &&
     isRestartResumeEntryOutOfScope(selected);
-  const savedMarker = selected.resumeAfterRestart;
+  const admitted = selected.resumeAfterRestart?.admittedSource
+    ? selected.resumeAfterRestart
+    : undefined;
+  const savedMarker = admitted ? undefined : selected.resumeAfterRestart;
   if (
     stale ||
     (selected.status === "done" &&
@@ -242,9 +245,13 @@ export function resolveStartupRestartMarker(
       selected.startedAt >= window.startedAt &&
       selected.startedAt < window.endedAt,
   );
+  const crashed =
+    !retained && inCrashWindow && orphanedRun && admitted?.sourceRunId === orphanedRun
+      ? admitted
+      : undefined;
   const operatorSource =
     inCrashWindow || parked
-      ? retained?.requesterOperatorSource
+      ? (retained?.requesterOperatorSource ?? crashed?.admittedSource)
       : ({ kind: "unavailable", reason: "no-source" } as const);
   const marker =
     savedMarker ??
@@ -257,7 +264,11 @@ export function resolveStartupRestartMarker(
       selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
       ? createRestartResumeMarker(
           orphanedRun
-            ? { sourceRunId: orphanedRun, ...(operatorSource && { operatorSource }) }
+            ? {
+                sourceRunId: orphanedRun,
+                ...(operatorSource && { operatorSource }),
+                ...(crashed?.knowledgeScribe && { knowledgeScribe: crashed.knowledgeScribe }),
+              }
             : {},
         )
       : undefined);

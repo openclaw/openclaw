@@ -18,6 +18,7 @@ export type SessionTranscriptTurnExpectedState = {
 /** Lifecycle fields committed with an accepted transcript turn. */
 export type SessionTranscriptTurnLifecyclePatch = {
   activeWriterRunId?: SessionEntry["activeWriterRunId"];
+  resumeAfterRestart?: SessionEntry["resumeAfterRestart"];
   abortedLastRun?: boolean;
   endedAt?: number;
   lifecycleRunId?: SessionEntry["lifecycleRunId"];

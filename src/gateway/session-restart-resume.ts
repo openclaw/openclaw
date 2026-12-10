@@ -605,12 +605,14 @@ async function resumeRestartStore(
               sessionId: entry.sessionId,
               preserveRecordedSource: true,
               operatorSource: selectRestartResumeOperatorSource(entry, marker),
+              requiredQueuedStartScope: marker.knowledgeScribe ? "operator.write" : undefined,
               assertCurrent: () => signal.throwIfAborted(),
             });
             requesterSignal = authority?.authority.signal;
             admissionStage = "target";
             const captured = await captureSessionEventTargetForHost(agentId, sessionKey, {
               operatorAuthority: authority?.authority,
+              requiredQueuedStartScope: marker.knowledgeScribe ? "operator.write" : undefined,
               assertCurrent: () => signal.throwIfAborted(),
             });
             if (captured.sessionId !== entry.sessionId) {
@@ -667,6 +669,7 @@ async function resumeRestartStore(
                     sessionKey,
                     source: "restart",
                     sourceRunId: marker.sourceRunId,
+                    restartKnowledgeScribe: marker.knowledgeScribe,
                     expectedTarget: captured,
                     abortSignal: signal,
                     // A session's latest destination cannot receive the interrupted requester's result.

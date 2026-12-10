@@ -54,7 +54,12 @@ it(
             queueMode: "followup",
             idempotencyKey: "owner-restart-queued",
           });
-          const recorded = (await readSessionEntryReadOnlyInWorker(target))?.clientCapabilities;
+          const active = await readSessionEntryReadOnlyInWorker(target);
+          expect(active?.resumeAfterRestart).toMatchObject({
+            sourceRunId: "owner-restart-running",
+            admittedSource: { kind: "gateway" },
+          });
+          const recorded = active?.clientCapabilities;
           expect(recorded).toContain(GATEWAY_CLIENT_CAPS.APPROVALS);
           const before = fixture.requests.length;
           restarted = true;

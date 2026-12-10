@@ -457,6 +457,11 @@ export function createUserTurnTranscriptRecorder(
           candidate.idempotencyKey === message?.idempotencyKey
             ? recorder.assertOriginalInputCommit
             : undefined;
+        const lifecycle =
+          options.sessionLifecyclePatch ??
+          (blocked ? undefined : activeDeferredAdmission?.sessionLifecyclePatch) ??
+          params.sessionLifecyclePatch;
+        const marker = params.restartMarker;
         const persist = () =>
           persistUserTurnInput(recorder, {
             ...resolvedTarget,
@@ -469,9 +474,9 @@ export function createUserTurnTranscriptRecorder(
               activeDeferredAdmission?.target?.sessionId ||
               resolvedTarget.expectedSessionId,
             sessionLifecyclePatch:
-              options.sessionLifecyclePatch ??
-              (blocked ? undefined : activeDeferredAdmission?.sessionLifecyclePatch) ??
-              params.sessionLifecyclePatch,
+              !blocked && marker?.sourceRunId && marker.sourceRunId === lifecycle?.lifecycleRunId
+                ? { ...lifecycle, resumeAfterRestart: marker }
+                : lifecycle,
             expectedSessionState: options.expectedSessionState ?? params.expectedSessionState,
             updateMode: candidateUpdateMode,
             beforeMessageWrite: params.beforeMessageWrite ?? resolvedTarget.beforeMessageWrite,

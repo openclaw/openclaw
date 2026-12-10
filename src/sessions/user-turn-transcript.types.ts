@@ -112,6 +112,7 @@ export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
 type UserTurnInputResolver = () => UserTurnInput | undefined | Promise<UserTurnInput | undefined>;
 
 export type CreateUserTurnTranscriptRecorderParams = {
+  restartMarker?: SessionTranscriptTurnLifecyclePatch["resumeAfterRestart"];
   /** The channel dispatch accepted this input before constructing its recorder. */
   inputAlreadyAccepted?: boolean;
   prepareMentionInvitation?: (

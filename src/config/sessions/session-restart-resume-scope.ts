@@ -85,9 +85,12 @@ export function createLiveRestartResumeMarker(
   } else if (sourceRunId !== entry.lifecycleRunId) {
     sourceRunId = undefined;
   }
+  const exact = sourceRunId && previous?.sourceRunId === sourceRunId ? previous : undefined;
+  const captured = exact?.operatorSource ?? exact?.admittedSource;
   return createRestartResumeMarker(
     {
       ...marker,
+      ...(exact?.knowledgeScribe && { knowledgeScribe: exact.knowledgeScribe }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
         marker.directChat ??
@@ -99,8 +102,8 @@ export function createLiveRestartResumeMarker(
         sourceRunId &&
         sourceRunId === liveRunId &&
         previous?.sourceRunId === sourceRunId
-          ? (previous.operatorSource ?? marker.operatorSource)
-          : (marker.operatorSource ?? previous?.operatorSource),
+          ? (captured ?? marker.operatorSource)
+          : (marker.operatorSource ?? captured ?? previous?.operatorSource),
     },
     scope,
   );

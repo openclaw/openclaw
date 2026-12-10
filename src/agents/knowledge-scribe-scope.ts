@@ -29,9 +29,9 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
   );
 }
 
-export function isKnowledgeScribeScope(
-  value: unknown,
-): value is "conversations" | "memory" | MemoryScribeSelection {
+export type KnowledgeScribeScope = "conversations" | "memory" | MemoryScribeSelection;
+
+export function isKnowledgeScribeScope(value: unknown): value is KnowledgeScribeScope {
   return value === "conversations" || value === "memory" || isMemoryScribeSelection(value);
 }
 

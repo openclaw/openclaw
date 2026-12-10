@@ -233,7 +233,12 @@ export function buildSessionEventContext(params: {
   text: string;
   options: Pick<
     SessionEventOptions,
-    "source" | "sourceTurnId" | "sourceRunId" | "completedToolCall" | "scheduledAutomation"
+    | "source"
+    | "sourceTurnId"
+    | "sourceRunId"
+    | "completedToolCall"
+    | "scheduledAutomation"
+    | "restartKnowledgeScribe"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
@@ -256,7 +261,10 @@ export function buildSessionEventContext(params: {
     Body: text,
     BodyForAgent: text,
     InternalTurnSource: "event",
-    GatewayRunToolBindings: scheduledKnowledgeScribeBindings(automation?.job),
+    GatewayRunToolBindings:
+      options.source === "restart" && options.restartKnowledgeScribe
+        ? { knowledge_scribe: options.restartKnowledgeScribe }
+        : scheduledKnowledgeScribeBindings(automation?.job),
     BodyForCommands: "",
     CommandBody: "",
     RawBody: "",

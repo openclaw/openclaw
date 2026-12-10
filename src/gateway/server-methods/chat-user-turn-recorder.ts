@@ -2,12 +2,14 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
+import { isKnowledgeScribeScope } from "../../agents/knowledge-scribe-scope.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { normalizeMessageClientSources } from "../../chat/message-client-source.js";
 import { hasSessionActiveAutoModelFallback } from "../../config/sessions/model-override-provenance.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
+import { createRestartResumeMarker } from "../../config/sessions/session-restart-resume-scope.js";
 import {
   composeSessionSourceAssertion,
   prepareSessionSourceAuthority,
@@ -37,6 +39,7 @@ import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { MentionInbox } from "../mention-inbox.types.js";
+import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { captureWorkerTurnInputSource } from "../worker-environments/worker-turn-transcript-target.js";
@@ -53,6 +56,7 @@ import {
 import { isChatSendTextCommand, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { gatewayClientSenderFields } from "./gateway-client-identity.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import type { GatewayClient } from "./shared-types.js";
 
 export type GatewayChatUserTurnPersist = (options?: {
@@ -259,7 +263,23 @@ export function createGatewayChatUserTurnController(params: {
       : undefined;
   const submittedInput =
     requiresRuntimeApproval && !deferTranscript ? createDeferredCore() : undefined;
+  const scribe = request.toolBindings?.knowledge_scribe;
+  const admittedSource =
+    humanInput &&
+    params.client?.internal?.authenticatedOperator &&
+    !isSyntheticGatewayCaller(params.client) &&
+    (!request.toolBindings || isKnowledgeScribeScope(scribe))
+      ? captureQueuedOperatorRecoverySource(admission.operatorAuthority)
+      : undefined;
   const recorder: UserTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+    restartMarker:
+      admittedSource?.kind === "gateway"
+        ? createRestartResumeMarker({
+            sourceRunId: session.clientRunId,
+            admittedSource,
+            ...(isKnowledgeScribeScope(scribe) && { knowledgeScribe: scribe }),
+          })
+        : undefined,
     onMessagePersisted: params.onMessagePersisted,
     onInputSubmitted: submittedInput?.resolve,
     onOriginalInputCommitted: committedInput?.resolve,

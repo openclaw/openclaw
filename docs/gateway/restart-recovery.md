@@ -109,10 +109,11 @@ source adoption therefore uses root-session recovery, not queued-input replay.
 Recovery rechecks current authority; if admission fails, it records a visible
 failure in the conversation instead of silently dropping the turn.
 
-Unmarked crash recovery has no requester source captured by graceful shutdown.
-A running sub-agent uses the requester source its run record saved at spawn. Without
-an exact recorded source, recovery records a visible refusal. It does not
-reconstruct authority from the session owner or queued-input provenance.
+When you send a chat message with a sign-in the Gateway can verify again, it
+records that sign-in with the running turn. After a crash it checks your current
+access before continuing. Import from Memory also keeps your file selection.
+A running sub-agent uses the requester its run record saved at spawn. If the
+original sign-in is missing or access has ended, the conversation shows a refusal.
 After saving the refusal in the conversation, the Gateway ends any remaining run
 and clears its recovery marker. Later startups leave the saved notice in place.
 If writing the refusal fails, the Gateway keeps the marker and tries again at the
