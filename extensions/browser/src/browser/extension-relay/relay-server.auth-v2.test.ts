@@ -295,6 +295,26 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     await fs.rm(stateDir, { recursive: true, force: true });
   });
 
+  it("closes live v2 extension and CDP sockets at the grace deadline", async () => {
+    const deadline = Date.parse(gatewayRuntime.resolveRuntimeServiceBuiltAt()!) + 14 * 86_400_000;
+    vi.useFakeTimers({ now: deadline - 1, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => vi.useRealTimers());
+    handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
+    const extension = await authenticateV2Extension(handle);
+    onTestFinished(() => extension.terminate());
+    sendJson(extension, hello());
+    const cdp = await connect();
+    const request = await authenticateRelayHttp(cdp, KEY, "cdp", 2);
+    expect(await request("/json/version")).toMatchObject({ Browser: "Chrome/test" });
+    expect((await cdp.upgrade("/cdp")).status).toBe(101);
+    expect(extension.readyState).toBe(WebSocket.OPEN);
+    vi.advanceTimersByTime(1);
+    vi.useRealTimers();
+    await expect
+      .poll(() => [extension.readyState, cdp.socket.destroyed])
+      .toEqual([WebSocket.CLOSED, true]);
+  });
+
   it("serves the released CDP client and its v3 upgrade on the same host", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     attachTestExtension(handle);
