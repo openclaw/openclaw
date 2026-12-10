@@ -60,7 +60,6 @@ function normalizeWorkspaceKey(workspaceDir: string): string {
 
 export type MemoryProvenanceMode = "enforce" | "off";
 
-/** The agent's `memoryProvenance`, falling back to `agents.defaults.memoryProvenance`. */
 export function resolveAgentMemoryProvenanceMode(
   cfg: OpenClawConfig,
   agentId: string,
@@ -72,31 +71,43 @@ export function resolveAgentMemoryProvenanceMode(
   );
 }
 
-const offWorkspaceKeysByConfig = new WeakMap<OpenClawConfig, ReadonlySet<string>>();
+const enforcingAgentsByConfig = new WeakMap<OpenClawConfig, ReadonlyMap<string, string[]>>();
 
-/**
- * Workspaces whose every agent has provenance off. A workspace shared with an enforcing
- * agent stays enforced, because the records are per workspace, not per agent.
- */
-function resolveOffWorkspaceKeys(cfg: OpenClawConfig): ReadonlySet<string> {
-  const cached = offWorkspaceKeysByConfig.get(cfg);
+function resolveEnforcingAgentsByWorkspaceKey(cfg: OpenClawConfig): ReadonlyMap<string, string[]> {
+  const cached = enforcingAgentsByConfig.get(cfg);
   if (cached) {
     return cached;
   }
-  const allOff = new Map<string, boolean>();
+  const enforcing = new Map<string, string[]>();
   for (const agentId of listAgentIds(cfg)) {
     const key = sha256Hex(normalizeWorkspaceKey(resolveAgentWorkspaceDir(cfg, agentId)));
-    const off = resolveAgentMemoryProvenanceMode(cfg, agentId) === "off";
-    allOff.set(key, (allOff.get(key) ?? true) && off);
+    const agents = enforcing.get(key) ?? [];
+    if (resolveAgentMemoryProvenanceMode(cfg, agentId) !== "off") {
+      agents.push(agentId);
+    }
+    enforcing.set(key, agents);
   }
-  const keys = new Set([...allOff].filter(([, off]) => off).map(([key]) => key));
-  offWorkspaceKeysByConfig.set(cfg, keys);
-  return keys;
+  enforcingAgentsByConfig.set(cfg, enforcing);
+  return enforcing;
+}
+
+export function listWorkspaceMemoryProvenanceEnforcingAgents(
+  cfg: OpenClawConfig,
+  workspaceDir: string,
+): readonly string[] {
+  return (
+    resolveEnforcingAgentsByWorkspaceKey(cfg).get(sha256Hex(normalizeWorkspaceKey(workspaceDir))) ??
+    []
+  );
 }
 
 function isMemoryProvenanceOff(workspaceKey: string): boolean {
   const cfg = getRuntimeConfigSnapshot();
-  return cfg ? resolveOffWorkspaceKeys(cfg).has(workspaceKey) : false;
+  return cfg ? resolveEnforcingAgentsByWorkspaceKey(cfg).get(workspaceKey)?.length === 0 : false;
+}
+
+export function isMemoryProvenanceOffForWorkspace(workspaceDir: string): boolean {
+  return isMemoryProvenanceOff(sha256Hex(normalizeWorkspaceKey(workspaceDir)));
 }
 
 /** Root MEMORY.md/USER.md and personal USER.md: records certify only the bytes they hashed. */
@@ -178,7 +189,6 @@ function toPublicProvenance(
 ): MemoryArtifactProvenance {
   return {
     fileHash: stored.fileHash,
-    // With provenance off, earlier untrusted records no longer quarantine anything.
     originClass: provenanceOff ? "agent" : stored.originClass,
     observedAt: stored.observedAt,
     ...(stored.sessionId ? { sessionId: stored.sessionId } : {}),

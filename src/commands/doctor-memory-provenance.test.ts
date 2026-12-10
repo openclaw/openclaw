@@ -191,14 +191,29 @@ it("warns once for each agent with memory provenance off", async () => {
   const cfg = {
     agents: {
       defaults: { memoryProvenance: "off" },
-      list: [
-        { id: "main", workspace: "/nonexistent/main" },
-        { id: "ghost", workspace: "/nonexistent/ghost", memoryProvenance: "enforce" },
-      ],
+      entries: {
+        main: { workspace: "/nonexistent/main" },
+        ghost: { workspace: "/nonexistent/ghost", memoryProvenance: "enforce" },
+      },
     },
   } as OpenClawConfig;
   const findings = await collectMemoryProvenanceExclusionFindings(cfg);
   expect(findings.map((finding) => finding.message)).toEqual([
     'Agent "main": memory provenance is off, so memory written from non-owner or network-tainted turns is trusted and reaches automatic context and dreaming promotion.',
+  ]);
+});
+
+it("says when a sharing agent keeps the workspace enforced", async () => {
+  const cfg = {
+    agents: {
+      entries: {
+        main: { workspace: "/nonexistent/shared", memoryProvenance: "off" },
+        helper: { workspace: "/nonexistent/shared" },
+      },
+    },
+  } as OpenClawConfig;
+  const findings = await collectMemoryProvenanceExclusionFindings(cfg);
+  expect(findings.map((finding) => finding.message)).toEqual([
+    'Agent "main": memory provenance is off, but its workspace stays enforced because "helper" shares it and enforces provenance. Untrusted writes there stay untrusted.',
   ]);
 });

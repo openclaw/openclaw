@@ -3,6 +3,10 @@
 // still rejected.
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it as baseIt, vi } from "vitest";
 import * as recallStore from "./short-term-promotion-store.js";
 import { buildClaimHash } from "./short-term-promotion-utils.js";
@@ -126,6 +130,55 @@ describe("short-term recall recording", () => {
       });
       expect(store.entries["memory:retained:511"]?.dailyCount).toBe(0);
       expect(claimHashReads).toBeLessThanOrEqual(retained.length * 3);
+    },
+  );
+
+  baseIt.each([
+    ["off", "dailyOnly", "agent"],
+    ["off", "recalled", "untrusted"],
+    ["enforce", "dailyOnly", "untrusted"],
+  ] as const)(
+    "with memory provenance %s, a %s untrusted claim becomes %s on a trusted daily signal",
+    async (mode, history, expected) => {
+      const workspaceDir = await createTempWorkspace("memory-promote-daily-off-");
+      const snippet = "The router keeps its backup on the NAS.";
+      const daily = (originClass: "agent" | "untrusted", nowIso: string) =>
+        recordShortTermRecalls({
+          workspaceDir,
+          query: `__dreaming_daily__:${nowIso.slice(0, 10)}`,
+          signalType: "daily",
+          dedupeByQueryPerDay: true,
+          nowMs: Date.parse(nowIso),
+          results: [
+            {
+              ...memoryRecallResult("memory/2026-06-18.md", 1, 1, 0.9, snippet),
+              provenance: { originClass, sessionKind: "unknown", observedAt: Date.parse(nowIso) },
+            },
+          ],
+        });
+      try {
+        await daily("untrusted", "2026-06-18T12:00:00.000Z");
+        if (history === "recalled") {
+          await recordShortTermRecalls({
+            workspaceDir,
+            query: "router backup",
+            results: [memoryRecallResult("memory/2026-06-18.md", 1, 1, 0.9, snippet)],
+          });
+        }
+        setRuntimeConfigSnapshot({
+          agents: {
+            entries: { main: { workspace: workspaceDir, memoryProvenance: mode } },
+          },
+        });
+        await daily("agent", "2026-06-19T12:00:00.000Z");
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+      const store = await testing.readRecallStore(workspaceDir, "2026-06-19T12:00:00.000Z");
+      const claims = Object.values(store.entries as Record<string, ShortTermRecallEntry>).filter(
+        (entry) => entry.claimHash === buildClaimHash(snippet),
+      );
+      expect(claims.map((entry) => entry.provenance?.originClass)).toEqual([expected]);
     },
   );
 

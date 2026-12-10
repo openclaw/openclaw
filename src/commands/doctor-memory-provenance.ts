@@ -7,6 +7,7 @@ import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryOriginEligibleForAutomaticInjection } from "../memory-host-sdk/host/types.js";
 import {
+  listWorkspaceMemoryProvenanceEnforcingAgents,
   readMemoryArtifactProvenance,
   resolveAgentMemoryProvenanceMode,
 } from "../memory/memory-artifact-provenance.js";
@@ -69,12 +70,19 @@ export async function collectMemoryProvenanceExclusionFindings(
   for (const agentId of agentIds) {
     const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
     if (resolveAgentMemoryProvenanceMode(cfg, agentId) === "off") {
+      const enforcing = listWorkspaceMemoryProvenanceEnforcingAgents(cfg, workspaceDir);
       findings.push(
-        finding(
-          workspaceDir,
-          `Agent "${agentId}": memory provenance is off, so memory written from non-owner or network-tainted turns is trusted and reaches automatic context and dreaming promotion.`,
-          'Set memoryProvenance to "enforce" (or remove it) for this agent to turn provenance back on.',
-        ),
+        enforcing.length === 0
+          ? finding(
+              workspaceDir,
+              `Agent "${agentId}": memory provenance is off, so memory written from non-owner or network-tainted turns is trusted and reaches automatic context and dreaming promotion.`,
+              'Set memoryProvenance to "enforce" (or remove it) for this agent to turn provenance back on.',
+            )
+          : finding(
+              workspaceDir,
+              `Agent "${agentId}": memory provenance is off, but its workspace stays enforced because ${enforcing.map((id) => `"${id}"`).join(", ")} ${enforcing.length === 1 ? "shares it and enforces" : "share it and enforce"} provenance. Untrusted writes there stay untrusted.`,
+              'Set memoryProvenance to "off" for every agent on this workspace to turn it off, or remove the setting from this agent.',
+            ),
       );
     }
     if (seenWorkspaces.has(workspaceDir)) {

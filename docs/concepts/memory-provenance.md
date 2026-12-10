@@ -336,10 +336,12 @@ To detect an excluded file:
 
 ### Turning provenance off for an agent
 
-`agents.defaults.memoryProvenance` and `agents.list[].memoryProvenance` take
-`"enforce"` (default) or `"off"`. With `"off"`, tracked writes are recorded as
+`agents.defaults.memoryProvenance` and `agents.entries.<agentId>.memoryProvenance`
+take `"enforce"` (default) or `"off"`. With `"off"`, tracked writes are recorded as
 trusted whatever the turn, and earlier `untrusted` records stop excluding files
-from automatic context or promotion. Records belong to a workspace, so a
+from automatic context or promotion. A dreaming claim seen only in daily notes is
+re-read at the next daily ingestion and takes the daily file's lifted trust; a
+claim that also came from a session recall keeps its own origin. Records belong to a workspace, so a
 workspace counts as off only when every agent that uses it is off. `openclaw
 doctor` warns for each agent with provenance off.
 

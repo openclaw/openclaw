@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isMemoryProvenanceOffForWorkspace } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type {
   MemoryEntryProvenance,
   MemorySearchResult,
@@ -200,6 +201,8 @@ export async function recordShortTermRecalls(params: {
       return;
     }
     let nonDailyKeysByClaim: Map<string, string> | undefined;
+    const dailyProvenanceOff =
+      signalType === "daily" && isMemoryProvenanceOffForWorkspace(workspaceDir);
     const origins: MemoryEntryOrigin[] = [];
     for (const result of admitted) {
       const { path: normalizedPath, startLine, endLine, score } = recallEventResult(result);
@@ -292,7 +295,10 @@ export async function recordShortTermRecalls(params: {
         sessionKind: "unknown" as const,
         observedAt: nowMs,
       };
-      const provenance = mergeRecallProvenance(existing?.provenance, sourceProvenance);
+      const provenance =
+        dailyProvenanceOff && existing && existing.recallCount + existing.groundedCount === 0
+          ? sourceProvenance
+          : mergeRecallProvenance(existing?.provenance, sourceProvenance);
       const projectKey = mergeProjectKeyLists(existing?.projectKey, result.projectKey);
       const unchangedRepeatedSignal =
         (Boolean(params.dedupeByQueryPerDay) || signalType === "daily") &&

@@ -39,6 +39,7 @@ export type {
   MemoryProviderFlushPlanResolver,
 } from "../plugins/memory-state.js";
 export {
+  isMemoryProvenanceOffForWorkspace,
   listMemoryArtifactProvenance,
   normalizeMemoryArtifactRelativePath,
   readMemoryArtifactProvenance,
