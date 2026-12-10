@@ -439,7 +439,11 @@ async function startProof(execution?: AccountExecution) {
     messageChannel: "webchat",
   });
   seedMcpOAuthStoreForTest(shared.storeKey, {
-    tokens: { access_token: "token-shared-account", token_type: "Bearer" },
+    tokens: {
+      access_token: "token-shared-account",
+      token_type: "Bearer",
+      issuer: new URL(accounts.url).origin,
+    },
   });
   return { accounts, model, tempHome, workspaceDir, shared };
 }
@@ -747,7 +751,13 @@ it.each(["direct", "dispatch_action", "code-mode", "direct-no-search"] as const)
           requesterSenderId: profile.id,
           messageChannel: "webchat",
         }).storeKey,
-        { tokens: { access_token: `token-${person}-account`, token_type: "Bearer" } },
+        {
+          tokens: {
+            access_token: `token-${person}-account`,
+            token_type: "Bearer",
+            issuer: new URL(accounts.url).origin,
+          },
+        },
       );
     }
     const clientOptions = {
