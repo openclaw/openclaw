@@ -195,6 +195,37 @@ describe("runtime auth profile snapshots", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
+  it("does not invalidate an empty catalog when local ownership lists are first recorded", () => {
+    const empty = { version: 1, profiles: {} };
+    setSnapshot(empty, agentDir);
+    const revision = getCatalogRevision(agentDir);
+    const listener = vi.fn();
+    track(onStoreMutation(listener));
+
+    const resolved = { ...empty, runtimeLocalProfileIds: [], runtimeLocalOrderProviderIds: [] };
+    replaceSnapshots([{ agentDir, store: resolved }]);
+    expect(getSnapshot(agentDir)).toEqual(resolved);
+    expect(listener).not.toHaveBeenCalled();
+    expect(getCatalogRevision(agentDir)).toBe(revision);
+
+    clearSnapshot(agentDir);
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it.each(["runtimeLocalProfileIds", "runtimeLocalOrderProviderIds"] as const)(
+    "invalidates a populated catalog on first explicit empty %s",
+    (field) => {
+      const store = createStore("metadata");
+      setSnapshot(store, agentDir);
+      const listener = vi.fn();
+      track(onStoreMutation(listener));
+      const inherited = { ...store, [field]: [] };
+      replaceSnapshots([{ agentDir, store: inherited }]);
+      expect(listener).toHaveBeenCalledOnce();
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({ availabilityOnly: false }));
+    },
+  );
+
   it.each(["set", "replace"] as const)(
     "classifies %s availability separately from catalog identity",
     (operation) => {

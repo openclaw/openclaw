@@ -352,6 +352,10 @@ export function runtimeAuthSharedOwnerRebound(
     : !isDeepStrictEqual(previous, next);
 }
 
+function catalogLocalIds(ids: string[] | undefined, rows: object | undefined) {
+  return ids?.length === 0 && Object.keys(rows ?? {}).length === 0 ? undefined : ids;
+}
+
 /** Model metadata follows credentials and availability, never rotation bookkeeping. */
 export function runtimeAuthMetadataState(
   store: RuntimeAuthProfileStore,
@@ -369,8 +373,8 @@ export function runtimeAuthMetadataState(
     runtimeExternalProfileIds: externalProfileIds,
     runtimeExternalProfileIdsAuthoritative:
       externalProfileIds && store.runtimeExternalProfileIdsAuthoritative,
-    runtimeLocalProfileIds: store.runtimeLocalProfileIds,
-    runtimeLocalOrderProviderIds: store.runtimeLocalOrderProviderIds,
+    runtimeLocalProfileIds: catalogLocalIds(store.runtimeLocalProfileIds, store.profiles),
+    runtimeLocalOrderProviderIds: catalogLocalIds(store.runtimeLocalOrderProviderIds, store.order),
     availability: includeAvailability
       ? Object.fromEntries(
           Object.entries(store.usageStats ?? {}).flatMap(([profileId, stats]) => {
