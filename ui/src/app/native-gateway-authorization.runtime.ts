@@ -8,7 +8,7 @@ import {
 } from "@openclaw/gateway-protocol/client-info";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../i18n/index.ts";
-import { registerLocalErrorsEnglish } from "../i18n/locales/en-local-errors.ts";
+import { registerNativeGatewayEnglish } from "../i18n/locales/en-native-gateway.ts";
 import { formatConnectionError, formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { generateUUID } from "../lib/uuid.ts";
@@ -19,7 +19,7 @@ import {
   type NativeGatewayConnectAuth,
 } from "./native-gateway-auth-contract.ts";
 
-registerLocalErrorsEnglish();
+registerNativeGatewayEnglish();
 
 // Transient refusals recover within the normal backoff. A document the app keeps
 // refusing still retries, but no longer every 15 seconds for hours. The count belongs

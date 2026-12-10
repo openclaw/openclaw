@@ -323,7 +323,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "unavailable",
         installed: false,
         unavailable: true,
-        status: "Unavailable",
+        status: "Not available to install",
         action: "Details",
       },
       {
@@ -1124,7 +1124,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
           await surface.getByRole("button", { name: "Retry", exact: true }).waitFor();
           await expect
             .poll(() => surface.locator(".chat-clawhub-card__status").textContent())
-            .toBe("Connection expired");
+            .toBe("Sign-in session ended");
           await capture("connection-expired");
         } else {
           await page.evaluate(

@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/ai",
-  "version": "2026.12.5",
+  "version": "2026.12.7",
   "description": "Reusable model provider adapters and streaming runtime from OpenClaw",
   "keywords": [
     "ai",

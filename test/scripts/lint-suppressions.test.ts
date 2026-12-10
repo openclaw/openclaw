@@ -436,6 +436,7 @@ describe("production lint suppressions", () => {
         "src/secrets/egress-proxy/proxy-server.ts|no-control-regex|1",
         "src/secrets/egress-proxy/proxy-server.ts|no-warning-comments|1",
         "src/secrets/private-plan-file.ts|preserve-caught-error|1",
+        "src/secrets/resolve.ts|preserve-caught-error|1",
         "src/sessions/session-lifecycle-identity.ts|unicorn/no-array-sort|1",
         // Synchronous acquisition failures reject with the acquiring owner's original value.
         "src/shared/store-writer-acquisitions.ts|typescript/prefer-promise-reject-errors|1",
@@ -449,6 +450,7 @@ describe("production lint suppressions", () => {
         "src/state/openclaw-agent-canonical-validation-receipt.test-support.ts|typescript/unbound-method|1",
         // Node worker BroadcastChannel.postMessage accepts only a message, not a browser targetOrigin.
         "src/state/openclaw-agent-worker-store.test-support.ts|unicorn/require-post-message-target-origin|1",
+        "src/state/openclaw-state-lease.retention.test-support.ts|no-useless-assignment|1",
         // Exact JSON byte accounting must detect every escaped C0 control character.
         "src/state/openclaw-state-read-request.ts|no-control-regex|1",
         "src/status/status-plugin-health.ts|unicorn/no-array-sort|6",

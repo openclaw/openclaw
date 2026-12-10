@@ -11,9 +11,11 @@ const enPluginManagement = {
       "This plugin action is currently unavailable. Reopen the session menu.",
     actionUnavailableView:
       "This plugin action is currently unavailable. Try again from the current view.",
-    activationTimedOut: "Plugin UI initialization timed out. Check the plugin and reload its UI.",
-    settingsTimedOut: "Settings presentation timed out.",
-    settingsLoadFailed: "Settings presentation could not load.",
+    activationTimedOut:
+      "The plugin’s interface took too long to load. Check the plugin and select Retry.",
+    settingsTimedOut:
+      "This part of the plugin took too long to load. Reload the page to try again.",
+    settingsLoadFailed: "Couldn’t show this part of the plugin. Reload the page to try again.",
     sessionRecentMessages: "Recent messages",
     sessionHistoryUnavailable: "Couldn’t load session history. Try again.",
     sessionHistoryEmpty: "No recent messages yet.",
@@ -46,15 +48,15 @@ const enPluginManagement = {
       installing: "Installing",
       installFailed: "Installation failed",
       connectionCancelled: "Connection canceled",
-      connectionExpired: "Connection expired",
-      connectionFailed: "Connection failed",
+      connectionExpired: "Sign-in session ended",
+      connectionFailed: "Couldn’t finish sign-in",
       reopenAuthorization: "Reopen authorization",
       statusUnavailable: "Status unavailable",
       connecting: "Waiting for authorization",
       connected: "Signed in",
       disabled: "Disabled",
       permissionRequired: "Permission required",
-      unavailable: "Unavailable",
+      unavailable: "Not available to install",
     },
   },
   custodian: {
@@ -408,7 +410,8 @@ const enPluginManagement = {
       configureCredential: "Configure {name}",
       connect: "Sign in",
       requestFailed: "Sign-in did not finish. Try signing in again.",
-      sessionExpired: "This sign-in session expired. Try signing in again.",
+      sessionExpired:
+        "This sign-in session is no longer available. Check the plugin’s connection status before signing in again.",
     },
     schemaUnavailable:
       "OpenClaw can’t show advanced plugin settings because it doesn’t know which fields to display.",

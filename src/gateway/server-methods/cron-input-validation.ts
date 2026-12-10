@@ -45,6 +45,7 @@ import {
   resolveCronDeliverySessionKey,
   resolveCronSessionTargetSessionKey,
 } from "../../cron/session-target.js";
+import { hasCanonicalCronDeliveryMode } from "../../cron/store/delivery-codec.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
@@ -178,7 +179,9 @@ export async function assertValidCronUpdatePatch(params: {
     clearRetargetedCronDeliveryAccount(
       nextJob.delivery,
       params.patch.delivery,
-      resolveCronDeliveryPlan(params.currentJob),
+      hasCanonicalCronDeliveryMode(params.currentJob.delivery)
+        ? resolveCronDeliveryPlan(params.currentJob)
+        : null,
       resolveCronDeliveryPlan(nextJob),
     );
     const failureDestination = nextJob.delivery?.failureDestination;

@@ -460,6 +460,10 @@ describe("memory_search real manager", () => {
         },
       });
       expect(result.details).toHaveProperty("results.length", audience === "private" ? 2 : 1);
+      const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+      const payload = JSON.parse(text);
+      expect(payload).not.toHaveProperty("debug");
+      expect(payload).toHaveProperty("results.length", audience === "private" ? 2 : 1);
       expect(provider).toMatchObject({ embedQueryCalls: 1, embeddedQueryTexts: ["alpha"] });
     },
   );

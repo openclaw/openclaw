@@ -61,6 +61,22 @@ function reportTargetPortCollision(server: Server, targetPort: number): void {
 }
 
 describe("gateway portal service", () => {
+  it("refuses Gateway-owned local listeners, including listeners started after a portal", async () => {
+    const { service, httpServers } = makeService();
+    const portal = await service.open({ targetPort: target.port });
+    expect(await requestText(portal.url)).toMatchObject({ status: 200, body: "target" });
+    httpServers.push(target.server);
+    try {
+      await expect(service.open({ targetPort: target.port })).rejects.toThrow(
+        "Portal target cannot be a Gateway-owned listener",
+      );
+      expect(await requestText(portal.url)).toMatchObject({ status: 404 });
+      expect(service.list()).toEqual([]);
+    } finally {
+      httpServers.splice(httpServers.indexOf(target.server), 1);
+    }
+  });
+
   it("keeps a scoped stream after request completion and retires it with its resource owner", async () => {
     target.handler = (_req, res) => {
       res.writeHead(200, { "Content-Type": "text/event-stream" });

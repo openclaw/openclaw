@@ -144,6 +144,7 @@ export type ConfigWriteCoordinator = {
   waitForPendingWrites: () => Promise<void>;
   flushFormChanges: (reportFailure?: ConfigFieldFailureReporter) => Promise<boolean>;
   save: (options?: { canDispatch?: () => boolean }) => Promise<boolean>;
+  readonly retryBlockedByGateway: boolean;
   retry: () => Promise<boolean>;
   apply: () => Promise<boolean>;
   stageDefaultAgent: (agentId: string) => boolean;

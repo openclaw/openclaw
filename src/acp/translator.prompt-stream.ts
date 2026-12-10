@@ -734,7 +734,6 @@ export class AcpTranslatorPromptStream {
                 starts.delete(id);
                 if (
                   recoverUnseenTools &&
-                  message.role === "assistant" &&
                   typeof block.name === "string" &&
                   !pending.seenToolCallIds?.has(id)
                 ) {

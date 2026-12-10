@@ -613,7 +613,7 @@ it("keeps a pending dictation send bound to the action that started it", async (
   });
   vi.spyOn(controller, "active", "get").mockReturnValue(true);
   const finish = createDeferred<boolean>();
-  vi.spyOn(controller, "finishActive").mockReturnValue(finish.promise);
+  vi.spyOn(controller, "finishForSend").mockReturnValue(finish.promise);
   const firstSend = vi.fn();
   const laterSend = vi.fn();
   const view = mountComponent(ComposerDictationSendAction, {
@@ -627,6 +627,27 @@ it("keeps a pending dictation send bound to the action that started it", async (
   await Promise.resolve();
   expect(firstSend).toHaveBeenCalledOnce();
   expect(laterSend).not.toHaveBeenCalled();
+});
+
+it("keeps Enter from sending the replaced prompt while a recalled prompt loads", async () => {
+  const recall = createDeferred<boolean>();
+  const onSend = vi.fn();
+  const { view, input, enter } = mountOwnedComposer({
+    onSend,
+    onHistoryKeydown: () => recall.promise,
+  });
+  input("Previous short prompt");
+  const textarea = view.textarea();
+  textarea.setSelectionRange(0, 0);
+  textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+  );
+  enter();
+  expect(onSend).not.toHaveBeenCalled();
+  recall.resolve(true);
+  await recall.promise;
+  enter();
+  expect(onSend).toHaveBeenCalledOnce();
 });
 
 it("recalls each multiline prompt once per round and restores the unsent draft", () => {

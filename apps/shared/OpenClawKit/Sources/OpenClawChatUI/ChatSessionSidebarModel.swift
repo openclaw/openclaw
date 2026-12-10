@@ -483,10 +483,11 @@ public enum ChatSessionSidebarModel {
         }
         var session = scopedSessions[index]
         let candidate = OpenClawChatSessionObserverDigest(digest)
-        let activeRunIds = self.normalizedActiveRunIds(session.activeRunIds)
         guard self.isRunning(session),
               let runId = ChatPayloadDecoding.trimmedNonEmptyString(candidate.runId),
-              activeRunIds.contains(runId)
+              session.activeRunIds?.contains(where: {
+                  ChatPayloadDecoding.trimmedNonEmptyString($0) == runId
+              }) == true
         else { return scopedSessions }
 
         if let previous = session.observerDigest,

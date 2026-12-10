@@ -301,22 +301,25 @@ describe("openai image generation provider", () => {
     });
   });
 
-  it("uses a model-specific QA image endpoint without changing the text provider route", async () => {
+  it.each([false, true])("uses model image routing and headers for edit=%s", async (edit) => {
     vi.stubEnv("OPENCLAW_QA_ALLOW_LOCAL_IMAGE_PROVIDER", "1");
 
-    await generateOpenAIImage("Draw a QA lighthouse", {
+    const result = await generateOpenAIImage("Draw a QA lighthouse", {
       model: "gpt-image-1",
+      inputImages: edit ? [{ buffer: Buffer.from("input"), mimeType: "image/png" }] : undefined,
       cfg: {
         models: {
           providers: {
             openai: {
               baseUrl: "https://api.openai.com/v1",
+              headers: { "X-Provider-Control": "kept", "X-Route": "provider" },
               models: [
                 {
                   id: "gpt-image-1",
                   name: "gpt-image-1",
                   api: "openai-responses",
                   baseUrl: "http://127.0.0.1:44080/v1",
+                  headers: { "X-Image-Tenant": "tenant-a", "x-route": "model" },
                   reasoning: false,
                   input: ["text"],
                   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -331,8 +334,13 @@ describe("openai image generation provider", () => {
     });
 
     expect(httpConfigCall().baseUrl).toBe("http://127.0.0.1:44080/v1");
-    expect(jsonRequestCall().url).toBe("http://127.0.0.1:44080/v1/images/generations");
-    expect(jsonRequestCall().allowPrivateNetwork).toBe(true);
+    const request = edit ? multipartRequestCall() : jsonRequestCall();
+    expect(request.url).toBe(`http://127.0.0.1:44080/v1/images/${edit ? "edits" : "generations"}`);
+    expect(request.allowPrivateNetwork).toBe(true);
+    expect(request.headers?.get("X-Image-Tenant")).toBe("tenant-a");
+    expect(request.headers?.get("X-Provider-Control")).toBe("kept");
+    expect(request.headers?.get("X-Route")).toBe("model");
+    expect(result.images[0]?.buffer).toEqual(Buffer.from("png-bytes"));
   });
 
   it("serializes a direct JPEG generation request and decodes its image", async () => {

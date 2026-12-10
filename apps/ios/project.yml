@@ -476,6 +476,8 @@ targets:
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatSessionsCodingTests.swift
         group: Tests
+      - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatViewModelReactionsTests.swift
+        group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatThemeTests.swift
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ToolResultIngestionTransport.swift
@@ -537,6 +539,10 @@ targets:
       - path: ShareExtension/ShareContentExtractor.swift
         group: ShareExtension
       - path: ShareExtension/ShareComposeState.swift
+        group: ShareExtension
+      - path: ShareExtension/ShareComposeView.swift
+        group: ShareExtension
+      - path: ShareExtension/ShareType.swift
         group: ShareExtension
       - path: ShareExtension/ShareDestination.swift
         group: ShareExtension

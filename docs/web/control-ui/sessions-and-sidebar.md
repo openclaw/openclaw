@@ -117,7 +117,8 @@ Drag a row above or below another pin to change that order. Personal pinning,
 reordering, and rail shortcuts do not require shared-group write access.
 To add an icon to the rail, drag the session onto the rail explicitly. Sidebar
 pins and rail shortcuts are independent: removing one leaves the other intact.
-Archived pins leave Pinned until restored.
+Archived pins leave Pinned until restored. On the **Sessions** page, select the
+**Pinned** heading to collapse or reopen the list without changing your pins.
 
 A person shortcut opens that person's accessible work. Going offline does not
 remove a saved shortcut. A pin does not grant access: destinations still apply
@@ -484,6 +485,13 @@ also shows a dot when Status differs from Active. **Reset** appears at the right
 whenever any visible Filters or Display setting differs from its default. It restores
 all visible panel settings: Active status, automation and system sessions off,
 Custom groups, Last updated sort, When filtering for empty groups, and message previews off.
+When **Group by** is set to **Project**, turn on **Nest custom groups** under
+**Display** to show collapsible custom group headings inside each project. A
+custom group can appear in several projects; each heading shows only that
+project’s chats. Chats without a custom group stay directly under their project.
+This browser remembers the choice (off by default). It does not move chats or
+change the standalone **Custom groups** view.
+
 Last updated is also the initial sort when no valid saved choice exists; an explicit
 saved Created, Last updated, or Owners sort is preserved.
 Reset preserves the owner choice in the title. Display choices never add a filter dot. Tab moves between rows; Left and Right choose within a segmented
@@ -614,6 +622,10 @@ With **Group by → None**, scrolling to the end of the flat list reveals more o
 the sessions already loaded. **Collapse** returns to the first page without
 revealing more rows. Scroll to the end again or select **Show more** to continue.
 
+In a grouped sidebar, **Show more** in a group reveals conversations that are
+already loaded in that group. **Load more sessions** at the end of the sidebar
+fetches older conversations for the entire filtered list.
+
 A saved session shortcut whose title has not loaded is labeled **Open session**. Selecting it looks up that session on demand. A missing session shows **Session not found**; a failed lookup asks you to try again.
 
 The active session list applies Gateway lifecycle row snapshots to existing members without reloading the whole list. Membership changes, missing or incomplete row snapshots, and Gateway-owned filters still require an authoritative list read. Automatic roster refreshes collect events in a randomized four-to-five-second window that later events cannot postpone, spreading reads across browsers. After an automatic refresh completes, the next waits three times its duration, bounded between five and 15 seconds. Explicit refreshes, filter or agent changes, reconnects, and foreground replacements bypass that delay.
@@ -703,6 +715,8 @@ Deleting a nested session keeps the remaining child list usable while the reques
 is pending. A session hidden by pending deletion does not make an otherwise complete
 child list incomplete. If the Gateway cannot return a complete child list after
 bounded retries, the sidebar still shows the list error and offers **Retry**.
+
+On the Sessions page, a row shows the person who created the session, with the agent in a smaller badge. If no creator is recorded, the row uses the human owner when available. Without an identified person, it shows just the agent.
 
 On the Sessions page, checkbox selections survive paging through the loaded list.
 When the list refreshes, sessions that have disappeared, left the current filter,

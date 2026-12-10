@@ -373,6 +373,25 @@ async function compileVitestWorkerArtifacts(
         },
       },
       {
+        name: "openclaw:fs-safe-fixture-state",
+        resolveId: {
+          filter: { id: /^\.\/(?:native-config|test-hooks)\.js$/u },
+          handler(id, importer) {
+            if (!importer) {
+              return null;
+            }
+            const dependency = path.resolve(path.dirname(importer), id);
+            if (
+              path.dirname(dependency) !== path.dirname(require.resolve("@openclaw/fs-safe/config"))
+            ) {
+              return null;
+            }
+            recordInput(dependency);
+            return { id: pathToFileURL(dependency).href, external: "absolute" };
+          },
+        },
+      },
+      {
         name: "openclaw:quickjs-package-boundary",
         resolveId(id, importer) {
           if (

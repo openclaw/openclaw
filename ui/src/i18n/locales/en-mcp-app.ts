@@ -29,7 +29,7 @@ const enMcpApp = {
     imageContent: "Image",
     resourceContent: "Resource",
     openWith: "Open with app",
-    invalidLink: "This app link is invalid or the app is unavailable.",
+    invalidLink: "OpenClaw couldn’t open an app from this link.",
     retry: "Try again",
     relaunch: "Relaunch",
     sessionEnded: "This app’s session ended. Relaunch to use it.",
@@ -41,7 +41,7 @@ const enMcpApp = {
     openFile: "Open",
     unavailable: "This app couldn’t load. Try again. {error}",
     errors: {
-      sessionUnavailable: "Couldn’t open this app’s session. Try again.",
+      sessionUnavailable: "OpenClaw couldn’t get a session ready for this app.",
       gatewayUnavailable: "Couldn’t connect this app. Reconnect and try again.",
       mountUnavailable: "There was no place to display this app.",
       sandboxTimedOut: "This app took too long to load. Try again.",

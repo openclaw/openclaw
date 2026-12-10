@@ -30,6 +30,7 @@ async function withLockedHeader<T>(
   const released = path.join(directory, "lock-released");
   const trace = path.join(directory, "native-reads.jsonl");
   const observer = path.join(directory, "observe-native-read.cjs");
+  await fs.writeFile(trace, "");
   // Observe genuine OS errors, without injecting errno or changing read results.
   // Only transient scheduling is controlled: unlock after the first denied read,
   // before rethrowing that same native exception into the production retry owner.
@@ -133,6 +134,7 @@ try {
     const reads: NativeRead[] = (await fs.readFile(trace, "utf8"))
       .trim()
       .split("\n")
+      .filter(Boolean)
       .map((line) => JSON.parse(line));
     return { value, reads };
   } finally {
@@ -212,6 +214,32 @@ describe.runIf(process.platform === "win32")(
       signal,
     }) => {
       await exerciseNativeLock("transient", signal);
+    }, 120_000);
+
+    it("skips the managed Codex maintenance lock without probing its header", async ({
+      signal,
+    }) => {
+      await withOpenClawTestState({ layout: "state-only", scenario: "minimal" }, async (state) => {
+        await state.writeConfig({ plugins: { entries: { codex: { enabled: true } } } });
+        const codexHome = path.join(state.agentDir(), "codex-home");
+        const candidate = path.join(codexHome, ".sqlite-maintenance.lock");
+        const output = state.path("backups");
+        await fs.mkdir(codexHome, { recursive: true });
+        await fs.mkdir(output);
+        await fs.writeFile(candidate, "native backup lock fixture bytes");
+        const { value, reads } = await withLockedHeader(
+          state.root,
+          candidate,
+          "persistent",
+          signal,
+          () => createBackupArchive({ output, includeWorkspace: false }),
+        );
+        expect(reads).toEqual([]);
+        expect(value.skipped).toContainEqual(
+          expect.objectContaining({ sourcePath: candidate, reason: "regenerable" }),
+        );
+        await verifyBackupArchive(value.archivePath);
+      });
     }, 120_000);
 
     it("refuses a persistent native lock without publishing or changing source bytes", async ({
