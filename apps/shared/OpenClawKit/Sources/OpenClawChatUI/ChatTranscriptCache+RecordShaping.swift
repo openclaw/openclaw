@@ -11,10 +11,10 @@ extension OpenClawChatSQLiteTranscriptCache {
     }
 
     static func cacheableMessage(_ message: OpenClawChatMessage) -> OpenClawChatMessage {
-        var cached = message
+        var cached = message.retiringPrivateCommandDisplay
         cached.activity = nil
         cached.details = self.cacheableDetails(message.details)
-        cached.content = message.content.map { item in
+        cached.content = cached.content.map { item in
             var cached = item
             cached.thinkingSignature = nil
             cached.playback = nil

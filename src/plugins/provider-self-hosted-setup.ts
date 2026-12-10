@@ -14,6 +14,7 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
@@ -66,10 +67,32 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
 ): { config: OpenClawConfig; modelRef: string; profileId: string } {
   const provider = resolveMergedModelProviderConfig(params.cfg, params.providerId);
   const model = findConfiguredProviderModel(provider, params.providerId, params.modelId);
-  const savedReasoning =
-    normalizeBaseUrl(model?.baseUrl, provider?.baseUrl) === params.baseUrl
-      ? model?.reasoning
-      : undefined;
+  // Settings belong to the endpoint for which they were authored.
+  const savedProvider =
+    normalizeBaseUrl(provider?.baseUrl) === params.baseUrl ? provider : undefined;
+  const savedModel =
+    normalizeBaseUrl(model?.baseUrl, provider?.baseUrl) === params.baseUrl ? model : undefined;
+  const contextWindow =
+    params.contextWindow ?? savedModel?.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
+  const configuredModel: ModelDefinitionConfig = {
+    ...savedModel,
+    id: params.modelId,
+    name: savedModel?.name ?? params.modelId,
+    reasoning:
+      params.reasoning ?? savedModel?.reasoning ?? isSelfHostedReasoningModelId(params.modelId),
+    input: params.input ?? savedModel?.input ?? ["text"],
+    cost: savedModel?.cost ?? SELF_HOSTED_DEFAULT_COST,
+    contextWindow,
+    maxTokens:
+      params.maxTokens ?? savedModel?.maxTokens ?? resolveDefaultModelMaxTokens(contextWindow),
+  };
+  const models = [...(savedProvider?.models ?? [])];
+  const modelIndex = models.findIndex((entry) => entry.id === model?.id);
+  if (modelIndex === -1) {
+    models.push(configuredModel);
+  } else {
+    models[modelIndex] = configuredModel;
+  }
   const modelRef = `${params.providerId}/${params.modelId}`;
   const profileId = `${params.providerId}:default`;
   return {
@@ -81,27 +104,11 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
         providers: {
           ...params.cfg.models?.providers,
           [params.providerId]: {
+            ...savedProvider,
             baseUrl: params.baseUrl,
             api: "openai-completions",
             apiKey: params.providerApiKey,
-            models: [
-              {
-                id: params.modelId,
-                name: params.modelId,
-                reasoning:
-                  params.reasoning ??
-                  savedReasoning ??
-                  isSelfHostedReasoningModelId(params.modelId),
-                input: params.input ?? ["text"],
-                cost: SELF_HOSTED_DEFAULT_COST,
-                contextWindow: params.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
-                maxTokens:
-                  params.maxTokens ??
-                  resolveDefaultModelMaxTokens(
-                    params.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
-                  ),
-              },
-            ],
+            models,
           },
         },
       },

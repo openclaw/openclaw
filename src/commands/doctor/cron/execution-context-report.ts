@@ -95,7 +95,7 @@ export function classifyScheduledJob(
   }
   const { principal, authority } = result.facts;
   if (principal.kind === "unbound-parent") {
-    report.unbound.push({ job: ref, parentSessionKey: principal.parentSessionKey });
+    report.unbound.push({ job: ref, parentSessionKey: principal.parent.sessionKey });
   }
   const lost = compareScheduledDecisions(job, facts, result).changes.filter(
     (change) => change.label === "loss",

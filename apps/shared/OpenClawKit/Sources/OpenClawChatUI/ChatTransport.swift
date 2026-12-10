@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
@@ -318,6 +319,39 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         _ agentID: String?,
         _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
+    public typealias PrepareVideo = @Sendable (
+        OpenClawChatOutboxAttachment,
+        Int,
+        OpenClawChatOutboxCommand) async throws -> String
+    private let prepareVideo: PrepareVideo?
+    private let inlineLimit: Int?
+
+    public func attachments(for command: OpenClawChatOutboxCommand) async throws -> [OpenClawChatAttachmentPayload] {
+        // A queued command can outlive a Gateway downgrade or a move to a WebSocket-only route.
+        if let inlineLimit {
+            var remaining = inlineLimit
+            for file in command.attachments where self.prepareVideo == nil || !file.mimeType.hasPrefix("video/") {
+                guard file.data.count <= remaining else { throw URLError(.dataLengthExceedsMaximum) }
+                remaining -= file.data.count
+            }
+        }
+        var result: [OpenClawChatAttachmentPayload] = []
+        for (index, attachment) in command.attachments.enumerated() {
+            let uploadID: String? = if attachment.mimeType.hasPrefix("video/"), let prepareVideo {
+                try await prepareVideo(attachment, index, command)
+            } else {
+                nil
+            }
+            result.append(.init(
+                type: attachment.type,
+                mimeType: attachment.mimeType,
+                fileName: attachment.fileName,
+                content: uploadID == nil ? attachment.data.base64EncodedString() : "",
+                videoUploadID: uploadID))
+        }
+        return result
+    }
+
     private let sendTargetedMessageImpl: SendTargetedMessage
     private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     public let sessionRoutingContract: String?
@@ -329,10 +363,14 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
         sessionRoutingContract: String? = nil,
         supportsSessionSettingsCAS: Bool = false,
-        supportsInputCustody: Bool = false)
+        supportsInputCustody: Bool = false,
+        inlineLimit: Int? = nil,
+        prepareVideo: PrepareVideo? = nil)
     {
         self.sendTargetedMessageImpl = sendTargetedMessage
         self.requestTargetedHistoryImpl = requestHistoryWithReceipts
+        self.inlineLimit = inlineLimit
+        self.prepareVideo = prepareVideo
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
         self.supportsInputCustody = supportsInputCustody
@@ -793,10 +831,12 @@ public enum OpenClawChatMediaKind: String, Sendable {
 public struct OpenClawChatMediaData: Sendable {
     public let data: Data
     public let mimeType: String
+    public let etag: String?
 
-    public init(data: Data, mimeType: String) {
+    public init(data: Data, mimeType: String, etag: String? = nil) {
         self.data = data
         self.mimeType = mimeType
+        self.etag = etag
     }
 }
 
@@ -835,6 +875,8 @@ public struct OpenClawChatSwarmRouteLease: Sendable {
         self.listChildSessions = listChildSessions
     }
 }
+
+public typealias OpenClawChatOpeningPage = @Sendable () async -> OpenClawChatHistoryPayload?
 
 public protocol OpenClawChatTransport: Sendable {
     /// A fixed agent fallback sharing the same Gateway connection and route guards.
@@ -996,10 +1038,11 @@ public protocol OpenClawChatTransport: Sendable {
     func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData?
 
     func loadSourceContext() async -> OpenClawChatSourceContext?
-    func loadSourceFavicon(host: String) async -> Data?
+    func loadSourceFavicon(host: String) async -> CGImage?
 
     func releaseActiveSessionSubscription() async
     func setActiveSessionKey(_ sessionKey: String) async throws
+    func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage?
     func resetSession(sessionKey: String) async throws
     func compactSession(sessionKey: String) async throws
 }
@@ -1027,7 +1070,7 @@ extension OpenClawChatTransport {
         nil
     }
 
-    public func loadSourceFavicon(host _: String) async -> Data? {
+    public func loadSourceFavicon(host _: String) async -> CGImage? {
         nil
     }
 
@@ -1256,6 +1299,11 @@ extension OpenClawChatTransport {
             label: label,
             parentSessionKey: parentSessionKey,
             worktree: worktree)
+    }
+
+    public func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
+        try await self.setActiveSessionKey(sessionKey)
+        return nil
     }
 
     public func setActiveSessionKey(_: String) async throws {}

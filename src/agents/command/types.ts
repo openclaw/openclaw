@@ -47,6 +47,9 @@ export type AgentRunContext = {
   currentThreadTs?: string;
   currentInboundAudio?: boolean;
   senderId?: string | null;
+  senderName?: string | null;
+  senderUsername?: string | null;
+  senderE164?: string | null;
   /** Server-verified identity used only by personal MCP. */
   mcpRequesterProfileId?: string;
   replyToMode?: "off" | "first" | "all" | "batched";
@@ -158,6 +161,7 @@ export type AgentCommandOpts = {
   operatorAuthority?: import("../admitted-run-context.js").AdmittedRunOperatorAuthority;
   /** Host-captured requester identity for policy resolution across internal continuations. */
   requesterOrigin?: RequesterOrigin;
+  runtimePolicySessionKey?: string;
   lane?: string;
   swarmExecutionLane?: CommandLaneConfiguration;
   runId?: string;
@@ -224,6 +228,8 @@ export type AgentCommandOpts = {
   /** Gateway-owned exact operational instance shared with its abort controller. */
   operationalRunInstance?: import("../admitted-run-context.js").OperationalRunInstanceRef;
   skillLibraryAuthoring?: import("../../skills/library/authoring.js").SkillLibraryAuthoringCapability;
+  /** Host-issued message action authority bound to this agent, run, and session. */
+  messageActionTurnCapability?: string;
   /** Gateway-minted exact-run capability for late Codex creator-authority capture. */
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;
   /** Private exact-instance binding hook invoked after delegated authority admission. */
@@ -282,11 +288,13 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   assertTurnAdmissionCurrent: undefined,
   operatorAuthority: undefined,
   requesterOrigin: undefined,
+  runtimePolicySessionKey: undefined,
   privateCompletion: undefined,
   extraSystemPromptTurnContext: undefined,
   replyExpectation: undefined,
   skillLibraryAuthoring: undefined,
   cronCreatorAuthorityCapability: undefined,
+  messageActionTurnCapability: undefined,
   onAdmittedRunContext: undefined,
   onPostAdmittedRunContext: undefined,
   beforeTerminalDelivery: undefined,

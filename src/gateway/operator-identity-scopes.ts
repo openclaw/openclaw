@@ -1,5 +1,14 @@
 import type { OperatorScope } from "./operator-scopes.js";
 
+export function matchesVerifiedIdentity(identity: string, verifiedIdentity: string): boolean {
+  return (
+    identity === verifiedIdentity ||
+    (identity.includes("@") &&
+      verifiedIdentity.includes("@") &&
+      identity.toLowerCase() === verifiedIdentity.toLowerCase())
+  );
+}
+
 /** Shared lookup for verified login grants; role policy still caps the result. */
 export function resolveIdentityOperatorScopes(
   verifiedIdentity: string,
@@ -9,10 +18,9 @@ export function resolveIdentityOperatorScopes(
   if (exact !== undefined || !verifiedIdentity.includes("@")) {
     return exact ?? [];
   }
-  const normalizedIdentity = verifiedIdentity.toLowerCase();
   return (
-    Object.entries(identityScopes ?? {}).find(
-      ([identity]) => identity.includes("@") && identity.toLowerCase() === normalizedIdentity,
+    Object.entries(identityScopes ?? {}).find(([identity]) =>
+      matchesVerifiedIdentity(identity, verifiedIdentity),
     )?.[1] ?? []
   );
 }

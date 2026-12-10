@@ -4,7 +4,7 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "../../packages/ai/src/utils/system
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildAgentRuntimePlan } from "./runtime-plan/build.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
-import { resolveAgentToolSurfacePlan } from "./tool-surface-plan.js";
+import { resolveAgentToolSurfacePlan } from "./tool-surface-model-plan.js";
 import { prepareUtilityCompletionForAgent } from "./utility-completion.js";
 
 // SHA-256 of the complete UTF-8 provider blocks at the frozen baseline. The

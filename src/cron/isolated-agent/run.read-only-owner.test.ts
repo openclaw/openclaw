@@ -55,15 +55,21 @@ beforeEach(() => {
 
 it.each([
   { target: "isolated", mode: "read-only", expected: "read-only" },
+  { target: "isolated", mode: "read-only", expected: "read-only", retarget: true },
   { target: "current", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "workspace", expected: undefined },
   { target: "isolated", mode: undefined, expected: undefined },
 ] as const)(
   "a $target automation scheduled from a $mode conversation runs with $expected",
-  async ({ target, mode, expected }) => {
+  async (scenario) => {
+    const { target, mode, expected } = scenario;
+    const agentId = "retarget" in scenario ? "worker" : "main";
     const config = await prepareAuthorityConfig({
       tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"] },
     });
+    if (agentId === "worker") {
+      config.agents = { ...config.agents, entries: { ...config.agents?.entries, worker: {} } };
+    }
     replaceSessionEntrySync(
       { sessionKey: SESSION },
       {
@@ -112,17 +118,22 @@ it.each([
     const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
     await execution.start();
     try {
+      if (agentId === "worker") {
+        await execution.update(job.id, { agentId });
+      }
       await execution.run(job.id, "force");
-      expect(execution.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+      const state = execution.getJob(job.id)?.state;
+      expect(state?.lastRunStatus, state?.lastError).toBe("ok");
     } finally {
       execution.stop();
     }
+    expect(seen?.sessionKey).toContain(`agent:${agentId}:cron:`);
     expect(seen?.permissionMode).toBe(expected);
     if (expected === "read-only") {
       // The tool surface the run builds from that mode has no managed mutation tools.
       const tools = createOpenClawCodingTools({
         config,
-        agentId: "main",
+        agentId,
         sessionKey: seen?.sessionKey,
         workspaceDir: stateDir,
         sessionPermissionPolicy: { mode: "read-only", root: stateDir },

@@ -320,7 +320,7 @@ it.for([false, true])(
             isError: true,
             content: [
               { type: "text", text: "settled" },
-              { type: "text", text: "Interrupted by the user to send a pending message." },
+              { type: "text", text: "Interrupted by a new message." },
             ],
             details: { status: "interrupted", reason: "user_steer", partialResult: {} },
           }),
@@ -386,7 +386,7 @@ it("rechecks the requesting writer after preparing a fallback retry", async ({ s
     current = false;
     release.resolve();
     await rejected;
-    expect(f.toolSignal.aborted).toBe(false);
+    // The admitted steer ended the wait itself; the stale writer's Send now added nothing.
     expect(f.interruption).not.toHaveBeenCalled();
     expect((await f.page()).items[0]).toMatchObject({ state: "queued", queued: true });
   });

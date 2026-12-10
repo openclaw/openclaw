@@ -136,7 +136,7 @@ suite.define(() => {
           const unavailable = await recap(keys.unavailable).textContent();
           expect(unavailable).toContain("Couldn’t refresh the recap. Try again.");
           expect(unavailable).not.toContain("Recap unavailable");
-          expect(await recap(keys.initial).locator(".skeleton").count()).toBe(2);
+          await recap(keys.initial).getByText("Updating recap…", { exact: true }).waitFor();
           expect(await gateway.getRequests("chat.history")).toEqual([]);
           await gateway.emitGatewayEvent(
             CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,

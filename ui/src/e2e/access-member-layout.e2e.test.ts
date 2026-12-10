@@ -212,7 +212,7 @@ suite.define(() => {
           expect.stringContaining("guest"),
           expect.stringContaining("Viewer"),
         ]);
-        expect(await options.nth(2).textContent()).toContain("Sandbox required · not set up yet");
+        expect(await options.nth(2).textContent()).toContain("Required sandbox unavailable");
         expect(await options.nth(2).getAttribute("aria-disabled")).toBe("true");
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(page, invite, [options.last()], {
@@ -223,7 +223,7 @@ suite.define(() => {
         await page.keyboard.press("Escape");
         await expect
           .poll(() => invite.textContent())
-          .toContain("Its sandbox isn't installed on this claw yet.");
+          .toContain("The image this role needs to start its sandbox is missing.");
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(page, invite, [invite], {
             animations: "disabled",
@@ -308,6 +308,27 @@ suite.define(() => {
           .click({ trial: true });
         await page.getByText("Request details", { exact: true }).click();
         await expectContained(surface);
+        const nodeInviteLabel = "W".repeat(128);
+        await gateway.setMethodResponse("openclawId.people", {
+          link: {
+            ...link,
+            nodeInvites: [
+              {
+                inviteId: "synthetic-node-invite",
+                label: nodeInviteLabel,
+                status: "open",
+                createdAt: now,
+                expiresAt: now + 600,
+              },
+            ],
+          },
+        });
+        await gateway.emitGatewayEvent("openclawId.people.changed");
+        await surface.getByText(nodeInviteLabel, { exact: true }).waitFor();
+        await expectContained(surface);
+        await surface.getByRole("button", { name: "Review node", exact: true }).click();
+        await page.getByText(/Waiting for this device to join/).waitFor();
+        await page.locator(".ocid-node-dialog").getByRole("button", { name: "Close" }).click();
         await gateway.setOperatorScopes(["operator.read", "operator.write"]);
         await gateway.closeLatest();
         await expect

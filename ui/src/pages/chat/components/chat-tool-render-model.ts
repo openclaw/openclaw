@@ -54,6 +54,7 @@ export type ToolRenderOptions = {
   onPermissionRetry?: (message: string) => void;
   /** Lets a subagent's launch row show its session's state and open it. */
   subagents?: SubagentRowContext;
+  contextGrowth?: ReadonlyMap<string, { tokens: number; shared: boolean }>;
 };
 
 export function toolResultSurfaceProps(

@@ -89,6 +89,8 @@ export type SessionFileState = Pick<
 export type SessionEntryPage = {
   startLine: number;
   lines: string[];
+  /** Memory text at page offsets where it differs from the original ingestion receipt line. */
+  corpusLines?: Record<number, string>;
   /** 1-indexed JSONL source line per exported line. */
   lineMap: number[];
   /** Original transcript entry ID for each line, when present on the record. */
@@ -136,6 +138,8 @@ export type BuildSessionEntryOptions = {
   storePath?: string;
   /** Activity timestamp for transcript sources that do not have filesystem stats. */
   updatedAtMs?: number;
+  /** Preserve released checkpoints and receipt coordinates when scanning for new corpus lines. */
+  forIngestion?: boolean;
   /** Override for tests or specialized callers that need a tighter parse yield cadence. */
   parseYieldEveryLines?: number;
   /** Observe persisted messages before memory indexing drops tool-only content. */

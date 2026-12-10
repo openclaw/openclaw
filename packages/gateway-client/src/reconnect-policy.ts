@@ -14,6 +14,8 @@ const NON_RECOVERABLE_AUTH_ERRORS = new Set<string>([
   ConnectErrorDetailCodes.AUTH_PASSWORD_MISMATCH,
   ConnectErrorDetailCodes.AUTH_RATE_LIMITED,
   ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH,
+  ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE,
+  ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY,
   ConnectErrorDetailCodes.AUTH_SCOPE_MISMATCH,
   ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED,
   ConnectErrorDetailCodes.CONTROL_UI_ORIGIN_NOT_ALLOWED,

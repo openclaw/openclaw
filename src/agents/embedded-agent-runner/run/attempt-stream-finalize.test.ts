@@ -114,13 +114,16 @@ function createFixture(overrides: FixtureOverrides = {}) {
     runAbortController: overrides.runAbortController ?? new AbortController(),
     prepared: {
       sessionRuntime: {
-        agentSession: { activeSession },
+        agentSession: { activeSession, clientToolCallSlots: [] },
         sessionManager,
         state: sessionRuntimeState,
         toolResultPromptProjectionState: {},
         transport: { effectivePromptCacheRetention: undefined },
       },
       toolBase: { nestedToolActivityState: createAttemptNestedToolActivityState() },
+    },
+    lifecycle: {
+      readYieldState: () => ({ yieldDetected: false }),
     },
     sessionLock: {
       withOwnedTranscriptWrite: vi.fn(async (operation) => await operation()),

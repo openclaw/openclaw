@@ -69,8 +69,10 @@ export abstract class ShellPresentation {
     this.currentActiveSessionKey = value;
     this.invalidate();
   }
+  private readonly settingsSearchRevision = createSignal(0, { ownedWrite: true });
   private currentSettingsSearchQuery = "";
   get settingsSearchQuery(): string {
+    this.settingsSearchRevision[0]();
     return this.currentSettingsSearchQuery;
   }
   set settingsSearchQuery(value: string) {
@@ -78,7 +80,9 @@ export abstract class ShellPresentation {
       return;
     }
     this.currentSettingsSearchQuery = value;
-    this.invalidate();
+    if (!this.disposed) {
+      this.settingsSearchRevision[1]((revision) => revision + 1);
+    }
   }
   private currentRouteState: ShellRouteState = {};
   get routeState(): ShellRouteState {

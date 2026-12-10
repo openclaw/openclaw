@@ -28,6 +28,13 @@ the provider’s sign-in and consent, then return to OpenClaw. The page refreshe
 after authorization is saved. **Edit** opens the MCP settings page. Sign-in requires
 an administrator connection.
 
+If you choose **Sign in** on an installed plugin's recommendation card, the card
+waits for the provider's address before opening a tab. If the tab doesn't open,
+choose **Reopen authorization** on the card. Completing sign-in continues the
+request in that same chat. The card shows **Signed in** and
+offers a **Settings** button. Provider sign-in does not authorize a separate app account.
+Canceling, reopening an already signed-in card, or signing in from Settings does not start a chat turn.
+
 For shared OAuth, an owner can also ask the agent to connect in a direct chat, or
 run `openclaw mcp login <name>` while the Gateway runs. After approval, the next
 turn can use the account without restarting the Gateway. See

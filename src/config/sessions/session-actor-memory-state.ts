@@ -16,6 +16,7 @@ import {
   type SessionActorMemorySideEffectsState,
 } from "./session-actor-memory-side-effects-contract.js";
 import type { SessionActorMemoryUsageRollup } from "./session-actor-memory-usage-contract.js";
+import { projectSessionPendingInputCustody } from "./session-pending-input-value.js";
 import type {
   SessionInputCompletion,
   SessionPendingInputRow,
@@ -68,7 +69,7 @@ export function advanceSessionActorMemoryState(state: SessionActorMemoryState): 
   ];
   state.hot.hasBoard = Boolean(state.board?.snapshot.tabs.length);
   state.hot.pendingInputs = [...state.pendingInputs.values()].map(
-    ({ message_json: _message, ...row }) => row,
+    projectSessionPendingInputCustody,
   );
   state.hot.completionKeys = [...state.completions.keys()];
 }
