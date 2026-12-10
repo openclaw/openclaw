@@ -64,7 +64,6 @@ export type AuthenticatedHttpUserProfile = {
   operatorRolePolicy?: GatewayOperatorRoleDefinition;
   operatorAccessAuthority?: GatewayOperatorAccessAuthority | null;
   operatorRoleActor?: GatewayOperatorRoleActor;
-  deviceTokenPerson?: GatewayAuthResult["deviceTokenPerson"];
   personDeviceAccess?: import("./person-device-token.js").PersonDeviceAccess;
   hasCurrentProfileAuthority?: () => boolean;
 };
@@ -231,7 +230,6 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
     return {
       ...profile,
       personProfileId: profile.authenticatedUserProfile.profileId,
-      deviceTokenPerson: person,
     };
   }
   const authenticatedUserId = normalizeOptionalString(params.authResult.user);
