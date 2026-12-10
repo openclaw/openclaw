@@ -17,6 +17,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { appendTranscriptMessage } from "./session-accessor.sqlite-transcript-write.js";
 import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
@@ -87,6 +88,8 @@ const cases = [
   "fence",
   "anchor",
   "no-boundary",
+  "forward-thinking-warm",
+  "forward-thinking-append",
 ] as const;
 it.each(cases)("preserves exact model bytes for %s and bounds eligible navigation", (kind) =>
   withOpenClawTestState({ label: `compacted-model-${kind}` }, async (state) => {
@@ -206,6 +209,18 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   message: { role: "user", content: "Abandoned branch", timestamp: 1 },
                 });
               }
+              if (turn === 77 && kind.startsWith("forward-thinking")) {
+                append({
+                  type: "message",
+                  id: "side-p",
+                  parentId: "forward-p",
+                  appendMode: "side",
+                  timestamp,
+                  message: { role: "assistant", content: "Side note", timestamp: 77 },
+                });
+                message("ordinary-p", { role: "user", content: "Ordinary", timestamp: 77 });
+                parentId = "side-p";
+              }
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
@@ -225,7 +240,8 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             }
             if (kind !== "no-boundary") {
               add("boundary", {
-                type: kind === "reset" ? "reset" : "compaction",
+                type:
+                  kind === "reset" || kind.startsWith("forward-thinking") ? "reset" : "compaction",
                 firstKeptEntryId: kind === "prefix-model" ? "boundary" : "user-78",
                 summary: "Earlier conversation",
                 reason: "new",
@@ -240,6 +256,16 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               });
             }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
+            if (kind.startsWith("forward-thinking")) {
+              append({
+                type: "thinking_level_change",
+                id: "forward-p",
+                parentId: "result-77",
+                appendMode: "side",
+                timestamp,
+                thinkingLevel: "low",
+              });
+            }
           },
         },
       ]);
@@ -267,7 +293,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       kind === "fence" && anchor
         ? { ...anchor, role: "user" as const, logicalTurnId: "synthetic-turn" }
         : undefined;
-    const requests: CompactedContextWorkerInput["requests"] = [false, true].map((omit) => ({
+    const forward = kind.startsWith("forward-thinking");
+    const omits = forward ? [false, false] : [false, true];
+    const requests: CompactedContextWorkerInput["requests"] = omits.map((omit) => ({
       limits: {
         maxBytes: omit ? 24_000 : 100_000,
         maxEvents: 100,
@@ -283,8 +311,23 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           readSessionTranscriptModelContext(scope, request.through, request.limits),
         ),
       );
-    const expected = requests.map(read);
+    const fresh = (extra: number) =>
+      read({ ...requests[0]!, limits: { ...requests[0]!.limits, maxEvents: 1000 + extra } });
+    const cold = forward ? fresh(0) : undefined;
+    const expected = forward ? [cold!, cold!] : requests.map(read);
     const actual = await readWorker({ scope, requests }, async (index) => {
+      if (kind === "forward-thinking-append" && index === 0) {
+        await appendTranscriptMessage(scope, {
+          message: {
+            role: "assistant",
+            provider: "openai",
+            model: "synthetic",
+            content: "Reply",
+            timestamp: 101,
+          },
+        });
+        expected[1] = fresh(1);
+      }
       if (kind === "prefix-rewrite" && index === 0) {
         rewritePrefix = true;
         await seed();
@@ -294,6 +337,18 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     expect(actual.map((result) => result.json)).toEqual(expected);
     if (kind === "compaction" || kind === "prefix-rewrite") {
       expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
+    }
+    if (forward) {
+      for (const reference of expected) {
+        expect(JSON.parse(reference).events.length).toBeLessThan(requests[0]!.limits!.maxEvents!);
+      }
+    }
+    if (kind === "forward-thinking-warm") {
+      expect(actual[1]!.navigationRows).toBe(0);
+    }
+    if (kind === "forward-thinking-append") {
+      expect(actual[1]!.navigationRows).toBeGreaterThan(0);
+      expect(actual[1]!.navigationRows).toBeLessThanOrEqual(2);
     }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);
