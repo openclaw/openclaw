@@ -90,6 +90,10 @@ without an agent-qualified identity are discarded as invalid bookkeeping when
 cleanup reads the tab store. Their tabs stay open: OpenClaw does not guess an
 owner or adopt them into another session. Close those tabs manually if needed.
 
+If cleanup cannot reach a sandbox browser, OpenClaw retries closing its tab.
+After 24 hours without tab activity, an unsuccessful connection ends tracking
+for that tab. The cleanup log records retirement separately from a confirmed close.
+
 Periodic cleanup belongs to the Browser plugin service and continues after the
 request that first started browser control ends. Stopping or reloading that
 service cancels future sweeps and waits for active cleanup to finish.
@@ -210,6 +214,7 @@ main model can read the screenshot directly.
 
 - Browser navigation and open-tab requests are preflight checked. During the action and bounded post-action grace, guarded Playwright interactions (click, coordinate click, hover, drag, scroll, select, press, type, form fill, and evaluate) intercept policy-denied top-level and subframe document loads before HTTP request bytes, then best-effort re-check the final `http(s)` URL. Document interception stays on a tab after the first guarded navigation or interaction, so a top-level or subframe document the page requests between actions is checked against the configured policy and stopped when denied. Invocation-scoped exceptions are not part of that standing check. Documents from the origin the tab or frame is already on stay allowed, so a page can reload itself and follow its own links. A denied navigation that a page script requested is cancelled and the tab keeps its page; one the page did not request (address bar, reload or back) shows the browser's blocked page (`ERR_BLOCKED_BY_CLIENT`). Either way the request does not leave the browser. It lasts while the Gateway's connection to that browser is up; after a reconnect, a tab is covered again from its next guarded navigation or interaction.
 - Before each fresh OpenClaw-managed Chrome launch, OpenClaw best-effort disables network prediction, suppressing Chromium's observed speculative preconnect for those denied loads. This is defense in depth, not a policy boundary: a browser reused across a control-service restart and other browser backends may not share the hardening. Playwright routing is still not a network firewall and does not intercept a popup's first request, Service Worker traffic, `fetch`/XHR and other subresource requests, or documents in tabs OpenClaw has not navigated or acted on. On browsers OpenClaw did not launch with that preference (attach-only, extension relay and existing-session profiles), a speculation-rules prefetch of a denied URL that is same-site with the current page reaches the denied server, and a later navigation to it commits the denied document from the prefetch cache without any intercepted request. Complete egress isolation requires owner-side isolation or a policy-enforcing proxy.
+- Page-wide snapshots (`snapshot` with `refs="aria"`, and the default AI snapshot) return every frame's content, so they check each frame's address as well as the tab's. A frame the policy denies fails the snapshot with a navigation-policy error instead of returning that frame's content. Under an explicit strict policy (`dangerouslyAllowPrivateNetwork: false`), frames on hostnames you have not listed in `allowedHostnames` are denied too. Selector and frame-scoped snapshots read one frame and keep their existing checks.
 - In strict SSRF mode, remote CDP endpoint discovery and `/json/version` checks (`cdpUrl`) are checked too.
 - Guarded remote CDP connections are rejected when the selected driver cannot
   keep the approved endpoint bound to the actual socket. Use the regular
@@ -354,3 +359,30 @@ Or set it in config, per platform:
 Per-profile `executablePath` only affects local managed profiles that OpenClaw
 launches. `existing-session` profiles attach to an already-running browser
 instead, and remote CDP profiles use the browser behind `cdpUrl`.
+
+### Try Ardia on Linux
+
+[Ardia](https://ardia.dev/) can run in an opt-in managed profile on Linux x86-64.
+Install Ardia's native Linux package on the Gateway host, then add a profile
+using a free CDP port. The example uses the executable from the `.deb` package.
+It starts a separate browser data directory, not your signed-in Ardia session,
+and leaves your default OpenClaw profile unchanged.
+
+```bash
+openclaw config set browser.profiles.ardia '{"cdpPort":18802,"executablePath":"/usr/bin/ardia","headless":false}' --strict-json --merge
+openclaw browser --browser-profile ardia start
+openclaw browser --browser-profile ardia open https://example.com
+```
+
+The headed profile needs a display. In testing with Ardia 0.2.49 on Linux, a new
+tab could open with a zero-size viewport. If clicks time out even though the
+element is in the snapshot, replace `TAB_ID` with the ID returned by `open`
+and resize before retrying:
+
+```bash
+openclaw browser --browser-profile ardia resize 1280 720 --target-id TAB_ID
+```
+
+This uses OpenClaw's Chromium control path, not Ardia's native `ardia browse`
+command. The workaround was verified in headed mode only; if you need an
+unattended headless profile, use the default managed Chromium browser.

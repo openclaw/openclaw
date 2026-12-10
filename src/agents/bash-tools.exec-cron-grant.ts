@@ -15,7 +15,12 @@ import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gatew
 export async function prepareCronStandingGrantConsumption(
   params: Pick<
     ProcessGatewayAllowlistParams,
-    "runId" | "command" | "workdir" | "requestedEnv" | "bypassHostApprovalFloors"
+    | "runId"
+    | "command"
+    | "workdir"
+    | "requestedEnv"
+    | "legacyScratchRequestedEnv"
+    | "bypassHostApprovalFloors"
   >,
   source: CronRunExecSource,
   hostPolicy: Pick<Parameters<typeof prepareCronExecHostPolicyUse>[1], "security" | "ask">,
@@ -52,11 +57,25 @@ export async function prepareCronStandingGrantConsumption(
   let initial: ConsumeCronStandingGrantResult;
   try {
     assertOccurrence();
-    initial = await validateCronStandingGrant({
-      ...lookup,
-      databaseOptions: { path: context.admission.databasePath, env: context.environment },
-      assertCurrent: assertOccurrence,
-    });
+    const validate = () =>
+      validateCronStandingGrant({
+        ...lookup,
+        databaseOptions: { path: context.admission.databasePath, env: context.environment },
+        assertCurrent: assertOccurrence,
+      });
+    initial = await validate();
+    if (initial.outcome === "no-grant" && params.legacyScratchRequestedEnv) {
+      // 11.10 stored runtime scratch in the hash. Retain its exact binding and authority.
+      const legacyBinding = buildCronExecOperationBinding({
+        command: params.command,
+        cwd: params.workdir,
+        env: params.legacyScratchRequestedEnv,
+      });
+      if (legacyBinding !== lookup.operationBinding) {
+        lookup.operationBinding = legacyBinding;
+        initial = await validate();
+      }
+    }
     assertOccurrence();
   } catch (error) {
     policy.release();
@@ -81,13 +100,17 @@ export async function prepareCronStandingGrantConsumption(
       policy.release();
     }
   };
-  const assertCurrent = () => {
+  const grantExpired = () => consumed?.expiresAtMs != null && consumed.expiresAtMs <= Date.now();
+  const assertLaunchActive = () => {
     if (terminal || !ready) {
       throw new Error("Cron standing-grant launch is no longer active");
     }
     assertOccurrence();
     launchSignal?.throwIfAborted();
-    if (consumed?.expiresAtMs != null && consumed.expiresAtMs <= Date.now()) {
+  };
+  const assertCurrent = () => {
+    assertLaunchActive();
+    if (grantExpired()) {
       throw new Error("Cron standing grant expired before launch");
     }
   };
@@ -109,11 +132,14 @@ export async function prepareCronStandingGrantConsumption(
       }
       releaseSpawn("retry");
       launchSignal = signal;
+      let refusedExpiredGrant = false;
       try {
         const assertAttempt = () => {
           assertOccurrence();
           signal?.throwIfAborted();
-          if (consumed?.expiresAtMs != null && consumed.expiresAtMs <= Date.now()) {
+          if (grantExpired()) {
+            // This attempt refused a previously accounted grant before commit admission.
+            refusedExpiredGrant = true;
             throw new Error("Cron standing grant expired before launch");
           }
         };
@@ -128,10 +154,17 @@ export async function prepareCronStandingGrantConsumption(
         }
         consumed = result.grant;
         ready = true;
-        assertCurrent();
+        assertLaunchActive();
+        if (grantExpired()) {
+          releaseSpawn();
+          return { outcome: "expired" };
+        }
         return result;
       } catch (error) {
         releaseSpawn();
+        if (refusedExpiredGrant) {
+          return { outcome: "expired" };
+        }
         throw error;
       }
     },

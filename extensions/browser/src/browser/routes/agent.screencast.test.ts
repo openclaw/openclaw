@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-support/browser-security.mock.js";
+import * as cdp from "../cdp.js";
 import type { RunningChrome } from "../chrome.js";
 import * as navigationGuard from "../navigation-guard.js";
 import { withBrowserRequestScope } from "../request-scope.js";
@@ -54,8 +55,10 @@ function setup(
   const runtime = getOrCreateProfileRuntime(state, profile);
   const tab = {
     targetId: "resolved-tab",
+    wsUrl: "ws://127.0.0.1:18800/devtools/page/resolved-tab",
     url: options.url ?? "https://example.com/",
   };
+  vi.spyOn(cdp, "getCurrentHistoryUrlViaCdp").mockImplementation(async () => tab.url);
   const ensureTabAvailable = vi.fn(async () => tab);
   const ctx = {
     state: () => state,

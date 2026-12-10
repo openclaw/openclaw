@@ -29,14 +29,13 @@ import {
   encodeNodeClaudeSkillMessage,
   type NodeClaudeSkillInit,
 } from "../infra/node-claude-skill-protocol.js";
-import { NODE_AGENT_CLI_CLAUDE_RUN_COMMAND } from "../infra/node-commands.js";
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import { createPluginToolsMcpHandlers } from "../mcp/plugin-tools-handlers.js";
 import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
+import { projectSkillsPromptCatalog } from "../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillResourceDelivery } from "../skills/runtime/resources.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../state/openclaw-agent-db-resources.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
-import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "./node-command-policy.js";
 import type { NodeRegistry, NodeSession } from "./node-registry.js";
 import {
   isCurrentPlacementTurnClaim,
@@ -47,6 +46,7 @@ import { readSessionWorkerPlacementAsync } from "./worker-environments/session-p
 export type NodeClaudeSkillRuntime = {
   node: NodeSession;
   init: NodeClaudeSkillInit;
+  skillsPrompt: string;
   workshop?: AnyAgentTool;
   run: PreparedCliRunContext["params"];
   assertCurrent: SessionSourceAssertion;
@@ -181,15 +181,8 @@ export async function prepareNodeClaudeSkillRuntime(
     controller.abort();
     return releaseSource();
   };
-  const assertCallerCurrent = Object.assign(() => {
-    if (caller?.receiptAuthority?.() === false) {
-      throw new Error(
-        "Paired-node skill assignment or run authority changed. Retry from a fresh turn.",
-      );
-    }
-  }, caller?.receiptAuthority);
   const assertCurrent = composeSessionSourceAssertion(
-    [assertRun, assertCallerCurrent],
+    [assertRun, caller?.receiptAuthority],
     (assertSources) => {
       assertSources();
       combinedSignal.throwIfAborted();
@@ -203,14 +196,6 @@ export async function prepareNodeClaudeSkillRuntime(
         node.pairingGeneration !== pairingGeneration ||
         node.client.socket.readyState !== 1 ||
         !node.caps.includes(NODE_CLAUDE_SKILLS_CAPABILITY) ||
-        !isNodeCommandAllowed({
-          command: NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
-          declaredCommands: node.commands,
-          allowlist: resolveNodeCommandAllowlist(gateway.getRuntimeConfig(), {
-            ...node,
-            approvedCommands: node.commands,
-          }),
-        }).ok ||
         !session ||
         session.sessionId !== run.sessionId ||
         ((run.expectedLifecycleRevision ?? run.sessionEntry?.lifecycleRevision) !== undefined &&
@@ -232,9 +217,7 @@ export async function prepareNodeClaudeSkillRuntime(
             !currentPlacement ||
             !isCurrentPlacementTurnClaim(currentPlacement, claim)))
       ) {
-        throw new Error(
-          "Paired-node skill assignment or run authority changed. Retry from a fresh turn.",
-        );
+        throw new Error("Paired-node skill assignment or run changed. Retry from a fresh turn.");
       }
     },
   );
@@ -250,6 +233,21 @@ export async function prepareNodeClaudeSkillRuntime(
         )
       : undefined;
     assertCurrent();
+    let skillsPrompt = "";
+    if (resources && skillsSnapshot) {
+      const listed = new Set<string>();
+      for (const skill of resources.skills) {
+        if (skill.modelVisible) {
+          listed.add(skill.name);
+          // The system prompt lists this resource. Even older nodes must not list it again.
+          skill.modelVisible = false;
+        }
+      }
+      skillsPrompt = projectSkillsPromptCatalog(
+        skillsSnapshot.prompt,
+        (skillsSnapshot.resolvedSkills ?? []).filter((skill) => listed.has(skill.name)),
+      );
+    }
     const workshop = context.nodeSkillWorkshop;
     const descriptor = workshop ? buildMcpToolSchema([workshop])[0] : undefined;
     const init: NodeClaudeSkillInit = {
@@ -265,7 +263,16 @@ export async function prepareNodeClaudeSkillRuntime(
         : {}),
     };
     encodeNodeClaudeSkillMessage(init, NODE_CLAUDE_SKILLS_MESSAGE_BYTES);
-    return { node, run, init, workshop, assertCurrent, signal: combinedSignal, close };
+    return {
+      node,
+      run,
+      init,
+      skillsPrompt,
+      workshop,
+      assertCurrent,
+      signal: combinedSignal,
+      close,
+    };
   } catch (error) {
     await close();
     throw error;

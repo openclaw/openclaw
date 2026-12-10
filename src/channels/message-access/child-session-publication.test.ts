@@ -118,7 +118,8 @@ it.each(["public", "room-event", "absent", "retargeted", "forged"])(
   "publishes only public user requests from an exact host handoff: %s",
   async (kind) => {
     const f = await fixture(kind);
-    expect(Boolean(f.publication)).toBe(kind === "public");
+    // A differing plugin route is built in the admitted parent session, so it still publishes.
+    expect(Boolean(f.publication)).toBe(kind === "public" || kind === "retargeted");
   },
 );
 it("never transfers to a later turn or grandchild and expires with the source", async () => {

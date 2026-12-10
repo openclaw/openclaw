@@ -7,6 +7,8 @@ import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-work
 import { clearCronJobActive } from "../active-jobs.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
 import { cronEventPayload } from "../event-source.js";
+import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
+import { parseAbsoluteTimeMs } from "../parse.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { resolveCronContinuationSessionKey } from "../session-target.js";
 import { cronSourceIdentity, ownsCronSource } from "../source-schedule.js";
@@ -109,7 +111,7 @@ async function takeRunSlot(
         return false as const;
       });
       if (answer === true) {
-        return waited ? "taken-after-wait" : "taken";
+        return "taken";
       }
       if (answer === "stale") {
         // Before any wait a stale receipt goes ahead: the checks that follow the trigger stop it.
@@ -186,7 +188,7 @@ export async function launchCronRun(
       unavailable
         ? describeUnavailableCronAgent(entry.runReceipt.agentId)
         : !current
-          ? "cron: job removed before launch"
+          ? CRON_QUEUED_JOB_REMOVED
           : disabledBeforeLaunch
             ? "cron: job disabled before launch"
             : "cron: job became ineligible before launch",
@@ -225,6 +227,18 @@ export async function launchCronRun(
   }
   if (isImmediateCronRunMode(options.mode)) {
     executionJob.state.nextRunAtMs = options.scheduleOwnershipAtMs;
+  } else if (
+    executionJob.schedule.kind === "at" &&
+    executionJob.state.startupCatchupAtMs !== undefined
+  ) {
+    // Startup staggering changes the wake time, not the occurrence's delivery age.
+    // Re-enabling an attempted one-shot gives it a fresh occurrence at activation.
+    const scheduledAtMs = parseAbsoluteTimeMs(executionJob.schedule.at) ?? undefined;
+    const { lastRunAtMs, scheduleActivatedAtMs } = executionJob.state;
+    executionJob.state.nextRunAtMs =
+      scheduledAtMs !== undefined && lastRunAtMs !== undefined && lastRunAtMs >= scheduledAtMs
+        ? Math.max(scheduledAtMs, scheduleActivatedAtMs ?? scheduledAtMs)
+        : scheduledAtMs;
   }
   const activeJobMarker = manual
     ? markManualCronJobActive(state, entry.job, entry.runReceipt)
@@ -259,6 +273,7 @@ export async function launchCronRun(
   try {
     result = await executeJobCoreWithTimeout(state, executionJob, {
       runId: taskRunId,
+      manualRun: options.manualRun,
       migrationPending: entry.migrationPending,
       activeJobMarker,
       streamBatch: options.streamBatch,
@@ -343,6 +358,8 @@ export async function launchCronRun(
         job: admittedJob,
         taskRunId,
         activeJobMarker,
+        // Capture the acknowledged edit at completion, before finalization can wait for a write.
+        onceIntervalChangeId: activeJobMarker?.onceIntervalChangeId,
         runReceipt: entry.runReceipt,
         runReceiptContext: pending.context,
         startedAt: entry.runReceipt.startedAtMs,

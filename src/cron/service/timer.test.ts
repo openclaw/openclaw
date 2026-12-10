@@ -281,6 +281,7 @@ describe("cron service timer seam coverage", () => {
       );
       const job = {
         ...createDueScriptJob({ now, sessionTarget: target }),
+        scheduledToolPolicy: { version: 1, mode: "trusted" } as const,
         agentId: undefined,
         sessionKey,
       };
@@ -342,6 +343,31 @@ describe("cron service timer seam coverage", () => {
       },
     });
   });
+
+  it.each([
+    { bestEffort: false, revision: 1 },
+    { bestEffort: true, revision: 2 },
+  ])(
+    "checkpoints a script according to webhook completion (bestEffort=$bestEffort)",
+    async ({ bestEffort, revision }) => {
+      const { state } = scriptFixture(
+        { status: "ok", notify: "report", stateChanged: true, state: { revision: 2 } },
+        { sendCronWebhook: async () => ({ status: "not-delivered", error: "HTTP 503" }) },
+      );
+      await writeJobs({
+        ...createDueScriptJob({ now }),
+        delivery: { mode: "webhook", to: "https://example.test/report", bestEffort },
+      });
+
+      await onTimer(state);
+
+      expect((await readJob()).state).toMatchObject({
+        lastRunStatus: "ok",
+        lastDeliveryStatus: "not-delivered",
+        triggerState: { revision },
+      });
+    },
+  );
 
   it("does not persist script state from a failed run", async () => {
     const { state } = scriptFixture({

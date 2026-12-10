@@ -23,8 +23,13 @@ export type AgentToolWithMeta<TParameters extends TSchema, TResult> = AgentTool<
   TResult
 > & {
   displaySummary?: string;
-  /** Keep this tool model-visible; hidden catalog bridges cannot preserve its result contract. */
-  catalogMode?: "direct-only";
+  /**
+   * Catalog placement when Tool Search or Code Mode is active.
+   * - `direct-only`: always model-visible; hidden catalog bridges cannot preserve its result contract.
+   */
+  catalogMode?:
+    | "direct-only"
+    | /** @deprecated Treated as an ordinary deferred catalog tool; never changes the tool list. */ "on-demand";
   /** Gateway client capabilities required before this tool can be assembled. */
   requiredClientCaps?: string[];
   /**

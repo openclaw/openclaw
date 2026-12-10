@@ -5,7 +5,9 @@ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-scr
 import { createCronJob } from "../test-helpers/cron.ts";
 import {
   agentEvent,
+  chatEvent,
   chatFixture,
+  persistedText,
   sendChat,
   sessionMessage,
   sessionState,
@@ -28,10 +30,14 @@ const prompt =
 
 suite.define(() => {
   it("shows only saved automations in an active chat without waiting for a final reply", async () => {
-    const { page, gateway } = await chatFixture(suite, undefined, {
-      viewport: { width: 980, height: 720 },
-      colorScheme: "light",
-    });
+    const { page, gateway } = await chatFixture(
+      suite,
+      { methodResponses: { "cron.run": { ok: true, ran: true } } },
+      {
+        viewport: { width: 980, height: 720 },
+        colorScheme: "light",
+      },
+    );
     await page.goto(suite.server.baseUrl + "chat");
     const name = "Weekly onboarding readiness digest";
     const send = await sendChat(page, gateway, "Set up a weekly digest for onboarding readiness.");
@@ -87,32 +93,35 @@ suite.define(() => {
     await stop.waitFor();
     await capture("automation-before-save.png");
     expect(await card.count()).toBe(0);
-    const publishAdd = async (seq: number, isError: boolean, details?: object) => {
-      const id = "add-" + seq;
+    const published: unknown[] = [];
+    const nestedTool = (
+      id: string,
+      seq: number,
+      args: object,
+      result: { isError: boolean; details?: object },
+    ) => {
       const common = { runId, name: "automations", parentToolCallId: "code-mode" };
-      const message = {
+      return {
         role: "custom",
         customType: "openclaw.nested-tool.v1",
         display: true,
         timestamp: Date.now(),
         __openclaw: { id, seq, runId },
         content: [
-          {
-            ...common,
-            type: "toolCall",
-            id,
-            arguments: { action: "add", planId: plan.planId, slotId: "1" },
-          },
-          {
-            ...common,
-            type: "toolResult",
-            toolName: "automations",
-            toolCallId: id,
-            isError,
-            details,
-          },
+          { ...common, type: "toolCall", id, arguments: args },
+          { ...common, type: "toolResult", toolName: "automations", toolCallId: id, ...result },
         ],
       };
+    };
+    const publishAdd = async (seq: number, isError: boolean, details?: object) => {
+      const id = "add-" + seq;
+      const message = nestedTool(
+        id,
+        seq,
+        { action: "add", planId: plan.planId, slotId: "1" },
+        { isError, details },
+      );
+      published.push(message);
       await gateway.emitGatewayEvent(
         "session.message",
         sessionMessage(message, id, seq, sessionState([runId], true, "running"), { runId }),
@@ -137,11 +146,99 @@ suite.define(() => {
     await card.getByText("Created", { exact: true }).waitFor();
     const { params } = await gateway.waitForRequest("cron.get");
     expect(params).toEqual({ id: job.id });
-    expect(await card.getByRole("switch").count()).toBe(0);
+    const actions = card.getByRole("button", { name: "More actions for " + name });
+    expect(await actions.count()).toBe(0);
+    await gateway.setMethodResponse("cron.get", job);
     await gateway.resolveDeferred("cron.get", job);
-    await card.getByRole("switch", { name: "Pause: " + name }).waitFor();
+    await actions.waitFor();
+    expect(await card.getByRole("switch").count()).toBe(0);
     expect(await stop.isVisible()).toBe(true);
     await capture("automation-after-save.png");
+
+    // The finished turn ends with its saved automation, below the final answer.
+    const answer = "Done. The digest runs every Monday at 9:00 AM.";
+    const final = {
+      role: "assistant",
+      content: [{ type: "text", text: answer }],
+      stopReason: "stop",
+      timestamp: Date.now(),
+      __openclaw: { id: "final", seq: 5, runId },
+    };
+    // The settled run reloads the Gateway's durable transcript.
+    await gateway.setHistoryMessages([
+      persistedText("user", "Set up a weekly digest for onboarding readiness.", {
+        id: "prompt",
+        seq: 0,
+        runId,
+        idempotencyKey: runId + ":user",
+      }),
+      nestedTool(
+        "declare",
+        1,
+        { action: "plan", names: [name] },
+        { isError: false, details: plan },
+      ),
+      ...published,
+      final,
+    ]);
+    await gateway.emitGatewayEvent(
+      "session.message",
+      sessionMessage(final, "final", 5, sessionState([], false, "done"), { runId }),
+    );
+    await gateway.emitGatewayEvent("chat", chatEvent(runId, "main", "final", { message: final }));
+    const reply = thread.getByText(answer, { exact: true });
+    await reply.waitFor();
+    await expect
+      .poll(async () =>
+        reply.evaluate(
+          (text, target) =>
+            Boolean(text.compareDocumentPosition(target!) & Node.DOCUMENT_POSITION_FOLLOWING),
+          await card.elementHandle(),
+        ),
+      )
+      .toBe(true);
+    await capture("automation-turn-end.png");
+
+    const link = card.getByRole("link", { name: new RegExp(name) });
+    const clock = card.locator(".chat-created-automations__clock");
+    const [linkBox, cardBox, clockBox] = await Promise.all(
+      [link, card, clock].map((target) => target.boundingBox()),
+    );
+    // The link's overlay covers the whole card, including the clock tile.
+    expect(linkBox!.width).toBeLessThan(cardBox!.width);
+    expect(
+      await card.evaluate((element) => {
+        const overlay = getComputedStyle(
+          element.querySelector(".chat-created-automations__link")!,
+          "::after",
+        );
+        return overlay.position === "absolute" && overlay.inset === "0px";
+      }),
+    ).toBe(true);
+    await page.mouse.move(clockBox!.x + clockBox!.width / 2, clockBox!.y + clockBox!.height / 2);
+    await expect
+      .poll(() => link.evaluate((element) => getComputedStyle(element, "::after").backgroundColor))
+      .not.toBe("rgba(0, 0, 0, 0)");
+    await capture("automation-card-hover.png");
+
+    await actions.click();
+    const menu = page.getByRole("menu", { name: "More actions for " + name });
+    await menu.getByRole("menuitem", { name: "Pause", exact: true }).waitFor();
+    expect(await menu.getByRole("menuitem").allTextContents()).toEqual([
+      "Pause",
+      "Run now",
+      "Open automation",
+    ]);
+    await capture("automation-card-menu.png");
+    await menu.getByRole("menuitem", { name: "Run now", exact: true }).click();
+    expect((await gateway.waitForRequest("cron.run")).params).toEqual({
+      id: job.id,
+      mode: "force",
+    });
+
+    await page.mouse.click(clockBox!.x + clockBox!.width / 2, clockBox!.y + clockBox!.height / 2);
+    await expect.poll(() => new URL(page.url()).search).toBe("?job=saved-digest&tab=settings");
+    expect(new URL(page.url()).pathname).toMatch(/\/automations$/);
   });
 
   it("collapses recorded automation prompts without hiding results or lookalike user text", async () => {

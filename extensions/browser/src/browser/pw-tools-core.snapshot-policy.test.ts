@@ -32,6 +32,7 @@ const snapshots = await import("./pw-tools-core.snapshot.js");
 
 const strictNavigationOptions = {
   cdpUrl: "http://127.0.0.1:18792",
+  cdpPolicy: {},
   targetId: "tab-1",
   ssrfPolicy: { allowPrivateNetwork: false },
 };
@@ -79,7 +80,9 @@ describe("browser snapshot navigation policy", () => {
     await run(strictNavigationOptions);
 
     expect(sessionMocks.assertPageNavigationCompletedSafely).toHaveBeenCalledWith({
-      ...strictNavigationOptions,
+      cdpUrl: strictNavigationOptions.cdpUrl,
+      targetId: strictNavigationOptions.targetId,
+      ssrfPolicy: strictNavigationOptions.ssrfPolicy,
       page: pageState.page,
       response: null,
     });

@@ -9,6 +9,23 @@ const withQuestion = (overrides: Partial<typeof question>) => ({
   questions: [{ ...question, ...overrides }],
 });
 
+it("accepts question and manual-step text longer than 140 characters without truncation", () => {
+  const text = `Which of these documented deployment approaches should we use? ${"Additional decision context. ".repeat(8)}[Details](https://example.test/docs)`;
+  expect(normalizeAskUserParams(withQuestion({ question: text })).questions[0]?.question).toBe(
+    text,
+  );
+  const action = {
+    reason: "The external browser still requires a manual sign-in. ".repeat(4).trim(),
+    instructions: "Complete the supported sign-in step in the existing browser. ".repeat(8).trim(),
+    url: "https://example.test/sign-in",
+  };
+  const result = normalizeAskUserParams({ requiredAction: action });
+  expect(result.requiredAction).toBe(true);
+  expect(result.questions[0]?.question).toBe(
+    `${action.reason}\n\n${action.instructions}\n\n${action.url}`,
+  );
+});
+
 it("normalizes headers, forces free text, and clamps timeout", () => {
   const normalized = normalizeAskUserParams({ ...validArgs, timeoutSeconds: 5 });
 

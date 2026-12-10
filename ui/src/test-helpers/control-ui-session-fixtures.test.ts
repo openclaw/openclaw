@@ -50,8 +50,8 @@ it("samples fresh wire rows without changing stored facts or previous replies", 
     updatedAt: 1,
   };
   const sessions = createControlUiSessionFixtures({ rows: [row], mainKey: row.key }, isRecord);
-  const list = (wireRow = row) =>
-    sessions.listResponse({ sessions: [wireRow] }, {}, { renames: [], archiveFiltering: false });
+  const list = () =>
+    sessions.listResponse({ sessions: [row] }, {}, { renames: [], archiveFiltering: false });
   const initialInfo = sessions.sessionInfo(row.key);
   const initialList = list();
   expect(initialInfo).toMatchObject({ label: "Original session", snapshotAt: 100 });

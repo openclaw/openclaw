@@ -46,6 +46,7 @@ import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
@@ -101,11 +102,7 @@ const session = await vi.importActual<typeof import("./session.js")>("./session.
 const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
   "../../config/sessions/session-accessor.js",
 );
-installRequesterCronAuthorityTestHooks(() => ({
-  type: "human",
-  source: "profile",
-  id: ensureProfileForEmail("scheduled-operator@example.test").id,
-}));
+installRequesterCronAuthorityTestHooks("scheduled-operator@example.test");
 
 const toolConstructionPlan = {
   includeBaseCodingTools: false,
@@ -202,6 +199,7 @@ it.each([
   if (realPrincipal || rolePolicySource) {
     await setCanonicalUserProfileRole(profile.id, "writer");
   }
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const { client, revokePersonPolicy } = prepareContinuationClient({
     config,
     context,
@@ -489,9 +487,6 @@ it.each([
   }
   if (scenario === "foreign target") {
     expect(job.operatorSource).toBeUndefined();
-  }
-  if (original && !queuedEdit) {
-    expect(() => original.authority.assertCurrent()).toThrow();
   }
   if (scenario === "current tool deny") {
     config.tools = { ...config.tools, deny: ["github_publish"] };
@@ -926,7 +921,7 @@ it.each([
         expect(rejected).toContain(
           scopedOperator
             ? "missing scope: operator.write"
-            : "require full operator write permission",
+            : "Your role on this Gateway does not allow it",
         );
       }
       if (scenario === "role revoked during merge") {

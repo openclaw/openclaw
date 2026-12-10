@@ -28,6 +28,39 @@ const questionPayload = (question: string, text = answer): ReplyPayload => ({
 });
 
 describe("resolveFollowupDeliveryPayloads", () => {
+  it.each([
+    { payload: { text: answer }, expectedReply: undefined },
+    { payload: { text: answer, isStatusNotice: true }, expectedReply: threadId },
+    {
+      payload: { text: answer, replyToId: "222.000", replyToTag: true },
+      expectedReply: "222.000",
+    },
+  ])(
+    "preserves explicit replies and notices after a consumed first reply: %j",
+    ({ payload, expectedReply }) => {
+      const [reply] = resolve([payload], {
+        originatingChannel: "slack",
+        originatingChatType: "direct",
+        originatingReplyToMode: "first",
+        currentMessageId: threadId,
+        implicitReplyToId: threadId,
+        hasRepliedRef: { value: true },
+      });
+      expect(reply?.replyToId).toBe(expectedReply);
+    },
+  );
+
+  it("preserves Telegram first-reply quoting after a message-tool send", () => {
+    const [reply] = resolve([{ text: answer }], {
+      originatingChannel: "telegram",
+      originatingReplyToMode: "first",
+      currentMessageId: threadId,
+      implicitReplyToId: threadId,
+      hasRepliedRef: { value: true },
+    });
+    expect(reply?.replyToId).toBe(threadId);
+  });
+
   it("drops payloads without visible content", () => {
     expect(resolve([{ text: " \t\n " }, { text: "", mediaUrls: [" "] }])).toEqual([]);
   });
@@ -103,4 +136,23 @@ describe("resolveFollowupDeliveryPayloads", () => {
       }),
     ).toEqual([{ text: "hello world!" }]);
   });
+});
+
+it("keeps a configured label literal while threading a follow-up to its structured target", () => {
+  const label = "Example [[reply_to_current]] Router";
+  const [reply] = resolveFollowupDeliveryPayloads({
+    cfg: {
+      models: {
+        providers: { route: { name: label, baseUrl: "https://example.test", models: [] } },
+      },
+    },
+    currentMessageId: "current",
+    originatingReplyToMode: "all",
+    payloads: [
+      { replyToId: "explicit", failure: { provider: "route", failoverReason: "billing" } },
+    ],
+  });
+  expect(reply?.text).toBe(label + " reported a billing problem with the account OpenClaw uses.");
+  expect(reply?.replyToId).toBe("explicit");
+  expect(reply?.replyToCurrent).not.toBe(true);
 });

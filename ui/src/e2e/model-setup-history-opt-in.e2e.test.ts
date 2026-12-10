@@ -82,7 +82,7 @@ suite.define(() => {
       const activation = (await gateway.waitForRequest(rpc.activate)).params;
       expect(activation).toMatchObject({ kind: "codex-cli", modelRef: "openai/gpt-5" });
       expect(activation).not.toHaveProperty("nativeSessionCatalogsEnabled");
-      await page.getByRole("heading", { name: "Model verified" }).waitFor();
+      await waitForControlUiRoute(page, { routeId: "custodian", search: "?onboarding=1" });
 
       // Onboarding mode used to plan and offer a memory import here.
       await page.evaluate(() =>

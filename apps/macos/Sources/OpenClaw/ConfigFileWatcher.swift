@@ -10,15 +10,8 @@ final class ConfigFileWatcher: @unchecked Sendable {
         self.watcher = CoalescingFSEventsWatcher(
             paths: [watchedDirPath],
             queue: DispatchQueue(label: "ai.openclaw.configwatcher"),
-            shouldNotify: { _, eventPaths in
-                guard let eventPaths else { return true }
-                let paths = unsafeBitCast(eventPaths, to: NSArray.self)
-                for case let path as String in paths {
-                    if path == targetPath { return true }
-                    if path.hasSuffix("/\(targetName)") { return true }
-                    if path == watchedDirPath { return true }
-                }
-                return false
+            shouldNotify: { path, _ in
+                path == targetPath || path.hasSuffix("/\(targetName)") || path == watchedDirPath
             },
             onChange: onChange)
     }

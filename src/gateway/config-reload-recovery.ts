@@ -77,7 +77,7 @@ const PROVIDER_AUTH_RELEVANT_AGENT_SUBFIELDS = new Set([
   "workspace",
 ]);
 
-// Nested model selectors can change providers; unrelated scheduling/compaction knobs cannot.
+// Nested model selectors can change providers; unrelated scheduling knobs cannot.
 function isAuthRelevantAgentSubfield(field: string | undefined, next: string | undefined): boolean {
   if (field === undefined) {
     return true;
@@ -85,10 +85,7 @@ function isAuthRelevantAgentSubfield(field: string | undefined, next: string | u
   if (PROVIDER_AUTH_RELEVANT_AGENT_SUBFIELDS.has(field)) {
     return true;
   }
-  if (field === "subagents") {
-    return next === undefined || next === "model";
-  }
-  return field === "compaction" && (next === undefined || next === "model" || next === "provider");
+  return field === "subagents" && (next === undefined || next === "model");
 }
 
 export function isProviderAuthRelevantReloadPath(path: string): boolean {

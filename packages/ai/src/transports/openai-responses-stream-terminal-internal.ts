@@ -36,9 +36,7 @@ import type {
   Usage,
 } from "../types.js";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
-import { captureOpenAIResponsesCompaction } from "./openai-responses-compaction-replay.js";
 import {
-  OPENAI_RESPONSES_COMPACTION_REPLAY_TYPE,
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
   type OpenAIResponsesReasoningReplayMetadata,
 } from "./openai-responses-contracts.js";
@@ -352,31 +350,7 @@ export function createResponsesTerminalController(params: {
         }
       } else {
         params.setLastTextBlock(null);
-        const alreadyCapturedCompaction =
-          item.type === "compaction" &&
-          output.providerReplay?.type === OPENAI_RESPONSES_COMPACTION_REPLAY_TYPE &&
-          output.providerReplay.id === item.id &&
-          output.providerReplay.data === item.encrypted_content;
-        if (item.type === "compaction" && !alreadyCapturedCompaction) {
-          let replayIndex = blocks.length;
-          for (const [laterIndex, laterItem] of items.entries()) {
-            if (laterIndex <= terminalIndex) {
-              continue;
-            }
-            const laterContentIndex = params.outputs.get(laterItem, laterIndex)?.contentIndex;
-            if (laterContentIndex !== undefined) {
-              replayIndex = laterContentIndex;
-              break;
-            }
-          }
-          captureOpenAIResponsesCompaction(
-            output,
-            item,
-            replayIndex,
-            model,
-            options?.reasoningReplayMetadata,
-          );
-        } else if (completeToolCall && item.type === "function_call") {
+        if (completeToolCall && item.type === "function_call") {
           if (params.outputs.get(item, terminalIndex)?.completed) {
             continue;
           }
@@ -420,6 +394,8 @@ export function createResponsesTerminalController(params: {
       };
     } else {
       output.usage.usageReport = { state: "unavailable" };
+      // A terminal response without usage measured nothing.
+      output.usage.contextUsage = { state: "unavailable" };
     }
     calculateCost(model, output.usage);
     applyResponsesCacheWritePricing(output.usage, response.usage, options?.promptCacheTtl);

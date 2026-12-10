@@ -41,7 +41,8 @@ export type GoogleApiType = "google-generative-ai" | "google-vertex" | "google-i
 type GoogleThinkingOptions = {
   enabled: boolean;
   budgetTokens?: number;
-  level?: `${ThinkingLevel}`;
+  /** `XHIGH` is Interactions-only; the GenerateContent SDK enum stops at HIGH. */
+  level?: `${ThinkingLevel}` | "XHIGH";
 };
 
 export type GoogleProviderOptions = StreamOptions & {
@@ -118,8 +119,7 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     ),
     tools: context.tools,
     replay: "signed-parts",
-    requiresToolCallSignature:
-      model.provider !== "google-gemini-cli" && isGoogleGemini3ThinkingLevelModel(model.id),
+    requiresToolCallSignature: model.provider !== "google-gemini-cli",
   });
 
   const config: GenerateContentConfig = {
@@ -180,6 +180,7 @@ export function buildGoogleGenerationConfig(
           LOW: "low",
           MEDIUM: "medium",
           HIGH: "high",
+          XHIGH: "high",
           THINKING_LEVEL_UNSPECIFIED: undefined,
         } as const;
         const level = effort[thinking.level];
@@ -267,6 +268,9 @@ function buildGoogleThinking(
   const clampedReasoning = clampThinkingLevel(model, options.reasoning);
   if (clampedReasoning === "off") {
     return disabled();
+  }
+  if (interactions && model.thinkingLevelMap?.[clampedReasoning] === "xhigh") {
+    return { enabled: true, level: "XHIGH" };
   }
   const effort = (
     clampedReasoning === "max" ? "high" : clampedReasoning

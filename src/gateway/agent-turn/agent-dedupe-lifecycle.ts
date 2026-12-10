@@ -70,11 +70,7 @@ export function createAgentDedupeLifecycle(params: {
       agentId: dedupeAgentId,
     });
     const hasCurrentSource = () =>
-      hasUnretiredRpcSource(
-        params.runId,
-        { sessionKey, agentId: dedupeAgentId },
-        params.context.resolveGatewayContext,
-      );
+      hasUnretiredRpcSource(params.runId, params.context.resolveGatewayContext);
     const previousPayload = asOptionalRecord(previous?.payload);
     // A queued Stop remains final after its source retires. Executed input
     // reconciles through its durable completion instead of this transient cache.

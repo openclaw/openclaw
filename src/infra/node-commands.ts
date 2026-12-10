@@ -6,6 +6,7 @@ export const NODE_SYSTEM_RUN_COMMANDS = [
 ] as const;
 
 export const NODE_SYSTEM_NOTIFY_COMMAND = "system.notify";
+export const NODE_SYSTEM_RUN_PTY_CAPABILITY = "system.run.pty.v1";
 export const NODE_FS_LIST_DIR_COMMAND = "fs.listDir";
 export const NODE_TERMINAL_UPLOAD_COMMAND = "terminal.upload";
 export const NODE_FILE_COMMANDS = [NODE_FS_LIST_DIR_COMMAND, NODE_TERMINAL_UPLOAD_COMMAND];
@@ -18,7 +19,6 @@ export const NODE_BROWSER_PROXY_COMMANDS = [
 export const NODE_MCP_TOOLS_CALL_COMMAND = "mcp.tools.call.v1";
 export const NODE_MCP_ELICITATION_CAPABILITY = "node-mcp-elicitation-v1";
 export const NODE_AGENT_CLI_CLAUDE_RUN_COMMAND = "agent.cli.claude.run.v1";
-export const NODE_CLAUDE_NATIVE_AUTH_CAPABILITY = "claude-cli-native-auth-v1";
 export const NODE_DEVICE_APPS_COMMAND = "device.apps";
 
 export const NODE_WORKER_BUNDLE_INSTALL_COMMAND = "worker.bundle.install.v1";

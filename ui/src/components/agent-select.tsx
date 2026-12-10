@@ -8,6 +8,7 @@ import { t } from "../lib/reactive/i18n.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { AgentSelectOption } from "./agent-select-types.ts";
+import type { PickerInteractionHandle } from "./select-picker-types.ts";
 import { PickerContent } from "./select-picker-view.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { useAvatarGatewayContext } from "./solid/identity-avatar-view.ts";
@@ -17,6 +18,7 @@ import { MenuHeading } from "./solid/menu-heading.tsx";
 
 type AgentSelectProps = {
   options: readonly AgentSelectOption[];
+  triggerAttrs?: (attrs: JSX.ButtonHTMLAttributes<HTMLButtonElement>) => typeof attrs;
   value: string;
   placeholder: string;
   accessibleLabel: string;
@@ -26,6 +28,7 @@ type AgentSelectProps = {
   variant: "default" | "compact";
   onSelect: (value: string) => void;
   focusTargetsRef?: (readTargets: () => readonly HTMLElement[]) => void;
+  interactionRef?: (handle: PickerInteractionHandle | undefined) => void;
   identityTargetsRef?: (readTargets: () => readonly string[]) => void;
   onIdentityTargetsChange?: () => void;
 };
@@ -158,7 +161,7 @@ defineSolidBridge<AgentSelectProps>(
       ),
       trigger: (attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>) => (
         <button
-          {...attributes()}
+          {...(props.triggerAttrs?.(attributes()) ?? attributes())}
           class="agent-select__trigger"
           aria-label={
             props.accessibleLabel
@@ -203,6 +206,9 @@ defineSolidBridge<AgentSelectProps>(
             // Agent menus have a fixed width; no offscreen sizing rows are needed.
             windowed: () => "",
             showOptionTooltips: false,
+            get interactionRef() {
+              return props.interactionRef;
+            },
             focusRef: (handle) =>
               props.focusTargetsRef?.(() =>
                 handle.elements().filter((element) => element.tabIndex >= 0),
@@ -225,6 +231,7 @@ defineSolidBridge<AgentSelectProps>(
   {
     properties: {
       options: { default: [], attribute: false },
+      triggerAttrs: { default: undefined, attribute: false },
       value: { default: "", attribute: false },
       placeholder: { default: "", attribute: false },
       accessibleLabel: { default: "", attribute: false },
@@ -234,6 +241,7 @@ defineSolidBridge<AgentSelectProps>(
       variant: { default: "default", attribute: false },
       onSelect: { default: () => {}, attribute: false },
       focusTargetsRef: { default: undefined, attribute: false },
+      interactionRef: { default: undefined, attribute: false },
       identityTargetsRef: { default: undefined, attribute: false },
       onIdentityTargetsChange: { default: undefined, attribute: false },
     },

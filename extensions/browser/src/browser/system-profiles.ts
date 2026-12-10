@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { startSqliteReadOnlyLocationAsync } from "openclaw/plugin-sdk/sqlite-runtime";
+import { resolveCdpControlPolicy } from "./cdp-reachability-policy.js";
 import { resolveOpenClawUserDataDir } from "./chrome.js";
 import { usesOpenClawMockKeychain } from "./chrome.profile-decoration.js";
 import { BrowserProfileUnavailableError } from "./errors.js";
@@ -297,6 +298,10 @@ export async function importSystemProfileCookies(
             try {
               const result = await pw.cookiesSetManyViaPlaywright({
                 cdpUrl: profileCtx.profile.cdpUrl,
+                cdpPolicy: resolveCdpControlPolicy(
+                  profileCtx.profile,
+                  runtime.ctx.state().resolved.ssrfPolicy,
+                ),
                 targetId: tab.targetId,
                 cookies: decrypted.cookies,
                 signal,

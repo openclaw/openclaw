@@ -48,8 +48,7 @@ import type { PluginHookReplyDispatchEvent } from "./hook-reply-dispatch-event.t
 import type { PluginHookRunStoppedHandler } from "./hook-run-stopped.types.js";
 import type { PluginHookSkillChangedEvent, PluginHookSkillContext } from "./hook-skill.types.js";
 import type {
-  PluginHookToolKind,
-  PluginHookToolInputKind,
+  PluginHookBeforeToolCallEvent,
   PluginHookToolContext,
 } from "./hook-tool-context.types.js";
 import type {
@@ -200,6 +199,8 @@ export const isPluginHookReplyDispatchKind = (kind: unknown): kind is PluginHook
 
 export type PluginToolMatcher = readonly [string, ...string[]];
 
+type PromptHookToolAuthority = true | "after-prefilter";
+
 export type PluginHookRegistrationOptions<K extends PluginHookName> = {
   priority?: number;
   registrationId?: string;
@@ -224,8 +225,8 @@ export type PluginHookRegistrationOptions<K extends PluginHookName> = {
     : { matcher?: never }) &
   (K extends "before_prompt_build"
     ? {
-        /** Run only after the host has finalized the turn's policy-filtered tool surface. */
-        requiresToolAuthority?: true;
+        /** Run after tool policy. Use "after-prefilter" for enrichment that accepts a pruned tool list. */
+        requiresToolAuthority?: PromptHookToolAuthority;
       }
     : { requiresToolAuthority?: never });
 
@@ -485,34 +486,12 @@ export type PluginHookReplyPayloadSendingResult = {
 };
 
 export type {
+  PluginHookBeforeToolCallEvent,
   PluginHookToolKind,
   PluginHookToolInputKind,
   PluginHookToolRequesterContext,
   PluginHookToolContext,
 } from "./hook-tool-context.types.js";
-
-export type PluginHookBeforeToolCallEvent = {
-  toolName: string;
-  params: Record<string, unknown>;
-  /** Host-authoritative discriminator for tools that intentionally share names. */
-  toolKind?: PluginHookToolKind;
-  /** Host-authoritative input/runtime family for tools whose payloads need policy distinction. */
-  toolInputKind?: PluginHookToolInputKind;
-  runId?: string;
-  toolCallId?: string;
-  /**
-   * Optional best-effort destination path hints the host derived from `params`
-   * for well-known tool envelopes (e.g. `apply_patch`).
-   *
-   * This is a convenience hint, not an authoritative parse result: the host's
-   * extractor may be intentionally lenient and can return paths for malformed
-   * or partial envelopes. Plugins may use `derivedPaths` as a fast path, but
-   * should parse and validate `params` themselves when correctness or policy
-   * decisions depend on the exact set of affected paths. Absent for tools the
-   * host does not know how to derive paths for.
-   */
-  derivedPaths?: readonly string[];
-};
 
 export type PluginHookAfterToolCallEvent = {
   toolName: string;
@@ -869,9 +848,8 @@ export type PluginHookRegistration<K extends PluginHookName = PluginHookName> = 
   timeoutMs?: number;
   eligibleTriggers?: readonly PluginHookAgentTrigger[];
   eligibleDispatchKinds?: readonly PluginHookReplyDispatchKind[];
-  requiresToolAuthority?: true;
+  requiresToolAuthority?: PromptHookToolAuthority;
   /** Host-resolved transcript authority. Never infer this again from plugin identity. */
   conversationAccessAllowed?: true;
   source: string;
 };
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

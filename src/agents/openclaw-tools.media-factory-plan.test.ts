@@ -328,6 +328,45 @@ describe("optional media tool factory planning", () => {
     });
   });
 
+  it("does not plan Google generation tools for a Google AI Ultra plan sign-in alone", () => {
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("GOOGLE_API_KEY", "");
+    const config: OpenClawConfig = {};
+    installSnapshot(config, [
+      createPlugin({
+        id: "google",
+        contracts: {
+          imageGenerationProviders: ["google"],
+          videoGenerationProviders: ["google"],
+          musicGenerationProviders: ["google"],
+        },
+        setupProviders: [{ id: "google", envVars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"] }],
+      }),
+    ]);
+    const withPlan = (authStore = createAuthStore()) => {
+      authStore.profiles["google:plan"] = {
+        provider: "google",
+        type: "oauth",
+        access: "test",
+        refresh: "test",
+        expires: Date.now() + 60_000,
+      };
+      return authStore;
+    };
+    const plan = (authStore: AuthProfileStore) =>
+      resolveOptionalMediaToolFactoryPlan({ config, authStore });
+    const generation = (available: boolean) => ({
+      imageGenerate: available,
+      videoGenerate: available,
+      musicGenerate: available,
+    });
+
+    expect(plan(withPlan())).toMatchObject(generation(false));
+    expect(plan(withPlan(createAuthStore(["google"])))).toMatchObject(generation(true));
+    vi.stubEnv("GEMINI_API_KEY", "synthetic-key");
+    expect(plan(withPlan())).toMatchObject(generation(true));
+  });
+
   it("plans media tools for inline and env-backed keys unless the inline key is cooling down", () => {
     vi.stubEnv("MEDIA_INLINE_TEST_KEY", "synthetic-inline-key");
     const owners = ["image-owner", "video-owner", "music-owner", "media-owner"];

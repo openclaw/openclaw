@@ -103,18 +103,28 @@ updaters cannot add the new warning to their update reports.
 If the resolved registry package version equals the installed version without changing the selected channel or installation method, or the Git release is already current and its runtime passes artifact verification, plugin convergence still runs; if plugins and runtime artifacts remain unchanged, the run finishes `skipped` with reason `already-current`. Git currentness checks compare the selected source with the running release, not just the checkout's `HEAD`.
 Runtime maintenance can therefore succeed without changing the Git revision.
 A same-version explicit `--channel` or installation-method change finishes successfully.
-Changed plugins restart a running managed Gateway unless `--no-restart` is set; retained exact pins produce the same advisories as a core update without requiring a restart.
+Changed plugins restart a running managed Gateway unless `--no-restart` is set; retained exact pins produce the same advisories as a core update without requiring a restart. Plugin record rewrites that change only resolution, installation, or capability acceptance timestamps are not plugin changes: they do not reload plugins or restart the Gateway.
 
 If a Git runtime has missing or unverified artifacts, matching source alone does not make it current.
 Verification checks the build commit, both build stamps, runtime entry, Control UI assets, version, and build identity.
 OpenClaw builds and validates a separate release without replacing the checkout's runtime.
 The running Gateway keeps its release. The next start uses the release selected by the launcher.
 With `--no-restart`, the new release stays pending until the next service start.
-If the managed service still starts the checkout, OpenClaw stages its release-launcher
-definition without starting or restarting the Gateway. Linux reloads systemd's unit
-metadata without restarting the unit; macOS reloads the staged plist on the next
-OpenClaw restart or login; Windows runs the updated task script on its next start.
-If staging fails, update history records the service-definition refresh as owed.
+The update does not rewrite a managed service that still starts the checkout's
+`dist/index.js` or `openclaw.mjs`. It leaves a forwarding marker in the checkout
+(`.git/openclaw-launcher`, or `.openclaw-launcher` in a linked worktree), so that
+entry starts the release launcher. `openclaw gateway status`, `openclaw doctor --fix`
+and `openclaw update repair` treat that service as this installation's, serving the
+release the launcher selects, and leave its definition unchanged.
+A package install's managed service that still starts the old package is staged
+onto the release launcher without starting or restarting the Gateway. Linux reloads
+systemd's unit metadata without restarting the unit; macOS reloads the staged plist
+on the next OpenClaw restart or login; Windows runs the updated task script on its
+next start. If staging fails, update history records the service-definition refresh
+as owed. A package service that keeps the old package's `openclaw.mjs` (a system-level
+unit, or one that was not staged) starts the release launcher through the package's
+`.openclaw-launcher` marker. The Gateway, `openclaw gateway status` and Doctor treat it
+as running the release the launcher selects, not the old package version.
 
 Stopping another Gateway that shares this installation protects its running
 code; it does not migrate that Gateway's separate state. If its older state
@@ -167,13 +177,18 @@ the owned service PID. Listener ownership, the lock, and native service identity
 are rechecked before stopping. Missing listener attribution or an unrelated
 connection error keeps the normal drain path.
 
-When the service's Node fails the Gateway's runtime check, OpenClaw reruns the
-Gateway under a compatible Node it finds, such as its private runtime in
-`~/.openclaw/tools/cli-node`. The service's main process is then that
-launcher, and its direct child serves the Gateway. Maintenance drain accepts the
-child as the service's Gateway only when every listener on the Gateway port is
-that process and its parent is the service's main process; stopping the service
-stops both.
+Two layouts run the Gateway as the direct child of a launcher that is the
+service's main process: a release install, whose service runs
+`~/.openclaw/git-install/openclaw-launcher.mjs`, and a service whose Node fails
+the Gateway's runtime check, which OpenClaw reruns under a compatible Node it
+finds, such as its private runtime in `~/.openclaw/tools/cli-node`. Maintenance
+drain, which Doctor and `openclaw update repair` also use, accepts the child as
+the service's Gateway only when every listener on the Gateway port is that
+process and its parent is the service's main process. When no listener names
+its process, for example on a Linux host without `lsof` or `ss` or when `ss`
+cannot see the owner, the drain instead requires the kernel parent of the
+process the Gateway reports to be the service's main process. Stopping the
+service stops both.
 
 With `--no-restart`, the package is replaced under a running Gateway, and that
 Gateway restarts itself when its installation check sees the new files. On a
@@ -518,7 +533,10 @@ temporary-copy removal (`candidate-state-cleanup`), including Git updates. Activ
 also records `post-stop-checks` (the schema, artifact, and configuration checks after the
 Gateway stops). Each Doctor the updater launches adds one
 `Doctor sections: …` diagnostic with its database preflight, configuration, and
-contribution times, plus the slowest contributions. Run history keeps these rows when
+contribution times, plus the slowest contributions. When the installed candidate launches
+its own Doctor, recording these timings does not run extra checks that predict whether
+each repair has work. An explicit startup trace still runs them. Drivers launching an
+unknown or older Doctor keep using its full trace. Run history keeps these rows when
 older diagnostics are trimmed. The updater that is already installed records these
 steps, so they first appear on the update after the one that installs this version.
 
@@ -1015,9 +1033,10 @@ installed updater whenever that updater runs the pass itself.
 
 Package updates capture verified SQLite backups before live Doctor migrations.
 The shared database and every discovered agent database are saved beside the
-retained package in `<package-backup>.databases`. Snapshot names use the backup
-archive's source-path layout so their original destinations remain identifiable
-after detailed run history is compacted. The report retains the directory location;
+retained package in `<package-backup>.databases`. To identify a copy after detailed
+run history is compacted, look up its relative filename (for example, `payload/0.sqlite`)
+in that directory's `sources.json`. The value is the original absolute database path.
+Older backups encode that path in the snapshot's directory names. The report retains the directory location;
 per-file paths, schema versions, and digests appear in bounded diagnostics. Committed WAL data is included in each
 standalone snapshot. The snapshot needs what it writes: the total SQLite family
 bytes, plus the larger of one family of private staging during capture and, on
@@ -1255,9 +1274,10 @@ operation. The original profile link, role, configured authority, installation
 ownership, and config-write checks still apply. A new update or triage request
 requires fresh authorization.
 
-With `OPENCLAW_NO_RESPAWN` enabled, a foreground Gateway refuses `update.run`
-before starting the updater. Stop the Gateway, run `openclaw update`, and start
-it again, or relaunch it without `OPENCLAW_NO_RESPAWN` to allow control-plane updates.
+Outside the resident launcher, a foreground Gateway with `OPENCLAW_NO_RESPAWN`
+enabled refuses `update.run` before starting the updater. Stop the Gateway, run
+`openclaw update`, and start it again, or relaunch it without
+`OPENCLAW_NO_RESPAWN` to allow control-plane updates.
 
 Each requested update checks the current local installation and Git upstream
 before accepting its target. Git updates build a detached release worktree;
@@ -1545,7 +1565,7 @@ the sentinel.
 
   </Step>
   <Step id="build-a-candidate" title="Build the update">
-    Stable, beta, and dev updates install dependencies and build a detached release worktree while the old Gateway serves. Dev rebases the candidate first so local commits are preserved in the release. The source checkout's branch, files, and built runtime stay unchanged. Only dev updates walk back through earlier commits; stable and beta validate their selected tag.
+    Stable, beta, and dev updates install dependencies and build a detached release worktree while the old Gateway serves. Dev rebases linear local commits onto the candidate. If local `main` contains a merge that the candidate does not, dev merges local `main` into the detached candidate instead. This preserves edits recorded only in the original merge. The source checkout's branch, files, and built runtime stay unchanged. Only dev updates walk back through earlier commits; stable and beta validate their selected tag.
 
     Dev skips local commit replay with a warning when shallow boundaries or unrelated history hide a shared ancestor with the target. Optional local checkout and rebase each have a ten-minute deadline, shortened by an explicit `--timeout`. If replay times out, that candidate is validated without local replay; conflicts retain the existing walk back through older candidates, and interruption stops the attempt.
 
@@ -1715,8 +1735,8 @@ installation attempt, avoiding a second lookup before download. Compatibility,
 integrity, install-policy, and capability-consent checks still apply to the
 selected package. A fallback to another target resolves that target separately.
 
-ClawHub plugins on the beta channel try their own `@beta` tag. If that release
-is unavailable, OpenClaw falls back to the default/latest spec and reports a
+ClawHub plugins on the beta channel take the newer of their `beta` and `latest`
+releases, as npm plugins do. If a chosen `@beta` release is unavailable, OpenClaw falls back to the default/latest spec and reports a
 warning naming the requested and used targets.
 Integrity, compatibility, trust, install-policy, and capability-consent failures
 do not trigger fallback. Availability fallback warnings do not fail the core
@@ -1883,7 +1903,14 @@ when nothing needs an operator:
   that store, the update instead checks the boot each of that update's
   processes recorded. If every one ran on this same Linux or macOS machine in an
   earlier boot, none of them can still be running, and the update claims the
-  installation as usual before it settles anything.
+  installation as usual before it settles anything. When the store exists but no
+  longer holds that lease, the update settles the recovery only if that update
+  recorded its candidate verified serving and that same version and build is
+  still installed. An updater releases its lease only after its own processes
+  have ended, and any command that claimed the installation since then proved the
+  same. This is how 2026.11.10 ends an update after it loses its plugin lifecycle
+  lease: the new version is installed and serving, but the run stays recorded as
+  running with its recovery reserved.
 
 It settles the plugin and configuration changes the way repair does. When the
 version from before that update is still installed they are rolled back, and
@@ -1940,10 +1967,11 @@ repair can settle the recovery, the message adds the reason and the command:
 - **An update is still recorded as running** and its process is not known to
   have exited, or another updater holds the installation. Wait for it; run
   `openclaw update repair` if it has stopped.
-- **The update lease store no longer holds the killed update's lease.** The
-  store was removed or replaced, or another command already claimed the
-  installation. That includes an earlier `openclaw update` that claimed it and
-  then refused for one of the reasons above, so a second attempt reports this
+- **The update lease store no longer holds the killed update's lease**, and
+  the store itself is missing or the version and build that update verified
+  serving is not the one installed. The store was removed or replaced, or
+  another command already claimed the installation. That includes an earlier
+  `openclaw update` that claimed it and then refused for one of the reasons above, so a second attempt reports this
   reason. After a restart the update also refuses this way when the boot record
   cannot show the killed update's processes gone: the killed update ran an
   older version that did not record its boot, the machine has no stable

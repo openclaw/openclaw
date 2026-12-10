@@ -6,7 +6,7 @@ import type {
 // Private accessor-free snapshots for channel admission handoff scope keys.
 const MAX_CHANNEL_ADMISSION_SCOPE_BYTES = 32_768;
 const MAX_CHANNEL_ADMISSION_SCOPE_NODES = 256;
-export const INVALID_SCOPE_VALUE = Symbol("invalid-channel-admission-scope-value");
+const INVALID_SCOPE_VALUE = Symbol("invalid-channel-admission-scope-value");
 
 function snapshotOwnedData(value: unknown, budget = { nodes: 0 }, depth = 0): unknown {
   budget.nodes += 1;
@@ -148,6 +148,7 @@ const FINALIZED_CONTEXT_SCOPE_FIELDS = [
   "To",
   "From",
   "OriginatingTo",
+  "ReplyDeliveryTo",
   "MessageThreadId",
   "NativeChannelId",
   "ThreadParentId",
@@ -235,125 +236,4 @@ export function snapshotContextBinding(
     return undefined;
   }
   return { agentId, sessionKey, messageId, nativeChannelId, inboundEventKind };
-}
-
-export function normalizeScopeId(value: unknown): string | undefined | typeof INVALID_SCOPE_VALUE {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
-  return typeof value === "string" || typeof value === "number"
-    ? String(value)
-    : INVALID_SCOPE_VALUE;
-}
-
-export function contextHandoffMatches(params: {
-  binding: {
-    channelId: string;
-    accountId?: string;
-    rawPrincipalRef: string | number | null | undefined;
-    scope?: ChannelIngressResolutionScope;
-    contextBinding?: Readonly<ChannelIngressContextBinding>;
-  };
-  channelId: string;
-  accountId?: string;
-  rawPrincipalRef: string | number | null | undefined;
-  contextParams: object;
-}): boolean {
-  const conversation = ownDataValue(params.contextParams, "conversation");
-  const route = ownDataValue(params.contextParams, "route");
-  const reply = ownDataValue(params.contextParams, "reply");
-  const message = ownDataValue(params.contextParams, "message");
-  if (
-    !conversation ||
-    typeof conversation !== "object" ||
-    !route ||
-    typeof route !== "object" ||
-    !reply ||
-    typeof reply !== "object" ||
-    !message ||
-    typeof message !== "object"
-  ) {
-    return false;
-  }
-  const expected = params.binding.scope?.conversation;
-  const expectedContext = params.binding.contextBinding;
-  if (!expected || !expectedContext) {
-    return false;
-  }
-  const routeAccountId = ownDataValue(route, "accountId");
-  const effectiveAccountId =
-    routeAccountId === undefined ? params.accountId : normalizeScopeId(routeAccountId);
-  if (effectiveAccountId === INVALID_SCOPE_VALUE) {
-    return false;
-  }
-  const conversationKind = ownDataValue(conversation, "kind");
-  const conversationId = normalizeScopeId(ownDataValue(conversation, "id"));
-  const conversationParentId = normalizeScopeId(ownDataValue(conversation, "parentId"));
-  const conversationThreadId = normalizeScopeId(ownDataValue(conversation, "threadId"));
-  const replyThreadId = normalizeScopeId(ownDataValue(reply, "messageThreadId"));
-  const replyParentId = normalizeScopeId(ownDataValue(reply, "threadParentId"));
-  const nativeConversationId = normalizeScopeId(ownDataValue(conversation, "nativeChannelId"));
-  const nativeReplyId = normalizeScopeId(ownDataValue(reply, "nativeChannelId"));
-  const routeAgentId = normalizeScopeId(ownDataValue(route, "agentId"));
-  const dispatchSessionKey = normalizeScopeId(ownDataValue(route, "dispatchSessionKey"));
-  const routeSessionKey = normalizeScopeId(ownDataValue(route, "routeSessionKey"));
-  const inboundEventKindValue = ownDataValue(message, "inboundEventKind");
-  const inboundEventKind =
-    inboundEventKindValue === undefined || inboundEventKindValue === null
-      ? "user_request"
-      : normalizeScopeId(inboundEventKindValue);
-  const values = [
-    conversationId,
-    conversationParentId,
-    conversationThreadId,
-    replyThreadId,
-    replyParentId,
-    nativeConversationId,
-    nativeReplyId,
-    routeAgentId,
-    dispatchSessionKey,
-    routeSessionKey,
-    inboundEventKind,
-  ];
-  if (values.includes(INVALID_SCOPE_VALUE)) {
-    return false;
-  }
-  const nativeId = nativeReplyId ?? nativeConversationId;
-  if (
-    (expectedContext.nativeChannelId !== undefined &&
-      nativeId !== expectedContext.nativeChannelId) ||
-    (expectedContext.nativeChannelId === undefined &&
-      typeof nativeId === "string" &&
-      ![expected.id, expected.parentId, expected.threadId].includes(nativeId))
-  ) {
-    return false;
-  }
-  if (
-    (replyThreadId !== undefined &&
-      conversationThreadId !== undefined &&
-      replyThreadId !== conversationThreadId) ||
-    (replyParentId !== undefined &&
-      conversationParentId !== undefined &&
-      replyParentId !== conversationParentId) ||
-    (nativeReplyId !== undefined &&
-      nativeConversationId !== undefined &&
-      nativeReplyId !== nativeConversationId)
-  ) {
-    return false;
-  }
-  return (
-    scopedParticipantRef(params.binding) ===
-      scopedParticipantRef({
-        channelId: params.channelId,
-        accountId: effectiveAccountId,
-        rawPrincipalRef: params.rawPrincipalRef,
-      }) &&
-    conversationKind === expected.kind &&
-    conversationId === expected.id &&
-    (replyParentId ?? conversationParentId) === expected.parentId &&
-    (replyThreadId ?? conversationThreadId) === expected.threadId &&
-    routeAgentId === expectedContext.agentId &&
-    (dispatchSessionKey ?? routeSessionKey) === expectedContext.sessionKey &&
-    inboundEventKind === expectedContext.inboundEventKind
-  );
 }

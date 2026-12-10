@@ -170,7 +170,7 @@ describe("dispatch retry after queued ingress abandonment", () => {
         }
         runState.admission = { status: "accepted", mode: "followup" };
         if (abandonment === "abandon-before-dispatch-return") {
-          clearSessionQueues([key]);
+          clearSessionQueues([key], "reset");
         }
         return undefined;
       });
@@ -285,7 +285,7 @@ describe("dispatch retry after queued ingress abandonment", () => {
           }
           if (abandonment === "signal-post-dispatch-failure") {
             expect(lifecycles[0]?.abortSignal.aborted).toBe(false);
-            clearSessionQueues([key]);
+            clearSessionQueues([key], "reset");
           }
           releasePreparation.resolve();
           await vi.advanceTimersByTimeAsync(250);
@@ -341,19 +341,19 @@ describe("dispatch retry after queued ingress abandonment", () => {
         expect(duplicateDispatcher.sendFinalReply).not.toHaveBeenCalled();
       } finally {
         releasePreparation.resolve();
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
         if (sourceSettlement) {
           await vi.advanceTimersByTimeAsync(250);
         }
         await Promise.allSettled(sourceSettlement ? [sourceSettlement] : []);
         drain.dispose();
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
       }
     });
   });
 });
 
-it.each(["old", "new", "summarize"] as const)(
+it.each(["old", "new"] as const)(
   "skips redelivery after an exclusive queue-cap %s drop",
   async (dropPolicy) => {
     await withTempState(async (stateDir) => {
@@ -420,12 +420,8 @@ it.each(["old", "new", "summarize"] as const)(
         await queue.enqueue(messageId, { text: "Queued source" });
         await drain.drainOnce();
         await drain.waitForIdle();
-        if (dropPolicy !== "new") {
+        if (dropPolicy === "old") {
           expect(addSibling(1)).toBe(true);
-          if (dropPolicy === "summarize") {
-            expect(addSibling(2)).toBe(true);
-            expect(addSibling(3)).toBe(true);
-          }
         }
         await expect(failed).resolves.toBe(true);
         if (!source?.controllerInput || !lifecycle) {
@@ -456,7 +452,7 @@ it.each(["old", "new", "summarize"] as const)(
         expect(duplicateDispatcher.sendFinalReply).not.toHaveBeenCalled();
       } finally {
         drain.dispose();
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
       }
     });
   },

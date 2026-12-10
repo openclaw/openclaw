@@ -71,9 +71,11 @@ export type DesktopConnectionRailOptions = {
   takeoverText: string | null;
   failureKind: "error" | "lost" | "closed" | null;
   onToggleExpanded?: () => void;
+  onMenuDisconnect: (focusDocument: Document | null) => void;
   onFullscreen: (button: HTMLButtonElement) => void;
   onOpenWindow?: () => void;
   openWindowHref?: string;
+  clipboardControl?: () => JSX.Element;
   audioControl: () => JSX.Element;
   pictureInPictureControl: () => JSX.Element;
 };
@@ -179,6 +181,7 @@ export function DesktopConnectionRail(
             id: "media",
             content: (
               <>
+                {props.options.clipboardControl?.()}
                 {props.options.audioControl()}
                 {props.options.pictureInPictureControl()}
               </>
@@ -245,6 +248,7 @@ export function DesktopConnectionRail(
       {
         id: "disconnect",
         label: t("desktop.disconnect"),
+        closeOnSelect: false,
         icon: mobile() ? <Icon name="x" /> : <DesktopIcon name="disconnect" />,
         class: mobile() ? undefined : "desktop-rail__disconnect",
         disabled: props.state === "disconnected" || props.state === "inventory-error",
@@ -377,7 +381,10 @@ export function DesktopConnectionRail(
                 return;
               }
               if (item.id === "disconnect") {
-                props.onDisconnect();
+                const document = rail.ownerDocument;
+                props.options.onMenuDisconnect(
+                  rail.contains(document.activeElement) ? document : null,
+                );
               } else if (item.id === "open-window") {
                 props.options.onOpenWindow?.();
               } else {
@@ -528,7 +535,6 @@ export function DesktopSizing(
             .map((mode) => t(`desktop.${mode}`))
             .join("\n")}
           aria-label={t("desktop.sizing")}
-          title={t("desktop.matchRequirement")}
           onChange={(event) => {
             const mode = event.currentTarget.value;
             if (mode === "fit" || mode === "actual" || (mode === "match" && props.canResize)) {
@@ -542,6 +548,7 @@ export function DesktopSizing(
                 value={mode()}
                 selected={props.mode === mode()}
                 disabled={mode() === "match" && !props.canResize}
+                title={mode() === "match" ? t("desktop.matchRequirement") : undefined}
               >
                 {t(`desktop.${mode()}`)}
               </option>

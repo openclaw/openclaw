@@ -103,24 +103,49 @@ describe("Slack interaction lifecycle", () => {
     expect(app.client.chat.update).not.toHaveBeenCalled();
   });
 
-  it("gives the agent an unclaimed agent button as data without the mark", async () => {
-    dispatchPluginInteractiveHandlerMock.mockResolvedValue({
-      matched: false,
-      handled: false,
-      duplicate: false,
-    });
-    const { getHandler } = setupInteractions();
+  it("hands an agent button to the message owner as the tapper's message", async () => {
+    const { getHandler, handleSlackMessage } = setupInteractions();
     await getHandler()({
       ack,
       body: actionBody({ text: "Choose", blocks: [] }),
       action: {
         type: "button",
         action_id: "openclaw:callback_button:1:1",
+        action_ts: "1700000000.000100",
         value: "::/pick a",
         text: plainText("Choose"),
       },
     });
+    expect(handleSlackMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        channel: "C1",
+        user: "U123",
+        text: "callback_data: /pick a",
+        ts: "1700000000.000100",
+      }),
+      expect.objectContaining({ source: "block_action", wasMentioned: true, awaitDispatch: true }),
+    );
     expect(dispatchPluginInteractiveHandlerMock.mock.calls[0]?.[0].data).toBe("::/pick a");
-    expect(enqueueSessionEventMock.mock.calls[0]?.[0]).toBe("callback_data: /pick a");
+    expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+  });
+
+  it("lets a plugin that owns the namespace handle a marked button first", async () => {
+    dispatchPluginInteractiveHandlerMock.mockResolvedValueOnce({
+      matched: true,
+      handled: true,
+      duplicate: false,
+    });
+    const { getHandler, handleSlackMessage } = setupInteractions();
+    await getHandler()({
+      ack,
+      body: actionBody({ text: "Deploy", blocks: [] }),
+      action: {
+        type: "button",
+        action_id: "openclaw:callback_button:1:1",
+        value: "::deploy:prod",
+        text: plainText("Deploy"),
+      },
+    });
+    expect(handleSlackMessage).not.toHaveBeenCalled();
   });
 });

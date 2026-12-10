@@ -10,7 +10,7 @@ import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-meta
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { PluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
-import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import {
   looksLikeSecretSentinel,
   mintSecretSentinel,
@@ -1382,6 +1382,8 @@ describe("runBtwSideQuestion", () => {
     expect(btw.listSessionEntriesCoreMock).toHaveBeenCalledWith({
       agentId: "main",
       storePath: markerStorePath,
+      sessionId: "session-1",
+      fields: [],
     });
     expect(btw.loadSessionEntryMock).toHaveBeenCalledWith({
       agentId: "main",
@@ -1549,4 +1551,3 @@ describe("runBtwSideQuestion", () => {
     btw.expectNoAssistantMessages(context);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

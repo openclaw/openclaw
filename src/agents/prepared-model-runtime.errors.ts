@@ -2,6 +2,8 @@ import { toStringifiedError } from "@openclaw/normalization-core/error-coercion"
 import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
 import {
   isPreparedModelRuntimePluginLifecycleFailure,
+  isPreparedModelRuntimePublicationSupersededAssistantError,
+  isPreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationRetiredError,
   PreparedModelRuntimePublicationSupersededError,
@@ -10,6 +12,8 @@ import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.j
 
 export {
   isPreparedModelRuntimePluginLifecycleFailure,
+  isPreparedModelRuntimePublicationSupersededAssistantError,
+  isPreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationRetiredError,
   PreparedModelRuntimePublicationSupersededError,
@@ -34,7 +38,6 @@ export function capturePreparedModelRuntimeRefreshError(value: unknown): Error {
   }
   // Never copy a plugin-defined prototype or capture another lazy stack of this build.
   const kind = [
-    PreparedModelRuntimeInitialRunAdmissionError,
     PreparedModelRuntimePublicationSupersededError,
     PreparedModelRuntimeOwnerNotPublishedError,
     PreparedModelRuntimePluginGenerationRetiredError,
@@ -61,13 +64,6 @@ export function capturePreparedModelRuntimeRefreshError(value: unknown): Error {
   refreshErrorSnapshots.set(error, snapshot);
   refreshErrorSnapshots.set(snapshot, snapshot);
   return snapshot;
-}
-
-/** The embedded runner refused its initial admission before executing a generation. */
-export class PreparedModelRuntimeInitialRunAdmissionError extends PreparedModelRuntimeOwnerNotPublishedError {
-  constructor(error: PreparedModelRuntimeOwnerNotPublishedError) {
-    super(error.message, { cause: error, admissionBlocked: true });
-  }
 }
 
 export function isPreparedModelRuntimeMissingOwnerError(

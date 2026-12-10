@@ -162,7 +162,7 @@ const providerConfig = {
     extensionId: "minimax",
     secretEnv: "MINIMAX_API_KEY",
     authChoice: "minimax-global-api",
-    model: "minimax/MiniMax-M2.7",
+    model: "minimax/MiniMax-M3",
     requiredCompanionPackages: [],
   },
 } satisfies Record<ProviderId, ProviderConfig>;
@@ -503,11 +503,14 @@ function usesExtendedStableRegistryRoute(
 
 function buildPackagedUpgradeUpdateEnv(
   env: NodeJS.ProcessEnv,
+  candidateUrl: string,
   baselineVersion?: string,
   candidateVersion?: string,
 ) {
   const updateEnv = buildRealUpdateEnv(env);
-  if (usesExtendedStableRegistryRoute(baselineVersion, candidateVersion)) {
+  if (!usesExtendedStableRegistryRoute(baselineVersion, candidateVersion)) {
+    updateEnv.OPENCLAW_UPDATE_PACKAGE_SPEC = candidateUrl;
+  } else {
     updateEnv.OPENCLAW_UPDATE_PACKAGE_SPEC = "openclaw";
     // The shipped updater requires the bare package name to admit the loopback
     // registry. Select its candidate tag only for the update process so a
@@ -629,7 +632,12 @@ export function buildPackagedUpgradeUpdateCommand(params: {
   baselineVersion: string;
 }) {
   return {
-    env: buildPackagedUpgradeUpdateEnv(params.env, params.baselineVersion, params.candidateVersion),
+    env: buildPackagedUpgradeUpdateEnv(
+      params.env,
+      params.candidateUrl,
+      params.baselineVersion,
+      params.candidateVersion,
+    ),
     args: buildPackagedUpgradeUpdateArgs(
       params.candidateUrl,
       params.timeoutSeconds,

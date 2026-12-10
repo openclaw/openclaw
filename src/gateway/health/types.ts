@@ -34,6 +34,7 @@ export type PluginHealthSummary = Omit<ProtocolPlugin, "unavailable"> & {
 
 /** Full gateway health payload consumed by `openclaw health`. */
 export type HealthSummary = ProtocolHealth & {
+  tlsRenewalValidFrom?: string;
   recentCrashes?: readonly import("../../infra/gateway-crash.js").GatewayCrashRecord[];
   modelRuntime?: import("../../agents/prepared-model-runtime.startup-status.js").PreparedModelRuntimeStartupStatus;
   ok: true;
@@ -62,4 +63,11 @@ export type ReadinessResult = {
   stateDatabase?: { reason: string };
 };
 
-export type ReadinessChecker = (childRuntime?: ChildRuntimeViability) => ReadinessResult;
+export type ReadinessChecker = (
+  childRuntime?: ChildRuntimeViability,
+  options?: { coreOnly?: boolean },
+) => ReadinessResult;
+
+export type PreparedReadinessChecker = ReadinessChecker & {
+  prepare: () => Promise<{ publish: () => ReadinessResult }>;
+};

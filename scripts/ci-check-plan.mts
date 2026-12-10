@@ -327,8 +327,8 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
       });
       centralLintSelection = JSON.stringify(central);
     } else if (hosted) {
-      // Reuse an admitted SDK consumer for the tail instead of preparing it again centrally.
-      const tailOwner = input.lintCoreMatrix.include.findLast(
+      // Reuse the first SDK consumer so full plans do not overload the last core stripe.
+      const tailOwner = input.lintCoreMatrix.include.find(
         ({ stripe: stripeIndex }) => stripeIndex < 6 && selectedStripes.includes(stripeIndex),
       )?.stripe;
       coreLint = input.lintCoreMatrix.include.flatMap((template) => {

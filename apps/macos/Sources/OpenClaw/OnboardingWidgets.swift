@@ -11,6 +11,8 @@ struct GlowingOpenClawIcon: View {
     var size: CGFloat = 148
     var mood: OpenClawMascotMood = .idle
     var accessory: OpenClawMascotAccessory = .none
+    var eyeGlow = true
+    var animates = true
 
     var body: some View {
         // The large vector hero is decorative; 30 fps burns a core while setup sits idle.
@@ -18,7 +20,9 @@ struct GlowingOpenClawIcon: View {
             mood: self.mood,
             accessory: self.accessory,
             interactive: true,
-            minimumFrameInterval: 1.0 / 12.0)
+            minimumFrameInterval: 1.0 / 12.0,
+            eyeGlow: self.eyeGlow,
+            animates: self.animates)
             .frame(width: self.size, height: self.size)
             .shadow(
                 color: OpenClawMascotView.heroGlowColor(for: self.colorScheme),
@@ -76,10 +80,16 @@ struct OnboardingGuideHero: View {
     var mood: OpenClawMascotMood
     var accessory: OpenClawMascotAccessory
     var line: String
+    var animates = true
 
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
-            GlowingOpenClawIcon(size: Self.mascotSize, mood: self.mood, accessory: self.accessory)
+            GlowingOpenClawIcon(
+                size: Self.mascotSize,
+                mood: self.mood,
+                accessory: self.accessory,
+                eyeGlow: false,
+                animates: self.animates)
                 .offset(y: 6)
             OnboardingGuideBubble(text: self.line)
         }
@@ -92,13 +102,14 @@ struct OnboardingGuideHero: View {
 struct OnboardingWindowLayout<Pages: View, Navigation: View>: View {
     var mood: OpenClawMascotMood
     var accessory: OpenClawMascotAccessory
+    var animates = true
     var line: String
     @ViewBuilder var pages: (CGFloat) -> Pages
     @ViewBuilder var navigation: () -> Navigation
 
     var body: some View {
         VStack(spacing: 0) {
-            OnboardingGuideHero(mood: self.mood, accessory: self.accessory, line: self.line)
+            OnboardingGuideHero(mood: self.mood, accessory: self.accessory, line: self.line, animates: self.animates)
             GeometryReader { pageArea in
                 self.pages(OnboardingView.contentHeight(forPageArea: pageArea.size.height))
             }
@@ -185,6 +196,10 @@ extension OnboardingView {
             finish: self.finishKind)
     }
 
+    var mascotMood: OpenClawMascotMood {
+        Self.mascotMood(for: self.mascotSnapshot)
+    }
+
     var mascotAccessory: OpenClawMascotAccessory {
         Self.mascotAccessory(for: self.mascotPage)
     }
@@ -199,7 +214,6 @@ extension OnboardingView {
 
     private var mascotPage: MascotPage {
         switch self.activePageIndex {
-        case self.connectionPageIndex: .connection
         case self.findPageIndex: .find
         case self.cliPageIndex: .cli
         case self.aiPageIndex: .ai

@@ -5,7 +5,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it } from "vitest";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -159,6 +162,11 @@ it(
           scenario.childStarted.resolve();
           await wait(scenario.releaseChild.promise);
           reply(scenario.childResult);
+          return;
+        }
+        // A completion check after a final reply is not a script step; nothing advances.
+        if (isCompletionCheckRequest(text)) {
+          reply("NO_REPLY");
           return;
         }
         scenario.parentCalls++;
@@ -513,13 +521,15 @@ it(
             }),
           });
           cleanup.defer(() => disconnectGatewayClient(revoked));
+          // A session-read personal profile sends through session participation, which hides
+          // a session the revoked person can no longer join instead of naming the scope.
           await expect(
             revoked.request("chat.send", {
               sessionKey: scenario.sessionKey,
               message: `Try again: ${scenario.prompt}`,
               idempotencyKey: randomUUID(),
             }),
-          ).rejects.toThrow("missing scope: operator.write");
+          ).rejects.toThrow(`Session "${scenario.sessionKey}" was not found.`);
           const refusedDrained = await wait(waitForGatewayActiveWork(30_000));
           expect(refusedDrained.drained).toBe(true);
           expect(scenario.parentCalls).toBe(5);

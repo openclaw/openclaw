@@ -64,7 +64,6 @@ it("keeps collaborative native spawn under the incumbent and refuses an ended pa
     scopes: ["operator.read", "operator.write"],
     gatewayAccessGrant: null,
     modelPolicy: prepareOperatorModelPolicy({ cfg: {}, policy: {} }),
-    assertCurrent() {},
   });
   const admission = prepareSystemAgentRunAdmission(
     {},
@@ -122,13 +121,13 @@ it("keeps collaborative native spawn under the incumbent and refuses an ended pa
               ),
             ).resolves.toMatchObject({ status: "accepted" });
             expect(turn.operation.personalToolParticipants?.resolve("bob")?.profileId).toBe("bob");
-            const names = ["Agent", "spawn_agent", "crewspawn_agent"];
+            const names = ["spawn_agent", "crewspawn_agent"];
             const success = { stdout: "", stderr: "", exitCode: 0 };
             for (const name of names) {
               await expect(invoke(name, `single-${name}`)).resolves.toEqual(success);
             }
             expect(admittedCalls).toEqual(names.map((name) => `single-${name}`));
-            const pending = invoke("Agent", "pending-spawn");
+            const pending = invoke("crewspawn_agent", "pending-spawn");
             await awaitGateBeforeSettlement(entered.promise, pending, "Spawn bypassed admission");
             await turn.complete();
             resume.resolve();

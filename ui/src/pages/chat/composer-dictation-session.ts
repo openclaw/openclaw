@@ -1,4 +1,5 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
@@ -6,6 +7,7 @@ import { registerChatDictationEnglish } from "../../i18n/locales/en-chat-dictati
 import { bytesToBase64 } from "../../lib/bytes-base64.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import {
   floatToG711Ulaw,
   measureRealtimeTalkAudioFrame,
@@ -20,6 +22,8 @@ registerEnglishCatalog(registerChatDictationEnglish);
 const FINAL_TRANSCRIPT_MAX_WAIT_MS = 10_000;
 const DICTATION_ENCODING = "g711_ulaw";
 const DICTATION_SAMPLE_RATE_HZ = 8000;
+const DICTATION_FIRST_FRAME_SAMPLES = 256;
+const DICTATION_RELAY_PACKET_SAMPLES = 4096;
 
 type DictationSessionResult = {
   sessionId: string;
@@ -106,11 +110,12 @@ export class ComposerDictationCommits {
   }
 }
 
+type DictationSelection = { start: number; end: number; value: string };
+
 function insertComposerDictation(
-  value: string,
+  { value, start: selectionStart, end: selectionEnd }: DictationSelection,
   transcript: string,
-  selectionStart: number,
-  selectionEnd: number,
+  maxLength = -1,
 ): { value: string; caret: number } {
   const spoken = transcript.trim();
   if (!spoken) {
@@ -123,14 +128,16 @@ function insertComposerDictation(
   const leadingSpace = before && !/\s$/.test(before) && !/^\s|^[,.;:!?)]/.test(spoken) ? " " : "";
   const trailingSpace =
     after && !/^\s|^[,.;:!?)]/.test(after) && !/[\s([{]$/.test(spoken) ? " " : "";
-  const inserted = `${leadingSpace}${spoken}${trailingSpace}`;
+  const replacement = `${leadingSpace}${spoken}${trailingSpace}`;
+  const inserted =
+    maxLength < 0
+      ? replacement
+      : truncateUtf16Safe(replacement, maxLength - before.length - after.length);
   return {
     value: `${before}${inserted}${after}`,
     caret: before.length + inserted.length,
   };
 }
-
-type DictationSelection = { start: number; end: number; value: string };
 
 /**
  * Places a transcript in a draft. The captured selection holds unless a late final
@@ -140,18 +147,13 @@ type DictationSelection = { start: number; end: number; value: string };
 export function placeComposerDictation(
   transcript: string,
   captured: DictationSelection | null,
-  live: DictationSelection,
+  live: DictationSelection & { maxLength?: number },
   late?: true,
   preservePreview?: true,
 ): { value: string; caret: number; changed: boolean; captured: DictationSelection | null } {
   const selection =
     captured && (preservePreview || !late || captured.value === live.value) ? captured : live;
-  const insertion = insertComposerDictation(
-    selection.value,
-    transcript,
-    selection.start,
-    selection.end,
-  );
+  const insertion = insertComposerDictation(selection, transcript, live.maxLength);
   return {
     ...insertion,
     changed: insertion.value !== selection.value,
@@ -168,6 +170,16 @@ export function describeDictationStartError(error: unknown): [string, "busy" | "
   return details?.code === "TALK_SESSION_CAPACITY"
     ? [t("chat.dictation.busy"), "busy"]
     : [formatDictationError(error), "start"];
+}
+
+export function showDictationUnavailable(ready: false | undefined, openSettings?: () => void) {
+  const setup = ready === false ? openSettings : undefined;
+  showToast({
+    severity: "warning",
+    message: t(ready === false ? "chat.dictation.notSetUp" : "chat.composer.talkCapabilityUnknown"),
+    actionLabel: setup ? t("chat.dictation.setUp") : undefined,
+    onAction: setup,
+  });
 }
 
 function isAbortError(error: unknown): boolean {
@@ -198,6 +210,8 @@ export class ComposerDictationSession {
   private resumeFinalDrain: (() => void) | null = null;
   private heardSpeech = false;
   private silentSamples = 0;
+  private pendingAudio?: Float32Array;
+  private pendingSamples = 0;
 
   constructor(
     private readonly client: GatewayBrowserClient,
@@ -206,6 +220,7 @@ export class ComposerDictationSession {
       sessionKey?: string;
       inputDeviceId?: string;
       silenceTimeoutMs?: number;
+      fastFirstFrame?: boolean;
     },
   ) {}
 
@@ -298,14 +313,42 @@ export class ComposerDictationSession {
       this.callbacks.onLevel?.(level);
     });
     this.inputMeter.start(media, context);
-    this.inputPump.start(media, context, (samples) => {
-      if (this.stopped) {
-        return;
-      }
-      this.queueAudio(samples);
-      this.detectSilence(samples);
-    });
-    this.callbacks.onReady();
+    const fastFirstFrame = this.options?.fastFirstFrame;
+    let firstFrame = fastFirstFrame;
+    this.inputPump.start(
+      media,
+      context,
+      (samples) => {
+        if (this.stopped || !samples.length) {
+          return;
+        }
+        if (firstFrame || !fastFirstFrame) {
+          this.queueAudio(samples);
+        } else {
+          // The browser reuses callback buffers. Copy now, but keep normal-sized relay packets.
+          this.pendingAudio ??= new Float32Array(DICTATION_RELAY_PACKET_SAMPLES);
+          this.pendingAudio.set(samples, this.pendingSamples);
+          this.pendingSamples += samples.length;
+          if (this.pendingSamples === this.pendingAudio.length) {
+            this.queueAudio(this.pendingAudio);
+            this.pendingSamples = 0;
+          }
+        }
+        if (firstFrame) {
+          firstFrame = false;
+          this.callbacks.onReady();
+        }
+        this.detectSilence(samples);
+      },
+      fastFirstFrame ? DICTATION_FIRST_FRAME_SAMPLES : undefined,
+    );
+    if (!fastFirstFrame) {
+      this.callbacks.onReady();
+    }
+  }
+
+  hasEchoCancellation(): boolean {
+    return this.input.hasEchoCancellation();
   }
 
   transcriptSnapshot(): string {
@@ -412,6 +455,11 @@ export class ComposerDictationSession {
       return;
     }
     this.stopped = true;
+    if (!this.discarded && this.pendingAudio && this.pendingSamples > 0) {
+      this.queueAudio(this.pendingAudio.subarray(0, this.pendingSamples));
+    }
+    this.pendingAudio = undefined;
+    this.pendingSamples = 0;
     this.input.stop();
     this.inputPump.stop();
     this.unsubscribe?.();

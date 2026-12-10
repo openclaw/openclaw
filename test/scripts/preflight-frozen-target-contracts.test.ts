@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { buildFrozenTargetWorkflowRequest } from "../../scripts/lib/frozen-target-workflow-request.mjs";
 import {
   UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
   expandUpdateFirstHopCompatLanes,
@@ -58,7 +59,13 @@ function fixture(
       ? root
       : join(layout === "nested-selected" ? toolingRoot : root, "selected");
   mkdirSync(selectedRoot, { recursive: true });
-  copyFrozenTargetTooling(toolingRoot);
+  copyFrozenTargetTooling(toolingRoot, [
+    "scripts/lib/direct-run.mjs",
+    "scripts/lib/numeric-options.mjs",
+    "scripts/lib/plugin-prerelease-test-plan.mts",
+    "scripts/plan-release-workflow-matrix.mjs",
+    "scripts/plan-targeted-docker-lane-groups.mjs",
+  ]);
   if (support) {
     cpSync(join(repo, "scripts/e2e/lib"), join(toolingRoot, "scripts/e2e/lib"), {
       recursive: true,
@@ -104,10 +111,18 @@ function fixture(
     allowFrozenTargetScenarioOmissions: true,
     selection: {},
   };
-  function run(selection: object, overrides: object = {}, entry = join(toolingRoot, entrypoint)) {
+  function run(
+    selection: object,
+    overrides: object = {},
+    entry = join(toolingRoot, entrypoint),
+    args: string[] = [],
+  ) {
     const input = join(root, "request.json");
-    writeFileSync(input, JSON.stringify({ ...request, selection, ...overrides }));
-    const result = spawnSync(process.execPath, [entry, input], {
+    writeFileSync(
+      input,
+      JSON.stringify(args.length ? overrides : { ...request, selection, ...overrides }),
+    );
+    const result = spawnSync(process.execPath, [entry, ...args, input], {
       cwd: selectedRoot,
       encoding: "utf8",
       timeout: 20_000,
@@ -161,44 +176,109 @@ function survivorFiles(version = "2026.8.35", recipe = "config-recipe.mts") {
   return files;
 }
 
-describe("update-channel refusal contract", () => {
+describe("update-channel switch contracts", () => {
   const target = "src/cli/update-cli/update-command-target.ts";
   const global = "src/infra/update-global.ts";
+  const gitRoute = "src/cli/update-cli/update-command-git.ts";
+  const report = "src/cli/update-cli/update-command-admission-report.ts";
   it.each([
-    { tag: "main", condition: 'explicitTag === "main"', helper: "" },
     {
+      gitMode: "in-place",
+      route: "updateGitCheckout({});",
+      tag: "main",
+      condition: 'explicitTag === "main"',
+      helper: "",
+      ownerReport: "",
+      packageMode: "switch",
+    },
+    ...["detached", "detached-preflight"].map((gitMode) => ({
+      gitMode,
+      route: "await updateGitRelease({});",
       tag: "MAIN",
       condition: "isMainPackageTarget(explicitTag)",
       helper:
         'export function isMainPackageTarget(value: string | null): boolean {\n  return normalizeLowercaseStringOrEmpty(value) === "main";\n}',
+      ownerReport:
+        "throw new Error(`The resident launcher owns this installation. ${route}`);" +
+        (gitMode === "detached-preflight"
+          ? '(prepared.installKind === "git" && prepared.requestedChannel !== "extended-stable")'
+          : ""),
+      packageMode: gitMode === "detached-preflight" ? "release" : "refuse",
+    })),
+  ])(
+    "retains the $tag refusal, $gitMode route and $packageMode Git-to-package switch",
+    ({ tag, condition, helper, gitMode, route, ownerReport, packageMode }) => {
+      const f = fixture({
+        [target]: 'const unsupported = updateInstallKind === "package" && ' + condition + ";",
+        [global]: helper,
+        [gitRoute]: route,
+        [report]: ownerReport,
+        "src/update/run.ts":
+          gitMode === "detached-preflight"
+            ? 'checkoutToCheck: firstSwitch && target.kind === "git" ? target.checkout : undefined,'
+            : "",
+      });
+      if (gitMode === "detached-preflight") {
+        const request = buildFrozenTargetWorkflowRequest({
+          ADMISSION_INPUTS: JSON.stringify({
+            docker_lanes: "update-channel-switch",
+            include_live_suites: false,
+            include_release_path_suites: false,
+            release_profile: "beta",
+          }),
+          ADMISSION_SELECTED_ROOT: f.selected.root,
+          ADMISSION_SELECTED_SHA: f.selected.sha,
+          ADMISSION_TOOLING_ROOT: f.tooling.root,
+          ADMISSION_TOOLING_SHA: f.tooling.sha,
+          ADMISSION_WORKFLOW: "reusable",
+          ADMISSION_WORKFLOW_REF: "openclaw/openclaw/.github/workflows/full-release-validation.yml",
+          GITHUB_REPOSITORY: "openclaw/openclaw",
+          GITHUB_RUN_ID: "1",
+          GITHUB_RUN_ATTEMPT: "1",
+        });
+        const plan = f.run({}, request, undefined, ["--plan"]);
+        expect(plan.status, plan.stderr).toBe(0);
+        const { sourcePaths } = JSON.parse(plan.stdout);
+        configureUnavailablePromisor(f.selected);
+        for (const path of [target, global, gitRoute, report, "src/update/run.ts"]) {
+          if (!sourcePaths.includes(path)) {
+            removeBlob(f.selected, path);
+          }
+        }
+      }
+      // Selection follows committed source, not a dirty working-tree replacement.
+      writeFileSync(join(f.selected.root, target), "throw new Error('untrusted');");
+      writeFileSync(join(f.selected.root, gitRoute), "unknownContract();");
+      const result = f.run(
+        { docker: { lanes: ["update-channel-switch"] } },
+        { allowFrozenTargetScenarioOmissions: false },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const record = JSON.parse(result.stdout);
+      expect(record.contracts).toContainEqual({
+        consumer: "update-channel-switch",
+        status: "ADMITTED",
+        modes: {
+          OPENCLAW_FROZEN_TARGET_UPDATE_MAIN_TAG: tag,
+          OPENCLAW_FROZEN_TARGET_PACKAGE_TO_GIT_MODE: gitMode,
+          OPENCLAW_FROZEN_TARGET_GIT_TO_PACKAGE_MODE: packageMode,
+        },
+        files: [],
+      });
+      expect(record.docker.omitted).toEqual([]);
+      expect(record.sources.selected.map((entry: { path: string }) => entry.path)).toEqual(
+        expect.arrayContaining([target, global, gitRoute, report]),
+      );
     },
-  ])("retains the $tag refusal with omissions disabled", ({ tag, condition, helper }) => {
-    const f = fixture({
-      [target]: 'const unsupported = updateInstallKind === "package" && ' + condition + ";",
-      [global]: helper,
-    });
-    // Selection follows committed source, not a dirty working-tree replacement.
-    writeFileSync(join(f.selected.root, target), "throw new Error('untrusted');");
-    const result = f.run(
-      { docker: { lanes: ["update-channel-switch"] } },
-      { allowFrozenTargetScenarioOmissions: false },
-    );
-    expect(result.status, result.stderr).toBe(0);
-    const record = JSON.parse(result.stdout);
-    expect(record.contracts).toContainEqual({
-      consumer: "update-channel-switch",
-      status: "ADMITTED",
-      modes: { OPENCLAW_FROZEN_TARGET_UPDATE_MAIN_TAG: tag },
-      files: [],
-    });
-    expect(record.docker.omitted).toEqual([]);
-    expect(record.sources.selected.map((entry: { path: string }) => entry.path)).toEqual(
-      expect.arrayContaining([target, global]),
-    );
-  });
+  );
 
   it("rejects an unknown refusal contract rather than dropping its probe", () => {
-    const f = fixture({ [target]: "unknownContract();", [global]: "" });
+    const f = fixture({
+      [target]: "unknownContract();",
+      [global]: "",
+      [gitRoute]: "",
+      [report]: "",
+    });
     expectRejected(
       f.run(
         { docker: { lanes: ["update-channel-switch"] } },

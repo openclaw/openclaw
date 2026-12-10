@@ -36,7 +36,10 @@ import {
   captureApprovalWorkerOwner,
   registerPendingApprovalRecord,
 } from "./approval-registration.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import {
+  captureApprovalAuditBinding,
+  createApprovalRequestAuthority,
+} from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import {
   bindApprovalRequesterMetadata,
@@ -100,11 +103,12 @@ export function createPluginApprovalHandlers(
           trustedAgentRuntime &&
           context.validateAgentRuntimeApprovalAuthority?.(trustedAgentRuntime) !== true
         ) {
-          reject("agent runtime approval authority is no longer active");
+          reject("The approval run ended. Start a new turn to request approval again.");
           return;
         }
 
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
+        const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         if (trustedAgentRuntime && !trustedAgentRuntime.approvalOwnerPluginId) {
           reject("signed plugin approval owner is unavailable");
           return;
@@ -201,8 +205,15 @@ export function createPluginApprovalHandlers(
         // Always server-generate the ID — never accept plugin-provided IDs.
         // Kind-prefix so /approve routing can distinguish plugin vs exec IDs deterministically.
         const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
+        record.pluginReviewEvidence = p.reviewEvidence;
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
+          bindAudit?.(record, {
+            kind: "plugin",
+            pluginId: request.pluginId,
+            toolName: request.toolName,
+            toolCallId: request.toolCallId,
+          });
           if (request.mcpTool && request.toolCallId) {
             record.mcpToolApprovalActive = takeMcpToolApprovalBinding({
               authority: trustedAgentRuntime.delegatedAuthority,

@@ -40,7 +40,7 @@ enum OnboardingGuideLine: CaseIterable {
         case .welcome:
             String(localized: """
             Hi, I’m OpenClaw, your guide. I’ll set things up with you, one step at a time. \
-            Click Next when you’re ready.
+            Choose where you want OpenClaw to run, then click Next.
             """)
         case .chooseWhere:
             String(localized: """
@@ -101,7 +101,7 @@ enum OnboardingGuideLine: CaseIterable {
             don’t need to do anything.
             """)
         case .aiSigningIn:
-            String(localized: "Follow the steps in the window that opened. I’ll wait right here.")
+            String(localized: "Follow the sign-in steps for your AI. I’ll wait right here.")
         case .aiTestFailed:
             String(localized: """
             That AI test didn’t pass. The note below says why. Pick another, or fix it and try \

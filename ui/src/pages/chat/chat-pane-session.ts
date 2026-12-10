@@ -287,7 +287,6 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
         if (isCurrent() && this.presented && document.visibilityState !== "hidden") {
           this.deferredSessionHydration = null;
           this.syncSessionReactions();
-          void this.refreshTaskSuggestions({ automatic: true });
           if (historyCommitted) {
             this.markSessionRead(selectedChatSessionRow(state));
           }
@@ -470,12 +469,11 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       session: selectedChatSessionRow(scope.state),
     });
     if (!access.allowed) {
-      scope.state.lastError = access.reason;
-      scope.state.chatError = access.reason;
+      scope.state.setRecoverableChatError(access.reason);
       return;
     }
     const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? resolveChatAgentId(scope.state);
-    let failure: string | null = null;
+    let failure: unknown = null;
     try {
       // The patch can resolve falsy on failure; the capability error explains it.
       const patched = await scope.sessions.patch(
@@ -487,11 +485,10 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
         failure = scope.sessions.state.error;
       }
     } catch (error) {
-      failure = formatUiError(error);
+      failure = error;
     }
     if (failure && this.isConnectionScopeCurrent(scope) && scope.state.sessionKey === sessionKey) {
-      scope.state.lastError = failure;
-      scope.state.chatError = failure;
+      scope.state.setRecoverableChatError(formatUiError(failure), failure);
     }
   }
 

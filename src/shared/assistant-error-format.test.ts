@@ -29,7 +29,10 @@ it("retains connection guidance without treating DNS as an error code", () => {
 });
 
 it.each([
-  ["misalignment", "Chat stopped as a precaution. Review the findings in chat before continuing."],
+  [
+    "misalignment",
+    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
+  ],
   ["bio", "The provider refused this request (category: bio). Revise the request and try again."],
 ])("formats %s refusal guidance", (category, expected) => {
   const diagnostics = [{ type: "provider_refusal", details: { category } }];
