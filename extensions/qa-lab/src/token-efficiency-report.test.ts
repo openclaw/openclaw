@@ -291,6 +291,42 @@ describe("token efficiency report", () => {
     expect(report.failures).toEqual(["incomplete: runtime parity capture missing"]);
   });
 
+  it.each([
+    { status: "fail" },
+    { status: "skip" },
+    { status: "pass", runtimeErrorClass: "gateway-log-error" },
+    { status: "pass", transportErrorClass: "gateway-unreachable" },
+  ] as const)(
+    "excludes unsuccessful live cells while retaining successful pairs: %j",
+    (outcome) => {
+      const cell = makeCell(usage(100, 20, 120, 0, 0));
+      for (const runtime of ["openclaw", "codex"] as const) {
+        const failed = makeRuntimeParity("unsuccessful", cell, makeCell(usage(240)));
+        Object.assign(failed.cells[runtime], outcome);
+        const report = buildTokenEfficiencyReport({
+          summary: makeSummary([
+            failed,
+            makeRuntimeParity("successful", { ...cell, runtimeErrorClass: "tool-error" }, cell),
+          ]),
+        });
+
+        expect(report.pass).toBe(false);
+        expect(report.rows.map((row) => row.scenarioId)).toEqual(["successful"]);
+        expect(report.aggregate).toMatchObject({
+          openclaw: { processedTokens: 120, p50PerScenario: 120, p90PerScenario: 120 },
+          codex: { processedTokens: 120, p50PerScenario: 120, p90PerScenario: 120 },
+          deltaPercent: 0,
+          flaggedScenarios: [],
+          savingsScenarios: [],
+        });
+        expect(report.failures.join("\n")).toContain(
+          `unsuccessful ${runtime}: status=${outcome.status === "skip" ? "skip" : "fail"}`,
+        );
+        expect(renderTokenEfficiencyMarkdownReport(report)).not.toContain("| unsuccessful |");
+      }
+    },
+  );
+
   it("fails live reports with only usage-not-applicable captures", () => {
     const report = liveReport("local-fixture", makeCell(usage(0)), makeCell(usage(0)), {
       expectation: "not-applicable",

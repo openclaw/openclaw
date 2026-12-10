@@ -3,7 +3,7 @@
  * unsafe failed turns, maps tool-call ids across model boundaries, and fills
  * strict provider tool-result gaps when supported.
  */
-import type { AiTransformTransportMessages } from "@openclaw/ai";
+import { getAiTransportHost, type AiTransformTransportMessages } from "@openclaw/ai";
 import {
   prepareModelBoundThinkingReplay,
   withoutAnthropicProgressUpdateSignature,
@@ -47,6 +47,7 @@ export function transformTransportMessages(
     : DEFAULT_MISSING_TOOL_RESULT_TEXT;
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
+  const immutable = getAiTransportHost().immutableData;
   let hasCrossModelAsyncCalls = false;
   const transformed = messages.map((msg) => {
     if (msg.role === "toolResult") {
@@ -75,7 +76,7 @@ export function transformTransportMessages(
         : result;
     }
     if (msg.role === "user") {
-      return projectLegacyRuntimeContextMessage(msg);
+      return projectLegacyRuntimeContextMessage(msg, immutable);
     }
     if (msg.role !== "assistant") {
       return msg;

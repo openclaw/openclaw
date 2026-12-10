@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { VerboseLevel } from "../../../auto-reply/thinking.js";
 import { formatToolAggregateParts } from "../../../auto-reply/tool-meta.js";
 import { formatInlineCodeSpan } from "../../../shared/markdown-code.js";
+import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { resolveToolDisplay } from "../../tool-display.js";
 import {
   isExecLikeToolName,
@@ -33,6 +34,9 @@ export function buildFailureWarning(params: {
   const includeDetails = params.verboseLevel === "full";
   const toolName = params.lastToolError.dispatchedToolName ?? params.lastToolError.toolName;
   const { errorCode, meta } = params.lastToolError;
+  if (isSkillReadRecoveryMessage(params.lastToolError.error)) {
+    return `⚠️ ${params.lastToolError.error}`;
+  }
   if (
     !includeDetails &&
     toolName === "knowledge_remember" &&

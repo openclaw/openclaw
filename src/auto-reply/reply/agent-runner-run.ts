@@ -49,7 +49,10 @@ import {
 } from "./agent-runner-presentation.js";
 import { runReplyQuestionInput } from "./agent-runner-question-input.js";
 import { touchQueuedReplySessionActivity } from "./agent-runner-session-activity.js";
-import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
+import {
+  runActiveReplySteer,
+  yieldPlanFollowupToQueuedInput,
+} from "./agent-runner-steer-adoption.js";
 import { createFollowupRunner, createFollowupTyping } from "./followup-runner.js";
 import { REPLY_RUN_STILL_SHUTTING_DOWN_TEXT } from "./get-reply-run-queue.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
@@ -318,6 +321,8 @@ export async function runReplyAgent(
           ),
       });
       if (shouldQueueUnavailableSteer) {
+        const supersededPlanFollowup =
+          enqueued && yieldPlanFollowupToQueuedInput(followupRun, activeReplyOperation);
         diagnosticLogger.warn("steering rejected; applying follow-up policy", {
           reason:
             messageInjectionDisposition === "rejected"
@@ -331,6 +336,7 @@ export async function runReplyAgent(
           ...(opts?.messageInjectionRejection?.errorMessage
             ? { error: opts.messageInjectionRejection.errorMessage.slice(0, 512) }
             : {}),
+          ...(supersededPlanFollowup ? { superseded: "plan-followup" } : {}),
           disposition: enqueued
             ? "followup-queued"
             : replyOperationRunState?.admission?.status === "skipped" &&
@@ -545,6 +551,15 @@ export async function runReplyAgent(
       },
     });
     try {
+      if (preparation.kind === "observed") {
+        if (replyOperationRunState) {
+          replyOperationRunState.replyCompletion = resolveReplyCompletion(
+            replyExpectation,
+            "silent",
+          );
+        }
+        return returnWithQueuedFollowupDrain(undefined);
+      }
       // Channel admission rethrows its memoized preflight failure in the execution handler.
       if (turn.preflightError && !isChannelRunAuthorizationError(turn.preflightError)) {
         throw turn.preflightError;

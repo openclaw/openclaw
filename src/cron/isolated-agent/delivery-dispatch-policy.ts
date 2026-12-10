@@ -209,14 +209,18 @@ export function resolveStaleCronDeliveryError(
 ): string | undefined {
   const scheduledAt = params.job.state?.nextRunAtMs;
   const scheduledAtMs = hasScheduledNextRunAtMs(scheduledAt) ? scheduledAt : params.runStartedAt;
+  const activeHoursSinceMs = Math.max(
+    scheduledAtMs,
+    params.job.state?.admissionDeferred?.activeHoursEligibleAtMs ?? scheduledAtMs,
+  );
   const eligibleAtMs =
     params.job.schedule.kind === "at"
       ? (firstCronActiveTimeInRange(
           params.job.activeHours,
-          scheduledAtMs,
+          activeHoursSinceMs,
           params.runStartedAt,
           params.cfgWithAgentDefaults.agents?.defaults?.userTimezone,
-        ) ?? scheduledAtMs)
+        ) ?? activeHoursSinceMs)
       : scheduledAtMs;
   const startDelayMs = params.runStartedAt - eligibleAtMs;
   if (startDelayMs > STALE_CRON_DELIVERY_MAX_START_DELAY_MS) {

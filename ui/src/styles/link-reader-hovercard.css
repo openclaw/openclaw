@@ -1,20 +1,9 @@
 .link-reader-hovercard {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  z-index: 1990;
   width: min(440px, calc(100vw - 24px));
   min-height: 112px;
   max-height: calc(100vh - 24px);
   overflow-y: auto;
   padding: 16px;
-  border: 1px solid transparent;
-  border-radius: var(--menu-radius);
-  background: var(--menu-surface);
-  box-shadow: var(--menu-shadow);
-  backdrop-filter: var(--menu-backdrop);
-  corner-shape: superellipse(1.5);
-  color: var(--text);
   font-family: var(--font-body);
   /* Interactive by design: hover intent and text selection both need the card to
      receive pointer events (see link-reader-hovercard.ts). */

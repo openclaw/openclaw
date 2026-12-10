@@ -155,6 +155,7 @@ export function finalizeCronRunsInWorker(
                     sinceMs: previous?.sinceMs ?? completed.endedAt,
                     attempts,
                     retryAtMs: windowOpening ?? backoffDeadline,
+                    activeHoursEligibleAtMs: previous?.activeHoursEligibleAtMs,
                   };
                   if (attempts === 5) {
                     state.deps.log.warn(

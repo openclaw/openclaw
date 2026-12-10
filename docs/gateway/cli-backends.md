@@ -251,10 +251,12 @@ a project's `.claude/agents/` are not loaded.
 - `WebSearch` is kept only while the agent's tool policy allows `web_search`
   (tool profiles, `tools.allow`/`tools.deny` including `group:web`, per-agent,
   group, sender, and sandbox policy), `tools.web.search` is enabled, and no
-  OpenClaw search provider is pinned (`tools.web.search.provider`) or configured
-  (credentials that make OpenClaw list `web_search`). A configured provider keeps
-  priority, so the agent sees one search tool: OpenClaw's `web_search`. A session
-  that turns web search off drops it from its next turn.
+  OpenClaw search provider is pinned (`tools.web.search.provider`). While it is
+  kept, the turn's OpenClaw tools leave out the managed `web_search`, so a
+  credential configured for something else (for example a Google key for Gemini
+  models or voice) does not replace native search, and the agent sees one search
+  tool. A pinned provider replaces `WebSearch` with OpenClaw's `web_search`. A
+  session that turns web search off drops it from its next turn.
   Verified child completions keep the definition but refuse `WebSearch` calls,
   because a completion's requester cap is checked per OpenClaw tool call and a
   native call has no such check. `before_tool_call` sees these calls as
@@ -596,8 +598,8 @@ opaque native logins. It never accompanies a fresh recovery attempt. A Claude CL
 conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
 is present in the copied chat history and the history account boundary permits replay,
 the fork also receives stopped replies after it and their matching chat prompts.
-If Claude rejects that checkpoint on the child's opening turn, a fresh retry can
-still receive the spawning request's saved images, but not the checkpoint handoff.
+If Claude rejects the checkpoint or cannot find the parent conversation on the child's
+opening turn, a fresh retry can still receive the spawning request's saved images.
 If a Claude child forks again during its opening turn, the next child receives the
 spawning task and eligible input its parent received beyond that same checkpoint,
 within the usual replay budget. Unrelated queued messages stay out.

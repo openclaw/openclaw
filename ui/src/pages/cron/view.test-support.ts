@@ -51,6 +51,7 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     status: { enabled: true, triggersEnabled: true, jobs: overrides.jobs?.length ?? 0 },
     jobs: [],
     error: null,
+    statusError: null,
     notice: null,
     busy: false,
     form: { ...DEFAULT_CRON_FORM },

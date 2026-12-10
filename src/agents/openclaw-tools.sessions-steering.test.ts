@@ -104,7 +104,7 @@ afterEach(() => {
   embeddedRunsTesting.resetActiveEmbeddedRuns();
 });
 
-it.each(["idle target", "missing", "different", "different account"] as const)(
+it.each(["idle target", "missing", "different", "different account", "attach session"] as const)(
   "explicit sessions_send steering never refuses %s requester identity",
   async (identity) => {
     const targetKey = "agent:leasing-ops:dashboard:active-target";
@@ -127,21 +127,31 @@ it.each(["idle target", "missing", "different", "different account"] as const)(
       method === "agent" ? { runId: "fallback-run", status: "accepted", acceptedAt: 1 } : undefined,
     );
     const caller = createSessionsSendTestCaller(requesterKey);
-    const tool = sendTool(testConfig);
+    const tool =
+      identity === "attach session"
+        ? createSessionsSendTool({
+            agentSessionKey: requesterKey,
+            callGateway: callGatewayMock,
+            config: testConfig,
+            currentConversationOrigin: "server-session",
+          })
+        : sendTool(testConfig);
     const result = await withGatewayToolCallerIdentity(
       identity === "missing"
         ? undefined
-        : identity === "idle target"
-          ? caller
-          : {
-              ...caller,
-              requesterOrigin: {
-                ...caller.requesterOrigin,
-                ...(identity === "different"
-                  ? { senderId: "bob" }
-                  : { accountId: "other-account" }),
+        : identity === "attach session"
+          ? { agentId: caller.agentId, sessionKey: caller.sessionKey }
+          : identity === "idle target"
+            ? caller
+            : {
+                ...caller,
+                requesterOrigin: {
+                  ...caller.requesterOrigin,
+                  ...(identity === "different"
+                    ? { senderId: "bob" }
+                    : { accountId: "other-account" }),
+                },
               },
-            },
       () =>
         tool.execute("fallback-steer", {
           mode: "steer",
@@ -151,7 +161,7 @@ it.each(["idle target", "missing", "different", "different account"] as const)(
         }),
     );
     // Mail carries no requester authority: another requester's steer joins the running turn.
-    const joins = identity === "different" || identity === "different account";
+    const joins = identity !== "idle target" && identity !== "missing";
     expect(result.details).toMatchObject({
       status: "accepted",
       targetDisposition: joins ? "steered" : "queued",
@@ -172,15 +182,17 @@ it.each([
   ["steer", true, false, true, false, false],
   ["steer", false, true, false, false, false],
   [undefined, false, false, false, true, false],
-  // A parent's ordinary reply-waiting send must still reach its busy child's current run.
+  // A parent's default send must still reach its busy child's current run.
   [undefined, false, false, false, true, true],
+  // A peer's default send (no timeoutSeconds) does not wait, so it joins the busy run too.
+  [undefined, false, false, false, false, true],
 ] as const)(
   "persists steering provenance: mode=%s alternateStore=%s hiddenRun=%s refreshedDisplay=%s ownChild=%s defaultTimeout=%s",
   async (mode, alternateStore, hiddenRun, refreshedDisplay, ownChild, defaultTimeout) => {
     const runId = "hidden-sessions-send-steering-run";
     const sessionKey = ownChild
       ? "agent:leasing-ops:subagent:active-child"
-      : mode === "steer"
+      : mode === "steer" || defaultTimeout
         ? "agent:leasing-ops:dashboard:active-target"
         : "agent:leasing-ops:cron:monthly-utility:run:run-fast";
     const callerKey = ownChild ? "agent:leasing-ops:main" : requesterKey;

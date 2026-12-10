@@ -140,6 +140,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "onMemoryFlushModelProgress"
     | "beforeRecoveryCompaction"
   > & {
+    resumeAfterEngineCompaction?: true;
     /** Spawn preference from the exact session entry already captured by run admission. */
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     /** Best-effort, attempt-owned accumulator; never forwarded to other harnesses. */

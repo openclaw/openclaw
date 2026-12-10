@@ -219,7 +219,7 @@ system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
 
 Embedded sessions keep these instructions in full in the transcript. A full-history
-Chat Completions request with structured runtime-context carriers can explicitly renew
+Chat Completions or Anthropic Messages request with structured runtime-context carriers can explicitly renew
 an identical turn-instruction block instead of repeating it. Only that block
 applies again, not adjacent grants, delivery notes, or user text. If a fork,
 compaction, or retry omits the preceding block, the request sends the full
@@ -227,7 +227,9 @@ instructions from its retained turn. It also sends the full block after interven
 messages with quoted instruction delimiters or opaque content such as media or tool
 calls: a local template can render runtime and human content under the same role.
 Other transports, including Responses with
-server-side compaction checkpoints, do not use these references. Changed instructions
+server-side compaction checkpoints, do not use these references. Anthropic Messages
+sends the whole projected history on every request, and its context edits clear only
+tool uses, so a renewal always has its full block in the same request. Changed instructions
 are always sent in full.
 
 Returned `sessions_send` results carry their success, truncation, and failure
@@ -299,8 +301,6 @@ to a context engine, and memory-flush turns. Manual `/compact` and overflow
 recovery send a separate summary request that carries the full history. See
 [Compaction](/concepts/compaction#when-compaction-runs).
 
-<a id="idle-keep-warm" />
-
 ## Idle keep-warm
 
 When an interactive session goes idle with a large cached prompt, the Gateway
@@ -315,7 +315,11 @@ answered, sent so that the provider generates no output:
   Copilot Claude): `max_tokens: 0` without streaming. The reply is empty and
   bills no output tokens.
 - OpenAI Responses: `prompt_cache_options.prewarm: true`, with the lifetime the
-  session already sends.
+  session already sends. When the session's turns continue a stored response
+  chain (`previous_response_id`), the prewarm continues from the session's last
+  response and sends only its placeholder item, so it reads the same prefix the
+  next turn will. Without a live chain (for example after a Gateway restart) it
+  sends the full history.
 
 The prewarm reads the cached prefix and so restarts its lifetime. Nothing is
 written to the transcript. Each prewarm records its usage as an internal
@@ -338,7 +342,10 @@ A session gets prewarms only when all of these hold:
   reset or model change after it, its prompt was at least 50,000 tokens, and it
   still has headroom below the model's compaction threshold.
 - A person used the session within one cache lifetime of its last request.
-  Automation runs, subagents and ACP sessions get none.
+  Automation runs, subagents and ACP sessions get none. With
+  [idle summaries](#idle-summary) turned on, sessions that get one are the
+  exception: they get prewarms whatever started their last turn, except
+  subagent, cron-run, ACP and internal sessions.
 - The request does not use Anthropic budget thinking, a forced tool or
   structured output, which cannot be prewarmed without changing the cached
   prefix.
@@ -358,6 +365,85 @@ restart therefore resumes a series where it stopped. Cache-TTL pruning reads the
 same record as a cache touch, so a prewarmed cache is not pruned as expired.
 
 Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
+
+### Idle summary
+
+Idle summaries are on by default. To turn them off, use the Control UI under
+**Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**
+(or search Settings for "idle compaction"), or set in config:
+
+```json5
+{
+  agents: {
+    defaults: {
+      compaction: { idle: false },
+    },
+  },
+}
+```
+
+With the setting off, keep-warm sends its normal prewarm series and nothing is
+summarized or held. With it on, a session whose last prompt was at least
+150,000 tokens ends its prewarm series with a summary instead of a third
+prewarm. That slot sends the
+[warm compaction request](#warm-compaction-requests) as a background session
+fork: the session's own request plus the compaction instruction, with the same
+cache key, service tier and thinking settings, `tool_choice: none` and no tool
+execution. A reply that fails the checkpoint check is asked for once more;
+no separate cold summary request is ever sent. The last response must report
+a cache hit for the summary slot to count in the prewarm record. An error or a second failed
+check holds nothing. A cache miss stops the prewarm series, but a valid
+summary is kept. A miss or missing usage does not extend the previous cache
+deadline. If generation needed a second response, the deadline follows the
+last response that actually reported a cache hit.
+
+Right after the summary, while the cache is still warm, the session runs its
+[memory flush](/concepts/compaction#memory-flush) as background maintenance on
+the same cached prefix, so durable notes are saved before history is
+compacted. A message that arrives meanwhile takes priority over the flush.
+
+The Gateway keeps the summary in memory and sends no more prewarms. When the
+session's next request starts:
+
+- **The cache has expired** (after the last confirmed cache touch plus its lifetime): OpenClaw commits the summary as an automatic compaction, then sends
+  the request on the compacted history. The returning message and anything
+  that arrived since stay in the kept tail. The Gateway logs `Idle compaction
+  applied` with `precomputed: true`.
+- **The cache is still warm:** the summary is discarded and the request runs on
+  the full history, reading the cache.
+
+The summary is also discarded when the session moved on since it was
+generated: another reply, compaction, reset or model change, a different
+route, or kept history that is no longer on the branch. This applies to every
+return, including a background result or other automation wake.
+
+If applying a held summary fails, the Gateway keeps it for the next eligible
+request. It reloads the transcript before allowing the current request to
+continue, and checks it again before another application. A checkpoint that
+already committed is not appended again. A changed transcript restarts request
+preparation instead of sending stale history. A failed reload stops the request,
+and rewritten history invalidates the held summary. The normal eligibility rules
+still apply, so a later assistant reply can make the summary unusable.
+
+Edges to know:
+
+- A Gateway restart loses the held summary. If the cache is still warm at the
+  next slot, a new summary is generated from the stored prewarm count;
+  otherwise the next request runs on the full history.
+- On a warm return the summary is discarded, and the memory flush runs again
+  before the session's next threshold compaction.
+- A provider that evicts the cache early makes the warm-cache case cost a full
+  uncached request, the same as without idle summaries.
+
+Turning `agents.defaults.compaction.idle` off discards a summary already held.
+Idle summaries also follow the same off switches as compaction before
+requests: `agents.defaults.promptCacheKeepWarm: false`,
+`agents.defaults.compaction.enabled: false`, or a selected
+[context engine](/concepts/context-engine) turns them off. Direct chats skip
+idle summaries while a memory plugin with its own provider (such as Knowledge)
+holds the memory slot, because a background flush cannot save to the owner's
+private memory; those sessions keep the prewarm series and their normal
+threshold flush.
 
 ## Primary knobs
 
@@ -504,6 +590,7 @@ cache billing are described in [Model Studio context caching](https://www.alibab
 - Lifetime fields require both cache-key support and `compat.supportsLongCacheRetention` (true by default; Together AI and Cloudflare profiles disable it). Opted-in proxies use the same GPT-5.6+ TTL mapping and otherwise receive `"24h"`; disable long-retention support if the proxy rejects lifetime fields.
 - `cacheRetention: "short"` sends the key without lifetime fields, leaving the provider's default lifetime in effect. `cacheRetention: "none"` suppresses the key and both lifetime fields; it does not disable OpenAI's automatic prompt caching.
 - Native ChatGPT-backed Responses routes keep the session cache key, honor `none`, and omit both OpenAI lifetime fields.
+- The Codex runtime signed in with ChatGPT: ChatGPT routes its cache by the `session-id` header, which Codex sets to its per-thread id, so each new thread starts cold. When a run has its own cache key (isolated automations, session forks), OpenClaw sends a session id derived from that key, the agent and the ChatGPT account instead, from the thread's first connection on, so the next run of the same automation reuses the earlier run's prefix; other runs keep Codex's per-thread id, and different agents or accounts never share one.
 - Azure OpenAI Responses sends the cache key by default and honors `none`; set `compat.supportsPromptCacheKey: false` on deployments that reject `prompt_cache_key`.
 - Cache hits surface via `usage.prompt_tokens_details.cached_tokens` (Chat Completions) or `input_tokens_details.cached_tokens` (Responses API), mapped to `cacheRead`.
 - Responses API payloads can also expose `input_tokens_details.cache_write_tokens`, mapped to `cacheWrite` and priced at the model's cache-write rate; Responses payloads that omit the field keep `cacheWrite` at `0`. Chat Completions payloads that include `prompt_tokens_details.cache_write_tokens` also populate `cacheWrite`; availability depends on the model and route.

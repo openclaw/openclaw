@@ -532,6 +532,16 @@ it.for(cases)(
             const retainedUserIndex = previous.prefix.history.findIndex((item) =>
               item.includes("visible turn 5"),
             );
+            const firstTurnIndex = previous.prefix.history[firstUserIndex - 1]?.includes(
+              "OpenClaw runtime context:",
+            )
+              ? firstUserIndex - 1
+              : firstUserIndex;
+            const retainedTurnIndex = previous.prefix.history[retainedUserIndex - 1]?.includes(
+              "OpenClaw runtime context:",
+            )
+              ? retainedUserIndex - 1
+              : retainedUserIndex;
             if (pruning) {
               expect(firstUserIndex).toBeGreaterThanOrEqual(0);
               expect(retainedUserIndex).toBeGreaterThan(firstUserIndex);
@@ -571,8 +581,8 @@ it.for(cases)(
                 ? {
                     boundary: {
                       kind: "history-pruning" as const,
-                      startIndex: firstUserIndex,
-                      deleteCount: retainedUserIndex - firstUserIndex,
+                      startIndex: firstTurnIndex,
+                      deleteCount: retainedTurnIndex - firstTurnIndex,
                     },
                   }
                 : {}),

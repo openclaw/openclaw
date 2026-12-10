@@ -84,6 +84,11 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
 
         func scheduleInteractionUpdate(_ textView: ChatComposerUITextView) {
             guard !self.interactionUpdateScheduled else { return }
+            let isEnabled = self.parent.interactionEnabled
+            let isFocused = textView.isFirstResponder
+            guard textView.isEditable != isEnabled || textView.isSelectable != isEnabled ||
+                (!isEnabled && isFocused) || (isEnabled && self.parent.focusRequested && !isFocused)
+            else { return }
             self.interactionUpdateScheduled = true
             // Disabling a focused UITextView synchronously resigns first responder.
             // Inside updateUIView that re-enters SwiftUI's responder graph and can

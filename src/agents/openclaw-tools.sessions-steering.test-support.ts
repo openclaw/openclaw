@@ -394,7 +394,7 @@ export function registerSessionsSendActiveSteeringTests({
       "independent-result",
       { sessionKey: creatorKey, message: "synthetic result for the creator" },
     );
-    expect(result.details).toMatchObject({ status: "ok", reply: "creator reply" });
+    expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
     expect(gatewayCalls("agent")).toEqual([
       [expect.objectContaining({ params: expect.objectContaining({ sessionKey: creatorKey }) })],
     ]);
@@ -454,12 +454,13 @@ export function registerSessionsSendActiveSteeringTests({
         mode,
         timeoutSeconds,
       });
-      // Zero-wait mail to a busy session joins its running turn instead of starting another.
-      const joins = busy && mode === undefined && timeoutSeconds === 0;
+      // Zero-wait mail (the default) to a busy session joins its running turn instead of starting another.
+      const waits = (timeoutSeconds ?? 0) > 0;
+      const joins = busy && mode === undefined && !waits;
       expect(result.details).toMatchObject(
         joins
           ? { status: "accepted", targetDisposition: "steered" }
-          : timeoutSeconds === 0
+          : !waits
             ? { status: "accepted", targetDisposition: "queued" }
             : { status: "ok", reply: "synthetic idle reply" },
       );
@@ -476,7 +477,7 @@ export function registerSessionsSendActiveSteeringTests({
       if (busy) {
         expect(queueMessage).toHaveBeenCalledTimes(joins ? 1 : 0);
         // Only an inline wait observes the reply; a zero-wait send leaves no detached waiter.
-        expect(gatewayCalls("agent.wait")).toHaveLength(timeoutSeconds === 0 ? 0 : 1);
+        expect(gatewayCalls("agent.wait")).toHaveLength(waits ? 1 : 0);
       }
       await settleContinuations();
       if (busy) {

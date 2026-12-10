@@ -516,6 +516,53 @@ describe("Codex native configuration lifecycle", () => {
     },
   );
 
+  it("projects a run's cache key per agent into its thread URL", async () => {
+    let runs = 0;
+    const cacheRoute = async (agentId: string, promptCacheKey?: string) => {
+      const run = `run-${++runs}`;
+      const file = path.join(tempDir, `${run}.jsonl`);
+      registerCodexTestSessionIdentity(file, run, `agent:${agentId}:${run}`);
+      const fixture = await createAgentLifecycleHarness({
+        respond: async (method) => {
+          if (method === "account/read") {
+            return { account: { type: "apiKey" } };
+          }
+          return method === "thread/start" ? threadStartResult(run) : readNativeConfig(method);
+        },
+      });
+      ownCodexInferenceClient(fixture.client);
+      try {
+        const runParams = createParams(file, workspaceDir, {
+          runId: run,
+          sessionId: run,
+          sessionKey: `agent:${agentId}:${run}`,
+        });
+        runParams.agentId = agentId;
+        runParams.promptCacheKey = promptCacheKey;
+        const binding = await startOrResumeThread({
+          ...lifecycleParams(fixture.client),
+          params: runParams,
+        });
+        const handle = getCodexInferenceThread(fixture.client, binding.threadId)?.baseUrl ?? "-";
+        const start = fixture.request.mock.calls.find(([method]) => method === "thread/start")?.[1];
+        const url =
+          (start as { config?: { openai_base_url?: string } } | undefined)?.config
+            ?.openai_base_url ?? "";
+        const segment = /\/c-[0-9a-f]{32}/.exec(url)?.[0] ?? "";
+        expect(url.replace(segment, "")).toBe(handle);
+        return segment;
+      } finally {
+        fixture.client.close();
+      }
+    };
+    const cron = await cacheRoute("main", "cron-job");
+    expect(cron).toMatch(/^\/c-[0-9a-f]{32}$/);
+    expect(await cacheRoute("main", "cron-job")).toBe(cron);
+    // Another agent with an equal key never shares the route; keyless runs stay unrouted.
+    expect(await cacheRoute("other", "cron-job")).not.toBe(cron);
+    expect(await cacheRoute("main")).toBe("");
+  });
+
   it.each(["rotation", "missing resume"] as const)(
     "routes the final native provider after %s without reusing the injected URL as upstream",
     async (recovery) => {

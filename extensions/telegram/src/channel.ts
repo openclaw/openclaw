@@ -453,7 +453,10 @@ export const telegramPlugin = createChatChannelPlugin({
             : resolvedThreadId
               ? `telegram:${conversationId}`
               : `telegram:${chatId}`,
-          to: `telegram:${conversationId}`,
+          to:
+            parsed.chatType === "group"
+              ? buildTelegramRoutingTarget(chatId, thread)
+              : `telegram:${conversationId}`,
           ...(isGroup && resolvedThreadId !== undefined ? { threadId: resolvedThreadId } : {}),
         });
         if (isGroup) {

@@ -421,7 +421,10 @@ export async function recoverEmbeddedRunOverflow(
   );
 }
 
-/** Only a provider's own overflow rejection triggers recovery; local pressure never does. */
+/**
+ * A provider's overflow rejection triggers recovery, as does the host refusing a context
+ * engine's assembled view over the window. Other local pressure never does.
+ */
 function readProviderOverflowError(input: EmbeddedRunOverflowRecoveryInput): string | undefined {
   if (input.aborted || input.signalOwnedInterruption) {
     return undefined;
