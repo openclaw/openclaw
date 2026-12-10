@@ -1,12 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import { nextcloudTalkPlugin } from "../../extensions/nextcloud-talk/api.js";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { deliverAgentCommandResult } from "../agents/command/delivery.js";
 import type { AgentCommandOpts } from "../agents/command/types.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createMessageTool } from "../agents/tools/message-tool-execution.js";
 import { registerMessageChannel } from "../agents/tools/message-tool-execution.test-support.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { captureRuntimeConfigAsyncReader, writeConfigFile } from "../config/config.js";
 import {
   prepareConversationRegistryScope,
@@ -18,6 +18,7 @@ import {
   releaseAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { waitForAgentJob } from "./agent-turn/agent-job.js";
 import {
@@ -66,6 +67,12 @@ it("posts once, admits one distinct target input and automatically delivers its 
   const question = "Review the synthetic agenda.",
     answer = "The fixture agenda is ready.";
   const writes: Array<{ to: string; text: string }> = [];
+  const { nextcloudTalkPlugin } = await loadBundledPluginFacade<{
+    nextcloudTalkPlugin: ChannelPlugin;
+  }>({
+    pluginId: channel,
+    artifactBasename: "api.js",
+  });
   const plugin = {
     ...createChannelTestPluginBase({
       id: channel,
@@ -105,9 +112,10 @@ it("posts once, admits one distinct target input and automatically delivers its 
     );
   }
   const address = { channel, accountId, target };
+  const initialBinding = await resolveCurrentConversationByDelivery(scope, address);
   const initialRoom = expectDefined(
-    (await resolveCurrentConversationByDelivery(scope, address)).conversation,
-    "initial Talk room",
+    initialBinding.ambiguous ? undefined : initialBinding.conversation,
+    "expected one unambiguous initial Talk room",
   );
   let targetRunId: string | undefined;
   agentCommandMock.mockReset();
