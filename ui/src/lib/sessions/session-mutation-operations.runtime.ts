@@ -30,6 +30,7 @@ import { projectSessionPatchRowFields } from "./session-patch-row-facts.ts";
 import {
   type PendingRowTarget,
   type SessionPinFields,
+  pendingRowIdentity,
   resolvePendingConversation,
 } from "./session-pending-rows.ts";
 import type { SessionPermissionClaim } from "./session-permission-projection.ts";
@@ -434,6 +435,7 @@ export async function patchSessionBatch(
   snapshot: ReturnType<SessionMutationsHost["snapshot"]>,
   targets: SessionsPatchManyParams["targets"],
   patchParams: SessionsPatchManyParams["patch"],
+  previewArchivedRestore?: (targets: readonly PendingRowTarget[]) => (() => void) | undefined,
 ): Promise<SessionsPatchManyResult | null> {
   if (!host.connection.isCurrent(scope)) {
     return null;
@@ -461,27 +463,50 @@ export async function patchSessionBatch(
         return { owned, confirm: host.capturePatchFields(owned) };
       })
     : [];
-  const result = await requestSessionPatchMany(scope.client, { targets, patch: patchParams });
-  if (!host.connection.isCurrent(scope)) {
-    return result;
-  }
-  if (fields) {
-    const readCutoff = host.readRevision();
-    result.outcomes.forEach((outcome, index) => {
-      const confirmation = confirmations[index];
-      if (outcome.ok && confirmation) {
-        confirmation.confirm({
-          key: confirmation.owned.key,
-          agentId: confirmation.owned.agentId,
-          sessionId: confirmation.owned.sessionId,
-          updatedAt: null,
-          readCutoff,
-          fields,
-        });
+  const releasePreview = previewArchivedRestore?.(
+    confirmations.flatMap((confirmation) => {
+      if (!confirmation) {
+        return [];
       }
-    });
+      const { owned } = confirmation;
+      const row = host.findRow(
+        (candidate, agentId) => pendingRowIdentity(snapshot, candidate, agentId) === owned.identity,
+      );
+      return row?.sessionId === owned.sessionId && row.archived === true ? [owned] : [];
+    }),
+  );
+  try {
+    const result = await requestSessionPatchMany(scope.client, { targets, patch: patchParams });
+    if (!host.connection.isCurrent(scope)) {
+      return result;
+    }
+    if (fields) {
+      const readCutoff = host.readRevision();
+      result.outcomes.forEach((outcome, index) => {
+        const confirmation = confirmations[index];
+        if (outcome.ok && confirmation) {
+          confirmation.confirm({
+            key: confirmation.owned.key,
+            agentId: confirmation.owned.agentId,
+            sessionId: confirmation.owned.sessionId,
+            updatedAt: null,
+            readCutoff,
+            fields,
+          });
+        }
+      });
+    }
+    return result;
+  } catch (error) {
+    if (releasePreview && !isRejectedSessionMutation(error) && host.connection.isCurrent(scope)) {
+      for (const agentId of new Set(targets.map((target) => target.agentId))) {
+        void host.reconcileMutation(agentId).catch(() => undefined);
+      }
+    }
+    throw error;
+  } finally {
+    releasePreview?.();
   }
-  return result;
 }
 
 export function requestSessionPatchMany(

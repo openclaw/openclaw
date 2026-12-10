@@ -301,7 +301,11 @@ export async function runBatchSessionAction(
     }
     case "toggle-archived":
       if (rows.every((row) => row.archived === true)) {
-        await patchSessionRows(deps, rows, { archived: false }, scope, { sessionScope: true });
+        await patchSessionRows(deps, rows, { archived: false }, scope, {
+          sessionScope: true,
+          previewArchivedRestore:
+            rows.length > 1 && deps.sidebarSessionStatusFilter() === "archived",
+        });
       } else {
         await archiveSessionsWithUndo(
           deps,

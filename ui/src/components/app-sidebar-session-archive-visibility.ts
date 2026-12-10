@@ -52,7 +52,8 @@ export function projectSidebarAgentVisibility(
     gatewayTimeForSavedPin: host.gatewayTimeForSavedPin,
     deletionState: (key) =>
       host.sessionDataContext?.sessions.deletionState(key, deletionAgent?.(key) ?? selectedAgentId),
-    archiveVisibility: (key) => host.sessionDataContext?.sessions.archiveVisibility(key),
+    archiveVisibility: (key, archivedSessionId) =>
+      host.sessionDataContext?.sessions.archiveVisibility(key, archivedSessionId),
   });
 }
 
@@ -73,8 +74,8 @@ function projectSidebarArchiveVisibility(input: {
   deletionState: SessionCapability["deletionState"];
   archiveVisibility: SessionCapability["archiveVisibility"];
 }) {
-  const isLifecycleHidden = (key: string): boolean => {
-    const visibility = input.archiveVisibility(key);
+  const isLifecycleHidden = (key: string, archivedSessionId?: string): boolean => {
+    const visibility = input.archiveVisibility(key, archivedSessionId);
     return (
       Boolean(input.deletionState(key, input.selectedAgentId)) ||
       visibility === "pending" ||
@@ -86,9 +87,12 @@ function projectSidebarArchiveVisibility(input: {
     isSessionSnoozed(row, input.gatewayTimeForSavedPin?.(row) ?? input.now);
   const isSessionHidden = (
     row: Parameters<typeof isSystemCreatedSessionRow>[0] &
-      Pick<GatewaySessionRow, "archived" | "snoozedUntil">,
+      Pick<GatewaySessionRow, "archived" | "sessionId" | "snoozedUntil">,
   ) =>
-    isLifecycleHidden(row.key) ||
+    isLifecycleHidden(
+      row.key,
+      input.statusFilter === "archived" && row.archived === true ? row.sessionId : undefined,
+    ) ||
     (!input.showSystem && isSystemCreatedSessionRow(row)) ||
     (input.statusFilter === "archived" && row.archived !== true) ||
     (input.statusFilter === "active" && snoozed(row)) ||

@@ -373,15 +373,25 @@ export function createSessionMutations(host: SessionMutationsHost) {
   const patchMany = async (
     targets: SessionsPatchManyParams["targets"],
     patchParams: SessionsPatchManyParams["patch"],
+    options: { previewArchivedRestore?: boolean } = {},
   ): Promise<SessionsPatchManyResult | null> => {
     const scope = host.connection.capture();
     if (!scope) {
       return null;
     }
-    const snapshot = host.snapshot();
-    return withSessionMutationOperations((runtime) =>
-      runtime.patchSessionBatch(host, scope, snapshot, targets, patchParams),
-    );
+    return withSessionMutationOperations((runtime) => {
+      const snapshot = host.snapshot();
+      const preview =
+        options.previewArchivedRestore &&
+        patchParams.archived === false &&
+        Object.keys(patchParams).length === 1 &&
+        snapshot.phase === "connected" &&
+        !snapshot.deferredIntentCount &&
+        !snapshot.deferredIntentDraining
+          ? archiveState.beginRestore
+          : undefined;
+      return runtime.patchSessionBatch(host, scope, snapshot, targets, patchParams, preview);
+    });
   };
 
   const reset = async (
@@ -520,7 +530,11 @@ export function createSessionMutations(host: SessionMutationsHost) {
     confirmArchiveState: archiveState.confirm,
     reset,
     retireModelOverride: modelOverrides.retire,
-    archiveVisibility(this: void, key: string): SessionArchiveVisibility | undefined {
+    archiveVisibility(
+      this: void,
+      key: string,
+      archivedSessionId?: string,
+    ): SessionArchiveVisibility | undefined {
       const target = optimisticArchive.hasPending()
         ? resolvePendingConversation(host.snapshot(), key)
         : null;
@@ -529,7 +543,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
         ? pending.next.archived
           ? "archived"
           : undefined
-        : archiveState.visibility(key);
+        : archiveState.visibility(key, archivedSessionId);
     },
     beginArchive: archiveState.beginPending,
     isPreparedWorkSession: (key: string) => preparedWorkSessionKeys.has(key.trim()),
