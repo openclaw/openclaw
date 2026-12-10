@@ -66,7 +66,7 @@ export type SidebarPanelDefinitionParams = {
   contextDetails?: ChatContextPanelProps["details"];
   subagentsAvailable: boolean;
   processesShowRequest?: () => ChatProcessShowRequest | undefined;
-  onBackToProcessDetails?: () => void;
+  onBackToProcessDetails?: (instanceId: string, source: HTMLButtonElement) => void;
   subagentsShowRequest?: () => string | null | undefined;
   onSubagentSessionSelect: (
     sessionKey: string,
