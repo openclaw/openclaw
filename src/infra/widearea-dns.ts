@@ -10,6 +10,7 @@ import { ignoreMissingPath } from "./errno.js";
 
 const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 const MAX_DNS_NAME_LENGTH = 253;
+const MAX_DNS_TXT_STRING_BYTES = 255;
 const INVALID_DOMAIN_ERROR = "wide-area discovery domain must be a valid DNS name";
 
 function normalizedDomainLabels(raw: string): string[] {
@@ -80,8 +81,15 @@ function dnsLabel(raw: string, fallback: string): string {
   return out.length <= 63 ? out : out.slice(0, 63);
 }
 
-function txtQuote(value: string): string {
-  const escaped = value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n");
+function quoteTxtEntry(entry: string): string {
+  const bytes = Buffer.byteLength(entry, "utf8");
+  if (bytes > MAX_DNS_TXT_STRING_BYTES) {
+    const key = entry.slice(0, entry.indexOf("="));
+    throw new Error(
+      `wide-area DNS-SD TXT entry "${key}" exceeds the limit of ${MAX_DNS_TXT_STRING_BYTES} bytes (${bytes} bytes including the key and = sign)`,
+    );
+  }
+  const escaped = entry.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n");
   return `"${escaped}"`;
 }
 
@@ -152,7 +160,7 @@ export function renderWideAreaGatewayZoneText(
 
   records.push(`_openclaw-gw._tcp IN PTR ${instanceLabel}._openclaw-gw._tcp`);
   records.push(`${instanceLabel}._openclaw-gw._tcp IN SRV 0 0 ${opts.gatewayPort} ${hostLabel}`);
-  records.push(`${instanceLabel}._openclaw-gw._tcp IN TXT ${txt.map(txtQuote).join(" ")}`);
+  records.push(`${instanceLabel}._openclaw-gw._tcp IN TXT ${txt.map(quoteTxtEntry).join(" ")}`);
 
   const contentBody = `${records.join("\n")}\n`;
   const hashBody = `${records

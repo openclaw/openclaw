@@ -3,8 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { CONFIG_DIR, pinConfigDir } from "../utils.js";
 import {
   getWideAreaZonePath,
   replaceWideAreaZoneFile,
@@ -125,6 +126,48 @@ it("skips rewriting unchanged content", async () => {
   expect(replaceFileAtomicMock).not.toHaveBeenCalled();
 });
 
+async function prepareTxtZoneWrite(): Promise<string> {
+  const stateDir = tempDirs.make("openclaw-widearea-dns-txt-");
+  const originalConfigDir = CONFIG_DIR;
+  pinConfigDir({ OPENCLAW_STATE_DIR: stateDir });
+  onTestFinished(() => {
+    pinConfigDir({ OPENCLAW_STATE_DIR: originalConfigDir });
+  });
+  const atomic = await vi.importActual<typeof import("@openclaw/fs-safe/atomic")>(
+    "@openclaw/fs-safe/atomic",
+  );
+  replaceFileAtomicMock.mockImplementation(atomic.replaceFileAtomic);
+  return path.join(stateDir, "dns", "openclaw.internal.db");
+}
+
+it("publishes a 255-byte ASCII DNS-SD TXT entry that needs zone escaping", async () => {
+  const target = await prepareTxtZoneWrite();
+  const namePrefix = "x".repeat(242);
+  expect(await writeZone({ ...baseZoneOpts, displayName: `${namePrefix}"` })).toEqual({
+    zonePath: target,
+    changed: true,
+  });
+  expect(fs.readFileSync(target, "utf8")).toContain(`"displayName=${namePrefix}\\""`);
+});
+
+it.each([
+  { field: "displayName", encoding: "ASCII", value: "x".repeat(244) },
+  { field: "displayName", encoding: "UTF-8", value: "é".repeat(122) },
+  { field: "cliPath", encoding: "ASCII", value: `/${"x".repeat(247)}` },
+])(
+  "preserves the zone for a 256-byte $encoding DNS-SD TXT entry for $field",
+  async ({ field, value }) => {
+    const target = await prepareTxtZoneWrite();
+    await writeZone(baseZoneOpts);
+    const previous = fs.readFileSync(target);
+
+    await expect(writeZone({ ...baseZoneOpts, [field]: value })).rejects.toThrow(
+      `TXT entry "${field}" exceeds the limit of 255 bytes`,
+    );
+    expect(fs.readFileSync(target)).toEqual(previous);
+  },
+);
+
 it("publishes a complete zone without synchronously flushing the main thread", async () => {
   const directory = tempDirs.make("openclaw-widearea-dns-async-");
   const target = path.join(directory, "zone.db");
@@ -159,8 +202,10 @@ it.runIf(process.platform !== "win32")("preserves the zone after an OS file-size
             await writeWideAreaGatewayZone({
               domain: "openclaw.internal",
               gatewayPort: 18789,
-              displayName: "X".repeat(8192),
+              displayName: "X".repeat(240),
               tailnetIPv4: "100.64.0.1",
+              tailnetDns: Array(4).fill("x".repeat(60)).join("."),
+              cliPath: "/" + "x".repeat(240),
             });
             process.exitCode = 24;
           } catch (error) {
