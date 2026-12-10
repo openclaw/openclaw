@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
@@ -13,6 +14,7 @@ import {
   capturePackageReleaseSlot,
   switchPackageReleaseLink,
 } from "../infra/package-release-slot.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
@@ -77,8 +79,53 @@ export async function allocateStaging(
 export async function publishStaging(staging: Staging): Promise<string> {
   const destination = path.join(path.dirname(staging.path), staging.id);
   await fs.rename(staging.path, destination);
+  const releaseRoot = path.join(destination, path.relative(staging.path, staging.releaseRoot));
+  // Windows junctions record absolute staging paths that the rename retires, both in
+  // dist and inside the pnpm store's own dependency links; rebase every link in the
+  // release so bundled plugin deps stay resolvable through the whole chain.
+  await rebaseStagingLinks(releaseRoot, staging.releaseRoot, releaseRoot);
   await syncDirectoryIfSupported(path.dirname(destination));
-  return path.join(destination, path.relative(staging.path, staging.releaseRoot));
+  return releaseRoot;
+}
+
+/** Rewrites release links pointing into the retired staging tree; other links are left as-is. */
+async function rebaseStagingLinks(root: string, oldRoot: string, newRoot: string): Promise<void> {
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(root, { withFileTypes: true });
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return;
+    }
+    throw error;
+  }
+  for (const entry of entries) {
+    const entryPath = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      await rebaseStagingLinks(entryPath, oldRoot, newRoot);
+      continue;
+    }
+    if (!entry.isSymbolicLink()) {
+      continue;
+    }
+    const target = path.resolve(path.dirname(entryPath), await fs.readlink(entryPath));
+    if (!isPathInside(oldRoot, target)) {
+      continue;
+    }
+    const newTarget = path.join(newRoot, path.relative(oldRoot, target));
+    let type: "junction" | "file";
+    try {
+      type = (await fs.stat(newTarget)).isDirectory() ? "junction" : "file";
+    } catch (error) {
+      // The staging target was already absent before publish; keep the link verbatim.
+      if (hasErrnoCode(error, "ENOENT")) {
+        continue;
+      }
+      throw error;
+    }
+    await fs.unlink(entryPath);
+    await fs.symlink(newTarget, entryPath, type);
+  }
 }
 
 async function readJson<T>(file: string): Promise<T | null> {

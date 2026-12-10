@@ -241,3 +241,110 @@ it("publishes the prepared tree by rename and replaces only an unstarted trial",
     attempts: 0,
   });
 });
+
+it("keeps bundled plugin dependency links resolvable inside the published release", async () => {
+  const dir = await prefix();
+  const stage = await allocateStaging({ id: "candidate" }, dir);
+  const storePkg = path.join(
+    stage.releaseRoot,
+    "node_modules",
+    ".pnpm",
+    "@lancedb+native@1.0.0",
+    "node_modules",
+    "@lancedb",
+    "native",
+  );
+  await fs.mkdir(storePkg, { recursive: true });
+  await fs.writeFile(path.join(storePkg, "binding.node"), "native-bytes");
+  const storeDep = path.join(
+    stage.releaseRoot,
+    "node_modules",
+    ".pnpm",
+    "@lancedb+lancedb@1.0.0",
+    "node_modules",
+    "@lancedb",
+    "lancedb",
+  );
+  await fs.mkdir(storeDep, { recursive: true });
+  // pnpm also junctions store-internal deps to their own slots via absolute staging paths.
+  await fs.symlink(storePkg, path.join(storeDep, "native"), "junction");
+  const linkParent = path.join(
+    stage.releaseRoot,
+    "dist",
+    "extensions",
+    "memory-lancedb",
+    "node_modules",
+    "@lancedb",
+  );
+  await fs.mkdir(linkParent, { recursive: true });
+  // Windows builds publish bundled plugin deps as junctions with absolute staging targets.
+  await fs.symlink(storeDep, path.join(linkParent, "lancedb"), "junction");
+
+  const releaseRoot = await publishStaging(stage);
+
+  const link = path.join(
+    releaseRoot,
+    "dist",
+    "extensions",
+    "memory-lancedb",
+    "node_modules",
+    "@lancedb",
+    "lancedb",
+  );
+  const publishedDep = path.join(
+    releaseRoot,
+    "node_modules",
+    ".pnpm",
+    "@lancedb+lancedb@1.0.0",
+    "node_modules",
+    "@lancedb",
+    "lancedb",
+  );
+  expect(path.resolve(path.dirname(link), await fs.readlink(link))).toBe(publishedDep);
+  const transitive = path.join(publishedDep, "native");
+  expect(path.resolve(path.dirname(transitive), await fs.readlink(transitive))).toBe(
+    path.join(
+      releaseRoot,
+      "node_modules",
+      ".pnpm",
+      "@lancedb+native@1.0.0",
+      "node_modules",
+      "@lancedb",
+      "native",
+    ),
+  );
+  expect(await fs.readFile(path.join(link, "native", "binding.node"), "utf8")).toBe("native-bytes");
+});
+
+it.each(["relative", "external", "dangling"] as const)(
+  "leaves %s dist links verbatim across the publish rename",
+  async (kind) => {
+    const dir = await prefix();
+    const stage = await allocateStaging({ id: "candidate" }, dir);
+    const linkParent = path.join(stage.releaseRoot, "dist", "extensions", "plugin", "node_modules");
+    await fs.mkdir(linkParent, { recursive: true });
+    const link = path.join(linkParent, "dep");
+    let recorded: string;
+    if (kind === "relative") {
+      const vendor = path.join(stage.releaseRoot, "dist", "vendor", "dep");
+      await fs.mkdir(vendor, { recursive: true });
+      recorded = path.relative(linkParent, vendor);
+      await fs.symlink(recorded, link);
+    } else if (kind === "external") {
+      recorded = path.join(dir, "external", "dep");
+      await fs.mkdir(recorded, { recursive: true });
+      await fs.symlink(recorded, link, "junction");
+    } else {
+      recorded = path.join(stage.releaseRoot, "node_modules", "absent");
+      await fs.symlink(recorded, link, "junction");
+    }
+
+    const releaseRoot = await publishStaging(stage);
+
+    const published = path.join(releaseRoot, "dist", "extensions", "plugin", "node_modules", "dep");
+    expect(await fs.readlink(published)).toBe(recorded);
+    if (kind !== "dangling") {
+      expect((await fs.stat(published)).isDirectory()).toBe(true);
+    }
+  },
+);
