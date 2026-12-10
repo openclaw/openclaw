@@ -26,8 +26,21 @@ const MAX_OPEN_TOKEN_LEN = Math.max(...DSML_OPEN_TOKENS.map((token) => token.len
  */
 const STRAY_DSML_TAG_RE = new RegExp(`</?${DEEPSEEK_DSML_MARKER_PATTERN}[^<>]{0,200}>`, "g");
 
-/** Length of a trailing tag that has no `>` yet and could still become a DSML delimiter. */
-function partialDsmlTagLength(text: string): number {
+/**
+ * Length of a trailing tag that has no `>` yet and could still become a DSML
+ * delimiter.
+ *
+ * A tail is only held while it can still resolve to one of the shared DSML
+ * markers: `rest` must either already carry a full marker (so a stream that ends
+ * here dropped a real delimiter) or be a prefix of one (so the next chunk may
+ * complete it). Ordinary prose that merely starts with `<|`, `</|` or `<｜` — the
+ * F# and Haskell pipeline operators, a shell `</|` fragment — is disproved on
+ * arrival and released instead of being withheld until flush.
+ *
+ * Narrowing contributed by vinny4820 (PR review, 2026-12-05) after live A/B
+ * runs showed the previous `<|`-only classifier dropping ordinary reply text.
+ */
+function partialDsmlTagLength(text: string, final: boolean): number {
   const open = text.lastIndexOf("<");
   if (open === -1) {
     return 0;
@@ -36,7 +49,11 @@ function partialDsmlTagLength(text: string): number {
   if (tail.length > 256 || tail.includes(">")) {
     return 0;
   }
-  return /^<\/?[|｜]/.test(tail) ? tail.length : 0;
+  const rest = tail.slice(tail.startsWith("</") ? 2 : 1);
+  const matches = DEEPSEEK_DSML_MARKERS.some(
+    (marker) => rest.startsWith(marker) || (!final && marker.startsWith(rest)),
+  );
+  return matches ? tail.length : 0;
 }
 
 /** Create an incremental text filter that strips DeepSeek DSML tool blocks. */
@@ -82,7 +99,7 @@ export function createDeepSeekTextFilter() {
 
       if (final) {
         // A tag cut off at the end of the stream is a truncated delimiter, not prose.
-        const cut = partialDsmlTagLength(buffer);
+        const cut = partialDsmlTagLength(buffer, true);
         emit(cut ? buffer.slice(0, buffer.length - cut) : buffer);
         buffer = "";
         return output;
@@ -91,7 +108,7 @@ export function createDeepSeekTextFilter() {
       const keep = longestDsmlTokenPrefixSuffixLength(buffer, DSML_OPEN_TOKENS, MAX_OPEN_TOKEN_LEN);
       const settled = buffer.slice(0, buffer.length - keep);
       // Hold a trailing partial delimiter too: the next chunk may complete it.
-      const emitLength = settled.length - partialDsmlTagLength(settled);
+      const emitLength = settled.length - partialDsmlTagLength(settled, false);
       if (emitLength <= 0) {
         return output;
       }

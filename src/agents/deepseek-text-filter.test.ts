@@ -96,6 +96,59 @@ describe("createDeepSeekTextFilter", () => {
     expect(text).toBe(expected);
   });
 
+  /**
+   * A tag-like tail that cannot become a DSML marker is prose, not a delimiter.
+   * `<|` is the F# pipeline operator; `</|` and `<|>` are ordinary characters.
+   * These survived before the orphan-tag fix and must still survive it.
+   */
+  it.each([
+    {
+      name: "ordinary prose ending in a <| operator, one chunk",
+      chunks: ["F# uses <| to pass an argument backward."],
+      expected: "F# uses <| to pass an argument backward.",
+    },
+    {
+      name: "ordinary prose ending in a <| operator, streamed across the tag",
+      chunks: ["F# uses <", "| to pass an argument ", "backward."],
+      expected: "F# uses <| to pass an argument backward.",
+    },
+    {
+      name: "ordinary prose with a </| fragment",
+      chunks: ["Type </| then Enter to close the shell pipe."],
+      expected: "Type </| then Enter to close the shell pipe.",
+    },
+    {
+      name: "ordinary prose with a <|> operator",
+      chunks: ["Haskell's <|> is the alternative operator."],
+      expected: "Haskell's <|> is the alternative operator.",
+    },
+    {
+      name: "reply ending in a lone < that never completes a tag",
+      chunks: ["compare a <"],
+      expected: "compare a <",
+    },
+    {
+      name: "reply ending in a lone <| at flush",
+      chunks: ["the pipe ends here <|"],
+      expected: "the pipe ends here <|",
+    },
+    {
+      name: "full-width prose tail that never becomes a marker",
+      chunks: ["the range is <｜ and that is all"],
+      expected: "the range is <｜ and that is all",
+    },
+  ])("keeps prose: $name", ({ chunks, expected }) => {
+    const text = filteredText(chunks);
+    expect(text).toBe(expected);
+  });
+
+  it("still drops a marker-bearing tail at flush", () => {
+    const filter = createDeepSeekTextFilter();
+    const mid = filter.push("visible text</｜DSML｜ par");
+    expect(mid.join("")).toBe("visible text");
+    expect(filter.flush()).toEqual([]);
+  });
+
   it("holds a partial open token until it can classify it", () => {
     const filter = createDeepSeekTextFilter();
     const mid = filter.push("safe text<｜DSM");
