@@ -141,7 +141,8 @@ class AccessibilityActionExecutor internal constructor(
         packageName = capture.snapshot.packageName,
         uiEpoch = capturedUiEpoch,
         connectionGeneration = capturedConnectionGeneration,
-        contentDigest = capture.snapshot.visibleContentDigest(),
+        contentDigest = capture.snapshot.visibleContentDigest().takeIf { capture.isComplete },
+        contentComplete = capture.isComplete,
         values = capture.nodesByRef,
       )
     }
@@ -263,6 +264,7 @@ class AccessibilityActionExecutor internal constructor(
   }
 
   private fun visibleContentMatchesObserved(service: OpenClawAccessibilityService): Boolean {
+    if (!generation.contentComplete) return false
     val expectedDigest = generation.contentDigest ?: return false
     val capture =
       try {
@@ -274,6 +276,7 @@ class AccessibilityActionExecutor internal constructor(
       val current = connectionProvider()
       current.instance === service &&
         current.generation == generation.connectionGeneration &&
+        capture.isComplete &&
         capture.snapshot.visibleContentDigest() == expectedDigest
     } finally {
       recycleCapture(capture)
@@ -365,6 +368,8 @@ internal class SnapshotGenerationStore<T>(
     private set
   var contentDigest: String? = null
     private set
+  var contentComplete: Boolean = false
+    private set
   private var snapshotId: String? = null
   private var values: Map<String, T> = emptyMap()
 
@@ -375,13 +380,15 @@ internal class SnapshotGenerationStore<T>(
     connectionGeneration: Long,
     contentDigest: String?,
     values: Map<String, T>,
+    contentComplete: Boolean = true,
   ) {
     clear()
     this.snapshotId = snapshotId
     this.packageName = packageName
     this.uiEpoch = uiEpoch
     this.connectionGeneration = connectionGeneration
-    this.contentDigest = contentDigest
+    this.contentDigest = contentDigest.takeIf { contentComplete }
+    this.contentComplete = contentComplete
     this.values = values
   }
 
@@ -400,6 +407,7 @@ internal class SnapshotGenerationStore<T>(
     uiEpoch = 0
     connectionGeneration = 0
     contentDigest = null
+    contentComplete = false
   }
 }
 
