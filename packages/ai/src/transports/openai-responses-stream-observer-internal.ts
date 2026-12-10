@@ -72,12 +72,6 @@ export function adaptResponsesStreamEvent(rawEvent: unknown): OpenAIResponsesStr
   if (!isRecord(event) || typeof event.type !== "string") {
     throw new Error("Responses stream delivered a malformed event without a string type");
   }
-  return validateResponsesStreamEvent(adaptCustomToolCalls(event));
-}
-
-function validateResponsesStreamEvent(
-  event: Record<string, unknown> & { type: string },
-): OpenAIResponsesStreamEvent {
   if (STRING_DELTA_EVENTS.has(event.type) && typeof event.delta !== "string") {
     throw new Error(`Responses stream delivered malformed ${event.type} delta`);
   }
@@ -93,7 +87,7 @@ function validateResponsesStreamEvent(
   ) {
     throw new Error(`Responses stream delivered malformed ${event.type} response`);
   }
-  return event as OpenAIResponsesStreamEvent;
+  return adaptCustomToolCalls(event) as OpenAIResponsesStreamEvent;
 }
 
 export function observeResponsesStream<TEvent>(
