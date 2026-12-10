@@ -16,9 +16,7 @@ import {
   isNonProviderRuntimeCoordinationError,
 } from "./failover-error.js";
 import {
-  shouldAllowCooldownProbeForReason,
   shouldPreserveTransientCooldownProbeSlot,
-  shouldUseTransientCooldownProbeSlot,
 } from "./failover-policy.js";
 import { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
