@@ -584,6 +584,40 @@ it("repairs reconnect attach without undoing a later explicit detach", async () 
   expect(attached(client)).toHaveLength(attachedEventCount + 1);
 });
 
+it("bounds startup and complete discovery without losing a late automatic attachment", async () => {
+  vi.useFakeTimers();
+  const { bridge, handlers, socket } = readyBridge(
+    (message) => (message.type === "attach" && message.tabId === 2 ? null : replyFor(message)),
+    [...defaultTabs(), tab(2, "https://slow.example", "Slow")],
+  );
+  const { client, cdp } = connectClient(bridge);
+  sendCommand(cdp, 1, "Target.setAutoAttach", { autoAttach: true });
+  await vi.advanceTimersByTimeAsync(4_000);
+  const startup = response(client, 1);
+  const initiallyAttached = attached(client);
+
+  sendCommand(cdp, 2, "Target.getTargets");
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect({ startup, inventory: response(client, 2) }).toMatchObject({
+    startup: { result: {} },
+    inventory: { error: { code: -32002, message: expect.stringContaining("Retry listing tabs") } },
+  });
+  expect(initiallyAttached).toHaveLength(1);
+  expect(response(client, 2)).not.toHaveProperty("result");
+
+  const attempts = frames(socket, "attach").filter((frame) => frame.tabId === 2);
+  expect(attempts).toHaveLength(1);
+  sendResult(handlers, attempts[0]?.seq, { targetId: "late-target" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(attached(client)).toHaveLength(2);
+  expect(attached(client).at(-1)).toMatchObject({
+    params: { targetInfo: { targetId: "late-target" } },
+  });
+  sendCommand(cdp, 3, "Target.getTargets");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(response(client, 3)).toMatchObject(targetInfos("target-1", "late-target"));
+});
+
 it("does not project a disconnected zero-tab extension as authoritative empty", async () => {
   const { bridge, handlers } = readyBridge(undefined, []);
   handlers.onClose();
@@ -610,7 +644,10 @@ it("rejects discovery when the previous native retirement fails", async () => {
   sendCommand(cdp, 2, "Target.getTargets");
   deliver(handlers, { type: "error", seq: detach.seq, message: "native detach failed" });
   await flush();
-  expect(response(client, 2)).toHaveProperty("error.message", "Target identities are unavailable");
+  expect(response(client, 2)).toHaveProperty(
+    "error.message",
+    expect.stringContaining("Target identities are unavailable"),
+  );
 });
 
 it("publishes a shared recovered attachment to every waiting auto-attach client", async () => {
@@ -638,6 +675,7 @@ it.each([
   ["Cannot access a chrome-extension:// URL of different extension", true],
   ["Cannot attach to this target.", true],
   ["Cannot attach to this target. Please retry.", false],
+  ["Another debugger is already attached to the tab with id: 2.", false],
 ] as const)("classifies refusal %s and retries after recovery", async (refusal, permanent) => {
   let refused = true;
   const { bridge } = readyBridge(
@@ -649,7 +687,9 @@ it.each([
   );
   const { client, cdp } = connectClient(bridge);
   warn.mockClear();
-  const unavailable = { error: { message: "Target identities are unavailable" } };
+  const unavailable = {
+    error: { code: -32002, message: expect.stringContaining("Retry listing tabs") },
+  };
   for (const id of [1, 2]) {
     await dispatch(cdp, id, "Target.getTargets");
     expect(response(client, id)).toMatchObject(permanent ? targetInfos("target-1") : unavailable);

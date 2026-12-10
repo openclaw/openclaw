@@ -28,10 +28,19 @@ const log = createSubsystemLogger("browser").child("extension-relay");
 /** App-level keepalive interval; message traffic keeps the MV3 worker alive. */
 const EXTENSION_PING_INTERVAL_MS = 20_000;
 const EXTENSION_HELLO_TIMEOUT_MS = 10_000;
+const TARGET_DISCOVERY_TIMEOUT_MS = 4_000;
 
 const BROWSER_TARGET_ID = "openclaw-extension-relay";
 /** Playwright requires every attached page target to identify its browser context. */
 const BROWSER_CONTEXT_ID = "openclaw-extension-context";
+const INCOMPLETE_TARGET_INVENTORY =
+  "Target identities are unavailable. Retry listing tabs. If another debugger is using a tab, release it before retrying.";
+
+function targetDiscoveryDeadline() {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => resolve(undefined), TARGET_DISCOVERY_TIMEOUT_MS).unref();
+  return { promise, [Symbol.dispose]: () => clearTimeout(timer) };
+}
 
 type BridgeSocket = {
   readonly bufferedAmount: number;
@@ -615,6 +624,7 @@ export class ExtensionRelayBridge {
     // generation once; only Chrome's permanent page refusal permits an omission.
     const identities = new Map<TabState, string | undefined>();
     const skipped = new Map<TabState, PageRefusal | undefined>();
+    using deadline = targetDiscoveryDeadline();
     while (this.extensionConnected) {
       const pending = [...this.tabs].filter(
         ([, tab]) =>
@@ -626,18 +636,19 @@ export class ExtensionRelayBridge {
       for (const [, tab] of pending) {
         identities.set(tab, undefined);
       }
-      await Promise.allSettled(
-        pending.map(async ([tabId, tab]) => {
-          const url = tab.info.url;
-          try {
-            await this.withAutoAttachedTab(client, tabId, (targetId) => {
-              identities.set(tab, targetId);
-            });
-          } catch (error) {
-            skipped.set(tab, classifyPageRefusal(error, url));
-          }
-        }),
-      );
+      const acquisitions = pending.map(async ([tabId, tab]) => {
+        const url = tab.info.url;
+        try {
+          await this.withAutoAttachedTab(client, tabId, (targetId) => {
+            identities.set(tab, targetId);
+          });
+        } catch (error) {
+          skipped.set(tab, classifyPageRefusal(error, url));
+        }
+      });
+      if (!(await Promise.race([Promise.all(acquisitions), deadline.promise]))) {
+        return { error: INCOMPLETE_TARGET_INVENTORY };
+      }
     }
     if (!this.extensionConnected) {
       return { error: "Extension is disconnected" };
@@ -654,7 +665,7 @@ export class ExtensionRelayBridge {
       }
       const targetId = identities.get(tab);
       if (!targetId || (!tab.target?.sessionId && this.autoAttachRecipients(tabId).length > 0)) {
-        return { error: "Target identities are unavailable" };
+        return { error: INCOMPLETE_TARGET_INVENTORY };
       }
       tab.lastWarnedRefusal = undefined;
       targetInfos.push(this.targetInfoForTab(tab, targetId));
@@ -1092,20 +1103,15 @@ export class ExtensionRelayBridge {
         client.autoAttach = autoAttach;
         if (autoAttach) {
           client.detachedTabs.clear();
-          // Puppeteer's TargetManager treats this reply as the initial attachment
-          // barrier. Announce granted targets first so its first page list is complete.
-          const attachResults = await Promise.allSettled(
-            [...this.tabs]
-              .filter(([, tab]) =>
-                isSelectableCdpBrowserTarget({ type: "page", url: tab.info.url }),
-              )
-              .map(([tabId]) => this.withAutoAttachedTab(client, tabId)),
-          );
-          for (const settled of attachResults) {
-            if (settled.status === "rejected") {
-              log.warn(`setAutoAttach attach failed: ${String(settled.reason)}`);
-            }
-          }
+          using deadline = targetDiscoveryDeadline();
+          const acquisitions = [...this.tabs]
+            .filter(([, tab]) => isSelectableCdpBrowserTarget({ type: "page", url: tab.info.url }))
+            .map(([tabId]) =>
+              this.withAutoAttachedTab(client, tabId).catch((error: unknown) =>
+                log.warn(`setAutoAttach attach failed: ${String(error)}`),
+              ),
+            );
+          await Promise.race([Promise.all(acquisitions), deadline.promise]);
         }
         this.respond(client, request, {});
         return;

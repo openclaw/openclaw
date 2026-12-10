@@ -564,10 +564,12 @@ matched to Playwright pages, rather than reporting a partial list as complete.
 Pages that Chrome permanently refuses to debug, such as the Chrome Web Store
 or tabs Chrome reports as "Cannot attach to this target.", are excluded from
 this list. The Gateway warns the first time it skips a tab for a given refusal,
-then retries on each listing without repeating the same warning. Ordinary tabs
-remain available. Transient attachment
-failures still fail the complete request. This handling is Gateway-side and
-does not require a new Chrome extension release.
+then retries on each listing without repeating the same warning. If Chrome is
+slow to respond or another debugger holds a tab, discovery stops waiting for
+the attachment instead of returning an incomplete list. Retry the tab list
+after Chrome responds or after you release the other debugger. Automatic
+attachments can still finish in the background; explicit attachment commands
+keep their own timeout. No Chrome extension update is needed.
 
 If the extension connection drops, its debugger attachments retire before the
 replacement connection reattaches. An uncertain native Fetch operation also
