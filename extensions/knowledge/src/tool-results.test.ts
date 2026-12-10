@@ -231,7 +231,7 @@ it.each(["flush replay", "interrupted date save", "first date save"] as const)(
     const text = "The workshop opened.";
     const input = {
       requestId,
-      sourceKind: "document",
+      sourceKind: "document" as const,
       attribution: "Minutes",
       excerpt: text,
       items: [
