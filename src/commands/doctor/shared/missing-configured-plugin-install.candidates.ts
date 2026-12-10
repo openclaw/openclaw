@@ -413,7 +413,6 @@ export async function resolveConfiguredPluginInstallContext(params: {
       currentRecords: Record<string, PluginInstallRecord>,
       deferredPluginIds: ReadonlySet<string>,
     ) {
-      // Nix provides plugins declaratively; Doctor must not download them into mutable state.
       if (resolveIsNixMode(params.env)) {
         return [];
       }
