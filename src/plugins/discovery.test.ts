@@ -29,7 +29,6 @@ vi.mock("./bundled-dir.js", async (importOriginal) => {
   };
 });
 
-// Tests cannot write /nix/store; map one fixture root there before the real policy runs.
 let nixStoreAliasRoot: string | undefined;
 vi.mock("./hardlink-policy.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./hardlink-policy.js")>();
