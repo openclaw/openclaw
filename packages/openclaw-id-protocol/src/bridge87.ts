@@ -262,12 +262,12 @@ export function parseBridge87Envelope(
     }
     return { kid: signer.kid, sig: encoded(s.sig, signer.alg === "ed25519" ? 64 : 4627) };
   });
-  // SAFETY: JSON.parse produced this body and canonicalize validated the complete JSON value.
   return {
     v: version,
     type: expectedType,
     profile: "bridge87",
     signers,
+    // SAFETY: JSON.parse produced this body and canonicalize validated the complete JSON value.
     body: r.body as JsonValue,
     signatures,
   };

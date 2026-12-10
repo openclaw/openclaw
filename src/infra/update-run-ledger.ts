@@ -576,7 +576,9 @@ export function finishInterruptedUpdateBeforeActivation(
             .where("name", "=", recoveryTable),
         );
         if (recoveryObject) {
-          assertSqliteSchemaContains(db, pathname, recoverySchema);
+          assertSqliteSchemaContains(db, pathname, recoverySchema, {
+            allowedColumnDefinitions: { "config_machine_state.min_reader": ["min_reader INTEGER"] },
+          });
         }
       }
       const finished = finishInterruptedRunInTransaction(db, expected, "failed", options);

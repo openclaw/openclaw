@@ -4,11 +4,13 @@ import type { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { stateWorkerResourceReceiptMigration } from "../../state/openclaw-state-db-schema-v37-resource-receipts.js";
+import { CONTENT_VERSION_KEY } from "../../state/openclaw-state-db-schema-version.js";
 import { resolveSchemaMigrationBackupTables } from "../../state/schema-migration-backup-scope.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { extractSqliteTableSchema } from "../sqlite-schema-sql.js";
 import { admitDatabasePortDescriptor } from "./port-descriptor.js";
 import { loadStatePortDescriptor } from "./state-port-descriptor.js";
+import { writeStateSqliteMinReader } from "./state-port-floor.js";
 import { resolveStatePortRoots, statePortProvider } from "./state-port.js";
 
 const stateDir = path.resolve("/synthetic/selected");
@@ -22,6 +24,35 @@ const env = {
 const rows = (db: DatabaseSync, sql: string) => db.prepare(sql).all();
 const backupTables = (foundVersion: number, supportedVersion: number) =>
   resolveSchemaMigrationBackupTables({ kind: "state", foundVersion, supportedVersion });
+
+it("requires the copied content marker and changes only its reader floor", () => {
+  using database = openNodeSqliteDatabase(":memory:");
+  database.exec(
+    extractSqliteTableSchema(
+      readFileSync(new URL("../../state/openclaw-state-schema.sql", import.meta.url), "utf8"),
+      "config_machine_state",
+    ),
+  );
+  const insert = database.prepare(
+    "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+  );
+  insert.run("ordinary.setting", '"retained"', 7);
+  expect(() => writeStateSqliteMinReader(database, 42)).toThrow(
+    "Missing shared-state port content marker",
+  );
+  insert.run(CONTENT_VERSION_KEY, "43", 8);
+  writeStateSqliteMinReader(database, 43);
+  expect(
+    rows(
+      database,
+      "SELECT state_key, value_json, updated_at_ms, min_reader FROM config_machine_state ORDER BY state_key",
+    ),
+  ).toEqual([
+    { state_key: "ordinary.setting", value_json: '"retained"', updated_at_ms: 7, min_reader: null },
+    { state_key: CONTENT_VERSION_KEY, value_json: "43", updated_at_ms: 8, min_reader: 43 },
+  ]);
+});
+
 const legacyWorkspaceSchema = `CREATE TABLE local_workspace_projections (
   worktree_id TEXT NOT NULL PRIMARY KEY,
   agent_id TEXT NOT NULL,

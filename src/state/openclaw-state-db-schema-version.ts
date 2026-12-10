@@ -139,7 +139,9 @@ function readStateSchemaVersionFacts(
     writerVersion > OPENCLAW_STATE_SCHEMA_VERSION && readRow !== readStateSchemaContentVersionRow
       ? readStateSchemaContentVersionRow(db)?.min_reader
       : row?.min_reader;
-  const minReader = storedFloor ?? writerVersion;
+  // Port and backup readers preserve SQLite integers as bigint; text is never a floor.
+  const minReader =
+    typeof storedFloor === "bigint" ? Number(storedFloor) : (storedFloor ?? writerVersion);
   if (typeof minReader !== "number" || !isValidSchemaMinReader(writerVersion, minReader)) {
     throw new SqliteSchemaMismatchError(
       `Invalid shared state min_reader in ${CONTENT_VERSION_KEY}.`,

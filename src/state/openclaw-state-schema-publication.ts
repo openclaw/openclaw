@@ -35,7 +35,8 @@ function physicalStateReaderFloor(db: DatabaseSync): number {
     readSqliteUserVersion(db),
     parseStateSchemaContentVersion(row?.value_json),
   );
-  const floor = row?.min_reader ?? version;
+  const storedFloor = row?.min_reader ?? version;
+  const floor = typeof storedFloor === "bigint" ? Number(storedFloor) : storedFloor;
   if (typeof floor !== "number" || !isValidSchemaMinReader(version, floor)) {
     throw new Error("invalid shared state reader floor");
   }

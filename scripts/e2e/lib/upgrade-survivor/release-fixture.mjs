@@ -89,10 +89,20 @@ patch(
   "  let schema = OPENCLAW_STATE_SCHEMA_SQL;",
   `  let schema = OPENCLAW_STATE_SCHEMA_SQL;\n  if (version < ${schema}) schema = schema.replace(${JSON.stringify(ddl)}, "");`,
 );
+const schemaInputs = "scripts/lib/sqlite-schema-inputs.mts";
+const predecessorLoop = /for \(const version of \[[0-9, ]+\]\)/u.exec(
+  fs.readFileSync(path.join(tree, schemaInputs), "utf8"),
+);
+assert(predecessorLoop, "fixture setup: missing state predecessor inputs");
+const predecessorVersions = Array.from(predecessorLoop[0].matchAll(/\d+/gu), ([value]) =>
+  Number(value),
+);
+assert(predecessorVersions.every((value) => value <= previous.schema));
+assert(predecessorVersions.includes(previous.schema - 1));
 patch(
-  "scripts/lib/sqlite-schema-inputs.mts",
-  `for (const version of [${previous.schema},`,
-  `for (const version of [${schema}, ${previous.schema},`,
+  schemaInputs,
+  predecessorLoop[0],
+  `for (const version of [${[...new Set([schema, previous.schema, ...predecessorVersions])].join(", ")}])`,
 );
 patch(
   "scripts/lib/sqlite-schema-inputs.mts",

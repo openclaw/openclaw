@@ -21,6 +21,7 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { restorePreBridge87StateMetadataForTest } from "../state/openclaw-state-schema.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
@@ -438,6 +439,7 @@ it("plans managed-worktree owners that remain after state-schema repair", async 
   closeOpenClawStateDatabaseForTest();
   const legacy = new DatabaseSync(stateDatabasePath);
   try {
+    restorePreBridge87StateMetadataForTest(legacy);
     legacy.exec("PRAGMA user_version = 1;");
   } finally {
     legacy.close();

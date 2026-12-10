@@ -33,6 +33,9 @@ import {
 import { updateRunLedgerSchema } from "./update-run-write.js";
 
 const cohortStorageSchema = getOpenClawStateFeatureSchemaSql("config_machine_state");
+const cohortStorageCompatibility = {
+  allowedColumnDefinitions: { "config_machine_state.min_reader": ["min_reader INTEGER"] },
+};
 
 /** Runs only in the inspection child; the parent keeps native exclusion until publication. */
 export async function prepareUpdateDatabaseRestoreSourceInProcess(params: {
@@ -96,8 +99,18 @@ export async function prepareUpdateDatabaseRestoreSourceInProcess(params: {
               }
             }
             if (params.pluginCohortRecovery) {
-              assertSqliteSchemaContains(current, params.currentPath, cohortStorageSchema);
-              assertSqliteSchemaContains(target, params.targetPath, cohortStorageSchema);
+              assertSqliteSchemaContains(
+                current,
+                params.currentPath,
+                cohortStorageSchema,
+                cohortStorageCompatibility,
+              );
+              assertSqliteSchemaContains(
+                target,
+                params.targetPath,
+                cohortStorageSchema,
+                cohortStorageCompatibility,
+              );
               const binding = params.pluginCohortRecovery;
               const retained = readPluginCohortRecoveryPairRows(current, binding);
               const pair = decodePluginCohortRecoveryPairRows(retained, binding);

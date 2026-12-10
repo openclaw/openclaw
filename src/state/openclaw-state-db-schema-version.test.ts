@@ -27,6 +27,7 @@ import {
   CONTENT_VERSION_KEY,
   readStateSchemaContentVersion,
   readStateSchemaContentVersionRow,
+  readStateSchemaMinReader,
   readStateSchemaVersionMetadata,
 } from "./openclaw-state-db-schema-version.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
@@ -433,6 +434,32 @@ it("publishes a monotonic state floor in the version writer's transaction", () =
 });
 
 describe("shared-state reader floor", () => {
+  it.each([
+    { minReader: 42n, expected: 42 },
+    { minReader: 43n, expected: 43 },
+    { minReader: -1n, expected: null },
+    { minReader: 44n, expected: null },
+    { minReader: 9007199254740993n, expected: null },
+  ])("validates the actual bigint port-reader floor $minReader", ({ minReader, expected }) => {
+    using database = openNodeSqliteDatabase(":memory:", { readBigInts: true });
+    database.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "config_machine_state"));
+    database.exec(`
+      ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER;
+      PRAGMA user_version = 43;
+    `);
+    database
+      .prepare("INSERT INTO config_machine_state VALUES (?, '43', 1, ?)")
+      .run(CONTENT_VERSION_KEY, minReader);
+    expect(database.prepare("SELECT min_reader FROM config_machine_state").get()).toEqual({
+      min_reader: minReader,
+    });
+    if (expected === null) {
+      expect(() => readStateSchemaMinReader(database)).toThrow(/Invalid shared state min_reader/u);
+    } else {
+      expect(readStateSchemaMinReader(database)).toBe(expected);
+    }
+  });
+
   it.each([
     { minReader: OPENCLAW_STATE_SCHEMA_VERSION, admitted: true },
     { minReader: OPENCLAW_STATE_SCHEMA_VERSION + 1, admitted: false },

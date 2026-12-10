@@ -21,6 +21,10 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db.js";
 import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_DEFAULT_READER_FLOOR,
+} from "../state/openclaw-schema-versions.js";
+import {
   closeOpenClawStateDatabaseForTest,
   closeOpenClawStateDatabaseAsync,
 } from "../state/openclaw-state-db.js";
@@ -713,6 +717,13 @@ it("redacts secret machine-state keys while retaining ordinary machine state", a
         value_json: JSON.stringify(path.join(stateDir, "cron", "jobs.json")),
       },
       { state_key: "sidebar.sectionOrder", value_json: JSON.stringify(["first", "second"]) },
+      {
+        state_key: "state.schema.contentVersion",
+        value_json: String(OPENCLAW_STATE_SCHEMA_VERSION),
+      },
+    ],
+    "SELECT min_reader FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'": [
+      { min_reader: STATE_DEFAULT_READER_FLOOR },
     ],
   });
 });

@@ -47,7 +47,9 @@ const sourceDb = <T>(run: (db: EngineConnection) => T) =>
 const sourceRows = () =>
   sourceDb((db) =>
     db
-      .prepare("SELECT * FROM config_machine_state WHERE state_key LIKE 'daemon-runtime-pin:%'")
+      .prepare(
+        "SELECT state_key, value_json, updated_at_ms FROM config_machine_state WHERE state_key LIKE 'daemon-runtime-pin:%'",
+      )
       .all(),
   );
 const targetRows = () =>

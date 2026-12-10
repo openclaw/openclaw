@@ -189,22 +189,21 @@ export async function verifyOwnerStatement<T extends OwnerSignedType>(
   if (!(await hasValidSignature(statement))) {
     return failure("bad_signature", "envelope signature does not verify");
   }
-  const result = authorizeOwnerSigningKey(
-    {
-      signer: statement.signer,
-      type: statement.type,
-      // SAFETY: the signed statement type selects the validated MembershipChange body.
-      ...(statement.type === "MembershipChange"
-        ? { membershipOp: (statement as SignedStatement<"MembershipChange">).body.target.op }
-        : {}),
-      // SAFETY: the signed statement type selects the validated OwnerDeviceCert body.
-      ...(statement.type === "OwnerDeviceCert"
-        ? { grantedCaps: (statement as SignedStatement<"OwnerDeviceCert">).body.caps }
-        : {}),
-    },
-    anchor,
-    options,
-  );
+  const input: Parameters<typeof authorizeOwnerSigningKey>[0] = {
+    signer: statement.signer,
+    type: statement.type,
+  };
+  if (statement.type === "MembershipChange") {
+    // SAFETY: the signed statement type selects the validated MembershipChange body.
+    const membership = statement as SignedStatement<"MembershipChange">;
+    input.membershipOp = membership.body.target.op;
+  }
+  if (statement.type === "OwnerDeviceCert") {
+    // SAFETY: the signed statement type selects the validated OwnerDeviceCert body.
+    const certificate = statement as SignedStatement<"OwnerDeviceCert">;
+    input.grantedCaps = certificate.body.caps;
+  }
+  const result = authorizeOwnerSigningKey(input, anchor, options);
   return result.ok ? { ...result, statement } : result;
 }
 

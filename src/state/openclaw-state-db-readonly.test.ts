@@ -474,7 +474,9 @@ it("keeps the original synchronous snapshot while retained current reads see lat
     const writer = new DatabaseSync(options.path);
     writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
     writer
-      .prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)")
+      .prepare(
+        "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+      )
       .run("retained.snapshot.fixture", '"first"', 1);
     const controller = new AbortController();
     const pending: Array<ReturnType<typeof executeExistingOpenClawStateRead>> = [];

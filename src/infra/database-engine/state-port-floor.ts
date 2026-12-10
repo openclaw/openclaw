@@ -4,10 +4,16 @@ import {
   CONTENT_VERSION_KEY,
   readStateSchemaMinReader,
 } from "../../state/openclaw-state-db-schema-version.js";
+import type { DB } from "../../state/openclaw-state-db.generated.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../kysely-sync.js";
 import type { PortEndpoint } from "./port-types.js";
 import { pgSearchName } from "./postgres-search-schema.js";
 import { DatabasePortDataError } from "./postgres-store-metadata.js";
 import { isValidSchemaMinReader } from "./schema-floor.js";
+
+type PortStateDatabase = {
+  config_machine_state: DB["config_machine_state"] & { min_reader?: number | null };
+};
 
 /** Preserve the source's owner-recorded floor in the destination engine metadata. */
 export async function readStatePortMinReader(
@@ -33,11 +39,14 @@ export async function readStatePortMinReader(
 /** The content row is copied first; changing only its floor preserves the verified row digest. */
 export function writeStateSqliteMinReader(db: DatabaseSync, minReader: number): void {
   ensureColumn(db, "config_machine_state", "min_reader INTEGER");
-  // sqlite-allow-raw: the floor column travels through engine metadata, outside copied columns.
-  const result = db
-    .prepare("UPDATE config_machine_state SET min_reader = ? WHERE state_key = ?")
-    .run(minReader, CONTENT_VERSION_KEY);
-  if (Number(result.changes) !== 1) {
+  const result = executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<PortStateDatabase>(db)
+      .updateTable("config_machine_state")
+      .set({ min_reader: minReader })
+      .where("state_key", "=", CONTENT_VERSION_KEY),
+  );
+  if (result.numAffectedRows !== 1n) {
     throw new DatabasePortDataError("Missing shared-state port content marker");
   }
 }

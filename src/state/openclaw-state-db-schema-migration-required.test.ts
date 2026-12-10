@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
+import { STATE_DEFAULT_READER_FLOOR } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -175,7 +176,7 @@ describe("shared state schema publication", () => {
   });
 
   it.each(["2026.9.1", "2026.9.3", "2026.9.4", null])(
-    "publishes immediately for driver %s without creating a deferred marker",
+    "publishes immediately for driver %s while recording the ordinary reader floor",
     async (version) => {
       const { options } = createV15Database(version);
       await withStateMigrationBackupForTest(options, () => openOpenClawStateDatabase(options));
@@ -184,10 +185,13 @@ describe("shared state schema publication", () => {
       expect(
         db
           .prepare(
-            "SELECT 1 FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
+            "SELECT value_json, min_reader FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
           )
           .get(),
-      ).toBeUndefined();
+      ).toEqual({
+        value_json: String(OPENCLAW_STATE_SCHEMA_VERSION),
+        min_reader: STATE_DEFAULT_READER_FLOOR,
+      });
     },
   );
 

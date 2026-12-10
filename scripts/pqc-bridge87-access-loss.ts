@@ -72,8 +72,7 @@ export async function runBridge87AccessLoss(options: Options) {
   assert(fixture.accountId);
   const native = loadIrohBinding();
   // The maintained addon exports this exact marker to distinguish native from fallback loading.
-  // eslint-disable-next-line no-underscore-dangle
-  assert.equal(native.__napiBindingTarget, "native");
+  assert.equal(Reflect.get(native, "__napiBindingTarget"), "native");
   const endpoint = await native.bind({
     secretKey: randomBytes(32),
     relayUrl: "http://127.0.0.1:3340/",

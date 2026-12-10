@@ -2,8 +2,13 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { createSqliteTableContractReader } from "../infra/sqlite-schema-contract.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
-import { extractSqliteTableSchema, quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
+import {
+  extractSqliteTableSchema,
+  normalizeSqlWhitespace,
+  quoteSqliteIdentifier,
+} from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import {
   canRepairLegacyAuditEventsSchema,
@@ -424,6 +429,15 @@ export function repairLegacyGatewayRestartHandoffsForStrictMigration(db: Databas
 }
 
 export function assertCanonicalStateSchemaShape(db: DatabaseSync, pathname: string): void {
+  const readerFloor =
+    createSqliteTableContractReader(db)("config_machine_state")?.definition?.columns.get(
+      "min_reader",
+    );
+  if (readerFloor !== undefined && readerFloor !== normalizeSqlWhitespace("min_reader INTEGER")) {
+    throw new SqliteSchemaMismatchError(
+      `OpenClaw state database ${pathname} has a noncanonical config_machine_state.min_reader column; restore the canonical INTEGER reader floor before retrying.`,
+    );
+  }
   operatorApprovalMigration.assertCanonicalOperatorApprovalKinds(db, pathname);
   assertCanonicalAgentDatabasesPrimaryKey(db, pathname);
   if (!hasCanonicalAuditEventsSchema(db)) {

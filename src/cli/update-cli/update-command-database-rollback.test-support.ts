@@ -23,6 +23,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { restorePreBridge87StateMetadataForTest } from "../../state/openclaw-state-schema.test-support.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { updateExecutorNativeEntrypoints } from "./update-command-executor-native-runtime.test-support.js";
 
@@ -192,6 +193,9 @@ export async function createRollbackDatabases(params: {
     );
     if (file === params.shared) {
       // Test-only publication floors on canonical layout, not an old published database fixture.
+      if (version < 43) {
+        restorePreBridge87StateMetadataForTest(db);
+      }
       db.prepare("UPDATE schema_meta SET schema_version=? WHERE meta_key='primary'").run(version);
     }
   }

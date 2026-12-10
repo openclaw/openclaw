@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { APPLIED_UPGRADE_PREFIX, UPGRADE_WORK_PREFIX } from "./state-upgrade-receipts.js";
@@ -169,12 +168,13 @@ it("retains the WAL commit from a shipped interrupted plan before the startup gu
       .prepare("SELECT value_json FROM config_machine_state WHERE state_key = 'replay.committed'")
       .get(),
   ).toEqual({ value_json: '"committed-before-crash"' });
+  // The guard refused this startup; replay settles the shipped v42 plan only.
   expect(recovered.prepare("PRAGMA user_version").get()).toEqual({
-    user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+    user_version: 42,
   });
   expect(
     recovered.prepare("SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'").get(),
-  ).toEqual({ schema_version: OPENCLAW_STATE_SCHEMA_VERSION });
+  ).toEqual({ schema_version: 42 });
   expect(recovered.prepare("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
   expect(fs.readdirSync(stateDir).filter((name) => name.startsWith(".upgrade-"))).toEqual([]);
   expect(

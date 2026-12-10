@@ -182,14 +182,18 @@ export function createInitialStateSchemaShape(
   const shape = createSqliteSchemaShapeFromSql(
     new URL("./openclaw-state-schema.sql", import.meta.url),
   );
-  shape.config_machine_state.columns.push({
+  const machineState = shape.config_machine_state;
+  if (!machineState) {
+    throw new Error("Initial shared-state schema is missing config_machine_state");
+  }
+  machineState.columns.push({
     name: "min_reader",
     type: "INTEGER",
     notnull: 0,
     dflt_value: null,
     pk: 0,
   });
-  shape.config_machine_state.columns = shape.config_machine_state.columns.toSorted((left, right) =>
+  machineState.columns = machineState.columns.toSorted((left, right) =>
     left.name.localeCompare(right.name),
   );
   for (const tableName of FIRST_USE_STATE_TABLES) {

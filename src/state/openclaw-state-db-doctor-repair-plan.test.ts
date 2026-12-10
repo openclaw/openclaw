@@ -590,5 +590,21 @@ describe("each condition the doctor repair acts on", () => {
           "ALTER TABLE config_machine_state DROP COLUMN min_reader; ALTER TABLE config_machine_state ADD COLUMN min_reader TEXT",
         ),
       refusal: true,
+      verify: ({ gateway }) => {
+        expect(
+          gateway
+            .prepare(
+              "SELECT type FROM pragma_table_info('config_machine_state') WHERE name = 'min_reader'",
+            )
+            .get(),
+        ).toEqual({ type: "TEXT" });
+        expect(
+          gateway
+            .prepare(
+              "SELECT min_reader FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
+            )
+            .get(),
+        ).toEqual({ min_reader: null });
+      },
     }));
 });

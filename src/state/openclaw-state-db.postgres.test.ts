@@ -597,7 +597,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         UPDATE config_machine_state SET value_json = '${previousVersion}'
           WHERE state_key = 'state.schema.contentVersion';
         UPDATE openclaw_schema_meta
-          SET version = ${previousVersion}, fingerprint = NULL, ddl_hash = NULL, server_major = NULL;
+          SET version = ${previousVersion}, min_reader = NULL, fingerprint = NULL, ddl_hash = NULL, server_major = NULL;
         COMMIT;`);
         const retainedPublication = await client.query(
           `SELECT * FROM "${namespace}".github_publication_requests WHERE request_id = 'retained-publication'`,
@@ -833,7 +833,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         ${legacyIndexOrderingSql}
         ${legacyWriteIndexesSql}
         UPDATE openclaw_schema_meta
-          SET version = 24, fingerprint = NULL, ddl_hash = NULL, server_major = NULL
+          SET version = 24, min_reader = NULL, fingerprint = NULL, ddl_hash = NULL, server_major = NULL
           WHERE store = 'state';
         UPDATE schema_meta SET schema_version = 24 WHERE meta_key = 'primary';
         UPDATE config_machine_state SET value_json = '24'
