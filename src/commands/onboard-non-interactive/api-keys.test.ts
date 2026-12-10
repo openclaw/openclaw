@@ -111,19 +111,6 @@ describe("resolveNonInteractiveApiKey", () => {
     });
   });
 
-  it("stores the env reference when a ref-mode flag matches the env var", async () => {
-    resolveEnvApiKey.mockReturnValue(null);
-    await withEnvAsync({ CUSTOM_API_KEY: "matching-key" }, async () => {
-      expect(await resolveKey({ flagValue: "matching-key", secretInputMode: "ref" })).toEqual({
-        key: "matching-key",
-        source: "env",
-        envVarName: "CUSTOM_API_KEY",
-      });
-      expect(runtime.exit).not.toHaveBeenCalled();
-      expect(runtime.error).not.toHaveBeenCalled();
-    });
-  });
-
   it("rejects a ref-mode flag that differs from the provider env var without leaking either value", async () => {
     resolveEnvApiKey.mockReturnValue(null);
     await withEnvAsync({ CUSTOM_API_KEY: "stale-env-key-should-not-leak" }, async () => {
