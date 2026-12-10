@@ -305,12 +305,19 @@ export async function searchWorkspaceEntries(
       break;
     }
     const dir = pending.shift()!;
-    const dirents = await listWorkspacePath(readRoot, dir, assertCurrent);
-    if (!dirents) {
+    const listing = await listWorkspacePath(readRoot, dir, assertCurrent);
+    if (!listing) {
       continue;
     }
+    if (listing.skipped.length > 0) {
+      // An unaddressable entry can hold another filename match, so an open search
+      // must not be presented as workspace-wide unique.
+      for (const result of results) {
+        result.truncated ||= result.open;
+      }
+    }
     const children: string[] = [];
-    for (const dirent of sortDirents(dirents)) {
+    for (const dirent of sortDirents(listing.entries)) {
       if (shouldStop()) {
         break;
       }
@@ -410,11 +417,11 @@ export async function listSessionWorkspaceFiles(
     ) {
       return undefined;
     }
-    const dirents = await listWorkspacePath(readRoot, browserPath, assertCurrent);
-    if (!dirents) {
+    const listing = await listWorkspacePath(readRoot, browserPath, assertCurrent);
+    if (!listing) {
       return undefined;
     }
-    const entries = sortDirents(dirents)
+    const entries = sortDirents(listing.entries)
       .slice(0, MAX_BROWSER_ENTRIES + 1)
       .map((dirent) => {
         const entryPath = browserPath ? `${browserPath}/${dirent.name}` : dirent.name;
@@ -426,7 +433,9 @@ export async function listSessionWorkspaceFiles(
       path: browserPath,
       ...(browserPath ? { parentPath: parent === "." ? "" : parent } : {}),
       entries: sortWorkspaceEntries(entries.slice(0, MAX_BROWSER_ENTRIES)),
-      ...(entries.length > MAX_BROWSER_ENTRIES ? { truncated: true } : {}),
+      ...(entries.length > MAX_BROWSER_ENTRIES || listing.skipped.length > 0
+        ? { truncated: true }
+        : {}),
     };
   })();
   return {

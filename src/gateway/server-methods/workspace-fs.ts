@@ -1,8 +1,15 @@
 // Local access uses fs-safe roots; remote access stays with the registered
 // workspace provider and its path/byte/lifecycle checks.
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
-import { createAsyncLock, readFileWindowFully } from "@openclaw/fs-safe/advanced";
+import {
+  assertDirectoryIdentitySync,
+  createAsyncLock,
+  readDirectoryIdentity,
+  readFileWindowFully,
+} from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
@@ -16,6 +23,7 @@ import {
 } from "../../agents/workspace-access.js";
 import { root as fsSafeRoot, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { logWarn } from "../../logger.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 
 type LocalWorkspaceRoot = Awaited<ReturnType<typeof fsSafeRoot>>;
@@ -30,6 +38,10 @@ type WorkspacePathStat = Pick<
   "isFile" | "isDirectory" | "size" | "mtimeMs"
 >;
 export type WorkspaceDirEntry = WorkspacePathStat & { name: string };
+export type WorkspaceListing = {
+  entries: WorkspaceDirEntry[];
+  skipped: string[];
+};
 type WorkspaceFileReadResult = {
   buffer: Buffer;
   stat: { size: number; mtimeMs: number };
@@ -95,11 +107,55 @@ export async function statWorkspacePath(
   }
 }
 
+function escapeDirectoryEntryName(bytes: Buffer): string {
+  let escaped = "";
+  for (const byte of bytes) {
+    escaped +=
+      byte >= 0x20 && byte <= 0x7e && byte !== 0x5c
+        ? String.fromCharCode(byte)
+        : `\\x${byte.toString(16).padStart(2, "0")}`;
+  }
+  return escaped;
+}
+
+async function listDirectorySkippingInvalidEntryNames(
+  workspaceRoot: LocalWorkspaceRoot,
+  browserPath: string,
+): Promise<WorkspaceListing> {
+  // Re-admit the requested path under the root's own read policy before any raw read.
+  await workspaceRoot.stat(browserPath);
+  const directory = await workspaceRoot.resolve(browserPath);
+  const identity = await readDirectoryIdentity(directory);
+  if (!isPathInside(workspaceRoot.rootReal, identity.realPath)) {
+    throw new FsSafeError("outside-workspace", "directory is outside workspace root");
+  }
+  const names = await fs.readdir(identity.realPath, { encoding: "buffer" });
+  const entries: WorkspaceDirEntry[] = [];
+  const skipped: string[] = [];
+  for (const name of names) {
+    if (!isUtf8(name)) {
+      skipped.push(escapeDirectoryEntryName(name));
+      continue;
+    }
+    const decoded = name.toString("utf8");
+    const stat = await fs.lstat(path.join(identity.realPath, decoded));
+    entries.push({
+      name: decoded,
+      isFile: stat.isFile(),
+      isDirectory: stat.isDirectory(),
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+    });
+  }
+  assertDirectoryIdentitySync(directory, identity);
+  return { entries, skipped };
+}
+
 export async function listWorkspacePath(
   rootDir: string | WorkspaceRoot,
   browserPath: string,
   assertCurrent?: () => void,
-): Promise<WorkspaceDirEntry[] | undefined> {
+): Promise<WorkspaceListing | undefined> {
   const workspaceRoot = typeof rootDir === "string" ? await openWorkspaceRoot(rootDir) : rootDir;
   if (!workspaceRoot) {
     return undefined;
@@ -143,19 +199,32 @@ export async function listWorkspacePath(
         result.push({ ...stat, name: entry.name });
       }
     }
-    return result;
+    return { entries: result, skipped: [] };
   }
+  const requested = browserPath || ".";
   try {
-    return await workspaceRoot.list(browserPath || ".", { withFileTypes: true });
+    const entries = await workspaceRoot.list(requested, { withFileTypes: true });
+    return { entries, skipped: [] };
   } catch (error) {
-    if (error instanceof FsSafeError && error.code === "invalid-path") {
+    if (!(error instanceof FsSafeError && error.code === "invalid-path")) {
+      return undefined;
+    }
+    let listing: WorkspaceListing;
+    try {
+      listing = await listDirectorySkippingInvalidEntryNames(workspaceRoot, requested);
+    } catch {
       throw new FsSafeError(
         "invalid-path",
-        `Cannot list workspace directory ${JSON.stringify(browserPath || ".")}: ${error.message}`,
+        `Cannot list workspace directory ${JSON.stringify(requested)}: ${error.message}`,
         { cause: error },
       );
     }
-    return undefined;
+    if (listing.skipped.length > 0) {
+      logWarn(
+        `workspace directory ${JSON.stringify(requested)}: skipped ${listing.skipped.length} entry name(s) that are not valid UTF-8: ${listing.skipped.join(", ")}`,
+      );
+    }
+    return listing;
   }
 }
 

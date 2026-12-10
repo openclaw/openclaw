@@ -424,7 +424,7 @@ describe("sessions.files RPC handlers", () => {
   );
 
   it.runIf(process.platform === "linux")(
-    "reports non-UTF-8 filenames during workspace browse",
+    "keeps listing a directory whose entry names are not valid UTF-8",
     async () => {
       const invalidPath = Buffer.concat([
         Buffer.from(path.join(workspaceRoot, "ui") + path.sep),
@@ -432,12 +432,33 @@ describe("sessions.files RPC handlers", () => {
       ]);
       fs.writeFileSync(invalidPath, "unaddressable file");
 
-      await expect(files.request("list", { path: "ui" })).rejects.toMatchObject({
-        code: "invalid-path",
-        message: 'Cannot list workspace directory "ui": directory entry name is not valid UTF-8',
-      });
+      const { browser } = await files.ok("list", { path: "ui" });
+
+      expect(browser.entries.map((entry) => entry.path)).toEqual([
+        "ui/chat.ts",
+        "ui/vite.config.ts",
+      ]);
+      expect(browser.truncated).toBe(true);
       expect(readWorkspace("ui/vite.config.ts")).toBe("export default {};\n");
       expect(fs.readFileSync(invalidPath, "utf8")).toBe("unaddressable file");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "marks a search incomplete when a non-UTF-8 entry name is skipped",
+    async () => {
+      fs.writeFileSync(
+        Buffer.concat([Buffer.from(workspaceRoot + path.sep), Buffer.from([0xff])]),
+        "unaddressable file",
+      );
+      writeWorkspace("src/readme.md", "# Read me\n");
+
+      const { browser } = await files.ok("list", { search: "readme.md" });
+
+      expect(browser.entries).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: "src/readme.md" })]),
+      );
+      expect(browser.truncated).toBe(true);
     },
   );
 
