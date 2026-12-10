@@ -177,7 +177,7 @@ async function executeAgentTurnInternalLoop(
         : {}),
       ...(effectiveRun.internalEventExecution?.localChat && {
         restartedChatSource: captureQueuedOperatorRecoverySource(
-          effectiveRun.operatorAuthority,
+          params.followupRun.operatorAuthority,
           effectiveRun.internalEventExecution.localChat,
         ),
       }),
