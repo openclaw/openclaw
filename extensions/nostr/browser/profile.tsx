@@ -232,7 +232,7 @@ export function createProfileCard(
                 }}
                 callbacks={{
                   onFieldChange: (field, value) => controller.field(field, value),
-                  onSave: () => void controller.save(),
+                  onSave: controller.save,
                   onImport: () => void controller.import(),
                   onCancel: () => {
                     controller.cancel();

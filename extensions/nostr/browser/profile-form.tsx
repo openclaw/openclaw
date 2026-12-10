@@ -1,6 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo } from "solid-js";
+import { createMemo } from "solid-js";
 import { SettingsRow } from "./components.tsx";
 import type { Translator } from "./i18n/index.ts";
 import type { NostrProfile as NostrProfileType } from "./types.ts";
@@ -18,7 +18,7 @@ export interface NostrProfileFormState {
 
 export interface NostrProfileFormCallbacks {
   onFieldChange: (field: keyof NostrProfileType, value: string) => void;
-  onSave: () => void;
+  onSave: () => Promise<void>;
   onImport: () => void;
   onCancel: () => void;
   onToggleAdvanced: () => void;
@@ -63,26 +63,20 @@ export function createNostrProfileForm(t: Translator) {
     usernameRef: (input: HTMLInputElement) => void;
   }): JSX.Element {
     const controls = new Map<keyof NostrProfileType, HTMLInputElement | HTMLTextAreaElement>();
-    let saveButton!: HTMLButtonElement;
-    createEffect(
-      () => params.state.saving,
-      (saving, wasSaving) => {
-        if (saving || !wasSaving) {
-          return;
+    async function save(saveButton: HTMLButtonElement) {
+      await params.callbacks.onSave();
+      const { activeElement, body } = saveButton.ownerDocument;
+      if (!saveButton.isConnected || (activeElement !== body && activeElement !== saveButton)) {
+        return;
+      }
+      for (const [field] of [...BASIC_FIELDS, ...ADVANCED_FIELDS]) {
+        const control = controls.get(field);
+        if (params.state.fieldErrors[field] && control?.isConnected) {
+          control.focus();
+          break;
         }
-        const { activeElement, body } = saveButton.ownerDocument;
-        if (activeElement !== body && activeElement !== saveButton) {
-          return;
-        }
-        for (const [field] of [...BASIC_FIELDS, ...ADVANCED_FIELDS]) {
-          const control = controls.get(field);
-          if (params.state.fieldErrors[field] && control?.isConnected) {
-            control.focus();
-            break;
-          }
-        }
-      },
-    );
+      }
+    }
     const isDirty = createMemo(() =>
       [...BASIC_FIELDS, ...ADVANCED_FIELDS].some(
         ([field]) => params.state.values[field] !== params.state.original[field],
@@ -228,10 +222,7 @@ export function createNostrProfileForm(t: Translator) {
           <div class="settings-row__control">
             <button
               class="btn primary"
-              ref={(element) => {
-                saveButton = element;
-              }}
-              onClick={() => params.callbacks.onSave()}
+              onClick={(event) => void save(event.currentTarget)}
               disabled={
                 !params.connected || params.state.saving || params.state.importing || !isDirty()
               }
