@@ -12,7 +12,7 @@ type ToolLoopback = NonNullable<
   Awaited<ReturnType<NonNullable<HostCapabilities["openToolLoopback"]>>>
 >;
 export type AntigravityToolsFacts = Awaited<ReturnType<ToolLoopback["close"]>>;
-export type AntigravityHttpMcpServer = {
+type AntigravityHttpMcpServer = {
   type: "http";
   name: string;
   url: string;
@@ -37,7 +37,7 @@ async function assertAgySupportsHttpTools(binary = "", logger?: Logger) {
   if (supportedBinaries.has(binary)) {
     return;
   }
-  const { stdout = "" } = await promisify(execFile)(binary, ["--version"], {
+  const { stdout } = await promisify(execFile)(binary, ["--version"], {
     timeout: 10_000,
   }).catch(() => ({ stdout: "" }));
   const [major = 0, minor = 0, patch = 0] =
