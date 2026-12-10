@@ -102,7 +102,7 @@ enum OnboardingGuideLine: CaseIterable {
             again.
             """)
         case .aiKeyFailed:
-            String(localized: "That key didn’t work. Check that you copied all of it, then click Connect again.")
+            String(localized: "I couldn’t finish setting up your AI. See the message below for what to do next.")
         case .aiWaitingEarlierTest:
             String(localized: """
             I’m still finishing an earlier test. I’ll check again on my own, or you can \

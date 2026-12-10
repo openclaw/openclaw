@@ -1550,6 +1550,15 @@ struct OnboardingAISetupTests {
                 }
                 #expect(failure.summary == summary)
                 #expect(failure.copyText == failureDetail)
+                if manual, rejectionStatus == "billing" {
+                    let snapshot = OnboardingView.MascotMoodSnapshot(
+                        page: .ai,
+                        aiPhase: model.phase,
+                        aiBusy: model.isBusy,
+                        aiIssue: OnboardingView.aiIssue(for: model))
+                    #expect(OnboardingView.guideLine(for: snapshot).text ==
+                        "I couldn’t finish setting up your AI. See the message below for what to do next.")
+                }
             } else if !invalidRejection {
                 #expect(failure.summary ==
                     "The Gateway setup request failed. Show details to inspect or copy the error.")
