@@ -1,6 +1,7 @@
 import type { WebClient } from "@slack/web-api";
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { downloadSlackFile, readSlackMessages } from "./actions.js";
+import { SlackFileDownloadCapError } from "./limits.js";
 import { resetSlackUserProfileCache } from "./user-profiles.js";
 
 const createSlackLookupClientMock = vi.hoisted(() => vi.fn());
@@ -147,6 +148,36 @@ it.each<[string, Record<string, unknown>, string?, string?]>([
   const client = createFileClient(file);
   await expect(download(client, { threadId, channelId: channelId ?? "C123" })).resolves.toBeNull();
   expect(resolveSlackMedia).not.toHaveBeenCalled();
+});
+
+const MiB = 1024 * 1024;
+const workOverride = {
+  channels: {
+    slack: { mediaMaxMb: 40, accounts: { work: { botToken: "xoxb-work", mediaMaxMb: 20 } } },
+  },
+};
+it.each<[string, typeof workOverride | undefined, string | undefined, string]>([
+  ["root cap", undefined, undefined, "channels.slack.mediaMaxMb"],
+  ["account override", workOverride, "work", "channels.slack.accounts.work.mediaMaxMb"],
+])(
+  "refuses a reported size above the %s before downloading",
+  async (_name, cfg, accountId, key) => {
+    const client = createFileClient({ size: 30 * MiB });
+    const error = await download(client, { cfg, accountId, maxBytes: 20 * MiB }).catch(
+      (err) => err,
+    );
+    expect(error).toBeInstanceOf(SlackFileDownloadCapError);
+    expect(error.message).toBe(
+      `Slack file F123 is 30.0 MB, above the 20.0 MB download cap for this Slack account (raise ${key} to allow it).`,
+    );
+    expect(resolveSlackMedia).not.toHaveBeenCalled();
+  },
+);
+
+it("downloads a file whose reported size equals the cap", async () => {
+  const client = createFileClient({ size: 20 * MiB });
+  await expect(download(client, { maxBytes: 20 * MiB })).resolves.toEqual(media);
+  expect(resolveSlackMedia).toHaveBeenCalledOnce();
 });
 
 it("reads ISO-bounded channel history through the lookup client and preserves table payloads", async () => {

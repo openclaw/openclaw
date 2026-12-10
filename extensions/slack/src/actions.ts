@@ -35,7 +35,11 @@ import {
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
 import { buildSlackEditTextPayload } from "./edit-text.js";
 import { normalizeSlackOutboundText } from "./format.js";
-import { SLACK_EDIT_TEXT_MAX_BYTES } from "./limits.js";
+import {
+  assertSlackFileWithinDownloadCap,
+  resolveSlackMediaMaxMbConfigKey,
+  SLACK_EDIT_TEXT_MAX_BYTES,
+} from "./limits.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./monitor/block-text.js";
 import { resolveSlackMedia } from "./monitor/media.js";
 import type { SlackMediaResult } from "./monitor/media.js";
@@ -735,6 +739,14 @@ export async function downloadSlackFile(
   if (!isFileAllowed(file)) {
     return null;
   }
+  const effectiveAccountId =
+    opts.accountId ?? (opts.cfg ? resolveDefaultSlackAccountId(opts.cfg) : undefined);
+  assertSlackFileWithinDownloadCap(
+    fileId,
+    (file as { size?: number }).size,
+    opts.maxBytes,
+    resolveSlackMediaMaxMbConfigKey(opts.cfg, effectiveAccountId),
+  );
 
   const results = await resolveSlackMedia({
     files: [
