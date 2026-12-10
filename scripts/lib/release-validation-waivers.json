@@ -66,6 +66,42 @@
       "childRole": "releaseChecksIndependent",
       "jobName": "Run repo/live E2E validation / Live media suites (Native live media music Google)",
       "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.9."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.9. This shared job fails only on Google/Gemini provider permission denials (HTTP 403 PERMISSION_DENIED / Google decision unavailable); the release owner verifies each FRV that no non-Google case failed before accepting it."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.9. This shared job fails only on Google/Gemini provider permission denials (HTTP 403 PERMISSION_DENIED / Google decision unavailable); the release owner verifies each FRV that no non-Google case failed before accepting it."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.9. This shared job fails only on Google/Gemini provider permission denials (HTTP 403 PERMISSION_DENIED / Google decision unavailable); the release owner verifies each FRV that no non-Google case failed before accepting it."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.9. This shared job fails only on Google/Gemini provider permission denials (HTTP 403 PERMISSION_DENIED / Google decision unavailable); the release owner verifies each FRV that no non-Google case failed before accepting it."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.9. This shared job fails only on Google/Gemini provider permission denials (HTTP 403 PERMISSION_DENIED / Google decision unavailable); the release owner verifies each FRV that no non-Google case failed before accepting it."
+    },
+    {
+      "targetVersion": "2026.12.9",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.9. This shared job fails only on Google/Gemini provider permission denials (HTTP 403 PERMISSION_DENIED / Google decision unavailable); the release owner verifies each FRV that no non-Google case failed before accepting it."
     }
   ]
 }
