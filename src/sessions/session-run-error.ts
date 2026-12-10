@@ -42,6 +42,27 @@ type GatewaySessionRunFailure = {
   sessionEntryCurrent?: SessionEntryCurrentCheck;
 };
 
+function renderWorktreePreparationFailure(error: string): string | undefined {
+  const inspectRegistration = error.includes(
+    "Git worktree setup failed. Inspect the Git registration before retrying.",
+  );
+  if (error.includes("fatal: detected dubious ownership in repository at ")) {
+    return inspectRegistration
+      ? "Git blocked workspace setup because of repository ownership. Ask your Gateway admin to check ownership and inspect the Git registration before retrying."
+      : "Git blocked workspace setup because of repository ownership. Ask your Gateway admin to check ownership on the Gateway host, then try again.";
+  }
+  if (
+    /branch already exists: openclaw\/|fatal: a branch named 'openclaw\/[^']+' already exists/u.test(
+      error,
+    )
+  ) {
+    return "A Git branch already exists for this workspace name. Start a new session with a different Worktree name.";
+  }
+  return inspectRegistration
+    ? "OpenClaw couldn’t finish setting up the workspace. Ask your Gateway admin to inspect its Git registration before retrying."
+    : undefined;
+}
+
 export async function recordGatewaySessionRunFailure(
   params: GatewaySessionRunFailure,
 ): Promise<void> {
@@ -68,6 +89,7 @@ export async function recordGatewaySessionRunFailure(
           : undefined) ??
         (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
         (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
+        renderWorktreePreparationFailure(sanitized) ??
         renderRecordedAssistantFailureCopy(
           {
             errorMessage: sanitized,

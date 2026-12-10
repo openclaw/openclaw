@@ -45,6 +45,16 @@ it.each([
     "EACCES: permission denied, scandir '/synthetic/workspace-main'",
     "Your request couldn't be completed.",
   ],
+  [
+    "Error: git rev-parse --git-path . failed (exit code 128): fatal: detected dubious ownership in repository at '/fixture/private'",
+    expect.stringContaining("detected dubious ownership"),
+    "Git blocked workspace setup because of repository ownership. Ask your Gateway admin to check ownership on the Gateway host, then try again.",
+  ],
+  [
+    "Error: branch already exists: openclaw/fixture. Interrupted worktree creation retained at /fixture/private.",
+    expect.stringContaining("branch already exists"),
+    "A Git branch already exists for this workspace name. Start a new session with a different Worktree name.",
+  ],
 ] as const)(
   "appends failure copy and retains its diagnostic: %s",
   async (error, diagnostic, content) => {

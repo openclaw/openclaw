@@ -65,6 +65,42 @@ describe("managed template rejection diagnostics", () => {
     service = new ManagedWorktreeService({ env, getConfig: () => ({}) });
   });
 
+  it("rolls back a fresh checkout when Git cannot inspect its registered HEAD", async () => {
+    const destination = path.join(path.dirname(repo), "inspect-failure");
+    const branch = "openclaw/inspect-failure";
+    const commit = await git(repo, "rev-parse", "HEAD");
+    const execute = gitExec.executeGitCommand;
+    using probe = vi.spyOn(gitExec, "executeGitCommand").mockImplementation((cwd, args, options) =>
+      args[0] === "--git-dir" && args.includes("--symbolic-full-name")
+        ? Promise.resolve({
+            ...createCommandResult({ code: 128, stderr: "synthetic registration probe failure" }),
+            timeoutMs: 0,
+          })
+        : execute(cwd, args, options),
+    );
+    const create = () =>
+      addManagedWorktree({
+        destination,
+        branch,
+        env,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.dirname(repo),
+        base: commit,
+        enabled: false,
+        now: Date.now,
+        commitGuard: () => {},
+        requireSpace: async () => {},
+      });
+
+    const error = await create().catch((failure: unknown) => failure);
+    expect(formatErrorMessage(error)).toContain("synthetic registration probe failure");
+    probe.mockRestore();
+    await expect(create()).resolves.toMatchObject({ code: 0 });
+    expect(await git(destination, "branch", "--show-current")).toBe(branch);
+    expect(await git(destination, "status", "--porcelain")).toBe("");
+  });
+
   it.each([false, true])(
     "admits an unrelated checkout only after settled failure (unknown: %s)",
     async (unknown) => {

@@ -108,6 +108,48 @@ describe("managed worktree pending slots", () => {
     expect(await fs.readFile(readme, "utf8")).toBe("local edit\n");
   });
 
+  it("preserves files that appear before Git can inspect a new registration", async () => {
+    const name = "interrupted";
+    const branch = `openclaw/${name}`;
+    const base = await requireGit(repoRoot, ["rev-parse", "HEAD"]);
+    const execute = gitExec.executeGitCommand;
+    let checkout: string | undefined;
+    using probe = vi
+      .spyOn(gitExec, "executeGitCommand")
+      .mockImplementation(async (cwd, args, options) => {
+        if (path.basename(cwd) === name && args.join(" ") === "rev-parse --git-path .") {
+          checkout = cwd;
+          await fs.writeFile(path.join(cwd, "untracked.txt"), "keep this edit\n");
+          return await execute(cwd, args, {
+            ...options,
+            env: {
+              ...options?.env,
+              GIT_CONFIG_GLOBAL: path.join(path.dirname(repoRoot), "empty.gitconfig"),
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+            },
+          });
+        }
+        return await execute(cwd, args, options);
+      });
+    const create = () =>
+      service.create({ repoRoot, name, checkoutCommit: base, ownerKind: "session", ownerId: name });
+
+    const failure = await create().catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      message: expect.stringContaining("kept for recovery"),
+      cause: expect.objectContaining({ message: expect.stringContaining("dubious ownership") }),
+    });
+    probe.mockRestore();
+    await expect(create()).rejects.toThrow(`branch already exists: ${branch}`);
+    expect(await requireGit(repoRoot, ["rev-parse", branch])).toBe(base);
+    expect(await readPendingWorktrees(env)).toHaveLength(1);
+    expect(await service.listRegistryRecords()).toEqual([]);
+    expect(await fs.readFile(path.join(checkout!, "untracked.txt"), "utf8")).toBe(
+      "keep this edit\n",
+    );
+  });
+
   it("gives concurrent owners with the same title distinct names", async ({ signal }) => {
     const create = (ownerId: string) =>
       service.create({

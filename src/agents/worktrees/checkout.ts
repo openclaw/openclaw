@@ -3,6 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
+import {
+  readGitMetadataDirectories,
+  readGitWorktreeAdministrations,
+} from "../../infra/git-root.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
@@ -26,6 +30,7 @@ import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
 import {
   commandError,
+  listGitWorktrees,
   worktreePathExists,
   requireGit,
   requireGitPath,
@@ -353,8 +358,9 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   if (input.sourceOnly && profile) {
     throw new Error("Source-only session checkouts do not support repository source profiles");
   }
+  const destinationExisted = await worktreePathExists(input.destination);
   if (profile) {
-    if (input.deferGitCheckout || (await worktreePathExists(input.destination))) {
+    if (input.deferGitCheckout || destinationExisted) {
       throw new Error(
         "Source profiles require a fresh destination; preserve existing work and choose a new path.",
       );
@@ -389,12 +395,9 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   }
   const rollbackGuard = input.rollbackGuard ?? input.commitGuard;
   const rollbackOptions = { beforeRun: rollbackGuard, killProcessTree: true };
-  // Capture rollback-owned metadata before cloning replaces .git; keep relative Git env paths anchored.
-  const absolute = await timeWorktreePreparationPhase("registrationMetadata", () =>
-    resolveGitMetadataPath(input.destination, ".", rollbackOptions),
-  );
-  const relative = path.relative(input.repoRoot, absolute);
-  const gitDir = Buffer.byteLength(relative) < Buffer.byteLength(absolute) ? relative : absolute;
+  let absolute: string;
+  let gitDir: string;
+  let registration: string;
   const readRegistration = (commandOptions: Parameters<typeof requireGit>[2]) =>
     timeWorktreePreparationPhase("registrationInspect", () =>
       requireGit(
@@ -403,7 +406,31 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         commandOptions,
       ),
     );
-  const registration = await readRegistration(rollbackOptions);
+  try {
+    absolute = await timeWorktreePreparationPhase("registrationMetadata", () =>
+      resolveGitMetadataPath(input.destination, ".", rollbackOptions),
+    );
+    const relative = path.relative(input.repoRoot, absolute);
+    gitDir = Buffer.byteLength(relative) < Buffer.byteLength(absolute) ? relative : absolute;
+    registration = await readRegistration(rollbackOptions);
+  } catch (error) {
+    let rollbackFailure: { error: unknown } | undefined;
+    try {
+      if (!(error instanceof OpenClawStateLeaseError) && !hasWorktreeUnknownOutcome(error)) {
+        await rollbackUninspectedRegistration(input, rollbackOptions, destinationExisted);
+      }
+    } catch (rollbackError) {
+      rollbackFailure = { error: rollbackError };
+    }
+    if (rollbackFailure) {
+      throw new AggregateError(
+        [error, rollbackFailure.error],
+        `Git worktree setup failed. Inspect the Git registration before retrying. ${String(error)}\n${String(rollbackFailure.error)}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
   const [commit, headRef] = registration.split("\n");
   const expectedHeadRef = expectedRef ?? (createdBranch ? `refs/heads/${createdBranch}` : "HEAD");
   if (!commit || headRef !== expectedHeadRef || (expectedCommit && commit !== expectedCommit)) {
@@ -738,6 +765,92 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     throw failures[0];
   }
   return outcome.result;
+}
+
+async function rollbackUninspectedRegistration(
+  { branch, commonDir, destination, repoRoot }: CheckoutOptions,
+  options: { beforeRun: () => void; killProcessTree: boolean },
+  destinationExisted: boolean,
+) {
+  const preserve = () => new Error("The worktree registration was kept for recovery.");
+  if (destinationExisted || typeof branch === "object" || process.env.GIT_INDEX_FILE) {
+    throw preserve();
+  }
+  const ref = branch ? `refs/heads/${branch}` : null;
+  const matches = (await listGitWorktrees(repoRoot, options)).filter(
+    (entry) => (ref && entry.branch === ref) || path.relative(entry.path, destination) === "",
+  );
+  const [registration] = matches;
+  if (
+    matches.length !== 1 ||
+    !registration?.head ||
+    path.relative(registration.path, destination) ||
+    registration.branch !== ref ||
+    registration.lockedReason !== undefined
+  ) {
+    throw preserve();
+  }
+  const { head } = registration;
+  const administration = readGitWorktreeAdministrations(commonDir, () => {});
+  const storage = readGitMetadataDirectories(destination);
+  if (
+    !administration.complete ||
+    !storage ||
+    !administration.entries.some(
+      (entry) =>
+        entry.adminPath === storage.gitDir && !path.relative(entry.checkoutPath, destination),
+    )
+  ) {
+    throw preserve();
+  }
+  const readReflog = (name: string) =>
+    requireGit(
+      repoRoot,
+      ["reflog", "show", "-n2", "--format=%H", "--end-of-options", name],
+      options,
+    );
+  if (
+    (await readReflog(`worktrees/${path.basename(storage.gitDir)}/HEAD`)) !== head ||
+    (ref && (await readReflog(ref)) !== head)
+  ) {
+    throw preserve();
+  }
+  const indexPath = path.join(storage.gitDir, "index");
+  const markerPath = path.join(destination, ".git");
+  const [markerEntry, ...otherEntries] = await fs.readdir(destination, { withFileTypes: true });
+  if (
+    markerEntry?.name !== ".git" ||
+    !markerEntry.isFile() ||
+    otherEntries.length ||
+    !(await fs.lstat(destination)).isDirectory() ||
+    (await worktreePathExists(indexPath)) ||
+    (await worktreePathExists(`${indexPath}.lock`))
+  ) {
+    throw preserve();
+  }
+  const marker = await fs.readFile(markerPath);
+  options.beforeRun();
+  await fs.unlink(markerPath);
+  try {
+    await fs.rmdir(destination);
+  } catch (error) {
+    options.beforeRun();
+    await fs.writeFile(markerPath, marker, { flag: "wx" });
+    throw error;
+  }
+  await requireGit(repoRoot, ["worktree", "remove", "--", destination], options);
+  if (ref) {
+    await requireGit(repoRoot, ["update-ref", "--no-deref", "-d", ref, head], {
+      ...options,
+      refMutationDirectory: commonDir,
+      startRun: async <T>(run: () => T): Promise<Awaited<T>> => {
+        if ((await listGitWorktrees(repoRoot, options)).some((entry) => entry.branch === ref)) {
+          throw preserve();
+        }
+        return await run();
+      },
+    });
+  }
 }
 
 async function removeFailedCheckout(options: CheckoutOptions): Promise<void> {
