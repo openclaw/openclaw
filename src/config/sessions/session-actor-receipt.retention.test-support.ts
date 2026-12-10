@@ -80,22 +80,26 @@ async function receiveCheckpoints() {
 const retained = await receiveCheckpoints();
 await setImmediate();
 const snapshot: {
-  snapshot: { meta: { node_fields: string[]; node_types: string[][] } };
+  snapshot: { meta: { node_fields: string[]; node_types: Array<string | string[]> } };
   nodes: number[];
   strings: string[];
 } = JSON.parse(await text(getHeapSnapshot()));
 const { node_fields: fields, node_types: types } = snapshot.snapshot.meta;
-const [type, name, size] = ["type", "name", "self_size"].map((field) => fields.indexOf(field));
+const type = fields.indexOf("type");
+const name = fields.indexOf("name");
+const size = fields.indexOf("self_size");
 assert(type >= 0 && name >= 0 && size >= 0);
-const stringType = types[type].indexOf("string");
+const typeNames = types[type];
+assert(Array.isArray(typeNames));
+const stringType = typeNames.indexOf("string");
 assert(stringType >= 0);
 let copies = 0;
 for (let index = 0; index < snapshot.nodes.length; index += fields.length) {
-  if (
-    snapshot.nodes[index + type] === stringType &&
-    snapshot.nodes[index + size] >= length &&
-    snapshot.strings[snapshot.nodes[index + name]].startsWith(marker)
-  ) {
+  if (snapshot.nodes[index + type] !== stringType || (snapshot.nodes[index + size] ?? 0) < length) {
+    continue;
+  }
+  const nameIndex = snapshot.nodes[index + name];
+  if (nameIndex !== undefined && snapshot.strings[nameIndex]?.startsWith(marker)) {
     copies++;
   }
 }
