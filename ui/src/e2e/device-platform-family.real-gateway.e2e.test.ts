@@ -133,6 +133,7 @@ suite.define(() => {
           update: { channel: "stable" },
           gateway: {
             auth: { mode: "token", token },
+            nodes: { pairing: { autoApproveLocal: false } },
             controlUi: { allowedOrigins: [new URL(suite.server.baseUrl).origin], enabled: false },
             port,
           },
