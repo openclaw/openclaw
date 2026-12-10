@@ -8,8 +8,14 @@ import {
   resolveInboundSupplementalSenderAllowed,
   toInboundMediaFactsWithMetadata,
 } from "openclaw/plugin-sdk/channel-inbound";
-import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
+import {
+  fanInChannelIngressLifecycles,
+  resolveChannelImplicitMentions,
+} from "openclaw/plugin-sdk/channel-ingress-runtime";
+import {
+  type InboundImplicitMentionKind,
+  resolveBotThreadMentionPolicy,
+} from "openclaw/plugin-sdk/channel-mention-gating";
 import { bindIngressLifecycleToReplyOptions } from "openclaw/plugin-sdk/channel-outbound";
 import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
@@ -36,6 +42,10 @@ import {
   wasMSTeamsMessageSentWithPersistence,
 } from "../sent-message-cache.js";
 import { resolveTeamGroupId } from "../team-identity.js";
+import {
+  hasMSTeamsThreadParticipationWithPersistence,
+  recordMSTeamsThreadParticipation,
+} from "../thread-participation-cache.js";
 import { admitMSTeamsMessage, resolveMSTeamsSenderAccess } from "./access.js";
 import { createMSTeamsHandlerConfigReader } from "./config.js";
 import { prepareMSTeamsInboundContent } from "./inbound-content.js";
@@ -139,6 +149,29 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         });
         currentCfg = readConfig();
       }
+    }
+    // Follow-ups in a channel thread the bot already replied in count as implicit mentions.
+    let inboundImplicitMentionKinds: InboundImplicitMentionKind[] = params.implicitMentionKinds;
+    if (isChannel && facts.threadId && !params.wasMentioned) {
+      const implicitMentions = resolveChannelImplicitMentions({
+        cfg: currentCfg,
+        channel: "msteams",
+        accountId,
+      });
+      const repliesToBot = inboundImplicitMentionKinds.includes("reply_to_bot");
+      if (
+        implicitMentions.threadParticipation &&
+        !(repliesToBot && implicitMentions.replyToBot) &&
+        (await hasMSTeamsThreadParticipationWithPersistence({
+          accountId,
+          conversationId,
+          threadId: facts.threadId,
+        }))
+      ) {
+        inboundImplicitMentionKinds = [...inboundImplicitMentionKinds, "bot_thread_participant"];
+      }
+      // Admission below must use the policy current after the async lookup.
+      currentCfg = readConfig();
     }
     const currentMSTeamsCfg = currentCfg.channels?.msteams;
     if (
@@ -268,7 +301,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       isBotOwnedThread,
       requireMention: replyPolicy.requireMention,
       requireMentionInBotThreads: replyPolicy.requireMentionInBotThreads,
-      implicitMentionKinds: params.implicitMentionKinds,
+      implicitMentionKinds: inboundImplicitMentionKinds,
     });
     const { replyStyle } = replyPolicy;
     const timestamp = parseMSTeamsActivityTimestamp(activity.timestamp);
@@ -546,6 +579,15 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       onSentMessageIds: (ids) => {
         for (const id of ids) {
           recordMSTeamsSentMessage(conversationId, id, { accountId: route.accountId });
+        }
+        // Only threaded replies join the thread; top-level replies start a new post.
+        if (ids.length > 0 && isChannel && replyStyle === "thread" && facts.threadId) {
+          recordMSTeamsThreadParticipation({
+            accountId: route.accountId,
+            conversationId,
+            threadId: facts.threadId,
+            agentId: route.agentId,
+          });
         }
       },
       tokenProvider,
