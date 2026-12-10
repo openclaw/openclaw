@@ -208,7 +208,7 @@ export async function saveModelProviderApiKey(params: {
         })
       : [];
   const application = createRuntimeConfigWriteApplication(
-    captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    captureGatewayRootWorkAdmissionContinuationScope(),
   );
   let configChanged = false;
   let modelAccess: string | undefined;

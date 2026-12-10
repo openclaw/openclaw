@@ -228,9 +228,7 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
     // The hosted client requests a QR as soon as setup completes. Its account must already be active.
     const application =
       clientHosted && selection.includes("whatsapp")
-        ? createRuntimeConfigWriteApplication(
-            captureGatewayRootWorkAdmissionContinuationScope()?.run,
-          )
+        ? createRuntimeConfigWriteApplication(captureGatewayRootWorkAdmissionContinuationScope())
         : undefined;
     const committed = await persistChannelPluginConfig({
       cfg: config,

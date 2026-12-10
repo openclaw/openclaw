@@ -276,10 +276,10 @@ export async function applyTemplateAddForRequest(
       }
     : undefined;
   const application = createRuntimeConfigWriteApplication(
-    captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    captureGatewayRootWorkAdmissionContinuationScope(),
   );
   const admissionApplication = createRuntimeConfigWriteApplication(
-    captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    captureGatewayRootWorkAdmissionContinuationScope(),
   );
   const assertRetainedRuntime = (agent: { agentId: string; config: AgentEntryConfig }) => {
     assertCurrent();

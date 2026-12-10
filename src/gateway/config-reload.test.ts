@@ -2262,7 +2262,7 @@ describe("startGatewayConfigReloader", () => {
         }
         return await root.run(async () => {
           const application = createRuntimeConfigWriteApplication(
-            captureGatewayRootWorkAdmissionContinuationScope()?.run,
+            captureGatewayRootWorkAdmissionContinuationScope(),
           );
           const sourceConfig: OpenClawConfig = {
             ...config,
@@ -2777,7 +2777,7 @@ describe("startGatewayConfigReloader", () => {
         if (!continuation) {
           throw new Error("expected originating gateway request continuation");
         }
-        const application = createRuntimeConfigWriteApplication(continuation.run);
+        const application = createRuntimeConfigWriteApplication(continuation);
         harness.emitWrite(
           attachRuntimeConfigWriteApplication(
             {

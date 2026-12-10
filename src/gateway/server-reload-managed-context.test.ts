@@ -149,9 +149,7 @@ it.each([false, true])(
     // RPC writers hand the reload a continuation of their own root while awaiting its receipt.
     const application = request
       ? await request.run(async () =>
-          createRuntimeConfigWriteApplication(
-            captureGatewayRootWorkAdmissionContinuationScope()?.run,
-          ),
+          createRuntimeConfigWriteApplication(captureGatewayRootWorkAdmissionContinuationScope()),
         )
       : undefined;
     const listener = writeListenerRef.current;

@@ -121,7 +121,7 @@ export async function removeModelAuthCredentials(params: {
   };
   const expectedBindings = apiKeyProvider === undefined ? undefined : keyBindings(params.cfg);
   const application = createRuntimeConfigWriteApplication(
-    captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    captureGatewayRootWorkAdmissionContinuationScope(),
   );
   let configChanged = false;
   let confirmedSelections: ModelAuthProfileRemoval | undefined;

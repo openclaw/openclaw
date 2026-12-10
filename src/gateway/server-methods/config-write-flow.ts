@@ -268,12 +268,8 @@ export async function commitGatewayConfigWrite(params: {
 }) {
   const previousRuntimeConfig =
     params.context?.getCommittedRuntimeConfig?.() ?? params.snapshot.config;
-  const continuation = captureGatewayRootWorkAdmissionContinuationScope();
   const application = params.awaitRuntimeApplication
-    ? createRuntimeConfigWriteApplication(
-        continuation?.run,
-        continuation ? { withWaitingRoot: continuation.runSync } : undefined,
-      )
+    ? createRuntimeConfigWriteApplication(captureGatewayRootWorkAdmissionContinuationScope())
     : undefined;
   holdGatewayPolicyResponse(params.respond);
   const result = await replaceConfigFile({

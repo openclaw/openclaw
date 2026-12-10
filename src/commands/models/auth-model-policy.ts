@@ -133,7 +133,7 @@ export async function allowLoginProviderModels(
     params.assertCurrent?.();
   };
   const application = createRuntimeConfigWriteApplication(
-    captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    captureGatewayRootWorkAdmissionContinuationScope(),
   );
   let notice: string | undefined;
   try {

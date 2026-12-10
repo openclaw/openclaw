@@ -75,7 +75,7 @@ function respondAgentNotFound(respond: RespondFn, agentId: string): void {
 
 function createAgentConfigApplication(respond: RespondFn) {
   const application = createRuntimeConfigWriteApplication(
-    captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    captureGatewayRootWorkAdmissionContinuationScope(),
   );
   return {
     attach: <T extends object>(options: T) =>

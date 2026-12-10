@@ -119,7 +119,7 @@ export async function commitSetupInferenceActivation(params: {
   assertCurrent: () => void;
   deferCompletion?: (complete: () => Promise<boolean>) => void;
 }): Promise<OpenClawConfig> {
-  const continuation = captureGatewayRootWorkAdmissionContinuationScope()?.run;
+  const continuation = captureGatewayRootWorkAdmissionContinuationScope();
   let credential: SetupCredentialActivationReceipt | undefined;
   let undoConfig: SetupInferenceConfigUndo | undefined;
   let assertApplicationCurrent = params.assertCurrent;

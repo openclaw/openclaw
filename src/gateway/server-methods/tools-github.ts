@@ -166,7 +166,7 @@ export const toolsGitHubHandlers: GatewayRequestHandlers = {
         // Clients re-read status for every agent that inherits this identity as soon as
         // this reply arrives; reply only after the Gateway runs on the written config.
         const application = createRuntimeConfigWriteApplication(
-          captureGatewayRootWorkAdmissionContinuationScope()?.run,
+          captureGatewayRootWorkAdmissionContinuationScope(),
         );
         const writeOptions = attachRuntimeConfigWriteApplication({}, application);
         if (params.mode === "inherit") {

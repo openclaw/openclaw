@@ -4497,7 +4497,7 @@ describe("deferred channel reload lifecycle cancellation", () => {
     const submitWrite = () =>
       runWithGatewayIndependentRootWorkAdmission(async () => {
         const application = createRuntimeConfigWriteApplication(
-          captureGatewayRootWorkAdmissionContinuationScope()?.run,
+          captureGatewayRootWorkAdmissionContinuationScope(),
         );
         return await publishConfigWrite(
           writeListenerRef.current!,
