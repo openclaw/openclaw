@@ -673,6 +673,7 @@ export function openStartDialog(input: StartDialogInput) {
   }
   shownMode = mode();
   prompt.sync();
+  prompt.node.open = Boolean(scribe.supplied);
   frame.body.append(prompt.node, effectSlot, permission);
   // Start once with the prompt shown; keep the dialog and its text when the Gateway rejects it.
   async function run() {

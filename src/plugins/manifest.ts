@@ -25,6 +25,7 @@ import { normalizeManifestCommandAliases } from "./manifest-command-aliases.js";
 import { normalizeConfigGroups } from "./manifest-config-groups.js";
 import * as modelProviderNormalizers from "./manifest-model-provider-normalizers.js";
 import { normalizeManifestPlatforms } from "./manifest-platforms.js";
+import { validatePluginManifestRecipes } from "./manifest-recipes.js";
 import * as setupNormalizers from "./manifest-setup-normalizers.js";
 import { normalizeManifestThemes } from "./manifest-themes.js";
 import type {
@@ -518,6 +519,7 @@ export function loadPluginManifest(
   }
   const uiCapabilities = validatePluginUiCapabilities(raw.uiCapabilities);
   const recommendedPrompts = validatePluginRecommendedPrompts(raw.recommendedPrompts);
+  const recipes = validatePluginManifestRecipes(raw.recipes);
   const controlUiResult = loadPluginControlUiDeclaration({
     rootDir,
     controlUi: raw.controlUi,
@@ -547,7 +549,7 @@ export function loadPluginManifest(
     ok: true,
     // Older readers ignored this advisory field; invalid display metadata must
     // not prevent an installed plugin from loading after an OpenClaw update.
-    ...(!uiCapabilities.ok || !recommendedPrompts.ok
+    ...(!uiCapabilities.ok || !recommendedPrompts.ok || !recipes.ok
       ? {
           warnings: [
             ...(!uiCapabilities.ok
@@ -556,6 +558,7 @@ export function loadPluginManifest(
             ...(!recommendedPrompts.ok
               ? [`ignoring invalid plugin manifest recommendedPrompts: ${recommendedPrompts.error}`]
               : []),
+            ...(!recipes.ok ? [`ignoring invalid plugin manifest recipes: ${recipes.error}`] : []),
           ],
         }
       : {}),
@@ -569,6 +572,7 @@ export function loadPluginManifest(
       ...(recommendedPrompts.ok && recommendedPrompts.recommendedPrompts !== undefined
         ? { recommendedPrompts: recommendedPrompts.recommendedPrompts }
         : {}),
+      ...(recipes.ok && recipes.recipes !== undefined ? { recipes: recipes.recipes } : {}),
       themes: themesResult.themes,
       mcpServers: capabilityNormalizers.normalizeManifestMcpServers(raw.mcpServers),
       skills: normalizeTrimmedStringList(raw.skills),

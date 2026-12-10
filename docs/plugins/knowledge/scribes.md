@@ -521,55 +521,59 @@ schedule, and manages its automation the same way: Run now, Disable, Change
 schedule, Change settings, and Turn off. Its detail names the plugin whose
 skill it follows.
 
-The plugin registers a Gateway method whose name ends in
-`.knowledgeScribes.v1`, with `operator.read` scope. Each time the Scribes tab
-loads, the page calls `plugins.uiDescriptors` with `{ "methodOwners": true }`,
-whose `methodOwners` maps each plugin Gateway method to the plugin that
-registered it; without that parameter the reply leaves the map out. It calls
-each such method with `{ "version": 1 }` and expects the answer below. Then it
-reads `methodOwners` again and keeps an answer only if its method still belongs
-to the same plugin, so when a plugin reloads in between, that plugin's scribes
-are listed as unavailable until the page loads again.
+A plugin offers a scribe as a [plugin recipe](/plugins/manifest#recipes) of
+kind `knowledge.scribe`, version 1, in its `openclaw.plugin.json`. Each time the
+Scribes tab loads, the page calls `plugins.recipes` with
+`{ "kind": "knowledge.scribe" }` and reads each recipe's `spec`. The plugin's
+code doesn't run for this, and the plugin name shown is the manifest `name`.
 
 ```json
 {
-  "version": 1,
-  "plugin": { "name": "Learn from GBrain" },
-  "scribes": [
+  "id": "gbrain-scribe",
+  "name": "Learn from GBrain",
+  "recipes": [
     {
+      "kind": "knowledge.scribe",
+      "version": 1,
       "id": "gbrain",
-      "title": "Learn from GBrain",
-      "skill": "knowledge-gbrain-ingest",
-      "blurb": "Brings the people, projects and decisions in your GBrain pages into Knowledge.",
-      "work": "Follow \"Learn from GBrain\" in the knowledge-gbrain-ingest skill, for the pages in the settings.",
-      "counts": "pages read, imported and left pending",
-      "schedule": "0 * * * *",
-      "settings": [
-        {
-          "id": "since",
-          "label": "Starting from",
-          "line": "GBrain pages",
-          "default": "30d",
-          "choices": [
-            { "value": "30d", "label": "The last 30 days", "words": "changed in the last 30 days" },
-            {
-              "value": "all",
-              "label": "Every page",
-              "words": "every page, whenever it last changed"
-            }
-          ]
-        }
-      ]
+      "spec": {
+        "title": "Learn from GBrain",
+        "skill": "knowledge-gbrain-ingest",
+        "blurb": "Brings the people, projects and decisions in your GBrain pages into Knowledge.",
+        "work": "Follow \"Learn from GBrain\" in the knowledge-gbrain-ingest skill, for the pages in the settings.",
+        "counts": "pages read, imported and left pending",
+        "schedule": "0 * * * *",
+        "settings": [
+          {
+            "id": "since",
+            "label": "Starting from",
+            "line": "GBrain pages",
+            "default": "30d",
+            "choices": [
+              {
+                "value": "30d",
+                "label": "The last 30 days",
+                "words": "changed in the last 30 days"
+              },
+              {
+                "value": "all",
+                "label": "Every page",
+                "words": "every page, whenever it last changed"
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }
 ```
 
-- A scribe is known by the id of the plugin that registered its method and
-  its own `id`: a scribe `gbrain` from the plugin `gbrain-scribe` has the
+- A scribe is known by the id of the plugin whose manifest offers it and the
+  recipe `id`: a scribe `gbrain` from the plugin `gbrain-scribe` has the
   declaration key `knowledge:scribe:gbrain-scribe:gbrain`. Two plugins can use
-  the same method name, `id` or `title` without sharing an automation or a
-  conversation, and a supplied scribe never takes over a built-in one.
+  the same `id` or `title` without sharing an automation or a conversation, and
+  a supplied scribe never takes over a built-in one.
 - `id`, `skill` and setting ids are lowercase letters, digits and dashes, and
   can't be a built-in object name such as `constructor`.
 - Knowledge writes the prompt around the plugin's text: the access check,
@@ -583,7 +587,11 @@ are listed as unavailable until the page loads again.
   each, and at most 64 combinations. Choices in a setting need their own
   `value` and their own `words`.
 - A scribe with a field Knowledge can't read, `null` included, is left out
-  whole, and an answer that is not version 1 supplies nothing.
+  whole, and a recipe that is not version 1 is ignored.
+- Discovering a scribe grants nothing. **Set up** shows the plugin and the
+  full run instructions before **Start**, and a supplied scribe's automation
+  runs under the agent's own tool policy, without the all-tools cap a built-in
+  scribe's automation records.
 
 The run message an automation saves is what later runs follow, so the
 automation is kept when the plugin changes or goes away, though its runs still
@@ -593,12 +601,12 @@ need the plugin:
   generates, for any reason, Knowledge keeps it. The scribe's detail shows
   **New run instructions available** with **Replace with new…**, and the run
   message changes only when an administrator chooses it.
-- When the plugin is turned off, removed, or doesn't answer, its scribe's
+- When the plugin is turned off or removed, its scribe's
   automation stays and keeps its schedule and run message. The scribe is listed
   as unavailable, its detail still names its skill and plugin from the
   automation's description, and it can still be disabled or turned off. Its
-  runs need the plugin to work. When the plugin answers again, the scribe is
-  shown and managed as before.
+  runs need the plugin to work. When the plugin is back, the scribe is shown
+  and managed as before.
 - Knowledge keeps nothing else about supplied scribes: reloading Knowledge or
   the plugin, or restarting the Gateway, changes nothing until the page asks
   again.

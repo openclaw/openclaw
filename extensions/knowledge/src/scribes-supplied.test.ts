@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it } from "vitest";
-import { parseScribesAnswer } from "./scribe-contributions.js";
+import { parseScribeRecipe } from "./scribe-contributions.js";
 import {
   checkRunMessage,
   defaultOptions,
@@ -35,11 +35,17 @@ const scribe = (work = WORK, extra: Record<string, unknown> = {}) => ({
   ],
   ...extra,
 });
-const answer = (plugin: string, ...scribes: unknown[]) => ({
-  version: 1,
-  plugin: { name: plugin },
-  scribes,
-});
+const recipes = (plugin: string, ...scribes: Record<string, unknown>[]) =>
+  scribes.map(({ id, ...spec }) => ({
+    pluginId: plugin === "Notes B" ? "notes-b" : "notes-a",
+    pluginName: plugin,
+    kind: "knowledge.scribe",
+    version: 1,
+    id,
+    spec,
+  }));
+const parse = (plugin: string, entry: Record<string, unknown>) =>
+  parseScribeRecipe(recipes(plugin, entry)[0]);
 const rows = (view: HTMLElement, title: string) =>
   [...view.querySelectorAll(".scribe-row")].filter((node) => node.textContent?.includes(title));
 const writes = (calls: [string, Record<string, unknown>?][]) =>
@@ -47,37 +53,37 @@ const writes = (calls: [string, Record<string, unknown>?][]) =>
 
 it("sets up a supplied scribe as an automation keyed by its plugin, and nothing it can't read", async () => {
   const { render, page, calls } = fixture({
-    supplied: {
-      "notes-a.knowledgeScribes.v1": answer(
-        "Notes A",
-        scribe(),
-        scribe(WORK, { id: "constructor", title: "Prototype" }),
-        scribe(WORK, { id: "nulls", title: "No settings", settings: null }),
-        scribe(WORK, { id: "late", title: "Late", schedule: "99 * * * *" }),
-        scribe(WORK, { id: "padded", title: "Padded", schedule: "05 09 * * 1" }),
-        scribe(WORK, {
-          id: "same",
-          title: "Same words",
-          settings: [
-            {
-              id: "since",
-              label: "Starting from",
-              line: "Notes",
-              choices: [
-                { value: "recent", label: "Recent notes", words: "every note" },
-                { value: "all", label: "All notes", words: "every note" },
-              ],
-            },
-          ],
-        }),
-      ),
-    },
+    supplied: recipes(
+      "Notes A",
+      scribe(),
+      scribe(WORK, { id: "constructor", title: "Prototype" }),
+      scribe(WORK, { id: "nulls", title: "No settings", settings: null }),
+      scribe(WORK, { id: "late", title: "Late", schedule: "99 * * * *" }),
+      scribe(WORK, { id: "padded", title: "Padded", schedule: "05 09 * * 1" }),
+      scribe(WORK, {
+        id: "same",
+        title: "Same words",
+        settings: [
+          {
+            id: "since",
+            label: "Starting from",
+            line: "Notes",
+            choices: [
+              { value: "recent", label: "Recent notes", words: "every note" },
+              { value: "all", label: "All notes", words: "every note" },
+            ],
+          },
+        ],
+      }),
+    ),
   });
   const view = await render();
   expect(view.querySelectorAll(".scribe-row")).toHaveLength(9);
   buttonNamed(rows(view, "Daily notes")[0]!, "Set up…").click();
   const dialog = page.querySelector("dialog")!;
   expect(dialog.textContent).toContain("Every hour, on the hour");
+  expect(dialog.textContent).toContain("daily-notes skill · ships with Notes A");
+  expect(dialog.querySelector("details")!.open).toBe(true);
   const since = dialog.querySelector("select")!;
   since.value = "all";
   since.dispatchEvent(new Event("change"));
@@ -90,13 +96,14 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
     description: "Follows the daily-notes skill from Notes A.",
     schedule: { kind: "cron", expr: "0 * * * *" },
   });
+  expect(add.payload).not.toHaveProperty("toolsAllow");
   const message = (add.payload as { message: string }).message;
   expect(message).toContain("- Notes: every note.");
   expect(message).toContain(WORK);
 });
 
 it("keeps each plugin's automation its own through removal and offers newer instructions", async () => {
-  const [a] = parseScribesAnswer(answer("Notes A", scribe()), "notes-a");
+  const a = parse("Notes A", scribe());
   const job = {
     id: "job-a",
     name: "Knowledge scribe · Daily notes",
@@ -116,12 +123,12 @@ it("keeps each plugin's automation its own through removal and offers newer inst
       { role: "assistant", timestamp: 4000, content: "Scribe status: on — 3 notes read." },
     ],
   };
-  const pluginB = { "notes-b.knowledgeScribes.v1": answer("Notes B", scribe()) };
+  const pluginB = recipes("Notes B", scribe());
   const both = fixture({
     jobs: [job],
     sessions,
     history,
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe()), ...pluginB },
+    supplied: [...recipes("Notes A", scribe()), ...pluginB],
   });
   const [ownA, freeB] = rows(await both.render(), "Daily notes");
   expect(ownA!.textContent).not.toContain("Set up…");
@@ -142,7 +149,7 @@ it("keeps each plugin's automation its own through removal and offers newer inst
     jobs: [job],
     sessions,
     history,
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe("Read every note.")) },
+    supplied: recipes("Notes A", scribe("Read every note.")),
   });
   newer.ui.s.scribe = "notes-a:daily";
   expect((await newer.render()).textContent).toContain("New run instructions available");
@@ -162,42 +169,17 @@ it("keeps each plugin's automation its own through removal and offers newer inst
     ],
     sessions,
     history,
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe()) },
+    supplied: recipes("Notes A", scribe()),
   });
   older.ui.s.scribe = "notes-a:daily";
   expect((await older.render()).textContent).toContain("New run instructions available");
-
-  const taken = fixture({
-    jobs: [job],
-    sessions,
-    history,
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes C", scribe()) },
-    owners: { "notes-a.knowledgeScribes.v1": "notes-c" },
-  });
-  const [heldA, freeC] = rows(await taken.render(), "Daily notes");
-  expect(heldA!.textContent).toContain("Its plugin isn’t available");
-  expect(freeC!.textContent).toContain("Set up…");
-
-  const reloaded = fixture({
-    jobs: [job],
-    sessions,
-    history,
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes C", scribe("Read every note.")) },
-    reowned: { "notes-a.knowledgeScribes.v1": "notes-c" },
-  });
-  reloaded.ui.s.scribe = "notes-a:daily";
-  const reloadedDetail = (await reloaded.render()).textContent;
-  expect(reloadedDetail).toContain("isn’t available right now");
-  expect(reloadedDetail).not.toContain("New run instructions available");
 
   const late = fixture({ jobs: [job], sessions, history, supplied: pluginB });
   late.ui.s.scribe = "notes-a:missing";
   late.ui.live = () => false;
   await late.render();
   expect(late.ui.s.scribe).toBe("notes-a:missing");
-  expect(
-    [both, onlyB, newer, older, taken, reloaded, late].flatMap((world) => writes(world.calls)),
-  ).toEqual([]);
+  expect([both, onlyB, newer, older, late].flatMap((world) => writes(world.calls))).toEqual([]);
 });
 
 it("keeps a saved choice whose words begin with another choice's when the instructions change", () => {
@@ -212,11 +194,8 @@ it("keeps a saved choice whose words begin with another choice's when the instru
       ],
     },
   ];
-  const [saved] = parseScribesAnswer(answer("Notes A", scribe(WORK, { settings })), "notes-a");
-  const [next] = parseScribesAnswer(
-    answer("Notes A", scribe("Read every note.", { settings })),
-    "notes-a",
-  );
+  const saved = parse("Notes A", scribe(WORK, { settings }));
+  const next = parse("Notes A", scribe("Read every note.", { settings }));
   const message = runPrompt(
     ongoingSetup(saved!, { choices: { notes: "archived" }, schedule: "0 * * * *" }),
   );
@@ -241,11 +220,8 @@ it("keeps each saved choice when two settings share a line and the instructions 
       ["mine", "only my notes"],
     ]),
   ];
-  const [saved] = parseScribesAnswer(answer("Notes A", scribe(WORK, { settings })), "notes-a");
-  const [next] = parseScribesAnswer(
-    answer("Notes A", scribe("Read every note.", { settings })),
-    "notes-a",
-  );
+  const saved = parse("Notes A", scribe(WORK, { settings }));
+  const next = parse("Notes A", scribe("Read every note.", { settings }));
   const options = { choices: { dates: "all", who: "mine" }, schedule: "0 * * * *" };
   const check = checkRunMessage(next!, runPrompt(ongoingSetup(saved!, options)), {
     kind: "cron",

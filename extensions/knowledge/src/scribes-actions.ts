@@ -133,10 +133,11 @@ async function declareScribe(
         ...definition,
         agentId,
         declarationKey: scribeDeclarationKey(scribe.id),
-        // An explicit cap records the administrator's authority for the runs' tools, channel
-        // reads included; a saved cap replaces it.
+        // An explicit cap records the administrator's authority for a built-in scribe's tools,
+        // channel reads included; a supplied scribe runs under the agent's own policy, and a
+        // saved cap replaces either.
         payload: {
-          toolsAllow: ["*"],
+          ...(!scribe.supplied && { toolsAllow: ["*"] }),
           ...declaration.saved?.payload,
           kind: "agentTurn",
           message: declaration.runMessage,

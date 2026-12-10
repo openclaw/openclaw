@@ -107,9 +107,7 @@ export const PluginControlUiDescriptorSchema = closedObject({
   requiredScopes: Type.Optional(Type.Array(NonEmptyString)),
 });
 
-export const PluginsUiDescriptorsParamsSchema = closedObject({
-  methodOwners: Type.Optional(Type.Literal(true)),
-});
+export const PluginsUiDescriptorsParamsSchema = closedObject({});
 
 export const ControlUiPluginTabSchema = closedObject({
   pluginId: NonEmptyString,
@@ -136,7 +134,6 @@ export const PluginsUiDescriptorsResultSchema = closedObject({
   descriptors: Type.Array(PluginControlUiDescriptorSchema),
   generation: Type.Optional(Type.Integer({ minimum: 0 })),
   methods: Type.Optional(Type.Array(NonEmptyString)),
-  methodOwners: Type.Optional(Type.Record(NonEmptyString, NonEmptyString)),
   controlUiTabs: Type.Optional(Type.Array(ControlUiPluginTabSchema)),
   controlUiWidgetKinds: Type.Optional(Type.Array(ControlUiPluginWidgetKindSchema)),
   controlUiLinkReaders: Type.Optional(Type.Array(ControlUiLinkReaderDescriptorSchema)),
@@ -326,6 +323,23 @@ export const PluginsListResultSchema = closedObject({
   plugins: Type.Array(PluginCatalogEntrySchema),
   diagnostics: Type.Array(Type.Unknown()),
   mutationAllowed: Type.Boolean(),
+});
+
+export const PluginsRecipesParamsSchema = closedObject({
+  kind: Type.String({ maxLength: 64, pattern: "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$" }),
+});
+
+export const PluginsRecipesResultSchema = closedObject({
+  recipes: Type.Array(
+    closedObject({
+      pluginId: NonEmptyString,
+      pluginName: NonEmptyString,
+      kind: NonEmptyString,
+      version: Type.Integer({ minimum: 1 }),
+      id: NonEmptyString,
+      spec: Type.Record(Type.String(), Type.Unknown()),
+    }),
+  ),
 });
 
 /** Request payload for inspecting one plugin's declared capability surface. */
@@ -775,6 +789,8 @@ export type ControlUiPluginWidgetKind = Static<typeof ControlUiPluginWidgetKindS
 export type PluginRuntimeStatus = Static<typeof PluginRuntimeStatusSchema>;
 export type PluginsListParams = Static<typeof PluginsListParamsSchema>;
 export type PluginsListResult = Static<typeof PluginsListResultSchema>;
+export type PluginsRecipesParams = Static<typeof PluginsRecipesParamsSchema>;
+export type PluginsRecipesResult = Static<typeof PluginsRecipesResultSchema>;
 export type PluginsInspectParams = Static<typeof PluginsInspectParamsSchema>;
 export type PluginsInspectResult = Static<typeof PluginsInspectResultSchema>;
 export type PluginOverviewCapabilities = Static<typeof PluginOverviewCapabilitiesSchema>;

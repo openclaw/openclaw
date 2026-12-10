@@ -14,6 +14,20 @@ export function suppliedFields(
 ) {
   const choices = { ...initial.choices };
   const nodes: HTMLElement[] = [];
+  if (scribe.supplied) {
+    const from = el("div", undefined, "knowledge-field");
+    from.append(
+      el("span", t("knowledge.scribes.facts.follows")),
+      el(
+        "span",
+        t("knowledge.scribes.suppliedSkill", {
+          skill: scribe.skill,
+          plugin: scribe.supplied.plugin,
+        }),
+      ),
+    );
+    nodes.push(from);
+  }
   if (schedule) {
     const often = el("div", undefined, "knowledge-field");
     often.append(el("span", t("knowledge.scribeDialog.howOften")), el("span", schedule));

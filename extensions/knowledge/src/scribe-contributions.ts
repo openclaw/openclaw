@@ -8,8 +8,6 @@ import {
   type SuppliedSetting,
 } from "./scribes-catalog.js";
 
-export const SCRIBES_METHOD_SUFFIX = ".knowledgeScribes.v1";
-
 const CRON =
   /^[0-5]?\d (\* \* \* \*|([01]?\d|2[0-3]) \* \* (\*|[0-7])|([01]?\d|2[0-3])(,([01]?\d|2[0-3]))* \* \* 1-5)$/;
 const MAX_SETTINGS = 4;
@@ -64,15 +62,20 @@ function setting(value: unknown): SuppliedSetting | undefined {
   return { id, label, line: settingsLine, choices, default: chosen };
 }
 
-export function parseSuppliedScribe(
-  value: unknown,
-  contributor: string,
-  plugin: string,
-): ScribeDefinition | undefined {
-  if (!isRecord(value)) {
+export function parseScribeRecipe(recipe: unknown): ScribeDefinition | undefined {
+  if (
+    !isRecord(recipe) ||
+    recipe.version !== 1 ||
+    !isRecord(recipe.spec) ||
+    typeof recipe.pluginId !== "string" ||
+    !PLUGIN_ID.test(recipe.pluginId) ||
+    recipe.pluginId in Object.prototype
+  ) {
     return undefined;
   }
-  const id = name(value.id);
+  const value = recipe.spec;
+  const plugin = line(recipe.pluginName, 80);
+  const id = name(recipe.id);
   const title = line(value.title, 60);
   const skill = name(value.skill);
   const blurb = text(value.blurb, 400);
@@ -86,6 +89,7 @@ export function parseSuppliedScribe(
     value.settings === undefined ? [] : Array.isArray(value.settings) ? value.settings : undefined;
   const settings = settingsList?.flatMap((entry) => setting(entry) ?? []) ?? [];
   if (
+    !plugin ||
     !id ||
     !title ||
     !skill ||
@@ -102,7 +106,7 @@ export function parseSuppliedScribe(
     return undefined;
   }
   return {
-    id: `${contributor}:${id}`,
+    id: `${recipe.pluginId}:${id}`,
     title,
     skill,
     icon: "box",
@@ -112,51 +116,13 @@ export function parseSuppliedScribe(
   };
 }
 
-export function parseScribesAnswer(answer: unknown, contributor: string): ScribeDefinition[] {
-  if (!isRecord(answer) || answer.version !== 1 || !Array.isArray(answer.scribes)) {
-    return [];
-  }
-  const plugin = line(isRecord(answer.plugin) ? answer.plugin.name : undefined, 80);
-  return plugin
-    ? answer.scribes.flatMap((entry) => parseSuppliedScribe(entry, contributor, plugin) ?? [])
-    : [];
-}
-
 export async function discoverScribes(
   host: Pick<ControlUiHost, "request">,
 ): Promise<ScribeDefinition[]> {
-  const owners = async () => {
-    const descriptors = await host
-      .request<{ methodOwners?: unknown }>("plugins.uiDescriptors", { methodOwners: true })
-      .catch(() => undefined);
-    return isRecord(descriptors?.methodOwners) ? descriptors.methodOwners : {};
-  };
-  const answers = await Promise.all(
-    Object.entries(await owners()).flatMap(([method, owner]) => {
-      const contributor =
-        method.endsWith(SCRIBES_METHOD_SUFFIX) &&
-        typeof owner === "string" &&
-        PLUGIN_ID.test(owner) &&
-        !(owner in Object.prototype)
-          ? owner
-          : undefined;
-      return contributor
-        ? [
-            host
-              .request(method, { version: 1 })
-              .then((answer) => ({
-                method,
-                contributor,
-                scribes: parseScribesAnswer(answer, contributor),
-              }))
-              .catch(() => ({ method, contributor, scribes: [] })),
-          ]
-        : [];
-    }),
+  const answer = await host
+    .request<{ recipes?: unknown }>("plugins.recipes", { kind: "knowledge.scribe" })
+    .catch(() => undefined);
+  return (Array.isArray(answer?.recipes) ? answer.recipes : []).flatMap(
+    (recipe) => parseScribeRecipe(recipe) ?? [],
   );
-  const current = answers.length > 0 ? await owners() : {};
-  const ids = new Set<string>();
-  return answers
-    .flatMap(({ method, contributor, scribes }) => (current[method] === contributor ? scribes : []))
-    .filter((scribe) => !ids.has(scribe.id) && ids.add(scribe.id));
 }

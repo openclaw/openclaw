@@ -5,6 +5,7 @@ import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/
 import { recordToolSkillUse } from "../../agents/tool-skill-use-scope.js";
 import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
+import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { onApprovalDecision } from "../../infra/approval-decision-events.js";
@@ -29,6 +30,7 @@ import {
   resolveNativePluginModelAuth,
   resolveNativePluginModelConfig,
 } from "../loader-runtime-load.js";
+import { listPluginRecipes } from "../plugin-recipes.js";
 import { warnPluginSdkDeprecation } from "../sdk-deprecation.js";
 import { getInProcessGatewayRequestContext } from "./gateway-request-scope.js";
 import { createRuntimeAgent } from "./runtime-agent.js";
@@ -323,6 +325,10 @@ export const createPluginRuntime: PluginRuntimeFactory = (
         (await import("../../decisions/runtime.js")).evaluateDecisionV2(...args),
     },
     gateway: _options.gateway ?? createRuntimeGateway(),
+    plugins: {
+      listRecipes: (kind, params) =>
+        listPluginRecipes({ config: params?.config ?? readRuntimeConfig(), kind }),
+    },
     config: base.config,
     agent,
     hooks: _options.hooks ?? {

@@ -308,6 +308,7 @@ credentials, approvals, or external-effect authorization. See
 | `description`                        | No       | `string`                     | Short summary shown in plugin surfaces.                                                                                                                                                                                                                                                                                                                                                        |
 | `catalog`                            | No       | `object`                     | Optional presentation hints for plugin catalog surfaces. This metadata does not install, enable, or grant trust to a plugin.                                                                                                                                                                                                                                                                   |
 | `recommendedPrompts`                 | No       | `string[]`                   | Up to three author-written starter prompts, read without executing plugin code. See [Recommended prompts](#recommended-prompts).                                                                                                                                                                                                                                                               |
+| `recipes`                            | No       | `object[]`                   | Static recipes other plugins discover without executing this plugin's code. See [Recipes](#recipes).                                                                                                                                                                                                                                                                                           |
 | `categories`                         | No       | `string[]`                   | One to three controlled catalog category slugs, ordered with the primary category first. Bundled plugins must declare exactly one active category.                                                                                                                                                                                                                                             |
 | `version`                            | No       | `string`                     | Informational plugin version.                                                                                                                                                                                                                                                                                                                                                                  |
 | `configGroups`                       | No       | `object[]`                   | Author-defined Settings sections with unique ids, titles, optional integer order, and immediate config property names. See [configGroups](/plugins/manifest/setup-and-auth#configgroups-reference).                                                                                                                                                                                            |
@@ -376,6 +377,51 @@ hex SHA-256 of the UTF-8 bytes of the normalized example as published, not its
 position in the list. If the current catalog no longer contains that example,
 OpenClaw only opens the plugin page. Existing `openclaw://plugins/install` links
 still open the plugin page without selecting an example.
+
+## Recipes
+
+`recipes` lets a plugin offer small static recipes that other plugins and
+clients can discover. Each consumer owns one `kind` and reads only the recipes
+of that kind; [Knowledge scribes](/plugins/knowledge/scribes#scribes-from-other-plugins)
+use `knowledge.scribe`.
+
+```json
+{
+  "id": "gbrain-scribe",
+  "name": "Learn from GBrain",
+  "configSchema": { "type": "object", "additionalProperties": false },
+  "recipes": [
+    {
+      "kind": "knowledge.scribe",
+      "version": 1,
+      "id": "gbrain",
+      "spec": { "title": "Learn from GBrain", "skill": "knowledge-gbrain-ingest" }
+    }
+  ]
+}
+```
+
+- `kind` is a dotted lowercase name owned by the consumer, such as
+  `knowledge.scribe`. `version` is a positive integer; a consumer reads the
+  versions it knows and ignores the rest.
+- `id` is lowercase letters, digits and dashes, at most 64 characters, unique
+  per kind within the plugin.
+- `spec` is a JSON object of at most 16,384 characters. OpenClaw never reads
+  it; the consumer validates it.
+- A plugin declares at most 16 recipes. An invalid declaration is ignored as a
+  whole, with a manifest warning, and the plugin still loads.
+
+Discovery reads the published plugin metadata with the same activation rules
+as plugin skills: a plugin that is disabled, denied, or not selected for its
+memory slot offers nothing. A recipe of an enabled plugin is listed even when
+its runtime failed to load. Clients with `operator.read` call
+[`plugins.recipes`](/gateway/protocol/operator-methods) with a `kind`, and
+native plugins call `api.runtime.plugins.listRecipes(kind)`; both return the
+same frozen list of `{ pluginId, pluginName, kind, version, id, spec }`.
+
+A recipe is data. Discovering one never runs the offering plugin's code and
+grants no access to its config, state, or tools; a consumer that acts on a
+recipe does so through its own permissions.
 
 ## Catalog categories
 

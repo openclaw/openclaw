@@ -168,6 +168,7 @@ Every `api.runtime` namespace and the page that documents it.
 | `api.runtime.state`              | [State and system](/plugins/sdk-runtime/state-and-system#api-runtime-state)     |
 | `api.runtime.channel`            | [Channel helpers](/plugins/sdk-runtime/channel#api-runtime-channel)             |
 | `api.runtime.skills`             | [Skill usage](#skill-usage)                                                     |
+| `api.runtime.plugins`            | [Plugin recipes](#plugin-recipes)                                               |
 
 ### Session forks
 
@@ -384,6 +385,27 @@ const deploy = usage.get("/home/me/.openclaw/workspace/skills/deploy/SKILL.md");
   cannot attribute use to another run. It returns `false` outside a live tool
   execution, including from work that continues after the call settled, and
   throws for a relative or non-`SKILL.md` path.
+
+## Plugin recipes
+
+`api.runtime.plugins.listRecipes(kind, { config }?)` returns the
+[recipes](/plugins/manifest#recipes) other plugins declare for one `kind`, as a
+frozen list of `{ pluginId, pluginName, kind, version, id, spec }`.
+
+```ts
+for (const recipe of api.runtime.plugins.listRecipes("knowledge.scribe")) {
+  if (recipe.version === 1) {
+    // validate recipe.spec before using it
+  }
+}
+```
+
+- It reads published plugin metadata with the activation rules plugin skills
+  use, so a disabled, denied, or unselected memory plugin offers nothing. The
+  offering plugin's code never runs.
+- It uses the Gateway's runtime config unless you pass `config`.
+- A recipe is data from another plugin: validate `spec` yourself, and act on it
+  only through your own permissions.
 
 ## Storing runtime references
 

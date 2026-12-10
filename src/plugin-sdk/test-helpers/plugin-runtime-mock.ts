@@ -112,6 +112,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
     version: "1.0.0-test",
     ...createPluginModelRuntimeMock({ provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL }),
     gateway: createPluginGatewayRuntimeMock(),
+    plugins: { listRecipes: vi.fn(() => []) },
     config: {
       current: vi.fn((): OpenClawConfig => ({})),
       mutateConfigFile: createGenericMock<PluginRuntime["config"]["mutateConfigFile"]>(
