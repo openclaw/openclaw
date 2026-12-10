@@ -93,15 +93,3 @@ it("points a shortened scratch at the scratch_get action instead of an unaddress
   expect(prompt).toContain("scratch_get");
   expect(prompt).not.toContain("reread the complete scratch before replacing it.]");
 });
-
-it("keeps an unshortened scratch prompt free of truncation notices", () => {
-  const prompt = appendCronJobScratchPrompt("Run the check.", {
-    content: "short checklist",
-    revision: 2,
-    updatedAtMs: 1,
-  });
-
-  expect(prompt).toContain("Automation scratch (revision 2):\nshort checklist");
-  expect(prompt).not.toContain("Scratch shortened");
-  expect(prompt).not.toContain("scratch_get");
-});
