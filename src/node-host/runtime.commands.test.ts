@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { NODE_EXEC_COMMAND_RULES_CAPABILITY } from "../infra/node-commands.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import * as plugins from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
@@ -117,3 +118,15 @@ it("fails startup when the command allowlist is empty", async () => {
     "empty allowlist",
   );
 });
+
+it.each([
+  { command: "system.run", supported: true },
+  { command: "system.execApprovals.set", supported: true },
+  { command: "fs.listDir", supported: false },
+])(
+  "advertises command-rule support only with a relevant command: $command",
+  async ({ command, supported }) => {
+    const prepared = await prepareNodeHostRuntime({ config: {}, commands: [command] });
+    expect(prepared.manifest.caps.includes(NODE_EXEC_COMMAND_RULES_CAPABILITY)).toBe(supported);
+  },
+);

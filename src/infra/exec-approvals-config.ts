@@ -21,7 +21,15 @@ import { resolveHomeRelativePath } from "./home-dir.js";
 
 const execSecuritySchema = z.enum(["allowlist", "full", "deny"]);
 const execAskSchema = z.enum(["always", "off", "on-miss"]);
+const execCommandRuleSchema = z.strictObject({
+  id: z.string().refine((value) => value.trim().length > 0),
+  pattern: z.string().refine((value) => value.trim().length > 0),
+  argvPrefix: z.array(z.string()).optional(),
+  action: z.enum(["deny", "require-human-approval"]),
+  reason: z.string().optional(),
+});
 const persistedExecApprovalPolicySchema = z.looseObject({
+  commandRules: z.never().optional(),
   security: execSecuritySchema.optional(),
   ask: execAskSchema.optional(),
   askFallback: execSecuritySchema.optional(),
@@ -54,6 +62,7 @@ const legacyExecAllowlistEntrySchema = z
   );
 function createExecApprovalsSchema(allowlistEntry: z.ZodType<ExecAllowlistEntry>, legacy: boolean) {
   const agentSchema = persistedExecApprovalPolicySchema.extend({
+    commandRules: z.array(execCommandRuleSchema).optional(),
     allowlist: z.array(allowlistEntry).optional(),
     mcpTools: z
       .array(
@@ -72,17 +81,27 @@ function createExecApprovalsSchema(allowlistEntry: z.ZodType<ExecAllowlistEntry>
     .refine((value) => !isRecord(value) || !Object.hasOwn(value, "__proto__"))
     .pipe(z.record(z.string(), agentSchema))
     .refine((value) => legacy || !Object.hasOwn(value, "default"));
-  return z.looseObject({
-    version: z.literal(1),
-    socket: z
-      .looseObject({
-        path: z.string().optional(),
-        token: z.string().optional(),
-      })
-      .optional(),
-    defaults: persistedExecApprovalPolicySchema.optional(),
-    agents: agentsSchema.optional(),
-  });
+  return z
+    .looseObject({
+      version: z.union([z.literal(1), z.literal(2)]),
+      commandRules: z.array(execCommandRuleSchema).optional(),
+      socket: z
+        .looseObject({
+          path: z.string().optional(),
+          token: z.string().optional(),
+        })
+        .optional(),
+      defaults: persistedExecApprovalPolicySchema.optional(),
+      agents: agentsSchema.optional(),
+    })
+    .refine(
+      (file) =>
+        legacy ||
+        file.version === 2 ||
+        (!file.commandRules?.length &&
+          !Object.values(file.agents ?? {}).some((agent) => agent.commandRules?.length)),
+      { path: ["version"] },
+    );
 }
 const persistedExecApprovalsSchema = createExecApprovalsSchema(
   persistedExecAllowlistEntrySchema,
@@ -158,6 +177,10 @@ const diagnosticFields = new Set([
   "autoAllowSkills",
   "allowlist",
   "mcpTools",
+  "commandRules",
+  "argvPrefix",
+  "action",
+  "reason",
   "server",
   "tool",
   "addedAt",
@@ -319,6 +342,10 @@ function mergeLegacyAgent(
     askFallback: current.askFallback ?? legacy.askFallback,
     autoAllowSkills: current.autoAllowSkills ?? legacy.autoAllowSkills,
     allowlist: allowlist.length > 0 ? allowlist : undefined,
+    commandRules:
+      current.commandRules || legacy.commandRules
+        ? [...(legacy.commandRules ?? []), ...(current.commandRules ?? [])]
+        : undefined,
     mcpTools:
       current.mcpTools || legacy.mcpTools
         ? [
@@ -436,7 +463,13 @@ export function normalizeExecApprovalsInternal(file: ExecApprovalsFile): ExecApp
   }
   const sanitizedDefaults = sanitizeExecApprovalPolicy(file.defaults);
   return {
-    version: 1,
+    version:
+      file.version === 2 ||
+      file.commandRules?.length ||
+      Object.values(agents).some((agent) => agent.commandRules?.length)
+        ? 2
+        : 1,
+    ...(file.commandRules ? { commandRules: file.commandRules } : {}),
     socket: {
       path: socketPath && socketPath.length > 0 ? socketPath : undefined,
       token: token && token.length > 0 ? token : undefined,

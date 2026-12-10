@@ -6,6 +6,7 @@ import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
   NODE_DEVICE_APPS_COMMAND,
   NODE_EXEC_APPROVALS_COMMANDS,
+  NODE_EXEC_COMMAND_RULES_CAPABILITY,
   NODE_FS_LIST_DIR_COMMAND,
   NODE_MCP_TOOLS_CALL_COMMAND,
   NODE_SYSTEM_RUN_COMMANDS,
@@ -47,6 +48,10 @@ export function buildNodeHostManifest(params: {
   const { pluginManifest, commandAllowlist } = params;
   const builtins: Array<[string, readonly string[]]> = [
     [SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY, preferMacAppExecHost ? [] : ["system.run"]],
+    [
+      NODE_EXEC_COMMAND_RULES_CAPABILITY,
+      preferMacAppExecHost ? [] : ["system.run", "system.execApprovals.set"],
+    ],
     [NODE_SYSTEM_RUN_PTY_CAPABILITY, params.systemRunPty ? ["system.run"] : []],
     [
       "system",

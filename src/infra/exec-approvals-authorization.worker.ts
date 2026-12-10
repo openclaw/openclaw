@@ -35,6 +35,9 @@ function applyAuthorizationBatch(
   const outcomes = items.map((item): ExecAuthorizationCommitOutcome => {
     let next: ReturnType<typeof applyExecAuthorizationCommit>;
     try {
+      if (current.policyUnavailable) {
+        throw new Error("Exec policy is unavailable or malformed");
+      }
       next = applyExecAuthorizationCommit(current.file, item);
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };

@@ -4,6 +4,7 @@ import { applyExecApprovalsUpdate } from "../../infra/exec-approvals-mutation.ke
 import * as execApprovalsSocket from "../../infra/exec-approvals-socket.js";
 import type { ExecApprovalsFile } from "../../infra/exec-approvals.js";
 import { acquireGatewayLock, readLockPayloadSync } from "../../infra/gateway-lock.js";
+import { NODE_EXEC_COMMAND_RULES_CAPABILITY } from "../../infra/node-commands.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
@@ -437,6 +438,56 @@ describe("exec approvals gateway methods", () => {
       }),
     );
   });
+
+  it.each([false, true])(
+    "requires node command-rule capability before a policy write (supported=%s)",
+    async (supported) => {
+      const command = "system.execApprovals.set";
+      const invoke = vi.fn().mockResolvedValue({ ok: true, payload: { saved: true } });
+      const context = {
+        getRuntimeConfig: () => ({}),
+        nodeRegistry: {
+          get: () => ({
+            nodeId: "node-1",
+            connId: "conn-1",
+            platform: "linux",
+            deviceFamily: "Linux",
+            commands: [command],
+            declaredCommands: [command],
+            caps: supported ? [NODE_EXEC_COMMAND_RULES_CAPABILITY] : [],
+          }),
+          invoke,
+        },
+      } as never; // SAFETY: The node handler uses only this fixture's config and registry.
+      for (const version of [1, 2]) {
+        invoke.mockClear();
+        const params = {
+          nodeId: "node-1",
+          baseHash: "base",
+          commandRulesVersion: 1,
+          file: { version, commandRules: [{ id: "deny-send", pattern: "tool", action: "deny" }] },
+        };
+        const respond = await callHandler("exec.approvals.node.set", params, context);
+        if (supported) {
+          expect(invoke).toHaveBeenCalledOnce();
+          expect(invoke).toHaveBeenCalledWith(
+            expect.objectContaining({
+              command,
+              params: { file: params.file, baseHash: "base", commandRulesVersion: 1 },
+            }),
+          );
+          expect(respond).toHaveBeenCalledWith(true, { saved: true }, undefined);
+        } else {
+          expect(invoke).not.toHaveBeenCalled();
+          expect(respond).toHaveBeenCalledWith(
+            false,
+            undefined,
+            expect.objectContaining({ code: "UNAVAILABLE" }),
+          );
+        }
+      }
+    },
+  );
 
   it("relays approved exec-approval commands", async () => {
     const command = "system.execApprovals.get";

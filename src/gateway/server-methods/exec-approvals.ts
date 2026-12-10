@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
@@ -23,6 +24,7 @@ import {
   type ExecApprovalsFile,
   type ExecApprovalsSnapshot,
 } from "../../infra/exec-approvals.js";
+import { NODE_EXEC_COMMAND_RULES_CAPABILITY } from "../../infra/node-commands.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "../node-command-policy.js";
 import type { NodeSession } from "../node-registry.js";
@@ -153,6 +155,31 @@ function execApprovalsNodeHandler<TParams extends { nodeId: string }>(definition
           return;
         }
       }
+      const nodeParams = definition.commandParams(params, nodeSession);
+      const file = nodeParams.file;
+      const requiresCommandRules =
+        isRecord(file) &&
+        (file.version === 2 ||
+          (Array.isArray(file.commandRules) && file.commandRules.length > 0) ||
+          (isRecord(file.agents) &&
+            Object.values(file.agents).some(
+              (agent) =>
+                isRecord(agent) &&
+                Array.isArray(agent.commandRules) &&
+                agent.commandRules.length > 0,
+            )));
+      if (
+        definition.command === "system.execApprovals.set" &&
+        requiresCommandRules &&
+        !nodeSession?.caps?.includes(NODE_EXEC_COMMAND_RULES_CAPABILITY)
+      ) {
+        respondError(
+          respond,
+          ErrorCodes.UNAVAILABLE,
+          "Node command-rule support is unavailable; connect an updated headless node before writing this policy",
+        );
+        return;
+      }
       await respondUnavailableOnThrow(respond, async () => {
         let nodeCommandDispatched = false;
         const res = await context.nodeRegistry.invoke({
@@ -166,7 +193,7 @@ function execApprovalsNodeHandler<TParams extends { nodeId: string }>(definition
               }
             : {}),
           command: definition.command,
-          params: definition.commandParams(params, nodeSession),
+          params: nodeParams,
           onDispatchReady: () => {
             nodeCommandDispatched = true;
           },
@@ -286,7 +313,12 @@ export const execApprovalsHandlers: GatewayRequestHandlers = {
         {
           baseHash: snapshot.hash,
           ...guard,
-          update: { kind: "replace", file: normalized, preserveSocket: true },
+          update: {
+            kind: "replace",
+            file: normalized,
+            preserveSocket: true,
+            commandRulesVersion: params.commandRulesVersion,
+          },
         },
         context,
       );
@@ -320,6 +352,12 @@ export const execApprovalsHandlers: GatewayRequestHandlers = {
     commandParams: (parsedParams) =>
       "native" in parsedParams
         ? { ...parsedParams.native, baseHash: parsedParams.baseHash }
-        : { file: parsedParams.file, baseHash: parsedParams.baseHash },
+        : {
+            file: parsedParams.file,
+            baseHash: parsedParams.baseHash,
+            ...(parsedParams.commandRulesVersion
+              ? { commandRulesVersion: parsedParams.commandRulesVersion }
+              : {}),
+          },
   }),
 };

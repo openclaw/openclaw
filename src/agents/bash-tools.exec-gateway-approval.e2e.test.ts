@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { buildCommandExecApprovalDefaults } from "../auto-reply/reply/commands-private-route.js";
 import { buildCommandTestParams } from "../auto-reply/reply/commands.test-harness.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -189,6 +190,100 @@ describe("gateway-hosted exec approvals", () => {
     const { client: operator } = await connect("approval operator");
     return { config, configPath, operator, connect, port: claim.port, workspaceDir };
   }
+
+  it.skipIf(process.platform === "win32")(
+    "enforces command exceptions through full-session exec, approval and launch owners",
+    async () => {
+      const { operator, workspaceDir } = await startApprovalGateway(() => ({}));
+      const script = path.join(workspaceDir, "command-rule-fixture.cjs");
+      const marker = path.join(workspaceDir, "command-rule-marker");
+      await fs.writeFile(
+        script,
+        'require("node:fs").writeFileSync(process.argv[3], process.argv[2]);',
+      );
+      const executable = await fs.realpath(process.execPath);
+      const previous = await operator.request<{ hash: string }>("exec.approvals.get", {});
+      await operator.request("exec.approvals.set", {
+        baseHash: previous.hash,
+        commandRulesVersion: 1,
+        file: {
+          version: 2,
+          defaults: { security: "full", ask: "off", askFallback: "full" },
+          commandRules: [
+            {
+              id: "blocked-fixture",
+              pattern: executable,
+              argvPrefix: [script, "blocked"],
+              action: "deny",
+            },
+            {
+              id: "review-fixture",
+              pattern: executable,
+              argvPrefix: [script, "review"],
+              action: "require-human-approval",
+            },
+          ],
+        },
+      });
+      const tool = createExecTool({
+        host: "gateway",
+        security: "full",
+        ask: "off",
+        bypassHostApprovalFloors: true,
+        safeBins: [],
+        cwd: workspaceDir,
+        agentId: "main",
+      });
+      const command = (mode: string) =>
+        [process.execPath, script, mode, marker].map(quoteCliArg).join(" ");
+
+      const denied = await tool.execute("command-rule-denied", {
+        command: command("blocked"),
+        workdir: workspaceDir,
+      });
+      expect(JSON.stringify(denied)).toContain("command-rule-denied");
+      expect(existsSync(marker)).toBe(false);
+
+      const allowed = await tool.execute("command-rule-unmatched", {
+        command: command("ordinary"),
+        workdir: workspaceDir,
+      });
+      expect(allowed.details).toMatchObject({ status: "completed", exitCode: 0 });
+      expect(await fs.readFile(marker, "utf8")).toBe("ordinary");
+      await fs.rm(marker);
+
+      const pending = tool.execute("command-rule-review", {
+        command: command("review"),
+        workdir: workspaceDir,
+      });
+      let approvalId: string | undefined;
+      await vi.waitFor(
+        async () => {
+          const approvals = await operator.request<
+            Array<{ id: string; request: { command?: string } }>
+          >("exec.approval.list", {});
+          approvalId = approvals.find((entry) => entry.request.command === command("review"))?.id;
+          expect(approvalId).toBeDefined();
+        },
+        { timeout: 15_000, interval: 100 },
+      );
+      expect(existsSync(marker)).toBe(false);
+      await expect(
+        operator.request("exec.approval.resolve", {
+          id: expectDefined(approvalId, "rule-required approval"),
+          decision: "allow-always",
+        }),
+      ).rejects.toThrow();
+      expect(existsSync(marker)).toBe(false);
+      await operator.request("exec.approval.resolve", {
+        id: expectDefined(approvalId, "rule-required approval"),
+        decision: "allow-once",
+      });
+      expect((await pending).details).toMatchObject({ status: "completed", exitCode: 0 });
+      expect(await fs.readFile(marker, "utf8")).toBe("review");
+    },
+    EXEC_APPROVAL_E2E_TIMEOUT_MS,
+  );
 
   it.skipIf(process.platform === "win32" || !existsSync("/usr/bin/printf"))(
     "gates dynamic predicates through real gateway approval and process owners",

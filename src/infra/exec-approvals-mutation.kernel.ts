@@ -8,7 +8,12 @@ import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
 
 export type ExecApprovalsUpdate =
-  | { kind: "replace"; file: ExecApprovalsFile; preserveSocket?: boolean }
+  | {
+      kind: "replace";
+      file: ExecApprovalsFile;
+      preserveSocket?: boolean;
+      commandRulesVersion?: 1;
+    }
   | { kind: "ensure-agent"; agentId: string; policy: ExecApprovalsAgent }
   | {
       kind: "rollback-defaults";
@@ -23,6 +28,12 @@ export function applyExecApprovalsUpdate(
   update: ExecApprovalsUpdate,
 ): ExecApprovalsFile | null {
   if (update.kind === "replace") {
+    if ((file.version === 2 || update.file.version === 2) && update.commandRulesVersion !== 1) {
+      throw new Error("Exec command-rule policy requires a command-rules-aware writer");
+    }
+    if (file.version === 2 && update.file.version !== 2) {
+      throw new Error("Exec command-rule policy cannot be downgraded to version 1");
+    }
     return stripExecApprovalsSocketCredentials(update.file);
   }
   if (update.kind === "ensure-agent") {

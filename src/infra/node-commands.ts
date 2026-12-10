@@ -7,6 +7,7 @@ export const NODE_SYSTEM_RUN_COMMANDS = [
 
 export const NODE_SYSTEM_NOTIFY_COMMAND = "system.notify";
 export const NODE_SYSTEM_RUN_PTY_CAPABILITY = "system.run.pty.v1";
+export const NODE_EXEC_COMMAND_RULES_CAPABILITY = "system.execApprovals.command-rules.v1";
 export const NODE_FS_LIST_DIR_COMMAND = "fs.listDir";
 export const NODE_TERMINAL_UPLOAD_COMMAND = "terminal.upload";
 export const NODE_FILE_COMMANDS = [NODE_FS_LIST_DIR_COMMAND, NODE_TERMINAL_UPLOAD_COMMAND];

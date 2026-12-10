@@ -117,3 +117,27 @@ it.each(["explicit-approval", "auto-review"] as const)(
     ]);
   },
 );
+
+it("does not authorize full-session execution from a malformed policy fallback", () => {
+  const { database, commit } = fixture();
+  database.db
+    .prepare("UPDATE exec_approvals_config SET raw_json = ?")
+    .run('{"version":2,"commandRules":"invalid"}');
+  expect(
+    commit({
+      agentId: "main",
+      command: "synthetic full-session command",
+      matches: [],
+      authorization: {
+        source: "current-policy",
+        security: "full",
+        ask: "off",
+        bypassHostApprovalFloors: true,
+        allowlistSatisfied: true,
+      },
+    }),
+  ).toEqual([{ ok: false, message: "Exec policy is unavailable or malformed" }]);
+  expect(snapshotFromExecApprovalsDatabase(database.db).raw).toBe(
+    '{"version":2,"commandRules":"invalid"}',
+  );
+});

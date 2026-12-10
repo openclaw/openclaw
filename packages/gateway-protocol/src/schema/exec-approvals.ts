@@ -30,6 +30,18 @@ const ExecApprovalsPolicyFields = {
   autoAllowSkills: Type.Optional(Type.Boolean()),
 };
 
+const ExecCommandRulePolicyFields = {
+  pattern: NonEmptyString,
+  argvPrefix: Type.Optional(Type.Array(Type.String())),
+  action: stringLiteralUnion(["deny", "require-human-approval"]),
+};
+
+const ExecCommandRuleSchema = closedObject({
+  id: NonEmptyString,
+  ...ExecCommandRulePolicyFields,
+  reason: Type.Optional(Type.String()),
+});
+
 const ExecSecuritySchema = stringLiteralUnion(["deny", "allowlist", "full"]);
 const ExecAskSchema = stringLiteralUnion(["off", "on-miss", "always"]);
 
@@ -47,6 +59,7 @@ const ExecApprovalsDefaultsSchema = closedObject(ExecApprovalsPolicyFields);
 /** Agent-specific exec approval policy and allowlist. */
 const ExecApprovalsAgentSchema = closedObject({
   ...ExecApprovalsPolicyFields,
+  commandRules: Type.Optional(Type.Array(ExecCommandRuleSchema)),
   allowlist: Type.Optional(Type.Array(ExecApprovalsAllowlistEntrySchema)),
   mcpTools: Type.Optional(
     Type.Array(
@@ -63,7 +76,8 @@ const ExecApprovalsAgentSchema = closedObject({
 
 /** Versioned exec approvals config file edited through gateway APIs. */
 const ExecApprovalsFileSchema = closedObject({
-  version: Type.Literal(1),
+  version: Type.Union([Type.Literal(1), Type.Literal(2)]),
+  commandRules: Type.Optional(Type.Array(ExecCommandRuleSchema)),
   socket: Type.Optional(
     closedObject({
       path: Type.Optional(Type.String()),
@@ -174,6 +188,7 @@ export const ExecApprovalsGetParamsSchema = closedObject({
 /** Local exec approval policy write request with optional base hash guard. */
 export const ExecApprovalsSetParamsSchema = closedObject({
   file: ExecApprovalsFileSchema,
+  commandRulesVersion: Type.Optional(Type.Literal(1)),
   baseHash: Type.Optional(NonEmptyString),
   expectedOwnerId: Type.Optional(NonEmptyString),
 });
@@ -196,6 +211,7 @@ export const ExecApprovalsNodeSetParamsSchema = Type.Object(
     nodeId: NonEmptyString,
     file: Type.Optional(ExecApprovalsFileSchema),
     native: Type.Optional(NativeExecApprovalPolicySchema),
+    commandRulesVersion: Type.Optional(Type.Literal(1)),
     baseHash: Type.Optional(NonEmptyString),
   },
   {
@@ -217,6 +233,7 @@ export const ExecApprovalGetParamsSchema = closedObject({
 
 const ExecApprovalPolicySnapshotSchema = closedObject({
   ...ExecApprovalsResolvedDefaultsSchema.properties,
+  commandRules: Type.Optional(Type.Array(closedObject(ExecCommandRulePolicyFields))),
   allowlistRules: Type.Array(
     closedObject({
       pattern: Type.String(),
@@ -271,6 +288,7 @@ export const ExecApprovalsNativeRequestSchema = Type.Union([
   closedObject({
     operation: Type.Literal("set"),
     file: ExecApprovalsFileSchema,
+    commandRulesVersion: Type.Optional(Type.Literal(1)),
     baseHash: NonEmptyString,
   }),
   closedObject({ operation: Type.Literal("commit"), ...NativeExecApprovalCommitFields }),

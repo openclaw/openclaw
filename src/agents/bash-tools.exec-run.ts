@@ -295,17 +295,20 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         security: configuredSecurity,
         ask: defaults?.ask ?? "off",
       });
-      const approvalPolicy =
-        host === "sandbox" || defaults?.bypassHostApprovalFloors === true
+      const resolvedHostApprovals =
+        host === "sandbox"
           ? undefined
           : resolveExecApprovalsFromFile({
-              file: await loadExecApprovalsReadOnlyAsync(),
+              file: await loadExecApprovalsReadOnlyAsync({ requireAvailable: true }),
               agentId,
               overrides: {
                 security: "full",
                 ask: "off",
               },
-            }).agent;
+            });
+      const approvalPolicy =
+        defaults?.bypassHostApprovalFloors === true ? undefined : resolvedHostApprovals?.agent;
+      const commandRulesEnabled = (resolvedHostApprovals?.commandRules?.length ?? 0) > 0;
       const security = minSecurity(
         modePolicy.security,
         approvalPolicy?.security ?? modePolicy.security,
@@ -547,9 +550,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         ]);
 
         const title = resolveExecTitle(params);
-        if (host === "gateway" && !bypassApprovals) {
+        if (host === "gateway" && (!bypassApprovals || commandRulesEnabled)) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
+            ...(bypassApprovals ? { strictInlineEval: false } : {}),
             title,
             legacyScratchRequestedEnv,
             hostAddedEnvKeys,

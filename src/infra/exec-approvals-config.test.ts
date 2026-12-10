@@ -5,6 +5,7 @@ import { resolveStateDir } from "../config/state-dir.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import {
   parseLegacyExecApprovals,
+  parsePersistedExecApprovals,
   resolveExecApprovalsDisplayPath,
   resolveExecApprovalsPath,
   resolveExecApprovalsSocketPath,
@@ -278,7 +279,7 @@ describe("exec approvals config", () => {
       name: `MCP grant ${index}`,
       value: { version: 1, agents: { main: { mcpTools: [grant] } } },
     })),
-    { name: "version", value: { version: 2 } },
+    { name: "version", value: { version: 3 } },
     { name: "socket token", value: { version: 1, socket: { token: 42 } } },
     { name: "policy enum", value: { version: 1, defaults: { security: "none" } } },
     ...["lastUsedAt", "lastUsedCommand"].map((field) => ({
@@ -394,4 +395,34 @@ describe("exec approvals config", () => {
       agents: { main: { security: undefined, ask: undefined } },
     });
   });
+});
+
+describe("versioned exec command rules", () => {
+  it("admits command exceptions without silently discarding their policy", () => {
+    const policy = {
+      version: 2,
+      commandRules: [
+        {
+          id: "mail-send",
+          pattern: "/usr/local/bin/gog",
+          argvPrefix: ["gmail", "send"],
+          action: "require-human-approval",
+        },
+      ],
+    };
+    const parsed = parsePersistedExecApprovals(JSON.stringify(policy));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(normalizeExecApprovals(parsed.value)).toMatchObject(policy);
+    }
+  });
+});
+
+it.each([
+  { version: 1, commandRules: [{ id: "rule", pattern: "tool", action: "deny" }] },
+  { version: 2, commandRules: [{ id: "rule", pattern: "tool", action: "allow" }] },
+  { version: 2, defaults: { commandRules: [{ id: "rule", pattern: "tool", action: "deny" }] } },
+  { version: 2, commandRules: [{ id: "rule", pattern: "tool", action: "deny", argvPrefix: [7] }] },
+])("rejects invalid or unversioned command-rule policy %j", (policy) => {
+  expect(parsePersistedExecApprovals(JSON.stringify(policy)).ok).toBe(false);
 });

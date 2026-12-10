@@ -7,6 +7,8 @@ type ExecApprovalsAgent = SchemaContract<
 
 export type McpToolGrant = NonNullable<ExecApprovalsAgent["mcpTools"]>[number];
 
+export type ExecCommandRule = NonNullable<ExecApprovalsAgent["commandRules"]>[number];
+
 // Serialized allowlist entries stored with enough command context to explain
 // why an approval can be reused later.
 export type ExecAllowlistEntry = NonNullable<ExecApprovalsAgent["allowlist"]>[number];

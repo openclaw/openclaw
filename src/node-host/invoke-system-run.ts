@@ -34,6 +34,7 @@ import {
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
+import { evaluateExecCommandRules, resolveExecCommandRules } from "../infra/exec-command-rules.js";
 import {
   requestExecHostViaSocket,
   type ExecHostRequest,
@@ -131,6 +132,7 @@ export async function resolveEffectiveSystemRunExecPolicy(params: {
     agentExec,
     globalExec,
     approvals,
+    commandRules: resolveExecCommandRules(approvals.file, params.agentId),
     security: minSecurity(modePolicy.security, approvals.agent.security),
     ask: maxAsk(modePolicy.ask, approvals.agent.ask),
     autoReview: modePolicy.autoReview,
@@ -338,7 +340,14 @@ async function evaluateSystemRunPolicyPhase(
     agentId: parsed.agentId,
     requireSocket: opts.preferMacAppExecHost,
   });
-  const { agentExec, globalExec, approvals } = effectivePolicy;
+  const { agentExec, globalExec, approvals, commandRules } = effectivePolicy;
+  const hasCommandRules = commandRules.length > 0;
+  if (hasCommandRules && opts.preferMacAppExecHost) {
+    return parsed.deny(
+      "SYSTEM_RUN_DENIED: macOS app exec host does not support command rules",
+      "companion-unavailable",
+    );
+  }
   const currentPolicySnapshot = createExecApprovalPolicySnapshot({
     file: approvals.file,
     agentId: parsed.agentId,
@@ -358,7 +367,6 @@ async function evaluateSystemRunPolicyPhase(
   const security = fallbackRequest
     ? minSecurity(baseSecurity, approvals.agent.askFallback)
     : baseSecurity;
-  const ask = fallbackRequest ? "off" : effectivePolicy.ask;
   const autoAllowSkills = approvals.agent.autoAllowSkills;
   const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await resolveExecSafeBinRuntimePolicy({
     global: cfg.tools?.exec,
@@ -378,7 +386,29 @@ async function evaluateSystemRunPolicyPhase(
     env: parsed.env,
     skillBins: bins,
     autoAllowSkills,
+    preserveLiteralArgv: hasCommandRules,
   });
+  const commandAnalysis = {
+    analysisOk: allowlistEvaluation.analysisOk,
+    segments: allowlistEvaluation.segments,
+  };
+  const commandRuleEvaluation = evaluateExecCommandRules({
+    rules: commandRules,
+    ...commandAnalysis,
+  });
+  if (commandRuleEvaluation.action === "deny") {
+    return parsed.deny("SYSTEM_RUN_DENIED: command rule denied execution", "security=deny");
+  }
+  const requiresHumanApproval = commandRuleEvaluation.action === "require-human-approval";
+  if (
+    requiresHumanApproval &&
+    (parsed.approvalSource !== undefined || parsed.approvalDecision !== "allow-once")
+  ) {
+    return parsed.deny(
+      "SYSTEM_RUN_DENIED: approval required (command rule requires one-shot human approval)",
+    );
+  }
+  const ask = requiresHumanApproval ? "always" : fallbackRequest ? "off" : effectivePolicy.ask;
   const {
     allowlistMatches,
     allowlistAuthorizationSatisfied,
@@ -451,7 +481,8 @@ async function evaluateSystemRunPolicyPhase(
     (policy.approvedByAsk ||
       fallbackRequest ||
       security === "allowlist" ||
-      effectivePolicy.autoReview)
+      effectivePolicy.autoReview ||
+      hasCommandRules)
   ) {
     const prepared = await prepareSystemRunExecutableIdentityBinding({
       segments,
@@ -587,7 +618,7 @@ async function evaluateSystemRunPolicyPhase(
     commandText: parsed.commandText,
   });
 
-  const approvalContextBound = policy.approvedByAsk || fallbackRequest;
+  const approvalContextBound = policy.approvedByAsk || fallbackRequest || hasCommandRules;
   const hardenedPaths = await hardenApprovedExecutionPaths({
     approvedByAsk: approvalContextBound,
     argv: parsed.argv,
@@ -627,6 +658,8 @@ async function evaluateSystemRunPolicyPhase(
     argv: hardenedPaths.argv,
     approvals,
     evaluationPolicySnapshot,
+    hasCommandRules,
+    commandAnalysis,
     security,
     ask,
     policy,
@@ -676,7 +709,8 @@ async function executeSystemRunPhase(
     phase.approvalPlan &&
     (phase.policy.approvedByAsk ||
       phase.approvalSource !== undefined ||
-      phase.security === "allowlist")
+      phase.security === "allowlist" ||
+      phase.hasCommandRules)
       ? await resolveMutableFileOperandSnapshot({
           argv: phase.argv,
           cwd: phase.cwd,
@@ -796,7 +830,10 @@ async function executeSystemRunPhase(
     security: phase.security,
     ask: phase.ask,
     allowlistSatisfied: phase.allowlistAuthorizationSatisfied || phase.durableApprovalSatisfied,
-    ...(delayedAuthorization ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
+    ...(delayedAuthorization || phase.hasCommandRules
+      ? { policySnapshot: phase.evaluationPolicySnapshot }
+      : {}),
+    commandAnalysis: phase.commandAnalysis,
     requireAutoAllowSkills: phase.segmentSatisfiedBy.includes("skills"),
     requireExactCommandApproval: phase.durableApprovalRequirement === "exact-command",
     requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",

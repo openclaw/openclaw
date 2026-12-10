@@ -9,7 +9,7 @@ import type {
 import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import type { CommandExplanationSummary } from "./command-analysis/explain.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
-import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
+import type { ExecAllowlistEntry, ExecCommandRule, McpToolGrant } from "./exec-approvals.types.js";
 
 export type ExecHost = "sandbox" | "gateway" | "node";
 export type ExecTarget = "auto" | ExecHost;
@@ -223,15 +223,19 @@ export type ExecApprovalResolved = {
   request?: ExecApprovalRequest["request"];
 };
 
-export type ExecApprovalsDefaults = Partial<Omit<ExecApprovalPolicySnapshot, "allowlistRules">>;
+export type ExecApprovalsDefaults = Partial<
+  Omit<ExecApprovalPolicySnapshot, "allowlistRules" | "commandRules">
+>;
 
 export type ExecApprovalsAgent = ExecApprovalsDefaults & {
   allowlist?: ExecAllowlistEntry[];
+  commandRules?: ExecCommandRule[];
   mcpTools?: McpToolGrant[];
 };
 
 export type ExecApprovalsFile = {
-  version: 1;
+  version: 1 | 2;
+  commandRules?: ExecCommandRule[];
   socket?: {
     path?: string;
     token?: string;
@@ -244,6 +248,7 @@ export type ExecApprovalsSnapshot = {
   path: string;
   exists: boolean;
   raw: string | null;
+  policyUnavailable?: true;
   file: ExecApprovalsFile;
   hash: string;
 };
@@ -260,6 +265,7 @@ export type ExecApprovalsResolved = {
     askFallback: string | null;
   };
   allowlist: ExecAllowlistEntry[];
+  commandRules?: ExecCommandRule[];
   file: ExecApprovalsFile;
 };
 

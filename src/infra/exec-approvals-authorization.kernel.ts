@@ -14,6 +14,7 @@ import type { ExecApprovalsFile } from "./exec-approvals-core.js";
 import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
 import { isGeneratedHashedArgPattern } from "./exec-command-resolution.js";
+import { evaluateExecCommandRules } from "./exec-command-rules.js";
 
 export function assertCurrentUsageAuthorization(params: {
   file: ExecApprovalsFile;
@@ -21,6 +22,7 @@ export function assertCurrentUsageAuthorization(params: {
   command: string;
   matchKeys: ReadonlySet<string>;
   authorization: ExecApprovalUsageAuthorization;
+  allowAlwaysDecision?: ExecAuthorizationCommitInput["allowAlwaysDecision"];
 }): void {
   const current = resolveExecApprovalsFromFileInternal({
     file: params.file,
@@ -56,6 +58,31 @@ export function assertCurrentUsageAuthorization(params: {
       )
     ) {
       throw new Error("Exec approval changed before execution");
+    }
+  }
+  if (current.commandRules?.length) {
+    const analysis = params.authorization.commandAnalysis;
+    const snapshot = params.authorization.policySnapshot;
+    if (
+      !analysis ||
+      !snapshot ||
+      !isExecApprovalPolicySnapshotCurrent(
+        snapshot,
+        createExecApprovalPolicySnapshot({ file: params.file, agentId: params.agentId }),
+      )
+    ) {
+      throw new Error("Exec command-rule evaluation is unavailable or changed before execution");
+    }
+    const decision = evaluateExecCommandRules({ rules: current.commandRules, ...analysis });
+    if (decision.action === "deny") {
+      throw new Error("Exec command denied by configured command rule");
+    }
+    if (
+      decision.action === "require-human-approval" &&
+      (params.authorization.source !== "explicit-approval" ||
+        (params.allowAlwaysDecision && params.allowAlwaysDecision.kind !== "one-shot"))
+    ) {
+      throw new Error("Exec command rule requires one-shot human approval");
     }
   }
   if (params.authorization.source === "explicit-approval") {
@@ -198,6 +225,7 @@ export function applyExecAuthorizationCommit(
     command: params.command,
     matchKeys,
     authorization: params.authorization,
+    allowAlwaysDecision: params.allowAlwaysDecision,
   });
 
   const granted =

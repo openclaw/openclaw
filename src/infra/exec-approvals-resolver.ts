@@ -15,6 +15,7 @@ import type {
   ExecApprovalsFile,
   ExecApprovalsResolved,
 } from "./exec-approvals-core.js";
+import { resolveExecCommandRules } from "./exec-command-rules.js";
 import { expandHomePrefix } from "./home-dir.js";
 
 export function resolveExecApprovalsFromFileInternal(params: {
@@ -84,6 +85,7 @@ export function resolveExecApprovalsFromFileInternal(params: {
       agent.autoAllowSkills ?? wildcard.autoAllowSkills ?? resolvedDefaults.autoAllowSkills,
   };
   const allowlist = [...(wildcard.allowlist ?? []), ...(agent.allowlist ?? [])];
+  const commandRules = resolveExecCommandRules(file, params.agentId);
   return {
     path: params.path ?? resolveExecApprovalsDisplayPath(),
     socketPath: expandHomePrefix(
@@ -98,6 +100,7 @@ export function resolveExecApprovalsFromFileInternal(params: {
       askFallback: resolvedAgentAskFallback.source,
     },
     allowlist,
+    ...(commandRules.length ? { commandRules } : {}),
     file,
   };
 }

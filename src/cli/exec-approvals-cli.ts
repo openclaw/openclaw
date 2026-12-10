@@ -226,13 +226,22 @@ async function saveSnapshotTargeted(params: SaveSnapshotTargetedParams): Promise
     if (!params.opts.json) {
       defaultRuntime.log(theme.muted("Writing approvals for this state root."));
     }
-    next = await saveSnapshotLocal(params.file, params.baseHash);
+    next = await saveSnapshotLocal(
+      params.file,
+      params.baseHash,
+      params.file.version === 2 ? 1 : undefined,
+    );
   } else {
     const { opts, nodeId, file, baseHash } = params;
     next = (await callGatewayFromCli(
       nodeId ? "exec.approvals.node.set" : "exec.approvals.set",
       opts,
-      nodeId ? { nodeId, file, baseHash } : { file, baseHash },
+      {
+        ...(nodeId ? { nodeId } : {}),
+        file,
+        baseHash,
+        ...(file.version === 2 ? { commandRulesVersion: 1 } : {}),
+      },
     )) as ExecApprovalsSnapshot;
   }
   if (params.opts.json) {
@@ -617,7 +626,6 @@ async function loadWritableAllowlistAgent(opts: ExecApprovalsCliOpts) {
     );
   }
   const file = structuredClone(snapshot.file);
-  file.version = 1;
 
   const agent: ExecApprovalsAgent = file.agents?.[agentKey] ?? {};
   const allowlistEntries = Array.isArray(agent.allowlist) ? agent.allowlist : [];
@@ -1267,7 +1275,8 @@ export function registerExecApprovalsCli(program: Command) {
         !agent.ask &&
         !agent.askFallback &&
         agent.autoAllowSkills === undefined &&
-        !agent.mcpTools?.length
+        !agent.mcpTools?.length &&
+        !agent.commandRules?.length
       ) {
         const agents = { ...file.agents };
         delete agents[agentKey];

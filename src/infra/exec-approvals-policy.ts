@@ -91,12 +91,22 @@ export function assertExecApprovalsHostPolicyUnchanged(
   after: ExecApprovalsFile,
 ): void {
   const fields = (file: ExecApprovalsFile) => ({
+    version: file.version,
+    commandRules: file.commandRules,
     security: file.defaults?.security,
     ask: file.defaults?.ask,
     agents: Object.fromEntries(
       Object.entries(file.agents ?? {})
-        .filter(([, agent]) => agent.security !== undefined || agent.ask !== undefined)
-        .map(([id, agent]) => [id, { security: agent.security, ask: agent.ask }]),
+        .filter(
+          ([, agent]) =>
+            agent.security !== undefined ||
+            agent.ask !== undefined ||
+            agent.commandRules !== undefined,
+        )
+        .map(([id, agent]) => [
+          id,
+          { security: agent.security, ask: agent.ask, commandRules: agent.commandRules },
+        ]),
     ),
   });
   if (!isDeepStrictEqual(fields(before), fields(after))) {

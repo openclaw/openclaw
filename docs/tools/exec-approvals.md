@@ -254,6 +254,103 @@ Example shared policy (socket credentials are held by the local client owner):
 }
 ```
 
+## Command exceptions
+
+Gateway and headless-node execution support opt-in command rules in the existing
+approval document. They let a permissive baseline require a human for selected
+commands, or refuse those commands outright. They do not introduce a new
+security mode or grant permission past existing tool, admission, or sandbox
+restrictions.
+
+Start with the current document from `openclaw approvals get --json`. Preserve
+its existing defaults, agent entries, and grants; edit the `file` value rather
+than passing the entire snapshot back as policy. Add rules and set its document
+version to `2`, then save that document with
+`openclaw approvals set --file ./exec-policy.json`.
+
+For example, the relevant fields of a policy could be:
+
+```json validate=false
+{
+  "version": 2,
+  "commandRules": [
+    {
+      "id": "review-mail-send",
+      "pattern": "/usr/local/bin/gog",
+      "argvPrefix": ["gmail", "send"],
+      "action": "require-human-approval"
+    },
+    {
+      "id": "deny-mail-delete",
+      "pattern": "/usr/local/bin/gog",
+      "argvPrefix": ["gmail", "delete"],
+      "action": "deny"
+    }
+  ]
+}
+```
+
+Top-level rules apply to every agent on that execution host.
+`agents["*"].commandRules` and the selected agent's `commandRules` add
+restrictions; they do not replace inherited rules. No rules are installed by
+default, and adding rules does not change the configured baseline to `full`.
+
+Rules match the resolved executable identity using the existing executable
+glob syntax. A pattern without a path separator matches the resolved basename,
+including when the command used an absolute path. Optional `argvPrefix`
+matches complete, literal argument tokens after the executable, preserving
+empty and whitespace-only arguments. It is not a regex over shell text.
+Supported command segments are all considered; a later pipeline segment can
+trigger a restriction.
+
+A matching `deny` takes precedence over an approval rule and cannot be approved
+away. A matching `require-human-approval` accepts only an exact, bound
+`allow-once` human decision. Full-session/elevated-full shortcuts, durable
+grants, auto-review, and permissive fallback do not satisfy it. If a human
+route is unavailable, denied, cancelled, or timed out, execution does not proceed.
+An unmatched command continues through the existing policy; no match is not a
+new grant.
+
+Unknown analysis or unresolved execution identity requires human review. If
+the existing execution binding cannot safely support that review, execution is
+refused. Rule-governed automatic execution uses a pinned plan and existing
+identity/cwd checks; command forms that cannot use that plan require review.
+A required host policy must be available and valid even in a full session.
+
+<Warning>
+Command matching is an accident-prevention guardrail, not filesystem,
+network, or service containment. It does not infer arbitrary script contents
+or prevent another tool or program from performing the same service action.
+Use sandbox boundaries and narrowly scoped credentials for those guarantees.
+</Warning>
+
+### Compatibility and current coverage
+
+The Gateway refuses rule-policy writes to nodes that do not advertise command-rule support. This prevents an older node from silently discarding the new fields.
+
+Use a current CLI to edit version-2 policies. Replacements must explicitly
+acknowledge the command-rule writer contract; the CLI supplies that
+acknowledgement, while older/native writers that discard unknown fields are
+refused. Version-2 documents cannot be replaced with version 1.
+
+The macOS app execution bridge and native commits without command-analysis
+support refuse rule-governed execution. This prevents an unsupported native
+client from executing after dropping the rules; it is not native-app feature
+parity. Existing no-rule native policies continue to work. There is not yet a
+dedicated Control UI command-rule editor.
+
+Downgrading execution-host binaries after enabling version-2 policies is
+unsupported. Older policy owners can replace an unsupported document with a
+deny fallback. Preserve a backup before enabling rules, keep the owner and
+clients compatible, and do not edit the version number to bypass validation.
+Document versioning is not a shared-database minimum-reader migration.
+
+These rules do not automatically cover sandbox exec, external harnesses, or
+plugin-local processes outside the host exec owner. An active-rule plugin or
+native commit that lacks command-analysis facts is refused rather than treated
+as an analyzed command. No audit collection is enabled by this feature, and
+rule contents are not added to the audit ledger.
+
 ## Policy knobs
 
 ### `tools.exec.mode`
