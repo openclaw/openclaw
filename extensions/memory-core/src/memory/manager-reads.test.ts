@@ -9,7 +9,8 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { encodeMemoryEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import {
   createManagerIndexFixture,
   memoryIndexFixtureWriter,
@@ -40,6 +41,113 @@ describe("memory manager reads", () => {
     expect(diagnostic.status().sourceCounts).toMatchObject([
       { source: "memory", files: 0, chunks: 0, eligible: 1, issues: [] },
     ]);
+  });
+
+  it("removes a previously indexed cron base on the serving manager's archive notification", async () => {
+    fixture.provider.forceNoProvider = true;
+    const sessionId = "indexed-cron-base";
+    const sessionKey = "agent:main:cron:synthetic-job";
+    const siblingId = "still-live";
+    const chatId = "archived-chat";
+    const livePath = sessionPathForSessionIdentity("main", sessionId);
+    const siblingPath = sessionPathForSessionIdentity("main", siblingId);
+    await fixture.seedSessionTranscript({
+      sessionId,
+      sessionKey,
+      messages: [
+        {
+          role: "user",
+          content: "Cobaltcronwitness user note.",
+          senderIsOwner: true,
+          timestamp: Date.now(),
+        },
+      ],
+    });
+    await seedSession(siblingId, "Ambercontrolwitness live note.", true);
+    await seedSession(chatId, "Ambercontrolwitness ordinary chat note.", true);
+    const archive = (id: string, key: string) =>
+      expect(
+        deleteSessionEntry({
+          agentId: "main",
+          sessionKey: key,
+          expectedSessionId: id,
+          archiveTranscript: true,
+        }),
+      ).resolves.toBe(true);
+    await archive(chatId, `agent:main:memory:${chatId}`);
+    const archivedChat = (await listSessionTranscriptCorpusEntriesForAgent("main")).find(
+      (entry) => entry.artifactKind === "archive-artifact" && entry.sessionId === chatId,
+    );
+    if (!archivedChat) {
+      throw new Error("Expected the ordinary chat archive in the fixture corpus");
+    }
+    const controlPaths = [siblingPath, sessionPathForFile(archivedChat.sessionFile)].toSorted();
+    const cfg = sessionConfig();
+    const writer = await fixture.getFreshManager(cfg, "cli");
+    await writer.sync({ reason: "cli", force: true });
+    await writer.close();
+
+    // Drain the real listener's admitted work before moving its quiet-period clock.
+    const background: Promise<unknown>[] = [];
+    const drain = async () => {
+      while (background.length) {
+        await Promise.all(background.splice(0));
+      }
+    };
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const manager = fixture.requireManager(
+      await getMemorySearchManager({
+        cfg,
+        agentId: "main",
+        runInBackgroundContext: (run) => {
+          const result = runInMemoryTestBackgroundContext(run);
+          if (result instanceof Promise) {
+            background.push(result);
+          }
+          return result;
+        },
+      }),
+    );
+    fixture.trackManager(manager);
+    await drain();
+    const searchPaths = async (query: string) =>
+      (await manager.search(query, { lexicalOnly: true, minScore: 0 }))
+        .map((hit) => hit.path)
+        .toSorted();
+    const snapshot = async () => {
+      const cronHits = await searchPaths("cobaltcronwitness");
+      const { dbPath, dirty } = manager.status();
+      if (!dbPath) {
+        throw new Error("Expected a published fixture database");
+      }
+      using reader = new DatabaseSync(dbPath, { readOnly: true });
+      const indexed = reader
+        .prepare("SELECT path FROM memory_index_sources WHERE source = 'sessions' ORDER BY path")
+        .all()
+        .map((row) => row.path);
+      return { cronHits, dirty, indexed, controls: await searchPaths("ambercontrolwitness") };
+    };
+    expect(await snapshot()).toEqual({
+      cronHits: [livePath],
+      dirty: false,
+      indexed: [...controlPaths, livePath].toSorted(),
+      controls: controlPaths,
+    });
+
+    await archive(sessionId, sessionKey);
+    await drain();
+    await vi.advanceTimersByTimeAsync(31_000);
+    await drain();
+    const after = await snapshot();
+    expect(await listSessionTranscriptCorpusEntriesForAgent("main")).toContainEqual(
+      expect.objectContaining({ artifactKind: "archive-artifact", sessionKey, sessionId }),
+    );
+    expect(after).toEqual({
+      cronHits: [],
+      dirty: false,
+      indexed: controlPaths,
+      controls: controlPaths,
+    });
   });
 
   it("limits targeted archive cleanup to indexed live paths without pruning unrelated sources", async () => {
