@@ -113,7 +113,7 @@ export function createReferenceComposerBinding(
           skillProbe?.hasReferences(editingSkillValue)
         ) {
           void activate();
-        } else if (!skillProbe && (node.value.includes("$") || slashSkill)) {
+        } else if (!skillProbe && (node.value.includes("$") || /^\s*\//u.test(node.value))) {
           void skillsLoader.load().catch(() => undefined);
         }
       }
