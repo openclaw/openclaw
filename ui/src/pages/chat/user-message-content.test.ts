@@ -6,6 +6,9 @@ import {
   getChatAttachmentPreviewUrl,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
+import { readAgentReferences } from "../../lib/chat/agent-references.ts";
+import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
+import { queuedSendThreadMessage } from "./chat-thread-items.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 function buildAttachmentContent(
@@ -89,3 +92,14 @@ it.each(["paste", "file", undefined] as const)(
     }
   },
 );
+
+it("keeps a submitted agent mention in the pending and acknowledged bubbles", () => {
+  const text = "ok, testing: @scyphazoan";
+  const agentMentions = readAgentReferences(text, [{ id: "scyphazoan" }]);
+  const item = { id: "test", createdAt: 1, text, agentMentions };
+  for (const message of [queuedSendThreadMessage(item), buildLocalUserMessage(item, "complete")]) {
+    expect(prepareChatMessageRender(message).agentMentions).toEqual([
+      { agentId: "scyphazoan", start: 13, end: 24 },
+    ]);
+  }
+});
