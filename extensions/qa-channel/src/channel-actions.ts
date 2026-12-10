@@ -21,6 +21,7 @@ import {
   type QaBusMessage,
 } from "./bus-client.js";
 import { QA_CHANNEL_ID } from "./channel-base.js";
+import { collectQaMediaUrls, sendQaChannelMediaBatch } from "./outbound.js";
 import type { CoreConfig } from "./types.js";
 
 function listQaChannelActions(
@@ -181,6 +182,27 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           threadId: readStringParam(params, "threadId"),
         });
         const parsed = resolved.target;
+        const replyToId =
+          readStringParam(params, "replyTo") ?? readStringParam(params, "replyToId");
+        const mediaUrls = collectQaMediaUrls(
+          readStringParam(params, "media"),
+          ...(Array.isArray(params.mediaUrls) ? params.mediaUrls : []),
+        );
+        if (mediaUrls.length > 0) {
+          const sent = await sendQaChannelMediaBatch({
+            cfg: cfg as CoreConfig,
+            accountId: account.accountId,
+            to,
+            text,
+            threadId: resolved.threadId,
+            replyToId,
+            mediaUrls,
+            mediaAccess: context.mediaAccess,
+            mediaLocalRoots: context.mediaLocalRoots,
+            mediaReadFile: context.mediaReadFile,
+          });
+          return jsonResult({ messageId: sent.messageId, mediaUrls });
+        }
         const { message } = await sendQaBusMessage({
           baseUrl,
           accountId: account.accountId,
@@ -192,7 +214,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           senderId: account.botUserId,
           senderName: account.botDisplayName,
           threadId: resolved.threadId,
-          replyToId: readStringParam(params, "replyTo") ?? readStringParam(params, "replyToId"),
+          replyToId,
         });
         return jsonResult({ message });
       }
