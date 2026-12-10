@@ -958,7 +958,18 @@ async function runRelayBackedChild(options: CommandOptions) {
     spawned.resolve();
     return stub.child;
   });
-  const writes = vi.spyOn(stub.control, "write");
+  const launchGrant = createDeferredCore();
+  const sent: unknown[] = [];
+  const write = stub.control.write.bind(stub.control);
+  vi.spyOn(stub.control, "write").mockImplementation((...args) => {
+    const accepted = write(...args);
+    const frame: unknown = JSON.parse(String(args[0]));
+    sent.push(frame);
+    if (isRecord(frame) && frame.type === "launch") {
+      launchGrant.resolve();
+    }
+    return accepted;
+  });
   const result = runCommandWithTimeout(["fixture-command"], {
     killProcessTree: true,
     hostBoundTree: "release-on-success",
@@ -967,9 +978,12 @@ async function runRelayBackedChild(options: CommandOptions) {
   await awaitGateBeforeSettlement(spawned.promise, result, "command settled before spawn");
   const peer = relayPeer(stub);
   peer.emit({ type: "prepared" });
-  await nextTurn();
-  const sent = () => writes.mock.calls.map(([frame]): unknown => JSON.parse(String(frame)));
-  expect(sent()).toContainEqual(expect.objectContaining({ type: "launch" }));
+  await awaitGateBeforeSettlement(
+    launchGrant.promise,
+    result,
+    "command settled before launch grant",
+  );
+  expect(sent).toContainEqual(expect.objectContaining({ type: "launch" }));
   return { ...peer, stub, result, sent };
 }
 
@@ -1057,13 +1071,13 @@ it.each(["waiting", "native receipt", "group receipt"] as const)(
     }
     const kill = expect.objectContaining({ type: "cancel", signal: "SIGKILL" });
     await vi.advanceTimersByTimeAsync(299);
-    expect(sent()).not.toContainEqual(kill);
+    expect(sent).not.toContainEqual(kill);
     await vi.advanceTimersByTimeAsync(1);
     if (mode === "waiting") {
-      expect(sent()).toContainEqual(kill);
+      expect(sent).toContainEqual(kill);
       reaped();
     } else {
-      expect(sent()).not.toContainEqual(kill);
+      expect(sent).not.toContainEqual(kill);
     }
     stub.lineage.end();
     stub.control.push(null);
