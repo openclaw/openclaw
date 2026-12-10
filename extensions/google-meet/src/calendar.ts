@@ -1,6 +1,6 @@
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
-import { requestGoogleApi } from "./google-api.js";
+import { forEachGooglePage, requestGoogleApi } from "./google-api.js";
 import { normalizeMeetUrl } from "./meet-url.js";
 
 const GOOGLE_CALENDAR_API_BASE_URL = "https://www.googleapis.com/calendar/v3";
@@ -183,11 +183,9 @@ async function fetchGoogleCalendarEvents(params: GoogleMeetCalendarQuery) {
   const defaultTimeMax = new Date(now);
   defaultTimeMax.setDate(defaultTimeMax.getDate() + 7);
   const events: GoogleMeetCalendarEvent[] = [];
-  const seenPageTokens = new Set<string>();
   let timeZone: string | undefined;
-  let pageToken: string | undefined;
-  do {
-    pageToken = await requestGoogleApi(
+  await forEachGooglePage("Google Calendar events.list", (pageToken) =>
+    requestGoogleApi(
       {
         url: `${GOOGLE_CALENDAR_API_BASE_URL}/calendars/${encodeURIComponent(calendarId)}/events`,
         query: {
@@ -217,16 +215,10 @@ async function fetchGoogleCalendarEvents(params: GoogleMeetCalendarQuery) {
         }
         events.push(...((payload.items ?? []) as GoogleMeetCalendarEvent[]));
         timeZone ??= payload.timeZone;
-        return typeof payload.nextPageToken === "string" ? payload.nextPageToken : undefined;
+        return payload.nextPageToken;
       },
-    );
-    if (pageToken && seenPageTokens.has(pageToken)) {
-      throw new Error("Google Calendar events.list repeated nextPageToken; retry later.");
-    }
-    if (pageToken) {
-      seenPageTokens.add(pageToken);
-    }
-  } while (pageToken);
+    ),
+  );
   return { calendarId, events, now, timeZone };
 }
 

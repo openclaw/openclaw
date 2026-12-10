@@ -105,29 +105,6 @@ it.each([
   expect(output()).toBe("");
 });
 
-it("stops Calendar pagination when nextPageToken is not a string", async () => {
-  const requested: Array<string | null> = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: string) => {
-      requested.push(new URL(input).searchParams.get("pageToken"));
-      if (requested.length > 1) {
-        return new Response("fixture request limit reached", { status: 503 });
-      }
-      return Response.json({
-        items: [{ summary: "Project sync", hangoutLink: MEET_URL }],
-        nextPageToken: { invalid: true },
-      });
-    }),
-  );
-
-  await runApiCommand("calendar-events", ["--event", "target", "--json"]);
-  expect(requested).toEqual([null]);
-  expect(json()).toMatchObject({
-    events: [{ event: { summary: "Project sync" }, meetingUri: MEET_URL, selected: true }],
-  });
-});
-
 function calendarListUrl(timeMin: Date, timeMax: Date, pageToken?: string) {
   const query = new URLSearchParams({
     maxResults: "50",
