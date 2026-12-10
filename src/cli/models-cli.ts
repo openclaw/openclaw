@@ -114,7 +114,11 @@ export function runAuthModelCommand<T extends object>(
     const pasteApiKey = command.name() === "paste-api-key";
     const listProfiles = command.name() === "list";
     const orderGet = command.name() === "get" && command.parent?.name() === "order";
-    const { provider, profileId } = command.opts<{ provider?: string; profileId?: string }>();
+    const { provider, profileId, json } = command.opts<{
+      provider?: string;
+      profileId?: string;
+      json?: boolean;
+    }>();
     const requestedProfileId = profileId?.trim() || undefined;
     const result = await runWithLocalStateOwner<ModelsAuthSetApiKeyResult | void>({
       method: pasteApiKey
@@ -149,11 +153,7 @@ export function runAuthModelCommand<T extends object>(
               import("../gateway/server-methods/models-auth-status.types.js").ModelAuthStatusResult
             >("models.authStatus", agent ? { agentId: agent } : {});
             const { renderGatewayModelsAuthList } = await import("../commands/models/auth-list.js");
-            renderGatewayModelsAuthList(
-              status,
-              opts as { provider?: string; agent?: string; json?: boolean },
-              defaultRuntime,
-            );
+            renderGatewayModelsAuthList(status, { provider, agent, json }, defaultRuntime);
           }
         : orderGet
           ? async ({ requestOwner }) => {
@@ -164,7 +164,7 @@ export function runAuthModelCommand<T extends object>(
                 await import("../commands/models/auth-order.js");
               renderGatewayModelsAuthOrderGet(
                 status,
-                opts as { provider: string; agent?: string; json?: boolean },
+                { provider: provider ?? "", agent, json },
                 defaultRuntime,
               );
             }
