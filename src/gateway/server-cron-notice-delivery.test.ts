@@ -90,8 +90,13 @@ it("posts a scheduled job's sign-in notice to its owner without starting another
     .mockImplementation(() => {
       throw new Error("Sign-in notice started another model turn");
     });
-  await context.cron.run(job.id, "force");
-  await expect.poll(() => enqueue.mock.results[0]?.value).toEqual({ ok: true });
+  expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+  expect(context.cron.getJob(job.id)?.state).toMatchObject({
+    lastRunStatus: "error",
+    lastErrorReason: "auth",
+  });
+  await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+  await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
   expect(await shownNoticeRoles(SESSION, "Couldn't sign in to the AI service.")).toEqual([
     "assistant",
   ]);
