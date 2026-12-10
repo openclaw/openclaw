@@ -204,7 +204,12 @@ describe("Template Add", () => {
       const { page, request, setTemplatesEnabled } = createPage({ templatesEnabled: false });
       const original = request.getMockImplementation()!;
       request.mockImplementation((method, params, options) => {
-        if (method === "templates.catalog.search" && params && "overview" in params) {
+        if (
+          method === "templates.catalog.search" &&
+          params &&
+          typeof params === "object" &&
+          "overview" in params
+        ) {
           return Promise.resolve({
             overview: {
               featured: [workflowOperator],
