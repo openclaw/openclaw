@@ -59,25 +59,21 @@ enum WatchMessageLegacyDefaults {
         let metadataData = try self.data(self.metadataKey, defaults: defaults)
         guard queueData == snapshot.queueData, metadataData == snapshot.metadataData
         else { return false }
+        let ids = snapshot.legacyImport.recentMessageIDs
+        let cleaned: Data? = if ids.isEmpty {
+            nil
+        } else {
+            try JSONSerialization.data(
+                withJSONObject: ["recentMessageIDs": ids, "promptRoutes": []],
+                options: .sortedKeys)
+        }
         if queueData != nil { defaults.removeObject(forKey: self.queueKey) }
+        if metadataData != cleaned { defaults.set(cleaned, forKey: self.metadataKey) }
         return true
     }
 
-    static func prepareForget(_ gatewayID: String, defaults: UserDefaults) throws {
-        guard defaults.object(forKey: self.queueKey) == nil else { throw WatchMessagingError.admissionUnavailable }
-        guard let data = try self.data(self.metadataKey, defaults: defaults) else { return }
-        guard var metadata = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw WatchMessagingError.admissionUnavailable
-        }
-        guard let routes = metadata["promptRoutes"] as? [Any] else { return }
-        let remaining = routes.filter {
-            let route = $0 as? [String: Any]
-            return !GatewayStableIdentifier.matches(route?["gatewayStableID"] as? String, gatewayID)
-        }
-        if remaining.count != routes.count {
-            metadata["promptRoutes"] = remaining
-            try defaults.set(JSONSerialization.data(withJSONObject: metadata), forKey: self.metadataKey)
-        }
+    static var hasQueuedMessages: Bool {
+        UserDefaults.standard.object(forKey: self.queueKey) != nil
     }
 
     static func removeAll(_ defaults: UserDefaults) {

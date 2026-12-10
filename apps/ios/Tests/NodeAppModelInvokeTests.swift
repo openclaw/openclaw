@@ -7476,7 +7476,20 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         profile.stableID = owner
         try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(profile))
         fixture.persisted = try String(data: JSONEncoder().encode(fixture.nextSession), encoding: .utf8)
-        let ingress = fixture.controller(useSavedProfiles: true)
+        let db = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        var rejectAccessCleanup = true
+        var stagedAtAccessCleanup = false
+        let ingress = fixture.controller(useSavedProfiles: true, persistence: .init(
+            load: { _ in fixture.persisted },
+            save: { _, value in fixture.persisted = value
+                return true
+            },
+            delete: { _ in
+                stagedAtAccessCleanup = db.hasPendingGatewayRemoval(gatewayID: owner)
+                guard !rejectAccessCleanup else { return false }
+                fixture.persisted = nil
+                return true
+            }))
         let access = try await ingress.prepare(
             route: .init(url: fixture.route.url, stableID: owner, tls: nil),
             userInitiated: false,
@@ -7484,7 +7497,6 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let session = try #require(access)
         let saved = try #require(fixture.persisted)
         let controller = GatewayConnectionController(appModel: model, startDiscovery: false, ingress: ingress)
-        let db = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
         defer {
             defaults.set(oldQueue, forKey: queue)
             defaults.set(oldMetadata, forKey: metadata)
@@ -7511,20 +7523,28 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let held = try #require(model.heldWatchMessages.first { $0.needsRecovery(beforeForgetting: owner) })
         #expect(held.displayText == "Different")
         #expect(defaults.object(forKey: queue) == nil)
-        #expect(await model.stageChatOfflineDataRemoval(gatewayID: other))
-        let (_, relaunched) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
-        defer { relaunched.disconnectGateway() }
-        _ = try #require(await relaunched.prepareClientDatabases())
-        #expect(!db.hasPendingGatewayRemoval(gatewayID: other))
-        let metadataBytes = try #require(defaults.data(forKey: metadata))
-        let afterForget = try #require(try JSONSerialization.jsonObject(with: metadataBytes) as? [String: Any])
-        #expect(afterForget["promptRoutes"] as? [[String: String]] == [[
-            "promptID": "second",
-            "gatewayStableID": owner,
-        ]])
+        let cleaned = try #require(defaults.data(forKey: metadata))
+        let object = try #require(try JSONSerialization.jsonObject(with: cleaned) as? [String: Any])
+        #expect(object["promptRoutes"] as? [[String: String]] == [])
+        #expect(!model.hasHeldWatchMessages(for: other))
+        let original = try #require(try await journal.entries()
+            .first { $0.displayText == "Saved" && $0.owner?.gatewayStableID == owner })
+        let paired = await GatewayOnboardingReset.prepareForBootstrapPairing(
+            appModel: model,
+            instanceId: GatewaySettingsStore.currentInstanceID(),
+            gatewayStableID: owner,
+            disconnectGateway: false)
+        #expect(paired)
+        let recovered = try await journal.entries()
+        #expect(recovered.contains(original) && recovered.contains(held))
         #expect(try await model.discardWatchMessage(held, in: journal) == .applied)
         #expect(try WatchMessageLegacyDefaults.prepare(defaults).legacyImport.recentMessageIDs == ["retired"])
+        #expect(await controller.forgetGateway(stableID: owner) == false)
+        #expect(stagedAtAccessCleanup)
+        #expect(!db.hasPendingGatewayRemoval(gatewayID: owner))
+        rejectAccessCleanup = false
         #expect(await controller.forgetGateway(stableID: owner))
+        #expect(try await !(journal.entries()).contains { $0.id == original.id })
     }
 
     @Test(arguments: ["before-stage", "before-commit", "replay-before-commit"])
@@ -7569,17 +7589,13 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             #expect(reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
             #expect(try await journal.entries().contains { $0.displayText == "Already imported" })
             let restored = try await relaunched.watchMessageJournal()
-            if replay {
-                #expect(!reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
-                return
-            }
-            let held = try #require(relaunched.heldWatchMessages
-                .first { $0.needsRecovery(beforeForgetting: gatewayID) })
-            reopened.resolvePendingGatewayRemovals(registeredGatewayIDs: [])
-            #expect(reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
-            #expect(held.displayText == "Written before Forget")
-            #expect(try await relaunched.discardWatchMessage(held, in: restored) == .applied)
             #expect(!reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
+            if !replay {
+                let held = try #require(relaunched.heldWatchMessages
+                    .first { $0.needsRecovery(beforeForgetting: gatewayID) })
+                #expect(held.displayText == "Written before Forget")
+                #expect(try await restored.entries().contains(held))
+            }
         }
     }
 

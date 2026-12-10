@@ -44,19 +44,19 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     let composerDraftWrites = ComposerDraftWriteChain()
     public let watchMessages: OpenClawWatchMessageJournal
     private let legacyDirectoryURLs: [URL]
-    private let prepareWatchForget: (@Sendable (String) throws -> Void)?
+    private let hasQueuedWatchMessages: @Sendable () -> Bool
 
     public init(
         directoryURL: URL,
         mediaCacheDirectoryURL: URL? = nil,
         legacyDirectoryURLs: [URL] = [],
         registeredGatewayIDs: [String]? = nil,
-        prepareWatchForget: (@Sendable (String) throws -> Void)? = nil) throws
+        hasQueuedWatchMessages: @escaping @Sendable () -> Bool = { false }) throws
     {
         self.directoryURL = directoryURL
         self.mediaCache = mediaCacheDirectoryURL.map(OpenClawChatMediaCache.init(directoryURL:))
         self.legacyDirectoryURLs = legacyDirectoryURLs
-        self.prepareWatchForget = prepareWatchForget
+        self.hasQueuedWatchMessages = hasQueuedWatchMessages
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
         let stateURL = directoryURL.appendingPathComponent(Self.clientStateFilename, isDirectory: false)
@@ -169,9 +169,8 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         try self.commitGatewayRemoval(gatewayID: gatewayID)
     }
 
-    /// Stages the cross-owner forget transaction before pairing metadata is
-    /// removed. No gateway payload is deleted until the registry owner commits.
-    public func stageGatewayRemoval(gatewayID: String) throws {
+    /// Stages the cross-owner Forget before pairing metadata is removed.
+    public func stageGatewayRemoval(gatewayID: String, replacingPairing: Bool = false) throws {
         let gatewayHash = Self.gatewayIdentityHash(gatewayID)
         let existingPhase = try self.gatewayRemovalPhase(gatewayHash: gatewayHash)
         if existingPhase == GatewayRemovalPhase.committing.rawValue {
@@ -206,7 +205,41 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                     Date().timeIntervalSince1970,
                     GatewayRemovalPhase.staged.rawValue,
                 ])
+            if replacingPairing {
+                let preserved = try String.fetchAll(
+                    db,
+                    sql: """
+                    UPDATE watch_message_journal SET gateway_id = NULL WHERE gateway_id = ?
+                      AND (kind = 'legacyOriginal' OR kind GLOB 'legacyReservation:*')
+                    RETURNING command_id
+                    """,
+                    arguments: [gatewayID])
+                if !preserved.isEmpty {
+                    try self.beginGatewayErasure(db, gatewayID: gatewayID, gatewayHash: gatewayHash)
+                    for id in preserved {
+                        try db.execute(
+                            sql: "UPDATE watch_message_journal SET gateway_id = ? WHERE command_id = ?",
+                            arguments: [gatewayID, id])
+                    }
+                }
+            }
         }
+    }
+
+    private func beginGatewayErasure(_ db: Database, gatewayID: String, gatewayHash: String) throws {
+        guard !self.hasQueuedWatchMessages()
+        else { throw DatabaseError(message: "Older Watch messages need importing.") }
+        try db.execute(
+            sql: """
+            UPDATE forgotten_gateways SET cleanup_phase = ?
+            WHERE gateway_hash = ? AND gateway_id = ? AND cleanup_phase = ?
+            """,
+            arguments: [
+                GatewayRemovalPhase.committing.rawValue,
+                gatewayHash,
+                gatewayID,
+                GatewayRemovalPhase.staged.rawValue,
+            ])
     }
 
     /// Commits a staged forget after the registry owner has removed pairing
@@ -235,25 +268,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 throw DatabaseError(message: "gateway removal was not staged")
             }
             if phase == GatewayRemovalPhase.staged.rawValue {
-                if let prepareWatchForget = self.prepareWatchForget {
-                    let recoveryKind = OpenClawWatchMessageEntry.legacyRecoveryKind(gatewayID)
-                    guard try Table("watch_message_journal").filter(
-                        Column("kind") == recoveryKind || (Column("kind") == "legacyRecovery" &&
-                            (Column("gateway_id") == nil || Column("gateway_id") == gatewayID))).isEmpty(db)
-                    else { throw DatabaseError(message: "Open Message Delivery to recover older Watch messages.") }
-                    try prepareWatchForget(gatewayID)
-                }
-                try db.execute(
-                    sql: """
-                    UPDATE forgotten_gateways SET cleanup_phase = ?
-                    WHERE gateway_hash = ? AND gateway_id = ? AND cleanup_phase = ?
-                    """,
-                    arguments: [
-                        GatewayRemovalPhase.committing.rawValue,
-                        gatewayHash,
-                        gatewayID,
-                        GatewayRemovalPhase.staged.rawValue,
-                    ])
+                try self.beginGatewayErasure(db, gatewayID: gatewayID, gatewayHash: gatewayHash)
             }
             try db.execute(sql: "DELETE FROM outbox_commands WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM composer_drafts WHERE gateway_id = ?", arguments: [gatewayID])
@@ -339,18 +354,16 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     /// registered gateway cancels safely; an absent gateway finishes erasure.
     /// Without an authoritative registry, only irreversible commits advance;
     /// cancelable stages remain untouched.
-    public func resolvePendingGatewayRemovals(registeredGatewayIDs: [String]? = nil) {
+    public func resolvePendingGatewayRemovals(
+        registeredGatewayIDs: [String]? = nil, excludingActiveGatewayIDs: [String] = [])
+    {
         self.resolvePendingGatewayRemovals(
-            registeredGatewayIDs: registeredGatewayIDs.map(RegisteredGatewayIDs.init))
-    }
-
-    public func finishUnregisteredGatewayRemovals(registeredGatewayIDs: [String]) {
-        self.resolvePendingGatewayRemovals(
-            registeredGatewayIDs: RegisteredGatewayIDs(registeredGatewayIDs), cancelRegisteredStages: false)
+            registeredGatewayIDs: registeredGatewayIDs.map(RegisteredGatewayIDs.init),
+            active: RegisteredGatewayIDs(excludingActiveGatewayIDs))
     }
 
     private func resolvePendingGatewayRemovals(
-        registeredGatewayIDs: RegisteredGatewayIDs?, cancelRegisteredStages: Bool = true)
+        registeredGatewayIDs: RegisteredGatewayIDs?, active: RegisteredGatewayIDs = RegisteredGatewayIDs([]))
     {
         let pending: [Row]
         do {
@@ -372,6 +385,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             let gatewayHash: String = row["gateway_hash"]
             let gatewayID: String? = row["gateway_id"]
             let phase: Int = row["cleanup_phase"]
+            if let gatewayID, active.contains(gatewayID) { continue }
             do {
                 if phase == GatewayRemovalPhase.scrubbing.rawValue {
                     try self.finishGatewayRemovalScrub(gatewayHash: gatewayHash)
@@ -379,7 +393,6 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                     try self.commitGatewayRemoval(gatewayID: gatewayID)
                 } else if let gatewayID, let registeredGatewayIDs {
                     if registeredGatewayIDs.contains(gatewayID) {
-                        guard cancelRegisteredStages else { continue }
                         try self.cancelGatewayRemoval(gatewayID: gatewayID)
                     } else {
                         try self.commitGatewayRemoval(gatewayID: gatewayID)

@@ -73,19 +73,25 @@ forgotten connection get separate local UUIDs. These rows have no command,
 Gateway ID, route generation or expiry. Their `legacyRecovery` kind carries the
 Gateway ID hash when known, so a pending Forget can finish without deleting them.
 
-Each distinct recovered body has a `held:<ID hash>:<content hash>` receipt.
-It survives Discard and Forget to suppress exact replays. A disputed original
-moves to a local UUID. A text-free row reserves its old ID for released readers.
-A matching body and retirement can retire the original. An older reader can
-retire the reservation by ID alone. If it discards the original first, the
-current app clears the orphaned reservation when it opens Message Delivery.
+Each distinct recovered body has a `held:<ID hash>:<content hash>` receipt
+that survives Discard and Forget. At the first dispute, a saved legacy original
+moves to a local UUID. Its former ID holds a text-free tombstone with no expiry,
+linked to the original. Released readers keep that reservation past their
+48-hour duplicate window. Replaying a matching body and recent ID leaves the
+original intact. Discard or Forget removes the original and reservation together.
+If an older reader discards the original, the current journal clears its orphaned
+reservation on the next import.
 
-After commit the iPhone checks both blobs and clears the executable queue.
-v2026.8.2 can still read the recent IDs on a direct downgrade. v2026.12.7 clears
-both blobs on import, so a subsequent downgrade to v2026.8.2 loses those IDs.
-Confirmed Forget clears the connection’s old reply links. A new queue or a held
-note in scope pauses erasure until recovery. Full onboarding reset clears
-both preference keys and the client databases.
+After committing the snapshot, the iPhone rechecks both preference blobs,
+clears the executable queue and old reply links, and retains the August reader’s
+recent IDs. v2026.12.7 clears both blobs on import, so a subsequent downgrade to
+v2026.8.2 loses those IDs.
+
+Forget imports the queue and stages removal before clearing Access. A failed
+Access cleanup cancels the stage. Bootstrap pairing replaces the old route
+while keeping disputed text and its reserved ID. A queue written before
+irreversible removal is imported before cleanup resumes. Full onboarding reset
+clears both preference keys and the client databases.
 
 New commands and their reply replay instead have
 an immutable 48-hour deadline. Dismiss hides a completed card without changing

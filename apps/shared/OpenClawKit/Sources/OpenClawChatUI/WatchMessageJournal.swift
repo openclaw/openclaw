@@ -93,16 +93,7 @@ public actor OpenClawWatchMessageJournal {
             try Self.requireImport(db)
             try Self.requireContext(db, context: command.context, matchRoutingContract: false)
             if let row = try Row.fetchOne(
-                db,
-                sql: """
-                SELECT * FROM watch_message_journal WHERE command_id = ?
-                UNION ALL
-                SELECT journal.* FROM watch_message_legacy_imports AS receipt
-                CROSS JOIN watch_message_journal AS journal
-                WHERE receipt.command_id_hash = ? AND journal.kind = 'legacyOriginal:' || receipt.command_id_hash
-                LIMIT 1
-                """,
-                arguments: [command.commandId, Self.legacyIDHash(command.commandId)])
+                db, sql: "SELECT * FROM watch_message_journal WHERE command_id = ?", arguments: [command.commandId])
             {
                 let existing = try Self.decode(row)
                 let savedFingerprint: Data? = row["command_fingerprint"]
@@ -368,7 +359,6 @@ public actor OpenClawWatchMessageJournal {
         try await self.queue.write { db in
             guard let entry = try Self.fetch(db, id: id) else { return .missing }
             guard entry.owner == exactOwner, entry.phase == .needsReview,
-                  entry.kind?.hasPrefix("legacyReservation:") != true,
                   entry.command == nil, entry.expiresAtMs == nil
             else { return .superseded }
             try db.execute(

@@ -556,19 +556,17 @@ from their original submission, not the most recent retry. Expiration stops
 automatic delivery and reply replay; it does not cancel remote work or delete
 the Gateway conversation. Expired app-local copies are removed on the next
 delivery operation or when the delivery list opens, not by a background timer.
-When an older Watch message conflicts with a saved copy, the iPhone keeps its
-text in **Settings → Accessories → Apple Watch → Message Delivery → Unsent older
-copies**. It can receive later messages while you decide what to do. Copy the
-text into Chat to send it yourself, or confirm **Discard** to remove that copy.
-Removing the original leaves the disputed copy available. An unseen message from
-a forgotten connection can be recovered here too.
+When an older Watch message conflicts with a saved message, the iPhone keeps
+both. Find the disputed text in **Settings → Accessories → Apple Watch →
+Message Delivery → Older copies to review**. The older app may already have sent
+it. Check Chat before sending a copy. You can also recover a note from a
+forgotten connection here. Later Watch messages can send while you review it.
 
-**Recover Watch messages** appears under a saved connection when its older
-copies need attention before Forget. Confirming Forget also clears older Watch
-reply links for that connection. The iPhone keeps recent message IDs after
-the last copy is removed, so a direct downgrade to v2026.8.2 can still
-recognize duplicates. Opening Message Delivery in v2026.12.7 clears those IDs.
-If you then install v2026.8.2, a repeated message can send again.
+**Recover Watch messages** appears beside a connection that needs attention
+before Forget. Pairing again keeps the disputed notes. Import clears old Watch
+reply links and keeps recent message IDs, so a direct downgrade to v2026.8.2
+can recognize duplicates. Opening Message Delivery in v2026.12.7 clears those
+IDs. If you then install v2026.8.2, a repeated message can send again.
 **Reset Onboarding** clears the local journal and the old Watch preferences.
 
 Only the reply belonging to the submitted turn is read aloud. Switching the

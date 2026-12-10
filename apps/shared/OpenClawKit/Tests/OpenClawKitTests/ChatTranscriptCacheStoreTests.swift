@@ -2675,7 +2675,18 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
                 try db.execute(
                     sql: "DELETE FROM watch_message_journal WHERE command_id = ? AND phase = 'needsReview'",
                     arguments: [original.id])
+                try db.execute(
+                    sql: """
+                    INSERT OR IGNORE INTO watch_message_journal(
+                        command_id, admitted_at_ms, expires_at_ms, phase, receipt_destination)
+                    VALUES (?, ?, ?, 'tombstone', 'phone')
+                    """,
+                    arguments: [original.id, self.now, self.now + OpenClawWatchChatDeliveryCodec.lifetimeMs])
             }
+            _ = try await self.journal.pruneExpired(nowMs: self.now + OpenClawWatchChatDeliveryCodec.lifetimeMs)
+            #expect(try await self.databases.stateQueue.read { db in
+                try Table("watch_message_journal").exists(db, key: original.id)
+            })
             #expect(try await self.journal.entries().contains { $0.commandId == saved.commandId })
             try self.databases.removeGatewayData(gatewayID: "gw-a")
             try self.databases.stageGatewayRemoval(gatewayID: "gw-b")
@@ -2707,12 +2718,15 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         if hasModernCommand {
             let command = try await self.command(id: original.id, text: "modern command")
             _ = try await self.journal.admit(command, nowMs: self.now)
+        } else {
+            try await self.journal.importLegacy(.init(messages: [original], recentMessageIDs: []), nowMs: self.now)
         }
         let changed = OpenClawWatchMessageLegacyImport.Message(
             id: original.id, gatewayStableID: "gw-b", text: "changed", submittedAtMs: 1)
         let fresh = OpenClawWatchMessageLegacyImport.Message(
             id: "batch-new", gatewayStableID: "gw-a", text: "new text", submittedAtMs: nil)
-        let source = OpenClawWatchMessageLegacyImport(messages: [original, changed, fresh], recentMessageIDs: [])
+        let source = OpenClawWatchMessageLegacyImport(
+            messages: hasModernCommand ? [original, changed, fresh] : [changed, fresh], recentMessageIDs: [original.id])
         let held = try await self.journal.importLegacy(source, nowMs: self.now)
         #expect(held.compactMap(\.displayText) == (hasModernCommand ? [original.text, changed.text] : [changed.text]))
         let after = try await self.journal.entries()
@@ -2740,7 +2754,7 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let retirement = OpenClawWatchMessageLegacyImport(messages: [original], recentMessageIDs: [original.id])
         #expect(try await self.journal.importLegacy(retirement, nowMs: self.now) == held)
         let remaining = try await self.journal.entries()
-        #expect(remaining.filter { $0.displayText == original.text }.count == (hasModernCommand ? 1 : 0))
+        #expect(remaining.contains { $0.displayText == original.text })
         let saved = try #require(remaining.first { $0.commandId == original.id })
         #expect(saved.phase == (hasModernCommand ? .queued : .tombstone))
     }

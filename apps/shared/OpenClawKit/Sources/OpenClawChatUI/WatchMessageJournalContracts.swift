@@ -44,11 +44,11 @@ public struct OpenClawWatchMessageEntry: Identifiable, Equatable, Sendable {
     let kind: String?
 
     static func legacyRecoveryKind(_ gatewayID: String?) -> String {
-        gatewayID.map { "legacyRecovery:" + OpenClawClientDatabases.gatewayIdentityHash($0) } ?? "legacyRecovery"
+        "legacyRecovery:" + (gatewayID.map(OpenClawClientDatabases.gatewayIdentityHash) ?? "")
     }
 
     public func needsRecovery(beforeForgetting gatewayID: String) -> Bool {
-        self.kind == "legacyRecovery" || self.kind == Self.legacyRecoveryKind(gatewayID)
+        self.kind == Self.legacyRecoveryKind(nil) || self.kind == Self.legacyRecoveryKind(gatewayID)
     }
 
     public let commandId: String

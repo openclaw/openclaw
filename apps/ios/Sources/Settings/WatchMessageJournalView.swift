@@ -49,9 +49,9 @@ struct WatchMessageJournalView: View {
                             self.message(entry, isHeldCopy: true)
                         }
                     } header: {
-                        Text("Unsent older copies").font(OpenClawType.subheadSemiBold)
+                        Text("Older copies to review").font(OpenClawType.subheadSemiBold)
                     } footer: {
-                        Text("Copy the text into Chat to send it, or save it elsewhere before discarding this copy.")
+                        Text("Check Chat before sending a copy. An older app may already have sent it.")
                             .font(OpenClawType.footnote)
                     }
                 } else if self.recoveringFor != nil {
@@ -195,7 +195,7 @@ struct WatchMessageJournalView: View {
     private static func explanation(_ entry: OpenClawWatchMessageEntry) -> String? {
         if entry.phase == .needsReview {
             return String(
-                localized: "Saved by an older app; not sent again. Copy it to Chat to send it.")
+                localized: "Saved by an older app. Check Chat before sending a copy.")
         }
         switch entry.receipt?.terminal?.outcome {
         case let .failed(_, message), let .uncertain(message): return message

@@ -82,12 +82,7 @@ extension OpenClawWatchMessageJournal {
             }
         }
         return try self.queue.write { db in
-            var disputed = try Set(String.fetchAll(db, sql: """
-            SELECT DISTINCT substr(command_id_hash, 6, 64) FROM watch_message_legacy_imports
-            WHERE command_id_hash GLOB 'held:*'
-            """)).union(conflictingIDs)
             var importedIDs = Set<String>()
-            var matchingRetirements = Set<String>()
             for (message, idHash, contentHash) in messages {
                 let retired = retiredIDs.contains(idHash)
                 var hold = false
@@ -96,10 +91,7 @@ extension OpenClawWatchMessageJournal {
                     sql: "SELECT content_hash FROM watch_message_legacy_imports WHERE command_id_hash = ?",
                     arguments: [idHash])
                 if let original: String = receipt?["content_hash"] {
-                    if original == contentHash {
-                        if retired { matchingRetirements.insert(idHash) }
-                        continue
-                    }
+                    if original == contentHash { continue }
                     hold = true
                 } else {
                     let saved = try Row.fetchOne(
@@ -108,7 +100,7 @@ extension OpenClawWatchMessageJournal {
                         SELECT gateway_id, submitted_at_ms,
                                CASE WHEN phase = 'needsReview' AND kind IS NULL AND command_json IS NULL
                                     AND receipt_json IS NULL THEN legacy_text END AS review_text,
-                               phase = 'tombstone' AND gateway_id IS NULL AND receipt_json IS NULL
+                               phase = 'tombstone' AND kind IS NULL AND gateway_id IS NULL AND receipt_json IS NULL
                                AND command_json IS NULL AS retired
                         FROM watch_message_journal WHERE command_id = ?
                         """,
@@ -122,15 +114,16 @@ extension OpenClawWatchMessageJournal {
                             submittedAtMs: saved["submitted_at_ms"])
                         originalHash = Self.legacyContentHash(original)
                         hold = originalHash != contentHash
-                    } else if let saved {
-                        if saved["retired"] as Bool {
-                            originalHash = nil
-                            hold = disputed.contains(idHash)
-                        } else {
-                            hold = true
-                        }
-                    } else if retired || receipt != nil {
-                        hold = disputed.contains(idHash)
+                    } else if let saved, !(saved["retired"] as Bool) {
+                        hold = true
+                    } else if saved != nil || retired || receipt != nil {
+                        if saved != nil { originalHash = nil }
+                        hold = try conflictingIDs.contains(idHash) || Bool.fetchOne(
+                            db,
+                            sql: """
+                            SELECT EXISTS(SELECT 1 FROM watch_message_legacy_imports WHERE command_id_hash GLOB ?)
+                            """,
+                            arguments: ["held:\(idHash):*"]) == true
                     } else {
                         if let gatewayID = message.gatewayStableID {
                             hold = try Table("forgotten_gateways")
@@ -148,24 +141,19 @@ extension OpenClawWatchMessageJournal {
                     }
                 }
                 if hold {
-                    disputed.insert(idHash)
                     try Self.saveLegacyText(db, message, heldReceipt: "held:\(idHash):\(contentHash)", nowMs: nowMs)
                 }
             }
-            try Self.protectDisputedOriginals(db, disputed: disputed)
             for (id, idHash) in recentIDs {
                 try db.execute(
                     sql: "INSERT OR IGNORE INTO watch_message_legacy_imports(command_id_hash) VALUES (?)",
                     arguments: [idHash])
                 let firstImport = db.changesCount > 0 || importedIDs.contains(idHash)
-                let matchesOriginal = matchingRetirements.contains(idHash) && !conflictingIDs.contains(idHash)
                 try db.execute(
                     sql: """
-                    DELETE FROM watch_message_journal WHERE phase = 'needsReview'
-                      AND ((command_id = ? AND (kind IS NULL OR (? AND kind GLOB 'legacyReservation:*')))
-                        OR (? AND kind = ?))
+                    DELETE FROM watch_message_journal WHERE command_id = ? AND phase = 'needsReview' AND kind IS NULL
                     """,
-                    arguments: [id, matchesOriginal, matchesOriginal, "legacyOriginal:\(idHash)"])
+                    arguments: [id])
                 guard firstImport || db.changesCount > 0 else { continue }
                 try db.execute(
                     sql: """
@@ -178,46 +166,16 @@ extension OpenClawWatchMessageJournal {
             try db.execute(
                 sql: "INSERT OR IGNORE INTO grdb_migrations(identifier) VALUES (?)",
                 arguments: [Self.legacyImportIdentifier])
+            try db.execute(sql: """
+            DELETE FROM watch_message_journal AS reservation WHERE kind GLOB 'legacyReservation:*'
+            AND NOT EXISTS (SELECT 1 FROM watch_message_journal
+                WHERE command_id = substr(reservation.kind, length('legacyReservation:') + 1))
+            """)
             return try Row.fetchAll(db, sql: """
             SELECT * FROM watch_message_journal
-            WHERE kind = 'legacyRecovery' OR kind GLOB 'legacyRecovery:*' ORDER BY rowid
-            """).map { row in
-                let entry = try Self.decode(row)
-                guard entry.kind == "legacyRecovery", let owner = entry.owner else { return entry }
-                try db.execute(
-                    sql: "UPDATE watch_message_journal SET gateway_id = NULL, kind = ? WHERE command_id = ?",
-                    arguments: [OpenClawWatchMessageEntry.legacyRecoveryKind(owner.gatewayStableID), entry.commandId])
-                return try Self.requireEntry(db, id: entry.commandId)
-            }
+            WHERE kind GLOB 'legacyRecovery:*' ORDER BY rowid
+            """).map(Self.decode)
         }
-    }
-
-    private static func protectDisputedOriginals(_ db: Database, disputed: Set<String>) throws {
-        guard !disputed.isEmpty else { return }
-        let originals = try String.fetchAll(db, sql: """
-        SELECT command_id FROM watch_message_journal WHERE phase = 'needsReview' AND kind IS NULL
-        """)
-        for id in originals {
-            let idHash = Self.legacyIDHash(id)
-            guard disputed.contains(idHash) else { continue }
-            let localID = UUID().uuidString
-            try db.execute(
-                sql: "UPDATE watch_message_journal SET command_id = ?, kind = ? WHERE command_id = ?",
-                arguments: [localID, "legacyOriginal:\(idHash)", id])
-            try db.execute(
-                sql: """
-                INSERT INTO watch_message_journal(
-                    command_id, gateway_id, kind, admitted_at_ms, phase, receipt_destination)
-                SELECT ?, gateway_id, ?, admitted_at_ms, 'needsReview', 'phone' FROM watch_message_journal
-                WHERE command_id = ?
-                """,
-                arguments: [id, "legacyReservation:\(localID)", localID])
-        }
-        try db.execute(sql: """
-        DELETE FROM watch_message_journal AS reservation WHERE kind GLOB 'legacyReservation:*'
-        AND NOT EXISTS (SELECT 1 FROM watch_message_journal
-            WHERE command_id = substr(reservation.kind, length('legacyReservation:') + 1))
-        """)
     }
 
     private static func saveLegacyText(
@@ -230,6 +188,23 @@ extension OpenClawWatchMessageJournal {
                 sql: "INSERT OR IGNORE INTO watch_message_legacy_imports(command_id_hash) VALUES (?)",
                 arguments: [heldReceipt])
             guard db.changesCount > 0 else { return }
+            let originalID = UUID().uuidString
+            try db.execute(
+                sql: """
+                UPDATE watch_message_journal SET command_id = ?, kind = 'legacyOriginal'
+                WHERE command_id = ? AND phase = 'needsReview' AND kind IS NULL
+                """,
+                arguments: [originalID, message.id])
+            if db.changesCount > 0 {
+                try db.execute(
+                    sql: """
+                    INSERT INTO watch_message_journal(
+                        command_id, gateway_id, kind, admitted_at_ms, phase, receipt_destination)
+                    SELECT ?, gateway_id, ?, admitted_at_ms, 'tombstone', 'phone' FROM watch_message_journal
+                    WHERE command_id = ?
+                    """,
+                    arguments: [message.id, "legacyReservation:\(originalID)", originalID])
+            }
             localID = UUID().uuidString
             kind = OpenClawWatchMessageEntry.legacyRecoveryKind(message.gatewayStableID)
         }
@@ -249,7 +224,7 @@ extension OpenClawWatchMessageJournal {
             ])
     }
 
-    static func legacyIDHash(_ id: String) -> String {
+    private static func legacyIDHash(_ id: String) -> String {
         SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
