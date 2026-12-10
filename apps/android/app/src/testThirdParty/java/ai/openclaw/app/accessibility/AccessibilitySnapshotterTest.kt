@@ -7,6 +7,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -129,6 +130,7 @@ class AccessibilitySnapshotterTest {
       packageName = "example.one",
       uiEpoch = 11,
       connectionGeneration = 21,
+      contentDigest = "digest-1",
       values = mapOf("n0" to "first"),
     )
 
@@ -141,12 +143,14 @@ class AccessibilitySnapshotterTest {
       packageName = "example.two",
       uiEpoch = 12,
       connectionGeneration = 22,
+      contentDigest = "digest-2",
       values = emptyMap(),
     )
     assertEquals(listOf("first"), released)
     assertEquals("example.two", store.packageName)
     assertEquals(12L, store.uiEpoch)
     assertEquals(22L, store.connectionGeneration)
+    assertEquals("digest-2", store.contentDigest)
   }
 
   @Test
@@ -246,10 +250,13 @@ class AccessibilitySnapshotterTest {
   fun coordinateGestureIsStaleAfterUiEpochAdvances() =
     runTest {
       val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      var visibleText = "Continue"
       val executor =
         AccessibilityActionExecutor(
           connectionProvider = { testConnection(service) },
-          captureSnapshot = { fakeCapture("epoch-snapshot", "example.package") },
+          captureSnapshot = {
+            visibleCapture("epoch-snapshot", "example.package", listOf(visibleNode(text = visibleText)))
+          },
           foregroundPackageProvider = { "example.package" },
         )
       val observed = executor.observe()
@@ -264,10 +271,115 @@ class AccessibilitySnapshotterTest {
       sendAccessibilityEvent(service, AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED)
       sendAccessibilityEvent(service, AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)
       assertEquals(capturedEpoch + 6, OpenClawAccessibilityService.uiEpoch)
+      visibleText = "Cancel"
       val result = executor.act(observed.id, MobileUiAction.Tap(10, 20))
 
       assertEquals(ActionOutcomeCode.TargetStale, result.code)
       assertEquals("UI changed since observe; re-observe before coordinate actions", result.message)
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
+  fun coordinateGestureStaysValidWhenUiEpochAdvancesWithoutVisibleChange() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      var uiEpoch = 500L
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = { visibleCapture("unchanged-snapshot", "example.package", listOf(visibleNode())) },
+          foregroundPackageProvider = { "example.package" },
+          uiEpochProvider = { uiEpoch },
+        )
+      val observed = executor.observe()
+      uiEpoch += 1
+
+      val result = executor.act(observed.id, MobileUiAction.Tap(10, 20))
+
+      assertNotEquals(ActionOutcomeCode.TargetStale, result.code)
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
+  fun coordinateGestureStaysValidWhenOnlyInvisibleDelegateNodesChange() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      var uiEpoch = 600L
+      var delegateCount = 1
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = {
+            visibleCapture(
+              "delegate-churn-snapshot",
+              "example.package",
+              listOf(
+                visibleNode(),
+                visibleNode(ref = "n1", text = "delegate-$delegateCount", bounds = Rect(0, 0, 0, 0)),
+              ),
+            )
+          },
+          foregroundPackageProvider = { "example.package" },
+          uiEpochProvider = { uiEpoch },
+        )
+      val observed = executor.observe()
+      uiEpoch += 1
+      delegateCount += 1
+
+      val result = executor.act(observed.id, MobileUiAction.Tap(10, 20))
+
+      assertNotEquals(ActionOutcomeCode.TargetStale, result.code)
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
+  fun coordinateGestureIsStaleWhenVisibleContentChanges() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      var uiEpoch = 700L
+      var visibleText = "Continue"
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = { visibleCapture("changed-snapshot", "example.package", listOf(visibleNode(text = visibleText))) },
+          foregroundPackageProvider = { "example.package" },
+          uiEpochProvider = { uiEpoch },
+        )
+      val observed = executor.observe()
+      uiEpoch += 1
+      visibleText = "Cancel"
+
+      val result = executor.act(observed.id, MobileUiAction.Tap(10, 20))
+
+      assertEquals(ActionOutcomeCode.TargetStale, result.code)
+      assertEquals("UI changed since observe; re-observe before coordinate actions", result.message)
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
+  fun coordinateGestureIsStaleWhenVisibleBoundsMove() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      var uiEpoch = 800L
+      var bounds = Rect(0, 0, 100, 100)
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = { visibleCapture("moved-snapshot", "example.package", listOf(visibleNode(bounds = bounds))) },
+          foregroundPackageProvider = { "example.package" },
+          uiEpochProvider = { uiEpoch },
+        )
+      val observed = executor.observe()
+      uiEpoch += 1
+      bounds = Rect(0, 0, 100, 200)
+
+      val result = executor.act(observed.id, MobileUiAction.Tap(10, 20))
+
+      assertEquals(ActionOutcomeCode.TargetStale, result.code)
       executor.close()
       service.onDestroy()
     }
@@ -470,6 +582,44 @@ private fun fakeCapture(
         nodes = emptyList(),
       ),
     nodesByRef = nodesByRef,
+  )
+
+private fun visibleCapture(
+  id: String,
+  packageName: String?,
+  nodes: List<MobileUiNode>,
+): AccessibilitySnapshotCapture =
+  AccessibilitySnapshotCapture(
+    snapshot =
+      MobileUiSnapshot(
+        id = id,
+        capturedAtMs = 0,
+        packageName = packageName,
+        windowTitle = null,
+        nodes = nodes,
+      ),
+    nodesByRef = emptyMap(),
+  )
+
+private fun visibleNode(
+  ref: String = "n0",
+  text: String? = "Continue",
+  bounds: Rect = Rect(0, 0, 100, 100),
+): MobileUiNode =
+  MobileUiNode(
+    ref = ref,
+    parentRef = null,
+    role = "button",
+    text = text,
+    contentDescription = null,
+    viewId = null,
+    boundsInScreen = bounds,
+    clickable = true,
+    editable = false,
+    scrollable = false,
+    enabled = true,
+    focused = false,
+    actions = listOf("activate"),
   )
 
 @Suppress("DEPRECATION")
