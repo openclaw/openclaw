@@ -25,9 +25,7 @@ export function loadProviderModelOrder(): Map<string, string[]> {
 export function saveProviderModelOrder(order: ReadonlyMap<string, string[]>): void {
   try {
     getSafeLocalStorage()?.setItem(MODEL_ORDER_KEY, JSON.stringify(Object.fromEntries(order)));
-  } catch {
-    // Storage restrictions must not prevent reordering the current picker.
-  }
+  } catch {}
 }
 
 export function loadModelProviderOrder(): string[] {

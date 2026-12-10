@@ -231,8 +231,6 @@ export function prepareChatModelPickerPanel(
       const positions = new Map(order.map((ref, index) => [ref, index]));
       const rank = (option: ChatModelPickerOption) => positions.get(option.value) ?? order.length;
       const leadLength = group.lead.length;
-      // Keep the inheritance action pinned and keep the existing disclosure size.
-      // A manual order can promote any model into the initial list.
       const sorted = [...group.lead, ...group.more].toSorted(
         (left, right) =>
           Number(right.isDefault) - Number(left.isDefault) || rank(left) - rank(right),
