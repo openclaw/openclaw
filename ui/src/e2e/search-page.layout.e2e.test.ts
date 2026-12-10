@@ -1,9 +1,13 @@
 import { expect } from "playwright/test";
 import { it } from "vitest";
+import type { WebSearchStatusResult } from "../../../packages/gateway-protocol/src/schema/web-search.ts";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { createNativeEmbedLayoutMethodResponses } from "./native-embed-fixtures.test-support.ts";
+import {
+  createNativeEmbedLayoutMethodResponses,
+  createNativeEmbedWebSearchStatus,
+} from "./native-embed-fixtures.test-support.ts";
 import { installNativeEmbed } from "./native-nav.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Search settings layout" });
@@ -45,9 +49,9 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width, height: phone ? 844 : 900 }, hasTouch: phone },
       async ({ page }) => {
-        const status = createNativeEmbedLayoutMethodResponses()["webSearch.status"];
-        const id = status.route.provider;
         const label = "W".repeat(200);
+        const status = createNativeEmbedWebSearchStatus(label);
+        const id = status.route.provider;
         await installMockGateway(page, {
           methodResponses: {
             "config.get": sourceConfigSnapshot({ tools: { web: { search: { provider: id } } } }),
@@ -55,8 +59,7 @@ suite.define(() => {
               ...status,
               provider: id,
               testProvider: { id, label },
-              providers: status.providers.map((provider) => ({ ...provider, label })),
-            },
+            } satisfies WebSearchStatusResult,
           },
         });
         await page.goto(new URL("settings/search", suite.server.baseUrl).href);
