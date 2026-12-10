@@ -5,7 +5,7 @@ import {
   type SecretInput,
 } from "openclaw/plugin-sdk/provider-auth";
 import {
-  resolveClaudeFable5ModelIdentity,
+  requiresClaudeMandatoryAdaptiveThinking,
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeXhighEffort,
   type ModelApi,
@@ -15,6 +15,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveVendorModelRow } from "openclaw/plugin-sdk/vendor-model-row-runtime";
 
 export const PROVIDER_ID = "microsoft-foundry";
 export const DEFAULT_API = "openai-completions";
@@ -178,11 +179,7 @@ export function requiresFoundryEntraIdClaudeAuth(value?: string | null): boolean
 
 export function requiresFoundryMandatoryAdaptiveClaudeThinking(value?: string | null): boolean {
   const normalized = normalizeOptionalLowercaseString(value);
-  return normalized
-    ? resolveClaudeFable5ModelIdentity({ id: normalized }) !== undefined ||
-        normalized === "claude-mythos-preview" ||
-        normalized.startsWith("claude-mythos-")
-    : false;
+  return normalized ? requiresClaudeMandatoryAdaptiveThinking({ id: normalized }) : false;
 }
 
 function supportsFoundryManualClaudeThinking(value?: string | null): boolean {
@@ -197,11 +194,6 @@ function resolveFoundryOpenAIModelTokenLimits(
 ): { contextWindow: number; maxTokens: number } | undefined {
   if (!normalized) {
     return undefined;
-  }
-  // Foundry publishes provider-native capacities. Keep exact families here so
-  // older GPT and continuously updated chat models retain their separate caps.
-  if (/^gpt-5\.(?:4(?:-pro)?|5|6(?:-(?:sol|terra|luna))?)$/u.test(normalized)) {
-    return { contextWindow: 1_050_000, maxTokens: 128_000 };
   }
   if (
     /^(?:gpt-5(?:-(?:mini|nano|codex|pro))?|gpt-5\.(?:1(?:-codex(?:-(?:mini|max))?)?|2(?:-codex)?|3-codex|4-(?:mini|nano)))$/u.test(
@@ -287,7 +279,7 @@ function buildFoundryThinkingLevelMap(efforts: string[]): Record<string, string 
     medium: supported.has("medium") ? "medium" : null,
     high: supported.has("high") ? "high" : null,
     xhigh: supported.has("xhigh") ? "xhigh" : null,
-    max: null,
+    max: supported.has("max") ? "max" : null,
   };
 }
 
@@ -367,7 +359,9 @@ export function resolveFoundryModelCapabilities(
   const modelName = resolveConfiguredModelNameHint(modelId, modelNameHint) ?? modelId;
   const api = resolveFoundryApi(modelId, modelName, configuredApi);
   const normalizedInput = normalizeModelInput(existingInput);
-  const supportedReasoningEfforts = resolveFoundryReasoningEfforts(modelName);
+  const vendorRow = resolveVendorModelRow({ provider: PROVIDER_ID, modelId: modelName });
+  const supportedReasoningEfforts =
+    vendorRow?.compat?.supportedReasoningEfforts ?? resolveFoundryReasoningEfforts(modelName);
   const supportsReasoningEffort = supportedReasoningEfforts !== undefined;
   const isAnthropic = api === ANTHROPIC_MESSAGES_API || isAnthropicFoundryDeployment(modelName);
   const supportsClaudeThinking =
@@ -377,11 +371,12 @@ export function resolveFoundryModelCapabilities(
       requiresFoundryMandatoryAdaptiveClaudeThinking(modelName));
   const supportsClaudeXhighThinking =
     isAnthropic && supportsClaudeNativeXhighEffort({ id: modelName });
-  const tokenLimits = resolveFoundryModelTokenLimits(modelName);
+  const tokenLimits = vendorRow ?? resolveFoundryModelTokenLimits(modelName);
   return {
     modelName,
     api,
     reasoning:
+      vendorRow?.reasoning === true ||
       supportsClaudeThinking ||
       supportsReasoningEffort ||
       supportsFoundryReasoningContent(modelName),
@@ -405,9 +400,10 @@ export function resolveFoundryModelCapabilities(
               ? { supportsReasoningEffort }
               : {}),
             ...(supportedReasoningEfforts ? { supportedReasoningEfforts } : {}),
-            maxTokensField: requiresFoundryMaxCompletionTokens(modelName)
-              ? "max_completion_tokens"
-              : "max_tokens",
+            maxTokensField:
+              supportsReasoningEffort || requiresFoundryMaxCompletionTokens(modelName)
+                ? "max_completion_tokens"
+                : "max_tokens",
           },
   };
 }
