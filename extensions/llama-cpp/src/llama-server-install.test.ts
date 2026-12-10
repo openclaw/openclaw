@@ -1235,6 +1235,6 @@ describe("CUDA runtime selection", () => {
         kind: "cuda",
         devices: [{ driverVersion: "580.1" }],
       }),
-    ).toThrow(/No verified CUDA/u);
+    ).toThrow(/can't use your NVIDIA graphics card/u);
   });
 });

@@ -236,7 +236,7 @@ export function selectLlamaServerAsset(
   if (backend === "cuda" && acceleration?.kind === "cuda") {
     if (platform !== "win32" || arch !== "x64") {
       throw new Error(
-        `No verified CUDA llama-server ${LLAMA_SERVER_RELEASE} build is available for ${platform}/${arch}. Choose CPU setup or configure a CUDA-enabled server yourself: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
+        `Setup can't use your NVIDIA graphics card on this computer, so models will run on the CPU, which is slower. To use the graphics card, set up your own llama.cpp server. Learn more: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
       );
     }
     // The upstream build uses CUDA 12.4 Update 1 with PTX. Require its full driver
@@ -252,7 +252,7 @@ export function selectLlamaServerAsset(
       });
     if (!compatible) {
       throw new Error(
-        "The verified CUDA 12.4 build requires NVIDIA driver 551.78 or newer and compute capability 5.0 or newer. Update the NVIDIA driver, configure a compatible llama-server manually, or explicitly choose CPU setup.",
+        "Your NVIDIA graphics card or its driver is too old for setup to use, so models will run on the CPU, which is slower. To use the graphics card, update to NVIDIA driver 551.78 or newer, then run setup again.",
       );
     }
   }

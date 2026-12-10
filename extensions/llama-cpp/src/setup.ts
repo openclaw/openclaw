@@ -324,7 +324,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     }
     // CUDA cannot silently fall back: the download confirmation names the CPU runtime.
     asset = selectLlamaServerAsset(hardware.platform, hardware.arch, { kind: "cpu" });
-    runtimeNote = `${error instanceof Error ? error.message : String(error)} This recommendation uses CPU execution.`;
+    runtimeNote = error instanceof Error ? error.message : String(error);
   }
   const candidates = await configuredCandidates(ctx.config);
   async function resolveSetupPlan(): Promise<LlamaCppSetupPlan | undefined> {
