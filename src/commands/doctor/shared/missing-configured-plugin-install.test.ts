@@ -949,9 +949,10 @@ describe("repairMissingConfiguredPluginInstalls", () => {
         expect.objectContaining({ pluginIds: ["discord"] }),
       );
       // Outside Nix mode, the candidate loop also replaces the unrepaired recorded payload.
-      expect(installNpm.mock.calls.map(([request]) => request.expectedPluginId).toSorted()).toEqual(
-        nixMode ? [] : ["discord", "matrix"],
+      expect(installNpm.mock.calls.map(([request]) => request.expectedPluginId)).toEqual(
+        nixMode ? [] : expect.arrayContaining(["discord", "matrix"]),
       );
+      expect(installNpm).toHaveBeenCalledTimes(nixMode ? 0 : 2);
     },
   );
 
