@@ -1345,13 +1345,17 @@ export async function prepareSlackMessage(params: {
         commandSource,
         commandInvocationText: textForCommandDetection.trim(),
         mentionStripPatterns,
-        threadHistoryForReusedSession:
-          threadHistoryBodyForReusedSession === undefined
-            ? undefined
-            : { sessionKey, body: threadHistoryBodyForReusedSession },
       },
     },
     extra: {
+      ...(threadHistoryBodyForReusedSession === undefined
+        ? {}
+        : {
+            ThreadHistoryBodyForReusedSession: {
+              sessionKey,
+              body: threadHistoryBodyForReusedSession,
+            },
+          }),
       GroupThread: groupThread,
       GroupSubject: groupSessionSubject,
       ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,

@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { clearAutoFallbackPrimaryProbeSelection } from "../../agents/agent-scope.js";
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
@@ -199,12 +198,11 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
   }
   const threadStarterBody = normalizeOptionalString(ctx.ThreadStarterBody);
-  const reusedThreadHistory = ctx.ChannelContext?.chat?.threadHistoryForReusedSession;
+  const reusedThreadHistory = ctx.ThreadHistoryBodyForReusedSession;
   const useTranscriptFilteredHistory =
     !isNewSession &&
-    isRecord(reusedThreadHistory) &&
-    reusedThreadHistory.sessionKey === sessionKey &&
-    typeof reusedThreadHistory.body === "string";
+    reusedThreadHistory !== undefined &&
+    reusedThreadHistory.sessionKey === sessionKey;
   const threadHistoryBody = normalizeOptionalString(
     useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
   );

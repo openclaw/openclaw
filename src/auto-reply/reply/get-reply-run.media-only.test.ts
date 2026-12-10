@@ -95,6 +95,7 @@ import {
 } from "./inbound-meta.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
+import { resolveFollowupAuthorizationKey } from "./queue/delivery-context.js";
 import { getExistingFollowupQueue, clearFollowupQueue } from "./queue/state.js";
 import { resolveFollowupAbortSignal, type FollowupRun } from "./queue/types.js";
 import { bindReplySourceInput } from "./reply-source-binding.js";
@@ -1073,8 +1074,12 @@ describe("runPreparedReply media-only handling", () => {
       for (const context of [params.ctx, params.sessionCtx]) {
         context.ThreadHistoryBody = "prior reply and unseen reply";
         context.ThreadStarterBody = "out-of-window root";
+        context.ThreadHistoryBodyForReusedSession = {
+          sessionKey: params.sessionKey,
+          body: reduced,
+        };
         context.ChannelContext = {
-          chat: { threadHistoryForReusedSession: { sessionKey: params.sessionKey, body: reduced } },
+          chat: { commandInvocationText: "continue" },
         };
       }
       await expect(runPreparedReply(params)).resolves.toEqual({ text: "ok" });
@@ -1087,6 +1092,11 @@ describe("runPreparedReply media-only handling", () => {
       );
       expect(followupRun.currentInboundContext?.text ?? "").not.toContain("out-of-window root");
       expect(followupRun.transcriptPrompt).not.toContain("prior reply");
+      expect(followupRun.run.channelContext).toEqual(params.ctx.ChannelContext);
+      const authorizationKey = resolveFollowupAuthorizationKey(followupRun);
+      expect(authorizationKey).toContain("continue");
+      expect(authorizationKey).not.toContain("unseen reply");
+      expect(authorizationKey).not.toContain("prior reply");
     },
   );
 

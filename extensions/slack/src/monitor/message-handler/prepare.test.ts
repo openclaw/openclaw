@@ -1335,6 +1335,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     { mpim: true, history: "unseen", threadNumber: 400 },
     { mpim: false, history: "answered-window", threadNumber: 660 },
     { mpim: false, history: "no-usable-history", threadNumber: 670 },
+    { mpim: false, history: "unchanged-window", threadNumber: 680 },
   ])(
     "prepares $history context before session reuse is decided (MPIM: $mpim)",
     async ({ mpim, history: historyKind, threadNumber }) => {
@@ -1365,7 +1366,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       );
       const rootText = mpim ? "starter from mpim" : "starter topic";
       const followUpText = mpim ? "mpim follow-up" : "user follow-up";
-      if (!mpim) {
+      if (!mpim && historyKind !== "unchanged-window") {
         const target = {
           agentId: "main",
           sessionId: "existing-dm-session",
@@ -1403,7 +1404,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             ...(historyKind === "no-usable-history"
               ? [{ text: "assistant status", bot_id: "B1", ts: `${threadNumber}.800` }]
               : [{ text: followUpText, user: sender, ts: `${threadNumber}.800` }]),
-            historyKind === "unseen"
+            historyKind === "unseen" || historyKind === "unchanged-window"
               ? { text: "unseen discussion", user: sender, ts: `${threadNumber}.900` }
               : { text: "assistant answer", bot_id: "B1", ts: `${threadNumber}.900` },
             { text: "current message", user: mpim ? "U4" : "U1", ts: `${threadNumber + 1}.000` },
@@ -1430,7 +1431,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         name: mpim ? (id === "U4" ? "Evan" : "Owner") : "Alice",
       });
       const account = createThreadAccount();
-      if (historyKind !== "unseen") {
+      if (historyKind === "answered-window" || historyKind === "no-usable-history") {
         account.config.thread = { ...account.config.thread, initialHistoryLimit: 2 };
       }
       const prepared = await prepareInbound(
@@ -1449,7 +1450,8 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       const payload = prepared.ctxPayload;
       expect(payload.ThreadStarterBody).toBe(mpim ? "starter from mpim" : undefined);
       const history = payload.ThreadHistoryBody;
-      const reused = payload.ChannelContext?.chat?.threadHistoryForReusedSession;
+      const reused = payload.ThreadHistoryBodyForReusedSession;
+      expect(payload.ChannelContext?.chat).not.toHaveProperty("threadHistoryForReusedSession");
       expect(history).not.toContain("current message");
       if (historyKind === "answered-window") {
         expect(history).toContain(followUpText);
@@ -1457,7 +1459,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         expect(reused).toEqual({ sessionKey: "agent:main:main", body: "" });
       } else {
         expect(history).toContain(rootText);
-        if (historyKind === "unseen") {
+        if (historyKind === "unseen" || historyKind === "unchanged-window") {
           expect(history).toContain(followUpText);
           expect(history).toContain("unseen discussion");
         }
@@ -1471,12 +1473,12 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         expect(payload.MessageThreadId).toBeUndefined();
         expect(history).not.toContain("assistant reply");
         if (historyKind === "unseen") {
-          assert(reused && typeof reused === "object" && "body" in reused);
+          assert(reused);
           expect(reused.body).toContain(rootText);
           expect(reused.body).toContain("unseen discussion");
           expect(reused.body).not.toContain(followUpText);
-        } else if (historyKind === "no-usable-history") {
-          expect(reused).toBeUndefined();
+        } else if (historyKind === "no-usable-history" || historyKind === "unchanged-window") {
+          expect(payload).not.toHaveProperty("ThreadHistoryBodyForReusedSession");
         }
       }
       expect(replies).toHaveBeenCalledTimes(2);

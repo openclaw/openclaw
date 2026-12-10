@@ -421,7 +421,7 @@ export async function resolveSlackThreadContextData(params: {
       }
       if (historyParts.length > 0) {
         threadHistoryBody = historyParts.join("\n\n");
-        if (remainingMessageIds) {
+        if (remainingMessageIds && reusedHistoryParts.length < historyParts.length) {
           threadHistoryBodyForReusedSession = reusedHistoryParts.join("\n\n");
         }
       }
