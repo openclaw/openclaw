@@ -100,8 +100,8 @@ export async function buildWelcomePluginRecommendations(params: {
           entry.publisher?.id !== "openclaw" ||
           entry.publisher.trust !== "official" ||
           // A feed without categories cannot say what is a channel, so it offers no cards.
-          !entry.category ||
-          !welcomeCategories.has(entry.category)
+          !Array.isArray(entry.categories) ||
+          !entry.categories.some((category) => welcomeCategories.has(category))
         ) {
           return [];
         }
@@ -128,7 +128,8 @@ export async function buildWelcomePluginRecommendations(params: {
             packageName,
             name: title,
             description: entry.description,
-            popularity: typeof entry.downloads === "number" ? entry.downloads : 0,
+            // Published counts are non-negative; an unknown count ranks below a measured zero.
+            popularity: entry.downloads ?? -1,
           },
         ];
       })

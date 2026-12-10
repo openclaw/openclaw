@@ -32,7 +32,7 @@ const plugin = (
   ...installableEntry(`@openclaw/${title.toLowerCase().replaceAll(" ", "-")}`),
   publisher: { id: "openclaw", trust: "official" },
   title,
-  ...(category ? { category } : {}),
+  ...(category ? { categories: [category] } : {}),
   ...(downloads === undefined ? {} : { downloads }),
   ...overrides,
 });
@@ -174,9 +174,19 @@ it("shows the three most downloaded matches, with ties in title order", async ()
   apps("Calendly", "Dropbox", "Todoist", "Granola", "Gmail");
   expect(await names()).toEqual(["Granola", "Dropbox", "Todoist"]);
 });
+it("uses the published category array and ranks measured zero ahead of unknown downloads", async () => {
+  catalog([
+    plugin("Agenda", "scheduling"),
+    plugin("Notes", undefined, 0, { categories: ["other", "productivity"] }),
+    plugin("Inbox", undefined, 99, { categories: [] }),
+  ]);
+  apps("Agenda", "Notes", "Inbox");
+  expect(await names()).toEqual(["Notes", "Agenda"]);
+});
+
 it("offers no cards from a feed without categories", async () => {
   apps(...workApps);
-  catalog(feed.map(({ category: _category, ...entry }) => entry));
+  catalog(feed.map(({ categories: _categories, ...entry }) => entry));
   expect(await names()).toEqual([]);
 });
 it("excludes unavailable, ambiguous, non-plugin and third-party candidates", async () => {
