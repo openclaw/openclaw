@@ -277,11 +277,13 @@ identity when available. Retiring earlier history therefore preserves the IDs of
 retained failed-turn markers. Error diagnostics remain transcript metadata and do
 not enter the provider request.
 
-OpenAI requests use the session ID and the authoritative transcript's reset and
-compaction boundary count as their cache key unless the caller supplies an
-explicit key. Operator, WebChat, private subagent completion, requester-settle,
-and recovery turns share this session-boundary identity. The current client and
-reply delivery route do not select a different cache key.
+OpenAI requests use one cache key per agent, provider, API, base URL, model and
+auth profile unless the caller supplies an explicit key. A new session of the
+same agent on the same route and credential therefore reads the system prompt and
+tools the previous session already cached; the session, host and history
+differences all follow that shared prefix. Operator, WebChat, private subagent
+completion, requester-settle, and recovery turns share this identity. The current
+client and reply delivery route do not select a different cache key.
 
 ## Warm compaction requests
 
@@ -589,7 +591,7 @@ cache billing are described in [Model Studio context caching](https://www.alibab
 - `cacheRetention: "long"` requests `prompt_cache_options: { ttl: "30m" }` for GPT-5.6 and later on both APIs. Earlier native models receive `prompt_cache_retention: "24h"` only for OpenAI's documented extended-retention models: GPT-5.5 / GPT-5.5 Pro, GPT-5.4, GPT-5.2, GPT-5.1 / Codex / Codex Max / Codex Mini / Chat Latest, GPT-5 / Codex, and GPT-4.1 (including dated snapshots). Other earlier native models receive no lifetime field. See [OpenAI cache lifetime](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime).
 - Lifetime fields require both cache-key support and `compat.supportsLongCacheRetention` (true by default; Together AI and Cloudflare profiles disable it). Opted-in proxies use the same GPT-5.6+ TTL mapping and otherwise receive `"24h"`; disable long-retention support if the proxy rejects lifetime fields.
 - `cacheRetention: "short"` sends the key without lifetime fields, leaving the provider's default lifetime in effect. `cacheRetention: "none"` suppresses the key and both lifetime fields; it does not disable OpenAI's automatic prompt caching.
-- Native ChatGPT-backed Responses routes keep the session cache key, honor `none`, and omit both OpenAI lifetime fields.
+- Native ChatGPT-backed Responses routes send the same agent-scoped cache key, honor `none`, and omit both OpenAI lifetime fields.
 - The Codex runtime signed in with ChatGPT: ChatGPT routes its cache by the `session-id` header, which Codex sets to its per-thread id, so each new thread starts cold. When a run has its own cache key (isolated automations, session forks), OpenClaw sends a session id derived from that key, the agent and the ChatGPT account instead, from the thread's first connection on, so the next run of the same automation reuses the earlier run's prefix; other runs keep Codex's per-thread id, and different agents or accounts never share one.
 - Azure OpenAI Responses sends the cache key by default and honors `none`; set `compat.supportsPromptCacheKey: false` on deployments that reject `prompt_cache_key`.
 - Cache hits surface via `usage.prompt_tokens_details.cached_tokens` (Chat Completions) or `input_tokens_details.cached_tokens` (Responses API), mapped to `cacheRead`.
@@ -752,8 +754,9 @@ Key design choices:
 
 If you see unexpected `cacheWrite` spikes after a config or workspace change, check whether the change lands above or below the cache boundary. Moving volatile content below the boundary (or stabilizing it) usually resolves the issue.
 
-Chat Completions routes without an explicit message-cache breakpoint move the
-bounded Runtime facts line to the first emitted user message. This keeps session
+Native OpenAI Responses routes, and Chat Completions routes without an explicit
+message-cache breakpoint, move the bounded Runtime facts line to the first
+emitted user message. This keeps session
 identifiers behind the system-and-tools prefix on compatible local servers.
 The line stays on that first message during follow-ups. Behavioral instructions,
 including hook additions, permission notices, and Git coauthor guidance, retain
@@ -865,6 +868,13 @@ Observed on 2026-09-16 with `openai/gpt-5.6-luna` through the ChatGPT-backed Res
 - Consecutive request bodies were byte-identical up to the newly appended items, including replayed runtime-context carriers, ruling out history rewriting in those captures without establishing why every token was not reused.
 - Changing the host timezone mid-session (which rewrites the `## Temporal Context` lines inside `instructions`) dropped one turn from `32256` to `22016` cached tokens on a `32974`-token prompt; the following turn was back at `32256`.
 - A new session sometimes reused the shared instructions-and-tools prefix on its first request and sometimes started cold, with or without a shared `prompt_cache_key`; routing looked session-sticky rather than key-driven, which matches OpenAI's note that the key is not needed to optimize caching on GPT-5.6 and later.
+
+Observed on 2026-12-10 with `openai/gpt-6.2-sol` on the API-key Responses route, replaying an 11.7k-token first request across three new sessions:
+
+- A per-session `prompt_cache_key` gave the second and third sessions 0 cached tokens, even with byte-identical instructions and tools.
+- A shared key with a per-host Runtime line in the instructions also gave 0.
+- A shared key with the Runtime line inside the first user message gave 11.5k cached tokens. The same line as a separate developer item before the user message, or appended to the runtime-context carrier, still gave 0.
+- Sixteen concurrent sessions on one shared key kept 98% of turn-3 input cached, the same as sixteen separate keys.
 
 ## `diagnostics.cacheTrace` config
 

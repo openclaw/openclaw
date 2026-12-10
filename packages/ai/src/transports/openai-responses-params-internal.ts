@@ -1,5 +1,6 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
+import type { ResponseInput } from "openai/resources/responses/responses.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { resolveOpenAIPromptCacheParams } from "../providers/openai-prompt-cache.js";
 import {
@@ -23,9 +24,11 @@ import {
   OPENAI_CODEX_RESPONSES_DEFAULT_INSTRUCTIONS,
   OPENAI_CODEX_RESPONSES_EMPTY_INPUT_TEXT,
   OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+  RESPONSES_SYSTEM_PROMPT,
   type OpenAIResponsesOptions,
   type OpenAIResponsesRequestParams,
 } from "./openai-responses-contracts.js";
+import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
   applyOpenAIResponsesPayloadPolicy,
@@ -84,6 +87,37 @@ function buildOpenAIResponsesInstructionsText(context: Context): string | undefi
   return prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt).instructions;
 }
 
+function relocateResponsesRuntimeFacts(
+  model: Model,
+  context: Context,
+  messages: ResponseInput,
+): string | undefined {
+  const relocation =
+    context.systemPrompt && supportsNativeOpenAIResponsesEndpoint(model)
+      ? prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt).relocation
+      : undefined;
+  const userIndex = messages.findIndex(
+    (item) => "role" in item && item.role === "user" && "content" in item,
+  );
+  const user = messages[userIndex];
+  if (!relocation || !user || !("content" in user) || !Array.isArray(user.content)) {
+    return undefined;
+  }
+  messages[userIndex] = {
+    ...user,
+    content: [...user.content, { type: "input_text", text: relocation.relocatable }],
+  } as ResponseInput[number];
+  const promptIndex = messages.findIndex((item) => RESPONSES_SYSTEM_PROMPT in item);
+  const prompt = messages[promptIndex];
+  if (prompt) {
+    messages[promptIndex] = {
+      ...prompt,
+      content: [{ type: "input_text", text: relocation.remainingPrompt }],
+    } as ResponseInput[number];
+  }
+  return relocation.remainingPrompt;
+}
+
 export function buildOpenAIResponsesParams(
   model: Model,
   context: Context,
@@ -138,8 +172,9 @@ export function buildOpenAIResponsesParams(
     : undefined;
   // Routes that support and cache instructions carry the system prompt there.
   // Other routes embed it in input, where a changed prompt ends continuation.
+  const relocatedInstructions = relocateResponsesRuntimeFacts(model, context, messages);
   let instructions = payloadPolicy.usesInstructionsField
-    ? buildOpenAIResponsesInstructionsText(context)
+    ? (relocatedInstructions ?? buildOpenAIResponsesInstructionsText(context))
     : undefined;
   if (payloadPolicy.usesInstructionsField && (!instructions || instructions.trim().length === 0)) {
     instructions = usesNativeOpenAICodexResponsesBackend(model)
