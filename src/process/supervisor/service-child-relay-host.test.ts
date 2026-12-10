@@ -1209,6 +1209,7 @@ it.each(["explicit-release", "unsolicited-release", "uncertified-close"] as cons
   "preserves retained native custody through %s",
   async (mode) => {
     const stub = mockWritableRelay("linux");
+    stub.child.unref = vi.fn();
     const writes = vi.spyOn(stub.control, "write");
     const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
     const { emit } = relayPeer(stub);
