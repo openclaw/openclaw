@@ -220,38 +220,18 @@ export function scheduleFilteredSidebarSessions(
 
 export function refreshSidebarSessionList(
   owner: SidebarSessionListOwner,
-  {
-    agentId,
-    append = false,
-    affectedAgentId,
-  }: {
-    agentId?: string | null;
-    append?: boolean;
-    affectedAgentId?: string;
-  },
+  { affectedAgentId }: { affectedAgentId?: string },
 ): Promise<void> {
-  const result = owner.sessionsResult;
-  const query = owner.sessionListQuery(agentId ?? owner.expandedAgentId());
-  // An omitted cursor falls back to accumulated rows; an explicit null is terminal.
-  const offset = result?.nextOffset === undefined ? result?.sessions.length : result.nextOffset;
+  const query = owner.sessionListQuery(owner.expandedAgentId());
   if (
     !owner.context?.sessions ||
     (affectedAgentId !== undefined &&
       query.agentId !== undefined &&
-      normalizeAgentId(affectedAgentId) !== normalizeAgentId(query.agentId)) ||
-    (append &&
-      (owner.sessionsLoading ||
-        !result?.hasMore ||
-        typeof offset !== "number" ||
-        query.agentId !== owner.sessionListQuery(owner.expandedAgentId()).agentId))
+      normalizeAgentId(affectedAgentId) !== normalizeAgentId(query.agentId))
   ) {
     return Promise.resolve();
   }
-  return owner.context.sessions.refreshList({
-    ...query,
-    ...(append && typeof offset === "number" ? { offset, append: true } : {}),
-    force: true,
-  });
+  return owner.context.sessions.refreshList({ ...query, force: true });
 }
 
 type SessionGatewayEventOwner = {

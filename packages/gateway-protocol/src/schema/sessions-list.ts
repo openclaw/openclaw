@@ -42,6 +42,7 @@ export const SessionsListParamsSchema = closedObject({
   includeUnknown: Type.Optional(Type.Boolean()),
   /** Exclude subagent sessions before facets and pagination. */
   excludeSubagents: Type.Optional(Type.Boolean()),
+  excludeSubagentKeys: Type.Optional(Type.Boolean()),
   /** Exclude automation roots as well as individual cron runs. */
   excludeCron: Type.Optional(Type.Boolean()),
   /** Exclude machine-created probe/system sessions using recorded provenance. */

@@ -31,6 +31,25 @@ function resultFor(agentId: string, ts: number) {
   return sessionsResult([{ key: `agent:${agentId}:main`, kind: "direct", updatedAt: ts }], ts);
 }
 describe("session roster refresh", () => {
+  it("uses the server cursor after an empty managed page", async () => {
+    const older = { key: "agent:main:older", kind: "direct" as const };
+    const request = vi.fn(async (_method: string, raw: unknown) => {
+      const offset = (raw as { offset?: number }).offset;
+      return offset === 200
+        ? { ...sessionsResult([older]), hasMore: false, nextOffset: null }
+        : { ...sessionsResult([]), hasMore: true, nextOffset: 200 };
+    });
+    const client = createTestGatewayClient(request);
+    const { sessions, watch, listRows } = rosterFixture(client.request.bind(client));
+    const query = { agentId: "main", archivedFilter: "all" as const };
+    watch(query);
+    await sessions.refreshList({ ...query, append: true });
+    expect(listRows(query)).toEqual([]);
+    await sessions.refreshList({ ...query, append: true });
+    expect(listRows(query)).toEqual([older]);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("shares the initial child list across sidebar and chat observers", async () => {
     const initial = createDeferred<SessionsListResult>();
     const result = sessionsResult([{ key: "agent:main:child", kind: "direct" }]);

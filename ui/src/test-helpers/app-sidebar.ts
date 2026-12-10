@@ -169,6 +169,7 @@ function usesPrimarySessionList(scope: SessionListOptions = {}) {
     (!scope.archivedFilter || scope.archivedFilter === "active") &&
     !scope.spawnedBy &&
     !scope.excludeSubagents &&
+    !scope.excludeSubagentKeys &&
     scope.source !== "dashboard" &&
     !scope.ownerId &&
     !scope.involvingMe

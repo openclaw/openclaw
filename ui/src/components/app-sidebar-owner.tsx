@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, lazy, Match, onSettled, Show, Switch } from "solid-js";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
-import { isSubagentSessionRow } from "../../../src/shared/session-list-visibility.ts";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
@@ -394,24 +393,27 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
 
   loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void> {
     const projection = this.sessionProjection;
-    if (!section) {
-      return projection.groupWindow?.pending ?? this.readSidebarPages();
-    }
-    if (projection.groupWindow?.pending && projection.groupWindow.readers.has(section.id)) {
+    if (
+      projection.groupWindow?.pending &&
+      (!section || projection.groupWindow.readers.has(section.id))
+    ) {
       return projection.groupWindow.pending;
     }
     if (
-      this.revealHeldPage(section) ||
-      (this.sessionData.sessionsLoading && !projection.groupWindow?.pending)
+      section &&
+      (this.revealHeldPage(section) ||
+        (this.sessionData.sessionsLoading && !projection.groupWindow?.pending))
     ) {
       return Promise.resolve();
     }
     projection.groupWindow ??= { readers: new Set() };
     const window = projection.groupWindow;
-    window.readers.add(section.id);
+    if (section) {
+      window.readers.add(section.id);
+    }
     // Primary and filtered rosters both publish through this scan; a joining group
     // never submits a second append (including one at the same offset).
-    window.pending ??= this.readSidebarPages(window).finally(() => {
+    window.pending ??= this.readSidebarPages(section ? window : undefined).finally(() => {
       window.readers.clear();
       window.pending = undefined;
       projection.revision++;
@@ -446,8 +448,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     }
     const query = () => JSON.stringify(this.sessionData.sessionListQuery(this.expandedAgentId()));
     const initialQuery = query();
-    const canSkipWorkers = () =>
-      this.sessionData.sessionsResult?.sessions.some((row) => isSubagentSessionRow(row.key, row));
     const mode = this.sidebarAgentsMode;
     const grouping = this.effectiveSessionsGrouping();
     const readRows = () => this.selectedAgentSessionRows(this.getSessionNavigationState());
@@ -473,20 +473,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       if (window && !requested) {
         return;
       }
-      const continuation =
-        this.sessionData.sidebarContinuationSnapshot !== undefined ||
-        (window !== undefined && canSkipWorkers());
-      const previousSnapshot = continuation
-        ? this.sessionData.sidebarContinuationSnapshot
-        : undefined;
-      const previous = continuation ? previousSnapshot?.result : this.sessionData.sessionsResult;
-      const previousPage = previousSnapshot?.pagination ?? previous;
-      const offset = previousPage?.nextOffset ?? previous?.sessions.length;
-      if (continuation) {
-        await this.sessionData.loadMoreSidebarGroup();
-      } else {
-        await this.sessionData.loadMoreSidebarSessions();
-      }
+      const more = await this.sessionData.loadMoreSidebarSessions();
       if (
         this.context.sessions !== sessions ||
         this.sidebarAgentsMode !== mode ||
@@ -497,20 +484,13 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       ) {
         return;
       }
-      const snapshot = continuation ? this.sessionData.sidebarContinuationSnapshot : undefined;
-      const result = continuation ? snapshot?.result : this.sessionData.sessionsResult;
-      const page = snapshot?.pagination ?? result;
-      const more =
-        page?.hasMore &&
-        page.nextOffset !== null &&
-        (page.nextOffset ?? result?.sessions.length) !== offset;
       if (window) {
         for (const group of groups()) {
           if (window.readers.has(group.id) && this.revealHeldPage(group)) {
             window.readers.delete(group.id);
           }
         }
-        if (!more || snapshot?.error || !window.readers.size) {
+        if (!more || !window.readers.size) {
           return;
         }
       } else if (!more || readRows().some((row) => !previousKeys?.has(row.key))) {
@@ -573,7 +553,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
           }
           sections={groups().sections}
           nativeSessionsHaveMore={groups().needsListButton === true}
-          nativeSessionsLoading={host().sessionData.sessionsLoading}
+          nativeSessionsLoading={
+            host().sessionData.sessionsLoading ||
+            Boolean(host().sessionProjection.groupWindow?.pending)
+          }
           catalogRenderer={Catalog}
           catalogs={{
             catalogs: catalogs(),

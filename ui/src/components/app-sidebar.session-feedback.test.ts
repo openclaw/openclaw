@@ -13,7 +13,7 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
-import { prepareSessionRefreshOptions } from "../lib/sessions/session-list-query.ts";
+import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
 import {
   openContextMenu,
   sessionMenu,
@@ -334,11 +334,12 @@ describe("sidebar session feedback", () => {
     expect(button().disabled).toBe(true);
     expect(button().getAttribute("aria-busy")).toBe("true");
     button().click();
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    const repeated = sidebar.sessionData.loadMoreSidebarSessions();
     expect(harness.list).toHaveBeenCalledTimes(1);
     expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
     expect(button().textContent).toContain("Loading");
     pending.reject(new Error("Fixture page failed"));
+    await repeated;
     await vi.waitFor(() => expect(button().disabled).toBe(false));
     expect(button().textContent).toContain("Show more");
     expect(button().getAttribute("aria-busy")).toBe("false");
@@ -526,17 +527,8 @@ describe("sidebar session feedback", () => {
     },
   );
 
-  async function pagedSidebar(
-    rows: GatewaySessionRow[],
-    involvingMe = false,
-    hidden?: "first" | "all",
-  ) {
-    const transport = {
-      rows,
-      pause: undefined as Promise<void> | undefined,
-      reads: [] as Array<{ count: number; offset: number; excludeSubagents: boolean }>,
-      sampledAt: 2000,
-    };
+  async function pagedSidebar(rows: GatewaySessionRow[]) {
+    const reads: number[] = [];
     const request = createGatewayRequestMock(async (method, raw) => {
       const options = asOptionalRecord(raw) ?? {};
       if (method === "sessions.subscribe") {
@@ -546,260 +538,126 @@ describe("sidebar session feedback", () => {
         return { names: [], groups: [], sectionOrder: [] };
       }
       if (method === "sessions.describe") {
-        return { session: transport.rows.find((row) => row.key === options.key) ?? null };
+        return { session: rows.find((row) => row.key === options.key) ?? null };
       }
       if (method !== "sessions.list") {
         throw new Error(`Unexpected sidebar request: ${method}`);
       }
-      await transport.pause;
-      const matching = transport.rows
+      const matching = rows
         .filter(
           (row) =>
             (!options.spawnedBy || row.spawnedBy === options.spawnedBy) &&
-            (!options.excludeSubagents || !isSubagentSessionRow(row.key, row)),
+            (!options.excludeSubagents || !isSubagentSessionRow(row.key, row)) &&
+            (!options.excludeSubagentKeys || !isSubagentSessionKey(row.key)),
         )
         .toSorted((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0));
       const offset = typeof options.offset === "number" ? options.offset : 0;
       const limit = typeof options.limit === "number" ? options.limit : 200;
-      const snapshotAt = ++transport.sampledAt;
-      const page = matching
-        .slice(offset, offset + limit)
-        .map((row) => Object.assign({}, row, { snapshotAt }));
+      const page = matching.slice(offset, offset + limit);
       const next = offset + page.length;
       if (!options.spawnedBy) {
-        transport.reads.push({
-          count: page.length,
-          offset,
-          excludeSubagents: options.excludeSubagents === true,
-        });
+        reads.push(page.length);
       }
       return {
-        ...sessionsResult(page, snapshotAt),
+        ...sessionsResult(page, 2000),
         owners,
         hasMore: next < matching.length,
         nextOffset: next < matching.length ? next : null,
       };
     });
-    const gateway = createGatewayHarness(createTestGatewayClient(request));
-    gateway.publish({ selfUser: { id: "profile-ada", name: "Ada" } });
-    patchSettings({ gatewayUrl: gateway.gateway.connection.gatewayUrl, sidebarAgentsMode: "chip" });
-    storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "profile-ada", {
+    const { gateway, publish } = createGatewayHarness(createTestGatewayClient(request));
+    publish({ selfUser: { id: "profile-ada", name: "Ada" } });
+    patchSettings({ gatewayUrl: gateway.connection.gatewayUrl, sidebarAgentsMode: "chip" });
+    storeSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, "profile-ada", {
       ownerId: null,
-      involvingMe,
+      involvingMe: false,
     });
-    const sessions = createTestSessionCapability(gateway.gateway);
-    if (hidden) {
-      const observe = sessions.observeList.bind(sessions);
-      vi.spyOn(sessions, "observeList").mockImplementation((scope, onChange) =>
-        observe(scope, (snapshot) =>
-          onChange(
-            scope.excludeSubagents &&
-              snapshot.pagination &&
-              (hidden === "all" || snapshot.pagination.hasMore)
-              ? { ...snapshot, result: null }
-              : snapshot,
-          ),
-        ),
-      );
-    }
-    await sessions.refreshList({
-      agentId: "main",
-      source: "sidebar",
-      rowMode: "sidebar",
-      limit: 200,
-    });
-    const mounted = await mountSidebar(gateway.gateway, sessions);
+    const sessions = createTestSessionCapability(gateway);
+    const mounted = await mountSidebar(gateway, sessions);
     mounted.sidebar.connected = true;
     setSessionsGrouping(mounted.sidebar.sessionOrganizer, "category");
     await mounted.sidebar.sessionData.refreshSidebarSessions();
     await settleLitElement(mounted.sidebar);
-    transport.reads = [];
+    expect(sessions.state.result?.sessions).toHaveLength(200);
+    reads.length = 0;
     const more = (section: string) =>
       mounted.sidebar.querySelector<HTMLButtonElement>(
         `[data-session-section="${section}"] button[aria-label="Show more"]`,
       );
-    return { ...mounted, gateway: gateway.gateway, sessions, transport, more };
+    return { ...mounted, sessions, reads, more };
   }
 
-  it.each([
-    { label: "Inbox", workers: true },
-    { label: "Other", workers: true },
-    { label: "late workers", workers: true },
-    { label: "no workers", workers: false },
-    { label: "hidden first", workers: true, hidden: "first" as const },
-    { label: "hidden all", workers: true, hidden: "all" as const },
-    { label: "concurrent groups", workers: true },
-    { label: "missing ancestry", workers: true },
-  ])("finds older rows without wasted paging ($label)", async ({ label, workers, hidden }) => {
-    const parent = "agent:main:current";
-    const older = "agent:main:dashboard:00000003-1659-4000-8000-000000000001";
-    const sibling = "agent:main:sibling";
-    const olderSibling = "agent:main:older-sibling";
-    const worker = workers
-      ? "agent:main:subagent:active"
-      : "agent:main:dashboard:00000006-1659-4000-8000-000000000001";
-    const lateWorker = "agent:main:subagent:late";
-    const grandchild = "agent:main:persistent-grandchild";
-    const late = label === "late workers";
-    const ancestry = label === "missing ancestry";
-    const concurrent = label === "concurrent groups";
-    const category = label === "Other" ? undefined : "Inbox";
-    const keys = [
-      parent,
-      sibling,
-      ...Array.from({ length: late ? 198 : 0 }, (_, i) => `agent:main:conversation-${i}`),
-      worker,
-      ...Array.from(
-        { length: workers ? 438 : 398 },
-        (_, i) => `agent:main:${workers ? "subagent:" : ""}quiet-${i}`,
-      ),
-      ...(ancestry ? [lateWorker, grandchild] : []),
-      ...(concurrent ? [olderSibling] : []),
-      ...Array.from({ length: hidden ? 199 : 0 }, (_, i) => `agent:main:outside-${i}`),
-      older,
-    ];
-    const rows = createSessionState("main", keys).result.sessions.map((row, i) =>
-      Object.assign(row, {
-        updatedAt: 1000 - i,
-        ...(row.key === parent || row.key === older ? { category } : {}),
-        ...(row.key === sibling || row.key === olderSibling ? { category: "Design" } : {}),
-        ...(row.key === parent
-          ? { childSessions: [worker, ...(ancestry ? [lateWorker] : [])] }
-          : {}),
-        ...(row.key === lateWorker ? { spawnedBy: parent, childSessions: [grandchild] } : {}),
-        ...(row.key === grandchild ? { spawnedBy: lateWorker, category: "Inbox" } : {}),
-        ...(row.key === worker
-          ? { spawnedBy: parent, status: "running" as const, hasActiveRun: true }
-          : {}),
-      }),
-    );
-    const { sidebar, gateway, sessions, transport, more } = await pagedSidebar(rows, false, hidden);
-    const section = category ? "category:" + category : "ungrouped";
-    const siblings = () =>
-      Array.from(
-        sidebar.querySelectorAll('[data-session-section="category:Design"] [data-session-key]'),
-        (row) => row.getAttribute("data-session-key"),
-      );
-    expect(siblings()).toEqual([sibling]);
-    expect(more(section)).not.toBeNull();
-    const gate = createDeferred();
-    if (concurrent) {
-      transport.pause = gate.promise;
-    }
-    more(section)!.click();
-    if (concurrent) {
-      more("category:Design")!.click();
-      gate.resolve();
-    }
-    await vi.waitFor(() => {
-      expect(more(section)).toBeNull();
-      const rowScope = hidden === "all" ? "" : `[data-session-section="${section}"] `;
-      expect(sidebar.querySelector(`${rowScope}[data-session-key="${older}"]`) === null).toBe(
-        hidden === "all",
-      );
-    });
-    expect(siblings()).toEqual(concurrent ? [sibling, olderSibling] : [sibling]);
-    expect(sidebar.reconciledSidebarZone().sessionRows.get(parent)?.runningChildCount).toBe(1);
-    expect(transport.reads.reduce((sum, read) => sum + read.count, 0)).toBeLessThanOrEqual(
-      late ? 401 : hidden ? 202 : !workers ? 202 : concurrent || ancestry ? 4 : 3,
-    );
-    expect(sessions.state.result?.sessions).toHaveLength(late ? 400 : !workers ? 402 : 200);
-    if (hidden) {
-      expect(
-        transport.reads.filter((read) => read.excludeSubagents).map((read) => read.offset),
-      ).toEqual([0, 200]);
-    }
-    if (hidden === "all") {
-      expect(sidebar.querySelectorAll('button[aria-label="Show more"]')).toHaveLength(0);
-    }
-    if (ancestry) {
-      expect(sidebar.querySelector(`[data-session-key="${grandchild}"]`)).not.toBeNull();
-    }
-    if (label === "Inbox") {
-      transport.reads = [];
-      transport.rows = rows.map((row) =>
-        row.key === older
-          ? { ...row, category: undefined, spawnedBy: lateWorker }
-          : row.key === parent
-            ? { ...row, childSessions: [worker, lateWorker] }
-            : row,
-      );
-      transport.rows.push({
-        ...rows[2]!,
-        key: lateWorker,
-        sessionId: `session:${lateWorker}`,
-        spawnedBy: parent,
-        status: "done",
-        hasActiveRun: false,
-      });
-      await sessions.refreshList({
-        ...prepareSessionRefreshOptions(
-          sidebar.sessionData.sessionListQuery("main"),
-          gateway.snapshot,
-        ),
-        excludeSubagents: true,
-        force: true,
-      });
-      await vi.waitFor(() => {
-        const roots = sidebar.reconciledSidebarZone().sessionRows;
-        expect(
-          roots.has(older) || roots.get(parent)?.children.some((row) => row.key === older),
-        ).toBe(true);
-      });
-      expect(transport.reads.every((read) => read.excludeSubagents)).toBe(true);
-      await sessions.refreshList({ agentId: "main", force: true });
-      await vi.waitFor(() => {
-        const roots = sidebar.reconciledSidebarZone().sessionRows;
-        expect(roots.has(older)).toBe(false);
-        expect(roots.get(parent)?.children.some((row) => row.key === older)).toBe(true);
-      });
-    }
-  });
-
-  it.each([false, true])(
-    "publishes older rows to existing readers (involvingMe=%s)",
-    async (involvingMe) => {
+  it.each(["group", "list", "flat"] as const)(
+    "reveals eligible older rows with bounded reads through the %s control",
+    async (mode) => {
       const parent = "agent:main:current";
-      const older = "agent:main:older";
+      const older = "agent:main:old-thread";
+      const reader = "agent:main:older-reader";
+      const sibling = "agent:main:sibling";
+      const olderSibling = "agent:main:older-sibling";
+      const olderGroup = "agent:main:older-group";
+      const worker = "agent:main:subagent:active";
+      const missing = "agent:main:subagent:missing-parent";
       const keys = [
         parent,
-        "agent:main:sibling",
-        ...Array.from({ length: 220 }, (_, i) => `agent:main:subagent:${i}`),
+        ...(mode === "group" ? [sibling] : []),
+        worker,
+        ...Array.from({ length: 438 }, (_, index) => `agent:main:subagent:quiet-${index}`),
         older,
-        "agent:main:older-group",
+        ...(mode === "group" ? [reader, olderSibling, olderGroup] : []),
       ];
-      const rows = createSessionState("main", keys).result.sessions.map((row, i) =>
+      const rows = createSessionState("main", keys).result.sessions.map((row, index) =>
         Object.assign(row, {
-          updatedAt: 1000 - i,
-          label: row.key === older ? "Older conversation" : row.key,
-          category:
-            row.key === parent || row.key === older
-              ? "Inbox"
-              : row.key === "agent:main:sibling"
-                ? "Design"
-                : row.key === "agent:main:older-group"
-                  ? "Older only"
-                  : undefined,
+          updatedAt: 1000 - index,
+          label: row.key === reader ? "Older conversation" : row.key,
           owner: { actor: { type: "human" as const, id: "profile-ada" } },
-          ...(row.key.includes(":subagent:") ? { spawnedBy: parent } : {}),
+          ...(row.key === olderGroup ? { category: "Older only" } : {}),
+          ...(row.key === sibling || row.key === olderSibling ? { category: "Design" } : {}),
+          ...(row.key === parent ? { childSessions: [worker] } : {}),
+          ...(row.key === worker
+            ? { spawnedBy: parent, status: "running" as const, hasActiveRun: true }
+            : {}),
+          ...(row.key === older && mode === "group" ? { spawnedBy: missing } : {}),
         }),
       );
-      const { sidebar, context, sessions, more } = await pagedSidebar(rows, involvingMe);
-      more("category:Inbox")!.click();
-      await vi.waitFor(() =>
-        expect(sidebar.querySelector(`[data-session-key="${older}"]`)).not.toBeNull(),
-      );
-      expect(sessions.state.result?.sessions.some((row) => row.key === older)).toBe(false);
-      if (involvingMe) {
-        sidebar.sessionData.sessionCatalogs = catalogPage([
-          { threadId: "older-thread", sessionKey: older, name: "Older conversation" },
-        ]).catalogs;
-        sidebar.invalidate();
+      const { sidebar, context, sessions, reads, more } = await pagedSidebar(rows);
+      if (mode === "flat") {
+        setSessionsGrouping(sidebar.sessionOrganizer, "none");
         await settleLitElement(sidebar);
-        expect(
-          sidebar.querySelector(`[data-session-key="${older}"][data-catalog-session-key]`),
-        ).not.toBeNull();
-      } else {
+      }
+      const siblingKeys = () =>
+        Array.from(
+          sidebar.querySelectorAll('[data-session-section="category:Design"] [data-session-key]'),
+          (row) => row.getAttribute("data-session-key"),
+        );
+      const headings = () =>
+        Array.from(sidebar.querySelectorAll("[data-session-section]"), (row) =>
+          row.getAttribute("data-session-section"),
+        );
+      const beforeOrder = headings();
+      const button =
+        mode === "group"
+          ? await localPageButton(sidebar)
+          : sidebar.querySelector<HTMLButtonElement>(pagination);
+      expect(button).not.toBeNull();
+      button!.click();
+      const section = mode === "group" ? '[data-session-section="ungrouped"] ' : "";
+      await vi.waitFor(() =>
+        expect(sidebar.querySelector(`${section}[data-session-key="${older}"]`)).not.toBeNull(),
+      );
+      expect(reads).toHaveLength(1);
+      expect(reads[0]).toBe(mode === "group" ? 6 : 2);
+      const held = sidebar.sessionData.sessionsResult!.sessions.map((row) => row.key);
+      expect(new Set(held).size).toBe(held.length);
+      expect(held).toContain(older);
+      expect(sessions.state.result?.sessions).toHaveLength(200);
+      expect(headings().filter((id) => beforeOrder.includes(id))).toEqual(beforeOrder);
+      expect(siblingKeys()).toEqual(mode === "group" ? [sibling] : []);
+      expect(sidebar.reconciledSidebarZone().sessionRows.get(parent)?.runningChildCount).toBe(1);
+      if (mode === "group") {
+        more("category:Design")!.click();
+        await vi.waitFor(() => expect(siblingKeys()).toEqual([sibling, olderSibling]));
+        expect(reads).toHaveLength(1);
         const plugin = registerSessionPluginAction(context, {
           id: "review",
           label: "Review session",
@@ -808,16 +666,29 @@ describe("sidebar session feedback", () => {
           run: async () => {},
         });
         try {
-          openContextMenu(sidebar, older);
+          openContextMenu(sidebar, reader);
           await settleLitElement(sidebar);
           const menu = await sessionMenu(sidebar);
           expect(menuItemLabels(menu)).toContain("Review Older conversation");
           expect(menuItemLabels(await openSubmenu(menu, "Move to group"))).toEqual(
-            expect.arrayContaining(["Inbox", "Older only"]),
+            expect.arrayContaining(["Design", "Older only"]),
           );
         } finally {
           plugin.lifetime.abort();
         }
+        await selectFilter(sidebar, "involving-me");
+        (await localPageButton(sidebar)).click();
+        await vi.waitFor(() =>
+          expect(sidebar.querySelector(`[data-session-key="${older}"]`)).not.toBeNull(),
+        );
+        sidebar.sessionData.sessionCatalogs = catalogPage([
+          { threadId: "older-thread", sessionKey: reader, name: "Older conversation" },
+        ]).catalogs;
+        sidebar.invalidate();
+        await settleLitElement(sidebar);
+        expect(
+          sidebar.querySelector(`[data-session-key="${reader}"][data-catalog-session-key]`),
+        ).not.toBeNull();
       }
     },
   );

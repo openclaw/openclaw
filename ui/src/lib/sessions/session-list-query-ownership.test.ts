@@ -123,6 +123,7 @@ it.each([
 it.each([
   ["unfiltered", "system:maintenance", {}],
   ["excludeSubagents", "subagent:worker", { excludeSubagents: true }],
+  ["excludeSubagentKeys", "subagent:worker", { excludeSubagentKeys: true }],
   ["excludeCron", "cron:scheduled", { excludeCron: true }],
   ["excludeSystem", "system:maintenance", { excludeSystem: true }],
   ["dock-inclusive", "board-agent", { excludeDock: false }],

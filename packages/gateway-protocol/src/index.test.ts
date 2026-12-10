@@ -67,6 +67,16 @@ describe("precompiled protocol validators", () => {
     }
   });
 
+  it("accepts optional key-only exclusion without coercing its value", () => {
+    for (const validate of [p.validateSessionsListParams, p.validateSessionsSubscribeParams]) {
+      check(
+        validate,
+        [{}, { excludeSubagentKeys: false }, { excludeSubagentKeys: true }],
+        [{ excludeSubagentKeys: "true" }],
+      );
+    }
+  });
+
   it("accepts bounded session-list attribution without requiring it from other clients", () => {
     check(p.validateSessionsListParams, [
       {},

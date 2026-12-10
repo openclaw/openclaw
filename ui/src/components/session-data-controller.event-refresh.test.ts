@@ -171,11 +171,17 @@ function createFilteredSessionController(
     expectRows: (count: number) => expect(controller.sessionsResult?.sessions).toHaveLength(count),
     expectQuery: (query: ListOptions) =>
       expect(list).toHaveBeenLastCalledWith(expect.objectContaining(query)),
-    refreshError: async (failure?: string, expected: string | null = failure ?? null) => {
+    refreshError: async (
+      failure?: string,
+      expected: string | null = failure ?? null,
+      operation: "refresh" | "next" = "refresh",
+    ) => {
       if (failure) {
         list.mockRejectedValueOnce(new Error(failure));
       }
-      await controller.refreshSidebarSessions();
+      await (operation === "next"
+        ? controller.loadMoreSidebarSessions()
+        : controller.refreshSidebarSessions());
       expect(controller.sessionListError).toBe(expected);
     },
     reconnect: () => {
@@ -453,84 +459,86 @@ describe("filtered sidebar session event refresh", () => {
       expect(list.mock.lastCall?.[0]?.involvingMe).toBeUndefined();
     },
   );
-  it.each(["active", "archived"] as const)(
-    "keeps the %s list failure through continuation observation and recovery",
-    async (status) => {
-      const { controller, list, refreshError } = await readyController(status, pageSize * 4, true);
-      await refreshError("Primary list unavailable");
-      await controller.loadMoreSidebarGroup();
-      expect(controller.sessionListError).toBe("Primary list unavailable");
-
-      list.mockRejectedValueOnce(new Error("Older conversations unavailable"));
-      await controller.loadMoreSidebarGroup();
-      expect(controller.sessionListError).toBe("Primary list unavailable");
-      await refreshError(undefined, "Older conversations unavailable");
-      await refreshError("Primary list unavailable");
-      await controller.loadMoreSidebarGroup();
-      expect(controller.sessionListError).toBe("Primary list unavailable");
-      controller.dismissSessionListError();
-      await controller.loadMoreSidebarGroup();
-      expect(controller.sessionListError).toBeNull();
-      list.mockRejectedValueOnce(new Error("New older-conversation failure"));
-      await controller.loadMoreSidebarGroup();
-      expect(controller.sessionListError).toBe("New older-conversation failure");
-      await controller.loadMoreSidebarGroup();
-      expect(controller.sessionListError).toBeNull();
-      await refreshError();
-    },
-  );
-
-  it("clears a continuation failure on recovery without losing the held rows", async () => {
-    const { controller, list } = await readyController("active", pageSize * 3, true);
-    list.mockRejectedValueOnce(new Error("Older conversations unavailable"));
-    await controller.loadMoreSidebarGroup();
-    expect(controller.sessionListError).toBe("Older conversations unavailable");
-    expect(controller.sessionsResult?.sessions).toHaveLength(pageSize);
-    await controller.loadMoreSidebarGroup();
-    expect(controller.sessionListError).toBeNull();
-    await controller.loadMoreSidebarGroup();
-    expect(controller.sessionsResult?.sessions).toHaveLength(pageSize * 2);
-  });
-
-  it("keeps the observed continuation when the connected profile arrives", async () => {
-    const { controller, updateGateway } = await readyController("active", pageSize * 3, true, true);
-    await controller.loadMoreSidebarGroup();
-    updateGateway({ selfUser: { id: "profile-ada" } });
-    await controller.loadMoreSidebarGroup();
-    expect(controller.sessionsResult?.sessions).toHaveLength(pageSize * 2);
-    await controller.loadMoreSidebarGroup();
-    expect(controller.sessionsResult?.sessions).toHaveLength(pageSize * 3);
-  });
-
-  it("retains filtered rows while the continuation resets on reconnect", async () => {
-    const { controller, updateGateway, list, client } = await readyController(
-      "archived",
-      pageSize * 3,
+  it("advances the observed continuation after late profile and pending replacement", async () => {
+    const { controller, context, list, updateGateway } = await readyController(
+      "active",
+      pageSize * 4,
+      true,
       true,
     );
-    await controller.loadMoreSidebarGroup();
-    await controller.loadMoreSidebarGroup();
-    const held = controller.sessionsResult?.sessions.map((row) => row.key);
-    expect(held).toHaveLength(pageSize * 2);
-    updateGateway({
-      phase: "reconnecting",
-      client: { request: client.request.bind(client) } as GatewayBrowserClient,
-    });
-    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual(held);
-    const next = createDeferred<Awaited<ReturnType<typeof list>>>();
-    list.mockImplementation(() => next.promise);
-    updateGateway({ phase: "connected" });
-    next.resolve({
-      ...sessionPage(["agent:main:reconnected"]),
-      totalCount: 1,
-      nextOffset: null,
-      hasMore: false,
-    });
-    await controller.refreshSidebarSessions();
-    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual([
-      "agent:main:reconnected",
-    ]);
+    await controller.loadMoreSidebarSessions();
+    const heldCount = controller.sessionsResult!.sessions.length;
+    updateGateway({ selfUser: { id: "profile-ada" } });
+    const reply = list.getMockImplementation()!;
+    const pending = createDeferred<Awaited<ReturnType<typeof list>>>();
+    list.mockImplementationOnce(() => pending.promise);
+    const scope = { ...controller.sessionListQuery("main"), excludeSubagentKeys: true };
+    const refresh = context.sessions.refreshList({ ...scope, force: true });
+    expect(context.sessions.listSnapshot(scope).loading).toBe(true);
+    const more = controller.loadMoreSidebarSessions();
+    pending.resolve(await reply({ ...scope, limit: heldCount }));
+    await Promise.all([refresh, more]);
+    expect(controller.sessionsResult?.sessions).toHaveLength(heldCount + pageSize);
+    await controller.loadMoreSidebarSessions();
+    expect(controller.sessionsResult?.sessions).toHaveLength(pageSize * 4);
   });
+
+  it.each(["initial", "established"] as const)(
+    "retires the %s continuation across reconnect",
+    async (stage) => {
+      const { controller, updateGateway, list, client } = await readyController(
+        "archived",
+        pageSize * 4,
+        true,
+      );
+      const reply = list.getMockImplementation()!;
+      if (stage === "established") {
+        await controller.loadMoreSidebarSessions();
+      } else {
+        list.mockImplementationOnce(reply);
+      }
+      const held = controller.sessionsResult!.sessions.map((row) => row.key);
+      expect(held).toHaveLength(pageSize * (stage === "initial" ? 1 : 2));
+      const stale = await reply({ offset: held.length, limit: pageSize });
+      const oldPage = createDeferred<Awaited<ReturnType<typeof list>>>();
+      const oldStarted = createDeferred();
+      list.mockImplementationOnce(() => {
+        oldStarted.resolve();
+        return oldPage.promise;
+      });
+      const oldAppend = controller.loadMoreSidebarSessions();
+      await oldStarted.promise;
+      expect(controller.sidebarContinuationSnapshot?.loading).toBe(true);
+      updateGateway({
+        phase: "reconnecting",
+        ...(stage === "established"
+          ? { client: { request: client.request.bind(client) } as GatewayBrowserClient }
+          : {}),
+      });
+      expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual(held);
+      if (stage === "initial") {
+        oldPage.resolve(stale);
+        await oldAppend;
+        expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual(held);
+      }
+      const fresh = {
+        ...sessionPage(["agent:main:reconnected"]),
+        totalCount: 1,
+        nextOffset: null,
+        hasMore: false,
+      };
+      list.mockResolvedValue(fresh);
+      updateGateway({ phase: "connected" });
+      await controller.refreshSidebarSessions();
+      await vi.waitFor(() => expect(controller.sessionsResult).toMatchObject(fresh));
+      if (stage === "established") {
+        oldPage.resolve(stale);
+        await oldAppend;
+      }
+      expect(controller.sessionsResult).toMatchObject(fresh);
+      expect(controller.sessionListError).toBeNull();
+    },
+  );
 
   it("does not replay a hidden primary list failure after its filter retires", async () => {
     const { controller, context, list, selectStatusFilter } = await readyController(
@@ -574,12 +582,15 @@ describe("filtered sidebar session event refresh", () => {
       const showToast = vi.spyOn(toast, "showToast");
       const { controller, selectStatusFilter, refreshError, expectRows } = await readyController(
         statusFilter,
-        1,
+        pageSize * 8,
         true,
       );
       await refreshError("Session request failed");
-      await refreshError();
-      expectRows(1);
+      await refreshError(undefined, "Session request failed", "next");
+      expectRows(pageSize * 2);
+      await refreshError("Older conversations unavailable", "Session request failed", "next");
+      await refreshError(undefined, "Older conversations unavailable");
+      await refreshError(undefined, null, "next");
       await refreshError("Session request failed");
       const mutation = controller.beginSessionMutation();
       expect(mutation).not.toBeNull();
@@ -590,6 +601,10 @@ describe("filtered sidebar session event refresh", () => {
         message: "Session request failed",
       });
       await refreshError("Background session list failed");
+      controller.dismissSessionListError();
+      await refreshError(undefined, null, "next");
+      await refreshError("New older-conversation failure", undefined, "next");
+      await refreshError(undefined, null, "next");
       await refreshError();
       selectStatusFilter(statusFilter === "archived" ? "all" : "archived");
       expect(controller.sessionListError).toBeNull();
@@ -636,7 +651,7 @@ describe("filtered sidebar session event refresh", () => {
       const retiredRefresh =
         source === "primary"
           ? controller.refreshSidebarSessions()
-          : controller.loadMoreSidebarGroup();
+          : controller.loadMoreSidebarSessions();
       expect(list).toHaveBeenCalledOnce();
       selectStatusFilter("all");
       delayedList.reject(new Error("Retired archived request failed"));

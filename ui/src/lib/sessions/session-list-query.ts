@@ -80,6 +80,7 @@ export function canApplySessionListSnapshot(
       ...options,
       archivedFilter: "active",
       excludeSubagents: false,
+      excludeSubagentKeys: false,
       includeDerivedTitles: true,
       includeLastMessage: true,
       includeGlobal: true,
@@ -160,7 +161,9 @@ export function canApplySessionListSnapshot(
       covered = true;
       continue;
     }
-    const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
+    const subagentExcluded =
+      (options.excludeSubagents === true || options.excludeSubagentKeys === true) &&
+      isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
       existing?.controlOwnerSessionKey ?? source.controlOwnerSessionKey,
@@ -587,6 +590,7 @@ export type ManagedSessionList = ObservedSessionList & {
   readRevision: number;
   coordinator: ReturnType<typeof createSessionEventRefreshCoordinator>;
   pending: Promise<void> | null;
+  nextPage?: Promise<void>;
   /** Admitted reads may serve primary presentation and observed membership independently. */
   reads: Set<SessionListRead>;
   queued: ManagedSessionListRefresh | null;
@@ -676,6 +680,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
     query.involvingMe !== true &&
     query.includeOwnerSessionCounts !== true &&
     query.excludeSubagents !== true &&
+    query.excludeSubagentKeys !== true &&
     query.excludeCron !== true &&
     query.excludeSystem !== true &&
     query.excludeDock !== false &&

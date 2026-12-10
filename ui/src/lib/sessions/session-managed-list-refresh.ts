@@ -596,6 +596,50 @@ export function createSessionManagedListRefresh(
         }
       });
     },
+    loadMore(entry: ManagedSessionList): Promise<void> {
+      if (entry.nextPage) {
+        return entry.nextPage;
+      }
+      const scope = host.connection.capture();
+      if (!scope) {
+        return Promise.resolve();
+      }
+      entry.retainSnapshot = true;
+      const pending = entry.pending;
+      const appending = [...entry.reads].some((read) => read.managed?.refresh.append);
+      const completion = createDeferredCore();
+      entry.nextPage = completion.promise;
+      void (async () => {
+        try {
+          if (pending) {
+            await pending;
+          }
+          if (
+            appending ||
+            !host.connection.isCurrent(scope) ||
+            managedLists.get(entry.key) !== entry
+          ) {
+            return;
+          }
+          const { pagination, result } = entry.snapshot;
+          // An omitted cursor falls back to accumulated rows; an explicit null is terminal.
+          const page = pagination ?? result;
+          if (!page) {
+            await refreshManaged(entry, { append: false });
+          } else if (page.hasMore && page.nextOffset !== null) {
+            await refreshManaged(entry, {
+              append: true,
+              offset: page.nextOffset ?? result?.sessions.length,
+            });
+          }
+        } finally {
+          if (entry.nextPage === completion.promise) {
+            entry.nextPage = undefined;
+          }
+        }
+      })().then(completion.resolve, completion.reject);
+      return completion.promise;
+    },
     refreshPrimary,
     get primaryPending() {
       return primaryRead?.completion.promise ?? null;
