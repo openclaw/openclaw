@@ -1,5 +1,4 @@
 import type { OperatorAdmissionContext } from "../../../gateway/operator-admission.js";
-import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
   restoreScheduledAutomationOperator,
@@ -185,7 +184,6 @@ export async function prepareFollowupRunOperatorAuthority(
       context,
       requiredQueuedStartScope: run.run.internalEventExecution?.requiredQueuedStartScope,
       agentId: run.run.agentId,
-      source: captureQueuedOperatorRecoverySource(run.operatorAuthority) ?? { kind: "unavailable" },
       liveAuthority: run.operatorAuthority,
       assertCurrent: () => {
         if (context.resolveGatewayContext && !context.resolveGatewayContext()) {

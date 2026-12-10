@@ -55,6 +55,7 @@ import {
 } from "./operator-run-recovery.js";
 import {
   expectCurrent,
+  leased,
   pairedOperator,
   persistDevices,
   recoveryFixture,
@@ -68,6 +69,19 @@ import {
 } from "./server-plugin-in-process-authority.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
+
+function restoreQueued(
+  source: unknown,
+  context: RecoveryFixture["context"],
+  liveAuthority?: RecoveryFixture["sourceAuthority"],
+) {
+  return restoreGatewayQueuedOperatorRecovery({
+    source,
+    context,
+    liveAuthority,
+    assertCurrent() {},
+  });
+}
 
 function modelRef(model: string) {
   return { provider: "fixture", model };
@@ -85,6 +99,7 @@ function acceptedCaller(fixture: RecoveryFixture) {
   };
   return {
     ...caller,
+    [Symbol.dispose]: caller.release,
     capture: (invocationAuthority?: { assertCurrent: () => void }) =>
       prepareGatewayOperatorRunAuthority({
         client: captureAgentTurnPrincipal(fixture.client),
@@ -108,50 +123,30 @@ describe("scheduled authenticated operator source", () => {
           fixture.client.usesSharedGatewayAuth = true;
           fixture.client.sharedGatewaySessionGeneration = undefined;
         }
-        const caller = acceptedCaller(fixture);
-        const captured = expectDefined(await caller.capture(), "live operator authority");
-        using _ = {
-          [Symbol.dispose]() {
-            captured.release();
-            caller.release();
-          },
-        };
+        using caller = acceptedCaller(fixture);
+        using captured = leased(await caller.capture());
         expect(captured.authority.recoverySnapshot).toBeUndefined();
         const source = captureQueuedOperatorRecoverySource(captured.authority);
         expect(source).toEqual({ kind: "unavailable", reason });
         const serialized = JSON.stringify(source);
         const persisted = decodeQueuedOperatorRecoverySource(JSON.parse(serialized));
         expect(persisted).toEqual(source);
-        await expect(
-          restoreGatewayQueuedOperatorRecovery({
-            source: persisted,
-            context: fixture.context,
-            assertCurrent() {},
-          }),
-        ).rejects.toMatchObject({
+        await expect(restoreQueued(persisted, fixture.context)).rejects.toMatchObject({
           constructor: OperatorRefusalError,
           refusal: "requester-source-unavailable",
         });
-        const queued = await restoreGatewayQueuedOperatorRecovery({
-          source: persisted,
-          liveAuthority: captured.authority,
-          context: fixture.context,
-          assertCurrent() {},
-        });
-        const continuation = await captureGatewayOperatorContinuation({
-          client: {
-            ...fixture.client,
-            internal: { ...fixture.client.internal, operatorRunAuthority: captured.authority },
-          },
-          context: fixture.context,
-        });
-        try {
-          expect(queued.authority.scopes).toEqual(["operator.admin"]);
-          expect(continuation?.authority.scopes).toEqual(["operator.admin"]);
-        } finally {
-          queued.release();
-          continuation?.release();
-        }
+        using queued = leased(await restoreQueued(persisted, fixture.context, captured.authority));
+        using continuation = leased(
+          await captureGatewayOperatorContinuation({
+            client: {
+              ...fixture.client,
+              internal: { ...fixture.client.internal, operatorRunAuthority: captured.authority },
+            },
+            context: fixture.context,
+          }),
+        );
+        expect(queued.authority.scopes).toEqual(["operator.admin"]);
+        expect(continuation.authority.scopes).toEqual(["operator.admin"]);
       });
     }
   });
@@ -160,13 +155,7 @@ describe("scheduled authenticated operator source", () => {
     withRecovery(async (fixture) => {
       const source = decodeQueuedOperatorRecoverySource({ kind: "unavailable" });
       expect(source).toEqual({ kind: "unavailable" });
-      await expect(
-        restoreGatewayQueuedOperatorRecovery({
-          source,
-          context: fixture.context,
-          assertCurrent() {},
-        }),
-      ).rejects.toMatchObject({
+      await expect(restoreQueued(source, fixture.context)).rejects.toMatchObject({
         constructor: OperatorRefusalError,
         refusal: "requester-source-unavailable",
       });
@@ -196,18 +185,8 @@ describe("scheduled authenticated operator source", () => {
       setOpenClawIdTunnelPrincipalLookup(() => principal);
       try {
         fixture.client.internal!.openclawIdPrincipal = principal;
-        using caller = {
-          ...acceptedCaller(fixture),
-          [Symbol.dispose]() {
-            this.release();
-          },
-        };
-        using captured = {
-          ...expectDefined(await caller.capture(), "member authority"),
-          [Symbol.dispose]() {
-            this.release();
-          },
-        };
+        using caller = acceptedCaller(fixture);
+        using captured = leased(await caller.capture());
         const snapshot = expectDefined(
           normalizeGatewayOperatorRecoverySnapshot(captured.authority.recoverySnapshot),
           "opaque role survives recovery decoding",
@@ -216,16 +195,13 @@ describe("scheduled authenticated operator source", () => {
           assignedRole: "worker",
           openclawIdPrincipal: principal,
         });
-        using restored = {
-          ...(await restoreGatewayOperatorSource({
+        using restored = leased(
+          await restoreGatewayOperatorSource({
             snapshot,
             context: fixture.context,
             assertCurrent: () => {},
-          })),
-          [Symbol.dispose]() {
-            this.release();
-          },
-        };
+          }),
+        );
         expect(restored.authority.rolePolicy).toMatchObject({
           agents: ["main"],
           sessionAccessCap: "view",
@@ -271,7 +247,7 @@ describe("scheduled authenticated operator source", () => {
 
   it("gives sibling continuations of one requester one source and keeps them after it settles", () =>
     withRecovery(async (fixture) => {
-      const restored = expectDefined(await fixture.restore(), "recovered requester authority");
+      using restored = leased(await fixture.restore());
       const client = createSyntheticPluginRuntimeClient({
         authenticatedUserProfile: fixture.client.authenticatedUserProfile,
         operatorRoleActor: { kind: "operator", profileId: restored.authority.profileId },
@@ -287,23 +263,17 @@ describe("scheduled authenticated operator source", () => {
               async () => await captureOperatorToolGatewayContinuationContext(),
             ),
         );
-      const first = expectDefined(await capture(), "first child authority");
-      const second = expectDefined(await capture(), "second child authority");
-      try {
-        expect(first.operatorAuthority?.source).toBe(restored.authority.source);
-        expect(second.operatorAuthority?.source).toBe(restored.authority.source);
-        fixture.retire();
-        restored.release();
-        expectCurrent(restored.authority);
-        expect(first.assertCurrent).not.toThrow();
-        expect(second.assertCurrent).not.toThrow();
-        invalidateGatewayDeviceRevocation(fixture.context, "recovery-device", "operator");
-        expect(first.assertCurrent).not.toThrow();
-      } finally {
-        first.release();
-        second.release();
-        restored.release();
-      }
+      using first = leased(await capture());
+      using second = leased(await capture());
+      expect(first.operatorAuthority?.source).toBe(restored.authority.source);
+      expect(second.operatorAuthority?.source).toBe(restored.authority.source);
+      fixture.retire();
+      restored.release();
+      expectCurrent(restored.authority);
+      expect(first.assertCurrent).not.toThrow();
+      expect(second.assertCurrent).not.toThrow();
+      invalidateGatewayDeviceRevocation(fixture.context, "recovery-device", "operator");
+      expect(first.assertCurrent).not.toThrow();
     }));
 
   it.each(["current", "owner closed"] as const)(
@@ -326,17 +296,13 @@ describe("scheduled authenticated operator source", () => {
             await expect(restore).rejects.toThrow();
             return;
           }
-          const restored = await restore;
-          try {
-            expect(restored.authority).toMatchObject({
-              profileId: profile.id,
-              scopes: ["operator.write"],
-            });
-            current = false;
-            expectCurrent(restored.authority);
-          } finally {
-            restored.release();
-          }
+          using restored = leased(await restore);
+          expect(restored.authority).toMatchObject({
+            profileId: profile.id,
+            scopes: ["operator.write"],
+          });
+          current = false;
+          expectCurrent(restored.authority);
         },
         { scopes: ["operator.write"] },
       ),
@@ -377,32 +343,22 @@ describe("scheduled authenticated operator source", () => {
           const persisted: unknown = JSON.parse(serialized);
           if (count === 256) {
             expect(captured?.kind).toBe("channel");
-            const resumed = await restoreGatewayQueuedOperatorRecovery({
-              source: decodeQueuedOperatorRecoverySource(persisted),
-              context: gateway,
-              assertCurrent: () => {},
-            });
-            try {
-              expect(
-                resumed.authority.modelPolicy?.allows({ provider: "fixture", model: "permitted" }),
-              ).toBe(true);
-              expect(
-                resumed.authority.modelPolicy?.allows({
-                  provider: "fixture",
-                  model: "blocked-255/test",
-                }),
-              ).toBe(false);
-            } finally {
-              resumed.release();
-            }
+            using resumed = leased(
+              await restoreQueued(decodeQueuedOperatorRecoverySource(persisted), gateway),
+            );
+            expect(
+              resumed.authority.modelPolicy?.allows({ provider: "fixture", model: "permitted" }),
+            ).toBe(true);
+            expect(
+              resumed.authority.modelPolicy?.allows({
+                provider: "fixture",
+                model: "blocked-255/test",
+              }),
+            ).toBe(false);
           } else {
             expect(captured).toEqual({ kind: "unavailable", reason: "decode-failed" });
             await expect(
-              restoreGatewayQueuedOperatorRecovery({
-                source: decodeQueuedOperatorRecoverySource(persisted),
-                context: gateway,
-                assertCurrent: () => {},
-              }),
+              restoreQueued(decodeQueuedOperatorRecoverySource(persisted), gateway),
             ).rejects.toMatchObject({
               constructor: OperatorRefusalError,
               refusal: "requester-source-unavailable",
@@ -426,22 +382,13 @@ describe("scheduled authenticated operator source", () => {
         const persisted: unknown = JSON.parse(serializedSource);
         retire();
         await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(state.env));
-        const restore = () =>
-          restoreGatewayQueuedOperatorRecovery({
-            source: decodeQueuedOperatorRecoverySource(persisted),
-            context: gateway,
-            assertCurrent: () => {},
-          });
-        const restored = await restore();
-        try {
-          expect(restored.authority.profileId).toBe(admin.profile.id);
-          await changeCanonicalUserChannelIdentity("unlink", admin.profile.id, admin.identity);
-          await changeCanonicalUserChannelIdentity("link", admin.profile.id, admin.identity);
-          expectCurrent(restored.authority);
-          await expect(restore()).rejects.toThrow(OperatorRefusalError);
-        } finally {
-          restored.release();
-        }
+        const restore = () => restoreQueued(decodeQueuedOperatorRecoverySource(persisted), gateway);
+        using restored = leased(await restore());
+        expect(restored.authority.profileId).toBe(admin.profile.id);
+        await changeCanonicalUserChannelIdentity("unlink", admin.profile.id, admin.identity);
+        await changeCanonicalUserChannelIdentity("link", admin.profile.id, admin.identity);
+        expectCurrent(restored.authority);
+        await expect(restore()).rejects.toThrow(OperatorRefusalError);
       },
       "role",
       "slack",
@@ -451,12 +398,7 @@ describe("scheduled authenticated operator source", () => {
   it("keeps admitted authority independent of chat edits, resets, and deletion", () =>
     withRecovery(async (fixture) => {
       const { agentId, sessionKey, storePath } = fixture.target;
-      const restored = await restoreGatewayOperatorSource({
-        snapshot: fixture.snapshot,
-        context: fixture.context,
-        assertCurrent: () => {},
-      });
-      using _ = { [Symbol.dispose]: restored.release };
+      using restored = await restoreFixture(fixture);
       expectCurrent(restored.authority);
 
       await replaceSessionEntry(
@@ -502,20 +444,15 @@ describe("scheduled authenticated operator source", () => {
         const read = vi
           .spyOn(pairingStore, "loadPairedDevicePairingStoreRecordReadOnly")
           .mockRejectedValueOnce(new Error("synthetic pairing store unavailable"));
-        const caller = acceptedCaller(fixture);
+        using caller = acceptedCaller(fixture);
         try {
-          const admitted = expectDefined(await caller.capture(), "live operator");
-          try {
-            expect(admitted.authority.recoverySnapshot).toBeUndefined();
-            expect(admitted.authority.recoverySnapshotUnavailableReason).toBe("device-no-token");
-            expect(admitted.authority.device).toBeUndefined();
-            expectCurrent(admitted.authority);
-          } finally {
-            admitted.release();
-          }
+          using admitted = leased(await caller.capture());
+          expect(admitted.authority.recoverySnapshot).toBeUndefined();
+          expect(admitted.authority.recoverySnapshotUnavailableReason).toBe("device-no-token");
+          expect(admitted.authority.device).toBeUndefined();
+          expectCurrent(admitted.authority);
         } finally {
           read.mockRestore();
-          caller.release();
         }
       },
       { tokenlessDevice: true },
@@ -535,42 +472,32 @@ describe("scheduled authenticated operator source", () => {
             ),
             required: null,
           });
-        const caller = acceptedCaller(fixture);
+        using caller = acceptedCaller(fixture);
+        let snapshot: typeof fixture.snapshot;
+        {
+          using before = leased(await caller.capture());
+          snapshot = expectDefined(
+            before.authority.recoverySnapshot,
+            "durable shared-token source",
+          );
+          expect(snapshot).toMatchObject({
+            authPolicy: { authMethod: "token" },
+            scopes: ["operator.admin"],
+            sharedGeneration: "original-credential-generation",
+          });
+          expect(snapshot.device).toBeUndefined();
+        }
+        const read = vi
+          .spyOn(pairingStore, "loadPairedDevicePairingStoreRecordReadOnly")
+          .mockRejectedValue(new Error("synthetic pairing store unavailable"));
         try {
-          const before = expectDefined(await caller.capture(), "tokenless shared-token operator");
-          let snapshot: typeof fixture.snapshot;
-          try {
-            snapshot = expectDefined(
-              before.authority.recoverySnapshot,
-              "durable shared-token source",
-            );
-            expect(snapshot).toMatchObject({
-              authPolicy: { authMethod: "token" },
-              scopes: ["operator.admin"],
-              sharedGeneration: "original-credential-generation",
-            });
-            expect(snapshot.device).toBeUndefined();
-          } finally {
-            before.release();
-          }
-          const read = vi
-            .spyOn(pairingStore, "loadPairedDevicePairingStoreRecordReadOnly")
-            .mockRejectedValue(new Error("synthetic pairing store unavailable"));
-          try {
-            const admitted = expectDefined(await caller.capture(), "live shared-token operator");
-            try {
-              expect(admitted.authority.recoverySnapshot).toEqual(snapshot);
-              expect(admitted.authority.recoverySnapshotUnavailableReason).toBeUndefined();
-              expectCurrent(admitted.authority);
-              expect(read).not.toHaveBeenCalled();
-            } finally {
-              admitted.release();
-            }
-          } finally {
-            read.mockRestore();
-          }
+          using admitted = leased(await caller.capture());
+          expect(admitted.authority.recoverySnapshot).toEqual(snapshot);
+          expect(admitted.authority.recoverySnapshotUnavailableReason).toBeUndefined();
+          expectCurrent(admitted.authority);
+          expect(read).not.toHaveBeenCalled();
         } finally {
-          caller.release();
+          read.mockRestore();
         }
       },
       { sharedGeneration: "original-credential-generation" },
@@ -602,34 +529,21 @@ describe("scheduled authenticated operator source", () => {
           openclawIdTunnel: true,
         },
       });
-      const caller = acceptedCaller(fixture);
-      const captured = expectDefined(await caller.capture(), "captured source");
-      try {
-        const source = expectDefined(
-          captureQueuedOperatorRecoverySource(captured.authority),
-          "captured recovery source",
-        );
-        expect(source.kind).toBe("gateway");
-        const restored = await restoreGatewayQueuedOperatorRecovery({
-          source,
-          context: fixture.context,
-          assertCurrent: () => {},
-        });
-        try {
-          expectCurrent(restored.authority);
-        } finally {
-          restored.release();
-        }
-      } finally {
-        captured.release();
-        caller.release();
-      }
+      using caller = acceptedCaller(fixture);
+      using captured = leased(await caller.capture());
+      const source = expectDefined(
+        captureQueuedOperatorRecoverySource(captured.authority),
+        "captured recovery source",
+      );
+      expect(source.kind).toBe("gateway");
+      using restored = leased(await restoreQueued(source, fixture.context));
+      expectCurrent(restored.authority);
     }));
   it.each(["before capture", "after admission", "after restoration"] as const)(
     "checks device retirement at new capture and restored owners while retaining admitted work (%s)",
     (timing) =>
       withRecovery(async (fixture) => {
-        const caller = acceptedCaller(fixture);
+        using caller = acceptedCaller(fixture);
         const source =
           timing === "after restoration"
             ? expectDefined(await fixture.restore(), "restored device source")
@@ -659,7 +573,6 @@ describe("scheduled authenticated operator source", () => {
           }
         } finally {
           source?.release();
-          caller.release();
         }
       }),
   );
@@ -691,31 +604,26 @@ describe("scheduled authenticated operator source", () => {
   it("keeps accepted device authority through pairing changes and device retirement", () =>
     withRecovery(async (fixture, stateDir) => {
       const device = pairedOperator();
-      const caller = acceptedCaller(fixture);
-      const accepted = expectDefined(await caller.capture(), "accepted paired operator");
-      try {
-        // A sibling owner changes the revision before a partial lookup publishes it.
-        const unrelated = { ...pairedOperator(), deviceId: "unrelated-device" };
-        persistDevices(stateDir, [device, unrelated], "paired");
-        expect((await getPairedDevice(unrelated.deviceId))?.deviceId).toBe(unrelated.deviceId);
-        expectCurrent(accepted.authority);
-        expect(
-          await updatePairedDeviceMetadata(unrelated.deviceId, { displayName: "Renamed" }),
-        ).toBe(true);
-        expectCurrent(accepted.authority);
-        retireDeviceTokenClients(
-          fixture.context,
-          device.deviceId,
-          ["operator"],
-          "device-token-revoked",
-        );
-        expect(fixture.client.invalidated).toBe(true);
-        expectCurrent(accepted.authority);
-        await expect(caller.capture()).rejects.toThrow();
-      } finally {
-        accepted.release();
-        caller.release();
-      }
+      using caller = acceptedCaller(fixture);
+      using accepted = leased(await caller.capture());
+      // A sibling owner changes the revision before a partial lookup publishes it.
+      const unrelated = { ...pairedOperator(), deviceId: "unrelated-device" };
+      persistDevices(stateDir, [device, unrelated], "paired");
+      expect((await getPairedDevice(unrelated.deviceId))?.deviceId).toBe(unrelated.deviceId);
+      expectCurrent(accepted.authority);
+      expect(await updatePairedDeviceMetadata(unrelated.deviceId, { displayName: "Renamed" })).toBe(
+        true,
+      );
+      expectCurrent(accepted.authority);
+      retireDeviceTokenClients(
+        fixture.context,
+        device.deviceId,
+        ["operator"],
+        "device-token-revoked",
+      );
+      expect(fixture.client.invalidated).toBe(true);
+      expectCurrent(accepted.authority);
+      await expect(caller.capture()).rejects.toThrow();
     }));
   it("preserves the requester's write scope after restart without exporting credentials", () =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -857,8 +765,7 @@ describe("scheduled authenticated operator source", () => {
         allow: ["fixture/b", "fixture/c"],
       };
       fixture.setConfig(current);
-      const restored = expectDefined(await fixture.restore(), "model-restricted recovery");
-      using _ = { [Symbol.dispose]: restored.release };
+      using restored = leased(await fixture.restore());
 
       expect(restored.authority.rolePolicy).toMatchObject({
         agents: ["main"],
@@ -875,12 +782,8 @@ describe("scheduled authenticated operator source", () => {
       fixture.setConfig(widened);
       expect(restored.authority.modelPolicy?.models).toEqual([modelRef("b")]);
       expectCurrent(restored.authority);
-      const next = expectDefined(await fixture.restore(), "fresh model-policy admission");
-      try {
-        expect(next.authority.modelPolicy?.models).toEqual([modelRef("a"), modelRef("b")]);
-      } finally {
-        next.release();
-      }
+      using next = leased(await fixture.restore());
+      expect(next.authority.modelPolicy?.models).toEqual([modelRef("a"), modelRef("b")]);
     }));
 });
 
