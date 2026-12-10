@@ -14,7 +14,10 @@ import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.t
 import { createQueueCase } from "../../auto-reply/reply/queue.case.test-support.js";
 import { admitFollowupRunLifecycle, type FollowupRun } from "../../auto-reply/reply/queue.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
-import { clearFollowupQueue, getExistingFollowupQueue } from "../../auto-reply/reply/queue/state.js";
+import {
+  clearFollowupQueue,
+  getExistingFollowupQueue,
+} from "../../auto-reply/reply/queue/state.js";
 import { replyCallbackCustody } from "../../auto-reply/reply/reply-callback-custody.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { prepareSourceReplyContinuation } from "../../auto-reply/reply/source-reply-continuation.js";
@@ -290,7 +293,7 @@ describe("inbound dispatch", () => {
         await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
       } finally {
         if (queueCase) {
-          clearFollowupQueue(queueCase.key);
+          clearFollowupQueue(queueCase.key, "reset");
         }
         completion?.close();
         continuation?.close();
