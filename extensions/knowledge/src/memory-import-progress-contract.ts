@@ -2,12 +2,12 @@ import { ArrayOptions, ObjectOptions, Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { RememberInput } from "./remember-contract.js";
+import { sameTemporalDate } from "./temporal-query.js";
 import { validSourceDate } from "./temporal.js";
 
 const workspacePathPattern = "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$";
 const MemoryImportPath = Type.String({ pattern: workspacePathPattern });
-const rowPath = Type.String({ pattern: "^lancedb:" });
-const source = Type.String({ pattern: `${workspacePathPattern}|^lancedb:` });
+
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const cursor = Type.String();
@@ -69,16 +69,79 @@ export const MemoryImportProgressInput = Type.Union([
   ),
 ]);
 const retiredRow = Type.Optional(Type.Null());
-const passageNumber = Type.String({ pattern: "^#[1-9][0-9]*$" });
 const claim = items.items;
 export type MemoryImportClaim = Static<typeof claim>;
+const monthWords = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+const months = monthWords.map((name) => name.slice(0, 3) + "(?:" + name.slice(3) + ")?").join("|");
+const writtenDate = new RegExp(
+  `\\b(?:(\\d{1,2})(?:st|nd|rd|th)?\\s+(${months})|(${months})\\.?\\s+(?:(\\d{1,2})(?:st|nd|rd|th)?[,]?\\s+)?)\\s*(\\d{4})\\b`,
+  "gi",
+);
+
+function citedOccurrence(value: string, excerpt: string, statement: string): boolean {
+  if (!isOccurrencePeriod(value) && !validSourceDate(value)) {
+    return false;
+  }
+  const sentences = [
+    ...new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(excerpt),
+  ].map((part) => part.segment);
+  const citation =
+    sentences.length === 1
+      ? excerpt
+      : (sentences.find((sentence) => sentence.includes(statement)) ??
+        (excerpt.includes(statement) ? statement : ""));
+
+  const dates = new Set<string>();
+  for (const match of citation.matchAll(
+    /(?<![\p{L}\p{N}_-])\d{4}(?:-\d{2}(?:-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\p{N}_-])/gu,
+  )) {
+    dates.add(match[0]);
+  }
+  for (const match of citation.matchAll(writtenDate)) {
+    const word = match[2] ?? match[3],
+      year = match[5];
+    if (!word || !year) {
+      continue;
+    }
+    const month = monthWords.findIndex((name) => name.toLowerCase().startsWith(word.toLowerCase()));
+    const period = `${year}-${String(month + 1).padStart(2, "0")}`;
+    dates.delete(year);
+    const day = match[1] ?? match[4];
+    dates.add(day ? `${period}-${day.padStart(2, "0")}` : period);
+  }
+  return (
+    dates.size > 0 &&
+    [...dates].every(
+      (date) =>
+        (validSourceDate(date) || isOccurrencePeriod(date)) &&
+        (date === value ||
+          (value.length <= 10 &&
+            date.startsWith(value) &&
+            /^[-T]/.test(date.slice(value.length))) ||
+          (value.length > 10 && date.length > 10 && sameTemporalDate(date, value))),
+    )
+  );
+}
+
 export function importClaimOccurrence(
   { occurred_at, ...fields }: MemoryImportClaim,
-  savedAt?: string,
+  excerpt: string,
 ): MemoryImportClaim {
-  const date = occurred_at === undefined ? savedAt : occurred_at;
-  return date && (validSourceDate(date) || isOccurrencePeriod(date))
-    ? { ...fields, occurred_at: date }
+  return typeof occurred_at === "string" && citedOccurrence(occurred_at, excerpt, fields.text)
+    ? { ...fields, occurred_at }
     : fields;
 }
 const occurrenceDateHint =
@@ -119,7 +182,7 @@ export function memoryImportDateCorrection(
 const selectedResult = Type.Object(
   {
     excerpt: Type.String({
-      description: "Verbatim workspace passage or displayed saved-row passage number.",
+      description: "Verbatim passage from the selected workspace file.",
     }),
     items: Type.Array(importItem, ArrayOptions(items)),
     noDurableFacts: Type.Optional(Type.Null()),
@@ -128,10 +191,10 @@ const selectedResult = Type.Object(
 );
 export const SelectedMemoryImportProgressInput = Type.Object(
   {
-    operation: Type.Enum(["check", "save", "complete"], { type: "string" }),
+    operation: Type.Enum(["check", "save", "complete", "import"], { type: "string" }),
     file: Type.Object(
       {
-        path: Type.String({ pattern: `^(?:workspace|lancedb)$|${workspacePathPattern}|^lancedb:` }),
+        path: Type.String({ pattern: `^(?:workspace|lancedb)$|${workspacePathPattern}` }),
         sha256: Type.Optional(hash),
         row: retiredRow,
       },
@@ -145,7 +208,7 @@ export const SelectedMemoryImportProgressInput = Type.Object(
   {
     additionalProperties: false,
     description:
-      "Check a selected source or list the workspace or lancedb inventory. Save or complete one displayed file with result.excerpt and result.items. Each item is a supported claim or a reason to skip that detail.",
+      "Check, save or complete a selected workspace file. Import copies this agent’s saved memories from lancedb without supplying row text or claims.",
   },
 );
 
@@ -155,19 +218,23 @@ export const DirectMemoryImportProgressInput = Type.Union([
 ]);
 const checkedSource = Type.Object(
   {
-    path: source,
+    path: MemoryImportPath,
     sha256: Type.Optional(hash),
   },
   { additionalProperties: false },
 );
-export type CheckedMemorySource = Static<typeof checkedSource> & { text?: string };
-export type LanceDbMemorySource = Required<CheckedMemorySource> & {
+export type CheckedMemorySource = Static<typeof checkedSource>;
+export type LanceDbMemorySource = {
+  textSha256: string;
+  path: string;
+  sha256: string;
+  text: string;
   createdAt: number;
   category: string;
 };
 export const MemoryImportProgressOutput = Type.Object({
   files: Type.Optional(Type.Array(checkedSource, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
-  completed: Type.Array(source, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),
+  completed: Type.Array(MemoryImportPath, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),
   nextAction: Type.Optional(Type.String()),
   nextCall: Type.Optional(
     Type.Object(
@@ -178,9 +245,6 @@ export const MemoryImportProgressOutput = Type.Object({
       },
       { additionalProperties: false },
     ),
-  ),
-  source: Type.Optional(
-    Type.Object({ path: rowPath, passage: passageNumber, text: Type.String() }),
   ),
   saved: Type.Optional(Type.Integer({ minimum: 0 })),
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),

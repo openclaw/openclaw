@@ -4,14 +4,12 @@ import path from "node:path";
 import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
-  type ToolResultBudget,
-  toolResultFitsBudget,
-  truncateUtf8Prefix,
-} from "openclaw/plugin-sdk/text-utility-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
+import type { VaultAccess } from "./access.js";
+import { ATTACHMENT_CHUNK_BYTES, type AttachOutput } from "./attachment-contract.js";
+import { BODY_INPUT_MAX_CHARS } from "./limits.js";
 import {
   MemoryImportPath,
   LanceDbImportPage,
@@ -20,7 +18,9 @@ import {
   MEMORY_IMPORT_CHECK_LIMIT,
   type LanceDbMemorySource,
 } from "./memory-import-progress-contract.js";
+import { publicationRequestId } from "./publication-request-id.js";
 import { RememberInput, REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
+import type { StoreRuntime } from "./store-runtime.js";
 
 export async function rejectMemoryImportInput(
   tool: OpenClawPluginToolContext,
@@ -198,16 +198,11 @@ sha256sum < "$1"
 }
 
 type ImportReader = {
-  read(cursor?: string, signal?: AbortSignal, idFilter?: string): Promise<unknown>;
-  markSourceResult(result: object): void;
+  read(cursor?: string, signal?: AbortSignal): Promise<unknown>;
 };
 
 function isImportReader(value: unknown): value is ImportReader {
-  return (
-    isRecord(value) &&
-    typeof value.read === "function" &&
-    typeof value.markSourceResult === "function"
-  );
+  return isRecord(value) && typeof value.read === "function";
 }
 
 export function memoryImportReader(tool: OpenClawPluginToolContext) {
@@ -219,7 +214,6 @@ export async function listLanceDbImportSources(
   tool: OpenClawPluginToolContext,
   cursor?: string,
   signal?: AbortSignal,
-  idFilter?: string,
 ): Promise<{
   files: LanceDbMemorySource[];
   nextCursor?: string;
@@ -230,21 +224,25 @@ export async function listLanceDbImportSources(
     return { files: [], lanceDbStatus: "unavailable" };
   }
   try {
-    const page: unknown = await reader.read(cursor, signal, idFilter);
+    const page: unknown = await reader.read(cursor, signal);
     if (Check(LanceDbImportRecovery, page)) {
       return { files: [], lanceDbStatus: page.lanceDbStatus };
     }
     if (Check(LanceDbImportPage, page)) {
       return {
-        files: page.entries.map(({ id, text, createdAt, category }) => ({
-          path: `lancedb:${id}`,
-          text,
-          createdAt,
-          category,
-          sha256: createHash("sha256")
-            .update(JSON.stringify([text, createdAt, category]))
-            .digest("hex"),
-        })),
+        files: page.entries.map(({ id, text, createdAt, category }) => {
+          const textSha256 = createHash("sha256").update(text).digest("hex");
+          return {
+            path: `lancedb:${id}`,
+            text,
+            createdAt,
+            category,
+            textSha256,
+            sha256: createHash("sha256")
+              .update(JSON.stringify([textSha256, createdAt, category]))
+              .digest("hex"),
+          };
+        }),
         ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
       };
     }
@@ -254,23 +252,138 @@ export async function listLanceDbImportSources(
   return { files: [], lanceDbStatus: "failed" };
 }
 
-export function fitMemoryImportPassage(
-  text: string,
-  budget: ToolResultBudget | undefined,
-  encode: (excerpt: string) => string,
+async function savedMemoryPublication(
+  runtime: StoreRuntime,
+  access: VaultAccess,
+  requestId: string,
 ) {
-  const available = budget ?? {
-    maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
-    maxContextChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
-  };
-  let excerpt = truncateUtf8Prefix(text, REMEMBER_EXCERPT_MAX_BYTES);
-  while (excerpt && !toolResultFitsBudget(encode(excerpt), available)) {
-    excerpt = truncateUtf8Prefix(excerpt, Math.floor(Buffer.byteLength(excerpt) / 2));
+  const { receipt } = await runtime.client.call("mutation", access, {
+    requestId,
+    includeFiles: false,
+  });
+  if (!receipt) {
+    return undefined;
   }
-  if (!excerpt) {
-    throw new Error("The next saved memory passage could not fit in this reply.");
+  if (receipt.state === "published") {
+    return "published";
   }
-  return excerpt;
+  if ((await runtime.client.call("resume", access, { requestId })).state !== "published") {
+    throw new Error(
+      `Knowledge could not finish saving the original memory. Check request ${requestId}.`,
+    );
+  }
+  return "resumed";
+}
+
+export async function importLanceDbMemories(
+  tool: OpenClawPluginToolContext,
+  runtime: StoreRuntime,
+  access: VaultAccess,
+  signal?: AbortSignal,
+) {
+  let saved = 0;
+  let alreadyKnown = 0;
+  let cursor: string | undefined;
+  let ontologyFingerprint: string | undefined;
+  const observe = tool.toolBindings?.knowledge_memory_import_progress;
+  do {
+    signal?.throwIfAborted();
+    const page = await listLanceDbImportSources(tool, cursor, signal);
+    if (page.lanceDbStatus) {
+      return { completed: [], saved, alreadyKnown, lanceDbStatus: page.lanceDbStatus };
+    }
+    for (const row of page.files) {
+      signal?.throwIfAborted();
+      const requestId = publicationRequestId(
+        JSON.stringify(["lancedb", runtime.vaultId, access.agentId, row.path, row.sha256]),
+      );
+      const unchanged = await runtime.enqueue(access.assertCurrent, async () => {
+        const previous = await savedMemoryPublication(runtime, access, requestId);
+        if (previous) {
+          return previous === "published";
+        }
+        const attribution = lanceDbImportAttribution(
+          row.path,
+          row.category,
+          new Date(row.createdAt).toISOString(),
+        );
+        const bytes = Buffer.from(row.text);
+        let original: AttachOutput | undefined;
+        for (let offset = 0; offset < bytes.length; offset += ATTACHMENT_CHUNK_BYTES) {
+          signal?.throwIfAborted();
+          const chunk = bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES);
+          original = await runtime.client.call("attach", access, {
+            requestId,
+            expectedVaultId: runtime.vaultId,
+            filename: "memory.txt",
+            mediaType: "text/plain",
+            attribution,
+            offset,
+            data: chunk.toString("base64"),
+            final: offset + chunk.length === bytes.length,
+          });
+        }
+        if (
+          original?.state !== "complete" ||
+          original.receivedBytes !== bytes.length ||
+          original.evidence?.sha256 !== row.textSha256
+        ) {
+          throw new Error("Knowledge has not retained the complete original memory.");
+        }
+        ontologyFingerprint ??= (await runtime.client.call("catalog", access)).ontologyFingerprint;
+        for (let offset = 0; offset < row.text.length;) {
+          signal?.throwIfAborted();
+          const body = truncateUtf16Safe(row.text.slice(offset), BODY_INPUT_MAX_CHARS);
+          const end = offset + body.length;
+          const partId =
+            end === row.text.length
+              ? requestId
+              : publicationRequestId(JSON.stringify([requestId, offset]));
+          if (partId !== requestId && (await savedMemoryPublication(runtime, access, partId))) {
+            offset = end;
+            continue;
+          }
+          const publication = await runtime.client.call("createClaim", access, {
+            actor: "agent",
+            value: {
+              requestId: partId,
+              expectedVaultId: runtime.vaultId,
+              expectedOntologyFingerprint: ontologyFingerprint,
+              title: truncateUtf16Safe(body.trim().replace(/\s+/gu, " "), 200) || "Saved memory",
+              body,
+              claim_kind:
+                row.category === "preference" || row.category === "decision"
+                  ? row.category
+                  : "fact",
+              assertion_origin: "source",
+              attribution,
+              evidence: [original.evidence],
+            },
+          });
+          if (publication.state !== "published") {
+            throw new Error(
+              `Knowledge has not confirmed the original memory. Check request ${partId}.`,
+            );
+          }
+          offset = end;
+        }
+        return false;
+      });
+      if (unchanged) {
+        alreadyKnown++;
+      } else {
+        saved++;
+      }
+      if (typeof observe === "function") {
+        await observe({ completed: [row.path], unchanged }, { path: row.path, sha256: row.sha256 });
+      }
+    }
+    if (page.nextCursor !== undefined && cursor !== undefined && page.nextCursor === cursor) {
+      throw new Error("The saved-memory reader did not advance its cursor.");
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  return { completed: [], saved, alreadyKnown };
 }
 
 export function lanceDbImportAttribution(rowPath: string, category: string, date: string): string {
@@ -290,18 +403,11 @@ export function lanceDbImportAttribution(rowPath: string, category: string, date
 
 const ListedSource = Type.Object({
   sha256: Type.String(),
-  range: Type.Optional(Type.Tuple([Type.Integer({ minimum: 0 }), Type.Integer({ minimum: 1 })])),
 });
 
-export async function resolveListedMemorySource(
-  sourcePath: string,
-  passage: number,
-  observe: unknown,
-) {
+export async function resolveListedMemorySource(sourcePath: string, observe: unknown) {
   const receipt: unknown =
-    typeof observe === "function"
-      ? await observe({ listedSource: sourcePath, passage })
-      : undefined;
+    typeof observe === "function" ? await observe({ listedSource: sourcePath }) : undefined;
   if (!Check(ListedSource, receipt)) {
     return undefined;
   }
@@ -320,12 +426,7 @@ export async function verifyMemoryImportSource(
   ) {
     throw new Error("Provide a nonempty verbatim excerpt within the Knowledge excerpt limit.");
   }
-  const fromLanceDb = file.path.startsWith("lancedb:");
-  if (
-    !fromLanceDb &&
-    !tool.sandbox &&
-    ((!tool.workspaceDir && !tool.fsPolicy?.root) || tool.sandboxed)
-  ) {
+  if (!tool.sandbox && ((!tool.workspaceDir && !tool.fsPolicy?.root) || tool.sandboxed)) {
     if (
       file.sha256 &&
       createHash("sha256")
@@ -336,27 +437,14 @@ export async function verifyMemoryImportSource(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return { file, row: undefined };
+    return file;
   }
-  let row: LanceDbMemorySource | undefined;
-  if (fromLanceDb) {
-    const page = await listLanceDbImportSources(
-      tool,
-      undefined,
-      signal,
-      file.path.slice("lancedb:".length),
-    );
-    row = page.files.find((entry) => entry.path === file.path);
-    if (!row) {
-      throw new Error("The listed LanceDB row is no longer available. Check saved memories again.");
-    }
-  }
-  const found = row ?? (await resolveMemoryImportFile(file, tool, signal, excerpt));
+  const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
   if (!found) {
     throw new Error(`The selected file no longer exists: ${file.path}`);
   }
   if (file.sha256 !== undefined && file.sha256 !== found.sha256) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
-  return { file: found, row };
+  return found;
 }

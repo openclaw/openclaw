@@ -104,12 +104,12 @@ checks.
   **Saved memories** also includes the agent’s rows from an installed and allowed
   [Memory (LanceDB) plugin](/plugins/memory-lancedb). Older tables need its existing
   Doctor migration. Workspace files can still be imported when the reader is unavailable.
-  Each imported claim cites its saved row and supporting passage. Facts, preferences and
-  decisions keep their kinds. Other rows use a kind supported by their text. An explicit
-  event date takes precedence over the row’s creation time. If the Scribe supplies an invalid
-  date, the claim is saved undated and any time of day stays in its text. Long IDs and categories may
-  appear as SHA-256 digests in citations. The original ID, importance score and embedding
-  vector stay in LanceDB.
+  Each saved row is retained byte for byte as one private source. Its text is searchable
+  in claims citing that original. Rows longer than a claim body are indexed in parts. Facts, preferences and decisions
+  keep their kinds. The source attribution includes the row’s saved time. Workspace claims
+  keep an occurrence date only when their cited passage supports it. Long IDs and categories
+  may appear as SHA-256 digests in citations. Importance scores and embedding vectors stay
+  in LanceDB.
 - **Learn from Notion** reads Notion pages, read-only, through the
   [Notion plugin](#the-notion-plugin) and saves the decisions, commitments, and
   project state in them, updating the people, companies, and projects involved.

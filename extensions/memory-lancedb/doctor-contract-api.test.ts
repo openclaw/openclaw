@@ -181,19 +181,15 @@ describe("MemoryDB agent isolation", () => {
       const source = { config, stateDir: getTmpDir(), pluginRoot: getTmpDir(), agentId: "alpha" };
       const own = [];
       for (let i = 0; i < 5; i++) {
-        own.push(await db.store("alpha", entry(`alpha ${i}`)));
+        own.push(
+          await db.store("alpha", entry(i === 0 ? "alpha " + "界".repeat(100_000) : `alpha ${i}`)),
+        );
       }
-      const foreign = await db.store("beta", entry("private beta memory"));
+      await db.store("beta", entry("private beta memory"));
       const rows = own
         .map(({ id, text, createdAt, category }) => ({ id, text, createdAt, category }))
         .toSorted((a, b) => a.id.localeCompare(b.id));
       const cursor = rows[3]!.id;
-      await expect(readMemoryImportPage({ ...source, idFilter: rows[1]!.id })).resolves.toEqual({
-        entries: [rows[1]],
-      });
-      await expect(readMemoryImportPage({ ...source, idFilter: foreign.id })).resolves.toEqual({
-        entries: [],
-      });
       await expect(readMemoryImportPage(source)).resolves.toEqual({
         entries: rows.slice(0, 4),
         nextCursor: cursor,

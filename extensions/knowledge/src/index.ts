@@ -9,24 +9,24 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
 import { Check } from "typebox/value";
 import { contract } from "./contract.js";
-import { SelectedMemoryImportProgressInput } from "./memory-import-progress-contract.js";
 import {
-  hasMemorySourceSelection,
-  memoryImportReader,
-  rejectMemoryImportInput,
-} from "./memory-import-sources.js";
+  MemoryImportProgressInput,
+  SelectedMemoryImportProgressInput,
+} from "./memory-import-progress-contract.js";
+import { hasMemorySourceSelection, rejectMemoryImportInput } from "./memory-import-sources.js";
 import { schemaErrors } from "./model.js";
+import { RememberItem } from "./remember-contract.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
 
 const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
 
-function prepareMemoryImportInput(input: unknown) {
+function prepareMemoryImportInput(input: unknown, savedMemories: boolean) {
   if (!isRecord(input)) {
     return input;
   }
-  if (input.operation === "check" && !Object.hasOwn(input, "file")) {
+  if (savedMemories && input.operation === "check" && !Object.hasOwn(input, "file")) {
     return { ...input, file: { path: "workspace" } };
   }
   const result = input.result;
@@ -36,10 +36,11 @@ function prepareMemoryImportInput(input: unknown) {
       if (
         isRecord(item) &&
         item.occurred_at !== undefined &&
-        typeof item.occurred_at !== "string"
+        !Check(RememberItem.properties.occurred_at, item.occurred_at)
       ) {
         items ??= [...result.items];
-        items[index] = { ...item, occurred_at: "" };
+        const { occurred_at: _occurrence, ...claim } = item;
+        items[index] = claim;
       }
     }
     if (items) {
@@ -51,34 +52,24 @@ function prepareMemoryImportInput(input: unknown) {
 
 function bindSelectedMemoryImport(tool: AnyAgentTool, context: OpenClawPluginToolContext) {
   const execute = tool.execute;
-  const reader = memoryImportReader(context);
-  tool.parameters = SelectedMemoryImportProgressInput;
+  const savedMemories = context.toolBindings?.knowledge_memory_import_expects_lancedb === true;
+  if (savedMemories) {
+    tool.parameters = SelectedMemoryImportProgressInput;
+  }
   const prepare = tool.prepareArguments;
-  tool.prepareArguments = prepare
-    ? (args) => prepareMemoryImportInput(prepare(args))
-    : prepareMemoryImportInput;
+  tool.prepareArguments = (args) =>
+    prepareMemoryImportInput(prepare ? prepare(args) : args, savedMemories);
   tool.execute = async (id, raw, signal, onUpdate) => {
-    const input = prepareMemoryImportInput(raw);
-    if (!Check(SelectedMemoryImportProgressInput, input)) {
-      const issue = schemaErrors(SelectedMemoryImportProgressInput, input)[0];
+    const input = prepareMemoryImportInput(raw, savedMemories);
+    const schema = savedMemories ? SelectedMemoryImportProgressInput : MemoryImportProgressInput;
+    if (!Check(schema, input)) {
+      const issue = schemaErrors(schema, input)[0];
       return rejectMemoryImportInput(
         context,
         `${issue}. Check the workspace with {"operation":"check","file":{"path":"workspace"}} and follow nextAction. Keep the supported claims.`,
       );
     }
-    const result = await execute(id, input, signal, onUpdate);
-    if (reader && isRecord(result.details)) {
-      const { files: listed, completed, nextCursor, source } = result.details;
-      const hasIds =
-        (Array.isArray(listed) && listed.length > 0) ||
-        (Array.isArray(completed) && completed.length > 0) ||
-        nextCursor !== undefined;
-      const db = input.file.path === "lancedb" || input.file.path.startsWith("lancedb:");
-      if (source || (db && hasIds)) {
-        reader.markSourceResult(result);
-      }
-    }
-    return result;
+    return execute(id, input, signal, onUpdate);
   };
 }
 

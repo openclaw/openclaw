@@ -593,7 +593,13 @@ export function openStartDialog(input: StartDialogInput) {
   };
   const setup = () => scribeSetup(scribe.id, mode(), options());
   const prompt = promptField(
-    () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
+    () =>
+      mode() === "once"
+        ? setupPrompt(
+            setup(),
+            input.detection.plugins?.["memory-lancedb"] === "missing" ? "MEMORY.md" : undefined,
+          )
+        : runPrompt(setup()),
     refresh,
   );
   // A changed choice regenerates the prompt unless it was edited by hand; switching between

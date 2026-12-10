@@ -1,10 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import type { Connection, Table } from "@lancedb/lancedb";
 import { resolveLocalTablePath } from "./lancedb-custody.js";
 import { hasAgentScopeColumn, quoteLanceSqlString } from "./lancedb-schema.js";
 
 type MemoryStatsRequest = {
-  page?: { cursor?: string; idFilter?: string };
+  page?: { cursor?: string; directory: string };
   dbPath: string;
   storageOptions?: Record<string, string>;
   tableName: string;
@@ -15,24 +16,29 @@ const importPageSize = 4;
 async function readPage(
   table: Table,
   predicate: string,
-  { cursor, idFilter }: NonNullable<MemoryStatsRequest["page"]>,
+  { cursor, directory }: NonNullable<MemoryStatsRequest["page"]>,
 ) {
-  const boundaryId = idFilter ?? cursor;
-  const rows: unknown[] = await table
+  const rows = await table
     .query()
     .where(
-      boundaryId === undefined
-        ? predicate
-        : `(${predicate}) AND id ${idFilter !== undefined ? "=" : ">"} ${quoteLanceSqlString(boundaryId)}`,
+      cursor === undefined ? predicate : `(${predicate}) AND id > ${quoteLanceSqlString(cursor)}`,
     )
     .select(["id", "text", "createdAt", "category"])
     .orderBy({ columnName: "id", ascending: true })
     .limit(importPageSize + 1)
     .toArray();
-  return {
-    entries: rows.slice(0, importPageSize),
-    hasMore: rows.length > importPageSize,
-  };
+  const metadata = rows.slice(0, importPageSize).map(({ id, text, createdAt, category }, index) => {
+    if (typeof text !== "string") {
+      throw new Error("Invalid saved memory text");
+    }
+    writeFileSync(path.join(directory, String(index)), text, { flag: "wx", mode: 0o600 });
+    return { id, createdAt, category };
+  });
+  writeFileSync(path.join(directory, "page.json"), JSON.stringify(metadata), {
+    flag: "wx",
+    mode: 0o600,
+  });
+  return { count: metadata.length, hasMore: rows.length > importPageSize };
 }
 
 // The child owns uncancellable native calls and only reads existing memory data. It takes
@@ -49,7 +55,7 @@ export async function runMemoryStatsReader(
     count?: number;
     page?: Awaited<ReturnType<typeof readPage>>;
     error?: string;
-  } = !input.page ? { count: 0 } : { page: { entries: [], hasMore: false } };
+  } = !input.page ? { count: 0 } : { page: { count: 0, hasMore: false } };
   try {
     const localPath = resolveLocalTablePath(input.dbPath);
     if (localPath === null || existsSync(localPath)) {

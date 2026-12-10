@@ -356,7 +356,12 @@ const EACH_RUN = "Each run:";
 // The settings a scribe's work reads: conversations, Granola meetings, Gmail threads, Memory
 // files, Slack channels and how much a scheduled run takes on. Schedules are separate.
 // `amounts: false` leaves them out, as for a consolidation automation on a custom schedule.
-function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
+function workSettings(
+  setup: ScribeSetup,
+  wording = CURRENT_WORDING,
+  amounts = true,
+  memorySourceName = MEMORY_WORDS["memory-md"],
+) {
   const { options } = setup;
   const scheduled = amounts && wording.amounts && setup.mode === "ongoing";
   if ("scope" in options) {
@@ -371,7 +376,9 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
     ];
   }
   if ("sources" in options) {
-    return [`Memory sources: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`];
+    return [
+      `Memory sources: ${listWords(options.sources.map((source) => (source === "memory-md" ? memorySourceName : MEMORY_WORDS[source])))}.`,
+    ];
   }
   if ("sent" in options) {
     return [
@@ -439,7 +446,7 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Start with knowledge_memory_import_progress using {"operation":"check","file":{"path":"workspace"}}. This tool enforces access and lists the selected workspace files. Follow its nextAction for each pending source and nextCursor for additional pages. Save each workspace file with its returned path, verbatim excerpt and the facts from that file. For the full procedure call skills_read with {"name":"knowledge-ingest","relativePath":"references/learning.md"}. Leave the originals unchanged.',
+    'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. Save each source with its returned path, hash, verbatim excerpt and the facts from that source. Use "Learn from Memory" in the knowledge-ingest skill for details. Leave the originals unchanged.',
   notion:
     'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Notion connection and pages in the settings. Read Notion only with that connection\'s notion-get-self, notion-get-tool-access, notion-search and notion-fetch tools; never create, edit, move, comment on or delete anything in Notion.',
   slack:
@@ -590,7 +597,7 @@ export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts
  * numbered steps that do the work in this turn. Never includes vault content. An ongoing scribe
  * sends no setup message: the page declares its automation with the run message itself.
  */
-export function setupPrompt(setup: ScribeSetup) {
+export function setupPrompt(setup: ScribeSetup, memorySourceName?: string) {
   const scribe = scribeById(setup.scribe)!;
   return [
     `Run the Knowledge scribe "${scribe.title}" once, in this conversation. ${UNATTENDED}`,
@@ -602,7 +609,7 @@ export function setupPrompt(setup: ScribeSetup) {
       scribe.id === "memory"
         ? "Runs once. Gateway restart recovery continues eligible turns. Nothing is scheduled."
         : "Runs once, now, in this turn. Nothing is scheduled.",
-      ...workSettings(setup),
+      ...workSettings(setup, CURRENT_WORDING, true, memorySourceName),
     ].map((line) => `- ${line}`),
     "",
     "Steps:",

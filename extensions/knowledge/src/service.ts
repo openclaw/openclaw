@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -29,7 +29,6 @@ import {
   importClaimOccurrence,
   memoryImportDateCorrection,
   type CheckedMemorySource,
-  type LanceDbMemorySource,
   type MemoryImportClaim,
   type MemoryImportItem,
 } from "./memory-import-progress-contract.js";
@@ -37,10 +36,8 @@ import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,
-  lanceDbImportAttribution,
-  fitMemoryImportPassage,
+  importLanceDbMemories,
   listLanceDbImportSources,
-  memoryImportReader,
   resolveMemoryImportFile,
   resolveListedMemorySource,
   rejectMemoryImportInput,
@@ -107,8 +104,6 @@ const operatorOnly = () =>
   new Error(
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
-
-const MAX_LITERAL_IMPORT_KEY_BYTES = 512;
 
 export function createKnowledgeService(
   api: OpenClawPluginApi,
@@ -399,19 +394,40 @@ export function createKnowledgeService(
         const selection = tool.toolBindings?.knowledge_scribe;
         const check = input.operation === "check" ? input : undefined;
         const target = "file" in input ? input.file : undefined;
-        const dbCheck =
-          check && (target?.path === "lancedb" || target?.path.startsWith("lancedb:"));
-        const idFilter =
-          dbCheck && target?.path.startsWith("lancedb:")
-            ? target.path.slice("lancedb:".length)
-            : undefined;
+        const dbCheck = check && target?.path === "lancedb";
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        if (input.operation === "import") {
+          if (
+            !hasMemorySourceSelection(selection) ||
+            !selection.sources.includes("memory-md") ||
+            target?.path !== "lancedb" ||
+            target.sha256 ||
+            input.result ||
+            input.files ||
+            input.cursor !== undefined
+          ) {
+            return rejectMemoryImportInput(
+              tool,
+              "Import requires the selected saved memories and only the lancedb source.",
+            );
+          }
+          const result = await withStore(
+            context,
+            "write",
+            (runtime, access) => importLanceDbMemories(tool, runtime, access, context.signal),
+            { requiredVisibility: "private" },
+          );
+          const nextAction =
+            typeof observe === "function"
+              ? await observe({ ...result, lanceDbImported: true })
+              : undefined;
+          return typeof nextAction === "string" ? { ...result, nextAction } : result;
+        }
         const reference = check ? undefined : target;
         const sourcePath = reference?.path;
-        const fromRow = sourcePath?.startsWith("lancedb:");
         const decision = "result" in input ? input.result : undefined;
         const batch = decision && "items" in decision ? decision : undefined;
         const suppliedPassage = batch?.excerpt;
-        const passage = fromRow && suppliedPassage ? Number(suppliedPassage.slice(1)) : 1;
         const outcomes: readonly MemoryImportItem[] | undefined = batch?.items;
         const dateCorrection = outcomes && memoryImportDateCorrection(outcomes);
         if (dateCorrection) {
@@ -420,8 +436,8 @@ export function createKnowledgeService(
         const claims = outcomes?.filter((item): item is MemoryImportClaim => item.kind !== "skip");
         const learning = claims?.length
           ? {
-              items: fromRow ? claims : claims.map((claim) => importClaimOccurrence(claim)),
-              excerpt: fromRow ? undefined : suppliedPassage,
+              items: claims.map((claim) => importClaimOccurrence(claim, suppliedPassage ?? "")),
+              excerpt: suppliedPassage,
             }
           : undefined;
         const reviewReason = (
@@ -431,14 +447,6 @@ export function createKnowledgeService(
               ? batch?.items[0]?.text
               : undefined
         )?.trim();
-        if (fromRow && !/^#[1-9][0-9]*$/.test(suppliedPassage ?? "")) {
-          return rejectMemoryImportInput(
-            tool,
-            "Use the displayed passage number for this saved memory.",
-          );
-        }
-        let finishedPassage: number | undefined;
-        const observe = tool.toolBindings?.knowledge_memory_import_progress;
         let observedFile: CheckedMemorySource | undefined;
         let requestedFiles = check?.files;
         if (check && target && target.path !== "workspace") {
@@ -480,24 +488,19 @@ export function createKnowledgeService(
               workspaceCursor = selected.nextCursor;
             }
             const page = dbCheck
-              ? await listLanceDbImportSources(tool, check.cursor, context.signal, idFilter)
+              ? await listLanceDbImportSources(tool, check.cursor, context.signal)
               : undefined;
-            if (page && !page.files.length) {
-              return { ...page, completed: [] };
+            if (page) {
+              return { lanceDbStatus: page.lanceDbStatus, completed: [] };
             }
             const listedSource =
               sourcePath && batch
-                ? await resolveListedMemorySource(sourcePath, passage, observe)
+                ? await resolveListedMemorySource(sourcePath, observe)
                 : undefined;
             if (batch && reference?.sha256 && reference.sha256 !== listedSource?.sha256) {
               return rejectMemoryImportInput(
                 tool,
                 "The supplied hash differs from the current listing. Check the source again and use its displayed reference.",
-              );
-            }
-            if (fromRow && !listedSource) {
-              throw new Error(
-                "List this agent’s saved memories and use the indicated row and passage.",
               );
             }
             if (batch && input.operation === "complete" && !listedSource) {
@@ -508,7 +511,6 @@ export function createKnowledgeService(
               (reference && { path: reference.path, sha256: reference.sha256 ?? undefined });
             observedFile = sourceFile;
             const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
-            let row: LanceDbMemorySource | undefined;
             if (sourceFile && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
@@ -518,47 +520,35 @@ export function createKnowledgeService(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              const verified = await verifyMemoryImportSource(
+              observedFile = await verifyMemoryImportSource(
                 tool,
                 sourceFile,
-                learning?.excerpt ?? (fromRow ? undefined : suppliedPassage || undefined),
+                learning?.excerpt ?? (suppliedPassage || undefined),
                 context.signal,
               );
-              observedFile = verified.file;
-              row = verified.row;
-            }
-            const range = listedSource?.range;
-            const excerpt = row && range ? row.text.slice(...range) : learning?.excerpt;
-            if (row && range && checkpointHash && range[1] < row.text.length) {
-              finishedPassage = passage;
             }
             const publication =
-              learning && excerpt !== undefined ? { excerpt, items: learning.items } : undefined;
+              learning?.excerpt !== undefined
+                ? { excerpt: learning.excerpt, items: learning.items }
+                : undefined;
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
               const key = (path: string) => {
-                const literal = JSON.stringify([
+                return JSON.stringify([
                   runtime.vaultId,
                   access.agentId,
                   scopeKey(access.scope),
                   path,
                 ]);
-                return path.startsWith("lancedb:") &&
-                  Buffer.byteLength(literal) > MAX_LITERAL_IMPORT_KEY_BYTES
-                  ? `sha256:${createHash("sha256").update(literal).digest("hex")}`
-                  : literal;
               };
               if (sourceFile) {
                 const { path, sha256 } = sourceFile;
                 const sourceKey = key(path);
                 if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
-                }
-                if (fromRow && !range) {
-                  throw new Error("Check this saved memory again before completing it.");
                 }
                 if (
                   !publication &&
@@ -575,22 +565,9 @@ export function createKnowledgeService(
                   const requestId = publicationRequestId(
                     canonical(["memory-import", sourceKey, sha256, publication]),
                   );
-                  let { items } = publication;
-                  let attribution = path;
-                  if (row) {
-                    const createdAt = new Date(row.createdAt).toISOString();
-                    const { category } = row;
-                    attribution = lanceDbImportAttribution(path, category, createdAt);
-                    items = items.map((item) => ({
-                      ...importClaimOccurrence(item, createdAt),
-                      kind:
-                        category === "fact" || category === "preference" || category === "decision"
-                          ? category
-                          : item.kind,
-                    }));
-                  }
+                  const { items } = publication;
                   const saved = await runtime.client.call("remember", access, {
-                    value: { ...publication, items, attribution, requestId },
+                    value: { ...publication, attribution: path, requestId },
                   });
                   if (
                     saved.items.length !== items.length ||
@@ -603,7 +580,7 @@ export function createKnowledgeService(
                   const inserted = saved.items.filter((item) => item.status === "inserted").length;
                   counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                 }
-                if (!checkpointHash || finishedPassage) {
+                if (!checkpointHash) {
                   return {
                     completed: [],
                     ...counts,
@@ -617,7 +594,7 @@ export function createKnowledgeService(
                   ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
                 };
               }
-              const files: CheckedMemorySource[] = page?.files ?? [];
+              const files: CheckedMemorySource[] = [];
               if (requestedFiles) {
                 for (const file of requestedFiles) {
                   const resolved = await resolveMemoryImportFile(file, tool, context.signal);
@@ -635,11 +612,9 @@ export function createKnowledgeService(
                 }
                 if (file.sha256 !== undefined && current.value === file.sha256) {
                   completed.push(file.path);
-                  delete file.text;
                 }
               }
               return {
-                ...page,
                 ...(workspaceCursor ? { nextCursor: workspaceCursor } : {}),
                 files,
                 completed,
@@ -648,56 +623,33 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        const reader = memoryImportReader(tool);
         const contextWindow = tool.toolBindings?.knowledge_memory_import_context_window;
         const budget = resolveToolResultBudget(
           typeof contextWindow === "number" ? contextWindow : undefined,
         );
-        const output =
-          dbCheck && "files" in result
-            ? { ...result, files: result.files?.map(({ path }) => ({ path })) }
-            : result;
-        let source: { path: string; passage: string; text: string } | undefined;
-        let nextAction: unknown;
-        if (typeof observe === "function") {
-          nextAction = await observe(
-            dbCheck
-              ? idFilter === undefined
-                ? { ...result, lanceDbPageCursor: check.cursor ?? null }
-                : { ...result, lanceDbLookup: true }
-              : check
-                ? {
-                    ...result,
-                    expectsLanceDb: tool.toolBindings?.knowledge_memory_import_expects_lancedb,
-                  }
-                : finishedPassage
-                  ? { ...result, finishedPassage }
-                  : result,
-            observedFile,
-            requestedFiles?.map((file) => file.path),
-            listDaily,
-            reader
-              ? (path: string, nextPassage: number, remaining: string, action: string) => {
-                  const shown = { path, passage: `#${nextPassage}` };
-                  const text = fitMemoryImportPassage(remaining, budget, (excerpt) =>
-                    JSON.stringify({
-                      ...output,
-                      nextAction: action,
-                      source: { ...shown, text: excerpt },
-                    }),
-                  );
-                  source = { ...shown, text };
-                  return text.length;
-                }
-              : undefined,
-          );
-        }
+        const output = result;
+        const nextAction =
+          typeof observe === "function"
+            ? await observe(
+                dbCheck
+                  ? { ...result, lanceDbPreview: true }
+                  : check
+                    ? {
+                        ...result,
+                        expectsLanceDb: tool.toolBindings?.knowledge_memory_import_expects_lancedb,
+                      }
+                    : result,
+                observedFile,
+                requestedFiles?.map((file) => file.path),
+                listDaily,
+              )
+            : undefined;
         if (
           input.operation === "save" &&
           learning?.excerpt !== undefined &&
           observedFile?.sha256 &&
           "saved" in result &&
-          !source
+          tool.toolBindings?.knowledge_memory_import_expects_lancedb === true
         ) {
           const next = {
             ...output,
@@ -713,9 +665,7 @@ export function createKnowledgeService(
             return next;
           }
         }
-        return typeof nextAction === "string"
-          ? { ...output, nextAction, ...(source && { source }) }
-          : output;
+        return typeof nextAction === "string" ? { ...output, nextAction } : output;
       },
       scribe_checkpoint: (input, context) =>
         context.source !== "tool"

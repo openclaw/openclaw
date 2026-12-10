@@ -1,4 +1,6 @@
 import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -59,47 +61,80 @@ export function resolveExistingMemorySource(params: {
 export async function readMemoryTable(
   source: MemoryStatsSource,
   agentId: string,
-  page?: { cursor?: string; idFilter?: string; signal?: AbortSignal },
+  page?: { cursor?: string; signal?: AbortSignal },
 ) {
   const operation = page ? "import" : "statistics";
   const moduleUrl = resolveRuntimeWorkerUrl(memoryStatsRuntimeEntrypoint);
-  const result = await runUtf8CommandWithTimeout(
-    [process.execPath, ...resolveRuntimeWorkerArgv(moduleUrl)],
-    {
-      input: JSON.stringify({
-        dbPath: source.dbPath,
-        storageOptions: source.storageOptions,
-        page: page ? { cursor: page.cursor, idFilter: page.idFilter } : undefined,
-        tableName: MEMORY_TABLE_NAME,
-        predicate: memoryAgentPredicate(agentId),
-      }),
-      timeoutMs: 60_000,
-      killProcessTree: true,
-      requireProcessTreeExtinction: true,
-      signal: page?.signal,
-      maxOutputBytes: (page ? 256 : 64) * 1024,
-    },
-  );
-  if (result.cleanup === "uncertain") {
-    throw new Error(
-      `memory-lancedb: ${operation} reader stopped responding; process cleanup could not be confirmed. Check the local process before retrying.`,
+  const directory = page ? await mkdtemp(path.join(tmpdir(), "openclaw-memory-read-")) : undefined;
+  try {
+    const result = await runUtf8CommandWithTimeout(
+      [process.execPath, ...resolveRuntimeWorkerArgv(moduleUrl)],
+      {
+        input: JSON.stringify({
+          dbPath: source.dbPath,
+          storageOptions: source.storageOptions,
+          page: page ? { cursor: page.cursor, directory } : undefined,
+          tableName: MEMORY_TABLE_NAME,
+          predicate: memoryAgentPredicate(agentId),
+        }),
+        timeoutMs: 60_000,
+        killProcessTree: true,
+        requireProcessTreeExtinction: true,
+        signal: page?.signal,
+        maxOutputBytes: 64 * 1024,
+      },
     );
+    if (result.cleanup === "uncertain") {
+      throw new Error(
+        `memory-lancedb: ${operation} reader stopped responding; process cleanup could not be confirmed. Check the local process before retrying.`,
+      );
+    }
+    if (result.termination === "timeout") {
+      throw new Error(
+        `memory-lancedb: ${operation} timed out after 60 seconds; the reader was stopped. Check database availability, then retry.`,
+      );
+    }
+    if (result.code !== 0 || result.termination !== "exit") {
+      throw new Error(
+        `memory-lancedb: ${operation} reader failed (${result.termination}, exit ${result.code}). ${result.stderr.trim()}`,
+      );
+    }
+    const reply = asOptionalRecord(JSON.parse(result.stdout));
+    if (typeof reply?.error === "string") {
+      throw new Error(`memory-lancedb: ${operation} failed: ${reply.error}`);
+    }
+    if (directory && reply && !reply.legacy) {
+      const summary = asOptionalRecord(reply.page);
+      if (
+        !summary ||
+        typeof summary.count !== "number" ||
+        !Number.isSafeInteger(summary.count) ||
+        summary.count < 0 ||
+        typeof summary.hasMore !== "boolean"
+      ) {
+        throw new Error("Invalid saved memory page");
+      }
+      const metadata: unknown = summary.count
+        ? JSON.parse(await readFile(path.join(directory, "page.json"), "utf8"))
+        : [];
+      if (!Array.isArray(metadata) || metadata.length !== summary.count) {
+        throw new Error("Incomplete saved memory page");
+      }
+      for (const [index, value] of metadata.entries()) {
+        const entry = asOptionalRecord(value);
+        if (!entry) {
+          throw new Error("Invalid saved memory metadata");
+        }
+        entry.text = await readFile(path.join(directory, String(index)), "utf8");
+      }
+      return { ...reply, page: { entries: metadata, hasMore: summary.hasMore } };
+    }
+    return reply;
+  } finally {
+    if (directory) {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
-  if (result.termination === "timeout") {
-    throw new Error(
-      `memory-lancedb: ${operation} timed out after 60 seconds; the reader was stopped. Check database availability, then retry.`,
-    );
-  }
-  if (result.code !== 0 || result.termination !== "exit") {
-    throw new Error(
-      `memory-lancedb: ${operation} reader failed (${result.termination}, exit ${result.code}). ${result.stderr.trim()}`,
-    );
-  }
-  const reply = asOptionalRecord(JSON.parse(result.stdout));
-  if (typeof reply?.error === "string") {
-    throw new Error(`memory-lancedb: ${operation} failed: ${reply.error}`);
-  }
-  return reply;
 }
 
 export async function readMemoryStats(source: MemoryStatsSource, agentId: string): Promise<number> {

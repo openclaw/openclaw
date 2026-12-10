@@ -114,24 +114,24 @@ agent workspace.
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
 
-1. List workspace files with `knowledge_memory_import_progress` and
-   `{"operation":"check","file":{"path":"workspace"}}`. Follow the selected paths
-   and hashes. For the next page, send its cursor with the same inventory.
-2. Read each pending workspace file using `read`. To list saved database rows,
-   use `{"operation":"check","file":{"path":"lancedb"}}`. The Scribe shows
-   one exact passage and its number. Never open the database with shell or file tools.
-3. Use one top-level operation. A `save` or `complete` names one displayed
-   `file` and a `result` containing `excerpt` and `items`. For a workspace
-   file quote its own text. For a database row use the displayed passage
-   number, such as `#1`; Knowledge copies its verified text. Save earlier
-   batches and complete the last batch of each file or row passage.
-   Include standing preferences and decisions even when they concern the user.
-   An omitted detail has `kind: "skip"` and a specific reason in `text`.
-   A skip never cancels a supported claim. If the whole source is non-durable,
-   send one skip item. Send a verified `nextCall` only for the final batch.
+1. Start with `knowledge_memory_import_progress` and `{"operation":"check"}`.
+   The tool checks private write access and returns the selected workspace files and hashes.
+   Pass each returned `nextCursor` as `cursor` to `check` for the next page.
+   If the workspace cannot be listed here, use `ls` and supply the selected
+   paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
+2. Read each pending file with `read`. Preserve an occurrence date only when the cited passage states it.
+3. Finish one source at a time. Call `knowledge_memory_import_progress` with
+   `operation: "complete"`, the returned `file: {path, sha256}`, and
+   `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
+   the excerpt. Give each supported decision, preference, fact, commitment or
+   lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with the source path as their
+   citation, then records completion. For a large source, use `operation: "save"`
+   for earlier batches and `"complete"` for the last. If a hash is unavailable,
+   `"save"` retains the facts without a checkpoint. Only for a source that
+   contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   cite the diary entry, then complete its path with an empty passage and one skip item explaining the diary review. A legacy file-only import exposing `knowledge_remember` starts with `knowledge_memory_import_progress` and `{"operation":"check"}`, uses that memory writer for claims, and completes with its original `file: {path, sha256}` argument.
-5. Follow each `nextAction`. Finish a LanceDB page before passing `nextCursor`
-   as `cursor`, including after a page of completed rows. If a source cannot be
-   read, finish any other available sources and identify the gap. End with
-   `done` only when all selected files and rows are accounted for.
+   cite the diary entry, then complete its path and hash. A legacy file-only
+   import that exposes `knowledge_remember` uses it for workspace claims and
+   retains its original path-and-hash completion call.
+5. Follow each `nextAction`. Finish the other files if a source cannot be read
+   and report the gap. End with `done` only when all selected files are accounted for.

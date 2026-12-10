@@ -571,7 +571,7 @@ async function channelAccount(host: ScribeReader, channel: string) {
  */
 async function pluginReadiness(
   host: ScribeReader,
-  plugin: ScribePlugin,
+  plugin: Pick<ScribePlugin, "id" | "channel">,
 ): Promise<{ readiness?: PluginReadiness; tokens?: AccountTokens }> {
   const result = await host
     .request<{
@@ -616,7 +616,10 @@ const scribePlugins = () =>
 
 // Readiness and account tokens by plugin id, leaving out what could not be read.
 async function detectPlugins(host: ScribeReader) {
-  const plugins = scribePlugins();
+  const plugins: Pick<ScribePlugin, "id" | "channel">[] = [
+    ...scribePlugins(),
+    { id: "memory-lancedb" },
+  ];
   const states = await Promise.all(plugins.map((plugin) => pluginReadiness(host, plugin)));
   const readiness: Record<string, PluginReadiness> = {};
   const tokens: Record<string, AccountTokens> = {};

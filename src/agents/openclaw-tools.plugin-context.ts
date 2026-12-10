@@ -1,4 +1,3 @@
-import { attachInternalToolResultContentSource } from "../../packages/agent-core/src/internal-hooks.js";
 import { normalizeConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -104,16 +103,13 @@ export function resolveOpenClawPluginToolInputs(params: {
         !options?.sandbox?.enabled
           ? {
               knowledge_memory_import_lancedb: {
-                markSourceResult: (result: object) =>
-                  attachInternalToolResultContentSource(result, "untrusted-memory"),
-                read: async (cursor?: string, signal?: AbortSignal, idFilter?: string) => {
+                read: async (cursor?: string, signal?: AbortSignal) => {
                   const { readLanceDbImportPage } = await import("./knowledge-memory-import.js");
                   return readLanceDbImportPage(
                     resolvedConfig ?? options?.config ?? {},
                     audience.agentId,
                     cursor,
                     signal,
-                    idFilter,
                   );
                 },
               },
