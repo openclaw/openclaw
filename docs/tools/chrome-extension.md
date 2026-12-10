@@ -527,6 +527,28 @@ local native host never fetches or copies it. Non-loopback remote URLs require
 `wss://`, and the Gateway must expose the exact `/browser/extension` WebSocket
 path without a path-rewriting proxy prefix.
 
+## Relay authentication migration
+
+The extension continues to use Browser Relay Authentication v2 with an existing
+OpenClaw host. A newer host can provide an explicit v3 pairing descriptor; the
+extension verifies its listener-bound proof without sending the persistent key.
+A failed v3 connection never retries v2. This client update does not change the
+host's authentication policy.
+
+Matching local pairings refresh automatically through the installed native
+host. For remote connections or different-port tunnels, obtain a current
+pairing string from the intended destination, paste it in extension Settings,
+and choose **Refresh current connection**. Refresh keeps the saved connection
+URL, key, tab-access mode, tab-group color, and paused tabs.
+
+A remembered v3 requirement survives extension and browser restarts, unpairing,
+re-pairing, and credential rotation. If you deliberately roll back the local
+host, **Temporarily use an older host** requires positive verification of that
+exact older v2-only host through its direct local relay. Gateway routes, aliases,
+and tunnels cannot establish that serving-owner proof and must restore the
+intended host instead. Consent expires after one hour, can be revoked, and
+does not erase the v3 requirement. A successful v3 connection clears it.
+
 ## External CDP clients
 
 The relay supports Browser Relay Authentication v2 clients such as mcporter.
