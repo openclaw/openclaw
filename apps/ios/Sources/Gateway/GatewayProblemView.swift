@@ -250,10 +250,17 @@ struct GatewayProblemDetailsSheet: View {
                             self.dismiss()
                             onPrimaryAction()
                         } label: {
-                            Text(verbatim: primaryActionTitle)
-                                .font(OpenClawType.subheadSemiBold)
+                            if GatewayProblemPrimaryAction.route(for: self.problem) == .openSettings {
+                                RootSidebarIcon(systemName: "gearshape")
+                                    .imageScale(.medium)
+                                    .foregroundStyle(OpenClawSidebarPalette.text)
+                            } else {
+                                Text(verbatim: primaryActionTitle)
+                                    .font(OpenClawType.subheadSemiBold)
+                            }
                         }
                         .font(OpenClawType.subheadSemiBold)
+                        .accessibilityLabel(Text(verbatim: primaryActionTitle))
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {

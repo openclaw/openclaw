@@ -7,6 +7,10 @@ import { resolveStateDir, stateDirectoryEnvironmentKeys } from "../state-dir.js"
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
 
+export const sessionModelContextMemoryOwner = Symbol.for(
+  "openclaw.session-model-context.memory-owner",
+);
+
 type StorageEnvironment = Readonly<SqliteWorkerStateContext["environment"]>;
 
 const storageEnvironmentKeys = [...stateDirectoryEnvironmentKeys, "OPENCLAW_SUPERVISOR_MODE"];

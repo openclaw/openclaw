@@ -649,6 +649,9 @@ extension OnboardingAISetupModel {
             return "The provider rejected this API key. Check that you pasted the full key, then try again."
         case "auth":
             return "\(label) is installed, but the login didn’t work. Sign in again, then retry."
+        case "unknown" where kind == "codex-cli" && detail.contains("(no native Codex app-server binary is available;"):
+            return "OpenClaw can’t find the Codex executable on the computer running your Gateway. " +
+                "Reinstall OpenClaw there, or reinstall its Codex plugin if you added it separately."
         case "billing":
             return "\(label) responded, but the account has a billing problem."
         case "rate_limit":
