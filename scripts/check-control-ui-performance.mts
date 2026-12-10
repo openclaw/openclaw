@@ -147,6 +147,8 @@ const controlUiPerformanceBudgets = {
   // Vyctor approved the Outputs file name row (2026-12-10):
   // measured 353,313 B gzip on main d1f05be6e939 (+74 B), plus 64 B of headroom.
   // Vyctor approved the docked side conversation: gzip measured on d6634c3ad750, raw on 9f00e98c91f5.
+  // Vyctor approved the prompt cache popover row (2026-12-10): measured 353,145 B gzip /
+  // 1,801,203 B raw (+168 B / +299 B over main 31196d16), plus 64 B each.
   totalCssGzipBytes: 353_553,
   totalCssRawBytes: 1_802_347,
 } satisfies Record<string, number>;
