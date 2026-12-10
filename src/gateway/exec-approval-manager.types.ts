@@ -78,6 +78,8 @@ export type ExecApprovalRecord<TPayload = ExecApprovalRequestPayload> = {
   approvalSignals?: readonly AbortSignal[];
   /** Process-local persistence proof; never serialized with approval presentation. */
   mcpToolApprovalActive?: () => boolean;
+  /** Complete plugin evidence; process-local and never part of shared/durable presentation. */
+  pluginReviewEvidence?: string;
 };
 
 export type OperatorApprovalLifecycleEvent = {

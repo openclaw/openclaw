@@ -928,6 +928,8 @@ horizontal scrolling and back. Passive previews have no interactive controls.
 ## Chat behavior
 
 Press Ctrl+F (Cmd+F on Mac) in the chat composer to find text in the conversation.
+Search matches displayed session titles together with the words around them.
+The original session reference remains searchable too.
 If a match is inside a closed Markdown section, Find opens it to show the matching
 line. A match in the section heading alone leaves the section closed. If the
 first match is out of view inside a wide table, an unwrapped code block, or a JSON

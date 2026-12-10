@@ -153,7 +153,7 @@ describe("google-interactions provider", () => {
       "fetch",
       vi.fn(
         async () =>
-          new Response("daily limit", {
+          new Response("burst limit", {
             status: 429,
             headers: { "Retry-After": "60" },
           }),
@@ -163,9 +163,135 @@ describe("google-interactions provider", () => {
       apiKey: "plan-token",
       perUserQuota: true,
     }).result();
-    expect(result.errorMessage).toContain("HTTP 429: daily limit");
+    expect(result.errorMessage).toContain("HTTP 429: burst limit");
     expect(result.errorMessage).toContain("Retry-After: 60 seconds");
     expect(result.retryAfterMs).toBe(60_000);
+  });
+
+  it.each([
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          reason: "RATE_LIMIT_EXCEEDED",
+          metadata: { quota_limit: "PlanTokensPerMonth" },
+        },
+      ],
+      message: "Request cannot be served.",
+      allowance: true,
+    },
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          reason: "MONTHLY_ALLOWANCE_EXHAUSTED",
+        },
+      ],
+      message: "Request cannot be served.",
+      allowance: true,
+    },
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+          violations: [{ quotaMetric: "generativelanguage.googleapis.com/plan_tokens_per_month" }],
+        },
+      ],
+      message: "Request cannot be served.",
+      allowance: true,
+    },
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+          violations: [{ quotaId: "GenerateRequestsPerMinutePerUser" }],
+        },
+      ],
+      message: "Your monthly allowance is available, but requests are too frequent.",
+      allowance: false,
+    },
+    {
+      details: [],
+      message: "You've reached your monthly Google AI Ultra allowance in third-party apps.",
+      allowance: true,
+    },
+    {
+      details: [],
+      message: "Too many requests.",
+      allowance: false,
+    },
+  ])("classifies structured plan quotas: %j", async ({ details, message, allowance }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error: { code: 429, message, details } }, { status: 429 })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorCode).toBe(allowance ? "google_plan_allowance_exhausted" : "429");
+    expect(result.errorType).toBe(allowance ? "usage_limit_reached" : undefined);
+    expect(result.retryAfterMs).toBeUndefined();
+  });
+
+  it.each([
+    { quotaValue: 0, quotaId: "PlanTokensPerMonth" },
+    { quotaValue: "0", quotaId: "GenerateRequestsPerMinutePerUser" },
+  ])("keeps zero quota distinct from spent allowance: %j", async ({ quotaValue, quotaId }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          {
+            error: {
+              code: 429,
+              message: "Request cannot be served.",
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                  metadata: { quota_limit: "PlanTokensPerMonth" },
+                },
+                {
+                  "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                  violations: [{ quotaId: "PlanTokensPerMonth" }, { quotaId, quotaValue }],
+                },
+              ],
+            },
+          },
+          { status: 429 },
+        ),
+      ),
+    );
+    for (const perUserQuota of [true, false]) {
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "synthetic-token",
+        perUserQuota,
+      }).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorCode).toBe(perUserQuota ? "google_plan_not_on_plan" : "429");
+      expect(result.errorType).toBeUndefined();
+    }
+  });
+
+  it.each([
+    {
+      code: "invalid_request",
+      message: "Model gemini-3-flash-preview is not supported for per-user quota requests.",
+    },
+    { code: "failed_precondition", message: "User location is not supported for the API use." },
+    { code: "invalid_request", message: "Unknown request parameter." },
+  ])("does not relabel API-key errors as plan refusals: %j", async (error) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error }, { status: 400 })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-api-key",
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorCode).toBe("400");
+    expect(result.errorType).toBeUndefined();
   });
 
   it.each(

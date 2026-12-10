@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { threadId } from "node:worker_threads";
 import { createDeferredCore } from "../shared/deferred.js";
 import { hasErrnoCode } from "./errno.js";
+import { runWithMainThreadTask } from "./main-thread-stall.js";
 import {
   readSqliteCleanCloseSealAsync,
   type SqliteCleanCloseSealRefusal,
@@ -342,7 +343,11 @@ export function createSqliteDatabaseDescriptorOwner(
         seals.load(retained);
         return retained;
       }
-      const observed = fs.statSync(location, { bigint: true });
+      const observed = runWithMainThreadTask(
+        "sync-wait",
+        () => fs.statSync(location, { bigint: true }),
+        "sqlite-path-admission",
+      );
       if (!observed.isFile()) {
         return undefined;
       }

@@ -145,6 +145,54 @@ it("keeps action focus and capture toggle state current across refreshes", async
   expect(toggle.disabled).toBe(true);
 });
 
+it("admits Today once and keeps its pending cue through the current-day timeline read", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 6, 4, 12));
+  const today = "2026-07-04";
+  const past = "2026-07-03";
+  const pastTimeline = logbookTimeline(past, [{ title: "Past card" }]);
+  const todayTimeline = logbookTimeline(today, [{ title: "Today card" }]);
+  const pendingPast = createDeferred<typeof pastTimeline>();
+  const pendingToday = createDeferred<typeof todayTimeline>();
+  let returning = false;
+  const request = vi.fn(async (method: string, params: unknown) => {
+    if (method === "logbook.status") {
+      return logbookStatus(today);
+    }
+    const { day } = params as { day: string };
+    if (day === past) {
+      return returning ? pendingPast.promise : pastTimeline;
+    }
+    return returning ? pendingToday.promise : todayTimeline;
+  });
+  const view = mountLogbook(request);
+  await waitForSolid(() => expect(view.container.textContent).toContain("Today card"));
+  view.getByRole("button", { name: "Previous day" }).click();
+  await waitForSolid(() => expect(view.container.textContent).toContain("Past card"));
+
+  request.mockClear();
+  returning = true;
+  const button = view.getByRole("button", { name: "Today" });
+  button.click();
+  button.click();
+  expect(request.mock.calls).toEqual([
+    ["logbook.status", {}],
+    ["logbook.timeline", { day: past }],
+  ]);
+  await waitForSolid(() => expect(button.getAttribute("aria-busy")).toBe("true"));
+  expect(button).toHaveProperty("disabled", true);
+
+  pendingPast.resolve(pastTimeline);
+  await waitForSolid(() =>
+    expect(request).toHaveBeenLastCalledWith("logbook.timeline", { day: today }),
+  );
+  expect(view.getByRole("button", { name: "Today" })).toBe(button);
+  expect(button).toHaveProperty("disabled", true);
+  pendingToday.resolve(todayTimeline);
+  await waitForSolid(() => expect(view.container.textContent).toContain("Today card"));
+  expect(view.queryByRole("button", { name: "Today" })).toBeNull();
+});
+
 function pendingRefresh(title?: string) {
   const pending = createDeferred<string>();
   const first = new Set(["logbook.status", "logbook.timeline"]);
@@ -176,6 +224,96 @@ describe("Logbook request ownership", () => {
   });
 
   afterEach(() => disposals.splice(0).forEach((dispose) => dispose()));
+
+  it("allows a new day and a new Today request to supersede a held Today request", async () => {
+    const today = "2026-07-04";
+    const firstDay = "2026-07-03";
+    const secondDay = "2026-07-02";
+    const pendingFirst = createDeferred<ReturnType<typeof logbookTimeline>>();
+    const pendingSecond = createDeferred<ReturnType<typeof logbookTimeline>>();
+    let heldDay: string | undefined;
+    const request = vi.fn(async (method: string, params: unknown) => {
+      if (method === "logbook.status") {
+        return logbookStatus(today);
+      }
+      const { day } = params as { day: string };
+      if (day === heldDay) {
+        return (day === firstDay ? pendingFirst : pendingSecond).promise;
+      }
+      return logbookTimeline(day);
+    });
+    const model = createModel(request);
+    await model.load({ day: firstDay });
+    heldDay = firstDay;
+    const first = model.load({ today: true });
+    request.mockClear();
+    await advance(30_000);
+    expect(request).not.toHaveBeenCalled();
+
+    await model.load({ day: secondDay });
+    heldDay = secondDay;
+    const second = model.load({ today: true });
+    pendingFirst.resolve(logbookTimeline(firstDay));
+    await first;
+    expect(model.state.todayPending).toBe(true);
+    expect(model.state.day).toBe(secondDay);
+    expect(model.state.timeline?.day).toBe(secondDay);
+
+    pendingSecond.resolve(logbookTimeline(secondDay));
+    await second;
+    expect(model.state.timeline?.day).toBe(today);
+    expect(model.state.todayPending).toBe(false);
+  });
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "retires Ask on date change (return to original=%s, old reply refused=%s)",
+    async (back, refuse) => {
+      const today = "2026-07-04";
+      const previous = "2026-07-03";
+      const old = createDeferred<{ answer: string }>();
+      const fresh = createDeferred<{ answer: string }>();
+      const request = vi.fn((method: string, params: unknown) => {
+        if (method !== "logbook.ask") {
+          return Promise.resolve(dayResponse(method, today, "Selected timeline"));
+        }
+        return (params as { question: string }).question === "Original question"
+          ? old.promise
+          : fresh.promise;
+      });
+      const model = createModel(request);
+      await model.load();
+      const retired = model.ask("Original question");
+      await model.load({ day: previous });
+      if (back) {
+        await model.load({ day: today });
+      }
+      const current = model.ask("Current question");
+      expect(current).toBeDefined();
+      expect(model.ask("Duplicate question")).toBeUndefined();
+      expect(request.mock.calls.filter(([method]) => method === "logbook.ask")).toEqual([
+        ["logbook.ask", { day: today, question: "Original question" }],
+        ["logbook.ask", { day: back ? today : previous, question: "Current question" }],
+      ]);
+      if (refuse) {
+        old.reject(new Error("Retired refusal"));
+      } else {
+        old.resolve({ answer: "Retired answer" });
+      }
+      await retired;
+      expect(model.state.askLoading).toBe(true);
+      expect(model.state.error).toBeNull();
+      expect(model.state.askAnswer).toBeNull();
+      fresh.resolve({ answer: "Current answer" });
+      await current;
+      expect(model.state.askLoading).toBe(false);
+      expect(model.state.askAnswer).toBe("Current answer");
+    },
+  );
 
   it("does not poll from a render discarded before settlement", () => {
     const request = vi.fn(async () => null);
