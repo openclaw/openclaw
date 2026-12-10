@@ -63,9 +63,103 @@ export type InitialUserTurnReplayPreparation = (
 type CurrentTurnReplayWitness = CurrentTurnReplaySelection & { anchor: TranscriptEntryAnchor };
 type InitialPersistedUserTurn = { anchor: TranscriptEntryAnchor | undefined };
 
+/** Keep the admission retry small: it only absorbs concurrent append races. */
+const REPLAY_ADMISSION_MAX_ATTEMPTS = 3;
+const REPLAY_ADMISSION_RETRY_DELAYS_MS: readonly number[] = [5, 15];
+
+async function waitForReplayAdmissionRetry(
+  signal: AbortSignal | undefined,
+  delayMs: number,
+): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason instanceof Error ? signal.reason : new Error("Replay retry aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Reports written by another run into this transcript. They are history for the
+ * next model call, but they never advance or close this session's foreground turn.
+ * Keep these in sync with the writers in
+ * `src/agents/subagents/completion/subagent-completion-admission.store.ts` and
+ * `src/agents/tools/sessions-send-tool.delivery.ts`.
+ */
+const OUT_OF_TURN_TRANSCRIPT_REPORT_CUSTOM_TYPES = new Set([
+  "subagent-completion",
+  "subagent-completion-notice",
+  "sessions-send-child-message",
+]);
+
+function isOutOfTurnTranscriptReport(entry: SessionEntry): boolean {
+  return (
+    entry.type === "custom_message" &&
+    OUT_OF_TURN_TRANSCRIPT_REPORT_CUSTOM_TYPES.has(entry.customType)
+  );
+}
+
+function describeAdmissionEntry(entry: SessionEntry | undefined): string {
+  if (!entry) {
+    return "no-current-entry";
+  }
+  if (entry.type === "custom_message") {
+    const details = asOptionalRecord(entry.details);
+    const runId = typeof details?.runId === "string" ? ` runId=${details.runId}` : "";
+    return `custom_message:${entry.customType}${runId}`;
+  }
+  if (entry.type === "message") {
+    const message = entry.message;
+    const openclaw = asOptionalRecord(Reflect.get(message, "__openclaw"));
+    const runId = typeof openclaw?.runId === "string" ? ` runId=${openclaw.runId}` : "";
+    const idempotencyKey =
+      "idempotencyKey" in message && typeof message.idempotencyKey === "string"
+        ? ` key=${message.idempotencyKey}`
+        : "";
+    return `message:${message.role}${runId}${idempotencyKey}`;
+  }
+  return entry.type;
+}
+
+/** The selected user turn is no longer current; another retry cannot admit it. */
+class PersistedUserTurnSupersededError extends SessionWorkStartChangedError {}
+
+/** A bounded replay failure names the selected turn, the observed entry, and the leaf. */
+function replayAdmissionChangedError(params: {
+  sessionManager: SessionManager;
+  expected?: { entryId: string; generation: string | null };
+  observed?: CurrentTurnReplayWitness | undefined;
+  superseded?: boolean;
+}): SessionWorkStartChangedError {
+  const expected = params.expected
+    ? ` expected=${params.expected.entryId}/${params.expected.generation}`
+    : "";
+  const observed = params.observed
+    ? ` observed=${params.observed.anchor.entryId}/${params.observed.anchor.generation}`
+    : "";
+  const observedEntry = params.observed
+    ? params.sessionManager.getEntry(params.observed.anchor.entryId)
+    : undefined;
+  const observedDescription = observedEntry
+    ? ` observedEntry=${describeAdmissionEntry(observedEntry)}`
+    : "";
+  const leaf = params.sessionManager.getLeafEntry();
+  const leafDescription = leaf ? ` leaf=${describeAdmissionEntry(leaf)}` : "";
+  const message = `Persisted user turn changed before replay admission. Retry the turn.${expected}${observed}${observedDescription}${leafDescription}`;
+  return params.superseded
+    ? new PersistedUserTurnSupersededError(message)
+    : new SessionWorkStartChangedError(message);
+}
+
 function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   if (entry.type === "custom_message") {
-    return entry.customType === "openclaw:turn-aborted";
+    return entry.customType === "openclaw:turn-aborted" || isOutOfTurnTranscriptReport(entry);
   }
   if (entry.type !== "message") {
     return false;
@@ -322,9 +416,13 @@ export async function preparePersistedCurrentUserTurn(params: {
           throw new SessionTranscriptWriterClaimReboundError();
         }
         if (prepared && !facts.contextValidated) {
-          throw new SessionWorkStartChangedError(
-            "Persisted user turn changed before replay admission. Retry the turn.",
-          );
+          throw replayAdmissionChangedError({
+            sessionManager,
+            expected: {
+              entryId: prepared.entryId,
+              generation: prepared.version.generation,
+            },
+          });
         }
         // Consume under the reader's writer FIFO and native mutation witness.
         const anchor = facts.anchors[0];
@@ -334,9 +432,12 @@ export async function preparePersistedCurrentUserTurn(params: {
     );
     assertCurrent();
     if (!accepted) {
-      throw new SessionWorkStartChangedError(
-        "Persisted user turn changed before replay admission. Retry the turn.",
-      );
+      throw replayAdmissionChangedError({
+        sessionManager,
+        expected: prepared
+          ? { entryId: prepared.entryId, generation: prepared.version.generation }
+          : undefined,
+      });
     }
   };
   const readCurrentTurn = async (
@@ -366,9 +467,12 @@ export async function preparePersistedCurrentUserTurn(params: {
               current.anchor.entryId !== selection.entryId ||
               current.anchor.generation !== selection.generation)
           ) {
-            throw new SessionWorkStartChangedError(
-              "Persisted user turn changed before replay admission. Retry the turn.",
-            );
+            throw replayAdmissionChangedError({
+              sessionManager,
+              expected: selection,
+              observed: current,
+              superseded: true,
+            });
           }
           witness = current;
           consumed = true;
@@ -422,19 +526,33 @@ export async function preparePersistedCurrentUserTurn(params: {
         await validate(target, assertSource, prepared, signal, accept);
         return witness;
       });
-    try {
-      return await read();
-    } catch (error) {
-      if (
-        consumed ||
-        (!isSessionWorkStartInvalidatedError(error) &&
-          !(error instanceof SessionTranscriptReadFenceError))
-      ) {
-        throw error;
+    // A spawn burst can append several out-of-turn rows while admission is being
+    // prepared. Retry a bounded number of times with a small jitter-free backoff;
+    // the selected user entry ID and transcript generation stay pinned, so a
+    // newer user turn or a real rewrite still refuses admission immediately.
+    let lastError: unknown;
+    for (let attempt = 0; attempt < REPLAY_ADMISSION_MAX_ATTEMPTS; attempt += 1) {
+      if (attempt > 0) {
+        await waitForReplayAdmissionRetry(
+          signal,
+          REPLAY_ADMISSION_RETRY_DELAYS_MS[attempt - 1] ?? REPLAY_ADMISSION_RETRY_DELAYS_MS.at(-1)!,
+        );
       }
-      // Refresh once before consumption, retaining the original user and live authority.
-      return await read();
+      try {
+        return await read();
+      } catch (error) {
+        if (
+          consumed ||
+          error instanceof PersistedUserTurnSupersededError ||
+          (!isSessionWorkStartInvalidatedError(error) &&
+            !(error instanceof SessionTranscriptReadFenceError))
+        ) {
+          throw error;
+        }
+        lastError = error;
+      }
     }
+    throw lastError;
   };
   const initial = params.initial
     ? params.initial.anchor

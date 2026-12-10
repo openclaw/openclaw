@@ -55,7 +55,7 @@ describe("transcript replay cohorts", () => {
                 ? SessionWorkStartChangedError
                 : SessionTranscriptReadFenceError,
             );
-            expect(selections).toBe(2);
+            expect(selections).toBe(change === "keeps-advancing" ? 3 : 2);
             return;
           }
           const prepared = await fixture.prepare();
@@ -354,4 +354,75 @@ describe("transcript replay cohorts", () => {
       );
     },
   );
+
+  it("re-prepares initial admission after metadata advances through the retry", async () => {
+    await withInterruptedTurn(false, async (fixture) => {
+      const select = SessionManager.prototype[sessionManagerPrepareCurrentTurnReplay];
+      let selections = 0;
+      const spy = vi
+        .spyOn(SessionManager.prototype, sessionManagerPrepareCurrentTurnReplay)
+        .mockImplementation(async function (this: SessionManager, ...args) {
+          const prepared = await select.apply(this, args);
+          selections += 1;
+          // A burst can append again while the first refresh is being admitted.
+          if (selections <= 2) {
+            const writer = await SessionManager.openAsync(fixture.target);
+            await writer.appendThinkingLevelChange("high");
+          }
+          return prepared;
+        });
+      try {
+        const prepared = await fixture.prepare();
+        expect(selections).toBe(3);
+        expect(prepared.sessionManager.getLeafEntry()?.type).toBe("thinking_level_change");
+        expect(prepared.sessionManager.getBranch().some((entry) => entry.type === "message")).toBe(
+          true,
+        );
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  it("names the conflicting entry when a newer user turn supersedes admission", async () => {
+    await withInterruptedTurn(
+      false,
+      async (fixture) => {
+        const prepared = await fixture.prepare();
+        const writer = SessionManager.open(fixture.target);
+        await writer.appendMessageAsync({
+          role: "user",
+          content: "A newer request",
+          timestamp: 2,
+          idempotencyKey: "newer-request",
+        } as never);
+        const consume = await prepared.prepareInitialUserTurnReplay?.();
+        expect(consume).toBeTypeOf("function");
+        await expect(consume!(vi.fn())).rejects.toThrow(/leaf=message:user key=newer-request/);
+      },
+      { selectedOwner: true, interruptedTurn: false, admittedReceipt: true },
+    );
+  });
+
+  it("keeps the selected user turn when a background child status report lands before admission", async () => {
+    await withInterruptedTurn(
+      false,
+      async (fixture) => {
+        const prepared = await fixture.prepare();
+        const writer = SessionManager.open(fixture.target);
+        await writer.appendCustomMessageEntryAsync(
+          "subagent-completion",
+          'Child "review" completed',
+          false,
+          { runId: "announce:background-child" },
+        );
+        const consume = await prepared.prepareInitialUserTurnReplay?.();
+        expect(consume).toBeTypeOf("function");
+        const admitted = vi.fn();
+        await consume!(admitted);
+        expect(admitted).toHaveBeenCalledOnce();
+      },
+      { selectedOwner: true, interruptedTurn: false, admittedReceipt: true },
+    );
+  });
 });

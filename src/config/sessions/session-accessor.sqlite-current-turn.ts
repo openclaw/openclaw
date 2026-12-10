@@ -34,7 +34,7 @@ export function readSessionTranscriptCurrentTurnEntry(
         version.updatedAt !== options.version.updatedAt
       ) {
         throw new SessionWorkStartChangedError(
-          "Persisted user turn changed before replay admission. Retry the turn.",
+          `Persisted user turn changed before replay admission. Retry the turn. expected=${options.entryId}/${options.version.generation}/${options.version.rawSeq} observed=${version.generation}/${version.rawSeq}`,
         );
       }
       const anchor = readActiveTranscriptEntryAnchorFromProjection(projection, options.entryId);
