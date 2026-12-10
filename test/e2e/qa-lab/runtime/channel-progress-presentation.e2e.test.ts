@@ -50,7 +50,7 @@ import {
   deliveryQueueDiagnostics,
   rethrowWithDeliveryDiagnostics,
 } from "./delivery-diagnostics.test-support.js";
-import { listenLoopback } from "./gateway-recovery.test-support.js";
+import { listenLoopback, messageText } from "./gateway-recovery.test-support.js";
 
 const MODEL = "mock-openai/progress-fixture";
 const FINAL_MARKER = "TOOL-PROGRESS-FINAL";
@@ -769,11 +769,10 @@ describe("channel progress presentation through an isolated Gateway", () => {
         directory,
       );
       const requests: Array<Record<string, unknown>> = [];
-      let currentCase = "control";
-      let leading = false;
       let previewOffset = 0;
       let nextControlTs: string | undefined;
-      let releaseLeading: (() => void) | undefined;
+      let leadingResponse: PromiseWithResolvers<void> | undefined;
+      const inputMarker = /^FIRST-INPUT\[([a-z-]+)\]:/mu;
       const channelId = dm ? "D12345678" : "C12345678";
       const providerBaseUrl = await startProviderProxy(cleanups, async (request, response, raw) => {
         const body = parseBody(raw);
@@ -800,25 +799,26 @@ describe("channel progress presentation through an isolated Gateway", () => {
           return;
         }
         const messages = Array.isArray(body.messages) ? body.messages.map(asRecord) : [];
+        let label: string | undefined;
+        const sourceIndex = messages.findLastIndex((message) => {
+          if (message.role !== "user") {
+            return false;
+          }
+          label = messageText(message).match(inputMarker)?.[1];
+          return label !== undefined;
+        });
+        if (!label) {
+          throw new Error("missing Slack fixture input marker");
+        }
         const toolResults = messages
-          .slice(messages.findLastIndex((message) => message.role === "user") + 1)
+          .slice(sourceIndex + 1)
           .filter((message) => message.role === "tool");
-        const latestInput = JSON.stringify(
-          messages.findLast((message) => message.role === "user")?.content,
-        );
-        const label = leading
-          ? "leading"
-          : latestInput?.includes("FIRST-NEXT-CONTROL")
-            ? "next-control"
-            : currentCase;
         const toolNames = Array.isArray(body.tools)
           ? body.tools.map((tool) => asRecord(asRecord(tool).function).name)
           : [];
         requests.push({ case: label, toolNames, toolResults });
-        if (leading) {
-          await new Promise<void>((resolve) => {
-            releaseLeading = resolve;
-          });
+        if (label === "leading") {
+          await leadingResponse?.promise;
         }
         const needsAck = label !== "control" && label !== "next-control" && label !== "leading";
         const sendProgressTool = compact && needsAck && toolResults.length === 0;
@@ -915,6 +915,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
           return configured;
         },
       });
+      cleanups.push(async () => leadingResponse?.resolve());
       await waitForChannel(gateway, "slack", ["running"]);
       const observations: Array<Record<string, unknown>> = [];
       for (const label of [
@@ -923,20 +924,22 @@ describe("channel progress presentation through an isolated Gateway", () => {
         "thread",
         ...(queued ? ["duplicate", "duplicate-top"] : []),
       ]) {
-        currentCase = label;
         previewOffset = writes.length;
         if (queued) {
-          leading = true;
+          leadingResponse = Promise.withResolvers<void>();
+          const requestOffset = requests.length;
           const first = await injectProviderMessage(
             adapter,
-            "FIRST-SLOW: wait for the next request.",
+            "FIRST-INPUT[leading]: wait for the next request.",
             channelId,
           );
           const firstEvent = asRecord(await first.json()).event;
           asRecord(asRecord(firstEvent).event).channel_type = "im";
           await deliverSlackEvent(adapter, gateway, firstEvent);
-          await waitForFact(() => Boolean(releaseLeading), "slow turn awaiting provider response");
-          leading = false;
+          await waitForFact(
+            () => requests.slice(requestOffset).some((request) => request.case === "leading"),
+            "slow turn awaiting provider response",
+          );
         }
         const offset = writes.length;
         const controlRoot = asRecord(
@@ -945,8 +948,8 @@ describe("channel progress presentation through an isolated Gateway", () => {
         const injected = await injectProviderMessage(
           adapter,
           label === "control"
-            ? "FIRST-CONTROL: give a final answer without tools."
-            : "FIRST-ACK-CASE: send a progress acknowledgement using message final false, then give the final answer.",
+            ? "FIRST-INPUT[control]: give a final answer without tools."
+            : `FIRST-INPUT[${label}]: send a progress acknowledgement using message final false, then give the final answer.`,
           channelId,
           label === "thread" ? String(controlRoot) : undefined,
         );
@@ -984,7 +987,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
             if (label === "ack") {
               const next = await injectProviderMessage(
                 adapter,
-                "FIRST-NEXT-CONTROL: give a final answer without tools.",
+                "FIRST-INPUT[next-control]: give a final answer without tools.",
                 channelId,
               );
               const nextEvent = asRecord(await next.json()).event;
@@ -1006,8 +1009,8 @@ describe("channel progress presentation through an isolated Gateway", () => {
             expect(requests.at(-1)?.case).toBe("leading");
             observations.push({ queuedWhileProviderHeld: label, inbound: event });
           } finally {
-            releaseLeading?.();
-            releaseLeading = undefined;
+            leadingResponse?.resolve();
+            leadingResponse = undefined;
           }
         }
         await waitForFact(
@@ -1030,7 +1033,8 @@ describe("channel progress presentation through an isolated Gateway", () => {
                 .some(
                   (write) =>
                     write.route.endsWith("chat.postMessage") &&
-                    write.body.text === "FIRST-FINAL-next-control",
+                    write.body.text === "FIRST-FINAL-next-control" &&
+                    Boolean(write.accepted),
                 ),
             "second queued input final",
           );
@@ -1104,7 +1108,8 @@ describe("channel progress presentation through an isolated Gateway", () => {
         const nextFinal = (ack.wire as WireWrite[]).find(
           (write) =>
             write.route.endsWith("chat.postMessage") &&
-            write.body.text === "FIRST-FINAL-next-control",
+            write.body.text === "FIRST-FINAL-next-control" &&
+            Boolean(write.accepted),
         );
         expect(nextFinal?.body.thread_ts).toBe(nextControlTs);
         const duplicate = observations.find((row) => row.case === "duplicate" && row.posts)!;
