@@ -110,7 +110,7 @@ function transformAssistant<TApi extends Api>(
     typeof message.content === "string"
       ? [{ type: "text" as const, text: message.content }]
       : message.content;
-  const content = blocks.flatMap((sourceBlock, index) => {
+  const content = blocks.flatMap((sourceBlock) => {
     const block =
       sourceBlock.type === "toolCall" && toolArgumentReplay === "normalized"
         ? boundToolCallArgumentsForReplay(sourceBlock)
@@ -131,15 +131,11 @@ function transformAssistant<TApi extends Api>(
       return sameModel ? block : { type: "text" as const, text: block.thinking };
     }
     if (block.type === "text") {
-      const replayed: TextContent = !sameModel
-        ? { type: "text", text: block.text }
+      return !sameModel
+        ? { type: "text" as const, text: block.text }
         : replayMode === "drop"
           ? withoutAnthropicProgressUpdateSignature(block)
           : block;
-      const next = blocks[index + 1];
-      const continued = next?.type === "text" && /\S/u.test(next.text);
-      const text = replayed.textSignature || continued ? replayed.text : replayed.text.trimEnd();
-      return text && text !== replayed.text ? Object.assign({}, replayed, { text }) : replayed;
     }
     // Pairing uses these IDs as shared keys, before model-specific normalization runs.
     const trimmedId = block.id.trim();
@@ -153,6 +149,19 @@ function transformAssistant<TApi extends Api>(
     }
     return id === block.id ? unsigned : Object.assign({}, unsigned, { id });
   });
+  let hasFollowingText = false;
+  for (let i = content.length - 1; i >= 0; i--) {
+    const block = content[i];
+    if (block.type !== "text") {
+      hasFollowingText = false;
+    } else if (!hasFollowingText) {
+      const text = block.text.trimEnd();
+      hasFollowingText = text.length > 0;
+      if (hasFollowingText && !block.textSignature && text !== block.text) {
+        content[i] = Object.assign({}, block, { text });
+      }
+    }
+  }
   return Array.isArray(message.content) &&
     Object.isFrozen(message) &&
     Object.isFrozen(message.content) &&

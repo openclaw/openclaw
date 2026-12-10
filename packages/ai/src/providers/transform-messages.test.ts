@@ -157,6 +157,8 @@ it.each([
     [
       ...(source === model.id ? [signedThinking, signedText] : []),
       text("I'll check "),
+      text("\n"),
+      ...(source === model.id ? [] : [{ type: "thinking" as const, thinking: "", redacted: true }]),
       text("keep  \n\n  inner\t \n "),
       spacedCall,
       text(`Checking.${"\n".repeat(12)}`),
@@ -172,6 +174,7 @@ it.each([
   expect(replayed?.content).toEqual([
     ...(source === model.id ? [signedThinking, signedText] : []),
     text("I'll check "),
+    text("\n"),
     text("keep  \n\n  inner"),
     spacedCall,
     text("Checking."),
