@@ -330,7 +330,7 @@ describe("chat pane connection lifecycle", () => {
         h.pane.presented = true;
         h.pane.prepareRender();
       } else {
-        h.pane.render().layout!.primary.chat.onRefresh();
+        await h.pane.render().layout!.primary.chat.onRefresh();
       }
       await waitForSolid(() =>
         expect(requestCalls(h.request, "sessions.messages.subscribe")).toHaveLength(before + 1),

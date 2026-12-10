@@ -20,7 +20,6 @@ import type {
   SessionEntryReadOnlyWorkerScope,
   SessionEntrySummary,
 } from "./session-accessor.types.js";
-import type { MemorySessionActorOwner } from "./session-actor-memory-owner-contract.js";
 import { captureCanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import {
   readSessionEntriesWithRetainedFacts,
@@ -75,7 +74,6 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SessionEntryReadWorkerOwner = {
   kind: "incognito" | "file" | "unresolved";
-  memoryOwner?: MemorySessionActorOwner["identity"];
   assertCurrent: () => void;
   scope?: SessionEntryReadOnlyWorkerScope;
   source?: SessionEntryReadWorkerResult["source"];
@@ -101,7 +99,6 @@ export async function withSessionEntryReadOnlyInWorker<T>(
   if (memory) {
     return consume(ok(memory.read(input.sessionKey, input.projection)), {
       kind: "incognito",
-      memoryOwner: memory.memoryOwner,
       assertCurrent: () => memory.assertCurrent(),
       source: memory.source,
     });

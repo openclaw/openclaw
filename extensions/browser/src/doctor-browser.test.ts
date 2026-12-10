@@ -1,7 +1,6 @@
 import fs, { promises as fsp } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { maybeRepairOwnedChromeExtensionNativeHosts } from "../browser-doctor.js";
@@ -14,10 +13,6 @@ import * as install from "./browser/extension-install-fixture.test-support.js";
 import { useExtensionInstallFixture } from "./browser/extension-install.test-support.js";
 import { collectBrowserReadinessFindings } from "./doctor-browser.js";
 
-vi.mock("openclaw/plugin-sdk/temp-path", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/temp-path")>()),
-  resolvePreferredOpenClawTmpDir: vi.fn(),
-}));
 vi.mock("./browser/chrome.executables.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./browser/chrome.executables.js")>()),
   resolveBrowserExecutableForPlatform: vi.fn(),
@@ -80,10 +75,19 @@ const managedHost = {
 } satisfies DoctorHost;
 
 async function diagnose(browser: BrowserConfig, overrides: DoctorHost = {}) {
-  const stateDir = dirs.make("browser-doctor-");
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  vi.mocked(resolvePreferredOpenClawTmpDir).mockReturnValue(stateDir);
+  const tmpDir = dirs.make("browser-doctor-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", tmpDir);
+  vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", tmpDir);
   const host = { ...managedHost, ...overrides };
+  const lstatSync = fs.lstatSync;
+  vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+    const stat = lstatSync(...args);
+    if (args[0] === tmpDir && stat && host.getUid) {
+      const uid = host.getUid();
+      stat.uid = typeof stat.uid === "bigint" ? BigInt(uid) : uid;
+    }
+    return stat;
+  });
   const env: NodeJS.ProcessEnv = host.env;
   Object.defineProperty(process, "platform", { ...platformDescriptor, value: host.platform });
   Object.defineProperty(process, "getuid", { configurable: true, value: host.getUid });

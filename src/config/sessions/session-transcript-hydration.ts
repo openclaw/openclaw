@@ -344,10 +344,8 @@ export function prepareSessionTranscriptHydration(
     readerLane = lane ?? historyLane,
   ): Promise<PreparedSessionTranscriptHydration> => {
     const resolved = input.resolvedScope;
-    observeSessionTranscriptDatabase(
-      selectedTarget,
-      resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved)),
-    );
+    const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved));
+    observeSessionTranscriptDatabase(selectedTarget, databasePath);
     const retained = input.compaction ? undefined : retainedRead(input.transcript, resolved);
     if (retained) {
       return retained;
@@ -365,7 +363,6 @@ export function prepareSessionTranscriptHydration(
         retainRead(prepared, resolved);
         return prepared;
       });
-    const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved));
     const admittedSource = getSqliteDatabaseAdmissionSourceForPath(databasePath);
     const preparedSource = await prepareSqliteDatabaseAdmissionAsync({
       location: databasePath,
