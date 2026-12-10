@@ -207,7 +207,8 @@ extension OnboardingView {
         if case .node = self.finishState.connectionCompletion { return .nodeJoined }
         if self.savedBrowserGatewayName != nil { return .gatewaySaved }
         if self.selectedConnectionMode == .unconfigured { return .later }
-        if self.aiSetup.verifiedExistingInference || self.primaryIsJoinedClaw { return .existingSetup }
+        if self.primaryIsJoinedClaw { return .existingSetup }
+        if case .connected(.dashboard) = self.aiSetup.phase { return .existingSetup }
         return .guide
     }
 
