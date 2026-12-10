@@ -69,7 +69,7 @@ vi.mock("./relay-auth.js", async (importOriginal) => ({
   readExtensionRelayToken: () => readExtensionRelayTokenMock(),
 }));
 
-import { BrowserRelayAuthV3Authority, invalidateBrowserRelayAuthV3Authority } from "./auth-v3.js";
+import { BrowserRelayAuthAuthority, invalidateBrowserRelayAuthAuthority } from "./auth-v2.js";
 import {
   disposeGatewayExtensionRelay,
   handleGatewayExtensionUpgrade,
@@ -141,7 +141,7 @@ beforeEach(() => {
 
 afterEach(() => {
   disposeGatewayExtensionRelay();
-  invalidateBrowserRelayAuthV3Authority();
+  invalidateBrowserRelayAuthAuthority();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -231,7 +231,7 @@ describe("handleGatewayExtensionUpgrade", () => {
       .toContainEqual([
         bridge,
         expect.objectContaining({ readyState: 1 }),
-        expect.any(BrowserRelayAuthV3Authority),
+        expect.any(BrowserRelayAuthAuthority),
       ]);
   });
 
@@ -316,7 +316,7 @@ describe("handleGatewayExtensionUpgrade", () => {
       .toContainEqual([
         bridge,
         expect.objectContaining({ readyState: 1 }),
-        expect.any(BrowserRelayAuthV3Authority),
+        expect.any(BrowserRelayAuthAuthority),
       ]);
   });
 });

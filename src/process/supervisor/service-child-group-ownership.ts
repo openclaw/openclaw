@@ -46,7 +46,7 @@ export function assertProcessGroupControl(): void {
   }
 }
 
-export function readLinuxProcessUid(pid: number): number | undefined {
+function readLinuxProcessUid(pid: number): number | undefined {
   try {
     const lines = readFileSync(`/proc/${pid}/status`, "utf8")
       .split("\n")

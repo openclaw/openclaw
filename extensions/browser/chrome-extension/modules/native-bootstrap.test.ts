@@ -241,44 +241,6 @@ describe("requestRelayEnsure", () => {
   });
 });
 
-describe("native bootstrap on an older host", () => {
-  it("uses the exact legacy bootstrap envelope only after invalid_request", async () => {
-    const local = storageArea();
-    const requests: unknown[] = [];
-    vi.stubGlobal("chrome", {
-      storage: { local },
-      runtime: {
-        connectNative: vi.fn(() =>
-          nativePort((request) => {
-            requests.push(request);
-            return requests.length === 1
-              ? { v: 1, ok: false, code: "invalid_request" }
-              : {
-                  v: 1,
-                  ok: true,
-                  nonce: request.nonce,
-                  pairingString: "ws://127.0.0.1:18797/extension#" + "a".repeat(64),
-                };
-          }),
-        ),
-      },
-    });
-    const applyPairing = vi.fn(async () => ({ ok: true }));
-    const controller = createNativeBootstrapController({
-      getPairing: async () => null,
-      applyPairing,
-    });
-    expect(await controller.attempt()).toEqual({ status: "paired" });
-    expect(requests).toEqual([
-      { v: 1, op: "bootstrap", nonce: expect.any(String), authVersion: 3 },
-      { v: 1, op: "bootstrap", nonce: expect.any(String) },
-    ]);
-    expect(applyPairing).toHaveBeenCalledWith(
-      expect.objectContaining({ pairing: expect.objectContaining({ authVersion: 2 }) }),
-    );
-  });
-});
-
 it("keeps a saved remote v2 pairing independent of the native host", async () => {
   const connectNative = vi.fn();
   vi.stubGlobal("chrome", { storage: { local: storageArea() }, runtime: { connectNative } });

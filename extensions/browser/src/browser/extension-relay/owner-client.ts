@@ -3,6 +3,7 @@ import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { ConnectOverCDPTransport } from "playwright-core";
 import { z } from "zod";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
+import { browserRelayMinimumAuthVersion } from "./auth-release.js";
 import { authenticateRelayOwner } from "./owner-auth-client.js";
 import {
   RELAY_OWNER_LIMIT,
@@ -11,7 +12,6 @@ import {
   relayOwnerRetired,
   relayOwnerStatus,
   relayOwnerStreamClosed,
-  v2RelayOwnerStatus,
   type RelayOwnerStatus,
 } from "./owner-protocol.js";
 
@@ -98,17 +98,18 @@ export class RelayOwnerClient {
     token: string;
     signal: AbortSignal;
   }) {
-    const { ws } = await authenticateRelayOwner(params);
-    return new RelayOwnerClient(ws);
-  }
-
-  static async inspectLegacy(params: Parameters<typeof authenticateRelayOwner>[0]) {
-    const { ws } = await authenticateRelayOwner({ ...params, authVersion: 2 });
-    const client = new RelayOwnerClient(ws);
+    const version = browserRelayMinimumAuthVersion();
     try {
-      return v2RelayOwnerStatus.parse(await client.request("ready", { timeoutMs: 0 }));
-    } finally {
-      await client.close();
+      return new RelayOwnerClient((await authenticateRelayOwner(params, version)).ws);
+    } catch (error) {
+      if (
+        version !== 2 ||
+        !(error instanceof Error) ||
+        error.message !== "Unexpected server response: 426"
+      ) {
+        throw error;
+      }
+      return new RelayOwnerClient((await authenticateRelayOwner(params, 3)).ws);
     }
   }
 

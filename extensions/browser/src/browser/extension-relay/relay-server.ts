@@ -16,29 +16,29 @@ import {
   WebSocketServer,
   type WebSocket,
 } from "openclaw/plugin-sdk/websocket-runtime";
-import { relayListenerAudience } from "../../../chrome-extension/modules/relay-listener.js";
+import { relayListenerAudience } from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import { EXTENSION_RELAY_MAX_PAYLOAD_BYTES } from "../constants.js";
 import { firstHeader } from "../http-auth.js";
-import { effectiveBrowserRelayAuthRelease } from "./auth-release.js";
-import { randomRelayId } from "./auth-v3-crypto.js";
+import { admitBrowserRelayV2, browserRelayMinimumAuthVersion } from "./auth-release.js";
+import { randomRelayId } from "./auth-v2-crypto.js";
 import {
   authenticateExtensionWebSocket,
-  closeRelayAuthSocket,
+  closeRotatedRelaySocket,
   trackAuthenticatedRelaySocket,
-} from "./auth-v3-websocket.js";
+} from "./auth-v2-websocket.js";
 import {
   BROWSER_RELAY_AUTH_CHALLENGE_PATH,
   BROWSER_RELAY_AUTH_COMPLETE_PATH,
   BROWSER_RELAY_CHALLENGE_TTL_MS,
   BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
-  getBrowserRelayAuthV3Authority,
-  invalidateBrowserRelayAuthV3Authority,
+  getBrowserRelayAuthAuthority,
+  invalidateBrowserRelayAuthAuthority,
   parseExtensionRelayResource,
   parseRelayHttpChallengeRequest,
   parseRelayHttpCompleteRequest,
-  type BrowserRelayAuthV3Authority,
-} from "./auth-v3.js";
+  type BrowserRelayAuthAuthority,
+} from "./auth-v2.js";
 import { RELAY_OWNER_PATH, relayOwnerResource } from "./owner-protocol.js";
 import { attachRelayOwner } from "./owner-server.js";
 import { handlePreAuthWebSocketUpgrade } from "./preauth-websocket-guard.js";
@@ -50,7 +50,7 @@ import {
   requestProtocols,
 } from "./relay-request.js";
 
-export { authenticateExtensionWebSocket } from "./auth-v3-websocket.js";
+export { authenticateExtensionWebSocket } from "./auth-v2-websocket.js";
 
 const log = createSubsystemLogger("browser").child("extension-relay");
 const INTERNAL_CDP_USERNAME = "openclaw-internal";
@@ -63,7 +63,7 @@ type HttpAuthGrant =
   | { stage: "awaiting-upgrade" };
 type HttpAuthState =
   | { stage: "busy" }
-  | (HttpAuthGrant & { authority: BrowserRelayAuthV3Authority; timer: NodeJS.Timeout });
+  | (HttpAuthGrant & { authority: BrowserRelayAuthAuthority; timer: NodeJS.Timeout });
 
 export type ExtensionRelayHandle = {
   ownership: "owned";
@@ -160,19 +160,19 @@ async function readAuthBody(req: IncomingMessage): Promise<string | null> {
   }
 }
 
-function currentAuthority(): BrowserRelayAuthV3Authority | null {
+function currentAuthority(): BrowserRelayAuthAuthority | null {
   const liveToken = readExtensionRelayToken();
   if (!liveToken) {
-    invalidateBrowserRelayAuthV3Authority();
+    invalidateBrowserRelayAuthAuthority();
     return null;
   }
-  return getBrowserRelayAuthV3Authority(liveToken);
+  return getBrowserRelayAuthAuthority(liveToken);
 }
 
 function bindSocket(
   ws: WebSocket,
   handlers: { onMessage: (raw: string) => void; onClose: () => void | Promise<void> },
-  authority: BrowserRelayAuthV3Authority,
+  authority: BrowserRelayAuthAuthority,
 ): void {
   ws.on("message", (data) => {
     if (ws.readyState !== 1) {
@@ -187,7 +187,7 @@ function bindSocket(
       // A temporarily empty or unreadable secret cannot admit a new command.
     }
     if (!current) {
-      closeRelayAuthSocket(ws);
+      closeRotatedRelaySocket(ws);
       return;
     }
     handlers.onMessage(rawDataToString(data));
@@ -204,7 +204,7 @@ function bindSocket(
 export function attachExtensionWebSocket(
   bridge: ExtensionRelayBridge,
   ws: WebSocket,
-  authority: BrowserRelayAuthV3Authority,
+  authority: BrowserRelayAuthAuthority,
 ): void {
   const handlers = bridge.attachExtensionSocket(ws, () => {
     ws.close(4008, "extension hello timeout");
@@ -224,7 +224,7 @@ export async function startExtensionRelayServer(params: {
   const owner = randomRelayId();
   let retired = false;
   if (readExtensionRelayToken() === params.token) {
-    getBrowserRelayAuthV3Authority(params.token);
+    getBrowserRelayAuthAuthority(params.token);
   }
   const bridge = new ExtensionRelayBridge();
   const wss = new WebSocketServer({
@@ -232,7 +232,7 @@ export async function startExtensionRelayServer(params: {
     maxPayload: EXTENSION_RELAY_MAX_PAYLOAD_BYTES,
   });
   const httpStates = new WeakMap<Duplex, HttpAuthState>();
-  const socketAuthorities = new Map<Duplex, BrowserRelayAuthV3Authority>();
+  const socketAuthorities = new Map<Duplex, BrowserRelayAuthAuthority>();
   const ownerConnections = new Map<WebSocket, () => Promise<void>>();
 
   const clearSocketState = (socket: Duplex) => {
@@ -252,7 +252,7 @@ export async function startExtensionRelayServer(params: {
     }
     const pending: HttpAuthState = { stage: "busy" };
     httpStates.set(socket, pending);
-    return (grant: HttpAuthGrant, authority: BrowserRelayAuthV3Authority, payload: unknown) => {
+    return (grant: HttpAuthGrant, authority: BrowserRelayAuthAuthority, payload: unknown) => {
       res.once("finish", () => {
         if (!socket.destroyed && httpStates.get(socket) === pending) {
           const timer = setTimeout(() => socket.destroy(), BROWSER_RELAY_CHALLENGE_TTL_MS).unref();
@@ -264,14 +264,13 @@ export async function startExtensionRelayServer(params: {
   };
   const registerHttpSocket = (
     socket: Duplex,
-    authority: BrowserRelayAuthV3Authority,
+    authority: BrowserRelayAuthAuthority,
     source: string,
-    authVersion: 2 | 3,
   ): boolean => {
     if (socketAuthorities.has(socket)) {
       return true;
     }
-    if (!authority.registerPendingConnection(socket, () => socket.destroy(), source, authVersion)) {
+    if (!authority.registerPendingConnection(socket, () => socket.destroy(), source)) {
       return false;
     }
     socketAuthorities.set(socket, authority);
@@ -301,7 +300,12 @@ export async function startExtensionRelayServer(params: {
       const authVersion = path.startsWith("/_openclaw/relay/auth/v2/") ? 2 : 3;
       const challengePath = BROWSER_RELAY_AUTH_CHALLENGE_PATH.replace("/v3/", `/v${authVersion}/`);
       const completePath = BROWSER_RELAY_AUTH_COMPLETE_PATH.replace("/v3/", `/v${authVersion}/`);
-      if (authVersion === 2 && effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3) {
+      if (
+        authVersion === 2 &&
+        (path === challengePath
+          ? !admitBrowserRelayV2(socket, () => socket.destroy())
+          : browserRelayMinimumAuthVersion() === 3)
+      ) {
         rejectHttp(
           res,
           426,
@@ -316,7 +320,7 @@ export async function startExtensionRelayServer(params: {
           req.method !== "POST" ||
           existingState ||
           !authority ||
-          !registerHttpSocket(socket, authority, source, authVersion)
+          !registerHttpSocket(socket, authority, source)
         ) {
           rejectHttp(res, existingState ? 409 : 400, "Invalid relay auth sequence");
           return;
@@ -487,6 +491,11 @@ export async function startExtensionRelayServer(params: {
         : null;
       const authority = currentAuthority();
       const protocols = requestProtocols(req);
+      const v2Owner = protocols.length === 1 && protocols[0] === "openclaw-extension-relay.v2";
+      if (v2Owner && !admitBrowserRelayV2(socket, () => socket.destroy())) {
+        rejectWebSocketUpgrade(socket, { status: 426 });
+        return;
+      }
       if (
         !resource ||
         req.url !== resource ||
@@ -494,7 +503,7 @@ export async function startExtensionRelayServer(params: {
         readExtensionRelayToken() !== params.token ||
         retired ||
         protocols.length !== 1 ||
-        protocols[0] !== BROWSER_RELAY_EXTENSION_SUBPROTOCOL
+        (!v2Owner && protocols[0] !== BROWSER_RELAY_EXTENSION_SUBPROTOCOL)
       ) {
         rejectWebSocketUpgrade(socket, { status: 403 });
         return;
@@ -510,6 +519,7 @@ export async function startExtensionRelayServer(params: {
             authority,
             source,
             audience: relayListenerAudience("relay", resolvedPort()),
+            authVersion: v2Owner ? 2 : 3,
             resource: `${resource}&owner=${owner}`,
             binding: { role: "cdp", flow: "owner" },
             removePreAuthGuard,
@@ -544,7 +554,7 @@ export async function startExtensionRelayServer(params: {
       const isV2 = protocols.length === 1 && protocols[0] === "openclaw-extension-relay.v2";
       if (
         protocols.includes("openclaw-extension-relay.v2") &&
-        (!isV2 || effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3)
+        (!isV2 || !admitBrowserRelayV2(socket, () => socket.destroy()))
       ) {
         rejectWebSocketUpgrade(socket, { status: 426 });
         return;
@@ -596,7 +606,7 @@ export async function startExtensionRelayServer(params: {
         rejectWebSocketUpgrade(socket, { status: 401 });
         return;
       }
-      const authority = getBrowserRelayAuthV3Authority(liveToken);
+      const authority = getBrowserRelayAuthAuthority(liveToken);
       wss.handleUpgrade(req, socket, head, (ws) => {
         if (!trackAuthenticatedRelaySocket(authority, ws)) {
           return;

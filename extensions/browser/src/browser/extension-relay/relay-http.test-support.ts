@@ -6,15 +6,15 @@ import { expect } from "vitest";
 import {
   extensionRelayListenerKind,
   relayListenerAudience,
-} from "../../../chrome-extension/modules/relay-listener.js";
+} from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import {
   createRelayProof,
   randomRelayNonce,
   relayKeyIdFromHex,
   verifyRelayProof,
   type BrowserRelayAuthChallenge,
-} from "./auth-v3-crypto.js";
-import { BROWSER_RELAY_AUTH_CHALLENGE_PATH, BROWSER_RELAY_AUTH_COMPLETE_PATH } from "./auth-v3.js";
+} from "./auth-v2-crypto.js";
+import { BROWSER_RELAY_AUTH_CHALLENGE_PATH, BROWSER_RELAY_AUTH_COMPLETE_PATH } from "./auth-v2.js";
 
 export async function exchange(extension: WebSocket, message: object, timeoutMs?: number) {
   const received = once(extension, "message", {
@@ -58,6 +58,7 @@ export async function authenticateRelayHttp(
   connection: RawHttpConnection,
   token: string,
   flow: "cdp" | "json-list",
+  version: 2 | 3 = 3,
 ) {
   const request = async (pathname: string, body?: unknown): Promise<unknown> => {
     const response = await connection.request(
@@ -69,26 +70,34 @@ export async function authenticateRelayHttp(
     expect(response.status).toBe(200);
     return JSON.parse(response.body);
   };
-  const challenge = (await request(BROWSER_RELAY_AUTH_CHALLENGE_PATH, {
-    v: 3,
-    keyId: relayKeyIdFromHex(token),
-    clientNonce: randomRelayNonce(),
-    audience: relayListenerAudience("relay", connection.socket.remotePort!),
-    role: "cdp",
-    transport: "connection",
-    method: flow === "cdp" ? "SEQUENCE" : "GET",
-    resource: flow === "cdp" ? "/json/version -> /cdp" : "/json/list",
-    flow,
-  })) as BrowserRelayAuthChallenge;
-  expect(challenge.audience).toBe(relayListenerAudience("relay", connection.socket.remotePort!));
+  const audience =
+    version === 3 ? relayListenerAudience("relay", connection.socket.remotePort!) : undefined;
+  const challenge = (await request(
+    BROWSER_RELAY_AUTH_CHALLENGE_PATH.replace("/v3/", `/v${version}/`),
+    {
+      v: version,
+      keyId: relayKeyIdFromHex(token),
+      clientNonce: randomRelayNonce(),
+      audience,
+      role: "cdp",
+      transport: "connection",
+      method: flow === "cdp" ? "SEQUENCE" : "GET",
+      resource: flow === "cdp" ? "/json/version -> /cdp" : "/json/list",
+      flow,
+    },
+  )) as BrowserRelayAuthChallenge;
+  expect(challenge.audience).toBe(audience);
   expect(verifyRelayProof(token, "server", challenge, challenge.serverProof)).toBe(true);
   const clientProof = createRelayProof(token, "client", challenge);
-  const accepted = (await request(BROWSER_RELAY_AUTH_COMPLETE_PATH, {
-    v: 3,
-    sessionId: challenge.sessionId,
-    clientProof,
-  })) as { acceptProof: string };
-  expect(accepted).toMatchObject({ type: "auth.ok", v: 3, sessionId: challenge.sessionId });
+  const accepted = (await request(
+    BROWSER_RELAY_AUTH_COMPLETE_PATH.replace("/v3/", `/v${version}/`),
+    {
+      v: version,
+      sessionId: challenge.sessionId,
+      clientProof,
+    },
+  )) as { acceptProof: string };
+  expect(accepted).toMatchObject({ type: "auth.ok", v: version, sessionId: challenge.sessionId });
   expect(verifyRelayProof(token, "accept", challenge, accepted.acceptProof, clientProof)).toBe(
     true,
   );

@@ -15,7 +15,7 @@ export type RelayAuthProofFields = {
   serverNonce: string;
   issuedAtMs: number;
   expiresAtMs: number;
-  audience?: import("./relay-listener.js").RelayListenerAudience;
+  audience?: RelayListenerAudience;
   role: "extension" | "cdp";
   transport: "websocket" | "connection";
   method: "GET" | "SEQUENCE";
@@ -36,3 +36,11 @@ export function computeRelayAuthProof(
   clientProof?: string,
   cryptoApi?: Crypto,
 ): Promise<string>;
+export type RelayListenerKind = "relay" | "gateway";
+export type RelayListenerAudience = `${RelayListenerKind}:${number}`;
+export function relayListenerAudience(kind: RelayListenerKind, port: number): RelayListenerAudience;
+export function isRelayListenerAudience(
+  value: unknown,
+  kind?: RelayListenerKind,
+): value is RelayListenerAudience;
+export function extensionRelayListenerKind(url: URL): RelayListenerKind;

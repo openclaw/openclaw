@@ -5,28 +5,32 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createExtensionRelayAuthClient } from "../../../chrome-extension/modules/relay-auth-v2.js";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
+import { browserRelayV2Deadline } from "./auth-release.js";
 import {
   createRelayProof,
   randomRelayNonce,
   relayKeyIdFromHex,
   type BrowserRelayAuthChallenge,
-} from "./auth-v3-crypto.js";
+} from "./auth-v2-crypto.js";
 import {
   BROWSER_RELAY_AUTH_CHALLENGE_PATH as CHALLENGE_PATH,
   BROWSER_RELAY_AUTH_COMPLETE_PATH as COMPLETE_PATH,
   BROWSER_RELAY_CHALLENGE_TTL_MS as CHALLENGE_TTL_MS,
   BROWSER_RELAY_EXTENSION_SUBPROTOCOL as EXTENSION_PROTOCOL,
-  BrowserRelayAuthV3Authority,
-  getBrowserRelayAuthV3Authority,
-  invalidateBrowserRelayAuthV3Authority,
+  BrowserRelayAuthAuthority,
+  getBrowserRelayAuthAuthority,
+  invalidateBrowserRelayAuthAuthority,
   parseRelayAuthHello,
-} from "./auth-v3.js";
+} from "./auth-v2.js";
 import {
   authenticateExtension,
+  exchange,
   authenticateRelayHttp,
   maskedFrame,
   RawHttpConnection,
@@ -130,7 +134,7 @@ function createWebSocketAuthHarness(
     send,
     terminate: vi.fn(),
   }) as unknown as WebSocket;
-  const authority = new BrowserRelayAuthV3Authority(KEY);
+  const authority = new BrowserRelayAuthAuthority(KEY);
   const issueChallenge = vi.spyOn(authority, "issueChallenge");
   const prepareAuthenticated = vi.fn(options.prepareAuthenticated ?? (async () => vi.fn()));
   authenticateExtensionWebSocket({
@@ -275,13 +279,13 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
       `${KEY}\n`,
       { mode: 0o600 },
     );
-    invalidateBrowserRelayAuthV3Authority();
+    invalidateBrowserRelayAuthAuthority();
   });
 
   afterEach(async () => {
     await handle?.close();
     handle = null;
-    invalidateBrowserRelayAuthV3Authority();
+    invalidateBrowserRelayAuthAuthority();
     if (previousStateDir === undefined) {
       delete process.env.OPENCLAW_STATE_DIR;
     } else {
@@ -290,6 +294,42 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     await fs.rm(stateDir, { recursive: true, force: true });
   });
 
+  it("bounds v2 to the 14 days starting at the build timestamp", () => {
+    using build = vi
+      .spyOn(runtimeEnv, "resolveRuntimeServiceBuiltAt")
+      .mockReturnValue("2030-01-01T00:00:00Z");
+    const deadline = Date.parse("2030-01-15T00:00:00Z");
+    expect(browserRelayV2Deadline(deadline - 1)).toBe(deadline);
+    expect(browserRelayV2Deadline(deadline)).toBe(0);
+    build.mockReturnValue(null);
+    expect(browserRelayV2Deadline(deadline)).toBe(0);
+  });
+
+  it("serves existing v2 extension and CDP sockets until the build deadline", async () => {
+    using built = vi.spyOn(runtimeEnv, "resolveRuntimeServiceBuiltAt");
+    built.mockReturnValue(new Date(Date.now() - 14 * 86_400_000 + 2_000).toISOString());
+    handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
+    const relayUrl = `ws://127.0.0.1:${handle.port}/extension`;
+    const open = () =>
+      new WebSocket(relayUrl, "openclaw-extension-relay.v2", {
+        origin: "chrome-extension://relay-grace-test",
+      });
+    const ext = open();
+    onTestFinished(() => ext.terminate());
+    await once(ext, "open");
+    const client = await createExtensionRelayAuthClient({ token: KEY, relayUrl });
+    const reply = await client.acceptChallenge(await exchange(ext, client.start()));
+    await client.acceptOk(await exchange(ext, reply));
+    sendJson(ext, hello());
+    await expect.poll(() => handle?.bridge.extensionConnected).toBe(true);
+    const http = await connect();
+    const request = await authenticateRelayHttp(http, KEY, "cdp", 2);
+    expect(await request("/json/version")).toMatchObject({ Browser: "Chrome/test" });
+    expect((await http.upgrade("/cdp")).status).toBe(101);
+    await once(ext, "close", { signal: AbortSignal.timeout(5_000) });
+    await expect.poll(() => http.socket.destroyed).toBe(true);
+    await expect(once(open(), "open")).rejects.toThrow("426");
+  });
   it("requires the listener’s own audience for CDP discovery", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     const client = await connect();
@@ -338,7 +378,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     expect(upgraded.status).toBe(101);
     expect(handle.bridge.cdpClientCount).toBe(1);
     const closed = once(connection.socket, "close");
-    getBrowserRelayAuthV3Authority("f".repeat(64));
+    getBrowserRelayAuthAuthority("f".repeat(64));
     await closed;
     await vi.waitFor(() => expect(handle?.bridge.cdpClientCount).toBe(0));
   });
@@ -396,7 +436,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
 
   it("closes malformed WebSocket framing before authentication without an unowned error", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
-    const issueChallenge = vi.spyOn(getBrowserRelayAuthV3Authority(KEY), "issueChallenge");
+    const issueChallenge = vi.spyOn(getBrowserRelayAuthAuthority(KEY), "issueChallenge");
     // Client frames must be masked. This fails inside ws, before the auth parser.
     const response = await sendRawV3Frames({
       port: handle.port,
@@ -412,7 +452,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     const payloadBytes = 16 * 1024;
     const fragmentBytes = 91;
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
-    const authority = getBrowserRelayAuthV3Authority(KEY);
+    const authority = getBrowserRelayAuthAuthority(KEY);
     const issueChallenge = vi.spyOn(authority, "issueChallenge");
     const payload = Buffer.from(JSON.stringify(authHello()).padEnd(payloadBytes, " "));
     // Valid JSON padding leaves the wire limit as the fragmented case's rejection owner.

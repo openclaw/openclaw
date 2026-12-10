@@ -303,10 +303,8 @@ Gateway `/browser/extension` routes and remote pairings never trigger local
 daemon wake-up. Browser-node pairings that use a direct loopback relay can use
 it even when their Gateway hint points to a remote host.
 
-OpenClaw can reuse a running relay that meets its authentication requirements.
-During an upgrade, OpenClaw verifies an older v2-only standalone daemon and
-its pairing before asking it to stop. If verification fails, restart the
-installation that owns the relay. When the port is free, the native host spawns `dist/extensions/browser/relay-daemon-entry.js` as a detached process.
+An existing listener keeps ownership of its port. Otherwise, the native host
+spawns `dist/extensions/browser/relay-daemon-entry.js` as a detached process.
 The daemon uses the same per-host relay key and stays alive while an extension
 or CDP client is connected. After both disconnect, it exits following ten
 minutes of inactivity, checked every 30 seconds. Closing Chrome alone does not
@@ -332,8 +330,7 @@ connection, and other CDP clients running. Gateway-first automatic setup through
 `/browser/extension` remains supported.
 
 Both the daemon and the Gateway must implement the owner-access protocol.
-A mismatched profile, port, or key produces an error. Gateway never borrows an
-owner with a broader authentication policy or later v2 deadline. When authentication settings conflict, the existing owner keeps its connections.
+An older standalone daemon can continue serving during the grace period. If its installation is kept separately, upgrade or restart it before the deadline. The Gateway refuses a relay with a broader authentication policy or a later v2 deadline.
 
 ### Choose tab access
 
@@ -534,7 +531,7 @@ You can update OpenClaw, the Chrome extension, and mcporter in either order
 during the grace period. Matching local pairings refresh automatically. For remote connections and plaintext tunnels, run
 `openclaw browser extension pair --auth-version 3` on the intended destination,
 paste that string in extension Settings, and choose
-**Refresh current connection**. This keeps the tunnel address, saved key, and
+**Pair manually**. This keeps the tunnel address, saved key, and
 browser access mode while recording the real destination listener.
 
 For up to 14 days from the host build time, an older extension or external CDP

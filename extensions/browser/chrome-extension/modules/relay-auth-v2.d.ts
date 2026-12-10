@@ -2,8 +2,7 @@ export function parseRelayAuthJson(raw: string): Record<string, unknown> | null;
 export function createExtensionRelayAuthClient(params: {
   token: string;
   relayUrl: string;
-  authVersion: 2 | 3;
-  listener?: import("./relay-listener.js").RelayListenerAudience;
+  listener?: import("./relay-auth-v2-crypto.js").RelayListenerAudience;
   cryptoApi?: Crypto;
   now?: () => number;
   clientNonce?: string;
@@ -15,7 +14,5 @@ export function createExtensionRelayAuthClient(params: {
     sessionId: string;
     clientProof: string;
   }>;
-  acceptOk(
-    message: unknown,
-  ): Promise<import("./relay-listener.js").RelayListenerAudience | undefined>;
+  acceptOk(message: unknown): Promise<void>;
 }>;

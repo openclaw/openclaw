@@ -43,7 +43,6 @@ let relayOpeningDeadlineAt = 0;
 let relayOpeningDeadlineTimer = null;
 let relayAuthenticatedSocket = null;
 let relaySocketOwner = null;
-let relaySocketAuthVersion;
 let relayStatusHint = "";
 let lastRelayEnsureAtMs = 0;
 let reconciledPairingInvalidationRevision = 0;
@@ -98,7 +97,6 @@ function closeRelaySocket(code, reason) {
   retireRelayOwner(relaySocketOwner);
   relaySocketOwner = null;
   relayWs = null;
-  relaySocketAuthVersion = undefined;
   if (relayAuthenticatedSocket === socket) {
     relayAuthenticatedSocket = null;
   }
@@ -355,7 +353,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
     !relayConnectionsSuspended &&
     connectionGeneration === relayConnectionGeneration &&
     isConnectionAllowed();
-  const { relayUrl, token, listener, authVersion } = await getConfig();
+  const { relayUrl, token, listener } = await getConfig();
   if (!connectionIsCurrent()) {
     return;
   }
@@ -367,9 +365,6 @@ async function connectRelay(isConnectionAllowed = () => true) {
     clearRelayOpeningDeadline();
     setBadge("off");
     return;
-  }
-  if (relayWs && relaySocketAuthVersion !== authVersion) {
-    closeRelaySocket();
   }
   if (
     relayWs &&
@@ -418,32 +413,14 @@ async function connectRelay(isConnectionAllowed = () => true) {
     },
   });
   try {
-    relaySocketAuthVersion = authVersion;
     ws = openAuthenticatedRelaySocket({
       relayUrl,
       token,
       listener,
-      authVersion,
       isCurrent: (socket) => connectionIsCurrent() && relayWs === socket,
-      onAuthenticated: async (socket, audience) => {
-        if (
-          !(await pairingConfigStore.confirmAuthenticated({
-            relayUrl,
-            token,
-            authVersion,
-            listener: audience,
-          }))
-        ) {
-          throw new Error("Browser relay pairing changed. Reconnect with the current pairing.");
-        }
-        if (!connectionIsCurrent() || relayWs !== socket) {
-          return;
-        }
+      onAuthenticated: async (socket) => {
         relayAuthenticatedSocket = socket;
-        relayStatusHint =
-          authVersion === 2
-            ? "Update OpenClaw and the extension to keep this browser connected. See Learn more in Settings."
-            : "";
+        relayStatusHint = "";
         clearRelayOpeningDeadline();
         reconnectAttempt = 0;
         setBadge("on");

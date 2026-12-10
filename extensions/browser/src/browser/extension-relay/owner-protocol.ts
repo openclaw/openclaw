@@ -27,7 +27,7 @@ export const relayOwnerReply = z.strictObject({
   error: z.string().optional(),
 });
 export const relayOwnerStreamClosed = z.strictObject({ stream: id, closed: z.literal(true) });
-export const v2RelayOwnerStatus = z.strictObject({
+export const relayOwnerStatus = z.strictObject({
   ready: z.boolean(),
   allowLegacyAuth: z.boolean(),
   identity: z
@@ -38,10 +38,7 @@ export const v2RelayOwnerStatus = z.strictObject({
     })
     .nullable(),
   generation: z.number().int().nonnegative(),
-});
-export const relayOwnerStatus = v2RelayOwnerStatus.extend({
-  minimumAuthVersion: z.union([z.literal(2), z.literal(3)]),
-  v2ExpiresAt: z.string().datetime().nullable(),
+  v2Deadline: z.number().int().nonnegative().optional(),
 });
 export type RelayOwnerStatus = z.infer<typeof relayOwnerStatus>;
 

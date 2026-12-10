@@ -1,9 +1,8 @@
 import {
   isRelayListenerAudience,
   type RelayListenerAudience,
-} from "../../../chrome-extension/modules/relay-listener.js";
+} from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import { hasExactKeys } from "../../../chrome-extension/modules/strict-json.js";
-import { browserRelayV2DeadlineDelay, effectiveBrowserRelayAuthRelease } from "./auth-release.js";
 import {
   createRelayProof,
   isBase64UrlText,
@@ -15,9 +14,7 @@ import {
   type BrowserRelayAuthChallenge,
   type BrowserRelayAuthOk,
   type BrowserRelayProofFields,
-} from "./auth-v3-crypto.js";
-
-export type BrowserRelayAuthInvalidation = "key-rotated" | "v2-expired";
+} from "./auth-v2-crypto.js";
 
 export const BROWSER_RELAY_EXTENSION_SUBPROTOCOL = "openclaw-extension-relay.v3";
 export const BROWSER_RELAY_AUTH_CHALLENGE_PATH = "/_openclaw/relay/auth/v3/challenge";
@@ -77,8 +74,8 @@ type BrowserRelayHttpCompleteRequest = Omit<BrowserRelayAuthResponse, "type">;
 
 type BrowserRelayBinding = Pick<
   BrowserRelayProofFields,
-  "audience" | "role" | "transport" | "method" | "resource" | "flow"
->;
+  "role" | "transport" | "method" | "resource" | "flow"
+> & { audience: RelayListenerAudience };
 
 type ChallengeState = {
   binding: object;
@@ -211,56 +208,23 @@ export function parseExtensionRelayResource(rawUrl: string, expectedPath: string
   return profile === null ? expectedPath : `${expectedPath}?profile=${encodeURIComponent(profile)}`;
 }
 
-export class BrowserRelayAuthV3Authority {
+export class BrowserRelayAuthAuthority {
   readonly keyId: string;
   readonly instanceId = randomRelayId();
   private readonly challenges = new Map<string, ChallengeState>();
   private readonly pendingConnections = new Map<
     object,
-    { onInvalidate: (reason: BrowserRelayAuthInvalidation) => void; source: string; version: 2 | 3 }
+    { onInvalidate: () => void; source: string }
   >();
-  private readonly authenticatedConnections = new Map<
-    object,
-    { onInvalidate: (reason: BrowserRelayAuthInvalidation) => void; version: 2 | 3 | null }
-  >();
-  private expiryTimer: NodeJS.Timeout | undefined;
+  private readonly authenticatedConnections = new Map<object, () => void>();
   private readonly replay = new Map<string, { expiresAtMs: number; source: string }>();
   private disposed = false;
 
   constructor(private readonly keyHex: string) {
     this.keyId = relayKeyIdFromHex(keyHex);
-    this.armExpiry();
   }
 
-  private armExpiry(): void {
-    const delay = browserRelayV2DeadlineDelay();
-    if (this.disposed || delay === null) {
-      return;
-    }
-    this.expiryTimer = setTimeout(() => {
-      this.expiryTimer = undefined;
-      if (effectiveBrowserRelayAuthRelease().minimumAuthVersion === 2) {
-        this.armExpiry();
-        return;
-      }
-      for (const [binding, connection] of [
-        ...this.pendingConnections,
-        ...this.authenticatedConnections,
-      ]) {
-        if (connection.version === 2) {
-          this.releaseConnection(binding);
-          connection.onInvalidate("v2-expired");
-        }
-      }
-    }, delay).unref();
-  }
-
-  registerPendingConnection(
-    binding: object,
-    onInvalidate: (reason: BrowserRelayAuthInvalidation) => void,
-    source: string,
-    version: 2 | 3 = 3,
-  ): boolean {
+  registerPendingConnection(binding: object, onInvalidate: () => void, source: string): boolean {
     const normalizedSource = normalizeAuthSource(source);
     let pendingForSource = 0;
     for (const pending of this.pendingConnections.values()) {
@@ -268,7 +232,6 @@ export class BrowserRelayAuthV3Authority {
     }
     if (
       this.disposed ||
-      (version === 2 && effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3) ||
       this.pendingConnections.has(binding) ||
       this.authenticatedConnections.has(binding) ||
       pendingForSource >= MAX_PENDING_AUTH_CONNECTIONS_PER_SOURCE ||
@@ -276,14 +239,11 @@ export class BrowserRelayAuthV3Authority {
     ) {
       return false;
     }
-    this.pendingConnections.set(binding, { onInvalidate, source: normalizedSource, version });
+    this.pendingConnections.set(binding, { onInvalidate, source: normalizedSource });
     return true;
   }
 
-  registerAuthenticatedConnection(
-    binding: object,
-    onInvalidate: (reason: BrowserRelayAuthInvalidation) => void,
-  ): boolean {
+  registerAuthenticatedConnection(binding: object, onInvalidate: () => void): boolean {
     if (
       this.disposed ||
       this.pendingConnections.has(binding) ||
@@ -292,7 +252,7 @@ export class BrowserRelayAuthV3Authority {
     ) {
       return false;
     }
-    this.authenticatedConnections.set(binding, { onInvalidate, version: null });
+    this.authenticatedConnections.set(binding, onInvalidate);
     return true;
   }
 
@@ -308,38 +268,14 @@ export class BrowserRelayAuthV3Authority {
 
   issueChallenge(
     binding: object,
-    hello: BrowserRelayAuthHello & { v: 3 },
-    expected: BrowserRelayBinding,
-    nowMs?: number,
-  ): BrowserRelayAuthChallenge | null;
-  issueChallenge(
-    binding: object,
     hello: BrowserRelayAuthHello,
-    expected: BrowserRelayBinding,
-    nowMs?: number,
-  ):
-    | (Omit<BrowserRelayAuthChallenge, "v" | "audience"> & {
-        v: 2 | 3;
-        audience?: RelayListenerAudience;
-      })
-    | null;
-  issueChallenge(
-    binding: object,
-    hello: BrowserRelayAuthHello,
-    expected: BrowserRelayBinding,
+    { audience, ...expected }: BrowserRelayBinding,
     nowMs = Date.now(),
-  ):
-    | (Omit<BrowserRelayAuthChallenge, "v" | "audience"> & {
-        v: 2 | 3;
-        audience?: RelayListenerAudience;
-      })
-    | null {
+  ): BrowserRelayAuthChallenge | null {
     const pending = this.pendingConnections.get(binding);
     if (
       this.disposed ||
       !pending ||
-      pending.version !== hello.v ||
-      (hello.v === 2 && effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3) ||
       hello.keyId !== this.keyId ||
       this.challenges.size >= MAX_PENDING_AUTH_CONNECTIONS
     ) {
@@ -372,14 +308,14 @@ export class BrowserRelayAuthV3Authority {
       issuedAtMs: nowMs,
       expiresAtMs,
       ...expected,
+      ...(hello.v === 3 && { audience }),
     };
     this.challenges.set(fields.sessionId, { binding, fields, version: hello.v });
-    const { audience: _audience, ...v2Fields } = fields;
     return {
       type: "auth.challenge",
       v: hello.v,
-      ...(hello.v === 3 ? fields : v2Fields),
-      serverProof: createRelayProof(this.keyHex, "server", fields, undefined, hello.v),
+      ...fields,
+      serverProof: createRelayProof(this.keyHex, "server", fields),
     };
   }
 
@@ -387,7 +323,7 @@ export class BrowserRelayAuthV3Authority {
     binding: object,
     response: BrowserRelayAuthResponse,
     nowMs = Date.now(),
-  ): { ok: Omit<BrowserRelayAuthOk, "v"> & { v: 2 | 3 }; fields: BrowserRelayProofFields } | null {
+  ): { ok: BrowserRelayAuthOk; fields: BrowserRelayProofFields } | null {
     const challenge = this.challenges.get(response.sessionId);
     if (
       !challenge ||
@@ -401,16 +337,8 @@ export class BrowserRelayAuthV3Authority {
     // duplicate completion cannot race a successful verification.
     this.challenges.delete(response.sessionId);
     if (
-      (challenge.version === 2 && effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3) ||
       nowMs > challenge.fields.expiresAtMs ||
-      !verifyRelayProof(
-        this.keyHex,
-        "client",
-        challenge.fields,
-        response.clientProof,
-        undefined,
-        challenge.version,
-      )
+      !verifyRelayProof(this.keyHex, "client", challenge.fields, response.clientProof)
     ) {
       return null;
     }
@@ -421,10 +349,7 @@ export class BrowserRelayAuthV3Authority {
     // Promotion is synchronous and moves the exact binding between disjoint
     // registries, so pending admission can never consume active capacity.
     this.pendingConnections.delete(binding);
-    this.authenticatedConnections.set(binding, {
-      onInvalidate: pending.onInvalidate,
-      version: challenge.version,
-    });
+    this.authenticatedConnections.set(binding, pending.onInvalidate);
     return {
       fields: challenge.fields,
       ok: {
@@ -436,7 +361,6 @@ export class BrowserRelayAuthV3Authority {
           "accept",
           challenge.fields,
           response.clientProof,
-          challenge.version,
         ),
       },
     };
@@ -447,38 +371,34 @@ export class BrowserRelayAuthV3Authority {
       return;
     }
     this.disposed = true;
-    if (this.expiryTimer) {
-      clearTimeout(this.expiryTimer);
-      this.expiryTimer = undefined;
-    }
     const invalidators = [
       ...Array.from(this.pendingConnections.values(), ({ onInvalidate }) => onInvalidate),
-      ...Array.from(this.authenticatedConnections.values(), ({ onInvalidate }) => onInvalidate),
+      ...this.authenticatedConnections.values(),
     ];
     this.pendingConnections.clear();
     this.authenticatedConnections.clear();
     this.challenges.clear();
     this.replay.clear();
     for (const invalidate of invalidators) {
-      invalidate("key-rotated");
+      invalidate();
     }
   }
 }
 
-let activeAuthority: { keyHex: string; authority: BrowserRelayAuthV3Authority } | null = null;
+let activeAuthority: { keyHex: string; authority: BrowserRelayAuthAuthority } | null = null;
 
 /** One process-wide replay/session authority for the current host key. */
-export function getBrowserRelayAuthV3Authority(keyHex: string): BrowserRelayAuthV3Authority {
+export function getBrowserRelayAuthAuthority(keyHex: string): BrowserRelayAuthAuthority {
   if (activeAuthority?.keyHex === keyHex) {
     return activeAuthority.authority;
   }
   activeAuthority?.authority.dispose();
-  const authority = new BrowserRelayAuthV3Authority(keyHex);
+  const authority = new BrowserRelayAuthAuthority(keyHex);
   activeAuthority = { keyHex, authority };
   return authority;
 }
 
-export function invalidateBrowserRelayAuthV3Authority(): void {
+export function invalidateBrowserRelayAuthAuthority(): void {
   activeAuthority?.authority.dispose();
   activeAuthority = null;
 }

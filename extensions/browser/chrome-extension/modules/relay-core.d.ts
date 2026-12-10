@@ -8,25 +8,18 @@ export type BrowserRelayPairing = {
   relayUrl: string;
   token: string;
   gatewayUrl?: string;
-  authVersion?: 2 | 3;
-  listener?: import("./relay-listener.js").RelayListenerAudience;
-  pairingSchemaVersion?: 1;
-  owner?: string;
-  browserProfile?: string;
-  keyId?: string;
+  listener?: import("./relay-auth-v2-crypto.js").RelayListenerAudience;
   localRelayPort?: number;
 };
-export function parsePairingString(
-  raw: unknown,
-): (BrowserRelayPairing & { authVersion: 2 | 3 }) | null;
+export function parsePairingString(raw: unknown): BrowserRelayPairing | null;
 export function createPairingConfigStore(): {
   readonly invalidationRevision: number;
   read(): Promise<{
     relayUrl: string;
     token: string;
     gatewayUrl: string;
-    listener?: import("./relay-listener.js").RelayListenerAudience;
     authVersion?: 2 | 3;
+    listener?: import("./relay-auth-v2-crypto.js").RelayListenerAudience;
     accessMode: "all" | "selected";
     groupColor: string;
     pairingStatusHint: string;
@@ -36,13 +29,6 @@ export function createPairingConfigStore(): {
     groupColor: string,
     accessMode?: "all" | "selected",
   ): Promise<void>;
-  confirmAuthenticated(pairing: {
-    relayUrl: string;
-    token: string;
-    authVersion: 2 | 3;
-    listener?: import("./relay-listener.js").RelayListenerAudience;
-  }): Promise<boolean>;
-  refresh(pairingString: string): Promise<void>;
   setAccessMode(accessMode: unknown): Promise<"all" | "selected">;
   clear(): Promise<void>;
 };

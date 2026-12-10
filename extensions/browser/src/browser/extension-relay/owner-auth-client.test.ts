@@ -2,11 +2,11 @@ import { once } from "node:events";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, expect, it } from "vitest";
-import { relayListenerAudience } from "../../../chrome-extension/modules/relay-listener.js";
+import { relayListenerAudience } from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import { relayTestKey } from "../../../chrome-extension/relay-key.test-support.js";
-import { randomRelayId } from "./auth-v3-crypto.js";
-import { BrowserRelayAuthV3Authority, parseRelayAuthHello } from "./auth-v3.js";
+import { randomRelayId } from "./auth-v2-crypto.js";
+import { BrowserRelayAuthAuthority, parseRelayAuthHello } from "./auth-v2.js";
 import { authenticateRelayOwner } from "./owner-auth-client.js";
 import { relayOwnerResource } from "./owner-protocol.js";
 
@@ -26,9 +26,7 @@ it.each(["port", "profile", "owner", "key"] as const)(
   "rejects a listener's mismatched %s proof without disclosing the persistent key or sending a client proof",
   async (mismatch) => {
     const token = relayTestKey(12);
-    const authority = new BrowserRelayAuthV3Authority(
-      mismatch === "key" ? relayTestKey(13) : token,
-    );
+    const authority = new BrowserRelayAuthAuthority(mismatch === "key" ? relayTestKey(13) : token);
     const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
     servers.push(server);
     await once(server, "listening");

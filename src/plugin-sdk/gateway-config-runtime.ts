@@ -10,12 +10,10 @@ export { isNamedOperatorRoleEnforcementEnabled } from "../gateway/operator-role-
 // Person-facing refusal sentences come from the one Gateway refusal owner.
 export { operatorRefusalText } from "../gateway/operator-refusal.js";
 
-export async function resolveLocalHostIdentityV1(create: boolean): Promise<string | null> {
-  const owner = await import("../infra/device-identity-async.js");
-  const identity = create
-    ? await owner.loadOrCreateProcessDeviceIdentityAsync()
-    : await owner.loadDeviceIdentityIfPresentAsync();
-  return identity?.deviceId ?? null;
+export async function resolveLocalHostIdentityV1(): Promise<string> {
+  const { loadOrCreateProcessDeviceIdentityAsync } =
+    await import("../infra/device-identity-async.js");
+  return (await loadOrCreateProcessDeviceIdentityAsync()).deviceId;
 }
 
 export async function resolveAuthenticatedLocalGatewayTargetV1(): Promise<{

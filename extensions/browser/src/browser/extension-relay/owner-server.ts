@@ -1,8 +1,8 @@
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
-import { effectiveBrowserRelayAuthRelease } from "./auth-release.js";
-import { randomRelayId } from "./auth-v3-crypto.js";
+import { browserRelayV2Deadline } from "./auth-release.js";
+import { randomRelayId } from "./auth-v2-crypto.js";
 import {
   RELAY_OPERATION_TTL_MS,
   RELAY_OWNER_LIMIT,
@@ -126,7 +126,9 @@ export function attachRelayOwner(params: {
             identity: bridge.identity,
             generation: bridge.extensionGeneration,
             allowLegacyAuth: params.allowLegacyAuth,
-            ...effectiveBrowserRelayAuthRelease(),
+            ...(ws.protocol !== "openclaw-extension-relay.v2" && {
+              v2Deadline: browserRelayV2Deadline(),
+            }),
           };
         }
         case "capture": {

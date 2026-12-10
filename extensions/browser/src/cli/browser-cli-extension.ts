@@ -2,8 +2,10 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Command } from "commander";
 import { runCommandWithRuntime, theme } from "openclaw/plugin-sdk/cli-runtime";
+import { resolveLocalHostIdentityV1 } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
+import { relayListenerAudience } from "../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import {
   FOUNDATION_CHROME_WEB_STORE_URL,
   NativeHostSetupContextError,
@@ -14,9 +16,16 @@ import {
   resolveNativeHostPath,
   uninstallChromeExtensionNativeHosts,
 } from "../browser/extension-install.js";
-import { buildBrowserExtensionPairing } from "../browser/extension-pairing.js";
-import { resolveBrowserRelayDescriptor } from "../browser/extension-relay-descriptor.js";
-import { effectiveBrowserRelayAuthRelease } from "../browser/extension-relay/auth-release.js";
+import {
+  browserPairingProfile,
+  buildBrowserExtensionPairing,
+} from "../browser/extension-pairing.js";
+import { browserRelayMinimumAuthVersion } from "../browser/extension-relay/auth-release.js";
+import {
+  BROWSER_RELAY_AUTH_LABEL,
+  relayKeyIdFromHex,
+} from "../browser/extension-relay/auth-v2-crypto.js";
+import { ensureExtensionRelayToken } from "../browser/extension-relay/relay-auth.js";
 import {
   observeBrowserExtensionSetup,
   runBrowserExtensionSetup,
@@ -25,7 +34,7 @@ import { runBrowserCliCommand, type BrowserParentOpts } from "./browser-cli-shar
 
 function requestedRelayAuthVersion(value: unknown): 2 | 3 {
   if (value === undefined) {
-    return effectiveBrowserRelayAuthRelease().minimumAuthVersion;
+    return browserRelayMinimumAuthVersion();
   }
   if (value === "2" || value === "3") {
     return value === "3" ? 3 : 2;
@@ -33,26 +42,43 @@ function requestedRelayAuthVersion(value: unknown): 2 | 3 {
   throw new Error("--auth-version must be 2 or 3");
 }
 
-/** Resolve safe v3 metadata, with an explicit gated legacy credential escape hatch. */
 async function buildCdpEndpoint(legacyBearer: boolean, authVersion: 2 | 3) {
   const cfg = await captureRuntimeConfigAsyncReader()();
-  const { resolved, token, metadata } = await resolveBrowserRelayDescriptor(
-    cfg,
-    undefined,
-    authVersion,
-  );
+  const { resolved, name, relayPort } = browserPairingProfile(cfg);
+  const token = await ensureExtensionRelayToken();
+  const browserUrl = `http://127.0.0.1:${relayPort}`;
   if (legacyBearer && !resolved.extensionRelay.allowLegacyAuth) {
     throw new Error(
       "Legacy browser relay auth is disabled; remove --legacy-bearer and use Browser Relay Authentication v3.",
     );
   }
-  if (authVersion === 2 && effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3) {
+  if (authVersion === 2 && browserRelayMinimumAuthVersion() === 3) {
     throw new Error(
       "Browser relay authentication v3 is required; update this client and use --auth-version 3.",
     );
   }
   return {
-    ...metadata,
+    ...(authVersion === 3 && {
+      schemaVersion: 1,
+      owner: await resolveLocalHostIdentityV1(),
+      profile: name ?? "default",
+      minimumAuthVersion: browserRelayMinimumAuthVersion(),
+    }),
+    browserUrl,
+    wsEndpoint: `ws://127.0.0.1:${relayPort}/cdp`,
+    auth: {
+      label: BROWSER_RELAY_AUTH_LABEL,
+      version: authVersion,
+      keyId: relayKeyIdFromHex(token),
+      ...(authVersion === 3 && { audience: relayListenerAudience("relay", relayPort) }),
+      challengeUrl: `${browserUrl}/_openclaw/relay/auth/v${authVersion}/challenge`,
+      completeUrl: `${browserUrl}/_openclaw/relay/auth/v${authVersion}/complete`,
+      role: "cdp",
+      transport: "connection",
+      method: "SEQUENCE",
+      resource: "/json/version -> /cdp",
+      flow: "cdp",
+    },
     ...(legacyBearer ? { headers: { Authorization: `Bearer ${token}` } } : {}),
   };
 }

@@ -10,12 +10,9 @@ import {
   randomRelayBase64Url,
   relayBytesFromBase64Url,
   requireRelayCrypto,
-} from "./relay-auth-crypto.js";
-import {
   extensionRelayListenerKind,
   isRelayListenerAudience,
-  storedExtensionRelayAudience,
-} from "./relay-listener.js";
+} from "./relay-auth-v2-crypto.js";
 import { hasExactKeys, parseStrictJsonObject } from "./strict-json.js";
 
 const CHALLENGE_LIFETIME_MS = 10_000;
@@ -67,7 +64,6 @@ function assertSafeTimestamp(value, field) {
 export async function createExtensionRelayAuthClient({
   token,
   relayUrl,
-  authVersion,
   listener,
   cryptoApi = globalThis.crypto,
   now = () => Date.now(),
@@ -81,13 +77,10 @@ export async function createExtensionRelayAuthClient({
   const resource = extensionRelayAuthResource(relayUrl);
   const url = new URL(relayUrl);
   const listenerKind = extensionRelayListenerKind(url);
-  const bound = authVersion === 3;
+  const bound = listener !== undefined;
+  const authVersion = bound ? 3 : 2;
   const challengeKeys = bound ? [...CHALLENGE_KEYS, "audience"] : CHALLENGE_KEYS;
-  const expectedAudience = bound ? (listener ?? storedExtensionRelayAudience(url)) : undefined;
-  if (
-    (expectedAudience !== undefined && !isRelayListenerAudience(expectedAudience, listenerKind)) ||
-    (bound && expectedAudience === undefined && url.protocol !== "wss:")
-  ) {
+  if (bound && !isRelayListenerAudience(listener, listenerKind)) {
     throw new Error("Re-pair the extension to establish the browser relay listener.");
   }
   let state = "new";
@@ -120,8 +113,7 @@ export async function createExtensionRelayAuthClient({
           message.v !== authVersion ||
           message.keyId !== keyId ||
           message.clientNonce !== nonce ||
-          (bound && !isRelayListenerAudience(message.audience, listenerKind)) ||
-          (expectedAudience !== undefined && message.audience !== expectedAudience) ||
+          (bound && message.audience !== listener) ||
           message.role !== "extension" ||
           message.transport !== "websocket" ||
           message.method !== "GET" ||
@@ -208,7 +200,7 @@ export async function createExtensionRelayAuthClient({
           throw new Error("relay auth accept proof is invalid");
         }
         state = "authenticated";
-        return challenge.audience;
+        return undefined;
       } catch (error) {
         return fail(error);
       }

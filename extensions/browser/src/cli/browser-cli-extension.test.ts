@@ -3,7 +3,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { installChromeExtensionBootstrap } from "../browser/extension-install.js";
-import { relayKeyIdFromHex } from "../browser/extension-relay/auth-v3-crypto.js";
+import { relayKeyIdFromHex } from "../browser/extension-relay/auth-v2-crypto.js";
 
 // Metadata output must remain usable without loading browser or agent execution runtimes.
 const rejectRuntimeImport = vi.hoisted(() => () => {

@@ -13,7 +13,8 @@ import {
   withProfileOperationLease,
 } from "../server-context.lifecycle.js";
 import type { BrowserServerState, ProfileRuntimeState } from "../server-context.types.js";
-import { reconcileExtensionRelayOwner } from "./owner-reconcile.js";
+import { browserRelayV2Deadline } from "./auth-release.js";
+import { RelayOwnerClient } from "./owner-client.js";
 import { registerBorrowedRelayCdpAccess, type ExtensionRelayResource } from "./relay-access.js";
 import { startExtensionRelayServer } from "./relay-server.js";
 
@@ -175,64 +176,69 @@ async function ensureDesiredRelay(params: {
       }
       let handle: ExtensionRelayResource | undefined;
       try {
-        const start = () =>
-          startExtensionRelayServer({
+        try {
+          handle = await startExtensionRelayServer({
             port: profile.cdpPort,
             profileName: profile.name,
             token,
             allowLegacyAuth: state.resolved.extensionRelay.allowLegacyAuth,
           });
-        try {
-          handle = await start();
         } catch (error) {
           if (extractErrorCode(error) !== "EADDRINUSE") {
             throw error;
           }
         }
         if (!handle) {
-          const client = await reconcileExtensionRelayOwner({
+          const client = await RelayOwnerClient.connect({
             port: profile.cdpPort,
             profile: profile.name,
             token,
-            allowLegacyAuth: state.resolved.extensionRelay.allowLegacyAuth,
             signal,
           });
-          if (!client) {
-            handle = await start();
-          } else {
-            let unregister = () => {};
-            handle = {
-              ownership: "borrowed",
-              port: profile.cdpPort,
-              token,
-              allowLegacyAuth: state.resolved.extensionRelay.allowLegacyAuth,
-              client,
-              close: async () => {
-                await client.close();
-                unregister();
-              },
-            };
-            actor.cleanupRelays.add(handle);
-            const borrowed = handle;
-            const assertCurrent = () => {
-              if (
-                map.get(profile.name) !== borrowed ||
-                state.profiles.get(profile.name) !== runtime ||
-                actor.transitionReason ||
-                actor.terminal ||
-                actor.cleanupRelays.has(borrowed) ||
-                state.resolved.extensionRelayToken !== token ||
-                resolveProfile(state.resolved, profile.name)?.cdpPort !== borrowed.port
-              ) {
-                throw new Error("Borrowed relay profile lease was superseded");
-              }
-            };
-            client.adoptProfileLease(assertCurrent);
-            unregister = registerBorrowedRelayCdpAccess(
-              `http://127.0.0.1:${profile.cdpPort}`,
-              borrowed,
+          let unregister = () => {};
+          handle = {
+            ownership: "borrowed",
+            port: profile.cdpPort,
+            token,
+            allowLegacyAuth: state.resolved.extensionRelay.allowLegacyAuth,
+            client,
+            close: async () => {
+              await client.close();
+              unregister();
+            },
+          };
+          actor.cleanupRelays.add(handle);
+          const status = await client.status();
+          if (!handle.allowLegacyAuth && status.allowLegacyAuth) {
+            throw new Error(
+              "Existing relay permits legacy authentication; its owner must retire it before this stricter profile can use it.",
             );
           }
+          const deadline = browserRelayV2Deadline();
+          if (status.v2Deadline === undefined ? !deadline : status.v2Deadline > deadline) {
+            throw new Error(
+              "Restart the standalone browser relay to use this installation’s authentication policy.",
+            );
+          }
+          const borrowed = handle;
+          const assertCurrent = () => {
+            if (
+              map.get(profile.name) !== borrowed ||
+              state.profiles.get(profile.name) !== runtime ||
+              actor.transitionReason ||
+              actor.terminal ||
+              actor.cleanupRelays.has(borrowed) ||
+              state.resolved.extensionRelayToken !== token ||
+              resolveProfile(state.resolved, profile.name)?.cdpPort !== borrowed.port
+            ) {
+              throw new Error("Borrowed relay profile lease was superseded");
+            }
+          };
+          client.adoptProfileLease(assertCurrent);
+          unregister = registerBorrowedRelayCdpAccess(
+            `http://127.0.0.1:${profile.cdpPort}`,
+            borrowed,
+          );
         }
         actor.cleanupRelays.add(handle);
         signal.throwIfAborted();

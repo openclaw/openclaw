@@ -1,11 +1,9 @@
 const connectionStatus = document.getElementById("connectionStatus");
-const connectionHint = document.getElementById("connectionHint");
 const bootstrapStatus = document.getElementById("bootstrapStatus");
 const automaticSetup = document.getElementById("automaticSetup");
 const accessMode = document.getElementById("accessMode");
 const pairingString = document.getElementById("pairingString");
 const pair = document.getElementById("pair");
-const refreshPairing = document.getElementById("refreshPairing");
 const useLocal = document.getElementById("useLocal");
 const disconnect = document.getElementById("disconnect");
 const message = document.getElementById("message");
@@ -22,8 +20,6 @@ async function refresh() {
         ? "Connected"
         : "Paired; relay unavailable"
     : "Not paired";
-  connectionHint.textContent = !custodyBlocked ? (status.hint ?? "") : "";
-  connectionHint.classList.toggle("hidden", !connectionHint.textContent);
   automaticSetup.checked = !status.nativeBootstrap?.disabled && !custodyBlocked;
   bootstrapStatus.textContent = custodyBlocked
     ? "Retired recovery state requires confirmation"
@@ -40,7 +36,6 @@ async function refresh() {
   accessMode.disabled = !status.paired || custodyBlocked;
   pairingString.disabled = custodyBlocked;
   pair.disabled = custodyBlocked;
-  refreshPairing.disabled = !status.paired || custodyBlocked;
   disconnect.disabled = !status.paired && !custodyBlocked;
 }
 
@@ -81,12 +76,6 @@ for (const [element, event, request, success] of [
     "click",
     () => ({ type: "pair", pairingString: pairingString.value, accessMode: accessMode.value }),
     () => "Manual pairing saved.",
-  ],
-  [
-    refreshPairing,
-    "click",
-    () => ({ type: "refreshPairing", pairingString: pairingString.value }),
-    () => "Connection refreshed. Browser access is unchanged.",
   ],
   [
     disconnect,

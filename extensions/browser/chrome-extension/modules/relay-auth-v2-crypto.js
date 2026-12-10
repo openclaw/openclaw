@@ -129,3 +129,25 @@ export async function computeRelayAuthProof(
   );
   return relayBytesToBase64Url(new Uint8Array(signature));
 }
+
+export function relayListenerAudience(kind, port) {
+  return `${kind}:${port}`;
+}
+
+export function isRelayListenerAudience(value, kind) {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const match = /^(relay|gateway):([1-9][0-9]{0,4})$/.exec(value);
+  return Boolean(match && (!kind || match[1] === kind) && Number(match[2]) <= 65535);
+}
+
+export function extensionRelayListenerKind(url) {
+  if (url.pathname === "/extension") {
+    return "relay";
+  }
+  if (url.pathname === "/browser/extension") {
+    return "gateway";
+  }
+  throw new Error("unsupported browser relay route");
+}

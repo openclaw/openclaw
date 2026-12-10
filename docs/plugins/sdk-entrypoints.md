@@ -22,7 +22,7 @@ contracts for [model request hooks](/plugins/hooks/prompt-and-session#final-mode
 plus `PluginMetricFamilyDeclaration`, `PluginMetricLabels`, `PluginMetrics`, and
 `PluginMetricFamily` for [plugin metrics](/gateway/prometheus#plugin-metric-families).
 
-`gateway-config-runtime.resolveLocalHostIdentityV1(create)` projects only the durable non-secret identity of the existing local credential owner; pass `false` for an existing-only read. V3 discovery includes that identity so CDP clients can recognize a host after its relay key rotates. `resolveAuthenticatedLocalGatewayTargetV1()` reuses the service-status owner and authenticated RPC probe to return the selected local listener without exposing service credentials or raw service configuration.
+`gateway-config-runtime.resolveLocalHostIdentityV1()` returns the local device ID. V3 discovery includes that identity so CDP clients can recognize a host after its relay key rotates. `resolveAuthenticatedLocalGatewayTargetV1()` reuses the service-status owner and authenticated RPC probe to return the selected local listener without exposing service credentials or raw service configuration.
 
 Gateway adapters use the existing `core` or `gateway-runtime`
 `GatewayRequestHandlerOptions.context.githubPublicationService` contract for
@@ -660,10 +660,6 @@ resolving their own inherited Git configuration and environment filtering.
 
 `process-runtime` exports `createBoundedLineFramer` for bounded LF-delimited byte
 streams. It preserves incomplete lines and leaves CR handling to the consumer.
-`retirePluginRuntimeListenerV1` gracefully retires only a same-user process whose
-exact loopback listener, named runtime-manifest entrypoint, package identity, and
-process birth identity match. The caller supplies authenticated owner verification;
-an unverifiable listener is left untouched. It never escalates to force termination.
 `stripGatewayAllocatorEnv` removes `MALLOC_CONF` and jemalloc `LD_PRELOAD`
 entries in place from a caller-owned child environment. Copy inherited values
 first; never pass `process.env`. Other preload libraries remain available.

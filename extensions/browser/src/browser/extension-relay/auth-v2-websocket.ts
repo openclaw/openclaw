@@ -2,41 +2,30 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import type { RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
-import type { BrowserRelayProofFields } from "./auth-v3-crypto.js";
+import type { BrowserRelayProofFields } from "./auth-v2-crypto.js";
 import {
   BROWSER_RELAY_CHALLENGE_TTL_MS,
   parseRelayAuthHello,
   parseRelayAuthResponse,
-  type BrowserRelayAuthV3Authority,
-  type BrowserRelayAuthInvalidation,
-} from "./auth-v3.js";
+  type BrowserRelayAuthAuthority,
+} from "./auth-v2.js";
 import {
   boundedRawDataByteLength,
   MAX_WEBSOCKET_AUTH_MESSAGE_BYTES,
 } from "./preauth-websocket-guard.js";
 const log = createSubsystemLogger("browser").child("extension-relay");
 
-export function closeRelayAuthSocket(
-  ws: WebSocket,
-  reason: BrowserRelayAuthInvalidation = "key-rotated",
-): void {
-  ws.close(
-    4003,
-    reason === "v2-expired"
-      ? "browser relay authentication v2 expired; update the client"
-      : "browser relay key rotated",
-  );
+export function closeRotatedRelaySocket(ws: WebSocket): void {
+  ws.close(4003, "browser relay key rotated");
   // A peer can withhold its close frame. Retirement must still finish.
   setTimeout(() => ws.terminate(), 100).unref();
 }
 
 export function trackAuthenticatedRelaySocket(
-  authority: BrowserRelayAuthV3Authority,
+  authority: BrowserRelayAuthAuthority,
   ws: WebSocket,
 ): boolean {
-  if (
-    !authority.registerAuthenticatedConnection(ws, (reason) => closeRelayAuthSocket(ws, reason))
-  ) {
+  if (!authority.registerAuthenticatedConnection(ws, () => closeRotatedRelaySocket(ws))) {
     ws.terminate();
     return false;
   }
@@ -46,10 +35,10 @@ export function trackAuthenticatedRelaySocket(
 
 export function authenticateExtensionWebSocket(params: {
   ws: WebSocket;
-  authority: BrowserRelayAuthV3Authority;
+  authority: BrowserRelayAuthAuthority;
   source: string;
   authVersion?: 2 | 3;
-  audience: BrowserRelayProofFields["audience"];
+  audience: NonNullable<BrowserRelayProofFields["audience"]>;
   resource: string;
   binding?: Pick<BrowserRelayProofFields, "role" | "flow">;
   prepareAuthenticated: () => Promise<() => void>;
@@ -83,14 +72,7 @@ export function authenticateExtensionWebSocket(params: {
     removePreAuthGuard();
     authority.releaseConnection(ws);
   };
-  if (
-    !authority.registerPendingConnection(
-      ws,
-      (reason) => closeRelayAuthSocket(ws, reason),
-      params.source,
-      params.authVersion,
-    )
-  ) {
+  if (!authority.registerPendingConnection(ws, () => closeRotatedRelaySocket(ws), params.source)) {
     clearTimeout(timer);
     closePreAuthSocket(4013, "browser relay auth capacity reached");
     return;

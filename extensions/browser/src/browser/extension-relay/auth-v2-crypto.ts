@@ -1,12 +1,13 @@
 import crypto from "node:crypto";
 import {
   canonicalRelayAuthProofBytes,
-  type RelayAuthProofFields,
-} from "../../../chrome-extension/modules/relay-auth-crypto.js";
-import type { RelayListenerAudience } from "../../../chrome-extension/modules/relay-listener.js";
+  type RelayAuthProofFields as BrowserRelayProofFields,
+} from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 
-export { RELAY_AUTH_LABEL as BROWSER_RELAY_AUTH_LABEL } from "../../../chrome-extension/modules/relay-auth-crypto.js";
-export type BrowserRelayProofFields = RelayAuthProofFields & { audience: RelayListenerAudience };
+export {
+  RELAY_AUTH_LABEL as BROWSER_RELAY_AUTH_LABEL,
+  type RelayAuthProofFields as BrowserRelayProofFields,
+} from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 
 const KEY_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
@@ -15,13 +16,13 @@ type BrowserRelayProofKind = "server" | "client" | "accept";
 
 export type BrowserRelayAuthChallenge = BrowserRelayProofFields & {
   type: "auth.challenge";
-  v: 3;
+  v: 2 | 3;
   serverProof: string;
 };
 
 export type BrowserRelayAuthOk = {
   type: "auth.ok";
-  v: 3;
+  v: 2 | 3;
   sessionId: string;
   acceptProof: string;
 };
@@ -70,20 +71,13 @@ export function createRelayProof(
   proofKind: BrowserRelayProofKind,
   fields: BrowserRelayProofFields,
   clientProof?: string,
-  authVersion: 2 | 3 = 3,
 ): string {
   const hmac = crypto.createHmac("sha256", decodeRelayKey(keyHex));
   if (proofKind === "accept" && !isCanonicalBase64UrlBytes(clientProof, 32)) {
     throw new Error("accept proof requires a 32-byte client proof");
   }
   return hmac
-    .update(
-      canonicalRelayAuthProofBytes(
-        proofKind,
-        authVersion === 2 ? { ...fields, audience: undefined } : fields,
-        clientProof,
-      ),
-    )
+    .update(canonicalRelayAuthProofBytes(proofKind, fields, clientProof))
     .digest("base64url");
 }
 
@@ -93,13 +87,12 @@ export function verifyRelayProof(
   fields: BrowserRelayProofFields,
   candidate: unknown,
   clientProof?: string,
-  authVersion: 2 | 3 = 3,
 ): boolean {
   if (!isCanonicalBase64UrlBytes(candidate, 32)) {
     return false;
   }
   const expected = Buffer.from(
-    createRelayProof(keyHex, proofKind, fields, clientProof, authVersion),
+    createRelayProof(keyHex, proofKind, fields, clientProof),
     "base64url",
   );
   const actual = Buffer.from(candidate, "base64url");

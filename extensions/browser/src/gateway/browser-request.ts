@@ -45,8 +45,8 @@ import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
 import { isOperatorOnlyBrowserPageUrl } from "../browser/cdp-target-filter.js";
 import {
   BROWSER_RELAY_DESCRIPTOR_PATH,
-  projectBrowserGatewayRelayDescriptor,
-} from "../browser/extension-relay-descriptor.js";
+  describeBrowserGatewayListener,
+} from "../browser/extension-pairing.js";
 import { persistBrowserProxyResultFiles } from "../browser/proxy-files.js";
 import {
   isBrowserHostLocalRoute,
@@ -421,11 +421,7 @@ export async function handleBrowserGatewayRequest({
     }
     try {
       requestSignal?.throwIfAborted();
-      respond(
-        true,
-        await projectBrowserGatewayRelayDescriptor(cfg, descriptorQuery.data.profile),
-        undefined,
-      );
+      respond(true, describeBrowserGatewayListener(cfg, descriptorQuery.data.profile), undefined);
     } catch (error) {
       reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(error));
     }

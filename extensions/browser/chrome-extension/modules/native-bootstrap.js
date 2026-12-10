@@ -1,6 +1,9 @@
-import { randomRelayBase64Url } from "./relay-auth-crypto.js";
+import {
+  randomRelayBase64Url,
+  extensionRelayListenerKind,
+  relayListenerAudience,
+} from "./relay-auth-v2-crypto.js";
 import { ACCESS_MODE_ALL, isLoopbackHost, parsePairingString } from "./relay-core.js";
-import { extensionRelayListenerKind, relayListenerAudience } from "./relay-listener.js";
 import { hasExactKeys } from "./strict-json.js";
 
 const NATIVE_HOST_NAME = "ai.openclaw.browser_bootstrap";
@@ -94,7 +97,6 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
   let inFlight = null;
   let disabledNow = false;
   let generation = 0;
-  let checkedOldPairing = "";
 
   async function readState() {
     const stored = await chrome.storage.local.get([DISABLED_KEY, STATE_KEY, FAILURE_KEY]);
@@ -128,13 +130,9 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
     inFlight = (async () => {
       const pairing = await getPairing();
       const oldPairing = pairing?.relayUrl && pairing.authVersion === 2 ? pairing : null;
-      const oldKey = oldPairing ? `${oldPairing.relayUrl}#${oldPairing.token}` : "";
-      if (oldPairing && !isLoopbackHost(new URL(oldPairing.relayUrl).hostname)) {
-        return { status: "existing" };
-      }
       if (
         pairing?.relayUrl &&
-        (!oldPairing || (!refreshExisting && checkedOldPairing === oldKey))
+        (!refreshExisting || !oldPairing || !isLoopbackHost(new URL(pairing.relayUrl).hostname))
       ) {
         await writeState("ready");
         return { status: "existing" };
@@ -146,15 +144,25 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
       if (state.state === "manual_required") {
         return { status: "manual_required", code: state.failureCode };
       }
-      const nonce = randomRelayBase64Url(crypto, 16);
-      let response;
-      try {
-        response = await sendNativeBootstrap(chrome, {
+      const bootstrap = async (modern) => {
+        const nonce = randomRelayBase64Url(crypto, 16);
+        const response = await sendNativeBootstrap(chrome, {
           v: 1,
           op: "bootstrap",
           nonce,
-          authVersion: 3,
+          ...(modern && { authVersion: 3 }),
         });
+        return nativeResponse(response, nonce);
+      };
+      let parsed;
+      try {
+        parsed = await bootstrap(true);
+        if (isCurrent() && parsed.kind === "failure" && parsed.code === "invalid_request") {
+          if (oldPairing) {
+            return { status: "existing" };
+          }
+          parsed = await bootstrap(false);
+        }
       } catch (error) {
         if (!isCurrent()) {
           return { status: "superseded" };
@@ -168,26 +176,6 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
       if (!isCurrent()) {
         return { status: "superseded" };
       }
-      let parsed = nativeResponse(response, nonce);
-      if (parsed.kind === "failure" && parsed.code === "invalid_request") {
-        const legacyNonce = randomRelayBase64Url(crypto, 16);
-        try {
-          const legacyResponse = await sendNativeBootstrap(chrome, {
-            v: 1,
-            op: "bootstrap",
-            nonce: legacyNonce,
-          });
-          if (!isCurrent()) {
-            return { status: "superseded" };
-          }
-          parsed = nativeResponse(legacyResponse, legacyNonce);
-        } catch {
-          if (!isCurrent()) {
-            return { status: "superseded" };
-          }
-          return await writeState("manual_required", "native_host_error");
-        }
-      }
       if (parsed.kind === "malformed") {
         return await writeState("manual_required", "malformed_response");
       }
@@ -197,53 +185,27 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
           parsed.code,
         );
       }
-      const current = await getPairing();
-      if (
-        !isCurrent() ||
-        (current?.relayUrl &&
-          (!oldPairing ||
-            current.relayUrl !== oldPairing.relayUrl ||
-            current.token !== oldPairing.token ||
-            current.authVersion !== 2))
-      ) {
-        return { status: "superseded" };
-      }
       let nextPairing = parsed.pairing;
       if (oldPairing) {
-        checkedOldPairing = oldKey;
+        const old = new URL(oldPairing.relayUrl);
+        const next = new URL(nextPairing.relayUrl);
+        const kind = extensionRelayListenerKind(old);
+        const listener =
+          kind === "relay" && nextPairing.localRelayPort
+            ? relayListenerAudience("relay", nextPairing.localRelayPort)
+            : nextPairing.listener;
         if (
-          parsed.pairing.authVersion !== 3 ||
-          parsed.pairing.pairingSchemaVersion !== 1 ||
-          oldPairing.token !== parsed.pairing.token
+          !nextPairing.listener ||
+          nextPairing.token !== oldPairing.token ||
+          !isLoopbackHost(next.hostname) ||
+          listener !==
+            relayListenerAudience(kind, Number(old.port || (old.protocol === "wss:" ? 443 : 80))) ||
+          (old.searchParams.has("profile") &&
+            old.searchParams.get("profile") !== next.searchParams.get("profile"))
         ) {
           return { status: "existing" };
         }
-        const oldUrl = new URL(oldPairing.relayUrl);
-        const nextUrl = new URL(parsed.pairing.relayUrl);
-        const oldListener = relayListenerAudience(
-          extensionRelayListenerKind(oldUrl),
-          Number(oldUrl.port || (oldUrl.protocol === "wss:" ? 443 : 80)),
-        );
-        const expectedListener =
-          oldUrl.pathname === "/extension"
-            ? relayListenerAudience("relay", parsed.pairing.localRelayPort)
-            : parsed.pairing.listener;
-        const sameLocalTarget =
-          isLoopbackHost(oldUrl.hostname) &&
-          isLoopbackHost(nextUrl.hostname) &&
-          oldListener === expectedListener &&
-          (!oldPairing.listener || oldPairing.listener === expectedListener) &&
-          (!oldUrl.searchParams.has("profile") ||
-            oldUrl.searchParams.get("profile") === parsed.pairing.browserProfile);
-        if (!sameLocalTarget) {
-          return { status: "existing" };
-        }
-        nextPairing = {
-          ...parsed.pairing,
-          relayUrl: oldPairing.relayUrl,
-          gatewayUrl: oldPairing.gatewayUrl,
-          listener: expectedListener,
-        };
+        nextPairing = { ...oldPairing, listener };
       }
       const applied = await applyPairing({
         pairing: nextPairing,

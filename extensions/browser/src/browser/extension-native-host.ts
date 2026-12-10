@@ -143,10 +143,7 @@ export async function runBrowserNativeHost(params: {
           const relay = await params.ensureRelay(decoded.request.relayPort);
           response = { v: 1, ok: true, nonce: decoded.request.nonce, relay };
         } else {
-          const pairing =
-            decoded.request.authVersion === 3
-              ? await params.buildPairing(boundProfile, 3)
-              : await params.buildPairing(boundProfile);
+          const pairing = await params.buildPairing(boundProfile, decoded.request.authVersion);
           response =
             pairing.topology === "direct-remote"
               ? { v: 1, ok: false, code: "manual_required" }

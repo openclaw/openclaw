@@ -7,8 +7,12 @@ import {
   FakeWebSocket,
 } from "./background.test-support.js";
 import type { RuntimeMessageListener } from "./background.test-support.js";
-import { computeRelayAuthProof, type RelayAuthProofFields } from "./modules/relay-auth-crypto.js";
-import { extensionRelayListenerKind, relayListenerAudience } from "./modules/relay-listener.js";
+import {
+  computeRelayAuthProof,
+  type RelayAuthProofFields,
+  extensionRelayListenerKind,
+  relayListenerAudience,
+} from "./modules/relay-auth-v2-crypto.js";
 import type { BrowserTabSnapshot } from "./modules/tab-eligibility.js";
 import { relayTestKey } from "./relay-key.test-support.js";
 

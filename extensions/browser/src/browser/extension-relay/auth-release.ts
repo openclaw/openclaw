@@ -1,18 +1,26 @@
+import type { EventEmitter } from "node:events";
 import { resolveRuntimeServiceBuiltAt } from "openclaw/plugin-sdk/runtime-env";
 
-const V2_GRACE_MS = 14 * 24 * 60 * 60 * 1000;
-
-export function browserRelayV2DeadlineDelay(now = Date.now()): number | null {
+export function browserRelayV2Deadline(now = Date.now()): number {
   const builtAt = Date.parse(resolveRuntimeServiceBuiltAt() ?? "");
-  const remaining = builtAt + V2_GRACE_MS - now;
-  return now >= builtAt && remaining > 0 ? remaining : null;
+  const end = builtAt + 14 * 24 * 60 * 60 * 1000;
+  return builtAt <= now && now < end ? end : 0;
 }
 
-export function effectiveBrowserRelayAuthRelease() {
+export function browserRelayMinimumAuthVersion(): 2 | 3 {
+  return browserRelayV2Deadline() ? 2 : 3;
+}
+
+export function admitBrowserRelayV2(
+  socket: Pick<EventEmitter, "once">,
+  expire: () => void,
+): boolean {
   const now = Date.now();
-  const remaining = browserRelayV2DeadlineDelay(now);
-  return {
-    minimumAuthVersion: remaining === null ? (3 as const) : (2 as const),
-    v2ExpiresAt: remaining === null ? null : new Date(now + remaining).toISOString(),
-  };
+  const end = browserRelayV2Deadline(now);
+  if (!end) {
+    return false;
+  }
+  const timer = setTimeout(expire, end - now).unref();
+  socket.once("close", () => clearTimeout(timer));
+  return true;
 }

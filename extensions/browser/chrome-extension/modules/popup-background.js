@@ -36,13 +36,6 @@ export function createPopupMessageHandler({
 }) {
   const chrome = globalThis.chrome;
   let pairingGeneration = 0;
-  let pairingRevocation = 0;
-
-  const assertPairingCurrent = (generation) => {
-    if (generation !== pairingRevocation) {
-      throw new Error("Pairing was canceled by disconnection.");
-    }
-  };
 
   async function applyPairing({
     pairing,
@@ -52,64 +45,69 @@ export function createPopupMessageHandler({
     expectedPairing,
     isCurrent = () => true,
   }) {
-    const generation = pairingRevocation;
-    let connectionGeneration;
-    const requestIsCurrent = () => generation === pairingRevocation && isCurrent();
-    const pairingIsCurrent = () => connectionGeneration === pairingGeneration;
-    const assertCurrent = () => {
-      assertPairingCurrent(generation);
-      if (!isCurrent()) {
-        throw new Error("Automatic pairing was canceled.");
-      }
-    };
+    const generation = pairingGeneration;
+    const pairingIsCurrent = () => generation === pairingGeneration && isCurrent();
     await requireAutomationAllowed();
-    if (!requestIsCurrent()) {
-      return { ok: false };
-    }
     const parsed = pairing ?? parsePairingString(pairingString);
     if (!parsed) {
       return { ok: false, error: "Invalid pairing string." };
     }
-    const canMigrate = (current) =>
-      source === "native-migration" &&
-      current.authVersion === 2 &&
-      current.relayUrl === expectedPairing?.relayUrl &&
-      current.token === expectedPairing?.token &&
-      parsed.authVersion === 3 &&
-      parsed.pairingSchemaVersion === 1 &&
-      parsed.token === current.token;
     await accessReady;
-    assertCurrent();
     return await runAccessMutation(async () => {
-      assertCurrent();
       const currentPairing = await getConfig();
+      if (!pairingIsCurrent()) {
+        return { ok: false };
+      }
       if (
         (source === "native" && currentPairing.relayUrl) ||
-        (source === "native-migration" && !canMigrate(currentPairing))
+        (source === "native-migration" &&
+          (currentPairing.authVersion !== 2 ||
+            currentPairing.relayUrl !== expectedPairing?.relayUrl ||
+            currentPairing.token !== expectedPairing?.token))
       ) {
         return { ok: false, existing: true };
       }
-      const pairingAccessMode =
-        source === "native-migration" ? currentPairing.accessMode : accessMode;
+      const upgrade =
+        currentPairing.authVersion === 2 &&
+        parsed.listener &&
+        currentPairing.token === parsed.token;
+      let candidate = parsed;
+      if (upgrade) {
+        const saved = new URL(currentPairing.relayUrl);
+        const next = new URL(parsed.relayUrl);
+        if (
+          saved.pathname !== next.pathname ||
+          (saved.searchParams.has("profile") &&
+            saved.searchParams.get("profile") !== next.searchParams.get("profile"))
+        ) {
+          return { ok: false, error: "The new pairing is for a different browser connection." };
+        }
+        candidate = {
+          ...parsed,
+          relayUrl: currentPairing.relayUrl,
+          gatewayUrl: currentPairing.gatewayUrl,
+        };
+      }
+      const pairingAccessMode = upgrade ? currentPairing.accessMode : accessMode;
       const normalizedMode =
         pairingAccessMode === ACCESS_MODE_SELECTED ? ACCESS_MODE_SELECTED : ACCESS_MODE_ALL;
       await pairingConfigStore.save(
-        parsed,
-        source === "native-migration" ? currentPairing.groupColor : "orange",
+        candidate,
+        upgrade ? currentPairing.groupColor : "orange",
         normalizedMode,
       );
-      if (!requestIsCurrent()) {
+      if (!pairingIsCurrent()) {
         if (source === "native" && !isCurrent()) {
           await pairingConfigStore.clear();
-          return { ok: false };
         }
-        assertCurrent();
+        return { ok: false };
       }
       if (source === "manual") {
         await onManualPairing();
-        assertCurrent();
       }
-      connectionGeneration = ++pairingGeneration;
+      if (!pairingIsCurrent()) {
+        return { ok: false };
+      }
       suspendRelayConnections();
       closeRelaySocket();
       const downgrading =
@@ -119,7 +117,9 @@ export function createPopupMessageHandler({
       }
       try {
         await reconcileAccessMode(normalizedMode, { transitioning: downgrading });
-        assertCurrent();
+        if (!pairingIsCurrent()) {
+          return { ok: false };
+        }
         policy.setEnabled(true);
       } finally {
         if (downgrading) {
@@ -135,25 +135,7 @@ export function createPopupMessageHandler({
     });
   }
 
-  async function updatePairing(update) {
-    await requireAutomationAllowed();
-    const generation = pairingRevocation;
-    await runAccessMutation(async () => {
-      assertPairingCurrent(generation);
-      await update();
-      assertPairingCurrent(generation);
-      const connectionGeneration = ++pairingGeneration;
-      suspendRelayConnections();
-      closeRelaySocket();
-      resetRelayState();
-      resumeRelayConnections();
-      await connectRelay(() => connectionGeneration === pairingGeneration);
-    });
-    return { ok: true };
-  }
-
   async function unpair() {
-    pairingRevocation += 1;
     pairingGeneration += 1;
     const disabledPersisted = onUnpairStart();
     policy.setEnabled(false);
@@ -198,7 +180,7 @@ export function createPopupMessageHandler({
             await accessReady;
             const retiredCopilotCustodyBlocked = isRetiredCopilotCustodyBlocked();
             const nativeBootstrap = await getNativeBootstrapStatus();
-            const { relayUrl, accessMode, authVersion } = await getConfig();
+            const { relayUrl, accessMode } = await getConfig();
             await reconcilePairingInvalidation();
             await policy.listAccessibleTabs();
             const hint = getRelayStatusHint();
@@ -206,7 +188,6 @@ export function createPopupMessageHandler({
               paired: Boolean(relayUrl),
               state: getRelayState(),
               accessMode,
-              authVersion,
               relayUrl: relayUrl ?? "",
               nativeBootstrap,
               retiredCopilotCustodyBlocked,
@@ -220,10 +201,6 @@ export function createPopupMessageHandler({
                 accessMode: msg.accessMode,
                 source: "manual",
               }),
-            );
-          case "refreshPairing":
-            return sendResponse(
-              await updatePairing(() => pairingConfigStore.refresh(msg.pairingString)),
             );
           case "unpair":
             return sendResponse(await unpair());
