@@ -66,12 +66,11 @@ const NULLABLE_RUN_FIELDS = [
   "groupChannel",
   "groupSpace",
 ] as const;
-// The open loopback that owns each capture key; a stable bearer reuses the key across turns.
-const captureOwners = new Map<string, object>();
-// Each agent session's current core-minted bearer: a bearer serves only that session.
-const sessionBearers = new Map<string, string>();
-// Each agent session's last closing turn (one per session): the next turn waits for its drain.
-const sessionClosing = new Map<string, Promise<unknown>>();
+// Each agent session's idle bearer: one whose turn drained, was fenced and cleaned up. Only
+// the next turn of that session may take it, so a bearer has one holder at a time; any doubt
+// costs the runtime a reconnect, never authority. Oldest first, capped.
+const idleBearers = new Map<string, string>();
+const MAX_IDLE_BEARERS = 512;
 
 /** Delivery evidence from the turn's loopback tool calls, for the harness attempt result. */
 type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
@@ -89,8 +88,7 @@ export type HarnessToolLoopbackOptions = Readonly<{
   /**
    * The bearer core gave this session last turn, which the native runtime keeps (its MCP
    * config is fixed at launch). Each turn's grant moves onto it. Core serves a fresh one
-   * instead when it retired that bearer or never issued it to this session; the runtime
-   * must then reconnect with the new one.
+   * instead unless that turn drained cleanly; the runtime must then reconnect with it.
    */
   bearer?: string;
   /** OpenClaw coding tools (such as exec and process) the loopback serves instead of the runtime. */
@@ -242,14 +240,12 @@ export async function openHarnessToolLoopback(params: {
     ) {
       throw new Error("Harness MCP grant is no longer valid for this admitted run");
     }
-    // A closing turn's drain decides whether its bearer lives on: wait for it.
-    await sessionClosing.get(bearerSession)?.catch(() => undefined);
-    assertActive();
-    // No await from here to the transfer: a retired or foreign bearer is never reused.
-    const bearer =
-      issuedBearer !== undefined && sessionBearers.get(bearerSession) === issuedBearer
-        ? issuedBearer
-        : randomBytes(32).toString("hex");
+    // Take the session's idle bearer in the same step as the transfer: no one else can.
+    const reuse = issuedBearer !== undefined && idleBearers.get(bearerSession) === issuedBearer;
+    const bearer = reuse ? issuedBearer : randomBytes(32).toString("hex");
+    if (reuse) {
+      idleBearers.delete(bearerSession);
+    }
     if (
       !transferMcpLoopbackClientGrant({
         sourceToken: minted.grant.token,
@@ -259,7 +255,6 @@ export async function openHarnessToolLoopback(params: {
     ) {
       throw new Error("Harness MCP grant could not move onto the session bearer");
     }
-    sessionBearers.set(bearerSession, bearer);
     const toolSchema = buildMcpToolSchema(tools);
     const captureKey = createHash("sha256").update(`capture:${bearer}`).digest("hex");
     const facts: HarnessToolLoopbackFacts = {
@@ -281,8 +276,6 @@ export async function openHarnessToolLoopback(params: {
       replyToMode: attempt.replyToMode,
       hasRepliedRef: attempt.hasRepliedRef ? { value: attempt.hasRepliedRef.value } : undefined,
     };
-    const owner = {};
-    captureOwners.set(captureKey, owner);
     // As on the CLI runner: unparsed requests and messaging-tool calls by name, so a send
     // whose arguments a hook rewrote still counts.
     let possibleSends = 0;
@@ -329,9 +322,6 @@ export async function openHarnessToolLoopback(params: {
       assertCurrent: assertActive,
     });
     if (!activated) {
-      if (captureOwners.get(captureKey) === owner) {
-        captureOwners.delete(captureKey);
-      }
       clearMcpLoopbackToolCallCapture(captureKey);
       throw new Error("Harness MCP grant is no longer valid for this Gateway runtime");
     }
@@ -350,22 +340,13 @@ export async function openHarnessToolLoopback(params: {
         if (closed) {
           return closed;
         }
-        const closing = (closed = (async () => {
+        closed = (async () => {
+          let idle = false;
+          let fenced = false;
           try {
-            // A later turn on the same bearer owns the key now: its calls are not ours to wait on.
-            const idle =
-              captureOwners.get(captureKey) === owner &&
-              (await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
-                timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
-              }));
-            // A call that outlived the drain must not finish under the next turn's grant.
-            if (
-              !idle &&
-              captureOwners.get(captureKey) === owner &&
-              sessionBearers.get(bearerSession) === bearer
-            ) {
-              sessionBearers.delete(bearerSession);
-            }
+            idle = await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
+              timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
+            });
             // As on the CLI runner: a send still in flight may have reached the channel, so a
             // retry must not repeat it.
             if (!idle && possibleSends > 0) {
@@ -373,19 +354,15 @@ export async function openHarnessToolLoopback(params: {
             }
           } finally {
             try {
-              // A later turn on the same bearer owns the key now: leave its capture alone.
-              if (captureOwners.get(captureKey) === owner) {
-                captureOwners.delete(captureKey);
-                // Fence the grant before dropping the observers, as the CLI runner does.
-                try {
-                  deactivateMcpLoopbackClientGrantCapture({
-                    token: bearer,
-                    runtimeOwnerToken: runtime.ownerToken,
-                    captureKey,
-                  });
-                } finally {
-                  clearMcpLoopbackToolCallCapture(captureKey);
-                }
+              // Fence the grant before dropping the observers, as the CLI runner does.
+              try {
+                fenced = deactivateMcpLoopbackClientGrantCapture({
+                  token: bearer,
+                  runtimeOwnerToken: runtime.ownerToken,
+                  captureKey,
+                });
+              } finally {
+                clearMcpLoopbackToolCallCapture(captureKey);
               }
             } finally {
               try {
@@ -395,12 +372,21 @@ export async function openHarnessToolLoopback(params: {
               }
             }
           }
+          // As the CLI runner keeps its child only after a proven drain: a call that outlived
+          // it must not finish under the next turn's grant.
+          if (idle && fenced && !params.signal?.aborted) {
+            idleBearers.delete(bearerSession);
+            idleBearers.set(bearerSession, bearer);
+            const [oldest] = idleBearers.keys();
+            if (idleBearers.size > MAX_IDLE_BEARERS && oldest !== undefined) {
+              idleBearers.delete(oldest);
+            }
+          }
           // The capture is cleared, so nothing writes these lists any more. Never
           // structuredClone them: reply dedupe reads a symbol key on each target.
           return facts;
-        })());
-        sessionClosing.set(bearerSession, closing);
-        return closing;
+        })();
+        return closed;
       },
     });
     // An aborted or closed host revokes the grant even if the runtime never calls close().

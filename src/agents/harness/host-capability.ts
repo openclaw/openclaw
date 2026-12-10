@@ -166,8 +166,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     inactiveError,
   });
   const userTurnEntryId = () =>
-    !attempt.suppressNextUserMessagePersistence && attempt.trigger !== "memory"
-      ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
+    !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
+      ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
       : undefined;
   const callerIdentity = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: attempt.admittedRunContext,

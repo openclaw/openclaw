@@ -299,6 +299,9 @@ describe("agent harness workspace readiness and boundaries", () => {
     try {
       attempt.toolsAllow?.push("message");
       attempt.sessionKey = "agent:main:other";
+      attempt.userTurnTranscriptRecorder = {
+        getAdmissionReceipt: () => ({ entryId: "swapped" }),
+      } as never;
       const options = { bearer: "a".repeat(64), excludedTools: ["sessions_yield"] };
       const opening = host.capabilities.openToolLoopback?.(options);
       options.bearer = "b".repeat(64);
@@ -313,6 +316,8 @@ describe("agent harness workspace readiness and boundaries", () => {
           }),
         }),
       );
+      const [call] = openLoopback.mock.calls as unknown as Array<[{ userTurnEntryId?: string }]>;
+      expect(call?.[0].userTurnEntryId).not.toBe("swapped");
     } finally {
       host.close();
       fs.rmSync(root, { recursive: true, force: true });

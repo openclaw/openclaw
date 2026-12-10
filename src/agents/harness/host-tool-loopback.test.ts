@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   runPolicyDenied: [] as string[],
   idle: true,
   deactivateThrows: false,
+  fenced: true,
   duringDrain: undefined as undefined | (() => Promise<unknown>),
   cleared: 0,
   deactivated: 0,
@@ -94,7 +95,7 @@ vi.mock("../../gateway/mcp-grant-store.js", () => ({
     if (state.deactivateThrows) {
       throw new Error("deactivate failed");
     }
-    return true;
+    return state.fenced;
   },
 }));
 // mock-isolation: the real module registers captures on the running loopback server.
@@ -147,6 +148,7 @@ describe("openHarnessToolLoopback", () => {
     state.runPolicyDenied = [];
     state.idle = true;
     state.deactivateThrows = false;
+    state.fenced = true;
     state.duringDrain = undefined;
     state.cleared = 0;
     state.deactivated = 0;
@@ -162,7 +164,13 @@ describe("openHarnessToolLoopback", () => {
     // With the shell off, the exact grant must not serve the Gateway's own exec.
     expect(loopback.toolNames).toEqual(["message"]);
     expect(state.grantToolsAllow).toEqual(["message"]);
-    await open({ bearer, hostOwnedTools: ["exec"], excludedTools: ["sessions_yield"] });
+    await loopback.close();
+    const next = await open({
+      bearer,
+      hostOwnedTools: ["exec"],
+      excludedTools: ["sessions_yield"],
+    });
+    expect(next.loopback.bearer).toBe(bearer);
     expect(state.grantToolsAllow).toEqual(["message", "exec"]);
     expect(state.transfers).toEqual([
       expect.objectContaining({ sourceToken: "minted", targetToken: bearer }),
@@ -172,6 +180,7 @@ describe("openHarnessToolLoopback", () => {
 
   it("serves a fresh bearer for one core did not issue to this session", async () => {
     const { loopback } = await open();
+    await loopback.close();
     const other = await open({ bearer: loopback.bearer }, { sessionKey: "agent:main:other" });
     expect(other.loopback.bearer).not.toBe(loopback.bearer);
     const alias = await open({ bearer: loopback.bearer }, { sessionKey: "main" });
@@ -179,22 +188,22 @@ describe("openHarnessToolLoopback", () => {
     expect((await open({ bearer: "short" })).loopback.bearer).toMatch(/^[0-9a-f]{64}$/u);
   });
 
-  it("waits for a closing turn's drain before reusing its bearer", async () => {
+  it("gives a turn that overlaps an open or closing one its own bearer", async () => {
     const first = await open();
+    const overlapping = await open({ bearer: first.loopback.bearer });
+    expect(overlapping.loopback.bearer).not.toBe(first.loopback.bearer);
     let drained!: () => void;
-    state.idle = false;
     state.duringDrain = () =>
       new Promise<void>((resolve) => {
         drained = resolve;
       });
     const closing = first.loopback.close();
-    const next = open({ bearer: first.loopback.bearer });
     await vi.waitFor(() => expect(drained).toBeDefined());
-    expect(state.transfers).toHaveLength(1);
+    // Still draining: its bearer may yet carry a call, so the next turn does not wait for it.
+    const next = await open({ bearer: first.loopback.bearer });
+    expect(next.loopback.bearer).not.toBe(first.loopback.bearer);
     drained();
     await closing;
-    // The drain timed out, so the old bearer is retired and the next turn gets a new one.
-    expect((await next).loopback.bearer).not.toBe(first.loopback.bearer);
   });
 
   it("serves no message tool to a run whose own delivery owns the reply", async () => {
@@ -215,7 +224,10 @@ describe("openHarnessToolLoopback", () => {
 
   it("leaves tools the run policy denies out of the grant", async () => {
     state.runPolicyDenied = ["exec"];
-    const { loopback } = await open({ excludedTools: ["sessions_yield"] });
+    const { loopback } = await open({
+      hostOwnedTools: ["exec"],
+      excludedTools: ["sessions_yield"],
+    });
     expect(state.grantToolsAllow).toEqual(["message"]);
     expect(loopback.toolNames).toEqual(["message"]);
   });
@@ -351,20 +363,6 @@ describe("openHarnessToolLoopback", () => {
     expect(facts.toolTrustedLocalMedia).toBe(true);
   });
 
-  it("leaves a later turn's capture alone when an earlier turn closes late", async () => {
-    const first = await open();
-    const second = await open({ bearer: first.loopback.bearer });
-    await first.loopback.close();
-    expect(state.cleared).toBe(0);
-    expect(state.deactivated).toBe(0);
-    await second.loopback.close();
-    expect(state.cleared).toBe(1);
-    expect(state.deactivated).toBe(1);
-    expect((await open({ bearer: first.loopback.bearer })).loopback.bearer).toBe(
-      first.loopback.bearer,
-    );
-  });
-
   it("counts a send still in flight at close as sent, so a retry cannot repeat it", async () => {
     const { loopback, capture } = await open();
     capture.onToolCallStart?.({ toolName: "message", args: { action: "send", message: "hi" } });
@@ -376,6 +374,14 @@ describe("openHarnessToolLoopback", () => {
     const { loopback } = await open();
     state.idle = false;
     await loopback.close();
+    expect((await open({ bearer: loopback.bearer })).loopback.bearer).not.toBe(loopback.bearer);
+  });
+
+  it("retires the bearer when the Gateway no longer had its grant to fence", async () => {
+    const { loopback } = await open();
+    state.fenced = false;
+    await loopback.close();
+    expect(state.revoked).toBe(1);
     expect((await open({ bearer: loopback.bearer })).loopback.bearer).not.toBe(loopback.bearer);
   });
 
@@ -402,10 +408,12 @@ describe("openHarnessToolLoopback", () => {
 
   it("revokes the grant when the host aborts, even if the runtime never closes", async () => {
     const abort = new AbortController();
-    await open({}, {}, abort.signal);
+    const { loopback } = await open({}, {}, abort.signal);
     abort.abort();
     await vi.waitFor(() => expect(state.revoked).toBe(1));
     expect(state.cleared).toBe(1);
+    // An aborted turn never hands its bearer back.
+    expect((await open({ bearer: loopback.bearer })).loopback.bearer).not.toBe(loopback.bearer);
   });
 
   it("keeps a sign-in action from a failed call for the reply", async () => {
