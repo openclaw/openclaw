@@ -376,7 +376,6 @@ async function constructMcpLoopbackTools(
         }
       : {}),
     toolsAllow,
-    // Nonempty run grants still list refused tools with their factory-provided schemas.
     disablePluginTools: toolsAllow?.length === 0 && !readToolAllowlistIntersection(toolsAllow),
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
