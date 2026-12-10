@@ -186,7 +186,15 @@ jobs:
           }
 
           $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'core.autocrlf'; $env:GIT_CONFIG_VALUE_0 = 'false'
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harness -Source $source -Head $head -Tree $tree -Controller $controller -RunId $runId -Attempt $attempt -Output $output -Evidence $evidence
+          $parentModulePath = $env:PSModulePath
+          try {
+            $machineModulePath = [Environment]::GetEnvironmentVariable('PSModulePath','Machine')
+            if ([string]::IsNullOrWhiteSpace($machineModulePath)) { throw 'Native Windows PowerShell module path is unavailable' }
+            $env:PSModulePath = [Environment]::ExpandEnvironmentVariables($machineModulePath)
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harness -Source $source -Head $head -Tree $tree -Controller $controller -RunId $runId -Attempt $attempt -Output $output -Evidence $evidence
+          } finally {
+            $env:PSModulePath = $parentModulePath
+          }
           if ($LASTEXITCODE -ne 0) { throw "Native package build or cleanup failed." }
       - name: Bind package output
         id: identity
@@ -343,7 +351,15 @@ jobs:
             if ($entry.Name -notin $nativeEnvironment) { Remove-Item -LiteralPath "Env:$($entry.Name)" }
           }
 
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harness -Baseline $baseline -CandidateInput $inputPath -Installer $installer -PackageIdentityTool $identityTool -Evidence $evidence 2>&1 | Tee-Object (Join-Path $evidence 'harness.log')
+          $parentModulePath = $env:PSModulePath
+          try {
+            $machineModulePath = [Environment]::GetEnvironmentVariable('PSModulePath','Machine')
+            if ([string]::IsNullOrWhiteSpace($machineModulePath)) { throw 'Native Windows PowerShell module path is unavailable' }
+            $env:PSModulePath = [Environment]::ExpandEnvironmentVariables($machineModulePath)
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harness -Baseline $baseline -CandidateInput $inputPath -Installer $installer -PackageIdentityTool $identityTool -Evidence $evidence 2>&1 | Tee-Object (Join-Path $evidence 'harness.log')
+          } finally {
+            $env:PSModulePath = $parentModulePath
+          }
           if ($LASTEXITCODE -ne 0) { throw "Native old-updater cell failed; inspect retained evidence." }
           $result = Get-Content (Join-Path $evidence 'result.json') -Raw | ConvertFrom-Json
           if ($result.status -cne 'passed' -or -not $result.upgradePassedBeforeDoctor -or -not $result.cleanup.passed) { throw "Native result or cleanup incomplete" }
