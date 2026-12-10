@@ -44,10 +44,16 @@ describe("session transcript reader facade", () => {
       }),
     );
   }
-  function writeArtifact(sessionId: string, message: Record<string, unknown>, suffix = "") {
+  function writeArtifact(
+    sessionId: string,
+    message: Record<string, unknown>,
+    suffix = "",
+    id?: string,
+  ) {
     const file = fixture.path(`${sessionId}.jsonl${suffix}`);
     const header = JSON.stringify({ type: "session", version: 1, id: sessionId });
-    fs.writeFileSync(file, `${header}\n${JSON.stringify({ message })}\n`, "utf8");
+    const record = id ? event(id, null, message) : { message };
+    fs.writeFileSync(file, `${header}\n${JSON.stringify(record)}\n`, "utf8");
     return file;
   }
   const usageMessage = (input: number, output: number) => ({
@@ -641,6 +647,7 @@ describe("session transcript reader facade", () => {
       sessionId,
       { role: "assistant", content: "retained archive" },
       ".reset.2026-07-12T18-00-00.000Z",
+      "retained",
     );
 
     for (const allowResetArchiveFallback of [false, undefined]) {
@@ -669,6 +676,18 @@ describe("session transcript reader facade", () => {
     await expect(
       readPage(scope, { offset: 0, maxMessages: 1, allowResetArchiveFallback: true }),
     ).resolves.toMatchObject({ messages: [{ content: "retained archive" }] });
+    // Prove the archive anchor resolves before continuity forbids reopening it.
+    const historical = await readAround(scope, {
+      messageId: "retained",
+      maxMessages: 80,
+      allowResetArchiveFallback: true,
+    });
+    expect(historical).toMatchObject({
+      found: true,
+      historyOrigin: "historical",
+      messages: [{ role: "assistant", content: "retained archive" }],
+    });
+    expect(historical.messages.map(readChatHistoryMessageId)).toEqual(["retained"]);
     const continuity = { cursor: "earlier-native-cursor", activeLeafEntryId: "old-leaf" };
     const missing = await readAround(scope, {
       messageId: "retained",
