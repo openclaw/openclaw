@@ -599,6 +599,10 @@ export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts
  */
 export function setupPrompt(setup: ScribeSetup, memorySourceName?: string) {
   const scribe = scribeById(setup.scribe)!;
+  const work =
+    scribe.id === "memory" && memorySourceName !== "MEMORY.md"
+      ? 'Start with knowledge_memory_import_progress using {"operation":"check"}. Follow nextAction and nextCursor for the selected sources. For workspace files, use the returned file reference and cite the passage you read. Leave the originals unchanged.'
+      : (CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id]);
   return [
     `Run the Knowledge scribe "${scribe.title}" once, in this conversation. ${UNATTENDED}`,
     "",
@@ -617,7 +621,7 @@ export function setupPrompt(setup: ScribeSetup, memorySourceName?: string) {
       ...(scribe.id === "memory"
         ? []
         : [accessStep("Starting the scribe again from the Scribes page fixes it.")]),
-      CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id],
+      work,
       endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
     ]),
     "",

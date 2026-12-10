@@ -821,6 +821,9 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
   expect(view.querySelector(".scribe-chip-warn")?.textContent).toBe("Failing");
   expect(buttonNamed(view, "Repair")).toBeUndefined();
   buttonNamed(view, "Start again…").click();
+  expect(page.querySelector("dialog fieldset")?.textContent).toContain(
+    "Long-term memory in the workspace.",
+  );
   buttonNamed(page.querySelector("dialog")!, "Start import").click();
   await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
   expect(create).not.toHaveBeenCalled();
@@ -828,7 +831,10 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
   expect(calls.at(-1)![1]).toEqual({
     sessionKey: "s-mem",
     agentId: "main",
-    message: setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), timezone)),
+    message: setupPrompt(
+      scribeSetup("memory", "once", defaultOptions("memory"), timezone),
+      "MEMORY.md",
+    ),
     toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md", "daily-notes"] } },
     idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
   });

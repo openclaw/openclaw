@@ -278,15 +278,22 @@ it("keeps workspace checkpoints usable while LanceDB is pending or unavailable",
     "My standing preference is to use the Cedarorbit notebook for field observations.";
   const excerpt = [fact, preference].join("\n");
   await writeFile(workspace, excerpt);
-  const [file] = (await check("workspace")).files;
+  const listing = await check("workspace");
+  const [file] = listing.files;
+  expect(file).toEqual({ path });
+  expect(listing.nextAction).not.toContain("sha256");
   const items = [{ kind: "fact", text: fact }];
   const saved = await run({ operation: "save", file: { path }, result: { excerpt, items } });
+  expect(saved.nextCall.file).toEqual({ path });
   expect(saved).toMatchObject({
     completed: [],
     saved: 1,
     nextCall: { operation: "complete", file, result: { excerpt, items } },
   });
   expect(await checkpoints.lookup(key(path))).toBe(hash);
+  await writeFile(workspace, excerpt + "\nChanged after listing.");
+  await expect(run(saved.nextCall)).rejects.toThrow(/source has changed/i);
+  await writeFile(workspace, excerpt);
   const result = {
     excerpt,
     items: [
@@ -349,7 +356,11 @@ it.each(["TBD", "unknown", "12:00", "2026-12-10", null])(
     expect(details.evidence[0]).toMatchObject({ verified: true, excerpt });
     expect(details.record.metadata.occurred_at).toBeUndefined();
     expect(details.record.metadata.claim_occurrence).toBeUndefined();
-    expect(await checkpoints.lookup(key(path))).toBe(file.sha256);
+    expect(await checkpoints.lookup(key(path))).toBe(
+      createHash("sha256")
+        .update(excerpt + "\n")
+        .digest("hex"),
+    );
   },
 );
 

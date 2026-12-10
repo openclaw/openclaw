@@ -310,7 +310,7 @@ export const MemoryImportProgressOutput = Type.Object({
     Type.Object(
       {
         operation: Type.Literal("complete"),
-        file: Type.Object({ path: MemoryImportPath, sha256: hash }),
+        file: Type.Pick(file, ["path"]),
         result: learning,
       },
       { additionalProperties: false },

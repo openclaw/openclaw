@@ -391,6 +391,8 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
+        const savedMemoryImport =
+          tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
         const check = input.operation === "check" ? input : undefined;
         const target = "file" in input ? input.file : undefined;
         const dbCheck = check && target?.path === "lancedb";
@@ -487,17 +489,18 @@ export function createKnowledgeService(
                 ? { lanceDbStatus: page.lanceDbStatus, completed: [] }
                 : { completed: [] };
             }
+            const needsListing = Boolean(batch) || savedMemoryImport;
             const listedSource =
-              sourcePath && batch
+              sourcePath && needsListing
                 ? await resolveListedMemorySource(sourcePath, observe)
                 : undefined;
-            if (batch && reference?.sha256 && reference.sha256 !== listedSource?.sha256) {
+            if (needsListing && reference?.sha256 && reference.sha256 !== listedSource?.sha256) {
               return rejectMemoryImportInput(
                 tool,
                 "The supplied hash differs from the current listing. Check the source again and use its displayed reference.",
               );
             }
-            if (batch && input.operation === "complete" && !listedSource) {
+            if (needsListing && input.operation === "complete" && !listedSource) {
               throw new Error("List this workspace source again before completing it.");
             }
             const sourceFile: CheckedMemorySource | undefined =
@@ -621,7 +624,10 @@ export function createKnowledgeService(
         const budget = resolveToolResultBudget(
           typeof contextWindow === "number" ? contextWindow : undefined,
         );
-        const output = result;
+        const output =
+          savedMemoryImport && "files" in result && result.files
+            ? { ...result, files: result.files.map(({ path }) => ({ path })) }
+            : result;
         const nextAction =
           typeof observe === "function"
             ? await observe(
@@ -643,7 +649,7 @@ export function createKnowledgeService(
           learning?.excerpt !== undefined &&
           observedFile?.sha256 &&
           "saved" in result &&
-          tool.toolBindings?.knowledge_memory_import_expects_lancedb === true
+          savedMemoryImport
         ) {
           const next = {
             ...output,
@@ -651,7 +657,7 @@ export function createKnowledgeService(
               "If this was the last batch, call knowledge_memory_import_progress with nextCall exactly as shown. Otherwise save the next batch.",
             nextCall: {
               operation: "complete" as const,
-              file: { path: observedFile.path, sha256: observedFile.sha256 },
+              file: { path: observedFile.path },
               result: { excerpt: learning.excerpt, items: learning.items },
             },
           };

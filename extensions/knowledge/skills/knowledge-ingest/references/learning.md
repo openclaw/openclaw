@@ -115,13 +115,13 @@ Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
 
 1. Start with `knowledge_memory_import_progress` and `{"operation":"check"}`.
-   The tool checks private write access and returns the selected workspace files and hashes.
+   The tool checks private write access and returns a reference for each selected workspace file.
    Pass each returned `nextCursor` as `cursor` to `check` for the next page.
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending file with `read`. Preserve an occurrence date only when the cited passage states it.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
-   `operation: "complete"`, the returned `file: {path, sha256}`, and
+   `operation: "complete"`, the returned file reference, and
    `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
    the excerpt. Give each supported decision, preference, fact, commitment or
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with the source path as their
