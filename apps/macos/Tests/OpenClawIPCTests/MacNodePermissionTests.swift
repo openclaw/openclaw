@@ -2,6 +2,7 @@ import Foundation
 import OpenClawIPC
 import OpenClawKit
 import Testing
+import UserNotifications
 @testable import OpenClaw
 
 @Suite(.testWaitLimit)
@@ -48,6 +49,37 @@ struct MacNodePermissionTests {
             #expect(overlays.first?.title == "Synthetic")
             #expect(overlays.first?.body == "Delivery failure proof")
         }
+    }
+
+    @Test(arguments: [
+        (UNAuthorizationStatus.denied, OpenClawPermissionState.denied),
+        (.notDetermined, .notDetermined),
+    ])
+    func `notification permission changes before enqueue preserve the reported state`(
+        authorization: UNAuthorizationStatus,
+        expectedState: OpenClawPermissionState) async
+    {
+        let services = MacNodeRuntimeTests.MainActorServicesProbe()
+        let center = NotificationManager.Center(
+            authorizationStatus: { authorization },
+            requestAuthorization: {
+                Issue.record("A node notification must not prompt for permission")
+                return false
+            },
+            add: { _ in Issue.record("A notification without permission must not be enqueued") })
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            makeNotificationManager: { NotificationManager(makeCenter: { center }) },
+            presentNotificationOverlay: { _, _ in Issue.record("System delivery must not present an overlay") })
+        let response = await runtime.handleInvoke(BridgeInvokeRequest(
+            id: "notify",
+            command: "system.notify",
+            paramsJSON: #"{"title":"Synthetic","body":"Late permission change","delivery":"system"}"#))
+
+        #expect(!response.ok)
+        #expect(response.error?.code == .permissionMissing)
+        #expect(response.error?.details == .init(capabilities: ["notifications"], state: expectedState))
     }
 
     @Test(arguments: [
