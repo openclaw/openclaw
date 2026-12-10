@@ -42,6 +42,7 @@ import {
 } from "./http-auth-utils.js";
 import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
+import { handleOpenAiModelsHttpRequest } from "./models-http.js";
 import { readStoredClaw, writeStoredClaw } from "./openclaw-id/claw-store.js";
 import {
   setDeviceTokenBindingOwner,
@@ -876,10 +877,13 @@ it.each(["tailscale", "trusted-proxy"] as const)(
       };
       setRuntimeConfigSnapshot(cfg);
       let tailscaleLogin = user;
-      vi.spyOn(tailscale, "readTailscaleWhoisIdentity").mockImplementation(async () => ({
-        login: tailscaleLogin,
-        name: "Browser Person",
-      }));
+      let whoisFailure = false;
+      vi.spyOn(tailscale, "readTailscaleWhoisIdentity").mockImplementation(async () => {
+        if (whoisFailure) {
+          throw new Error("WhoIs unavailable");
+        }
+        return { login: tailscaleLogin, name: "Browser Person" };
+      });
       const profile = await ensureCanonicalUserProfileForEmail(user);
       const issue = async (deviceId: string, scopes: string[]) =>
         deviceAuthTokenForWire(
@@ -953,6 +957,31 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         expect.soft(Boolean(http), method + "/http/" + ambientIdentity).toBe(allowed);
       }
       tailscaleLogin = user;
+      if (method === "tailscale") {
+        for (const evidence of ["mismatch", "empty", "failure"] as const) {
+          tailscaleLogin = evidence === "mismatch" ? "other@example.test" : user;
+          whoisFailure = evidence === "failure";
+          const req = request(limited, undefined, evidence === "empty" ? "" : user);
+          expect
+            .soft(Boolean(await readBrowser(req, cfg, auth, "users.self")), evidence)
+            .toBe(false);
+          for (const field of ["token", "deviceToken"] as const) {
+            expect
+              .soft(
+                (
+                  await authenticateBrowser(req, limited, ["operator.read"], {
+                    ...wsOptions,
+                    field,
+                  })
+                ).authOk,
+                evidence + "/" + field,
+              )
+              .toBe(false);
+          }
+        }
+        tailscaleLogin = user;
+        whoisFailure = false;
+      }
       for (const origin of [undefined, allowedOrigin, "https://untrusted.example.test"]) {
         const req = request(admin, undefined, user, origin);
         const allowed = origin !== "https://untrusted.example.test";
@@ -1056,6 +1085,39 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         capped.operatorScopes,
       );
       const cookieAuth = await readPersonalCookie(cookieReq, generation);
+      for (const ambientIdentity of [user, "other@example.test"]) {
+        tailscaleLogin = ambientIdentity;
+        const switched = request(undefined, undefined, ambientIdentity);
+        switched.url = "/plugins/example";
+        switched.headers.cookie = cookieReq.headers.cookie;
+        expect
+          .soft(
+            authorizeControlUiPluginCookieRequest(switched, {
+              requestPath: "/plugins/example",
+              authGeneration: generation,
+            }),
+            method + "/unprepared-cookie",
+          )
+          .toBeNull();
+        expect
+          .soft(
+            Boolean(await readPersonalCookie(switched, generation)),
+            method + "/cookie/" + ambientIdentity,
+          )
+          .toBe(ambientIdentity === user);
+      }
+      if (method === "tailscale") {
+        for (const fails of [false, true]) {
+          tailscaleLogin = "other@example.test";
+          whoisFailure = fails;
+          const invalid = request(undefined, undefined, user);
+          invalid.url = "/plugins/example";
+          invalid.headers.cookie = cookieReq.headers.cookie;
+          expect(await readPersonalCookie(invalid, generation)).toBeNull();
+        }
+        whoisFailure = false;
+      }
+      tailscaleLogin = user;
       const grants = cookieAuth?.requestAuth.controlUiPluginGrants;
       expect
         .soft(grants, method + "/capped-plugin-cookie")
@@ -1106,7 +1168,35 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         expect(resolveSharedSecretHttpOperatorScopes(req, direct.requestAuth)).toContain(
           "operator.admin",
         );
+        for (const token of [undefined, "person.invalid"]) {
+          const models = request(token);
+          models.url = "/v1/models";
+          const response = createResponse(models);
+          await handleOpenAiModelsHttpRequest(models, response.res, { auth, trustedProxies, cfg });
+          expect(response.res.statusCode).toBe(token ? 401 : 200);
+        }
       }
+    });
+  },
+);
+
+it.each(["token", "password"] as const)(
+  "accepts a configured person-prefixed %s on a device-disabled HTTP route",
+  async (mode) => {
+    await withOpenClawTestState({ label: "prefixed-owner-secret" }, async () => {
+      const secret = "person.synthetic-configured-owner-secret";
+      const auth = { mode, [mode]: secret, allowTailscale: false };
+      const cfg: OpenClawConfig = { gateway: { auth } };
+      setRuntimeConfigSnapshot(cfg);
+      const req = createRequest({
+        path: "/v1/models",
+        authorization: "Bearer " + secret,
+        headers: { origin: "https://untrusted.example.test" },
+      });
+      const response = createResponse(req);
+      await handleOpenAiModelsHttpRequest(req, response.res, { auth, cfg });
+      expect(response.res.statusCode).toBe(200);
+      expect(JSON.parse(response.getBody()).object).toBe("list");
     });
   },
 );

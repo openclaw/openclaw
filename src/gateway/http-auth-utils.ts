@@ -283,7 +283,11 @@ async function checkHttpOperatorCredentials(
           token,
           authGeneration,
           params.requiredDeviceScopes,
-          personalProxyCredential ? (authResult.user ?? "") : tailscaleIdentity?.login,
+          personalProxyCredential
+            ? (authResult.user ?? "")
+            : tailscaleIdentity === null
+              ? ""
+              : tailscaleIdentity?.login,
         );
         if (verified) {
           if (verified.person && getHeader(params.req, "x-openclaw-scopes") !== undefined) {
@@ -614,13 +618,6 @@ export async function checkGatewayHttpRequestAuth(
     return { ok: false, authResult: selected };
   }
   const token = selected.token;
-  if (!allowDeviceToken && isPersonDeviceAuthToken(token)) {
-    return {
-      ok: false,
-      authResult: { ok: false, reason: "device_token_not_allowed" },
-      ...(selected.dedicated ? { dedicatedAuthorizationRejected: true } : {}),
-    };
-  }
   const { authResult, deviceToken }: HttpOperatorCredentialResult =
     allowDeviceToken || getRemoteControlUiIngressContext(params.req)
       ? await checkHttpOperatorCredentials({ ...params, cfg, token }, authorizeHttpGatewayConnect)
@@ -635,6 +632,17 @@ export async function checkGatewayHttpRequestAuth(
             browserOriginPolicy: resolveHttpBrowserOriginPolicy(params.req, cfg),
           }),
         };
+  if (
+    !allowDeviceToken &&
+    isPersonDeviceAuthToken(token) &&
+    (!authResult.ok || !usesSharedSecretGatewayMethod(authResult.method))
+  ) {
+    return {
+      ok: false,
+      authResult: { ok: false, reason: "device_token_not_allowed" },
+      ...(selected.dedicated ? { dedicatedAuthorizationRejected: true } : {}),
+    };
+  }
   if (!authResult.ok) {
     return {
       ok: false,

@@ -128,11 +128,12 @@ export async function prepareGatewayConnectOperatorDeviceSource(
   scopes: readonly string[],
 ) {
   const { device, devicePublicKey, deviceToken, authMethod } = state;
-  const usesAuthenticatedToken =
-    authMethod === "device-token" && !state.authResult.deviceTokenPerson;
+  const usesAuthenticatedToken = authMethod === "device-token";
   const token = usesAuthenticatedToken
     ? normalizeOptionalString(
-        context.connectParams.auth?.deviceToken ?? context.connectParams.auth?.token,
+        state.authenticatedDeviceToken ??
+          context.connectParams.auth?.deviceToken ??
+          context.connectParams.auth?.token,
       )
     : deviceToken?.token;
   const paired =
@@ -156,7 +157,7 @@ export async function prepareGatewayConnectOperatorDeviceSource(
       : null;
   // Shared/proxy identity can be tokenless. A token-bearing handshake cannot
   // bind to a replacement credential discovered while preparation yielded.
-  if (token && !identity) {
+  if ((token || usesAuthenticatedToken) && !identity) {
     context.markHandshakeFailure("operator-pairing-generation-changed");
     context.sendHandshakeErrorResponse(
       ErrorCodes.NOT_PAIRED,

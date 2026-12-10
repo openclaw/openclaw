@@ -119,7 +119,9 @@ export async function resolveConnectAuthState(params: {
   // Native Apple clients present a stored device token as `auth.token`, which
   // skips ambient Tailscale auth above. A verified device token keeps the person.
   const verifyTailscaleIdentity =
-    sharedConnectAuth && deviceCredential && params.resolvedAuth.allowTailscale
+    (sharedConnectAuth || isPersonDeviceAuthToken(deviceCredential)) &&
+    deviceCredential &&
+    params.resolvedAuth.allowTailscale
       ? async () => {
           const result = await authorizeWsControlUiGatewayConnect({
             auth: params.resolvedAuth,
@@ -127,7 +129,11 @@ export async function resolveConnectAuthState(params: {
             trustedProxies: params.trustedProxies,
             allowRealIpFallback: params.allowRealIpFallback,
           });
-          return result.ok && result.method === "tailscale" ? result : undefined;
+          return (result.ok && result.method === "tailscale") ||
+            (isPersonDeviceAuthToken(deviceCredential) &&
+              result.reason === "tailscale_identity_invalid")
+            ? result
+            : undefined;
         }
       : undefined;
 

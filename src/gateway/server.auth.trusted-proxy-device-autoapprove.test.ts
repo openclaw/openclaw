@@ -19,7 +19,11 @@ import {
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
-import { ensureDeviceToken, revokeDeviceToken } from "../infra/device-pairing-tokens.js";
+import {
+  ensureDeviceToken,
+  revokeDeviceToken,
+  rotateDeviceToken,
+} from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
   listDevicePairing,
@@ -30,6 +34,7 @@ import {
 import { resetLogger, setLoggerOverride } from "../logging.js";
 import { loggingState } from "../logging/state.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
+import * as profileAuthority from "../state/user-channel-identity-operations.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
@@ -688,6 +693,43 @@ test("caps personal proxy replays without replacing their approved grant", async
   expect((await getPairedDevice(identity.deviceId))?.tokens?.operator?.scopes).toEqual(
     credential.scopes,
   );
+  let currentToken = deviceToken;
+  for (const change of ["replace", "revoke"] as const) {
+    const original = profileAuthority.prepareUserProfileRoleAuthority;
+    const prepare = vi
+      .spyOn(profileAuthority, "prepareUserProfileRoleAuthority")
+      .mockImplementationOnce(async (...args) => {
+        const prepared = await original(...args);
+        if (change === "replace") {
+          const rotated = await rotateDeviceToken({
+            deviceId: identity.deviceId,
+            role: "operator",
+          });
+          if (!rotated.ok) {
+            throw new Error("expected replacement credential");
+          }
+          currentToken = deviceAuthTokenForWire(rotated.entry);
+        } else {
+          await revokeDeviceToken({ deviceId: identity.deviceId, role: "operator" });
+        }
+        return prepared;
+      });
+    const presented = change === "replace" ? deviceToken : currentToken;
+    try {
+      const rejected = await withBrowserWs(port, trustedProxyHeaders(), (ws) =>
+        connectReq(ws, {
+          client: CONTROL_UI_CLIENT,
+          deviceIdentityPath: identityPath,
+          deviceToken: presented,
+          scopes,
+          skipDefaultAuth: true,
+        }),
+      );
+      expect(rejected, change).toMatchObject({ ok: false, error: { code: "NOT_PAIRED" } });
+    } finally {
+      prepare.mockRestore();
+    }
+  }
 });
 
 describe("trusted-proxy narrowToDeviceGrant", () => {

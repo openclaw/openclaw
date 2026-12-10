@@ -536,17 +536,6 @@ async function authorizeGatewayConnectCore(
       authSurface === "ws-control-ui",
     );
   }
-  if (isPersonDeviceAuthToken(connectAuth?.token)) {
-    const originResult = authorizeHttpBrowserOrigin({
-      authSurface,
-      browserOriginPolicy: params.browserOriginPolicy,
-      isLocalClient: localDirect,
-      reason: "origin_not_allowed",
-    });
-    if (originResult) {
-      return originResult;
-    }
-  }
 
   if (
     authSurface === "http-control-ui-read" &&
@@ -658,6 +647,9 @@ async function authorizeGatewayConnectCore(
         tailscaleIdentity: verifiedTailscaleUser,
       };
     }
+    if (verifiedTailscaleUser === null) {
+      return { ok: false, reason: "tailscale_identity_invalid" };
+    }
   }
 
   const rateLimitResult = rejectIfRateLimited({ limiter, ip: subject, rateLimitScope });
@@ -666,7 +658,7 @@ async function authorizeGatewayConnectCore(
   }
 
   if (auth.mode === "token" || auth.mode === "password") {
-    return await authorizeSharedSecretAuth({
+    const result = await authorizeSharedSecretAuth({
       method: auth.mode,
       configuredSecret: auth[auth.mode],
       providedSecret: resolveConnectSecret(auth.mode, connectAuth),
@@ -676,6 +668,14 @@ async function authorizeGatewayConnectCore(
       deferRateLimitFailure: params.deferRateLimitFailure,
       resetOnSuccess,
     });
+    return !result.ok && isPersonDeviceAuthToken(connectAuth?.token)
+      ? (authorizeHttpBrowserOrigin({
+          authSurface,
+          browserOriginPolicy: params.browserOriginPolicy,
+          isLocalClient: localDirect,
+          reason: "origin_not_allowed",
+        }) ?? result)
+      : result;
   }
 
   await limiter?.recordFailureAndDelay(subject, rateLimitScope);

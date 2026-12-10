@@ -5,6 +5,8 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sha256Base64Url } from "../infra/crypto-digest.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
+import { authorizeWsControlUiGatewayConnect } from "./auth.js";
 import { resolveControlUiPluginAuthCookieGrants } from "./control-ui-plugin-auth-cookie.js";
 import {
   applyHttpOperatorRoleScopeCeiling,
@@ -20,10 +22,14 @@ import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
   readGatewayIngressTransport,
+  prepareGatewayIngressAttribution,
 } from "./ingress-attribution.js";
+import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 import { normalizeOperatorScopeList } from "./operator-scopes.js";
 import { isPersonDeviceAccessCurrent, preparePersonDeviceAccess } from "./person-device-token.js";
 import { hasGatewayDelegationClaim } from "./trusted-proxy-delegation.js";
+
+const preparedCookieIdentities = new WeakMap<IncomingMessage, string | null>();
 
 export function resolveControlUiPluginAuthCookieGeneration(
   authGeneration: string | undefined,
@@ -71,7 +77,15 @@ function readControlUiPluginCookieRequest(
   if (grants.some((grant) => grant.profileId !== profileId)) {
     return null;
   }
-  return { cfg, grants, profileId };
+  const personalIngress = grants.some((grant) => grant.personDeviceAccess)
+    ? prepareGatewayIngressAttribution({
+        req,
+        trustedProxies: cfg.gateway?.trustedProxies,
+        trustedProxy: cfg.gateway?.auth?.trustedProxy,
+        allowRealIpFallback: cfg.gateway?.allowRealIpFallback,
+      })
+    : undefined;
+  return { cfg, grants, profileId, personalIngress };
 }
 
 export async function prepareControlUiPluginCookieRequest(
@@ -79,6 +93,30 @@ export async function prepareControlUiPluginCookieRequest(
   params: { requestPath: string; authGeneration: string | undefined; res: ServerResponse },
 ) {
   const selected = readControlUiPluginCookieRequest(req, params);
+  if (selected?.personalIngress?.kind === "unattributable-proxy") {
+    return null;
+  }
+  if (
+    selected?.personalIngress?.kind === "tailscale-serve" ||
+    selected?.personalIngress?.kind === "trusted-proxy"
+  ) {
+    const result = await authorizeWsControlUiGatewayConnect({
+      auth: resolveGatewayAuthForConfig({
+        config: selected.cfg,
+        tailscaleMode: selected.cfg.gateway?.tailscale?.mode,
+      }),
+      req,
+      trustedProxies: selected.cfg.gateway?.trustedProxies,
+      allowRealIpFallback: selected.cfg.gateway?.allowRealIpFallback,
+      ingressAttribution: selected.personalIngress,
+    });
+    preparedCookieIdentities.set(
+      req,
+      result.ok && (result.method === "tailscale" || result.method === "trusted-proxy")
+        ? (result.user ?? null)
+        : null,
+    );
+  }
   for (const grant of selected?.grants ?? []) {
     if (grant.personDeviceAccess && !(await preparePersonDeviceAccess(grant.personDeviceAccess))) {
       return null;
@@ -102,7 +140,27 @@ export function authorizeControlUiPluginCookieRequest(
   if (!selected) {
     return null;
   }
-  const { cfg, grants, profileId } = selected;
+  const { cfg, grants, profileId, personalIngress } = selected;
+  if (personalIngress?.kind === "unattributable-proxy") {
+    return null;
+  }
+  if (personalIngress?.kind === "tailscale-serve" || personalIngress?.kind === "trusted-proxy") {
+    const identity = preparedCookieIdentities.get(req);
+    if (
+      !identity ||
+      grants.some(
+        (grant) =>
+          grant.personDeviceAccess &&
+          (!grant.personDeviceAccess.authPolicy.verifiedIdentity ||
+            !matchesVerifiedIdentity(
+              grant.personDeviceAccess.authPolicy.verifiedIdentity,
+              identity,
+            )),
+      )
+    ) {
+      return null;
+    }
+  }
   if (
     grants.some(
       (grant) => grant.personDeviceAccess && !isPersonDeviceAccessCurrent(grant.personDeviceAccess),
