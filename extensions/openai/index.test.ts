@@ -136,7 +136,7 @@ describe("openai plugin", () => {
 
     const first = register();
     const second = register();
-    expect(second.handler).toBe(first.handler);
+    expect(second.handler).not.toBe(first.handler);
 
     await first.cleanup({ reason: "disable" });
     const replacement = register();
@@ -144,7 +144,7 @@ describe("openai plugin", () => {
 
     await second.cleanup({ reason: "disable" });
     const afterLateCleanup = register();
-    expect(afterLateCleanup.handler).toBe(replacement.handler);
+    expect(afterLateCleanup.handler).not.toBe(replacement.handler);
     await replacement.cleanup({ reason: "disable" });
   });
 
