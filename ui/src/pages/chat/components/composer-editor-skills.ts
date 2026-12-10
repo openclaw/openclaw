@@ -1,4 +1,4 @@
-import { StateEffect, StateField } from "@codemirror/state";
+import { StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import { createIconElement } from "../../../components/markdown-icon.ts";
 import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
@@ -35,15 +35,40 @@ class SkillChip extends WidgetType {
 const noSkillDecorations = {
   ranges: Decoration.none,
   editing: undefined,
-  hasDollar: false,
+  hasCandidates: false,
   plain: true,
   images: false,
   firstContent: -1,
+  leadingEnd: -1,
   maxCommandNameLength: 0,
 };
 
+/** Reads only the leading whitespace and first character of the document. */
+function leadsWithSlash(doc: Text) {
+  for (const chunks = doc.iter(); !chunks.next().done;) {
+    const content = /\S/u.exec(chunks.value);
+    if (content) {
+      return chunks.value[content.index] === "/";
+    }
+  }
+  return false;
+}
+
+/** The last offset whose edit can change a leading slash invocation: the end of
+ * the first token, or of the skill name after the reserved `/skill` command. */
+function leadingCommandEnd(value: string) {
+  const command = /^\s*\/\S*/u.exec(value);
+  if (!command) {
+    return -1;
+  }
+  return /^\s*\/skill$/iu.test(command[0])
+    ? command[0].length + /^[ \t]*\S*/u.exec(value.slice(command[0].length))![0].length
+    : command[0].length;
+}
+
 function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
-  if (!value.includes("$")) {
+  const leadingEnd = leadingCommandEnd(value);
+  if (leadingEnd < 0 && !value.includes("$")) {
     return noSkillDecorations;
   }
   let editing: ComposerSkillReference | undefined;
@@ -60,10 +85,11 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
   return {
     ranges,
     editing,
-    hasDollar: true,
+    hasCandidates: true,
     plain: !/[`~\t]| {4}/u.test(value),
     images: value.includes("!["),
     firstContent: value.search(/\S/u),
+    leadingEnd,
     maxCommandNameLength:
       maxCommandNameLength ??
       SLASH_COMMANDS.reduce((max, command) => Math.max(max, command.name.length), 0),
@@ -77,7 +103,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
   update(value, transaction) {
     const refreshed = transaction.effects.find((effect) => effect.is(skillCatalogChanged));
     if (refreshed) {
-      if (!value.hasDollar && !transaction.docChanged) {
+      if (!value.hasCandidates && !transaction.docChanged) {
         return value;
       }
       return decorations(transaction.newDoc.toString(), refreshed.value ?? value.editing?.end);
@@ -104,13 +130,14 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       }
       return value;
     }
-    let hasDollar = value.hasDollar;
-    if (!hasDollar) {
+    let hasCandidates = value.hasCandidates;
+    if (!hasCandidates) {
       transaction.changes.iterChanges((_from, _to, _newFrom, _newTo, inserted) => {
-        hasDollar ||= inserted.toString().includes("$");
+        hasCandidates ||= inserted.toString().includes("$");
       });
-      // Mention-only editing keeps its existing document-read budget.
-      if (!hasDollar) {
+      // Mention-only editing keeps its existing document-read budget; only the
+      // leading characters decide whether a slash invocation became possible.
+      if (!hasCandidates && !leadsWithSlash(transaction.newDoc)) {
         return value;
       }
     }
@@ -118,7 +145,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
     // canonical parser, including combined changes in the resulting document.
     // Image reference labels can change code interpretation at a distance, so
     // image-bearing drafts deliberately retain the full parse.
-    let reparse = value.images || value.editing !== undefined;
+    let reparse = value.images || value.editing !== undefined || !value.hasCandidates;
     transaction.changes.iterChanges((from, to, newFrom, newTo, inserted) => {
       if (reparse) {
         return;
@@ -129,6 +156,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       const line = !value.plain ? doc.lineAt(from) : undefined;
       reparse =
         from <= value.firstContent ||
+        from <= value.leadingEnd ||
         /[$`~\t\\[\]!|]/u.test(removed + added) ||
         (line !== undefined &&
           (from <= line.from + 4 ||
@@ -157,7 +185,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
     return decorations(
       text,
       transaction.isUserEvent("input.type") ? transaction.state.selection.main.head : undefined,
-      value.hasDollar ? value.maxCommandNameLength : undefined,
+      value.hasCandidates ? value.maxCommandNameLength : undefined,
     );
   },
   provide: (field) => [
