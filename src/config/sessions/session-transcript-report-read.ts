@@ -1,5 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { jsonExtractText } from "../../infra/database-engine/json-values.js";
+import {
+  jsonExtractText,
+  jsonPathValue,
+  jsonType,
+} from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
   iterateSqliteQuerySync,
@@ -24,6 +28,7 @@ export function readTranscriptReportNavigation(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   beforeEventSeq?: number,
+  customSelection?: { type: string; candidates: Set<number> },
 ) {
   const rows = iterateSqliteQuerySync(
     database.db,
@@ -34,6 +39,31 @@ export function readTranscriptReportNavigation(
         "event_json",
         jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
       ])
+      .$if(customSelection !== undefined, (query) =>
+        query.select((eb) =>
+          eb
+            .case()
+            .when(
+              eb.and([
+                eb("event_json", "is", null),
+                eb(
+                  jsonPathValue(
+                    database.db,
+                    eb.ref("navigation_json"),
+                    eb.val("$.report.entry.type"),
+                  ),
+                  "=",
+                  "custom",
+                ),
+                eb(jsonType(database.db, eb.ref("navigation_json"), ["navigation"]), "=", "object"),
+              ]),
+            )
+            .then(jsonExtractText(database.db, eb.ref("navigation_json"), "navigation"))
+            .else(null)
+            .end()
+            .as("custom_navigation"),
+        ),
+      )
       .where("session_id", "=", sessionId)
       .$if(beforeEventSeq !== undefined, (query) => query.where("seq", "<", beforeEventSeq!))
       .orderBy("seq", "asc"),
@@ -52,18 +82,29 @@ export function readTranscriptReportNavigation(
     (function* () {
       for (const row of rows) {
         hasRows = true;
-        if (row.event_json === null) {
-          yield { seq: row.seq, facts: compressedFacts(row.report_json) };
-          continue;
-        }
-        const event: unknown = JSON.parse(row.event_json);
-        if (!header) {
+        const event: unknown = row.event_json === null ? undefined : JSON.parse(row.event_json);
+        if (row.event_json !== null && !header) {
           header = findSessionTranscriptHeader([event]);
           if (header) {
             assertCurrentSessionTranscriptHeader(header);
           }
         }
-        yield { seq: row.seq, facts: projectSessionTranscriptReportFacts(event) };
+        const facts =
+          row.event_json === null
+            ? compressedFacts(row.report_json)
+            : projectSessionTranscriptReportFacts(event);
+        if (customSelection && facts.kind === "canonical" && facts.entry.type === "custom") {
+          // The stored navigation retains duplicate keys. JSON.parse picks the same final type as the body.
+          const identity: unknown =
+            row.event_json === null && row.custom_navigation
+              ? JSON.parse(row.custom_navigation)
+              : event;
+          const type = asOptionalRecord(identity)?.customType;
+          if (typeof type !== "string" || type === customSelection.type) {
+            customSelection.candidates.add(row.seq);
+          }
+        }
+        yield { seq: row.seq, facts };
       }
     })(),
   );

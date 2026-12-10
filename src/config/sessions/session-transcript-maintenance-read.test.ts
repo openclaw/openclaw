@@ -153,6 +153,57 @@ it.each(["message", "type", "customType", "inline", "role"] as const)(
     }),
 );
 
+it("replays matching custom bodies and skips unrelated entries on the selected branch", () =>
+  withSessionState("maintenance-custom-selection", async ({ scope }) => {
+    const other = "unrelated";
+    const body = "durable body ".repeat(1024);
+    const entry = (id: string, parentId: string | null, type: string, value: string) => ({
+      type: "custom",
+      id,
+      parentId,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType: type,
+      data: storeWrite(value),
+    });
+    const first = entry("first", null, customType, "first");
+    const compressed = entry("compressed", "first", customType, body);
+    const leaf = entry("last", "compressed", other, body);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      first,
+      compressed,
+      leaf,
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
+    const raw = JSON.stringify(compressed).replace(
+      '"customType":',
+      '"customType":"unrelated","customType":',
+    );
+    const payload = prepareTranscriptPayload(database.db, raw);
+    expect(payload.event_zstd).not.toBeNull();
+    update({ ...payload, seq: 2 });
+    const unrelated = prepareTranscriptPayload(database.db, JSON.stringify(leaf));
+    expect(unrelated.event_zstd).not.toBeNull();
+    update({ ...unrelated, event_zstd: Buffer.from([1, 2, 3]), seq: 3 });
+    const read = (type: string) =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "custom-branch",
+        customType: type,
+        leafEntryId: leaf.id,
+      }).events;
+    expect(read(customType)).toEqual([first, compressed]);
+    expect(() => read(other)).toThrow();
+
+    const legacy = prepareTranscriptPayload(
+      database.db,
+      JSON.stringify({ ...compressed, customType: undefined }),
+    );
+    assert(legacy.navigation_json);
+    update({ ...payload, navigation_json: legacy.navigation_json, seq: 2 });
+    expect(read(customType)).toEqual([first, compressed]);
+  }));
+
 function checkpoint(result: SessionTranscriptMaintenanceFacts, leafEntryId: string | null) {
   assert(result.version?.generation && result.version.rawSeq !== null);
   return {
