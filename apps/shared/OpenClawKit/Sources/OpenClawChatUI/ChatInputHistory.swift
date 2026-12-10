@@ -295,13 +295,19 @@ extension OpenClawChatViewModel {
                 return nil
             }
             let text = ChatMessageVisibleText.visibleText(in: message)
-            return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !Self.isLegacyAttachmentOnlyText(text, in: message)
+            else { return nil }
+            return text
         }
         let key = self.visibleComposerKey
         self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(transcriptInputs: transcriptInputs)
     }
 
     func noteComposerInputChanged() {
+        self.noteTypingInput()
+        self.loadMentionCandidates()
+        if self.input.isEmpty { self.sessionPresence.mentionPicks = [] }
         guard !self.isApplyingRecalledInput else { return }
         let key = self.visibleComposerKey
         self.composerRevisionsBySession[key, default: 0] &+= 1
@@ -341,11 +347,12 @@ extension OpenClawChatViewModel {
         }
         self.inputHistoriesBySession[currentKey, default: ChatInputHistory()].resetNavigation()
         self.inputHistoriesBySession[nextKey, default: ChatInputHistory()].resetNavigation()
-        self.replyTarget = nil
+        self.savedReplyTargetsBySession[currentKey] = self.replyTarget
     }
 
     func restoreComposerAfterSessionSwitch() {
         let key = self.composerSessionKey(for: self.sessionKey)
+        self.replyTarget = self.savedReplyTargetsBySession.removeValue(forKey: key)
         guard self.composerDraftStore != nil else {
             self.applyRecalledInput(self.draftsBySession[key] ?? "", advancesRevision: false)
             return

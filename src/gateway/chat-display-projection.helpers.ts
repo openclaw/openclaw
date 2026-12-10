@@ -22,6 +22,10 @@ import {
   readSubagentCompletions,
   subagentCompletionMessage,
 } from "../shared/subagent-completion.js";
+import {
+  isContractToolCallBlock,
+  isContractToolResultBlock,
+} from "../shared/tool-block-contract.js";
 
 export { isAssistantTextContentType };
 
@@ -141,6 +145,36 @@ export function resolveEffectiveChatHistoryMaxChars(maxChars?: number): number {
     return maxChars;
   }
   return DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS;
+}
+
+export function isChatHistoryToolActivityBlock(block: unknown): boolean {
+  const type = readRecord(block)?.type;
+  return (
+    isToolCallContentType(type) ||
+    isToolResultContentType(type) ||
+    isContractToolCallBlock(block) ||
+    isContractToolResultBlock(block)
+  );
+}
+
+export function markChatHistoryDisplayTruncated(
+  metadata: unknown,
+  truncatedField?: "details" | "activity",
+) {
+  const previous = readRecord(metadata);
+  const next: Record<string, unknown> = {
+    ...previous,
+    truncated: true,
+    reason: typeof previous?.reason === "string" ? previous.reason : "display-cap",
+  };
+  // Retained content dominates activity, which dominates discarded top-level details.
+  // Unknown upstream clipping stays unknown through repeated projection.
+  if (truncatedField === undefined) {
+    delete next.truncatedField;
+  } else if (previous?.truncated !== true || previous.truncatedField === "details") {
+    next.truncatedField = truncatedField;
+  }
+  return next;
 }
 
 export function truncateChatHistoryText(
@@ -356,10 +390,17 @@ export function projectCompletionReportInput(
   message: Record<string, unknown>,
   boundary: boolean | string,
 ) {
-  const completions = isCompletionReportInputProvenance(message.provenance)
-    ? readSubagentCompletions(readRecord(message["__openclaw"])?.subagentCompletions)
-    : [];
-  if (!completions.length) {
+  if (!isCompletionReportInputProvenance(message.provenance)) {
+    return message;
+  }
+  const recorded = readRecord(message["__openclaw"])?.subagentCompletions;
+  const completions = readSubagentCompletions(recorded);
+  // A settle can resume the parent without a visible notice. Live consumers
+  // still need its boundary when the next parent message arrives separately.
+  if (
+    !completions.length &&
+    !(boundary === "subagent" && Array.isArray(recorded) && recorded.length)
+  ) {
     return message;
   }
   const receipt = subagentCompletionMessage(message, completions);

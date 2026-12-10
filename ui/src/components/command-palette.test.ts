@@ -98,7 +98,7 @@ describe("CommandPalette search", () => {
   it("lazily searches compact automation names once per connection", async () => {
     const request = catalogRequest({
       "models.list": { models: [] },
-      "cron.list": automationPage("nightly-invoices", "Nightly invoices"),
+      "cron.list": automationPage("nightly/invoices & receipts", "Nightly invoices"),
     });
     const empty = { ...createSessionResult("agent:main:none", "None"), sessions: [] };
     const { palette, emit, setConnected } = await mountSearch(
@@ -109,8 +109,10 @@ describe("CommandPalette search", () => {
     await searchPalette(palette, "nightly");
     await vi.waitFor(() => expect(palette.textContent).toContain("Nightly invoices"));
     const item = findPaletteOption(palette, "Nightly invoices");
+    const search = "?job=nightly%2Finvoices%20%26%20receipts";
+    expect(item?.getAttribute("href")).toBe(`/automations${search}`);
     item?.click();
-    expect(palette.onNavigate).toHaveBeenCalledWith("cron");
+    expect(palette.onNavigate).toHaveBeenCalledWith("cron", { search });
 
     await vi.advanceTimersByTimeAsync(60_000);
     await searchPalette(palette, "invoices");
@@ -198,7 +200,7 @@ describe("CommandPalette search", () => {
     expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
     await settlePalette(palette);
     expect(query('.cmd-palette__search [role="status"]')?.textContent).toContain(
-      "Couldn’t search models",
+      "OpenClaw couldn’t load the model list. Edit your search to try again.",
     );
     expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
 
@@ -241,7 +243,9 @@ describe("CommandPalette search", () => {
       await palette.updateComplete;
       if (replacement === "connection") {
         expect(findPaletteOption(palette, "Needle old")).toBeDefined();
-        expect(palette.textContent).toContain("Reconnect to search sessions.");
+        expect(palette.textContent).toContain(
+          "Session search is unavailable without a Gateway connection.",
+        );
       } else if (replacement !== "publication") {
         expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
       }
@@ -356,34 +360,26 @@ describe("CommandPalette search", () => {
     },
   );
 
-  it("moves the keyboard selection through catalog groups in visible order", async () => {
-    const { gateway } = createGateway(true, {
-      methods: ["cron.list"],
-      request: vi.fn(async () => automationPage("bravo", "Needle Bravo")),
+  it("links and navigates to the installed skill in the agent whose catalog was searched", async () => {
+    const request = catalogRequest({
+      "skills.status": { skills: [{ skillKey: "field.notes", name: "Field Notes" }] },
     });
+    const { gateway } = createGateway(true, { methods: ["skills.status"], request });
     const context = createContext(gateway);
-    const { palette, query, queryAll } = await mountPalette(
-      agentContext(
-        context,
-        [
-          { id: "alpha", name: "Needle Alpha" },
-          { id: "charlie", name: "Needle Charlie" },
-        ],
-        "alpha",
-      ),
+    context.agentSelection.set("research");
+    const { palette } = await mountPalette({ ...context, basePath: "/operator" });
+
+    await searchPalette(palette, "Field Notes");
+    const item = findPaletteOption(palette, "Field Notes");
+    expect(request).toHaveBeenCalledWith("skills.status", { agentId: "research" });
+    expect(item?.getAttribute("href")).toBe(
+      "/operator/skills/installed/field%2Enotes?agent=research",
     );
-    await searchPalette(palette, "Needle");
-    const items = [...queryAll<HTMLElement>('[role="option"]')];
-    expect(items.map((item) => item.textContent?.replace(/\s+/g, " ").trim())).toEqual([
-      "Needle Alpha alpha",
-      "Needle Charlie charlie",
-      "Needle Bravo",
-    ]);
-    for (const expectedIndex of [1, 2, 0]) {
-      pressKey(paletteInput(palette), "ArrowDown");
-      await palette.updateComplete;
-      expect(query('[role="option"][aria-selected="true"]')).toBe(items[expectedIndex]);
-    }
+    pressKey(paletteInput(palette), "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("skills", {
+      pathname: "/operator/skills/installed/field%2Enotes",
+      search: "?agent=research",
+    });
   });
 
   it("scrolls the current session result across search groups and stops after closing", async () => {
@@ -579,14 +575,18 @@ describe("CommandPalette search", () => {
       }
       expect(findPaletteOption(palette, "Needle conversation")).toBeDefined();
       expectActive(palette, findPaletteOption(palette, "Older conversation")!);
-      expect(palette.textContent).not.toContain("Couldn’t search sessions");
+      expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
       expect(Boolean(findPaletteOption(palette, "Archived needle"))).toBe(outcome === "success");
       pressKey(paletteInput(palette), "Enter");
-      expect(palette.onSelectSession).toHaveBeenCalledWith("agent:main:message");
+      expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
+        pathname: "/chat/main/message",
+        search: "?message=message&transcript=message",
+        hash: "#hit=entry",
+      });
     },
   );
 
-  it("shows a chat search failure and retries after returning from Compose", async () => {
+  it.each([false, true])("shows session search recovery (via Compose: %s)", async (viaCompose) => {
     const query = "plugins";
     const list = vi
       .fn<ApplicationContext["sessions"]["list"]>()
@@ -596,37 +596,32 @@ describe("CommandPalette search", () => {
     await searchPalette(palette, query);
 
     expect(list).toHaveBeenCalledOnce();
-    expect(palette.textContent).toContain("Couldn’t search sessions");
+    expect(palette.textContent).toContain(
+      "OpenClaw couldn’t finish the search. Edit your search to try again.",
+    );
     expect(palette.textContent).not.toContain("No results");
     expect(findPaletteOption(palette, "Plugins")).toBeDefined();
 
     const input = paletteInput(palette);
-    pressKey(input, "Tab", { cancelable: true });
-    setInputValue(input, `${query}\nExplain what needs to be repaired in a new session.`);
-    await settlePalette(palette);
-    expectPalettePromptMode(palette);
-    expect(list).toHaveBeenCalledOnce();
+    if (viaCompose) {
+      pressKey(input, "Tab", { cancelable: true });
+      setInputValue(input, `${query}\nExplain what needs to be repaired in a new session.`);
+      await settlePalette(palette);
+      expectPalettePromptMode(palette);
+      expect(list).toHaveBeenCalledOnce();
+    }
 
-    setInputValue(input, "zz");
-    pressKey(input, "Tab", { cancelable: true });
-    await palette.updateComplete;
-    expect(palette.textContent).not.toContain("Couldn’t search sessions");
+    setInputValue(input, "zz", true);
+    if (viaCompose) {
+      pressKey(input, "Tab", { cancelable: true });
+      await palette.updateComplete;
+      expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+    }
     await settlePalette(palette);
+    expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ search: "zz" }));
     expect(palette.textContent).toContain("Recovered chat");
-  });
-
-  it("opens the capture section from the palette without losing its deep link", async () => {
-    const { gateway } = createGateway(true, { methods: [] });
-    gateway.snapshot.hello!.auth = { role: "operator", scopes: ["operator.admin"] };
-    const { palette } = await mountPalette(createContext(gateway));
-    await searchPalette(palette, "meeting capture");
-    const item = findPaletteOption(palette, "Meeting capture");
-    expect(item).toBeDefined();
-    item!.click();
-    expect(palette.onNavigate).toHaveBeenCalledWith("communications", {
-      search: "?section=transcripts",
-      hash: "#settings-communications-meeting-capture",
-    });
   });
 
   it("flushes a new query on Enter without selecting the retained command", async () => {

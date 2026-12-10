@@ -61,5 +61,5 @@ export type WorkerTurnRpcOptions = {
   inference: ReturnType<typeof createWorkerInferenceManager>;
   isStopping: () => boolean;
   now: () => number;
-  withLock: <T>(environmentId: string, task: () => Promise<T>) => Promise<T>;
+  withTurnLock: <T>(environmentId: string, task: () => Promise<T>) => Promise<T>;
 };

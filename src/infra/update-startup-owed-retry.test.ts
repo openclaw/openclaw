@@ -181,6 +181,27 @@ function finishHandoff(runId: string, ownerRunId: string, outcome: "settled" | "
 }
 
 describe("automatic retry of owed plugin steps", () => {
+  it("keeps plugin-only recovery available when the core package is not writable", async () => {
+    // Fixture module resets require the current mocked permission module.
+    const { canWriteUpdatePackage } = await import("../update/package-write-access.js");
+    const writable = vi.mocked(canWriteUpdatePackage);
+    writable.mockResolvedValue(false);
+    try {
+      owedUpdate();
+      await hourlyCheck();
+      expect(runAuto).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ packageTargetVersion: "2.0.0" }),
+        expect.anything(),
+      );
+      expect(ledger.listUpdateRuns()[0]).toMatchObject({
+        trigger: "campaign",
+        before: { version: "2.0.0" },
+      });
+    } finally {
+      writable.mockResolvedValue(true);
+    }
+  });
+
   it.each(["settled", "owed", "failed"] as const)(
     "hands off one same-version update per owed row; the retry %s",
     async (outcome) => {

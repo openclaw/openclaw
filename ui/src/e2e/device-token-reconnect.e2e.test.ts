@@ -242,7 +242,7 @@ suite.define(() => {
     await revokeButton.click();
     // Webviews without a native dialog bridge still need in-page confirmation.
     const revokeConfirm = wilfredDevices.page.locator("openclaw-modal-dialog");
-    await revokeConfirm.getByText("Revoke this token?").waitFor();
+    await revokeConfirm.getByText("Revoke the token for This browser?", { exact: true }).waitFor();
     await revokeConfirm.getByText(`Device ID: ${deviceId}`).waitFor();
     await revokeConfirm.getByRole("button", { name: "Revoke", exact: true }).click();
     const revoke = await wilfredDevices.gateway.waitForRequest("device.token.revoke");

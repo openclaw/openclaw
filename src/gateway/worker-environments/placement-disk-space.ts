@@ -4,6 +4,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { StaleWorkerBuildError } from "./admission.js";
+import { getNodeBundleTunnelDeviceId } from "./node-carrier-binding.js";
 import type {
   WorkerPlacementDiskSpaceReader,
   WorkerPlacementRunnerAvailabilityReader,
@@ -12,6 +13,7 @@ import type {
   WorkerSessionPlacementRecord,
   WorkerSessionPlacementStore,
 } from "./placement-store.js";
+import { isExactAttachedEnvironment } from "./placement-target.js";
 import type { WorkerEnvironmentService } from "./service.js";
 
 const MIB = 1024 * 1024;
@@ -107,8 +109,9 @@ function parseDiskSpaceProbe(stdout: string, observedAtMs: number): SessionPlace
 
 export function createWorkerPlacementDiskSpaceMonitor(params: {
   placements: Pick<WorkerSessionPlacementStore, "prepareMaintenancePlacements">;
-  environments: Pick<WorkerEnvironmentService, "startTunnel">;
+  environments: Pick<WorkerEnvironmentService, "get" | "startTunnel">;
   runnerAvailability: Pick<WorkerPlacementRunnerAvailabilityReader, "read" | "version">;
+  hasCurrentRunner: (deviceId: string) => boolean | undefined;
   warn: (message: string) => void;
 }) {
   const observations = new Map<string, DiskSpaceObservation>();
@@ -125,6 +128,28 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
       : undefined;
   };
 
+  const isRunnerOffline = (placement: ActivePlacement): boolean => {
+    const environment = params.environments.get(placement.environmentId);
+    if (
+      !environment ||
+      environment.environmentId !== placement.environmentId ||
+      environment.sshEndpoint
+    ) {
+      return false;
+    }
+    // Paired devices retain their runner status through teardown and across older install receipts.
+    const device = params.runnerAvailability.read(placement, environment);
+    if (device) {
+      return device.status === "offline";
+    }
+    const deviceId = getNodeBundleTunnelDeviceId(environment);
+    return (
+      deviceId !== undefined &&
+      isExactAttachedEnvironment(environment, placement) &&
+      params.hasCurrentRunner(deviceId) === false
+    );
+  };
+
   const probe = async (placement: ActivePlacement, signal?: AbortSignal): Promise<void> => {
     signal?.throwIfAborted();
     // A stale worker build cannot recover until its placement binding changes.
@@ -132,7 +157,7 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
     if (stale && hasExactBinding(stale, placement)) {
       return;
     }
-    if (params.runnerAvailability.read(placement)?.status === "offline") {
+    if (isRunnerOffline(placement)) {
       return;
     }
     const runnerVersion = params.runnerAvailability.version();
@@ -249,10 +274,7 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
       Infinity,
       ...active.map((placement) => {
         const stale = staleBindings.get(placement.sessionId);
-        if (
-          (stale && hasExactBinding(stale, placement)) ||
-          params.runnerAvailability.read(placement)?.status === "offline"
-        ) {
+        if ((stale && hasExactBinding(stale, placement)) || isRunnerOffline(placement)) {
           return Infinity;
         }
         const observation = observations.get(placement.sessionId);

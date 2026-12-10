@@ -10,6 +10,11 @@ import {
   createPluginStateKeyedStore,
   resetPluginStateStoreForTests,
 } from "../plugin-state/plugin-state-store.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
+import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type { PluginServicesHandle } from "../plugins/services.js";
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
@@ -48,6 +53,7 @@ import { createRepositoryPublicationFixture } from "./github-repository-publicat
 import type { OpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { SESSION_READ_SCOPE, SESSION_WRITE_SCOPE } from "./operator-scopes.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   REQUEST,
   seedActivePlacement,
@@ -244,13 +250,16 @@ async function createRequesterPolicySources(
   const maintainerSource = await capture(maintainerProfile, ["operator.admin"]);
   const database = openOpenClawStateDatabase();
   const publishedTitles: string[] = [];
+  const publishedBodies: string[] = [];
   const externalWrites: string[] = [];
   overrideCommands((argv, input) => {
     if (argv.includes("push") || argv.includes("POST") || argv.includes("graphql")) {
       externalWrites.push(argv.join(" "));
     }
     if (argv.includes("POST") && argv.some((arg) => arg.endsWith("/pulls"))) {
-      publishedTitles.push(JSON.parse(input!).title);
+      const { title, body } = JSON.parse(input!);
+      publishedTitles.push(title);
+      publishedBodies.push(body);
     }
   });
   return {
@@ -264,6 +273,7 @@ async function createRequesterPolicySources(
     maintainerSource,
     maintainerProfile,
     publishedTitles,
+    publishedBodies,
     externalWrites,
     async revoke() {
       await setCanonicalUserProfileRole(guestProfile, "revoked");
@@ -310,28 +320,33 @@ export async function createRequesterPublicationFixture(
   checkpoint: Mock,
   backend: Backend,
   session: { sessionId: string; sessionKey: string } = REQUEST,
-  repositoryOptions: {
+  options: {
     requestedRef?: Parameters<typeof createRepositoryPublicationFixture>[1];
     baseFiles?: Record<string, string>;
     sourceHistory?: Parameters<typeof createRepositoryPublicationFixture>[5];
     initialCheckpoint?: boolean;
+    initialLocalChanges?: boolean;
   } = {},
 ) {
   const repository =
     backend === "repository"
       ? await createRepositoryPublicationFixture(
           checkpoint,
-          repositoryOptions.requestedRef,
+          options.requestedRef,
           session,
-          repositoryOptions.baseFiles,
-          repositoryOptions.initialCheckpoint,
-          repositoryOptions.sourceHistory,
+          options.baseFiles,
+          options.initialCheckpoint,
+          options.sourceHistory,
         )
       : undefined;
   await persistPublicationTestSession(session.sessionKey);
   const local =
     backend === "local"
-      ? await createRealPublicationWorkspace(undefined, session.sessionKey)
+      ? await createRealPublicationWorkspace(
+          undefined,
+          session.sessionKey,
+          options.initialLocalChanges,
+        )
       : undefined;
   const policy = await createRequesterPolicySources(session, local?.cwd ?? "/repo/worktree");
   const placements =
@@ -531,6 +546,21 @@ async function prepareVisitorPublicationFixture(f: {
     senderIsOwner: true,
     assertInvocationCurrent: f.maintainer.assertCurrent,
   };
+  const context = createContext([], () => config);
+  context.resolveGatewayContext = () => context;
+  const resources = new LegacyPluginSdkResourceHost();
+  bindLegacyPluginSdkResourceHost(context.resolveGatewayContext, resources);
+  onTestFinished(() => resources.close());
+  const subagent: PluginRuntime["subagent"] = {
+    complete: unexpected,
+    forkSession: unexpected,
+    runForkedTurn: unexpected,
+    run: unexpected,
+    waitForRun: unexpected,
+    getSessionMessages: unexpected,
+    deleteSession: unexpected,
+  };
+  bindGatewayContextResolver(subagent, context.resolveGatewayContext);
   const register = async () => {
     const registry = await loader.loadAndActivateRootPluginRegistry({
       config,
@@ -542,15 +572,7 @@ async function prepareVisitorPublicationFixture(f: {
       runtimeOptions: {
         gateway,
         // Service node setup reads this host facet even when Visitor never invokes nodes.
-        subagent: {
-          complete: unexpected,
-          forkSession: unexpected,
-          runForkedTurn: unexpected,
-          run: unexpected,
-          waitForRun: unexpected,
-          getSessionMessages: unexpected,
-          deleteSession: unexpected,
-        },
+        subagent,
       },
     });
     const loaded = registry.plugins.find(({ id }) => id === "visitor-access");

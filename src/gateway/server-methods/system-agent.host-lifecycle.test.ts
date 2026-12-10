@@ -109,8 +109,10 @@ it.for([
     const requestLifecycle = vi.spyOn(gatewayHostLifecycle, "request");
     const appendAudit = systemAgentAudit.appendSystemAgentAuditEntry;
     vi.spyOn(systemAgentAudit, "appendSystemAgentAuditEntry").mockImplementation(async (entry) => {
-      auditStarted.resolve();
-      await releaseAudit.promise;
+      if (entry.operation === `gateway.${action}`) {
+        auditStarted.resolve();
+        await releaseAudit.promise;
+      }
       return await appendAudit(entry);
     });
     installVerifiedConfigReader();
@@ -217,6 +219,17 @@ it.for([
       }
       expect(systemAgentLane()).toMatchObject({ activeCount, queuedCount: 0 });
     };
+    const expectNoLifecycleAudit = () => {
+      const latest = readLastSystemAgentAuditEntry();
+      if (fullPermission) {
+        expect(latest).toMatchObject({
+          operation: "approval.automatic",
+          details: { decision: "allow-once", source: "delegation", proposalHash },
+        });
+      } else {
+        expect(latest).toBeUndefined();
+      }
+    };
     let sameOwnerChat: Promise<RespondCall> | undefined;
     const completes = loss !== "tool" && loss !== "session";
     try {
@@ -292,7 +305,7 @@ it.for([
         expect(nativeEffect).not.toHaveBeenCalled();
         expect(requestResponses.calls).toHaveLength(0);
         expect(getActiveGatewayRootWorkCount()).toBeGreaterThan(0);
-        expect(readLastSystemAgentAuditEntry()).toBeUndefined();
+        expectNoLifecycleAudit();
       }
       releaseAudit.resolve();
       await pendingChat;
@@ -321,7 +334,7 @@ it.for([
       expect(nativeEffect).not.toHaveBeenCalled();
       if (!completes) {
         expect(acceptStop).not.toHaveBeenCalled();
-        expect(readLastSystemAgentAuditEntry()).toBeUndefined();
+        expectNoLifecycleAudit();
         expect(dispose).toHaveBeenCalledOnce();
         await expect(host.finishStop()).resolves.toEqual({ outcome: "retired" });
         expect(nativeEffect).not.toHaveBeenCalled();

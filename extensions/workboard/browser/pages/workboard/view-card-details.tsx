@@ -2,7 +2,6 @@
 import { For, Show, createEffect, createMemo, merge } from "solid-js";
 import { AgentAvatar, SessionSummary, Dialog } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { WorkboardErrorToast } from "../../components/toast.tsx";
 import { t } from "../../i18n/index.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
 import {
@@ -25,12 +24,13 @@ import {
   technicalDetailsData,
 } from "./view-card-detail-records.tsx";
 import { CardDiscardDialog } from "./view-card-modal.tsx";
+import { cardReadingPosition } from "./view-card-reading.ts";
 import { CardSessionHeading } from "./view-card-session-heading.tsx";
 import {
   formatEventLabel,
   formatLifecycle,
   formatPriorityLabel,
-  workboardErrorMessage,
+  workboardSessionName,
   workboardMutationContext,
   workboardViewState,
   renderPriorityIcon,
@@ -55,18 +55,18 @@ const workboardCardDetailTitleId = "workboard-card-detail-title";
 const detailEditors = new WeakMap<WorkboardUiState, Set<WorkboardInlineText>>();
 const inlineDiscardOpen = new WeakMap<WorkboardUiState, () => void>();
 
-export function openCardDetails(state: WorkboardUiState, card: WorkboardCard) {
+export function setCardDetails(state: WorkboardUiState, cardId: string | null) {
   inlineDiscardOpen.delete(state);
-  state.detailCardId = card.id;
+  state.detailCardId = cardId;
   state.detailTab = "overview";
-  state.detailCommentBody = state.detailCommentDrafts.get(card.id) ?? "";
+  state.detailCommentBody = (cardId && state.detailCommentDrafts.get(cardId)) ?? "";
 }
 
-function closeCardDetails(state: WorkboardUiState) {
-  inlineDiscardOpen.delete(state);
-  state.detailCardId = null;
-  state.detailTab = "overview";
-  state.detailCommentBody = "";
+export function selectCardDetails(props: WorkboardProps, cardId: string | null) {
+  const state = getWorkboardState(props.host);
+  setCardDetails(state, cardId);
+  props.onNavigate?.(state.boardFilter, cardId ?? "");
+  props.onRequestUpdate?.();
 }
 
 export function getVisibleDetailCard(state: WorkboardUiState): WorkboardCard | null {
@@ -87,17 +87,42 @@ export function getVisibleDetailCard(state: WorkboardUiState): WorkboardCard | n
   return card;
 }
 
-export function CardDetailsPanel(props: WorkboardProps) {
+type DetailProps = WorkboardProps & { cardRow: (id: string) => HTMLElement | undefined };
+
+export function CardDetailsPanel(props: DetailProps) {
   const card = () => {
     void props.revision;
     return getVisibleDetailCard(getWorkboardState(props.host));
   };
   return (
-    <Show when={card()}>{(visible) => <CardDetailsContent {...props} card={visible()} />}</Show>
+    <Show when={card()}>
+      {(visible) => (
+        <Show
+          when={JSON.stringify([
+            props.scopeAgentId,
+            getWorkboardState(props.host).boardFilter,
+            workboardCardBoardId(visible()),
+            visible().id,
+          ])}
+          keyed
+        >
+          {(scope) => {
+            const reading = cardReadingPosition(
+              props.getRecoveryStorage,
+              scope,
+              getWorkboardState(props.host),
+            );
+            return <CardDetailsContent {...props} card={visible()} reading={reading} />;
+          }}
+        </Show>
+      )}
+    </Show>
   );
 }
 
-function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
+function CardDetailsContent(
+  props: DetailProps & { card: WorkboardCard; reading: ReturnType<typeof cardReadingPosition> },
+) {
   const initialActiveElement = document.activeElement;
   const initialReturnFocusTarget =
     initialActiveElement instanceof HTMLElement && initialActiveElement !== document.body
@@ -105,12 +130,12 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
       : undefined;
   const state = workboardViewState(() => props);
   const noteValue = liveInputValue(() => state().detailCommentBody);
-  const visibleError = () => workboardErrorMessage(state(), props.pageError);
   const card = () => {
     void props.revision;
     return props.card;
   };
   const editors = new Set<WorkboardInlineText>();
+  const inlineCard = () => state().inlinePreviews.get(card()) ?? card();
   let body: HTMLElement | undefined;
   const tabButtons = createElementRefs<HTMLButtonElement>();
   const registerEditor = (editor: WorkboardInlineText) => {
@@ -141,8 +166,8 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
   };
   const dismissDetails = () =>
     requestTransition(() => {
-      closeCardDetails(state());
-      props.onRequestUpdate?.();
+      props.reading.clear();
+      selectCardDetails(props, null);
     });
   const navigateAutomation = (event: MouseEvent) => {
     if (
@@ -184,6 +209,9 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
       }
     }
     state().detailTab = tab;
+    if (body) {
+      props.reading.update(body, props.cardRow(card().id), tab, card().status);
+    }
     props.onRequestUpdate?.();
   };
   const lifecycle = createMemo(() =>
@@ -220,7 +248,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
         returnFocusTarget: initialReturnFocusTarget,
         className: "drawer drawer--floating",
         label: card().title,
-        description: lifecycle().session?.displayName ?? formatted().detail,
+        description: workboardSessionName(lifecycle().session) ?? formatted().detail,
         style:
           "--openclaw-modal-width: 620px; --openclaw-modal-backdrop-filter: none; --openclaw-modal-backdrop-color: rgba(0, 0, 0, 0.24);",
         onCancel: dismissDetails,
@@ -347,7 +375,14 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
             <div
               class="workboard-detail__body"
               ref={[
-                workboardScrollFadeRef(),
+                workboardScrollFadeRef((element) =>
+                  props.reading.update(
+                    element,
+                    props.cardRow(card().id),
+                    activeTab(),
+                    card().status,
+                  ),
+                ),
                 (element) => {
                   body = element;
                 },
@@ -377,7 +412,11 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                     <div class="workboard-detail__row">
                       <span>{t("workboard.fieldPriority")}</span>
                       {action().writable && !action().archived ? (
-                        <InlinePriority workboard={props} card={card()} disabled={action().busy} />
+                        <InlinePriority
+                          workboard={props}
+                          card={inlineCard()}
+                          disabled={action().busy}
+                        />
                       ) : (
                         <strong
                           class={[
@@ -393,7 +432,11 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                     <div class="workboard-detail__row">
                       <span>{t("workboard.fieldAgent")}</span>
                       {action().writable && !action().archived ? (
-                        <InlineAgent workboard={props} card={card()} disabled={action().busy} />
+                        <InlineAgent
+                          workboard={props}
+                          card={inlineCard()}
+                          disabled={action().busy}
+                        />
                       ) : (
                         <strong class="workboard-detail__agent">
                           <AgentAvatar
@@ -424,7 +467,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                       <span>{t("workboard.fieldLabels")}</span>
                       <InlineText
                         owner={props}
-                        card={card()}
+                        card={inlineCard()}
                         field={"labels"}
                         register={registerEditor}
                         disabled={action().busy}
@@ -623,7 +666,6 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
             </div>
           </div>
         </aside>
-        <WorkboardErrorToast owner={state()} error={visibleError()} />
       </>
     </Dialog>
   );

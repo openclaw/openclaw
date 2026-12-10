@@ -14,12 +14,12 @@ import type {
   SessionCapability,
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
+import { chatGoalResumeBusy } from "./chat-goals.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
-import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { dismissChatRunError, hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
+import { dismissChatRunError } from "./run-lifecycle.ts";
 
 registerChatSessionEnglish();
 registerChatComposerEnglish();
@@ -226,9 +226,8 @@ export class SessionParticipationTracker {
     // can still write to, so inferring a block would wrongly disable a valid
     // session. Block only on a positively observed restricted state above.
     // During an in-flight refresh, hold the last known block so a restricted
-    // session does not flicker enabled; a completed absence never blocks. The
-    // redaction case (a session hidden from a non-owner) is handled once the
-    // explicit revocation signal lands (openclaw/openclaw#112760).
+    // session does not flicker enabled; a completed absence never blocks. A
+    // session hidden from a non-owner needs an explicit revocation signal.
     return params.listLoading && this.lastBlocked.get(params.sessionKey) === true;
   }
 }
@@ -239,7 +238,7 @@ export function dismissChatError(state: { chatError?: string | null; lastError: 
 }
 
 export function chatSubmitState(
-  state: ChatState & Pick<ChatPageHost, "handleChatDraftChange" | "sessionsResult">,
+  state: ChatPageHost,
   unavailable: boolean,
   nativeChat: boolean,
   session?: GatewaySessionRow,
@@ -260,7 +259,9 @@ export function chatSubmitState(
       Boolean(
         state.chatSubmissions?.readInitial(state.sessionKey, state.client, state.currentSessionId),
       ),
-    goalResumeBusy: isChatBusy(state) || hasDirectSessionRun(state),
+    goalResumeBusy:
+      (session?.goal?.status === "active" && (!nativeChat || unavailable)) ||
+      chatGoalResumeBusy(state, session),
     ...(workspaceRemoved || routePending || (connectionPendingReason && !controlCommand)
       ? { canSend: false }
       : {}),

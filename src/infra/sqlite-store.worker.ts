@@ -215,7 +215,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         bindPostgresPool(request.postgresPool);
       }
       if (request.databaseAdmissions) {
-        installSqliteDatabaseAdmissions(request.databaseAdmissions);
+        installSqliteDatabaseAdmissions(request.databaseAdmissions, "parent");
       }
       let value: unknown;
       let closeReceipt: SqliteWorkerCloseReceipt | undefined;
@@ -335,7 +335,10 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                 }
               }
             };
-            const loading = backend[SQLITE_WORKER_PREPARE_COMMAND]?.(typedCommand.type);
+            const loading = backend[SQLITE_WORKER_PREPARE_COMMAND]?.(
+              typedCommand.type,
+              typedCommand,
+            );
             if (loading) {
               await loading;
               loadedModules = true;
@@ -697,10 +700,12 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
   // The broker sends one request at a time, including module initialization.
   port.on("message", (request: SqliteWorkerRequest) => {
     cancelWorkerIdleGc();
-    void withSqliteReaderOwner(
-      { operation: request.type, ownerKind: "worker", actorId: request.actor },
-      () => receive(request),
-    );
+    const run = () =>
+      withSqliteReaderOwner(
+        { operation: request.type, ownerKind: "worker", actorId: request.actor },
+        () => receive(request),
+      );
+    void (endpoint?.trackActiveWork ? endpoint.trackActiveWork(run) : run());
   });
 }
 

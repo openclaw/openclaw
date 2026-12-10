@@ -3,6 +3,8 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { createRuntimeImportGraph } from "../../scripts/lib/runtime-import-closure.mts";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { setupInferenceDetectionEntrypoint } from "../system-agent/setup-inference-detect-entrypoint.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
@@ -24,6 +26,7 @@ const graph = createRuntimeImportGraph(
   [
     ...completionSelectionEntries,
     ...passivePathEntries,
+    "src/agents/auth-profiles/path-resolve.ts",
     "src/gateway/call.ts",
     "src/gateway/config-get-response.ts",
     "src/gateway/method-scopes.ts",
@@ -87,6 +90,61 @@ describe("gateway startup import boundaries", () => {
     },
   );
 
+  it("reads published auth ownership without loading database preparation", () => {
+    const modules = collectStaticValueImports("src/agents/auth-profiles/path-resolve.ts");
+    for (const owner of [
+      "src/agents/auth-profiles/path-resolve.async.ts",
+      "src/agents/auth-profiles/path-resolve.native.ts",
+      "src/agents/auth-profiles/sqlite-json.ts",
+      "src/state/config-machine-state.ts",
+      "src/state/config-machine-state-async.ts",
+      "src/state/openclaw-state-worker-context.ts",
+    ]) {
+      expect(modules).not.toContain(path.normalize(owner));
+    }
+  });
+
+  it("publishes and reads the same auth owner in a cold process without database imports", async () => {
+    await withOpenClawTestState(
+      { label: "auth-owner-cold-import", applyEnv: false },
+      async (state) => {
+        const entry = new URL("../agents/auth-profiles/path-resolve.ts", import.meta.url).href;
+        const result = await runNodeScript(
+          [
+            "--import",
+            fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
+            "--input-type=module",
+            "--eval",
+            `
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+registerHooks({ resolve(specifier, context, nextResolve) {
+  const resolved = nextResolve(specifier, context);
+  if (["/path-resolve.async", "/path-resolve.native", "/sqlite-json",
+       "/config-machine-state", "/config-machine-state-async", "/openclaw-state-worker-context"]
+      .some((owner) => [".ts", ".js"].some((extension) => resolved.url.endsWith(owner + extension)))) {
+    throw new Error("Published auth ownership loaded database preparation");
+  }
+  return resolved;
+}});
+const paths = await import(${JSON.stringify(entry)});
+assert.equal(paths.getPreparedSharedAuthStoreOwnership(process.env), undefined);
+const ownership = { location: "state-db" };
+paths.noteCommittedSharedAuthStoreOwnership(ownership);
+assert.equal(paths.getPreparedSharedAuthStoreOwnership(process.env), ownership);
+assert.equal(paths.resolveSharedAuthStoreOwnership(), ownership);
+console.log("auth-owner-cold-import-ok");
+`,
+          ],
+          { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...state.envVars },
+          30_000,
+        );
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain("auth-owner-cold-import-ok");
+      },
+    );
+  });
+
   it.each(completionSelectionEntries)(
     "selects models in %s without loading completion execution",
     (entry) => {
@@ -125,11 +183,10 @@ describe("gateway startup import boundaries", () => {
           plugins: { enabled: false },
           gateway: { mode: "local" },
         });
-        const entry = new URL("../system-agent/setup-inference-detect.ts", import.meta.url).href;
+        const entry = resolveRuntimeWorkerUrl(setupInferenceDetectionEntrypoint);
         const result = await runNodeScript(
-          [
-            "--import",
-            fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
+          (workerArgv) => [
+            ...workerArgv(entry).slice(0, -1),
             "--input-type=module",
             "--eval",
             `
@@ -143,12 +200,17 @@ registerHooks({ resolve(specifier, context, nextResolve) {
   }
   return resolved;
 }});
-const { listManualSetupInferenceDetection } = await import(${JSON.stringify(entry)});
+const { listManualSetupInferenceDetection } = await import(${JSON.stringify(entry.href)});
 const result = await listManualSetupInferenceDetection("main");
 console.log(JSON.stringify({ utilityModel: result.utilityModel, setupComplete: result.setupComplete }));
 `,
           ],
-          { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...state.envVars },
+          {
+            PATH: process.env.PATH,
+            SystemRoot: process.env.SystemRoot,
+            TSX_DISABLE_CACHE: "1",
+            ...state.envVars,
+          },
           30_000,
         );
         expect(result.error).toBeUndefined();
@@ -287,10 +349,14 @@ console.log("prewarm-cold-selection-ok");`,
     }
   });
 
-  it("prepares chat.send without loading the media execution runtime", () => {
-    expect(
-      collectStaticValueImports("src/gateway/server-methods/chat-send-external-entry.ts"),
-    ).not.toContain("src/media-understanding/runtime.ts");
+  it("prepares chat.send without loading media execution or session cancellation", () => {
+    const modules = collectStaticValueImports(
+      "src/gateway/server-methods/chat-send-external-entry.ts",
+    );
+    expect(modules).not.toContain(path.normalize("src/media-understanding/runtime.ts"));
+    expect(modules).not.toContain(
+      path.normalize("src/gateway/server-methods/chat-abort-runtime.ts"),
+    );
   });
 
   it("keeps static method policy independent of session storage", () => {

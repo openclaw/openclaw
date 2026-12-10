@@ -8,6 +8,7 @@ import {
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { buildRunEntryTerminal, resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
+import { createUsageAccumulator, type UsageAccumulator } from "../usage-accumulator.js";
 import {
   markEmbeddedRunAuthProfileSuccess,
   reportEmbeddedRunSuccessfulAuthBinding,
@@ -36,8 +37,9 @@ vi.mock("./auth-profile-success.js", () => ({
 }));
 
 async function resolveTerminal(
-  overrides: Partial<EmbeddedRunAttemptResult> = {},
+  overrides: Partial<EmbeddedRunAttemptResult>,
   commentary?: string,
+  usageAccumulator?: UsageAccumulator,
 ) {
   const assistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
@@ -70,6 +72,7 @@ async function resolveTerminal(
     attempt,
     currentAttemptCompletedAssistant: attempt.currentAttemptCompletedAssistant,
     terminalState: input.terminalState,
+    ...(usageAccumulator ? { usageAccumulator } : {}),
   });
   const timeout = resolveEmbeddedRunTerminalTimeout({
     ...input,
@@ -161,6 +164,28 @@ it.each(["compaction", "tool_execution"] as const)(
     expect(reportEmbeddedRunSuccessfulAuthBinding).not.toHaveBeenCalled();
   },
 );
+
+it("reports the run tool summary in timeout metadata", async () => {
+  const attemptToolSummary = { calls: 1, tools: ["read"], failures: 0 };
+  const toolSummary = { calls: 3, tools: ["grep", "read"], failures: 1 };
+  const usageAccumulator = Object.assign(createUsageAccumulator(), { toolSummary });
+
+  const { input, result } = await resolveTerminal({}, undefined, usageAccumulator);
+
+  expect(input.prepared.attemptToolSummary).toStrictEqual(attemptToolSummary);
+  expect(result.meta.toolSummary).toStrictEqual(toolSummary);
+});
+
+it("names the run limit that fired and how to raise it", async () => {
+  const { result } = await resolveTerminal({
+    terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true },
+  });
+  // The fixture's run deadline is 1 s (terminal-resolution.test-support.ts).
+  const text = result.payloads?.find((payload) => payload.isError)?.text ?? "";
+  expect(text).toContain("reached its 1s limit");
+  expect(text).toContain("`--timeout <seconds>`");
+  expect(text).toContain("`agents.defaults.timeoutSeconds`");
+});
 
 it("keeps an external cancellation during compaction distinct from a timeout", async () => {
   const text = "Completed answer must not escape an external cancellation.";

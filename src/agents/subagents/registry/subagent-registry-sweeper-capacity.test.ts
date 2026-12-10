@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { setRuntimeConfigSnapshot } from "../../../config/config.js";
 import { createOwnedWorkerTaskPool } from "../../../infra/worker-task-pool.js";
 import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
@@ -29,6 +30,7 @@ vi.mock("../../../state/openclaw-state-read-pool.js", async (importOriginal) => 
 
 it("archives consecutive groups of 108 large retained tasks without killing its reader", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    setRuntimeConfigSnapshot({});
     const rows = new Map(
       Array.from({ length: 108 }, (_, index) => {
         const runId = `archive-${index}`;

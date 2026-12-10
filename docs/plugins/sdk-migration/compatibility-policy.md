@@ -148,7 +148,7 @@ remain available for existing third-party plugins without a contract change. Bun
 channels no longer use question reactions. New integrations should declare
 native question input through
 [`agentPrompt.questionInputMode`](/plugins/sdk-channel-plugins#what-your-plugin-owns)
-or let the agent ask in plain text. No removal date has been announced.
+or let the agent ask in plain text. Native controls use `questionGatewayRuntime.resolveOption` with `version: 2` and the verified channel, account, and sender identity in `caller`. This hosted path honors the question creator’s strict-collaboration setting and can return `denied`; keep the controls usable after denial. The existing operator-level resolver and reaction contracts are unchanged. No removal date has been announced.
 
 `openclaw/plugin-sdk/sandbox.resolveSandboxRuntimeStatus` is deprecated. Await
 `resolveSandboxRuntimeStatusAsync` for a session lookup, or use
@@ -970,7 +970,7 @@ while those migrations remain unverified; their original dates are unchanged.
 | `memory-host-compatibility-aliases`               | Current memory cache/FTS tables                                   | Supported artifacts no longer pass table overrides, and legacy table data remains preserved.                         |
 | `plugin-runtime-api-compat-aliases`               | Namespaced plugin APIs and focused runtime methods                | All enumerated flat API/runtime aliases have no readers.                                                             |
 | `plugin-provider-manifest-compat-aliases`         | Manifest-owned kind/setup metadata and model catalog registration | Providers no longer publish runtime kind or legacy catalog hooks.                                                    |
-| `agent-harness-credential-prompt-string-argument` | Options object `{ controlToolsAvailable }`                        | Deprecated and warnings start 2026-09-09; supported through 2026-11-30. Remove after that date once callers migrate. |
+| `agent-harness-credential-prompt-string-argument` | Options object `{ controlToolsAvailable }`                        | Deprecated since 2026-09-09; removal is pending after 2026-11-30 until a published-plugin sweep verifies migrations. |
 
 The deprecated GitHub Copilot token-exchange exports have been removed from
 `provider-auth`: `DEFAULT_COPILOT_API_BASE_URL`, `deriveCopilotApiBaseUrlFromToken`,

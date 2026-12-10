@@ -17,6 +17,7 @@ import {
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/index.ts";
 import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { ScopeUpgradeOwner } from "../../app/device-scope-upgrade-owner.runtime.ts";
 import { ScopeUpgradeActions, scopeUpgradeText } from "../../components/scope-upgrade-actions.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -52,6 +53,7 @@ import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createScrollPosition } from "../../lib/reactive/scroll-state.ts";
 import { uploadsEnabled } from "../../lib/uploads.ts";
 import { PROFILE_SETTINGS_TARGET_IDS } from "../config/settings-targets.ts";
+import { ChannelAccounts } from "./channel-accounts.tsx";
 import { DiscordIdentity } from "./discord-identity.tsx";
 import { ModelAccounts } from "./model-accounts.tsx";
 import { OpenClawIdIdentity } from "./openclaw-id-identity.tsx";
@@ -328,27 +330,41 @@ export function ProfilePage(route: { routeData?: string | null }) {
                 }
               >
                 <Show when={!canEditIdentity() && view().identityReady}>
-                  <SettingsRow title={t("profilePage.identity.writeRequired")} />
+                  <SettingsRow info title={t("profilePage.identity.writeRequired")} />
                 </Show>
                 <SettingsRow
+                  setting="profile.avatar"
                   title={t("profilePage.identity.avatar")}
                   description={t("profilePage.identity.avatarLimits")}
                   control={
                     <span class="identity-avatar-control">
-                      <openclaw-viewer-avatar
-                        prop:user={{
-                          id: profile().id,
-                          name: userProfileDisplayName(
-                            profile().id,
-                            profile().displayName,
-                            profile().githubIdentity?.login,
-                          ),
-                          email: profile().emails[0],
-                          avatarUrl: avatarUrl() ?? undefined,
-                          watchedSessions: [],
-                        }}
-                        variant="profile"
-                      />
+                      <Show
+                        when={view().avatarPreview}
+                        fallback={
+                          <openclaw-viewer-avatar
+                            prop:user={{
+                              id: profile().id,
+                              name: userProfileDisplayName(
+                                profile().id,
+                                profile().displayName,
+                                profile().githubIdentity?.login,
+                              ),
+                              email: profile().emails[0],
+                              avatarUrl: avatarUrl() ?? undefined,
+                              watchedSessions: [],
+                            }}
+                            variant="profile"
+                          />
+                        }
+                      >
+                        {(src) => (
+                          <img
+                            class="viewer-avatar viewer-avatar--profile"
+                            src={src()}
+                            alt={t("profilePage.identity.avatar")}
+                          />
+                        )}
+                      </Show>
                       <Show when={canEditIdentity() && canUpload()}>
                         <button
                           type="button"
@@ -388,6 +404,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
                   }
                 />
                 <SettingsRow
+                  setting="profile.displayName"
                   title={t("profilePage.identity.displayName")}
                   description={t("profilePage.identity.displayNameDescription")}
                   control={
@@ -429,6 +446,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
                 />
                 <Show when={!isOwnerProfile() && profile().emails.length > 0}>
                   <SettingsRow
+                    info
                     title={t("profilePage.identity.linkedEmails")}
                     description={t("profilePage.identity.linkedEmailsDescription")}
                     control={
@@ -444,6 +462,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
                   <DiscordIdentity />
                 </Show>
                 <SettingsRow
+                  info
                   title={t("profilePage.identity.githubAccount")}
                   description={
                     <span class="settings-row__meta">
@@ -455,6 +474,9 @@ export function ProfilePage(route: { routeData?: string | null }) {
                             : "profilePage.identity.githubUnavailable",
                         )}
                       />
+                      <Show when={!profile().githubIdentity}>
+                        <span>{t("profilePage.identity.githubSetup")}</span>
+                      </Show>
                       <Show when={profile().githubIdentity}>
                         {(identity) => (
                           <a
@@ -473,9 +495,10 @@ export function ProfilePage(route: { routeData?: string | null }) {
                 />
                 <Show when={!isOwnerProfile()}>
                   <OpenClawIdIdentity />
+                  <ChannelAccounts />
                 </Show>
                 <Show when={view().identityError}>
-                  <div class="settings-row identity-error" role="alert">
+                  <div class="settings-row identity-error" role="alert" data-settings-info>
                     <span class="settings-row__desc">{view().identityError}</span>
                   </div>
                 </Show>
@@ -595,10 +618,12 @@ export function ProfilePage(route: { routeData?: string | null }) {
             <div id="settings-profile-access">
               <SettingsSection title={t("profilePage.access.title")}>
                 <SettingsRow
+                  info
                   title={t(`profilePage.access.${accessSummary(view().connectionScopes)}`)}
                   description={t("profilePage.access.limits")}
                 />
                 <SettingsRow
+                  info
                   title={t("profilePage.access.help")}
                   description={t("profilePage.access.nextStep")}
                   stackedOnNarrow
@@ -616,12 +641,9 @@ export function ProfilePage(route: { routeData?: string | null }) {
                 <Show when={upgrade.read()}>
                   {(current) => (
                     <SettingsRow
+                      setting="profile.adminAccess"
                       title={t("profilePage.access.adminRequest")}
-                      description={
-                        current().phase === "available"
-                          ? t("profilePage.access.adminRequestHint")
-                          : scopeUpgradeText(current())
-                      }
+                      description={scopeUpgradeText(current())}
                       stackedOnNarrow
                       control={
                         <ScopeUpgradeActions
@@ -634,8 +656,13 @@ export function ProfilePage(route: { routeData?: string | null }) {
                     />
                   )}
                 </Show>
-                <SettingsDisclosure quiet title={t("profilePage.access.details")}>
+                <SettingsDisclosure
+                  setting="profile.accessDetails"
+                  quiet
+                  title={t("profilePage.access.details")}
+                >
                   <SettingsRow
+                    info
                     title={t("profilePage.access.scopes")}
                     description={t("profilePage.access.description")}
                     stacked
@@ -661,6 +688,8 @@ export function ProfilePage(route: { routeData?: string | null }) {
           <Show when={hasPresentation() && !initialIdentityPending()}>
             <SettingsGroup>
               <SettingsNavRow
+                setting="profile.usageStatistics"
+                href={pathForRoute("usage", context.basePath)}
                 title={t("profilePage.usageStatistics")}
                 description={t("profilePage.usageStatisticsDescription")}
                 onClick={() => context.navigate("usage")}

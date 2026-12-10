@@ -6,10 +6,12 @@ import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { reserveSteerCandidate, enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { admitFollowupRunLifecycle } from "../auto-reply/reply/queue/lifecycle.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
 import {
   reserveSessionControllerSource,
@@ -95,7 +97,7 @@ afterEach(async () => {
     injection.finish(false);
   }
   findSessionControllerEntry(key)?.active?.complete();
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   for (const input of ownedInputs) {
     if (input.claim) {
       releaseSessionControllerClaim(input.claim);
@@ -130,6 +132,30 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
+  it("does not pass a yielding turn's transcript writer to its queued follow-up", async () => {
+    const active = activeOperation("publishing");
+    const released = createDeferredCore();
+    ownedTranscriptWriteContext.run({ withTranscriptWrite: async (write) => write() }, () =>
+      registerReplyOperationSuccessorBarrier({
+        operation: active,
+        sessionId: active.sessionId,
+        sessionKeys: [key],
+        start: () => released.promise,
+      }),
+    );
+    const queued = source("Continue after publication");
+    const dispatched = vi.fn();
+    enqueueFollowupRun(key, queued, { mode: "followup", debounceMs: 0 }, "none", async () => {
+      dispatched(ownedTranscriptWriteContext.getStore());
+    });
+    ownedInputs.push(queued.controllerInput!);
+    active.complete();
+    expect(dispatched).not.toHaveBeenCalled();
+    released.resolve(undefined);
+    await queued.controllerInput!.settlement.promise;
+    expect(dispatched).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
   it("keeps participating inputs separate from owner collect batches and steering", async () => {
     const active = activeOperation("participation-predecessor");
     const runs = [
@@ -370,10 +396,10 @@ describe("controller mailbox scheduling", () => {
     expect(input.protocolRunId).toBe(" id ");
     expect(getExistingSessionControllerMailbox(key)?.entries).toEqual([input]);
     const release = holdSessionControllerSourceWithdrawal(input);
-    expect(abortSessionControllerInput(input)).toBe(false);
+    expect(abortSessionControllerInput(input, undefined)).toBe(false);
     release();
     release();
-    expect(abortSessionControllerInput(input)).toBe(true);
+    expect(abortSessionControllerInput(input, undefined)).toBe(true);
     expect(cancel).toHaveBeenCalledOnce();
     expect(findSessionControllerEntry(key)).toBeUndefined();
   });
@@ -439,7 +465,7 @@ it("clearFollowupQueue retains delayed native injection and source adoption unti
   assert(input, "Missing source input");
   const injection = input.injection;
   const adoption = admitFollowupRunLifecycle(run);
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   expect(input.mailbox.entries).toContain(input);
   expect(input.injection).toBe(injection);
   expect(settled).not.toHaveBeenCalled();

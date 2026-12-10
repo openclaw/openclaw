@@ -224,7 +224,17 @@ suite.define(() => {
       controlUiE2eBuiltModuleRequest("ui/src/lib/sessions/session-mutation-operations.runtime.ts"),
     );
     const sessionKey = "agent:main:offline-actions";
-    const gateway = await installMockGateway(page, { sessionKey });
+    const gateway = await installMockGateway(page, {
+      sessionKey,
+      sessions: [
+        {
+          key: sessionKey,
+          kind: "direct",
+          label: "Offline review",
+          worktree: { id: "review", repoRoot: "/workspace/review", branch: "offline-review" },
+        },
+      ],
+    });
 
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"), {
       waitUntil: "commit",
@@ -246,6 +256,8 @@ suite.define(() => {
     }
     const sideHeader = page.locator('[data-region-header="side"]');
     await sideHeader.waitFor();
+    const details = header.getByRole("button", { name: "Details", exact: true });
+    await details.waitFor();
     await gateway.setOnline(false);
 
     await expectReconnecting(page);
@@ -267,9 +279,7 @@ suite.define(() => {
     expect(await deleteSession.isEnabled()).toBe(true);
     await actions.click();
     await deleteSession.waitFor({ state: "hidden" });
-    expect(await header.getByRole("button", { name: "Details", exact: true }).isEnabled()).toBe(
-      true,
-    );
+    expect(await details.isEnabled()).toBe(true);
     const position = sideHeader.getByRole("button", { name: "Panel position", exact: true });
     expect(await position.isEnabled()).toBe(true);
     await position.click();

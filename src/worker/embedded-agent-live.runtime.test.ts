@@ -5,6 +5,7 @@ import {
   type WorkerLiveEvent,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import {
   jsonTool,
   resultDetails,
@@ -14,6 +15,7 @@ import { recordModelFallbackStop } from "../agents/failover-error.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import { fakeTool } from "../agents/test-helpers/fake-tool.js";
 import { readAgentAssistantSource } from "../infra/agent-events.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { testing as sessionTesting } from "../sessions/session-controller.test-support.js";
@@ -58,6 +60,26 @@ function liveFixture(preview = true) {
 
 describe("createWorkerLiveRuntime", () => {
   afterEach(() => vi.useRealTimers());
+
+  it("forwards native tool attempts without sending the worker session", async () => {
+    const { emitted, runtime } = liveFixture();
+    const nativeTool = wrapToolWithBeforeToolCallHook(fakeTool("read", "Read"), {
+      runId: "worker-turn",
+      sessionId: "untrusted-worker-session",
+      reportToolAttempt: runtime.reportToolAttempt,
+    });
+    await nativeTool.execute("call-1", {});
+    const attemptId = emitted.find((event) => event.kind === "exec_audit")?.payload.attemptId;
+    expect(attemptId).toEqual(expect.any(String));
+    const identity = { name: "read", toolCallId: "call-1", attemptId };
+    expect(emitted).toEqual([
+      { kind: "exec_audit", payload: { ...identity, phase: "attempt_started" } },
+      {
+        kind: "exec_audit",
+        payload: { ...identity, phase: "attempt_completed", outcome: "succeeded" },
+      },
+    ]);
+  });
 
   it("publishes a Code Mode guest's pending host call with its own tool name and ID", async () => {
     const operation = createReplyOperation({
@@ -116,6 +138,7 @@ describe("createWorkerLiveRuntime", () => {
             name: "host_wait",
             args: null,
             toolCallId: expect.stringMatching(/^tool_call:guest-call:[^:]+:host_wait:1$/),
+            parentToolCallId: "guest-call",
           },
         },
       ]);
@@ -134,6 +157,27 @@ describe("createWorkerLiveRuntime", () => {
       sessionTesting.resetSessionControllerForTest();
       await resetCodeModeTestState();
     }
+  });
+
+  it("runs a catalog tool when its parent call ID does not fit in the start frame", async () => {
+    const { emitted, runtime } = liveFixture();
+    const result = await runtime.executeTool({
+      tool: jsonTool("host_wait", { waited: true }),
+      toolId: "openclaw:core:host_wait",
+      toolName: "host_wait",
+      source: "openclaw",
+      toolCallId: "tool_call:parent:host_wait:1",
+      parentToolCallId: "p".repeat(32 * 1024),
+      input: {},
+      acceptResultBeforeProjection: async (accepted) => accepted,
+    });
+    expect(resultDetails(result)).toEqual({ waited: true });
+    const identity = { name: "host_wait", toolCallId: "tool_call:parent:host_wait:1" };
+    expect(emitted).toEqual([
+      { kind: "tool", payload: { ...identity, phase: "start", args: null } },
+      { kind: "tool", payload: { ...identity, phase: "result", isError: false, result: null } },
+    ]);
+    expect(emitted.every((event) => Value.Check(WorkerLiveEventSchema, event))).toBe(true);
   });
 
   it.each(["text", "thinking"] as const)(

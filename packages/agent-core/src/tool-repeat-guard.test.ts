@@ -1,7 +1,7 @@
 // Agent Core tests cover the arguments-only tool repeat guard.
 import { describe, expect, it } from "vitest";
 import { captureAgent, makeCall, makeTool } from "./agent-loop.test-support.js";
-import { setInternalToolRepeatPolicy } from "./internal-hooks.js";
+import { setInternalToolRepeatPolicy, setInternalToolTurnCompletion } from "./internal-hooks.js";
 import {
   TOOL_REPEAT_LIMIT_CODE,
   TOOL_REPEAT_NOTE_AT,
@@ -58,6 +58,46 @@ describe("observeToolRepeat", () => {
     expect(verdicts.at(-1)).toMatchObject({ kind: "note", toolName: "ghost", count: 3 });
   });
 
+  it("applies a dispatcher's declaration for the target its call names, in every call form", () => {
+    const dispatcher: AgentTool = {
+      ...makeTool("dispatch"),
+      repeatable: {
+        dispatch: {
+          targets: { "core:wait": true, "core:jobs": { actions: ["status"] } },
+          aliases: { wait: "core:wait", jobs: "core:jobs" },
+        },
+      },
+    };
+    const verdictAt = (args: Record<string, unknown>) => {
+      const state = createToolRepeatState();
+      return Array.from({ length: TOOL_REPEAT_NOTE_AT }, () =>
+        observeToolRepeat(state, call("dispatch", args), dispatcher),
+      ).at(-1);
+    };
+    // Every form the dispatcher executes: id or alias, args/input/dotted/flattened, wrapped.
+    for (const args of [
+      { id: "core:wait", args: { ids: ["a"] } },
+      { id: "wait", args: { ids: ["a"] } },
+      { toolId: "jobs", input: { action: "status" } },
+      { name: "jobs", "args.action": "status" },
+      { id: "jobs", action: "status" },
+      { args: { id: "jobs", action: "status" } },
+    ]) {
+      expect(verdictAt(args), JSON.stringify(args)).toBeUndefined();
+    }
+    for (const args of [
+      { id: "jobs", args: { action: "cancel" } },
+      { id: "jobs", action: "cancel" },
+      { id: "read", args: {} },
+      { id: "toString", args: {} },
+      { args: {} },
+      // Selectors that disagree: the dispatcher refuses the call, so it still counts.
+      { id: "jobs", name: "read", action: "status" },
+    ]) {
+      expect(verdictAt(args), JSON.stringify(args)).toMatchObject({ kind: "note" });
+    }
+  });
+
   it("skips tools that declare themselves repeatable and resets the streak", () => {
     const state = createToolRepeatState();
     const read = makeTool("read");
@@ -112,8 +152,15 @@ describe("agent loop repeat guard", () => {
       ...turns(TOOL_REPEAT_STOP_AT, (index) => makeCall("read", `read-${index}`)),
       answer,
     ]);
+    const terminalIds: string[] = [];
+    setInternalToolTurnCompletion(agent, ({ terminalToolCallIds }) => {
+      terminalIds.push(...terminalToolCallIds);
+      return false;
+    });
 
     await agent.prompt("start");
+
+    expect(terminalIds).toEqual([`read-${TOOL_REPEAT_STOP_AT - 1}`]);
 
     expect(executed).toHaveLength(TOOL_REPEAT_STOP_AT - 1);
     expect(requests).toHaveLength(TOOL_REPEAT_STOP_AT);
@@ -134,6 +181,30 @@ describe("agent loop repeat guard", () => {
         },
       ],
     });
+  });
+
+  it("keeps an independent result when the same batch reaches the repeat limit", async () => {
+    const executed: string[] = [];
+    const { agent, requests } = captureAgent(
+      [makeTool("check", executed), makeTool("read", executed)],
+      {},
+      [
+        ...turns(TOOL_REPEAT_STOP_AT - 1, (index) => makeCall("check", `check-${index}`)),
+        [makeCall("check", "capped"), makeCall("read", "fresh"), makeCall("check", "duplicate")],
+        answer,
+      ],
+    );
+
+    await agent.prompt("start");
+
+    expect(executed.filter((name) => name === "check")).toHaveLength(TOOL_REPEAT_STOP_AT - 1);
+    expect(executed.filter((name) => name === "read")).toEqual(["read"]);
+    expect(requests.at(-1)?.slice(-3)).toMatchObject([
+      { toolCallId: "capped", isError: true, details: { deniedReason: TOOL_REPEAT_LIMIT_CODE } },
+      { toolCallId: "fresh", isError: false, content: [{ text: "read result" }] },
+      { toolCallId: "duplicate", isError: true, details: { deniedReason: TOOL_REPEAT_LIMIT_CODE } },
+    ]);
+    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
   });
 
   it("keeps a repeatable tool out of the count", async () => {

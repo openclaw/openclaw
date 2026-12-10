@@ -47,6 +47,7 @@ async function startGatewayServerWithSdkHost(
   const gatewayKernel = await createGatewayKernel(port, opts, {
     deferEarlyRuntime: true,
     deferRequestRuntime: true,
+    waitForPostReadyWork: () => postReadyWorkBarrier,
     sdkResourceHost,
   });
   // A Gateway restart must refresh restored skill catalogs, even in the same process.
@@ -62,7 +63,9 @@ async function startGatewayServerWithSdkHost(
   const { closeOnStartupFailure, prepareClose, terminalSessions, shutdownRuntime } = gatewayKernel;
   try {
     if (!opts.updateCanary) {
-      await captureGatewayInstallationTrial();
+      await captureGatewayInstallationTrial(
+        gatewayKernel.createHttpTransportOptions().getReadiness,
+      );
     }
     const transport = await createGatewayHttpTransport({
       ...gatewayKernel.createHttpTransportOptions(),

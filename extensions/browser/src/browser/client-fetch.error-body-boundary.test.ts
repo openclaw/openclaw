@@ -73,7 +73,7 @@ describe("fetchHttpJson error body boundary", () => {
     server = http.createServer((req, res) => {
       if (req.url === "/rate-limit") {
         req.socket.once("close", () => streams.large.resolve());
-        res.writeHead(429, { "Content-Type": "application/json" });
+        res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "17" });
         res.write('{"error":"rate-limited"');
         return;
       }
@@ -113,9 +113,11 @@ describe("fetchHttpJson error body boundary", () => {
   });
 
   it("rejects 429 and closes the hanging loopback socket", async ({ signal }) => {
-    await expect(fetchBrowserJson(`${baseUrl}/rate-limit`, { signal })).rejects.toThrow(
-      /rate[ -]?limit/i,
-    );
+    await expect(fetchBrowserJson(`${baseUrl}/rate-limit`, { signal })).rejects.toMatchObject({
+      status: 429,
+      message:
+        "Browser service rate limit reached. Wait at least 17 seconds before another browser request.",
+    });
     await streams.large.promise;
   });
 

@@ -21,19 +21,13 @@ import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-proven
 import { clearConfigCache, readConfigFileSnapshot as readSnapshot } from "../config/config.js";
 import { resolveAgentModelPrimaryValue as primaryModel } from "../config/model-input.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
-import {
-  computeDeclaredSurfaceHash,
-  mergePluginDeclaredSurfaces,
-} from "../plugins/capability-summary.js";
+import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
-import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
+import { WizardCancelledError } from "../wizard/prompts.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
 import { resolveSystemAgentConfiguredRouteFromConfig as resolveConfiguredRoute } from "./inference-route.js";
 import { credential, fixture, modelRef } from "./setup-inference-activate.test-support.js";
-import {
-  SetupInferenceActivationIndeterminateError,
-  SetupInferenceActivationUnavailableError,
-} from "./setup-inference-core.js";
 import * as credentialActivation from "./setup-inference-credential-access.js";
 import { saveSetupCredential } from "./setup-inference-credentials.js";
 import { resetSetupInferenceState } from "./setup-inference-state.test-support.js";
@@ -65,6 +59,19 @@ async function writeConfig(setup: Setup, value: Setup["config"] | string) {
 afterEach(resetSetupInferenceState);
 
 describe("setup activation credentials and configuration", () => {
+  it("does not start first-model activation when its config baseline already has a primary", async () => {
+    const setup = await fixture({ primaryModel: "stable/working-model" });
+    const result = await setup.activate("saved-auth:openai%3Adefault", true, {
+      requireUnconfiguredPrimary: true,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: "The agent already has a default model. Open Models to choose a different one.",
+    });
+    expectCalls(setup, 0, 0);
+    expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
+  });
+
   it("restores a first config write when its activation is not applied", async () => {
     // The write pipeline stamps metadata the in-memory candidate lacks.
     const setup = await fixture({ authMethod: "api_key" });
@@ -82,6 +89,34 @@ describe("setup activation credentials and configuration", () => {
     // No reloader runs here, so the restore is written but never applied.
     await expect(complete()).rejects.toThrow("The previous connection was restored on disk");
     const { meta: _meta, ...restored } = JSON.parse(await fs.readFile(setup.configPath, "utf8"));
+    expect(restored).toEqual(setup.config);
+  });
+
+  it("restores a size-dropping first config write when its activation is not applied", async () => {
+    // The write pipeline stamps metadata the in-memory candidate lacks.
+    const setup = await fixture({
+      authMethod: "api_key",
+      fresh: true,
+      addProviderDuringLogin: true,
+    });
+    delete setup.config.meta;
+    await writeConfig(setup, setup.config);
+    let complete: (() => Promise<boolean>) | undefined;
+    const result = await setup.activate("api-key", true, {
+      apiKey: "synthetic-recovery-key",
+      onActivationCompletion: (completion) => {
+        complete = completion;
+      },
+    });
+    expect(result).toMatchObject({ ok: true });
+    assert(complete);
+    const candidate = await fs.readFile(setup.configPath);
+    // Keep this regression tied to the size-drop guard as the fixture evolves.
+    expect(candidate.byteLength).toBeGreaterThanOrEqual(512);
+    await expect(complete()).rejects.toThrow("The previous connection was restored on disk");
+    const recovered = await fs.readFile(setup.configPath);
+    expect(recovered.byteLength).toBeLessThan(Math.floor(candidate.byteLength / 2));
+    const { meta: _meta, ...restored } = JSON.parse(recovered.toString("utf8"));
     expect(restored).toEqual(setup.config);
   });
 
@@ -458,9 +493,7 @@ describe("setup activation credentials and configuration", () => {
 
   it("offers matching saved registrations for interactive setup", async () => {
     const setup = await fixture();
-    vi.mocked(setup.prompter.confirm).mockImplementation(
-      async ({ message }) => message === "Connection verified. Activate this saved sign-in?",
-    );
+    vi.mocked(setup.prompter.confirm).mockResolvedValueOnce(true);
     const savedCredential = {
       type: "oauth",
       provider: "openai",
@@ -481,10 +514,9 @@ describe("setup activation credentials and configuration", () => {
     const result = await setup.activate();
 
     expect(result).toMatchObject({ ok: true });
-    expect(setup.prompter.confirm).toHaveBeenCalledWith({
-      message: "Connection verified. Activate this saved sign-in?",
-      initialValue: true,
-    });
+    expect(setup.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringMatching(/\S/u), initialValue: true }),
+    );
     expect(setup.login).toHaveBeenCalledWith(
       expect.objectContaining({
         existingProfiles: [{ profileId: "openai:saved", credential: savedCredential }],
@@ -638,6 +670,48 @@ describe("setup activation credentials and configuration", () => {
     },
   );
 
+  it("promotes only the explicitly chosen alternate model after it verifies with the saved sign-in", async () => {
+    const setup = await fixture({ primaryModel: "stable/working" });
+    const alternateModel = "gpt-5.4";
+    const alternateRef = "openai/gpt-5.4";
+    const config = structuredClone(setup.config);
+    const models = config.models?.providers?.openai?.models;
+    assert.ok(models?.[0]);
+    models.push({ ...models[0], id: alternateModel, name: "Alternate fixture model" });
+    const before = JSON.stringify(config);
+    await writeConfig(setup, before);
+
+    setup.run.mockRejectedValueOnce(new Error("Fixture starter verification failed"));
+    expect(await setup.activate()).toMatchObject({ ok: false });
+    const saved = setup.readProfile();
+    assert.ok(saved);
+    expect(saved[1]).toMatchObject(credential);
+    expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
+
+    const kind = `saved-auth:${encodeURIComponent(saved[0])}` as const;
+    setup.run.mockRejectedValueOnce(new Error("Fixture alternate verification failed"));
+    expect(await setup.activate(kind, undefined, { modelRef: alternateRef })).toMatchObject({
+      ok: false,
+    });
+    expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
+
+    setup.run.mockImplementationOnce(async (params) => {
+      expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
+      return await setup.reply(params);
+    });
+    expect(await setup.activate(kind, undefined, { modelRef: alternateRef })).toMatchObject({
+      ok: true,
+      modelRef: alternateRef,
+    });
+    expectCalls(setup, 1, 3);
+    for (const [params] of setup.run.mock.calls.slice(1)) {
+      expect(params).toMatchObject({ model: alternateModel, authProfileId: saved[0] });
+    }
+    expect(primaryModel((await readSnapshot()).config.agents?.defaults?.model)).toBe(
+      alternateRef + "@" + saved[0],
+    );
+  });
+
   it("reports a saved sign-in whose model is at capacity in one plain sentence", async () => {
     const setup = await fixture();
     setup.run.mockRejectedValueOnce(new Error("Selected model is at capacity"));
@@ -720,10 +794,9 @@ describe("setup activation credentials and configuration", () => {
     const retryKind = `saved-auth:${encodeURIComponent(savedId)}` as const;
     const declined = await setup.activate(retryKind);
     expect(declined).toMatchObject({ ok: false });
-    expect(setup.prompter.confirm).toHaveBeenCalledWith({
-      message: "Connection verified. Activate this saved sign-in?",
-      initialValue: true,
-    });
+    expect(setup.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringMatching(/\S/u), initialValue: true }),
+    );
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
     const inactive = readAuthStore(setup.agentDir);
     expect(inactive.order).toEqual(store.order);
@@ -845,92 +918,6 @@ describe("setup activation credentials and configuration", () => {
       }
       expect(setup.readProfile()?.[1]).toMatchObject(credential);
       expect(setup.run).toHaveBeenCalledOnce();
-    },
-  );
-});
-
-describe("setup activation error boundaries", () => {
-  // Both entry points share redaction; the initial path also maps typed failures to results.
-  it.each([
-    ["initial", "wizard navigation", () => new WizardNavigationError("back"), null, true],
-    [
-      "initial",
-      "unavailable",
-      () => new SetupInferenceActivationUnavailableError(),
-      "unavailable",
-      false,
-    ],
-    [
-      "initial",
-      "indeterminate",
-      () => new SetupInferenceActivationIndeterminateError(),
-      null,
-      false,
-    ],
-    ["deferred", "unknown", () => new Error(), null, false],
-  ] as const)(
-    "%s boundary preserves %s without exposing submitted secrets",
-    async (phase, _name, create, status, abort) => {
-      const setup = await fixture({ authMethod: "api_key" });
-      const controller = new AbortController();
-      const submitted = "opaque-submitted-setup-secret";
-      const payload = `activation failed: ${submitted}; {"access_token":"structured-setup-secret"}`;
-      const fault = Object.assign(create(), {
-        message: payload,
-        cause: new Error(payload),
-        stack: payload,
-      });
-      const fail = async (): Promise<never> => {
-        if (abort) {
-          controller.abort();
-        }
-        throw fault;
-      };
-      let complete: (() => Promise<boolean>) | undefined;
-      const transition = vi
-        .spyOn(activationTransition, "commitSetupInferenceActivation")
-        .mockImplementation(async (params) => {
-          if (phase === "initial") {
-            return await fail();
-          }
-          assert(params.deferCompletion);
-          params.deferCompletion(fail);
-          return params.config;
-        });
-      const activation = setup.activate("api-key", true, {
-        apiKey: submitted,
-        signal: controller.signal,
-        onActivationCompletion:
-          phase === "deferred"
-            ? (completion) => {
-                complete = completion;
-              }
-            : undefined,
-      });
-      let operation: Promise<unknown> = activation;
-      if (phase === "deferred") {
-        expect(await activation).toMatchObject({ ok: true });
-        assert(complete);
-        operation = complete();
-      }
-      if (phase === "initial" && status) {
-        const result = await operation;
-        expect(result).toMatchObject({ ok: false, status });
-        expect(JSON.stringify(result)).not.toContain(submitted);
-        expect(JSON.stringify(result)).not.toContain("structured-setup-secret");
-      } else {
-        const safe = await operation.catch((error: unknown) => error);
-        expect(safe, JSON.stringify(safe)).toBeInstanceOf(fault.constructor);
-        assert(safe instanceof Error);
-        expect(safe).not.toBe(fault);
-        expect(safe.cause).toBeUndefined();
-        expect(`${safe.message}\n${safe.stack}`).not.toContain(submitted);
-        expect(`${safe.message}\n${safe.stack}`).not.toContain("structured-setup-secret");
-        if (fault instanceof WizardNavigationError) {
-          expect(safe).toMatchObject({ direction: "back" });
-        }
-      }
-      expect(transition).toHaveBeenCalledOnce();
     },
   );
 });

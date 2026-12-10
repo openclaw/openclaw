@@ -151,8 +151,9 @@ export function snapshotNodeWorkerEnv(
   const workerCacheDisabled = source.NODE_DISABLE_COMPILE_CACHE !== undefined && !hostCacheFenced;
   if (!workerCacheDisabled) {
     const requestedCache = hostCacheFenced ? undefined : source.NODE_COMPILE_CACHE?.trim();
-    snapshot.NODE_COMPILE_CACHE =
-      requestedCache || path.join(resolvePreferredOpenClawTmpDir(), "node-worker-compile-cache");
+    snapshot.NODE_COMPILE_CACHE = requestedCache
+      ? path.resolve(requestedCache)
+      : path.join(resolvePreferredOpenClawTmpDir(), "node-worker-compile-cache");
   } else {
     snapshot.NODE_DISABLE_COMPILE_CACHE = "1";
   }

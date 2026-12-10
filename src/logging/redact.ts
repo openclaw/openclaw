@@ -24,6 +24,7 @@ import {
 import { LINEAR_MATCHER_SOURCES } from "./redact-linear-matchers.js";
 import {
   maskToken,
+  maskSecretFieldValue,
   maskSecretValue,
   splitSecretValueForMask,
   splitFormAwareCredentialValue,
@@ -482,14 +483,6 @@ function isShellReferenceToKey(key: string, value: string): boolean {
   }
   const braced = value.match(/^\$\{([A-Z_][A-Z0-9_]*)(?::[-=?+])?\}$/);
   return braced?.[1] === key;
-}
-
-function maskSecretFieldValue(key: string, value: string): string {
-  const expansion = value.match(/^\$\{([A-Z_][A-Z0-9_]*):[-=?+][^{}]+\}(?![\s\S])/);
-  if (expansion && expansion[1] === key) {
-    return `${value.slice(0, value.indexOf(":") + 2)}***}`;
-  }
-  return "***";
 }
 
 function shouldPreserveShellReferenceMatch(match: string, token: string): boolean {
@@ -1183,4 +1176,3 @@ export function redactSensitiveLines(
     .split("\n")
     .filter((_, index) => selectedLines === undefined || selectedLines[index]);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 import UIKit
@@ -157,42 +158,45 @@ struct GatewayProblemDetailsSheet: View {
                     .padding(.vertical, 4)
                 }
 
-                if let requestId = self.problem.requestId {
-                    Section {
-                        Text(verbatim: requestId)
-                            .font(OpenClawType.mono)
-                            .textSelection(.enabled)
-                        Button {
-                            UIPasteboard.general.string = requestId
-                            self.copyFeedback = "Copied request ID"
-                        } label: {
-                            Text("Copy request ID")
+                if self.problem.requestId != nil || self.problem.actionCommand != nil {
+                    Group {
+                        if let requestId = self.problem.requestId {
+                            Section {
+                                Text(verbatim: requestId)
+                                    .textSelection(.enabled)
+                                Button {
+                                    UIPasteboard.general.string = requestId
+                                    self.copyFeedback = "Copied request ID"
+                                } label: {
+                                    Text("Copy request ID")
+                                        .font(OpenClawType.subheadSemiBold)
+                                }
                                 .font(OpenClawType.subheadSemiBold)
+                            } header: {
+                                Text("Request")
+                                    .font(OpenClawType.captionSemiBold)
+                            }
                         }
-                        .font(OpenClawType.subheadSemiBold)
-                    } header: {
-                        Text("Request")
-                            .font(OpenClawType.captionSemiBold)
-                    }
-                }
 
-                if let actionCommand = self.problem.actionCommand {
-                    Section {
-                        Text(verbatim: actionCommand)
-                            .font(OpenClawType.mono)
-                            .textSelection(.enabled)
-                        Button {
-                            UIPasteboard.general.string = actionCommand
-                            self.copyFeedback = "Copied command"
-                        } label: {
-                            Text("Copy command")
+                        if let actionCommand = self.problem.actionCommand {
+                            Section {
+                                Text(verbatim: actionCommand)
+                                    .textSelection(.enabled)
+                                Button {
+                                    UIPasteboard.general.string = actionCommand
+                                    self.copyFeedback = "Copied command"
+                                } label: {
+                                    Text("Copy command")
+                                        .font(OpenClawType.subheadSemiBold)
+                                }
                                 .font(OpenClawType.subheadSemiBold)
+                            } header: {
+                                Text("Gateway command")
+                                    .font(OpenClawType.captionSemiBold)
+                            }
                         }
-                        .font(OpenClawType.subheadSemiBold)
-                    } header: {
-                        Text("Gateway command")
-                            .font(OpenClawType.captionSemiBold)
                     }
+                    .font(OpenClawType.mono)
                 }
 
                 if let docsURL = self.problem.docsURL {
@@ -232,6 +236,7 @@ struct GatewayProblemDetailsSheet: View {
                     }
                 }
             }
+            .openClawSheetHeaderEdge()
             .navigationTitle("Connection problem")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -245,10 +250,17 @@ struct GatewayProblemDetailsSheet: View {
                             self.dismiss()
                             onPrimaryAction()
                         } label: {
-                            Text(verbatim: primaryActionTitle)
-                                .font(OpenClawType.subheadSemiBold)
+                            if GatewayProblemPrimaryAction.route(for: self.problem) == .openSettings {
+                                RootSidebarIcon(systemName: "gearshape")
+                                    .imageScale(.medium)
+                                    .foregroundStyle(OpenClawSidebarPalette.text)
+                            } else {
+                                Text(verbatim: primaryActionTitle)
+                                    .font(OpenClawType.subheadSemiBold)
+                            }
                         }
                         .font(OpenClawType.subheadSemiBold)
+                        .accessibilityLabel(Text(verbatim: primaryActionTitle))
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {

@@ -195,6 +195,11 @@ FROM build AS runtime-build-output
 ARG OPENCLAW_BUNDLED_PLUGIN_DIR
 RUN rm -rf node_modules ui/node_modules && \
     find packages "${OPENCLAW_BUNDLED_PLUGIN_DIR}" -name node_modules -prune -exec rm -rf {} +
+# Private QA scenarios execute plugin test sources; normal runtime images do not.
+# Prune only this runtime overlay so the build stage remains usable for tests.
+RUN if ! grep -qx 'qa-lab' /tmp/openclaw-selected-plugin-dirs; then \
+      find "${OPENCLAW_BUNDLED_PLUGIN_DIR}" -type f -name '*.test.ts' -delete; \
+    fi
 
 # Inherit production dependencies instead of copying their full tree again.
 # The build overlay also carries the stamped release package.json.
@@ -467,7 +472,7 @@ RUN ln -sf /app/openclaw.mjs /usr/local/bin/openclaw \
 # node ownership from the image instead of starting as root-owned directories.
 # NOTE: /home/node/.config must be created with node ownership first so that
 # the leaf /home/node/.config/openclaw inherits the correct parent permissions.
-# Without this, install -d leaves /home/node/.config as root:root (issue #85968).
+# Without this, install -d leaves /home/node/.config as root:root.
 RUN chmod 0755 /home/node
 RUN install -d -m 0755 -o node -g node /home/node/.config && \
     install -d -m 0700 -o node -g node \

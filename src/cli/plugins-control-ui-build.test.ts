@@ -111,11 +111,22 @@ describe("native plugin browser builds", () => {
       const manifestPath = path.join(project.rootDir, "openclaw.plugin.json");
       const settingsViews =
         authoredUi === "channel-settings"
-          ? [{ section: "channels", panel: "detail", channelId: "custom" }]
+          ? [
+              {
+                section: "channels",
+                panel: "detail",
+                channelId: "custom",
+                settings: { "channels.custom.token": { label: "Token" } },
+              },
+            ]
           : authoredUi === "settings-only"
             ? [
-                { section: "memory", panel: "overview" },
-                { section: "memory", panel: "memories" },
+                {
+                  section: "memory",
+                  panel: "overview",
+                  settings: { "plugin.fixture.status.*": { label: "Status" } },
+                },
+                { section: "memory", panel: "memories", settings: {} },
               ]
             : undefined;
       const authored = {
@@ -128,6 +139,7 @@ describe("native plugin browser builds", () => {
               controlUi: {
                 entry: "dist/control-ui/authored/index.js",
                 panelIcon: "assets/panel.svg",
+                navigationIcon: "assets/nav.svg",
                 ...(settingsViews
                   ? {
                       activation: "settings-only",
@@ -156,6 +168,7 @@ describe("native plugin browser builds", () => {
       expect(generated.controlUi.activation).toBe(settingsViews ? "settings-only" : undefined);
       expect(generated.controlUi.settingsViews).toEqual(settingsViews);
       expect(generated.controlUi.panelIcon).toBe(authoredUi ? "assets/panel.svg" : undefined);
+      expect(generated.controlUi.navigationIcon).toBe(authoredUi ? "assets/nav.svg" : undefined);
       expect(await buildPluginControlUi({ ...project, check: true })).toEqual(generated.controlUi);
       generated.id = "previous-name";
       generated.configSchema = { type: "object", properties: {} };

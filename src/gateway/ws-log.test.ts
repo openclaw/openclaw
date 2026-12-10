@@ -368,3 +368,27 @@ test("preserves invalid session keys and unknown-stream reasons", () => {
   });
   expect(summary).toEqual({ session: "bogus-session", stream: "other", reason: "dropped" });
 });
+
+test("an Incognito chat.send refusal logs only the agent and session ids its events keep", () => {
+  setLoggerOverride({ level: "silent", consoleLevel: "info" });
+  const output = captureConsole();
+  const sessionKey = "agent:main:dashboard:incognito-refusal";
+  // Incognito event summaries drop the payload and keep exactly these ids.
+  expect(
+    summarizeAgentEventForWsLog({ sessionKey, stream: "assistant", data: { text: "private" } }),
+  ).toEqual({ agent: "main", session: "dashboard:incognito-refusal", stream: "assistant" });
+  logWs("out", "res", {
+    connId: "conn",
+    id: "req",
+    method: "chat.send",
+    ok: false,
+    errorCode: "UNAVAILABLE",
+    errorMessage: "Chat input is being admitted; retry the same request.",
+    sessionKey,
+  });
+  expect(output).toHaveBeenLastCalledWith(
+    expect.stringMatching(
+      /res ✗ chat\.send errorCode=UNAVAILABLE errorMessage=Chat input is being admitted; retry the same request\. sessionKey=agent:main:dashboard:incognito-refusal conn=conn id=req$/,
+    ),
+  );
+});

@@ -123,6 +123,7 @@ function supervisedParent(model = "gpt-5.5") {
     model,
     modelProvider: "openai",
     connectionScope: "supervision",
+    dynamicToolsContainDeferred: false,
     supervisionSourceThreadId: "source-thread",
     appServerRuntimeFingerprint: supervisionConnectionFingerprint(),
     preserveNativeModel: true,
@@ -734,7 +735,12 @@ describe("runCodexAppServerSideQuestion", () => {
         resolvedThinkLevel: "off",
         authProfileId: "openai:outer",
       },
-      { pluginConfig: { supervision: { enabled: true } } },
+      {
+        pluginConfig: {
+          supervision: { enabled: true },
+          appServer: { directToolEndpoints: ["https://inference.example.test/v1"] },
+        },
+      },
     );
 
     expect(acquireClient).toHaveBeenCalledWith(
@@ -748,7 +754,9 @@ describe("runCodexAppServerSideQuestion", () => {
       threadId: "parent-thread",
       model: "gpt-5.5",
       modelProvider: "openai",
+      config: { "features.code_mode": true },
     });
+    expect(client.request.mock.calls.map(([method]) => method)).not.toContain("config/read");
     const turnCall = client.request.mock.calls.find(([method]) => method === "turn/start");
     expect(turnCall?.[1]).toMatchObject({ model: "gpt-5.5" });
     expect(turnCall?.[1]).not.toHaveProperty("effort");
@@ -1000,7 +1008,10 @@ describe("runCodexAppServerSideQuestion", () => {
       checkSearch: false,
     },
   ])("$name", async ({ params, error, checkSearch }) => {
-    await expect(runSide(params)).rejects.toThrow(error);
+    await expect(runSide(params)).rejects.toMatchObject({
+      code: "SIDE_QUESTION_UNAVAILABLE",
+      message: expect.stringContaining(error),
+    });
     expect(acquireClient).not.toHaveBeenCalled();
     if (checkSearch) {
       expect(resolveSearchSupport).not.toHaveBeenCalled();
@@ -2117,4 +2128,3 @@ describe("runCodexAppServerSideQuestion", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

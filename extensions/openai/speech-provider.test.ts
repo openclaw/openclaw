@@ -77,6 +77,80 @@ describe("buildOpenAISpeechProvider", () => {
     vi.restoreAllMocks();
   });
 
+  it.each(["cancel", "release"] as const)(
+    "delivers the default encoded audio before EOF and closes the response after %s",
+    async (stop) => {
+      vi.stubEnv("OPENAI_TTS_BASE_URL", "");
+      const cancel = vi.fn();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          expect(parseRequestBody(init).response_format).toBe("mp3");
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new Uint8Array([1, 2]));
+              },
+              cancel,
+            }),
+            { headers: { "content-type": "audio/mpeg" } },
+          );
+        }),
+      );
+      const result = await provider.streamSynthesize!(speechRequest());
+      expect(result.outputFormat).toBe("mp3");
+      expect(result).not.toHaveProperty("sampleRate");
+      const reader = result.audioStream.getReader();
+      try {
+        expect(await reader.read()).toEqual({ done: false, value: new Uint8Array([1, 2]) });
+      } finally {
+        if (stop === "cancel") {
+          await reader.cancel();
+        } else {
+          await result.release?.();
+        }
+      }
+      expect(cancel).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("rejects a non-audio response before returning a stream", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response('{"error":"nope"}', { headers: { "content-type": "application/json" } }),
+      ),
+    );
+    await expect(provider.streamSynthesize!(speechRequest())).rejects.toThrow(
+      "OpenAI TTS API error: malformed audio response",
+    );
+  });
+
+  it("accepts a complete WAV response from a buffered compatibility endpoint", async () => {
+    const fetchMock = mockSpeechFetch({ response_format: "wav" });
+    const result = await provider.streamSynthesize!(
+      speechRequest({
+        providerConfig: {
+          apiKey: "local",
+          baseUrl: "https://speech.example/v1",
+          voice: "House",
+          responseFormat: "mp3",
+          extraBody: { response_format: "wav" },
+        },
+      }),
+    );
+    try {
+      expect(result.outputFormat).toBe("wav");
+      expect(new Uint8Array(await new Response(result.audioStream).arrayBuffer())).toEqual(
+        new Uint8Array([1, 2, 3]),
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      await result.release?.();
+    }
+  });
+
   it("advertises official speech snapshots without changing the default model", () => {
     expect(provider.defaultModel).toBe("gpt-4o-mini-tts");
     expect(provider.models).toContain(OPENAI_TTS_SNAPSHOT);
@@ -336,6 +410,7 @@ describe("buildOpenAISpeechProvider", () => {
       voice: "nova",
       speed: 1.25,
       response_format: "pcm",
+      lang: "en-US",
     });
 
     const result = await provider.synthesizeTelephony?.(
@@ -345,6 +420,7 @@ describe("buildOpenAISpeechProvider", () => {
           model: "gpt-4o-mini-tts",
           voice: "alloy",
           speed: 1,
+          extraBody: { response_format: "mp3", lang: "en-US" },
         },
         providerOverrides: { model: "tts-1", voice: "nova", speed: 1.25 },
       }),
@@ -382,12 +458,12 @@ describe("buildOpenAISpeechProvider", () => {
     },
   );
 
-  it("passes extra_body config through to OpenAI-compatible speech requests", async () => {
-    const fetchMock = mockSpeechFetch({
+  it("reports the format requested through extra_body on a compatible endpoint", async () => {
+    mockSpeechFetch({
       model: "custom-tts",
       voice: "custom-voice",
       lang: "en-US",
-      response_format: "mp3",
+      response_format: "wav",
     });
 
     const result = await provider.synthesize(
@@ -397,13 +473,11 @@ describe("buildOpenAISpeechProvider", () => {
           baseUrl: "https://proxy.example.com/openai/v1",
           model: "custom-tts",
           voice: "custom-voice",
-          responseFormat: "mp3",
-          extra_body: { lang: "en-US" },
+          extra_body: { lang: "en-US", response_format: "wav" },
         },
       }),
     );
 
-    expect(result.outputFormat).toBe("mp3");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ outputFormat: "wav", fileExtension: ".wav" });
   });
 });

@@ -109,8 +109,7 @@ async function crashSession(
 }
 
 function observeAdmission() {
-  // Restart admission starts with the session principal's authority. Stop there: reaching it
-  // is the resume decision under test.
+  // Stop at requester admission: reaching it is the scope decision under test.
   const admission = vi
     .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
     .mockRejectedValue(new Error("Stop after observing crash recovery admission"));

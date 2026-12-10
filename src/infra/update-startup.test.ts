@@ -14,6 +14,7 @@ import {
   closeUpdateFixtureDatabases,
   resetUpdateFixtureModules,
 } from "./update-fixture.test-support.js";
+import { createUpdateRunRecordFixture } from "./update-run-record.test-support.js";
 import type { AutoUpdateRunner } from "./update-startup-auto-run.js";
 import {
   updateResult,
@@ -227,6 +228,28 @@ describe("update-startup", () => {
 
   afterAll(closeUpdateFixtureDatabases);
 
+  it("does not campaign or record a run for an unwritable package and rechecks discovery", async () => {
+    // Module reset in beforeEach requires the current mocked module instance.
+    const { canWriteUpdatePackage } = await import("../update/package-write-access.js");
+    const writable = vi.mocked(canWriteUpdatePackage);
+    writable.mockResolvedValueOnce(false).mockResolvedValue(true);
+    mockPackageUpdateStatus("beta", "2.0.0");
+    const run = mockAutoUpdate();
+
+    await checkAutomatically(autoConfig());
+    expect(getUpdateAvailable()?.latestVersion).toBe("2.0.0");
+    expect(getUpdateSchedule()?.campaign).toBeUndefined();
+    await clock.advanceBy(60_000);
+    expect(listUpdateRuns()).toEqual([]);
+    expectNoCalls(run, prepare, triage);
+
+    clock.setTime(Date.parse("2026-01-18T11:00:00Z"));
+    await checkAutomatically(autoConfig());
+    expect(getUpdateSchedule()?.campaign?.state).toBe("countdown");
+    await clock.advanceBy(60_000);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("retries install identity initialization after a failed probe", async () => {
     vi.mocked(resolveOpenClawPackageRoot).mockResolvedValue("/opt/openclaw");
     vi.mocked(checkUpdateStatus).mockRejectedValueOnce(new Error("probe failed"));
@@ -297,6 +320,15 @@ describe("update-startup", () => {
     const run = vi.fn(implementation);
     vi.spyOn(autoRun, "runAutoUpdateCommand").mockImplementation((params) => run(params));
     return run;
+  }
+
+  function mockFailedPreparation(reason: string, message: string) {
+    prepare.mockImplementationOnce(async ({ runId }) => ({
+      status: "failed",
+      reason,
+      message,
+      record: createUpdateRunRecordFixture(runId, { trigger: "campaign", reason }),
+    }));
   }
 
   function autoConfig(
@@ -1127,11 +1159,7 @@ describe("update-startup", () => {
   it("does not publish triage from a stopped scheduler over a newer restart", async ({
     signal,
   }) => {
-    prepare.mockResolvedValueOnce({
-      status: "failed",
-      reason: "no-target",
-      message: "The pinned package target is unavailable.",
-    });
+    mockFailedPreparation("no-target", "The pinned package target is unavailable.");
     const entered = createDeferred();
     const pendingTriage = createDeferred<typeof triageResult>();
     triage.mockImplementationOnce(pauseAt(entered, pendingTriage));
@@ -1259,7 +1287,7 @@ describe("update-startup", () => {
     const reason = "release-check-failed";
     const message = "The new version failed its checks. The current version is still running.";
     mockPackageUpdateStatus("beta", "2.0.0-beta.1");
-    prepare.mockResolvedValueOnce({ status: "failed", reason, message });
+    mockFailedPreparation(reason, message);
     triage.mockResolvedValueOnce({
       status: "failed",
       hint: "Triage could not complete: collector failed. Run openclaw triage.",
@@ -1331,4 +1359,3 @@ describe("update-startup", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

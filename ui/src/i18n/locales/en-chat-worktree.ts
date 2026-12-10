@@ -8,6 +8,8 @@ const catalog = {
       workspaceRestoreSnapshotDetail: "Restore this conversation’s workspace to send a message.",
       workspaceRestoreFreshDetail:
         "No saved workspace is available. Restore a fresh checkout to send a message.",
+      workspaceUnavailableDetail:
+        "OpenClaw can’t restore this conversation’s workspace automatically. Ask an administrator to recover the original workspace, or start a new conversation.",
       workspaceRestore: "Restore workspace",
       workspaceRestoreFresh: "Restore fresh checkout",
       workspaceRestoring: "Restoring workspace…",

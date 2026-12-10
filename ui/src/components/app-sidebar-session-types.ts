@@ -1,4 +1,5 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
+import { asNullableObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionParticipant } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 import type {
   SessionPlacementDiskSpace,
@@ -12,7 +13,7 @@ import type {
   SessionCreatedActor,
   SessionOwner,
 } from "../../../packages/gateway-protocol/src/schema/sessions.js";
-import type { GatewayBrowserClient } from "../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayEventFrame } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus } from "../api/types.ts";
 import type { SidebarZoneEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -20,6 +21,10 @@ import type { BoardFace } from "../lib/board/settings.ts";
 import type { SessionRowAttention } from "../lib/session-attention.ts";
 import type { SessionChannelPresentation } from "../lib/session-channel.ts";
 import type { SessionWorkContext } from "../lib/session-display.ts";
+import type {
+  SessionMethodAccess,
+  SessionMethodAccessRequest,
+} from "../lib/session-method-access.ts";
 import {
   normalizeCatalogProjectGrouping,
   type CatalogProjectGrouping,
@@ -85,6 +90,26 @@ export function summarizeSidebarSessionAttention(
   );
 }
 
+export function sidebarNarrationPayload(event: GatewayEventFrame): Record<string, unknown> | null {
+  switch (event.event) {
+    case "chat":
+    case "session.narration":
+    case "session.observer":
+      return asNullableObjectRecord(event.payload);
+    case "agent":
+    case "session.tool": {
+      const payload = asNullableObjectRecord(event.payload);
+      return payload?.stream === "tool" ||
+        payload?.stream === "item" ||
+        payload?.stream === "lifecycle"
+        ? payload
+        : null;
+    }
+    default:
+      return null;
+  }
+}
+
 export type SidebarToolActivity = {
   name: string;
   itemId?: string;
@@ -119,6 +144,7 @@ export type SidebarRecentSession = Readonly<{
   visuallyActive: boolean;
   hasActiveRun: boolean;
   backgroundProcessCount?: number;
+  yieldWaitReasons?: GatewaySessionRow["yieldWaitReasons"];
   subagentRunState?: GatewaySessionRow["subagentRunState"];
   /** Defaults to logical activity for rows without a live activity projection. */
   isRunVisuallyActive?: boolean;
@@ -130,6 +156,7 @@ export type SidebarRecentSession = Readonly<{
   kind?: string;
   pinned: boolean;
   pinnable: boolean;
+  offPageRoot?: boolean;
   sidebarRoot?: boolean;
   snoozedUntil?: number;
   archived?: boolean;
@@ -272,6 +299,7 @@ export function rowDemandsVisibility(
       ? row.attention.kind !== "none"
       : row.visuallyActive ||
         row.containsActiveDescendant ||
+        (row.yieldWaitReasons?.length ?? 0) > 0 ||
         row.hasActiveRun ||
         row.runningChildCount > 0 ||
         (row.workspaceConflictCount ?? 0) > 0 ||
@@ -377,6 +405,7 @@ export function sidebarSessionStateId(key: string): string {
 }
 
 const SIDEBAR_SESSION_GROUPING_STORAGE_KEY = "openclaw:sidebar:sessions:grouping";
+const SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY = "openclaw:sidebar:sessions:project-groups";
 const SIDEBAR_SESSION_CATALOG_GROUPING_STORAGE_KEY = "openclaw:sidebar:sessions:catalog-grouping";
 const SIDEBAR_SESSION_SHOW_PREVIEW_STORAGE_KEY = "openclaw:sidebar:sessions:show-preview";
 const SIDEBAR_SESSION_SHOW_CRON_STORAGE_KEY = "openclaw:sidebar:sessions:show-cron";
@@ -395,6 +424,10 @@ export function loadStoredSidebarSessionsGrouping(): SidebarSessionsGrouping {
   return normalizeSidebarSessionsGrouping(
     getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_GROUPING_STORAGE_KEY),
   );
+}
+
+export function loadStoredSidebarProjectGroups(): boolean {
+  return getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY) === "true";
 }
 
 export function loadStoredSidebarCatalogGrouping(): CatalogProjectGrouping {
@@ -499,6 +532,10 @@ function storeSidebarSessionPreference(key: string, value: string): void {
 
 export function storeSidebarSessionsGrouping(grouping: SidebarSessionsGrouping) {
   storeSidebarSessionPreference(SIDEBAR_SESSION_GROUPING_STORAGE_KEY, grouping);
+}
+
+export function storeSidebarProjectGroups(enabled: boolean) {
+  storeSidebarSessionPreference(SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY, String(enabled));
 }
 
 export function storeSidebarCatalogGrouping(value: CatalogProjectGrouping) {
@@ -609,6 +646,15 @@ function isVisibleSavedPin(row: SidebarRecentSession, now: number): boolean {
   // Snapshots preserve display eligibility but never restore mutation authority.
   const pinnable = row.snapshot ? row.snapshot.pinnable !== false : row.pinnable;
   return pinnable && row.archived !== true && !isSessionSnoozed(row, now);
+}
+
+export function canWriteSidebarGroups(host: {
+  readSessionMutationAccess(request: SessionMethodAccessRequest): SessionMethodAccess;
+}): boolean {
+  return host.readSessionMutationAccess({
+    method: "sessions.groups.put",
+    requiredScope: "operator.write",
+  }).allowed;
 }
 
 /** Suppress the ordinary row only while its saved pin is visible. */

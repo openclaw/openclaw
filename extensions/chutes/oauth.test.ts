@@ -1,8 +1,9 @@
 import { once } from "node:events";
 import { createServer } from "node:net";
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
+import { waitForOAuthRedirect } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { jsonResponse, requestUrl } from "openclaw/plugin-sdk/test-env";
-import { afterAll, afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loginChutes, refreshChutesOAuthCredential as refreshChutes } from "./oauth.js";
 
 const CHUTES_TOKEN_ENDPOINT = "https://api.chutes.ai/idp/token";
@@ -67,7 +68,6 @@ function login(overrides: Partial<Parameters<typeof loginChutes>[0]> = {}) {
   let state = "";
   return loginChutes({
     app: { clientId: "cid_test", redirectUri: REDIRECT_URI, scopes: ["openid"] },
-    manual: true,
     onAuth: async ({ url }) => {
       state = new URL(url).searchParams.get("state") ?? "";
     },
@@ -86,6 +86,21 @@ const stored: OAuthCredential = {
   email: "fred@example.com",
 };
 
+beforeEach(() => {
+  waitForLocalOAuthCallbackMock.mockImplementation(async (params) => {
+    const result = await waitForOAuthRedirect({
+      server: {
+        waitForCallback: () => Promise.withResolvers<never>().promise,
+      },
+      paste: params.paste,
+      expectedState: params.expectedState,
+    });
+    if (result.type !== "authorization_code") {
+      throw new Error("Expected authorization code");
+    }
+    return { code: result.code, state: result.state };
+  });
+});
 afterEach(() => {
   waitForLocalOAuthCallbackMock.mockReset();
   vi.restoreAllMocks();
@@ -105,7 +120,6 @@ it("uses an IPv6 loopback callback without changing the OAuth redirect URI", asy
   await expect(
     login({
       app: { clientId: "cid_test", redirectUri, scopes: ["openid"] },
-      manual: false,
       onPrompt: async () => {
         throw new Error("IPv6 callback must not require manual fallback");
       },
@@ -139,8 +153,10 @@ it("keeps listening after a browser refusal and exchanges the code that follows"
     onAuth: async ({ url }) => {
       state = new URL(url).searchParams.get("state") ?? "";
     },
-    onPrompt: async () => {
-      throw new Error("a refusal must not fall back to paste");
+    onPrompt: async (_prompt, signal) => {
+      const { promise, reject } = Promise.withResolvers<string>();
+      signal?.addEventListener("abort", () => reject(new Error("prompt aborted")), { once: true });
+      return promise;
     },
     onProgress: (message) => {
       progress.push(message);
@@ -169,49 +185,30 @@ it("keeps listening after a browser refusal and exchanges the code that follows"
   expect(tokenRequest.get("code")).toBe("code_test");
 });
 
-it("says the callback port is busy beside the paste prompt it falls back to", async () => {
-  waitForLocalOAuthCallbackMock.mockRejectedValue(
-    Object.assign(new Error("listen EADDRINUSE"), { code: "EADDRINUSE" }),
-  );
+it("completes local sign-in from a pasted redirect without a loopback request", async () => {
   mockFetch();
-  const events: unknown[][] = [];
   let state = "";
-  await expect(
-    login({
-      manual: false,
-      onAuth: async ({ url }) => {
-        state = new URL(url).searchParams.get("state") ?? "";
-      },
-      onPrompt: async () => {
-        events.push(["prompt"]);
-        return `${REDIRECT_URI}?code=code_test&state=${state}`;
-      },
-      onProgress: (...update) => events.push(update),
-    }),
-  ).resolves.toMatchObject({ access, refresh });
-  // Said once the prompt is open, so setup apps show it beside the paste field.
-  expect(events.slice(0, 2)).toEqual([
-    ["prompt"],
-    ["The sign-in callback could not start because its port is in use.", "callback_port_busy"],
-  ]);
+  const onPrompt = vi.fn<Parameters<typeof loginChutes>[0]["onPrompt"]>(
+    async () => `${REDIRECT_URI}?code=code_test&state=${state}`,
+  );
+  const onAuth = vi.fn(async ({ url }: { url: string }) => {
+    state = new URL(url).searchParams.get("state") ?? "";
+  });
+  await expect(login({ onAuth, onPrompt })).resolves.toMatchObject({ access, refresh });
+  // The listener starts before the browser opens, so a fast browser return is not refused.
+  expect(waitForLocalOAuthCallbackMock.mock.invocationCallOrder[0]).toBeLessThan(
+    onAuth.mock.invocationCallOrder[0]!,
+  );
+  expect(onPrompt).toHaveBeenCalledOnce();
+  expect(onPrompt.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
 });
 
-it.each([
-  [true, REDIRECT_URI, `${REDIRECT_URI}?code=c&state=s`, "different sign-in attempt"],
-  [false, "https://127.0.0.1:1456/oauth-callback", "", "must be an http:// loopback address"],
-  [false, "http://example.com/oauth-callback", "", "must be an http:// loopback address"],
-] as const)("rejects invalid callback: %s %s %s", async (manual, redirectUri, input, message) => {
-  const fetchFn = vi.fn<typeof fetch>();
-  vi.stubGlobal("fetch", fetchFn);
+it("rejects a pasted redirect for a different sign-in before exchanging tokens", async () => {
+  const fetchFn = mockFetch();
   await expect(
-    login({
-      app: { clientId: "cid_test", redirectUri, scopes: ["openid"] },
-      manual,
-      onPrompt: async () => input,
-    }),
-  ).rejects.toThrow(message);
+    login({ onPrompt: async () => `${REDIRECT_URI}?code=wrong&state=other` }),
+  ).rejects.toThrow("different sign-in attempt");
   expect(fetchFn).not.toHaveBeenCalled();
-  expect(waitForLocalOAuthCallbackMock).not.toHaveBeenCalled();
 });
 
 it.each([

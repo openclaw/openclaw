@@ -91,8 +91,10 @@ installation step from the flow.
 
 Existing installations and remote connections keep their saved setup. Native AI
 detection only presents available connections; it checks and activates one after
-you select it. A verified existing model opens the normal dashboard without
-replacing the configured route.
+you select it. After verifying a primary model, OpenClaw opens agent chat in your chosen view
+(native or dashboard), ready for your first message. A utility-only model
+opens **Ask OpenClaw** to add a primary model. A verified existing model opens
+the normal dashboard without replacing the configured route.
 
 Automatic setup preserves an existing configured model. Otherwise it tries saved
 OpenClaw auth profiles, a stored Codex login, a Claude CLI login, `OPENAI_API_KEY`,

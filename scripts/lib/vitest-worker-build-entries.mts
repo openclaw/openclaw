@@ -162,6 +162,7 @@ export const preservedModuleBuildSources = [
   "scripts/check-memory-fd-repro.mts",
   "scripts/sparkle-build.ts",
   "scripts/crabbox-wrapper.mts",
+  "scripts/crabbox-staging-writer-owner.mts",
   "scripts/crabbox-source-capsule.mts",
   "scripts/crabbox-staging.mts",
   "scripts/crabbox-staging-claims.mts",
@@ -197,8 +198,12 @@ export const preservedModuleBuildSources = [
   "src/config/sessions/session-sqlite-target.ts",
   "src/commands/sessions-display-model.ts",
   "scripts/build-all.mts",
+  "scripts/ci-failed-tests.mts",
   "scripts/ci-refit-test-timings.mts",
   "scripts/test-group-report.mts",
+  "src/system-agent/setup-inference-detect.ts",
+  "src/agents/simple-completion-runtime.ts",
+  "src/agents/simple-completion-execution.ts",
   "src/agents/mcp-ui-resource.ts",
   "src/agents/agent-bundle-mcp-runtime.ts",
   "src/agents/agent-bundle-mcp-manager.ts",
@@ -285,8 +290,10 @@ export const preservedModuleBuildAssets = [
   "scripts/e2e/lib/upgrade-survivor/config-recipe/skills.json",
   "scripts/e2e/lib/upgrade-survivor/config-recipe/tools-tool-search.json",
   "scripts/e2e/parallels/parallels-exec.py",
+  ".github/workflows/plugin-clawhub-release.yml",
   ".github/workflows/plugin-npm-release.yml",
   "scripts/plugin-npm-release-admission.py",
+  "scripts/plugin-release-branch-admission.py",
   "scripts/lib/vitest-worker-bootstrap.mts",
   "scripts/lib/vitest-worker-descriptor.mts",
 ];
@@ -418,8 +425,6 @@ export const vitestWorkerBuildEntries = {
   // The journaled kill sweep seals the built recovery helper, which only a compiled graph has.
   "infra/package-update-release-switch.process.test-support":
     "src/infra/package-update-release-switch.process.test-support.ts",
-  // The killed updater claims its lease and opens state through the same compiled workers.
-  "infra/update-run-kill.process.test-support": "src/infra/update-run-kill.process.test-support.ts",
   // Keep provider preparation in the same compiled graph as payload rendering;
   // a source-injected plugin would miss duplicated registry scope state.
   "plugins/provider-hook-runtime": "src/plugins/provider-hook-runtime.ts",

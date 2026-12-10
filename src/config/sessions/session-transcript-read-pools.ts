@@ -1,10 +1,10 @@
+import { availableParallelism } from "node:os";
 import {
   captureSqliteWorkerClosePolicy,
   ensureSqliteLibrarySelected,
 } from "../../infra/bun-sqlite-library.js";
 import { getDatabaseEngineSelection } from "../../infra/database-engine/context.js";
-import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
-import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import {
   UsageCostWorkerReplyError,
   type UsageCostWorkerDatabase,
@@ -21,7 +21,7 @@ import type {
   SessionTranscriptWorkerReply,
 } from "./session-transcript-worker.types.js";
 
-const workerUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.sessionTranscript);
+const workerUrl = resolveRuntimeProcessEntrypointUrl("sessionTranscript");
 // V8's default young generation lets each idle reader keep ~60 MiB of nursery.
 export const SESSION_TRANSCRIPT_WORKER_LIMITS = {
   maxOldGenerationSizeMb: 512,
@@ -98,8 +98,10 @@ export function createUsageCostPool(
   return new WorkerTaskPool<UsageCostWorkerInput, UsageCostWorkerReply>({
     workerUrl,
     workerOptions: { resourceLimits: SESSION_TRANSCRIPT_WORKER_LIMITS },
-    // Usage host writes and reader cleanup use one native worker per lane.
-    workerClass: kind === "refresh" ? "writer" : "singleton",
+    // Host writes go through one native refresh worker; read-only reports run side by side.
+    ...(kind === "refresh"
+      ? { workerClass: "writer" as const }
+      : { maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 4))) }),
     // Host writes can wait for a writer-held shared-compute reader; neither usage lane may hold its permit.
     idleTimeoutMs: 0,
     onRotationComplete,

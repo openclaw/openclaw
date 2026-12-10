@@ -674,6 +674,24 @@ describe("gateway chat metadata lifecycle composition", () => {
     },
   );
 
+  it("returns current command metadata after a mid-read owner replacement", async () => {
+    let currentConfig = config;
+    await publishOwner();
+    const lifecycle = await attachLifecycle(createCatalogContext(() => currentConfig));
+    const result = await lifecycle.readMain({
+      includeModels: false,
+      withCurrent: async <T>(consume: () => T): Promise<Awaited<T>> => {
+        if (currentConfig === config) {
+          currentConfig = { ...config, tools: { swarm: false } };
+          await publishOwner(currentConfig);
+          await lifecycle.refresh();
+        }
+        return await consume();
+      },
+    });
+    expect(result.swarmEnabled).toBe(false);
+  });
+
   it.each([true, false])(
     "keeps metadata reads bounded when a plugin retires (before replacement: %s)",
     async (retireBeforeReplacement) => {

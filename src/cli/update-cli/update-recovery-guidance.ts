@@ -218,6 +218,9 @@ export function resolveUpdateResultNextAction(params: {
     return `This OpenClaw install isn't a git checkout, and the package manager couldn't be detected. Update via your package manager, then run \`${command("openclaw doctor")}\` and \`${command("openclaw gateway restart")}\`. Examples: \`npm i -g openclaw@latest\` or \`pnpm add -g openclaw@latest\`.`;
   }
   if (result.status === "ok") {
+    if (result.reason === "manual-gateway-start") {
+      return `To start the Gateway, run \`${command("openclaw gateway start")}\`.`;
+    }
     if (result.recovery?.serviceRestartSafe === true && result.recovery.service === "healthy") {
       return `Gateway recovery is healthy. Retained update warnings and backups need repair; run \`${command("openclaw update repair")}\`.`;
     }

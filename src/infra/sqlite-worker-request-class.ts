@@ -207,6 +207,7 @@ const coreCommands = new Set([
   "hasPending",
   "index.facts",
   "index.upgradeProviderKey",
+  "index.writeEmbeddingRefusal",
   "index.writeMetadata",
   "involvement",
   "list",
@@ -319,6 +320,7 @@ const coreCommands = new Set([
 
 const projectionCommands = new Map([
   ["preflight", "transcript-projection.preflight"],
+  ["listPendingSessions", "transcript-projection.preflight"],
   ["sweep", "transcript-projection.sweep"],
   ["claim", "transcript-projection.claim"],
   ["deleteChunk", "transcript-projection.deleteChunk"],

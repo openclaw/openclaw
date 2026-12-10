@@ -37,7 +37,7 @@ const rateLimitedResponse = () =>
     headers: { "Content-Type": "application/json", "x-ratelimit-remaining": "0" },
   });
 
-const chip = (overrides: Record<string, unknown> = {}) => ({
+const chip = (overrides: Record<string, unknown>) => ({
   number: 103469,
   owner: "openclaw",
   repo: "openclaw",
@@ -123,7 +123,7 @@ describe("loadControlUiSessionPullRequests", () => {
   });
 
   const forkOwner = "PratikRai0101";
-  const forkPull = (number: number, head = { owner: forkOwner, repo: "openclaw" }) =>
+  const forkPull = (number: number, head: { owner: string; repo: string }) =>
     pullListItem({
       number,
       html_url: `https://github.com/openclaw/openclaw/pull/${number}`,

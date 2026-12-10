@@ -27,14 +27,15 @@ tokio = { version = "1.54.1", features = [
   "sync",
   "time",
 ] }
-zeroize = "1.9.1"
+zeroize = "1.9.2"
 
 [lints.rust]
 unsafe_code = "forbid"
 
 [lints.clippy]
-all = "warn"
-pedantic = "warn"
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+too_many_lines = "allow"
 
 [[bin]]
 name = "openclaw-node"

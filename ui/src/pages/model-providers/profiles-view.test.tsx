@@ -67,6 +67,25 @@ function mount(providerCard: ModelProviderCard, viewProps: ProviderProfilesViewP
   return { container: view.container, update };
 }
 
+it("shows the refresh grant deadline in the account row, then sign-in recovery", () => {
+  vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 11, 5, 12).getTime());
+  const profile = {
+    ...makeProfile("test:plan"),
+    type: "oauth" as const,
+    refreshExpiresAt: new Date(2026, 11, 6, 12).getTime(),
+  };
+  const h = mount(card({ profiles: [profile] }));
+  expectContent(h.container, ["Sign in again by Sun, Dec 6"]);
+  h.update(
+    card({
+      profiles: [
+        { ...profile, refreshExpiresAt: Date.now() - 1, status: "expired", reasonCode: "expired" },
+      ],
+    }),
+  );
+  expectContent(h.container, ["Sign-in expired"], ["Sign in again by"]);
+});
+
 function reorderCard() {
   return orderedCard(
     {
@@ -473,28 +492,22 @@ it.each([undefined, "auth-rejected"] as const)(
       [...buttons].map(
         (button) => button.closest<HTMLElement>("[data-profile-id]")?.dataset.profileId,
       ),
-    ).toEqual([failed.profileId, missing.profileId]);
+    ).toEqual([expiring.profileId, expired.profileId, failed.profileId, missing.profileId]);
     const summary = mountSolid(() => <ProviderAccountSummary cards={[providerCard]} />).container;
     flush();
     for (const root of [container, summary]) {
-      expectContent(rowFor(root, expiring.profileId), [
-        "Access token expires in 1h",
-        "Access-token expiry alone does not mean you need to sign in again.",
-      ]);
-      expectContent(rowFor(root, expired.profileId), ["Access token expired"], ["Sign in again"]);
+      expectContent(rowFor(root, expiring.profileId), ["Account access expires in 1h"]);
+      expectContent(rowFor(root, expired.profileId), ["Sign-in expired"]);
       expectContent(rowFor(root, refreshing.profileId), ["Refreshing"], ["Sign in again"]);
       expectContent(rowFor(root, failed.profileId), ["Sign-in expired"]);
-      expectContent(rowFor(root, missing.profileId), ["Not signed in"]);
+      expectContent(rowFor(root, missing.profileId), ["A credential needs attention"]);
       expectContent(
         rowFor(root, external.profileId),
         [root === container ? "External CLI" : "Managed externally"],
         ["Signed in"],
       );
-      expectContent(
-        rowFor(root, staticToken.profileId),
-        ["Expired"],
-        ["Access-token expiry alone"],
-      );
+      expectContent(rowFor(root, staticToken.profileId), ["Expired"]);
+      expectContent(rowFor(root, healthy.profileId), [], ["expires", "expired"]);
     }
   },
 );

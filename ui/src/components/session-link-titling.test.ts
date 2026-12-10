@@ -6,6 +6,11 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
+import {
+  cacheChatSessionSnapshot,
+  createChatDisplayFacts,
+  type ChatMessageCache,
+} from "../pages/chat/session-message-cache.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { renderSolidRef } from "../test-helpers/render-solid-ref.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
@@ -144,6 +149,122 @@ describe("SessionLinkTitler", () => {
     document.body.replaceChildren();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("bounds preview requests across roster refreshes and skips retired or locally resolved links", async () => {
+    const gate = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    const request = vi.fn(async (_method: string, { sessionKey }: { sessionKey: string }) => {
+      peak = Math.max(peak, ++active);
+      await gate.promise;
+      active--;
+      return previewResponse({ sessionKey, title: `Title for ${sessionKey}` });
+    });
+    const rows: GatewaySessionRow[] = [];
+    const { titler } = createTitler(rows, request);
+    const updated = sessionAnchor("agent:main:updated");
+    const links = [
+      updated,
+      ...Array.from({ length: 100 }, (_, index) => sessionAnchor(`agent:main:run-${index}`)),
+    ];
+    const removed = sessionAnchor("agent:main:removed");
+    const local = sessionAnchor("agent:main:local");
+    for (const link of links) {
+      titler.register(link, document.createElement("span"));
+    }
+    const unregister = titler.register(removed, document.createElement("span"));
+    titler.register(local, document.createElement("span"));
+    await vi.runAllTimersAsync();
+    const firstBatch = request.mock.calls.length;
+    expect(firstBatch).toBeGreaterThan(0);
+    expect(firstBatch).toBeLessThanOrEqual(4);
+
+    const removedLookup = titler.decorate(removed);
+    unregister();
+    await removedLookup;
+    rows.push(
+      row("Roster title", local.dataset.sessionKey),
+      row("Updated roster title", updated.dataset.sessionKey),
+    );
+    await refresh(titler);
+    expectTitle(local, "Roster title");
+    expect(request).toHaveBeenCalledTimes(firstBatch);
+
+    gate.resolve();
+    await vi.runAllTimersAsync();
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(request).toHaveBeenCalledTimes(links.length);
+    expect(request.mock.calls).toEqual(
+      expect.arrayContaining(
+        links.map((link) => ["controlUi.sessionPreview", { sessionKey: link.dataset.sessionKey }]),
+      ),
+    );
+    expectTitle(updated, "Updated roster title");
+    for (const link of links.slice(1)) {
+      expectTitle(link, `Title for ${link.dataset.sessionKey}`);
+    }
+  });
+
+  it("uses a replacement Gateway while its predecessor still has pending previews", async () => {
+    const gate = Promise.withResolvers<ReturnType<typeof previewResponse>>();
+    const { titler } = createTitler(
+      [],
+      vi.fn(() => gate.promise),
+    );
+    const queued = sessionAnchor("agent:main:queued");
+    const links = [
+      ...Array.from({ length: 5 }, (_, index) => sessionAnchor(`agent:main:old-${index}`)),
+      queued,
+    ];
+    for (const link of links) {
+      titler.register(link, document.createElement("span"));
+    }
+    await vi.runAllTimersAsync();
+    const retired = vi.fn();
+    const oldQueue = titler.decorate(queued).then(retired);
+    const replacement = vi.fn(async (_method: string, { sessionKey }: { sessionKey: string }) =>
+      previewResponse({ sessionKey, title: "Current Gateway" }),
+    );
+    titler.client = createTitler([], replacement).titler.client;
+    await refresh(titler);
+    expect(retired).toHaveBeenCalledOnce();
+    expect(replacement).toHaveBeenCalledTimes(links.length);
+    gate.resolve(previewResponse({ title: "Previous Gateway" }));
+    await oldQueue;
+    await vi.runAllTimersAsync();
+    for (const link of links) {
+      expectTitle(link, "Current Gateway");
+    }
+  });
+
+  it("shares a pending preview after the roster fills the title cache", async () => {
+    const gate = Promise.withResolvers<ReturnType<typeof previewResponse>>();
+    const rows: GatewaySessionRow[] = [];
+    const { titler, request } = createTitler(
+      rows,
+      vi.fn(() => gate.promise),
+    );
+    const first = sessionAnchor();
+    const second = sessionAnchor();
+    const firstTitle = decorate(titler, first);
+    await vi.runAllTimersAsync();
+    rows.push(
+      ...Array.from({ length: 101 }, (_, index) => row("Local title", `agent:main:local-${index}`)),
+    );
+    for (const { key } of rows) {
+      titler.register(sessionAnchor(key), document.createElement("span"));
+    }
+    await refresh(titler);
+    const secondTitle = decorate(titler, second);
+    await vi.runAllTimersAsync();
+    expect(request).toHaveBeenCalledExactlyOnceWith("controlUi.sessionPreview", {
+      sessionKey: SESSION_KEY,
+    });
+    gate.resolve(previewResponse());
+    await Promise.all([firstTitle, secondTitle]);
+    expectTitle(first, "Research plan");
+    expectTitle(second, "Research plan");
   });
 
   it("caches titles and retains producer labels", async () => {
@@ -437,6 +558,63 @@ describe("SessionLinkTitler", () => {
 });
 
 describe("producer-owned session titles", () => {
+  it.for([1, 2])(
+    "restores %i chat titles alongside other cached links",
+    async (count, { onTestFinished }) => {
+      const rows = [row("Design notes"), row("Release checklist", "agent:main:release")].slice(
+        0,
+        count,
+      );
+      const provider = Object.assign(
+        document.createElement("openclaw-session-progress-hovercard-provider"),
+        {
+          context: sessionContext(rows),
+        },
+      );
+      document.body.append(provider);
+      onTestFinished(() => provider.remove());
+      const cache: ChatMessageCache = new Map();
+      const target = { sessionKey: SESSION_KEY, assistantAgentId: "main" };
+      const others = Object.fromEntries(
+        Array.from({ length: 8 - count }, (_, i) => [
+          `session:agent:main:other-${i}`,
+          { title: `Other ${i}` },
+        ]),
+      );
+      const oldKey = `session:${location.origin}/chat`;
+      cacheChatSessionSnapshot(cache, target, target, {
+        messages: [{ role: "user", content: "links", __openclaw: { id: "message" } }],
+        sessionId: "saved",
+        pagination: { hasMore: false },
+        rowDisplay: { message: { links: { ...others, [oldKey]: { title: "Stale title" } } } },
+      });
+      const display = createChatDisplayFacts(cache, target, target).forRow("message")!;
+      const html = toSanitizedMarkdownHtml(
+        rows.map(({ key }) => `[Chat](/chat?session=${key}&token=private-value)`).join(" "),
+        { sessionLinks: true },
+      );
+      for (const host of [
+        provider.appendChild(document.createElement("div")),
+        document.createElement("div"),
+      ]) {
+        const markdown = new MarkdownDomReconciler(host, (anchor, label) =>
+          registerSessionTitleTarget(anchor, label, display),
+        );
+        markdown.updateHtml(html);
+        await vi.waitFor(() =>
+          expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toEqual(
+            rows.map((r) => r.displayName),
+          ),
+        );
+        markdown.dispose();
+      }
+      const links = display.read()?.facts?.links;
+      expect(links).toMatchObject(others);
+      expect(Object.keys(links ?? {})).not.toContain(oldKey);
+      expect(JSON.stringify(links)).not.toContain("private-value");
+    },
+  );
+
   it("titles late Markdown links across provider remounts and retires a removed pending target", async ({
     onTestFinished,
   }) => {

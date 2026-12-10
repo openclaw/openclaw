@@ -12,6 +12,7 @@ import {
   isAgentDatabaseInspectionPendingError,
   resolveGatewayReadRetryDelayMs,
 } from "../../lib/gateway-availability.ts";
+import { isGatewaySessionTargetChangedError } from "../../lib/gateway-errors.ts";
 
 export const CHAT_HISTORY_RETRY_WINDOW_MS = 60_000;
 
@@ -63,6 +64,9 @@ export async function retryChatHistoryRead<T>(options: {
         }
       }
     }
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
   } finally {
     clearTimeout(timeout);
   }
@@ -75,23 +79,26 @@ export function isRetryableChatReadError(
   if (err instanceof GatewayProtocolRequestTimeoutError) {
     return err.method === method;
   }
-  if (!(err instanceof GatewayRequestError)) {
+  // A fresh subscription rechecks access; never replay a mutation or a denial.
+  if (method === "sessions.messages.subscribe" && isChatSubscriptionTargetChanged(err)) {
+    return true;
+  }
+  if (
+    !(err instanceof GatewayRequestError) ||
+    err.gatewayCode !== "UNAVAILABLE" ||
+    !err.retryable
+  ) {
     return false;
   }
-  const details = asOptionalRecord(err.details);
-  if (err.gatewayCode === "INVALID_REQUEST") {
-    // A fresh subscription rechecks access; never replay a mutation or a denial.
-    return (
-      method === "sessions.messages.subscribe" &&
-      details?.code === "SESSION_MUTATION_AUTHORIZATION_CHANGED" &&
-      details.method === method
-    );
-  }
-  if (err.gatewayCode !== "UNAVAILABLE" || !err.retryable) {
-    return false;
-  }
-  const detailMethod = details?.method;
+  const detailMethod = asOptionalRecord(err.details)?.method;
   return typeof detailMethod !== "string" || detailMethod === method;
+}
+
+export function isChatSubscriptionTargetChanged(error: unknown): boolean {
+  return (
+    error instanceof GatewayRequestError &&
+    isGatewaySessionTargetChangedError(error, "sessions.messages.subscribe")
+  );
 }
 
 export function formatChatHistoryLoadError(error: unknown): string {

@@ -64,6 +64,20 @@ describe("role catalog", () => {
         sessions: { ...collaborator.sessions, maxInvitedAccess: "read", invitedPermission: "full" },
       }).sessions,
     ).toEqual({ others: "invited", maxInvitedAccess: "read" });
+    for (const others of ["view", "suggest"] as const) {
+      expect(
+        normalizeRoleDefinition({
+          ...collaborator,
+          sessions: { ...collaborator.sessions, others },
+        }).sessions,
+      ).toEqual({ ...collaborator.sessions, others });
+      expect(
+        normalizeRoleDefinition({
+          ...collaborator,
+          sessions: { others, invitedPermission: "full" },
+        }).sessions,
+      ).toEqual({ others });
+    }
   });
 
   it("keeps a role with additional participant tools valid through edits", () => {

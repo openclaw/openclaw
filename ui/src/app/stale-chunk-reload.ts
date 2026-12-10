@@ -14,6 +14,11 @@ import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { t } from "../i18n/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { getSafeSessionStorage } from "../local-storage.ts";
+import {
+  getPendingBrowserAuthCheck,
+  reportBrowserAccessDenied,
+  subscribeBrowserAuthRestored,
+} from "./browser-http.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
 import { trackForegroundActivity } from "./foreground-activity.ts";
@@ -54,6 +59,9 @@ let importReachability: Promise<boolean> | undefined;
 // A shared probe can release automatic and manual recovery in the same microtask.
 // Admit one navigation before either path can replace the guard or reload.
 let inFlightDocumentProbe: Promise<{ sameBuild: boolean } | null> | null = null;
+let failedAssets: PerformanceObserver | undefined;
+const failedAssetUrls = new Set<string>();
+let assetRefresh: Promise<void> = Promise.resolve();
 
 // These browser errors identify failed assets, not whether the deployed build changed.
 export function isStaleChunkImportError(error: unknown): error is Error {
@@ -126,11 +134,22 @@ function probeControlUiDocument(): Promise<{ sameBuild: boolean } | null> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), DOCUMENT_PROBE_TIMEOUT_MS);
     try {
+      // This canonical document never redirects; manual mode exposes proxy login
+      // redirects without following them into a cross-origin CORS failure.
       const response = await fetch(controlUiDocumentUrl(), {
         cache: "no-store",
         headers: { "X-OpenClaw-Reachability-Probe": "1" },
+        redirect: "manual",
         signal: controller.signal,
       });
+      if (
+        response.type === "opaqueredirect" ||
+        response.status === 401 ||
+        response.status === 403
+      ) {
+        reportBrowserAccessDenied();
+        return null;
+      }
       if (!response.ok) {
         return null;
       }
@@ -176,6 +195,12 @@ function persistGuardBuildId(
  * app webviews) instead of the recoverable panel error.
  */
 export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}): Promise<boolean> {
+  // A rejected handshake will not retry. Let an already-running HTTP check classify
+  // its failure before evaluating the usual auth, connection, and unsaved-work guards.
+  const pendingAuth = deps.reloadOnce ? getPendingBrowserAuthCheck() : undefined;
+  if (pendingAuth) {
+    await pendingAuth;
+  }
   if (deps.canReload?.() === false || !canReloadControlUiDocument()) {
     return false;
   }
@@ -352,6 +377,7 @@ async function waitForReachableControlUiDocument(
       return false;
     }
     if (reachable) {
+      await refreshFailedAssets();
       return !deps.checkServingBuild || !reachable.sameBuild;
     }
     const remainingWait = deadline - performance.now();
@@ -368,12 +394,47 @@ async function waitForReachableControlUiDocument(
   }
 }
 
+// Chromium keeps a cached asset error even across reloads; the serving Gateway can replace it.
+// Every recovery caller joins one refresh, which settles once each body is in the HTTP cache.
+function refreshFailedAssets(): Promise<void> {
+  for (const entry of failedAssets?.takeRecords() ?? []) {
+    recordFailedAsset(entry);
+  }
+  const urls = [...failedAssetUrls];
+  failedAssetUrls.clear();
+  const refresh = Promise.allSettled(
+    urls.map(async (url) => {
+      // Bounded like the document probe: a stalled asset must not hold recovery.
+      const response = await fetch(url, {
+        cache: "reload",
+        signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS),
+      });
+      await response.arrayBuffer();
+    }),
+  ).then(() => {});
+  assetRefresh = Promise.all([assetRefresh, refresh]).then(() => {});
+  return assetRefresh;
+}
+
+function recordFailedAsset(entry: PerformanceEntry): void {
+  // SAFETY: the observer subscribes only to "resource" entries.
+  const resource = entry as PerformanceResourceTiming;
+  if (
+    resource.responseStatus >= 400 &&
+    ["script", "link", "css"].includes(resource.initiatorType) &&
+    new URL(resource.name).origin === location.origin
+  ) {
+    failedAssetUrls.add(resource.name);
+  }
+}
+
 function waitForRecoverySignal(delayMs: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const finish = () => {
       clearTimeout(timer);
       stopOnline();
       stopVisibility();
+      stopAuthRestored();
       stopAbort?.();
       resolve();
     };
@@ -385,6 +446,7 @@ function waitForRecoverySignal(delayMs: number, signal?: AbortSignal): Promise<v
     const timer = setTimeout(finish, delayMs);
     const stopOnline = listen(window, "online", finish);
     const stopVisibility = listen(document, "visibilitychange", onVisibility);
+    const stopAuthRestored = subscribeBrowserAuthRestored(finish);
     const stopAbort = signal && listen(signal, "abort", finish, { once: true });
     if (signal?.aborted) {
       finish();
@@ -445,6 +507,16 @@ export async function retryStaleChunkReloadWhenReachable(
 /** Classify caught failures by the serving build, including exhausted background retries. */
 export function installStaleChunkReloadListener(): () => void {
   let active = true;
+  try {
+    failedAssets = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        recordFailedAsset(entry);
+      }
+    });
+    failedAssets.observe({ type: "resource", buffered: true });
+  } catch {
+    // Without resource timing, recovery still retries and reloads.
+  }
   const stop = listen(window, "vite:preloadError", (event: Event & { payload?: unknown }) => {
     if (isStaleChunkImportError(event.payload)) {
       // The existing target owns classification too, so dismissals retire the whole recovery.
@@ -453,6 +525,8 @@ export function installStaleChunkReloadListener(): () => void {
   });
   return () => {
     active = false;
+    failedAssets?.disconnect();
+    failedAssets = undefined;
     stop();
   };
 }

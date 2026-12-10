@@ -607,8 +607,8 @@ describe("renderAgentFiles", () => {
       );
       if (!showMissing) {
         resolutionButtons.forEach((button) => button.click());
-        expect(onFileReload).toHaveBeenCalledWith("SOUL.md");
-        expect(onFileOverwrite).toHaveBeenCalledWith("SOUL.md");
+        expect(onFileReload).toHaveBeenCalledExactlyOnceWith("SOUL.md", expect.any(Function));
+        expect(onFileOverwrite).toHaveBeenCalledExactlyOnceWith("SOUL.md", expect.any(Function));
       }
     },
   );
@@ -737,7 +737,9 @@ it.each([
     const link = [...container.querySelectorAll("a")].find(
       (entry) => entry.textContent?.trim() === "Edit",
     );
-    expect(link?.getAttribute("href")).toBe("/gateway/automations?job=job%20%2F%3F%26");
+    expect(link?.getAttribute("href")).toBe(
+      "/gateway/automations?job=job%20%2F%3F%26&tab=settings",
+    );
 
     const jobRow = [...container.querySelectorAll(".settings-row")].find(
       (row) => row.querySelector(".settings-row__title")?.textContent?.trim() === job.name,

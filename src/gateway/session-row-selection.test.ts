@@ -239,6 +239,12 @@ it("maintains list order across metadata changes and archived-row rematerializat
       expect((await list("lastInteractionAt"))[0]?.key).toBe(second);
       expect((await list("activity"))[0]?.key).toBe(second);
       expect((await list())[0]?.key).toBe(first);
+      writeMain(second, { updatedAt: 1, lastInteractionAt: 2, pinnedAt: 3 });
+      expect(rowKeys(await listRows(projection, { limit: 1, pinned: true }))).toEqual([second]);
+      expect((await list())[0]?.key).toBe(second);
+      writeMain(second, { updatedAt: 1, lastInteractionAt: 2 });
+      expect(rowKeys(await listRows(projection, { limit: 1, pinned: true }))).toEqual([]);
+      expect((await list())[0]?.key).toBe(first);
       const retained = createSessionRowSelection(
         cfg,
         projection.state.scope({}),
@@ -484,12 +490,13 @@ it("filters active sentinels only after selecting their physical store winner", 
         ["ops", "ops-global"],
         ["main", "unknown-shadow"],
       ].map(async ([agentId, sessionId]) => {
+        const [, sessionKey, , storeScope] = samples.find(([id]) => id === sessionId)!;
         const registration = registerRpcSourceForTest({
-          storeScope: samples.find(([id]) => id === sessionId)![3],
+          storeScope,
           runId: sessionId!,
           agentId,
           sessionId: sessionId!,
-          sessionKey: `agent:${agentId}:run-alias:${sessionId}`,
+          sessionKey,
         });
         const release = await claimRpcSourceForTest(registration.entry!);
         return Object.assign({}, registration, { release });
@@ -550,6 +557,7 @@ it("rejects duplicate ordinary keys introduced after store admission before filt
       expect((await listRows(projection, opts)).sessions).toHaveLength(2);
       const duplicate = { agentId: "main", storePath: secondary, sessionKey: key };
       replaceSessionEntrySync(duplicate, { sessionId: "duplicate", updatedAt: Date.now() + 1 });
+      expect(projection.exactSharingTarget(cfg, { agentId: "main", key })).toBeUndefined();
       await expect(listRows(projection, { ...opts, limit: 1, offset: 1 })).rejects.toThrow(
         "duplicate rows resolve to canonical session key",
       );

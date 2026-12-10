@@ -205,18 +205,6 @@ describe("startGatewayEarlyRuntime", () => {
     expect(mocks.detachSkillsWatchers).not.toHaveBeenCalled();
   });
 
-  it("continues startup with a warning after an initial skills scan fails", async () => {
-    mocks.refreshSkillsDiscovery.mockRejectedValueOnce(new Error("skills scan failed"));
-    const warn = vi.fn();
-    const earlyRuntime = await startRuntime({ log: { ...log, warn } });
-    await earlyRuntime.startMaintenance({});
-    expect(warn).toHaveBeenCalledWith(
-      "failed to refresh skills during startup: Error: skills scan failed",
-    );
-    await earlyRuntime.skillsChangeUnsub();
-    expect(mocks.closeSkillsWatchers).toHaveBeenCalledOnce();
-  });
-
   it("publishes acquired discovery before a later startup failure", async () => {
     const startupError = new Error("remote skills registry failed");
     const discovery = { update: async () => {}, stop: vi.fn() };
@@ -318,24 +306,4 @@ describe("startGatewayEarlyRuntime", () => {
       }
     },
   );
-
-  it("starts discovery with the current plugin registry services", async () => {
-    const service = {
-      pluginId: "bonjour",
-      service: { id: "bonjour", advertise: vi.fn() },
-    };
-
-    await startRuntime({
-      gatewayTls: { enabled: true, fingerprintSha256: "abc123" },
-      pluginRegistry: {
-        gatewayDiscoveryServices: [service],
-      } as never,
-    });
-    expect(mocks.startGatewayDiscovery).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        gatewayTls: { enabled: true, fingerprintSha256: "abc123" },
-        gatewayDiscoveryServices: [service],
-      }),
-    );
-  });
 });

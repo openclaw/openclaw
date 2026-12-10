@@ -11,6 +11,7 @@ import { AgentScopeControl } from "../../components/agent-scope-control.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { useApplication } from "../../lib/reactive/context.ts";
+import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { i18nRevision } from "../../lib/reactive/i18n.ts";
 import "../../styles/settings.css";
 import type { SessionsRouteData } from "./route.ts";
@@ -21,6 +22,12 @@ import { SessionsView } from "./view.tsx";
 
 export function SessionsPageContent(props: { page: SessionsPageOwner }) {
   const context = useApplication();
+  const agents = projectAgents(context.agents);
+  const roster = createMemo(() => agents.read().agentsList?.agents ?? []);
+  const agentScopeId = createMemo(() => {
+    props.page.revision();
+    return context.agentSelection.state.scopeId;
+  });
   const view = createMemo(() => {
     i18nRevision();
     return props.page.view();
@@ -56,25 +63,21 @@ export function SessionsPageContent(props: { page: SessionsPageOwner }) {
         class="sessions-hub-header"
         actions={
           <AgentScopeControl
-            agents={(() => {
-              props.page.revision();
-              return context.agents.state.agentsList?.agents ?? [];
-            })()}
+            agents={roster()}
             selection={context.agentSelection}
-            selectedId={(() => {
-              props.page.revision();
-              return context.agentSelection.state.scopeId;
-            })()}
+            selectedId={agentScopeId()}
           />
         }
       />
       <SettingsWorkspace id="sessions-hub-panel">
         <SessionsView
           {...view()}
+          agents={roster()}
+          agentSelection={context.agentSelection}
+          agentScopeId={agentScopeId()}
           commandPending={commandPending()}
           onDeleteSelected={() => presentCommand(view().onDeleteSelected())}
           onDeleteAllArchived={() => presentCommand(view().onDeleteAllArchived())}
-          onPatch={(...args) => presentCommand(view().onPatch(...args))}
           onAssignCategory={(...args) => presentCommand(view().onAssignCategory(...args))}
         />
       </SettingsWorkspace>

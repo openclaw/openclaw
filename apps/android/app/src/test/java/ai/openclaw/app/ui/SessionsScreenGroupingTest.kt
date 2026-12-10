@@ -42,11 +42,17 @@ class SessionsScreenGroupingTest {
   }
 
   @Test
-  fun snoozeMenuRequiresADurableNonArchivedNonChildUnprotectedSession() {
+  fun snoozeMenuRequiresADurableNonArchivedUnprotectedSession() {
     val eligible = session("agent:main:dashboard:work").copy(sessionId = "durable")
     assertEquals(true, canSnoozeSession(eligible))
     assertEquals(true, canSnoozeSession(eligible.copy(pinned = true, hasActiveRun = true)))
     assertEquals(true, canSnoozeSession(eligible.copy(parentSessionKey = "agent:main:main")))
+    listOf(
+      eligible.copy(key = "agent:main:subagent:child"),
+      eligible.copy(key = "subagent:child"),
+      eligible.copy(parentSessionKey = "parent"),
+      eligible.copy(spawnedBy = "parent"),
+    ).forEach { assertEquals(it.toString(), true, canSnoozeSession(it)) }
     val ineligible =
       listOf(
         eligible.copy(sessionId = null),
@@ -57,10 +63,6 @@ class SessionsScreenGroupingTest {
         eligible.copy(key = "agent:main:main"),
         eligible.copy(key = "global"),
         eligible.copy(key = "unknown"),
-        eligible.copy(key = "agent:main:subagent:child"),
-        eligible.copy(key = "subagent:child"),
-        eligible.copy(parentSessionKey = "parent"),
-        eligible.copy(spawnedBy = "parent"),
       )
     ineligible.forEach { assertEquals(it.toString(), false, canSnoozeSession(it)) }
   }

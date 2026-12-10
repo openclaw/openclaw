@@ -9,6 +9,7 @@ import {
   createSessionsHarness,
   mountSidebar,
 } from "../test-helpers/app-sidebar.ts";
+import { retryableGatewayError } from "../test-helpers/gateway-errors.test-support.ts";
 import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { disposeRoster, mountRoster } from "./app-sidebar-freshness.test-support.ts";
@@ -112,6 +113,38 @@ it("keeps an off-page personal pin current and releases its observations", async
     disposeRoster(mounted);
   }
 });
+
+it.each([true, false])(
+  "retries a temporarily unavailable pin once (recovers: %s)",
+  async (recovers) => {
+    const key = "agent:main:off-page";
+    let attempts = 0;
+    const mounted = await mountRoster((method) => {
+      if (method === "sessions.describe") {
+        if (++attempts === 1 || !recovers) {
+          throw retryableGatewayError();
+        }
+        return { session: { key, kind: "direct", sessionId: "off-page", label: "Release notes" } };
+      }
+      return method === "sessions.list" ? sessionsResult([]) : { subscribed: true };
+    });
+    const { sidebar } = mounted;
+    try {
+      vi.useFakeTimers();
+      sidebar.connected = true;
+      sidebar.sidebarEntries = [`session:${key}`];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settleLitElement(sidebar);
+      expect(attempts).toBe(2);
+      expect(sidebar.textContent?.includes("Release notes")).toBe(recovers);
+    } finally {
+      vi.useRealTimers();
+      disposeRoster(mounted);
+    }
+  },
+);
 
 it("keeps live pins across query replacement until their descriptors confirm absence", async () => {
   const keys = ["agent:main:mine", "agent:main:other"];

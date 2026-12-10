@@ -220,6 +220,21 @@ it.each([false, true])(
   },
 );
 
+it("reports a failed draft read without consuming the warning for a later failed save", async () => {
+  draftRead().mockResolvedValue({ status: "storage-failed" });
+  vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
+  const state = createState();
+  const persistence = persistenceFor(state);
+  await settleStorage();
+  expect(state.chatError).toContain("Couldn’t access your saved messages.");
+  expect(write).not.toHaveBeenCalled();
+  state.chatMessage = "Keep my edit";
+  persistence.persistNow();
+  await settleStorage();
+  expect(state.chatError).toContain("Couldn’t save the previous draft.");
+  expect(state.chatMessage).toBe("Keep my edit");
+});
+
 it("retires pending restoration on stop and restores again after restart", async () => {
   const state = createState();
   const { pending, persistence } = pendingRestore(state);
@@ -320,6 +335,26 @@ it("keeps a synchronous reply cancellation when an older stored draft has a high
   expect(state).toMatchObject({ chatMessage: "", chatReplyTarget: null });
 });
 
+it("keeps prompt navigation when the saved draft is rehydrated on handoff", async () => {
+  const state = createState();
+  const draft = "Ask @Sam tomorrow";
+  const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+  persist(state, state.sessionKey, { draft, mentions, draftRevision: 1 });
+  state.chatInputRecall = {
+    sessionKey: state.sessionKey,
+    items: ["Earlier prompt"],
+    index: 0,
+    draft: { chatMessage: draft, chatMentions: mentions },
+  };
+  state.chatMessage = "Earlier prompt";
+  draftRead().mockResolvedValue(foundDraft(draft, { mentions }));
+  persistenceFor(state);
+  await settleStorage();
+  expect(state.chatMessage).toBe("Earlier prompt");
+  expect(state.chatInputRecall?.draft.chatMentions).toEqual(mentions);
+  expect(write).not.toHaveBeenCalled();
+});
+
 it.each([false, true])(
   "restores and publishes a winning durable draft after conflict (pending edit: %s)",
   async (pendingEdit) => {
@@ -347,13 +382,22 @@ it.each([false, true])(
         state.chatMessage = "Second local draft";
         persistence.schedule();
       }
-      stored = foundDraft("Winning durable draft", {
-        revision: persistence.draftRevision + 100,
-      });
+      const winner = "@Alex review the notes";
+      const mentions = [{ profileId: "alex", start: 0, end: 5 }];
+      if (pendingEdit) {
+        state.chatInputRecall = {
+          sessionKey: state.sessionKey,
+          items: [winner],
+          index: 0,
+          draft: { chatMessage: state.chatMessage },
+        };
+        state.chatMessage = winner;
+      }
+      stored = foundDraft(winner, { revision: persistence.draftRevision + 100, mentions });
       pendingWrite.resolve({ status: "conflict" });
       await settleStorage();
-      expect(state.chatMessage).toBe("Winning durable draft");
-      expect(load(state, state.sessionKey).snapshot?.draft).toBe("Winning durable draft");
+      expect(state).toMatchObject({ chatMessage: winner, chatMentions: mentions });
+      expect(load(state, state.sessionKey).snapshot).toMatchObject({ draft: winner, mentions });
       if (pendingEdit) {
         expectWrite(ownerScope, { text: "Second local draft" });
       }
@@ -361,7 +405,7 @@ it.each([false, true])(
       vi.runAllTimers();
       await settleStorage();
       expect(write).toHaveBeenCalledTimes(settledWrites);
-      expect(state.chatMessage).toBe("Winning durable draft");
+      expect(state.chatMessage).toBe(winner);
       expect(restored).toHaveBeenCalledOnce();
     } finally {
       persistence.stop();

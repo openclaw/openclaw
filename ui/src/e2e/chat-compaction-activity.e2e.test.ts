@@ -115,10 +115,12 @@ suite.define(() => {
         };
         const keys = await expand();
         if (!openAI) {
-          const positions = await thread.locator(".chat-tool-row:visible").evaluateAll((list) =>
-            list.map((row) => {
-              const { top, bottom } = row.getBoundingClientRect();
-              return { top, bottom };
+          const positions = await thread.evaluate((element) =>
+            Array.from(element.querySelectorAll(".chat-tool-row")).flatMap((row) => {
+              const { top, bottom, width, height } = row.getBoundingClientRect();
+              return width > 0 && height > 0 && row.checkVisibility({ visibilityProperty: true })
+                ? [{ top, bottom }]
+                : [];
             }),
           );
           expect(positions).toHaveLength(5);
