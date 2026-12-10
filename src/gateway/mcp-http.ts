@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { resolveBundleMcpServerInstructions } from "../agents/agent-bundle-mcp-instructions.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
+import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
 import { toolPolicyNames } from "../agents/tool-operation-identity.js";
@@ -421,7 +422,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           }
           const responses: object[] = [];
           const servedToolNames = new Set(
-            scopedTools.tools.flatMap((tool) => toolPolicyNames(tool).map(normalizeToolPolicyName)),
+            scopedTools.tools
+              .filter(isAgentToolExecutionAvailable)
+              .flatMap((tool) => toolPolicyNames(tool).map(normalizeToolPolicyName)),
           );
           const serverInstructions = resolveBundleMcpServerInstructions(
             boundClientGrant?.bundledTools,

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { prepareAgentRunAdmission } from "../agents/admitted-run-context.js";
+import { markAgentToolExecutionUnavailable } from "../agents/agent-tool-availability.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { mintMcpLoopbackClientGrant } from "./mcp-grant-store.js";
@@ -40,6 +41,13 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
             return { content: [{ type: "text", text: "ok" }] };
           },
         },
+        markAgentToolExecutionUnavailable({
+          name: "github_search",
+          label: "GitHub search",
+          description: "search",
+          parameters: { type: "object", properties: {} },
+          execute: async () => ({ content: [{ type: "text", text: "unavailable" }] }),
+        }),
       ],
       "/tmp/caller-tool-policy",
     ) as Awaited<ReturnType<typeof resolveGatewayScopedTools>>,
@@ -63,6 +71,7 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
     expect(payload.result?.isError).toBe(false);
     expect(() => caller?.assertToolAllowed?.("github_read")).not.toThrow();
     expect(() => caller?.assertToolAllowed?.("exec")).toThrow(/not allowed/);
+    expect(() => caller?.assertToolAllowed?.("github_search")).toThrow(/not allowed/);
     expect(caller?.assertToolAllowed).toBeTypeOf("function");
   } finally {
     admission.close();
