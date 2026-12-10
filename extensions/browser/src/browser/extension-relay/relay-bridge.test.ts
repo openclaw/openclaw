@@ -584,11 +584,10 @@ it("repairs reconnect attach without undoing a later explicit detach", async () 
   expect(attached(client)).toHaveLength(attachedEventCount + 1);
 });
 
-it("bounds startup and complete discovery without losing a late automatic attachment", async () => {
+it("rejects stalled startup and discovery without losing a late automatic attachment", async () => {
   vi.useFakeTimers();
-  const { bridge, handlers, socket } = readyBridge(
-    (message) => (message.type === "attach" && message.tabId === 2 ? null : replyFor(message)),
-    [...defaultTabs(), tab(2, "https://slow.example", "Slow")],
+  const { bridge, handlers, socket } = readyBridge((message) =>
+    message.type === "attach" ? null : replyFor(message),
   );
   const { client, cdp } = connectClient(bridge);
   sendCommand(cdp, 1, "Target.setAutoAttach", { autoAttach: true });
@@ -598,24 +597,25 @@ it("bounds startup and complete discovery without losing a late automatic attach
 
   sendCommand(cdp, 2, "Target.getTargets");
   await vi.advanceTimersByTimeAsync(4_000);
-  expect({ startup, inventory: response(client, 2) }).toMatchObject({
-    startup: { result: {} },
-    inventory: { error: { code: -32002, message: expect.stringContaining("Retry listing tabs") } },
-  });
-  expect(initiallyAttached).toHaveLength(1);
-  expect(response(client, 2)).not.toHaveProperty("result");
+  for (const reply of [startup, response(client, 2)]) {
+    expect(reply).toMatchObject({
+      error: { code: -32002, message: expect.stringContaining("Retry listing tabs") },
+    });
+    expect(reply).not.toHaveProperty("result");
+  }
+  expect(initiallyAttached).toHaveLength(0);
 
-  const attempts = frames(socket, "attach").filter((frame) => frame.tabId === 2);
+  const attempts = frames(socket, "attach");
   expect(attempts).toHaveLength(1);
   sendResult(handlers, attempts[0]?.seq, { targetId: "late-target" });
   await vi.advanceTimersByTimeAsync(0);
-  expect(attached(client)).toHaveLength(2);
+  expect(attached(client)).toHaveLength(1);
   expect(attached(client).at(-1)).toMatchObject({
     params: { targetInfo: { targetId: "late-target" } },
   });
   sendCommand(cdp, 3, "Target.getTargets");
   await vi.advanceTimersByTimeAsync(0);
-  expect(response(client, 3)).toMatchObject(targetInfos("target-1", "late-target"));
+  expect(response(client, 3)).toMatchObject(targetInfos("late-target"));
 });
 
 it("does not project a disconnected zero-tab extension as authoritative empty", async () => {

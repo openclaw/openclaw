@@ -1113,7 +1113,10 @@ export class ExtensionRelayBridge {
                 log.warn(`setAutoAttach attach failed: ${String(error)}`),
               ),
             );
-          await Promise.race([Promise.all(acquisitions), deadline.promise]);
+          if (!(await Promise.race([Promise.all(acquisitions), deadline.promise]))) {
+            this.respondError(client, request, INCOMPLETE_TARGET_INVENTORY, -32002);
+            return;
+          }
         }
         this.respond(client, request, {});
         return;

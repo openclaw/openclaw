@@ -567,9 +567,11 @@ this list. The Gateway warns the first time it skips a tab for a given refusal,
 then retries on each listing without repeating the same warning. If Chrome is
 slow to respond or another debugger holds a tab, discovery stops waiting for
 the attachment instead of returning an incomplete list. Retry the tab list
-after Chrome responds or after you release the other debugger. Automatic
-attachments can still finish in the background; explicit attachment commands
-keep their own timeout. No Chrome extension update is needed.
+after Chrome responds or after you release the other debugger. A timed-out
+startup also returns an error instead of acknowledging an incomplete
+connection. Automatic attachments can still finish in the background;
+explicit attachment commands keep their own timeout. No Chrome extension
+update is needed.
 
 If the extension connection drops, its debugger attachments retire before the
 replacement connection reattaches. An uncertain native Fetch operation also
