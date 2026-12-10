@@ -1,19 +1,40 @@
 import { createControlUiMockSessionRow as sessionRow } from "../ui/src/test-helpers/control-ui-mock-session-row.ts";
 
 /** Sessions hub fixture: realistic work sessions across agents, people, groups and origins. */
+function portrait(sky: string, ground: string, figure: string): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x2="0" y2="1"><stop offset="0" stop-color="${sky}"/><stop offset="1" stop-color="${ground}"/></linearGradient></defs><rect width="64" height="64" fill="url(#g)"/><circle cx="32" cy="26" r="11" fill="${figure}"/><path d="M10 64c2-14 11-21 22-21s20 7 22 21Z" fill="${figure}"/></svg>`;
+}
+
+export const SESSIONS_HUB_AVATAR_IMAGES: Readonly<Record<string, string>> = {
+  "/avatar/lumen": portrait("#d9b48c", "#8a5f3f", "#3b2a20"),
+  "/api/users/profile-priya/avatar": portrait("#d6ae86", "#93653f", "#42302a"),
+  "/api/users/profile-maya/avatar": portrait("#9cc3d8", "#3f6d8a", "#1f3442"),
+};
+
 const AGENTS = [
   { id: "main", name: "Molty", emoji: "🦞", theme: "Your everyday coordinator" },
-  { id: "lumen", name: "Lumen", emoji: "🎨", theme: "Designs and reviews interfaces" },
+  {
+    id: "lumen",
+    name: "Lumen",
+    emoji: "🎨",
+    theme: "Designs and reviews interfaces",
+    avatar: "/avatar/lumen",
+  },
   { id: "scout", name: "Scout", emoji: "🔍", theme: "Finds answers and connects ideas" },
   { id: "beaker", name: "Beaker", emoji: "🧪", theme: "Investigates and fixes problems" },
   { id: "pine", name: "Pine", emoji: "🌲", theme: "Prepares releases and digests" },
   { id: "relay", name: "Relay", emoji: "📮", theme: "Handles channel inboxes" },
 ] as const;
 
+const photo = (id: string) => ({
+  avatarUrl: `/api/users/${id}/avatar`,
+  identity: { type: "profile" as const, id },
+});
+
 const PEOPLE = {
-  maya: { type: "human" as const, id: "profile-maya", label: "Maya" },
+  maya: { type: "human" as const, id: "profile-maya", label: "Maya", ...photo("profile-maya") },
   jonas: { type: "human" as const, id: "profile-jonas", label: "Jonas" },
-  priya: { type: "human" as const, id: "profile-priya", label: "Priya" },
+  priya: { type: "human" as const, id: "profile-priya", label: "Priya", ...photo("profile-priya") },
 };
 
 const MINUTE = 60_000;
@@ -151,7 +172,6 @@ export function buildSessionsHubFixture(now: number) {
       {
         category: "Release",
         createdVia: "cron",
-        ...by("maya"),
       },
     ),
     sessionRow(
