@@ -998,6 +998,41 @@ extension GatewayIngressControllerTests {
         #expect(model.gatewayConnectGeneration == generation)
     }
 
+    @Test @MainActor func `Watch recovery refuses Forget before clearing the saved Access session`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let state = try TemporaryOpenClawState(instanceID: "watch-access-recovery-\(UUID())")
+        defer { state.restore() }
+        let fixture = try IngressTestHarness(port: 19436)
+        #expect(GatewaySettingsStore.upsertGatewayRegistryEntry(fixture.profileRows[0]))
+        fixture.persisted = try String(data: JSONEncoder().encode(fixture.nextSession), encoding: .utf8)
+        let ingress = fixture.controller(useSavedProfiles: true)
+        let access = try await ingress.prepare(
+            route: fixture.route, userInitiated: false, admissionCheckpoint: ingress.admissionCheckpoint())
+        let session = try #require(access)
+        let saved = try #require(fixture.persisted)
+        let model = NodeAppModel()
+        defer { model.disconnectGateway() }
+        let journal = try await model.watchMessageJournal()
+        let id = UUID().uuidString
+        let incoming = ["Saved note", "Changed note"].map { text in
+            OpenClawWatchMessageLegacyImport.Message(
+                id: id, gatewayStableID: fixture.stableID, text: text, submittedAtMs: 1)
+        }
+        try await journal.importLegacy(.init(messages: incoming, recentMessageIDs: []), nowMs: 1)
+        let controller = GatewayConnectionController(appModel: model, startDiscovery: false, ingress: ingress)
+        #expect(await controller.forgetGateway(stableID: fixture.stableID) == false)
+        #expect(GatewaySettingsStore.loadGatewayRegistry().entries.contains { $0.id == fixture.profileRows[0].id })
+        let sessionWasPreserved = fixture.persisted == saved
+        #expect(sessionWasPreserved)
+        #expect(session.isCurrent())
+        for entry in try await journal.entries()
+            where entry.commandId == id || model.heldWatchMessages.contains(entry)
+        {
+            _ = try await journal.discard(id: entry.commandId, exactOwner: entry.owner)
+        }
+    }
+
     @Test(arguments: ["fresh", "suspended", "failed cleanup"]) @MainActor
     func `pending Forget excludes fresh and suspended fleet admissions`(scenario: String) async throws {
         let capturedBeforeForget = scenario == "suspended"

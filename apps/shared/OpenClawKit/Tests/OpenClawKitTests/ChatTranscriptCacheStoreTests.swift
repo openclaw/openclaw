@@ -2670,14 +2670,20 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let snapshot = OpenClawWatchMessageLegacyImport(messages: [changed], recentMessageIDs: [original.id])
         try await self.journal.importLegacy(snapshot, nowMs: self.now)
         try await self.journal.importLegacy(.init(messages: [], recentMessageIDs: [original.id]), nowMs: self.now)
-        #expect(try await self.journal.entries().contains { $0.displayText == original.text })
+        try await self.databases.stateQueue.write { db in
+            try db.execute(
+                sql: "DELETE FROM watch_message_journal WHERE command_id = ? AND phase = 'needsReview'",
+                arguments: [original.id])
+        }
+        let saved = try #require(try await self.journal.entries().first { $0.displayText == original.text })
         if forget {
             try self.databases.removeGatewayData(gatewayID: "gw-a")
+            try self.databases.stageGatewayRemoval(gatewayID: "gw-b")
         } else {
             let owner = OpenClawWatchMessageOwner(gatewayStableID: "gw-a", routeGeneration: nil)
-            #expect(try await self.journal.discard(id: original.id, exactOwner: owner) == .applied)
+            #expect(try await self.journal.discard(id: saved.commandId, exactOwner: owner) == .applied)
         }
-        let reopened = try OpenClawClientDatabases(directoryURL: self.directory)
+        let reopened = try OpenClawClientDatabases(directoryURL: self.directory, registeredGatewayIDs: [])
         defer { try? reopened.close() }
         try await reopened.watchMessages.importLegacy(snapshot, nowMs: self.now)
         #expect(try await reopened.watchMessages.entries().compactMap(\.displayText) == [changed.text])
@@ -2713,11 +2719,14 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let bareID = OpenClawWatchMessageLegacyImport(messages: [], recentMessageIDs: [original.id])
         try await self.journal.importLegacy(bareID, nowMs: self.now)
         #expect(try await self.journal.entries().contains {
-            $0.commandId == original.id && $0.phase == (hasModernCommand ? .queued : .needsReview)
+            $0.displayText == (hasModernCommand ? "modern command" : original.text) &&
+                $0.phase == (hasModernCommand ? .queued : .needsReview)
         })
         let retirement = OpenClawWatchMessageLegacyImport(messages: [original], recentMessageIDs: [original.id])
         #expect(try await self.journal.importLegacy(retirement, nowMs: self.now) == held)
-        let saved = try #require(try await self.journal.entries().first { $0.commandId == original.id })
+        let remaining = try await self.journal.entries()
+        #expect(remaining.filter { $0.displayText == original.text }.count == (hasModernCommand ? 1 : 0))
+        let saved = try #require(remaining.first { $0.commandId == original.id })
         #expect(saved.phase == (hasModernCommand ? .queued : .tombstone))
     }
 

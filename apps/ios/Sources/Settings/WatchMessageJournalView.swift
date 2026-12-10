@@ -40,8 +40,8 @@ struct WatchMessageJournalView: View {
                 ProgressView()
             } else if self.journal != nil {
                 let copies = held.filter { entry in
-                    guard let gatewayID = self.recoveringFor, let owner = entry.owner else { return true }
-                    return GatewayStableIdentifier.matches(owner.gatewayStableID, gatewayID)
+                    guard let gatewayID = self.recoveringFor else { return true }
+                    return entry.needsRecovery(beforeForgetting: gatewayID)
                 }
                 if !copies.isEmpty {
                     Section {

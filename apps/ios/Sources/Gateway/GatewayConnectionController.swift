@@ -684,6 +684,8 @@ extension GatewayConnectionController {
     }
 
     private func performForgetGateway(stableID: String) async -> Bool {
+        guard let appModel, await (try? appModel.refreshWatchMessageJournal()) != nil,
+              !appModel.hasHeldWatchMessages(for: stableID) else { return false }
         cancelOperatorFleetReconcile()
         do { try await self.ingress.forget(stableID: stableID) } catch { return false }
         self.operatorFleet.stop(stableID: stableID)
@@ -704,14 +706,12 @@ extension GatewayConnectionController {
                 preservingPendingConnectAttempt: hasDifferentPendingTarget)
             self.appModel?.focusChatSession(nil)
         }
-        if shouldDisconnect, let appModel = self.appModel {
+        if shouldDisconnect {
             await appModel.waitForGatewaySessionResetIfNeeded()
         }
         // Stage before touching pairing metadata. A crash is reconciled from
         // the registry: still registered cancels, absent commits the erasure.
-        guard let appModel,
-              await appModel.stageChatOfflineDataRemoval(gatewayID: stableID)
-        else {
+        guard await appModel.stageChatOfflineDataRemoval(gatewayID: stableID) else {
             return false
         }
         guard GatewaySettingsStore.removeGatewayRegistryEntry(stableID: stableID) else {

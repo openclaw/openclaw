@@ -202,6 +202,7 @@ extension OpenClawWatchMessageJournal {
             gatewayStableID: $0,
             routeGeneration: row["route_generation"]) }
         return OpenClawWatchMessageEntry(
+            kind: row["kind"],
             commandId: row["command_id"],
             owner: owner,
             command: command,

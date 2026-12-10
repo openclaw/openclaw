@@ -236,8 +236,10 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             }
             if phase == GatewayRemovalPhase.staged.rawValue {
                 if let prepareWatchForget = self.prepareWatchForget {
-                    guard try Table("watch_message_journal").filter(Column("kind") == "legacyRecovery")
-                        .filter(Column("gateway_id") == nil || Column("gateway_id") == gatewayID).isEmpty(db)
+                    let recoveryKind = OpenClawWatchMessageEntry.legacyRecoveryKind(gatewayID)
+                    guard try Table("watch_message_journal").filter(
+                        Column("kind") == recoveryKind || (Column("kind") == "legacyRecovery" &&
+                            (Column("gateway_id") == nil || Column("gateway_id") == gatewayID))).isEmpty(db)
                     else { throw DatabaseError(message: "Open Message Delivery to recover older Watch messages.") }
                     try prepareWatchForget(gatewayID)
                 }

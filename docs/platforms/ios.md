@@ -565,9 +565,11 @@ a forgotten connection can be recovered here too.
 
 **Recover Watch messages** appears under a saved connection when its older
 copies need attention before Forget. Confirming Forget also clears older Watch
-reply links for that connection. The older app keeps its recent message IDs
-after the last copy is removed. **Reset Onboarding** clears the local journal
-and the old Watch preferences.
+reply links for that connection. The iPhone keeps recent message IDs after
+the last copy is removed, so a direct downgrade to v2026.8.2 can still
+recognize duplicates. Opening Message Delivery in v2026.12.7 clears those IDs.
+If you then install v2026.8.2, a repeated message can send again.
+**Reset Onboarding** clears the local journal and the old Watch preferences.
 
 Only the reply belonging to the submitted turn is read aloud. Switching the
 Gateway or chat on iPhone retires the pending spoken reply and clears the old

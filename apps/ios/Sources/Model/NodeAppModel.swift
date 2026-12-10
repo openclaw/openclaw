@@ -6926,10 +6926,7 @@ extension NodeAppModel {
     }
 
     func hasHeldWatchMessages(for gatewayID: String) -> Bool {
-        self.heldWatchMessages.contains { entry in
-            guard let owner = entry.owner else { return true }
-            return GatewayStableIdentifier.matches(owner.gatewayStableID, gatewayID)
-        }
+        self.heldWatchMessages.contains { $0.needsRecovery(beforeForgetting: gatewayID) }
     }
 
     func refreshWatchMessageJournal() async throws -> OpenClawWatchMessageJournal {

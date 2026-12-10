@@ -7487,7 +7487,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             ],
         ]), forKey: metadata)
         #expect(await model.stageChatOfflineDataRemoval(gatewayID: owner) == false)
-        let held = try #require(model.heldWatchMessages.first { $0.owner?.gatewayStableID == owner })
+        let held = try #require(model.heldWatchMessages.first { $0.needsRecovery(beforeForgetting: owner) })
         #expect(held.displayText == "Different")
         #expect(defaults.object(forKey: queue) == nil)
         #expect(await model.stageChatOfflineDataRemoval(gatewayID: other))
@@ -7547,7 +7547,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             #expect(reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
             #expect(try await journal.entries().contains { $0.displayText == "Already imported" })
             let restored = try await relaunched.watchMessageJournal()
-            let held = try #require(relaunched.heldWatchMessages.first { $0.owner?.gatewayStableID == gatewayID })
+            let held = try #require(relaunched.heldWatchMessages
+                .first { $0.needsRecovery(beforeForgetting: gatewayID) })
             reopened.resolvePendingGatewayRemovals(registeredGatewayIDs: [])
             #expect(reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
             #expect(held.displayText == "Written before Forget")

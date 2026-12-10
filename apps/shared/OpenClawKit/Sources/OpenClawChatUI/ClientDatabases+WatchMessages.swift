@@ -153,14 +153,26 @@ extension OpenClawWatchMessageJournal {
                     arguments: [idHash])
                 let firstImport = db.changesCount > 0 || importedIDs.contains(idHash)
                 let matchesOriginal = matchingRetirements.contains(idHash) && !conflictingIDs.contains(idHash)
-                try db.execute(
-                    sql: """
-                    DELETE FROM watch_message_journal WHERE command_id = ? AND phase = 'needsReview' AND kind IS NULL
-                    AND (? OR NOT EXISTS (
-                        SELECT 1 FROM watch_message_legacy_imports WHERE command_id_hash GLOB ?
-                    ))
-                    """,
-                    arguments: [id, matchesOriginal, "held:\(idHash):*"])
+                let originalKind = "legacyOriginal:\(idHash)"
+                if !matchesOriginal, try Bool.fetchOne(
+                    db,
+                    sql: "SELECT EXISTS(SELECT 1 FROM watch_message_legacy_imports WHERE command_id_hash GLOB ?)",
+                    arguments: ["held:\(idHash):*"]) == true
+                {
+                    try db.execute(
+                        sql: """
+                        UPDATE watch_message_journal SET command_id = ?, kind = ?
+                        WHERE command_id = ? AND phase = 'needsReview' AND kind IS NULL
+                        """,
+                        arguments: [UUID().uuidString, originalKind, id])
+                } else {
+                    try db.execute(
+                        sql: """
+                        DELETE FROM watch_message_journal WHERE phase = 'needsReview'
+                          AND ((command_id = ? AND kind IS NULL) OR kind = ?)
+                        """,
+                        arguments: [id, originalKind])
+                }
                 guard firstImport || db.changesCount > 0 else { continue }
                 try db.execute(
                     sql: """
@@ -173,8 +185,20 @@ extension OpenClawWatchMessageJournal {
             try db.execute(
                 sql: "INSERT OR IGNORE INTO grdb_migrations(identifier) VALUES (?)",
                 arguments: [Self.legacyImportIdentifier])
+            for gatewayID in try String.fetchAll(db, sql: """
+            SELECT DISTINCT gateway_id FROM watch_message_journal
+            WHERE kind = 'legacyRecovery' AND gateway_id IS NOT NULL
+            """) {
+                try db.execute(
+                    sql: """
+                    UPDATE watch_message_journal SET gateway_id = NULL, kind = ?
+                    WHERE kind = 'legacyRecovery' AND gateway_id = ?
+                    """,
+                    arguments: [OpenClawWatchMessageEntry.legacyRecoveryKind(gatewayID), gatewayID])
+            }
             return try Row.fetchAll(db, sql: """
-            SELECT * FROM watch_message_journal WHERE kind = 'legacyRecovery' ORDER BY rowid
+            SELECT * FROM watch_message_journal
+            WHERE kind = 'legacyRecovery' OR kind GLOB 'legacyRecovery:*' ORDER BY rowid
             """).map(Self.decode)
         }
     }
@@ -190,7 +214,7 @@ extension OpenClawWatchMessageJournal {
                 arguments: [heldReceipt])
             guard db.changesCount > 0 else { return }
             localID = UUID().uuidString
-            kind = "legacyRecovery"
+            kind = OpenClawWatchMessageEntry.legacyRecoveryKind(message.gatewayStableID)
         }
         try db.execute(
             sql: """
@@ -198,7 +222,14 @@ extension OpenClawWatchMessageJournal {
                 command_id, gateway_id, kind, legacy_text, submitted_at_ms, admitted_at_ms, phase, receipt_destination
             ) VALUES (?, ?, ?, ?, ?, ?, 'needsReview', 'phone')
             """,
-            arguments: [localID, message.gatewayStableID, kind, message.text, message.submittedAtMs, nowMs])
+            arguments: [
+                localID,
+                heldReceipt == nil ? message.gatewayStableID : nil,
+                kind,
+                message.text,
+                message.submittedAtMs,
+                nowMs,
+            ])
     }
 
     private static func legacyIDHash(_ id: String) -> String {

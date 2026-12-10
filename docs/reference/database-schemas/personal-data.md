@@ -69,21 +69,25 @@ proof of a matching body or successful execution.
 The iPhone captures both old Watch UserDefaults blobs before importing the
 queue. Ordinary unsent text becomes a non-dispatchable **Needs review** row.
 A conflicting body or an unseen body from a forgotten connection gets a separate
-`needsReview` row with a local UUID, `kind = legacyRecovery`, the original owner
-when known, text and submission time. The row has no command, route generation
-or expiry. Copy and confirmed Discard act on that row independently of the
+`needsReview` row with a local UUID, the text and submission time. Its
+`legacyRecovery` kind includes the Gateway ID hash when known. Its Gateway ID
+is empty, so an older build finishing a pending Forget cannot delete the copy.
+It has no command, route generation or expiry. Copy and confirmed Discard act on that row independently of the
 original delivery.
 
 The same transaction records a `held:<ID hash>:<content hash>` receipt for each distinct
 recovered body. Reopening the journal or restoring stale preferences cannot
 recreate a discarded copy. Once two copies conflict, a bare recent ID cannot
-retire either body. A later retirement accompanied by the matching original
-body can retire that original independently. These tagged keys share the existing receipt table with
+retire either body. When such an ID matches an ordinary **Needs review** row,
+the phone moves that original to a local UUID and records the legacy ID hash
+in its kind. This keeps the older reader from deleting it by ID alone. A later
+retirement accompanied by the matching body can still retire that original. These tagged keys share the existing receipt table with
 ordinary ID hashes. All receipts contain hashes only and survive targeted Forget.
 
 After commit the phone checks both captured blobs and clears the executable
-queue. The recent-ID metadata stays readable by the older app across cleanup
-and Discard. Confirmed Forget removes only that connection's old prompt links;
+queue. The recent-ID metadata stays readable by v2026.8.2 across cleanup
+and Discard. A successful import in v2026.12.7 clears both preferences,
+including the IDs v2026.8.2 would need on a subsequent downgrade. Confirmed Forget removes only that connection's old prompt links;
 held messages for the connection or with unknown ownership are recoverable
 before removal. The durable Forget operation also clears those links when it
 resumes after a restart. A newly written queue must be reconciled before
