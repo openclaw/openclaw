@@ -678,6 +678,10 @@ export function createGatewaySubagentRuntime(
           scope,
           resolveGatewayContext,
           callerAuthorityError: "Plugin execution lookup caller authority expired.",
+          onMissingSession: () => {
+            runtimeLifetime?.throwIfAborted();
+            return null;
+          },
         },
         async (resolved, assertReadCurrent) => {
           const assertCurrent = () => {
@@ -703,7 +707,16 @@ export function createGatewaySubagentRuntime(
             () => [query],
             (read) => {
               assertCurrent();
-              return read.describe(query);
+              const row = read.describe(query);
+              const policyConfig = read.state.policyConfig;
+              const boundaryFilter = hasOperatorBoundary(resolved.client, policyConfig)
+                ? createSessionListEntryFilter({
+                    client: resolved.client,
+                    cfg: policyConfig,
+                    membership: row?.membership,
+                  })
+                : undefined;
+              return row && boundaryFilter?.(row.key, row.entry) !== false ? row : undefined;
             },
           );
           if (

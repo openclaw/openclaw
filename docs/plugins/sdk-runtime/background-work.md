@@ -544,9 +544,10 @@ closes. This does not sandbox trusted in-process plugin code.
     revision is absent. Both must still match the current session and the
     execution's recorded child identity. Only the plugin that owns the session
     can resolve its tasks, and the caller must retain ordinary session read
-    access. Drafts hidden by the session sharing policy return `null`, even when
-    the calling plugin owns the session. Missing sessions, admission failures, and storage errors reject the
-    call rather than reporting a missing task.
+    access. Missing sessions and drafts hidden by the session sharing policy
+    return `null`, even with incorrect task or session identity or when another
+    plugin owns the session. Admission, lifetime, and storage errors still reject
+    the call rather than reporting a missing task.
 
     The lookup includes retained finished executions after a Gateway restart,
     without extending retention. `generation` identifies the registry execution,

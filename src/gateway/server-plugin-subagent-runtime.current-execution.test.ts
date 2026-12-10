@@ -1,6 +1,7 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import * as subagentRegistry from "../agents/subagents/registry/subagent-registry-read.js";
 import { persistRegistryFixture } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -106,7 +107,38 @@ it("resolves only the owned task's exact incarnation, including retained finishe
       expect(await read({ ...params, lifecycleRevision: "replaced" })).toBeNull();
       expect(await read(params, owner, foreign)).toBeNull();
       await expect(read(params, roleClient("none", "nonmember"))).rejects.toThrow();
-      expect(await read(params, roleClient("view", "draft-viewer"))).toBeNull();
+      const viewer = roleClient("view", "draft-viewer");
+      expect(await read(params, viewer)).toBeNull();
+      const wrongIdentity = {
+        ...params,
+        sessionId: "wrong-session",
+        lifecycleRevision: "wrong-revision",
+        taskRunId: "wrong-task",
+      };
+      for (const get of [lookup, foreign]) {
+        await expect(read(wrongIdentity, viewer, get)).resolves.toBeNull();
+        await expect(
+          read({ ...wrongIdentity, sessionKey: "agent:main:missing" }, viewer, get),
+        ).resolves.toBeNull();
+      }
+      const storageError = new Error("session storage unavailable");
+      const prepare = vi
+        .spyOn(projection, "withPreparedExactRows")
+        .mockRejectedValueOnce(storageError);
+      try {
+        await expect(read()).rejects.toBe(storageError);
+      } finally {
+        prepare.mockRestore();
+      }
+      const registryRead = vi
+        .spyOn(subagentRegistry, "getLatestSubagentRunByChildSessionKey")
+        .mockRejectedValue(storageError);
+      try {
+        await expect(read(params, viewer)).resolves.toBeNull();
+        await expect(read()).rejects.toBe(storageError);
+      } finally {
+        registryRead.mockRestore();
+      }
       expect(await subagent.getCurrentExecution?.(params)).toBeNull();
       for (const identity of [
         undefined,
