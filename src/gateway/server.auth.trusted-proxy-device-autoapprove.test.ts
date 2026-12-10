@@ -658,13 +658,13 @@ test("caps personal proxy replays without replacing their approved grant", async
     throw new Error("expected personal device credential");
   }
   const deviceToken = deviceAuthTokenForWire(credential);
-  const replay = (declared?: string) =>
+  const replay = (declared?: string, requested = scopes) =>
     withBrowserWs(port, trustedProxyHeaders(declared), async (ws) => {
       const connected = await connectReq(ws, {
         client: CONTROL_UI_CLIENT,
         deviceIdentityPath: identityPath,
         deviceToken,
-        scopes,
+        scopes: requested,
         skipDefaultAuth: true,
       });
       expect(connected.ok, JSON.stringify(connected)).toBe(true);
@@ -673,10 +673,14 @@ test("caps personal proxy replays without replacing their approved grant", async
         admin: await rpcReq(ws, "exec.approvals.get", {}),
       };
     });
-  const narrow = await replay("operator.read");
-  expect(narrow.hello.auth?.scopes).toEqual(["operator.read"]);
-  expect(narrow.hello.auth?.deviceToken).toBe(deviceToken);
-  expect(narrow.admin.ok).toBe(false);
+  for (const narrow of [
+    await replay("operator.read"),
+    await replay(undefined, ["operator.read"]),
+  ]) {
+    expect(narrow.hello.auth?.scopes).toEqual(["operator.read"]);
+    expect(narrow.hello.auth?.deviceToken).toBe(deviceToken);
+    expect(narrow.admin.ok).toBe(false);
+  }
   const broad = await replay();
   expect(broad.hello.auth?.scopes).toContain("operator.admin");
   expect(broad.hello.auth?.deviceToken).toBe(deviceToken);

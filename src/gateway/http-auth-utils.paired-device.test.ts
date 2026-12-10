@@ -666,6 +666,13 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     expect(stored.scopes).toEqual(["operator.read"]);
     expect(stored.person.profileId).toBe(profile.id);
     expect(
+      verifyHistoricalPairedDeviceToken(await getPairedDevice(identity.deviceId), {
+        ...identity,
+        token,
+        scopes: ["operator.read"],
+      }),
+    ).toMatchObject({ ok: false, reason: "token-mismatch" });
+    expect(
       await deviceTokens.verifyDeviceToken({
         ...identity,
         token: old.token,
