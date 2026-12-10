@@ -3655,27 +3655,27 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font-size: 12px;
   font-weight: 600;
   color: var(--text-strong);
-}
 
-.chat-controls__model-auth-state > span {
-  max-width: 280px;
-  line-height: 1.5;
-}
+  & > span {
+    max-width: 280px;
+    line-height: 1.5;
+  }
 
-.chat-controls__model-auth-state .chat-controls__model-catalog-action {
-  pointer-events: auto;
-  color: var(--accent-foreground);
-  border-radius: min(11px, var(--radius-menu-item));
-}
+  & .chat-controls__model-catalog-action {
+    pointer-events: auto;
+    color: var(--accent-foreground);
+    border-radius: min(11px, var(--radius-menu-item));
+  }
 
-.chat-controls__model-auth-state code {
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--bg-hover);
-  font-size: 11px;
-  white-space: nowrap;
-  pointer-events: auto;
-  user-select: text;
+  & code {
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--bg-hover);
+    font-size: 11px;
+    white-space: nowrap;
+    pointer-events: auto;
+    user-select: text;
+  }
 }
 
 .chat-controls__model-policy-note {
@@ -3686,14 +3686,14 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__model-option[data-chat-model-cooldown] {
   opacity: 1;
-}
 
-.chat-controls__model-option[data-chat-model-cooldown] .chat-controls__model-option-title,
-.chat-controls__model-option[data-chat-model-cooldown] .chat-controls__model-option-name,
-.chat-controls__model-option[data-chat-model-cooldown] .chat-controls__model-state-label,
-.chat-controls__model-option[data-chat-model-cooldown] .chat-controls__model-chat-only-info,
-.chat-controls__model-option[data-chat-model-cooldown] .provider-brand-icon {
-  color: color-mix(in srgb, var(--muted) 50%, transparent);
+  & .chat-controls__model-option-title,
+  & .chat-controls__model-option-name,
+  & .chat-controls__model-state-label,
+  & .chat-controls__model-chat-only-info,
+  & .provider-brand-icon {
+    color: color-mix(in srgb, var(--muted) 50%, transparent);
+  }
 }
 
 .chat-controls__model-auth-state[data-auth-failed] > span {
