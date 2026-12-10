@@ -761,7 +761,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       onClick={() => void props.onCheckStatus()}
     >
       {buttonProps.label}
-      <span class="btn__spinner" aria-hidden="true" />
+      <span
+        class="btn__spinner"
+        aria-hidden="true"
+        style={checking() ? undefined : { visibility: "hidden", animation: "none" }}
+      />
     </button>
   );
 
