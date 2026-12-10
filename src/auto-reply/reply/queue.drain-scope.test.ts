@@ -215,7 +215,7 @@ it("applies quiet corrections across preparation deferral without changing consu
     expect(queued.currentInboundContext?.text).not.toContain("Thursday");
     expect(input.mailbox.items).toEqual([queued]);
     const deferred = createDeferredCore<NonNullable<typeof input.claim>>();
-    const finishPreparation = createDeferredCore<void>();
+    const finishPreparation = createDeferredCore();
     scheduleFollowupDrain(key, async (run) => {
       const claim = run.controllerInput?.claim;
       if (!claim) {
