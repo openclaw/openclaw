@@ -498,7 +498,6 @@ export function createSessionRowProjectionFixture(params: {
     },
     isCurrent: (row) => rows.get(id(row))?.generation === row.generation,
     selectEntries,
-    catalogCandidateKeys: () => new Map(),
     withExactEntrySelection(consume) {
       const scope = projection.state.scope({});
       return consume((key, agentQualified) => {

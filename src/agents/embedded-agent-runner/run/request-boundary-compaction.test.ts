@@ -1673,7 +1673,10 @@ describe("idle summary held by keep-warm", () => {
       const reopened = await SessionManager.openAsync(scope);
       const attempt = await fixture({
         history: reopened,
-        config: change === "disabled" ? {} : idleOn,
+        config:
+          change === "disabled"
+            ? { agents: { defaults: { compaction: { idle: false } } } }
+            : idleOn,
       });
       using lookup = vi
         .spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync")

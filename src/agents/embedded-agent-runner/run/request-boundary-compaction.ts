@@ -373,7 +373,7 @@ export function createRequestBoundaryCompaction(params: {
         params.postCompaction?.config?.agents?.defaults?.compaction?.enabled === false ||
         params.isToolBoundarySafe?.() !== true ||
         params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
-        params.postCompaction?.config?.agents?.defaults?.compaction?.idle !== true;
+        params.postCompaction?.config?.agents?.defaults?.compaction?.idle === false;
       if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
         await readSourceAndCheckRequest();
       }
