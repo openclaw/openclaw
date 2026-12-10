@@ -198,7 +198,7 @@ where to run the Gateway see
 
   <Accordion title="It is stuck on wake up my friend / onboarding will not hatch. What now?">
     That screen depends on the Gateway being reachable and authenticated. On a fresh
-    single-agent setup, the TUI opens **Welcome to OpenClaw** without sending a message.
+    single-agent setup, the TUI opens **🦞 Welcome to OpenClaw** without sending a message.
     When the welcome isn't available, the TUI can still send "Wake up, my friend!"
     to start the first chat. If
     you skipped model/auth setup, onboarding shows a "Model auth missing" note and opens the

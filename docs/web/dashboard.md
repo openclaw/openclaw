@@ -35,7 +35,7 @@ The Control UI is an **admin surface** (chat, config, exec approvals). Do not ex
 
 - After onboarding, the CLI auto-opens the dashboard and prints a clean link. On a fresh
   single-agent setup, opening chat from either the CLI or browser setup assistant takes you to
-  **Welcome to OpenClaw**. Your assistant has already said hello; no first message is required.
+  **🦞 Welcome to OpenClaw**. Your assistant has already said hello; no first message is required.
 - Re-open or repair a browser anytime: `openclaw dashboard`. It copies/opens a single-use pairing link
   that grants administrator access to that exact signed browser, including recovery from a previously
   limited credential, without granting blanket remote auto-approval.

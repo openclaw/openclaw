@@ -199,7 +199,7 @@ copy-pasteable dashboard URL, including an SSH port-forward command for a
 loopback Gateway, and waits up to five minutes. A successful connection
 continues in the browser; an unreachable Gateway or a timeout falls back to the
 terminal. Pass `--tui` to go straight there. On a fresh single-agent setup,
-whichever client opens shows **Welcome to OpenClaw**, a saved conversation with
+whichever client opens shows **🦞 Welcome to OpenClaw**, a saved conversation with
 an assistant greeting already in it. The greeting uses the name you supplied,
 or Molty with the lobster avatar by default. It does not use a model request.
 If applying setup fails after inference succeeds, the status identifies workspace,

@@ -150,7 +150,7 @@ Quick start follows this path:
    service fails to start, setup reports why and continues in setup chat.
 6. Save the verified route, prepare the agent workspace, and persist Gateway
    settings.
-7. Chat in the browser dashboard. With one new agent, **Welcome to OpenClaw**
+7. Chat in the browser dashboard. With one new agent, **🦞 Welcome to OpenClaw**
    opens with a greeting from Molty and the lobster avatar. Pass
    `--agent-name <name>` to use your own name instead. Use `openclaw` for the TUI or
    `openclaw dashboard` to reopen the web UI.
