@@ -94,7 +94,6 @@ const catalog = {
         contextWindow: "Context window",
         promptBudget: "Prompt budget",
         latestRun: "Latest run",
-        usage: "Usage",
         promptCache: "Prompt cache",
         cacheWarmFor: "warm for {time}",
         cacheWarmUntil: "warm until {time}",

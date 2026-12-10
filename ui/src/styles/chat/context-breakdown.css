@@ -71,10 +71,7 @@
   .chat-context__row {
     grid-template-columns: 8px minmax(0, 1fr) auto;
     gap: 8px;
-    min-height: 24px;
     height: 24px;
-    padding: 0;
-    border-radius: 0;
   }
   .context-usage__report-skeleton {
     margin-top: 0;

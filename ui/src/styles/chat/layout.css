@@ -1143,7 +1143,6 @@ openclaw-pending-session-create {
 .context-usage__usage {
   display: grid;
   gap: 0 16px;
-  align-items: center;
   color: var(--muted);
   font-size: 12px;
   line-height: 24px;
@@ -1165,8 +1164,8 @@ openclaw-pending-session-create {
 }
 .context-usage__cache {
   display: flex;
-  grid-column: 2 / -1;
   justify-content: flex-end;
+  grid-column: 2 / -1;
   contain: inline-size;
 }
 .context-usage__usage-head > * {

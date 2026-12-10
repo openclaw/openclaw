@@ -225,7 +225,7 @@ export function ChatComposerContextPanel(
       >
         <div class="context-usage__usage-row context-usage__usage-head" role="row">
           <span role="columnheader" class="oc-menu-heading__label">
-            {t("chat.composer.contextUsage.usage")}
+            {t("tabs.usage")}
           </span>
           <For each={columns()}>
             {(column) => (
