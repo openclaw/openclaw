@@ -419,7 +419,7 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     const entered = createDeferredCore();
     const release = createDeferredCore();
     const createPreparation = deviceTokenPreparation.createGatewayConnectDeviceTokenPreparation;
-    using preparation = vi
+    using _preparation = vi
       .spyOn(deviceTokenPreparation, "createGatewayConnectDeviceTokenPreparation")
       .mockImplementation((...args) => {
         const prepare = createPreparation(...args);
