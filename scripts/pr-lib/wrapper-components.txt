@@ -1814,6 +1814,7 @@ src/plugins/manifest-model-id-normalization.ts
 src/plugins/manifest-model-provider-normalizers.ts
 src/plugins/manifest-owner-policy.ts
 src/plugins/manifest-platforms.ts
+src/plugins/manifest-recipes.ts
 src/plugins/manifest-record.ts
 src/plugins/provider-manifest-defaults.ts
 src/plugins/provider-manifest-defaults-values.ts
