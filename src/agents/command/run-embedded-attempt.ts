@@ -236,8 +236,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     abortSignal: params.opts.abortSignal,
   });
   const logicalTurnOpts = { ...params.opts, abortSignal: deferredLifecycle.signal };
-  // The command path owns no ReplyOperation; this guard keeps the checkpoint at one
-  // attempt per logical turn across boundary retries and fallback candidates.
   let boundaryMemoryFlushAttempted = false;
   const beforeRecoveryCompaction: AgentAttemptParams["beforeRecoveryCompaction"] = async (
     recovery,

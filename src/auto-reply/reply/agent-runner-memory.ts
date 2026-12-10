@@ -263,7 +263,6 @@ export async function runMemoryFlushIfNeeded(
     });
   }
   const stopHeartbeat = startFollowupRunPreAdoptionHeartbeat(params.followupRun, abortSignal);
-  // Every exit after this point settles the phase in the finally below.
   const replyOperationPhaseBeforeFlush = params.replyOperation?.phase;
   params.replyOperation?.setPhase("memory_flushing");
   // Only runnable maintenance owns a run context. The matching finally is
@@ -433,8 +432,6 @@ export async function runMemoryFlushIfNeeded(
   } finally {
     stallGuard?.stop();
     stopHeartbeat?.();
-    // The boundary turn keeps this same attempt when its compaction commits nothing, so
-    // a phase left at memory_flushing would reject steering and read as still compacting.
     if (
       replyOperationPhaseBeforeFlush === "running" &&
       params.replyOperation?.phase === "memory_flushing"

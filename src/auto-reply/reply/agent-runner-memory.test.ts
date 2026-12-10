@@ -415,8 +415,6 @@ describe("runMemoryFlushIfNeeded", () => {
       replyOperation: operation,
       compactionPending: true,
     });
-    // A boundary turn continues in this attempt when the compaction commits nothing;
-    // a lingering memory_flushing phase would reject steering and read as compacting.
     expect(result.outcome).toBe("completed");
     expect(operation.setPhase.mock.calls.map(([next]) => next)).toEqual([
       "memory_flushing",

@@ -1179,7 +1179,6 @@ describe("idle summary held by keep-warm", () => {
     const checkpoint = vi.fn(async () => "flushed");
     const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
     await f.submit("what is the codeword?");
-    // Idle compaction owns its own flush; the threshold checkpoint stays out of it.
     expect(completedCompactions(f.events)).toHaveLength(1);
     expect(f.manager.getEntries().findLast((entry) => entry.type === "compaction")).toMatchObject({
       summary: heldSummary,

@@ -410,8 +410,6 @@ export async function runEmbeddedAttemptPromptPhase(
     publishDispatchState(state);
 
     if (!state.skipPromptSubmission) {
-      // Same reply-owned checkpoint recovery uses, before a threshold summary
-      // rewrites the context this request measured.
       const beforeBoundaryCompaction = useRequestBoundary
         ? buildAttemptMemoryCheckpoint(attempt, promptContext.contextTokenBudget)
         : undefined;

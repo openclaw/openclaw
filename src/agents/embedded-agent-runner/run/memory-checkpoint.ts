@@ -2,7 +2,6 @@ import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import { log } from "../logger.js";
 import { outsideExecutionCapacity } from "./execution-capacity.js";
 
-/** Reply-owned checkpoint context: the recovery and threshold paths both pass this shape. */
 export type MemoryCheckpointContext = {
   sessionId: string;
   provider: string;
@@ -12,10 +11,6 @@ export type MemoryCheckpointContext = {
   contextTokenBudget: number;
 };
 
-/**
- * Binds the attempt's reply-owned checkpoint to the request boundary, carrying the exact
- * session, model and forwarded auth selection the attempt runs with.
- */
 export function buildAttemptMemoryCheckpoint(
   attempt: {
     beforeRecoveryCompaction?: (context: MemoryCheckpointContext) => Promise<string>;
@@ -42,15 +37,8 @@ export function buildAttemptMemoryCheckpoint(
     });
 }
 
-/**
- * Runs the reply owner's memory checkpoint ahead of a compaction, then reports its outcome.
- * The detached flush takes its own capacity ticket while this source keeps custody; a failed
- * checkpoint never blocks a compaction that was already due.
- */
 export async function runCompactionMemoryCheckpoint(params: {
-  /** Reply-owned checkpoint; absent when this path has no flush owner. */
   checkpoint?: () => Promise<string>;
-  /** Outcome logged when no checkpoint is wired; omit to stay silent. */
   skipped?: string;
   label: "overflow" | "threshold";
   assertActive: () => void;

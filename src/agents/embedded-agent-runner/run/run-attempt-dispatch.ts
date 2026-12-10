@@ -654,7 +654,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     compactionCountOwner: "caller",
     onContextAccountingEvent: params.onContextAccountingEvent,
     onCompactionRequestBudget: params.onCompactionRequestBudget,
-    // The reply owner checkpoints memory before any compaction that rewrites the context.
     ...(params.beforeRecoveryCompaction
       ? { beforeRecoveryCompaction: params.beforeRecoveryCompaction }
       : {}),

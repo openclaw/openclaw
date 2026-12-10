@@ -79,7 +79,6 @@ export type AgentAttemptParams = Pick<
     onLifecycleGenerationChanged?: (lifecycleGeneration: string) => void;
     onCompactionAccounting?: RunEmbeddedAgentInternalParams["onCompactionAccounting"];
     onSuccessfulAuthProfile?: (selection: CommandMaintenanceProfiles) => void;
-    /** Reply-style memory checkpoint the command path runs before any compaction. */
     beforeRecoveryCompaction?: RunEmbeddedAgentInternalParams["beforeRecoveryCompaction"];
   };
 

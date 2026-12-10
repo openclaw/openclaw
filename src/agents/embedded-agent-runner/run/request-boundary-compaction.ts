@@ -120,7 +120,6 @@ export function createRequestBoundaryCompaction(params: {
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   /** Called before the signal that ends this attempt after a committed compaction. */
   onCompacted: () => void;
-  /** Reply-owner memory checkpoint; runs before a threshold compaction rewrites the context. */
   beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
@@ -442,8 +441,6 @@ export function createRequestBoundaryCompaction(params: {
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
     const memoryCheckpoint = params.beforeBoundaryCompaction;
-    // This attempt still holds the source transcript writer; the detached flush must not
-    // inherit it, and the reply owner's guard keeps this to one attempt per turn.
     await runCompactionMemoryCheckpoint({
       ...(memoryCheckpoint
         ? {
