@@ -24,7 +24,7 @@ import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.j
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
-import type { ExecAutoReviewer, ExecAutoReviewTranscript } from "../infra/exec-auto-review.js";
+import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
@@ -613,10 +613,8 @@ it.each([
   }
 });
 
-it("collects live conversation context only when the node exec tool reaches review", async () => {
+it("records node review denial without invoking the prepared command", async () => {
   using audit = collectToolAuditEvents();
-  let currentTranscript: ExecAutoReviewTranscript | undefined;
-  const reviewTranscript = vi.fn(() => currentTranscript);
   const autoReviewer = vi.fn<ExecAutoReviewer>(async () => ({
     decision: "deny",
     risk: "low",
@@ -633,25 +631,12 @@ it("collects live conversation context only when the node exec tool reaches revi
     sessionId: "node-session",
     runId: "node-run",
     autoReviewer,
-    reviewTranscript,
   });
-  expect(reviewTranscript).not.toHaveBeenCalled();
-  afterPrepare = async () => {
-    expect(reviewTranscript).not.toHaveBeenCalled();
-    currentTranscript = {
-      entries: [{ kind: "user", origin: "operator", text: "Inspect the node configuration." }],
-      omittedEntries: 0,
-      truncated: false,
-    };
-  };
 
   const toolCallId = "😀".repeat(256);
   const result = await tool.execute(toolCallId, { command: request.command });
 
-  expect(reviewTranscript).toHaveBeenCalledTimes(1);
-  expect(autoReviewer).toHaveBeenCalledWith(
-    expect.objectContaining({ host: "node", transcript: currentTranscript }),
-  );
+  expect(autoReviewer).toHaveBeenCalledWith(expect.objectContaining({ host: "node" }));
   expect(result.details).toMatchObject({ status: "failed", approvalReviewOutcome: "denied" });
   expect(invokeCount).toBe(0);
   expect(audit.events).toHaveLength(1);

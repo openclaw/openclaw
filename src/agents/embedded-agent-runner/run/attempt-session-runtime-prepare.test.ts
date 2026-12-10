@@ -918,7 +918,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       fixture.sessionManager[sessionManagerReadTranscriptBranch](),
     );
     expect(fixture.order.join(" ")).toBe(
-      "manager own-sessionManager own-ownsSessionManager prompt-state own-promptStateLease own-getUserTranscriptContexts " +
+      "manager own-sessionManager own-ownsSessionManager prompt-state own-promptStateLease " +
         "agent-session own-session owned-boundary boundary settle-tracker arm-session-abort " +
         "own-buildAbortSettlePromise own-yield context-guards own-removeToolResultContextGuard cache-trace " +
         "payload-logger trajectory own-trajectoryRecorder transport",
@@ -942,7 +942,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       fixture.abortActiveSession,
     );
     expect(fixture.resources.buildAbortSettlePromise).toBe(fixture.buildAbortSettlePromise);
-    expect(fixture.resources.getUserTranscriptContexts).toBe(fixture.getUserTranscriptContexts);
     expect(fixture.onSessionYieldReady).toHaveBeenCalledWith({
       abortActiveSession: fixture.abortActiveSession,
       activeSession: fixture.activeSession,

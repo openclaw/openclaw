@@ -31,6 +31,7 @@ import {
   getOperatorApproval,
 } from "./approval.test-support.js";
 import { createExecApprovalHandlers } from "./exec-approval.js";
+import { createPluginApprovalHandlers } from "./plugin-approval.js";
 
 let sharedState: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
 beforeAll(async () => {
@@ -83,6 +84,7 @@ async function createFixture(
   });
   return {
     exec,
+    plugin,
     record,
     decision,
     state,
@@ -124,6 +126,27 @@ const unrelatedAgentConfig: OpenClawConfig = {
     entries: { main: {}, other: {} },
   },
 };
+
+it("keeps an exec approval pending when resolved through the plugin adapter", async () => {
+  const { exec, plugin, record, invoke, decision, settled, read, drain } =
+    await createFixture("cross-kind-resolution");
+  const body = { id: record.id, decision: "allow-once" };
+  try {
+    const wrong = invoke("plugin.approval.resolve", body, {
+      handlers: createPluginApprovalHandlers(plugin),
+    });
+    expect((await wrong.invoke()).ok).toBe(false);
+    expect(read()).toMatchObject({ kind: "exec", status: "pending", decision: null });
+    expect(settled()).toBe(false);
+    const right = invoke("exec.approval.resolve", body, {
+      handlers: createExecApprovalHandlers(exec),
+    });
+    expect((await right.invoke()).ok).toBe(true);
+    await expect(decision).resolves.toBe("allow-once");
+  } finally {
+    await drain();
+  }
+});
 
 it("acknowledges committed exec approval before follow-up session changes", async () => {
   const state = expectDefined(sharedState, "shared approval test state");

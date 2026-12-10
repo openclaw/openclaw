@@ -38,24 +38,8 @@ export type ExecAutoReviewDecision =
 /** Execution host whose command policy context is being reviewed. */
 export type ExecAutoReviewHost = "gateway" | "node" | "codex-app-server";
 
-export type ExecAutoReviewTranscriptEntry = {
-  kind: "user" | "assistant" | "tool_call" | "tool_result";
-  text: string;
-  toolName?: string;
-  toolCallId?: string;
-  origin?: "operator" | "channel" | "inter_session" | "internal_system" | "unknown";
-  truncated?: boolean;
-};
-
-export type ExecAutoReviewTranscript = {
-  entries: readonly ExecAutoReviewTranscriptEntry[];
-  omittedEntries: number;
-  truncated: boolean;
-};
-
 /** Command and policy facts supplied to an exec auto-reviewer. */
 export type ExecAutoReviewInput = {
-  transcript?: ExecAutoReviewTranscript;
   command: string;
   /** Exact prepared shell command when execution is on another host. */
   executionCommand?: string;
