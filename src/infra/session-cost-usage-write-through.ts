@@ -1,4 +1,5 @@
 import type { SQLInputValue } from "node:sqlite";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RawBuilder } from "kysely";
@@ -9,13 +10,14 @@ import { isCanonicalSessionTranscriptEntry } from "../config/sessions/transcript
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
-import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
+import {
+  hasSessionUsageTables,
+  type SessionUsageSourceFacts,
+} from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
-import { chunkItems } from "../utils/chunk-items.js";
 import { engineGreatest, engineLeast } from "./database-engine/scalar.js";
 import {
   createSqliteQueryCache,
-  executeSqliteQuerySync,
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
 } from "./kysely-sync.js";
@@ -51,65 +53,13 @@ import {
 const log = createSubsystemLogger("usage-cost-cache");
 
 type WriteThroughDatabase = UsageTablesDatabase &
-  Pick<DB, "transcript_events" | "transcript_rewrite_watermarks">;
+  Pick<
+    DB,
+    "transcript_events" | "transcript_rewrite_watermarks" | "session_windows" | "session_nodes"
+  >;
 
 /** Stores whose usage tables carry `applied_seq`; tables and columns are never dropped. */
 const readyStores = new WeakSet<object>();
-
-/**
- * Session facts for sources that have none yet, from the live entry of their window's session
- * (`bindSessionUsageSourceFacts`), a page of sources at a time. Sources whose session or entry
- * is gone keep none; the entry writer keeps the facts current after this.
- */
-export function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly number[]) {
-  const kysely = getNodeSqliteKysely<
-    UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">
-  >(db);
-  for (const ids of sourceIds ? chunkItems(sourceIds, 500) : [undefined]) {
-    for (let after = 0; ;) {
-      const rows = executeSqliteQuerySync(
-        db,
-        kysely
-          .selectFrom("session_usage_sources as source")
-          .innerJoin("session_windows as window", "window.session_id", "source.session_id")
-          .innerJoin("session_nodes as node", "node.session_key", "window.session_key")
-          .select(["source.source_id", "node.session_key", "node.entry_json"])
-          .where("node.entry_valid", "=", 1)
-          .where("source.family_key", "is", null)
-          .where("source.source_id", ">", after)
-          .$if(ids !== undefined, (query) => query.where("source.source_id", "in", ids!))
-          .orderBy("source.source_id")
-          .limit(500),
-      ).rows;
-      for (const row of rows) {
-        let entry: unknown;
-        try {
-          entry = JSON.parse(row.entry_json);
-        } catch {
-          continue;
-        }
-        if (isRecord(entry)) {
-          const facts = bindSessionUsageSourceFacts(
-            row.session_key,
-            // SAFETY: the binder normalizes every field it reads from the stored entry.
-            entry as Parameters<typeof bindSessionUsageSourceFacts>[1],
-          );
-          executeSqliteQuerySync(
-            db,
-            kysely
-              .updateTable("session_usage_sources")
-              .set(facts)
-              .where("source_id", "=", row.source_id),
-          );
-        }
-      }
-      if (rows.length < 500) {
-        break;
-      }
-      after = rows.at(-1)!.source_id;
-    }
-  }
-}
 
 function writeThroughReady(db: EngineConnection): boolean {
   if (readyStores.has(db)) {
@@ -339,6 +289,40 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
         })
         .returning("source_id"),
     ),
+    sessionEntry: prepareSqliteQuerySync<
+      { sessionId: string },
+      { session_key: string; entry_json: string }
+    >(db, (parameter) =>
+      kysely
+        .selectFrom("session_windows as window")
+        .innerJoin("session_nodes as node", "node.session_key", "window.session_key")
+        .select(["node.session_key", "node.entry_json"])
+        .where(
+          "window.session_id",
+          "=",
+          parameter((params) => params.sessionId),
+        )
+        .where("node.entry_valid", "=", 1)
+        .limit(1),
+    ),
+    sourceFacts: prepareSqliteQuerySync<{ sourceId: number; facts: SessionUsageSourceFacts }>(
+      db,
+      (parameter) =>
+        kysely
+          .updateTable("session_usage_sources")
+          .set({
+            agent_id: parameter((params) => params.facts.agent_id),
+            created_actor_type: parameter((params) => params.facts.created_actor_type),
+            created_actor_id: parameter((params) => params.facts.created_actor_id),
+            private: parameter((params) => params.facts.private),
+            family_key: parameter((params) => params.facts.family_key),
+          })
+          .where(
+            "source_id",
+            "=",
+            parameter((params) => params.sourceId),
+          ),
+    ),
     // `current`: the source's rows count the transcript's current rewrite generation.
     source: prepareSqliteQuerySync<
       { sourceId: number },
@@ -482,7 +466,18 @@ function readCurrentSource(
       appliedSeq: first - 1,
       now: Date.now(),
     }).rows[0]!.source_id;
-    fillSessionUsageSourceFacts(db, [created]);
+    const node = queries.sessionEntry({ sessionId: scope.sessionId }).rows[0];
+    const entry = node ? safeParseJsonRecord(node.entry_json) : undefined;
+    if (node && entry) {
+      queries.sourceFacts({
+        sourceId: created,
+        // SAFETY: the binder normalizes every field it reads from the stored entry.
+        facts: bindSessionUsageSourceFacts(
+          node.session_key,
+          entry as Parameters<typeof bindSessionUsageSourceFacts>[1],
+        ),
+      });
+    }
     return first === seq ? created : null;
   }
   const source = sources.length === 1 ? sources[0]! : undefined;

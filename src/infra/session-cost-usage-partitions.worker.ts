@@ -1,7 +1,9 @@
 import { isMainThread } from "node:worker_threads";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ExpressionBuilder, Generated } from "kysely";
 import { sql } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   ensureSessionUsageTables,
@@ -43,10 +45,7 @@ import {
   type SessionUsageRows,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
-import {
-  fillSessionUsageSourceFacts,
-  repairTranscriptUsageTailInTransaction,
-} from "./session-cost-usage-write-through.js";
+import { repairTranscriptUsageTailInTransaction } from "./session-cost-usage-write-through.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
@@ -88,6 +87,61 @@ function sourceFactColumns(rollupKey: string, facts: string | null, updatedAt: n
     timed: columns?.timed ?? null,
     scanned_at: columns?.scannedAt ?? null,
   };
+}
+
+/**
+ * Session facts for sources that have none yet, from the live entry of their window's session
+ * (`bindSessionUsageSourceFacts`), a page of sources at a time. Sources whose session or entry
+ * is gone keep none; the entry writer keeps the facts current after this.
+ */
+export function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly number[]) {
+  const kysely = getNodeSqliteKysely<
+    UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">
+  >(db);
+  for (const ids of sourceIds ? chunkItems(sourceIds, 500) : [undefined]) {
+    for (let after = 0; ;) {
+      const rows = executeSqliteQuerySync(
+        db,
+        kysely
+          .selectFrom("session_usage_sources as source")
+          .innerJoin("session_windows as window", "window.session_id", "source.session_id")
+          .innerJoin("session_nodes as node", "node.session_key", "window.session_key")
+          .select(["source.source_id", "node.session_key", "node.entry_json"])
+          .where("node.entry_valid", "=", 1)
+          .where("source.family_key", "is", null)
+          .where("source.source_id", ">", after)
+          .$if(ids !== undefined, (query) => query.where("source.source_id", "in", ids!))
+          .orderBy("source.source_id")
+          .limit(500),
+      ).rows;
+      for (const row of rows) {
+        let entry: unknown;
+        try {
+          entry = JSON.parse(row.entry_json);
+        } catch {
+          continue;
+        }
+        if (isRecord(entry)) {
+          const facts = bindSessionUsageSourceFacts(
+            row.session_key,
+            // SAFETY: the binder normalizes every field it reads from the stored entry.
+            entry as Parameters<typeof bindSessionUsageSourceFacts>[1],
+          );
+          executeSqliteQuerySync(
+            db,
+            kysely
+              .updateTable("session_usage_sources")
+              .set(facts)
+              .where("source_id", "=", row.source_id),
+          );
+        }
+      }
+      if (rows.length < 500) {
+        break;
+      }
+      after = rows.at(-1)!.source_id;
+    }
+  }
 }
 
 // Quarter rows share partition keys and lifetime; every partition deletion removes both.
