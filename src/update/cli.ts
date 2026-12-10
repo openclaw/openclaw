@@ -306,7 +306,7 @@ export async function runReleaseUpdateCli(
 ): Promise<(HistoricalDevTarget & { timeoutMs?: number }) | UpdateRunRecord | undefined> {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
-    return;
+    return undefined;
   }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
@@ -359,7 +359,7 @@ export async function runReleaseUpdateCli(
             );
           }
           process.exitCode = decision === "cancelled" ? 0 : 1;
-          return;
+          return undefined;
         }
       }
     }

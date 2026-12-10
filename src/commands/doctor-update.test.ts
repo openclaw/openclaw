@@ -55,7 +55,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
   vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
-  vi.stubEnv("OPENCLAW_DOCTOR_UPDATE_ACCEPTED", undefined);
+  vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", undefined);
   vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", undefined);
   tty.set(true);
   vi.spyOn(fs, "realpath").mockImplementation(async (candidate) => String(candidate));
@@ -138,9 +138,10 @@ it.each([undefined, "still-starting"] as const)(
   },
 );
 
-it("skips only the update offer in the resumed Doctor", async () => {
-  vi.stubEnv("OPENCLAW_DOCTOR_UPDATE_ACCEPTED", "1");
+it("honors the automatic-update opt-out before Git discovery", async () => {
+  vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "1");
   await expectSkipped();
+  expect(mocks.git).not.toHaveBeenCalled();
   expect(process.env.OPENCLAW_UPDATE_IN_PROGRESS).toBeUndefined();
 });
 

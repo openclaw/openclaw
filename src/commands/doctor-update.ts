@@ -50,7 +50,7 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
   const updateInProgress = isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
   const canOfferUpdate =
     !updateInProgress &&
-    process.env.OPENCLAW_DOCTOR_UPDATE_ACCEPTED !== "1" &&
+    !isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE) &&
     params.options.nonInteractive !== true &&
     params.options.yes !== true &&
     params.options.repair !== true &&
@@ -98,7 +98,7 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
       process.exitCode = await runRespawnChildWithSignalBridge({
         command: process.execPath,
         args: [release.launcher, ...args],
-        env: { ...process.env, OPENCLAW_DOCTOR_UPDATE_ACCEPTED: "1" },
+        env: { ...process.env, OPENCLAW_NO_AUTO_UPDATE: "1" },
         onError: (error) => params.outro("Could not start the active Doctor: " + String(error)),
       });
       return true;

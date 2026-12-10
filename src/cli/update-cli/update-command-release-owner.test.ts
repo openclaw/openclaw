@@ -167,7 +167,8 @@ it("resumes an accepted managed Git update in the selected CLI, preserving profi
   facts.kind = "git";
   await runCommandWithTimeout(["git", "init", facts.root], { timeoutMs: 10_000 });
   vi.stubEnv("OPENCLAW_PROFILE", "doctor-repro");
-  vi.stubEnv("OPENCLAW_DOCTOR_UPDATE_ACCEPTED", undefined);
+  vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", undefined);
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
   const receipt = path.join(home.home, "child.json");
   const launcher = path.join(resolvePrefix(), "openclaw-launcher.mjs");
   await fs.mkdir(path.dirname(launcher), { recursive: true });
@@ -177,7 +178,7 @@ it("resumes an accepted managed Git update in the selected CLI, preserving profi
       'import { writeFileSync } from "node:fs";',
       `writeFileSync(` +
         JSON.stringify(receipt) +
-        `, JSON.stringify({ args: process.argv.slice(2), profile: process.env.OPENCLAW_PROFILE, state: process.env.OPENCLAW_STATE_DIR, accepted: process.env.OPENCLAW_DOCTOR_UPDATE_ACCEPTED }));`,
+        `, JSON.stringify({ args: process.argv.slice(2), profile: process.env.OPENCLAW_PROFILE, state: process.env.OPENCLAW_STATE_DIR, noAutoUpdate: process.env.OPENCLAW_NO_AUTO_UPDATE, updateInProgress: process.env.OPENCLAW_UPDATE_IN_PROGRESS }));`,
       "process.exitCode = 17;",
     ].join("\n"),
   );
@@ -206,8 +207,9 @@ it("resumes an accepted managed Git update in the selected CLI, preserving profi
       args,
       profile: "doctor-repro",
       state: process.env.OPENCLAW_STATE_DIR,
-      accepted: "1",
+      noAutoUpdate: "1",
     });
+    expect(process.env.OPENCLAW_NO_AUTO_UPDATE).toBeUndefined();
   } finally {
     process.argv = argv;
     process.exitCode = exitCode;
