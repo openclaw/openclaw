@@ -175,6 +175,9 @@ it.each(["chromium", "webkit"] as const)(
         marker.parentNode!.insertBefore(row, marker);
         marker.remove();
       });
+      await expect
+        .poll(() => app.getByRole("button", { name: "Edit", exact: true }).isVisible())
+        .toBe(true);
       await app.getByRole("button", { name: "Edit", exact: true }).click();
       await expect.poll(() => host.getAttribute("data-sidebar-ready")).toBe("");
     } finally {

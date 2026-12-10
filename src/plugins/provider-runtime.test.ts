@@ -1200,6 +1200,24 @@ describe("provider-runtime", () => {
     { result: "billing", expected: "billing", laterCalls: 0 },
     { result: "unsupported-reason", expected: undefined, laterCalls: 0 },
     { result: {}, expected: undefined, laterCalls: 0 },
+    { result: { reason: "invalid", retryDelaysMs: [2000] }, expected: undefined, laterCalls: 0 },
+    { result: { reason: "server_error", retryDelaysMs: [-1] }, expected: undefined, laterCalls: 0 },
+    {
+      result: { reason: "server_error", retryDelaysMs: [Number.NaN] },
+      expected: undefined,
+      laterCalls: 0,
+    },
+    {
+      result: { reason: "server_error", retryDelaysMs: [Infinity] },
+      expected: undefined,
+      laterCalls: 0,
+    },
+    {
+      result: { reason: "server_error", retryDelaysMs: ["2000"] },
+      expected: undefined,
+      laterCalls: 0,
+    },
+    { result: { reason: "server_error", retryDelaysMs: 2000 }, expected: undefined, laterCalls: 0 },
     { result: null, expected: "overloaded", laterCalls: 1 },
   ])(
     "normalizes external failover result $result without changing hook precedence",
@@ -1223,6 +1241,19 @@ describe("provider-runtime", () => {
       expect(later).toHaveBeenCalledTimes(laterCalls);
     },
   );
+
+  it("passes a valid external retry schedule by reference", () => {
+    const result = { reason: "server_error", retryDelaysMs: [0, 2000, 4000] } as const;
+    registerLoadedProviders([
+      { id: "scheduled", label: "Scheduled", auth: [], classifyFailoverReason: () => result },
+    ]);
+    expect(
+      owners.failover.classifyProviderFailoverSignalWithPlugin({
+        provider: "scheduled",
+        context: { errorMessage: "unavailable" },
+      }),
+    ).toBe(result);
+  });
 
   it("does not broad-scan failover hooks for unresolved providers with structured descriptors", () => {
     const classifyFailoverReason = vi.fn(() => "overloaded" as const);

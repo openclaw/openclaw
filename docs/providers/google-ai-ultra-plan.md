@@ -2,6 +2,7 @@
 summary: "Use your Google AI Ultra plan to run Gemini models from Google in OpenClaw"
 title: "Google AI Ultra plan"
 sidebarTitle: "Google AI Ultra plan"
+doc-schema-version: 1
 read_when:
   - You want to run Gemini models in OpenClaw with your Google AI Ultra subscription
   - You need help with remote sign-in, staying signed in, the monthly plan allowance, or disconnecting your Google Account
@@ -9,18 +10,30 @@ read_when:
 
 OpenClaw lets you sign in with your Google Account to run Gemini models from Google on your Google AI Ultra plan at no extra cost, within Google's monthly token allowance shared across all plan models. Your Google AI Ultra plan and a Gemini API key are two sign-in methods of the same `google` provider, so model refs stay `google/<model>`.
 
-Google's guide to using your plan in other apps: [ai.dev/connect](https://ai.dev/connect).
+Google's [pilot guide](https://ai.dev/connect) covers eligibility and limits. The pilot ends January 9, 2027.
 
 ## Before you start
 
 You need:
 
-- An active **Google AI Ultra** subscription on your Google Account.
+- An eligible personal Google AI Ultra subscription, as listed below.
+- Verified age of 18 or older and a location where both Google AI Ultra and the [Gemini API are supported](https://aistudio.google.com/docs/available-regions).
 - An OpenClaw release with the bundled `google` plugin enabled.
+
+| Account or plan                                                                  | Eligible during the pilot                                             |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Personal `@gmail.com`, individual Ultra subscriber or paying family plan manager | Yes.                                                                  |
+| Shared family member                                                             | No. Only the paying family plan manager is eligible.                  |
+| Google AI Pro, Google AI Plus, or no plan                                        | No. [Upgrade to Ultra](https://ai.dev/ultra) or use a Gemini API key. |
+| Workspace, Education, or Google AI Ultra for Business                            | No. Use a Gemini API key.                                             |
+
+If you receive a shared family plan and also hold your own Ultra subscription, Google may still block consent. Use a Gemini API key or an eligible personal account that isn't receiving a shared family plan.
 
 ## Sign in
 
 Sign in from the Control UI, the CLI, or a private chat. You can connect more than one Google Account; OpenClaw labels each account with its email address.
+
+Check that Google's consent screen shows **OpenClaw**, never Antigravity. Don't reuse Antigravity logins or tokens for this connection.
 
 <Tabs>
   <Tab title="Control UI">
@@ -114,12 +127,19 @@ To make a plan model your default in `openclaw.json`:
 
 For thinking levels and model capabilities, see [Google (Gemini)](/providers/google) and [Thinking](/tools/thinking).
 
+Use Hydrogen or Flash-Lite for routine work to stretch your allowance. Larger reasoning models consume it faster. Start a fresh session when switching tasks.
+
+Google's plan does not support Google Search grounding (`google_search`), server-side Deep Research, File Search, image generation, or text-to-speech. Use a Gemini API key for these features.
+
 ## Plan and Gemini API key together
 
 You can keep a plan sign-in and a Gemini API key under the `google` provider at the same time.
 
 - **The plan comes first.** When both are configured, OpenClaw uses your plan.
 - **Image, video, and music generation use a Gemini API key.** The plan does not cover these requests. A key in the environment or provider config can be used and billed even when your auth order lists only the plan profile. With an explicit auth order, list a saved API-key profile in the order or bind it directly with `models.providers.google.apiKey` to use it for generation.
+- **Memory embeddings and audio/video understanding also need a Gemini API key.** OpenClaw uses a compatible key instead of the plan sign-in. The same key-selection rules apply as for generation.
+- **Image understanding works on the plan.** Choose a plan model for image understanding.
+- **Gemini web search and text-to-speech need configured API keys.** These features don't use your saved plan sign-in.
 - **No surprise billing.** Without an explicit auth order that includes both routes, a plan turn never moves to your Gemini API key. This applies to plan limits, expired sign-ins, and other errors. Configured model fallbacks still apply.
 - **Opt in to the key as a backup.** List both the plan profile and an API-key profile in the auth order. A plan-only order does not authorize retries on an inline provider key:
 
@@ -147,19 +167,21 @@ Do not copy a plan sign-in to another computer. Google binds each sign-in to a k
 
 ## Limits and errors
 
+| Case                              | What you see                                                                | What to do                                                                                                                                   |
+| --------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model or feature outside the plan | A notice that the model or feature isn't included, not an allowance notice. | Choose Hydrogen, Neon, Carbon, or Flash-Lite, disable the unsupported feature, or use a Gemini API key.                                      |
+| Unsupported region                | A notice that plan access isn't available in your region.                   | Check [supported regions](https://aistudio.google.com/docs/available-regions). Turn off VPNs or proxies routing through unsupported regions. |
+| Monthly allowance used            | An allowance notice with Google's refresh countdown, when available.        | Wait for the refresh or use a Gemini API key. Switching plan models doesn't reset the allowance.                                             |
+| Short burst limit                 | A temporary rate-limit pause.                                               | Let OpenClaw retry with short backoff.                                                                                                       |
+| No eligible plan or account       | A notice that the account has no eligible Ultra plan.                       | Check the eligibility requirements above and the signed-in account, [upgrade to Ultra](https://ai.dev/ultra), or use a Gemini API key.       |
+
 ### Monthly plan allowance
 
-Your Google AI Ultra plan has one monthly token allowance shared across all plan models, with a discount for cache hits. This allowance is separate from your limits in AI Studio and Antigravity.
+Your Google AI Ultra plan has one monthly token allowance shared across all plan models, with a discount for cache hits. Other connected eligible apps draw from the same allowance. It is separate from your limits in the Gemini app, AI Studio, and Antigravity.
 
-When you use the allowance, OpenClaw includes Google's refresh countdown when available. For example:
+When you use the allowance, OpenClaw includes Google's refresh countdown when available, such as "It refreshes in 12 days, 4 hours." Without a countdown from Google, it omits that sentence. A monthly allowance notice does not start a burst retry loop.
 
-> You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours. Until then, use a Gemini API key.
-
-If Google provides no countdown, OpenClaw omits the refresh sentence:
-
-> You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.
-
-Wait for the allowance to refresh, or use a Gemini API key. Switching to another plan model does not give you a separate allowance.
+Wait for the allowance to refresh, or use a Gemini API key. You can [claim the monthly Gemini API credits included with Ultra](https://aistudio.google.com/docs/google-ai-plans#claim-api-credits). Your Antigravity weekly limits remain separate and unaffected. See [Google's pilot guide](https://ai.dev/connect) for the current options.
 
 ### Short burst limits
 
@@ -167,11 +189,23 @@ Per-minute request limits are separate from the monthly allowance. OpenClaw retr
 
 ### No eligible plan
 
-If the Google Account has no eligible Google AI Ultra plan, for example because the subscription ended, OpenClaw shows:
+If your subscription ended or Google finds no eligible plan, check that you signed in with the right account. [Upgrade to Ultra](https://ai.dev/ultra) or use a Gemini API key.
 
-> This Google account has no eligible Google AI Ultra plan. Upgrade to Google AI Ultra: `<link to Google AI plans>` Or use a Gemini API key.
+### Gemini permission removed
 
-Check that you signed in with the right Google Account, upgrade at [Google AI plans](https://one.google.com/settings?expand=upgrade&g1_last_touchpoint=64&g1_landing_page=75&utm_source=ai_studio&utm_campaign=ais_gemini_api_upsell&utm_medium=web), or use a Gemini API key.
+If Google no longer grants OpenClaw the Gemini permission, sign in again and keep **Use your Google Account to access generative AI capabilities** checked. OpenClaw asks Google to show consent again.
+
+OpenClaw checks each new sign-in with an immediate token renewal. If Google cannot verify the device proof, check the Gateway device's clock and sign in again.
+
+### Google disabled OpenClaw's sign-in
+
+If Google disables Gemini access for OpenClaw's sign-in, signing in again will not help. Use a Gemini API key instead.
+
+### Temporary request failures
+
+After sign-in or a plan upgrade, Google can report that a new permission has not taken effect yet. OpenClaw retries that response up to five times, after 2, 4, 8, 15, and 30 seconds. If it still fails, wait a few minutes before trying again; you do not need to sign in again.
+
+Before a response starts, OpenClaw retries HTTP 503 and 504 failures up to twice, after 2 and 4 seconds. For an expired access token, it renews the token and replays the request once. These HTTP retries apply only before streaming starts. Existing retry limits and request deadlines can stop retries sooner. Configured account or model fallback remains available after same-model retries stop.
 
 ## Sign out or disconnect
 
@@ -192,11 +226,11 @@ You can also remove OpenClaw at [Google Account Connections](https://myaccount.g
 
 <AccordionGroup>
   <Accordion title="You've used your Google AI Ultra plan allowance for Gemini in OpenClaw">
-    All plan models share one monthly token allowance. Wait until it refreshes, or use a Gemini API key. The notice includes a countdown when Google provides one. Your limits in AI Studio and Antigravity are separate.
+    All plan models and connected eligible apps share one monthly allowance. See [Monthly plan allowance](#monthly-plan-allowance) for refresh timing, included API credits, and separate Antigravity limits.
   </Accordion>
 
   <Accordion title="This Google account has no eligible Google AI Ultra plan">
-    The signed-in account has no active Google AI Ultra plan. Check that you picked the right account, upgrade at [Google AI plans](https://one.google.com/settings?expand=upgrade&g1_last_touchpoint=64&g1_landing_page=75&utm_source=ai_studio&utm_campaign=ais_gemini_api_upsell&utm_medium=web), or use a Gemini API key.
+    Check the [account eligibility requirements](#before-you-start), including family-plan restrictions. Pick the right account, [upgrade to Ultra](https://ai.dev/ultra), or use a Gemini API key.
   </Accordion>
 
   <Accordion title="Google sign-in finished without the Gemini permission">
@@ -213,6 +247,10 @@ You can also remove OpenClaw at [Google Account Connections](https://myaccount.g
 
   <Accordion title="This Google sign-in is not bound to this device">
     The sign-in was copied from another computer, or its device key is missing. Sign in again on this Gateway host.
+  </Accordion>
+
+  <Accordion title="Sign-in fails early with invalid_grant or invalid_dpop_proof">
+    Enable automatic clock synchronization with Network Time Protocol (NTP) on the Gateway host or VM, then sign in again there. Don't copy credentials from another computer.
   </Accordion>
 
   <Accordion title="Google could not revoke access right now">

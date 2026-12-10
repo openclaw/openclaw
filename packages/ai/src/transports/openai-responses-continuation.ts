@@ -17,6 +17,7 @@ import {
   jsonValuesEqual,
   projectedJsonEqual,
   projectJsonObject,
+  projectJsonPair,
   projectJsonValue,
 } from "./openai-responses-json-projection.js";
 import {
@@ -337,8 +338,7 @@ function equalContinuationHistory(
   current: NormalizedContinuationHistory,
   previous: NormalizedContinuationHistory,
 ): boolean {
-  const left = projectJsonObject(current.items);
-  const right = projectJsonObject(previous.items);
+  const [left, right] = projectJsonPair(current.items, previous.items);
   // A hook-provided serializer can change the projected array's shape.
   if (!Array.isArray(left) || !Array.isArray(right)) {
     return projectedJsonEqual(left, right);

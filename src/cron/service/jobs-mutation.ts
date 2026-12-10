@@ -93,7 +93,9 @@ export function finalizeUpdatedJob(params: {
 
   const previousScript = job.payload.kind === "script" ? job.payload.script : undefined;
   const nextScript = nextJob.payload.kind === "script" ? nextJob.payload.script : undefined;
-  if (job.trigger?.script !== nextJob.trigger?.script || previousScript !== nextScript) {
+  const executableScriptChanged =
+    job.trigger?.script !== nextJob.trigger?.script || previousScript !== nextScript;
+  if (executableScriptChanged) {
     for (const field of [
       "triggerState",
       "triggerEvalCount",
@@ -221,6 +223,28 @@ export function finalizeUpdatedJob(params: {
     delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = firstCheckAtMs;
     nextJob.state.nextRunAtMs = firstCheckAtMs;
+  } else if (
+    executableScriptChanged &&
+    !schedulingInputsChanged &&
+    nextJob.schedule.kind === "cron" &&
+    nextJob.trigger &&
+    (typeof nextJob.state.lastTriggerEvalAtMs !== "number" ||
+      !Number.isFinite(nextJob.state.lastTriggerEvalAtMs))
+  ) {
+    const fenceCandidates = [now];
+    if (
+      typeof nextJob.state.scheduleActivatedAtMs === "number" &&
+      Number.isFinite(nextJob.state.scheduleActivatedAtMs)
+    ) {
+      fenceCandidates.push(nextJob.state.scheduleActivatedAtMs);
+    }
+    if (
+      typeof job.state.lastTriggerEvalAtMs === "number" &&
+      Number.isFinite(job.state.lastTriggerEvalAtMs)
+    ) {
+      fenceCandidates.push(job.state.lastTriggerEvalAtMs);
+    }
+    nextJob.state.scheduleActivatedAtMs = Math.max(...fenceCandidates);
   }
   if (nextJob.state.runningAtMs !== job.state.runningAtMs) {
     delete nextJob.state.runningReceiptId;

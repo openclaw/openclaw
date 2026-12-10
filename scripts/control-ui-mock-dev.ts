@@ -3513,6 +3513,7 @@ async function createChatPickerScenario(
   if (fixture === "sessions-hub") {
     const hub = buildSessionsHubFixture(Date.now());
     scenario.sessions = hub.sessions;
+    scenario.models = [...modelProviders.models, ...hub.models];
     scenario.repeatingSessionEvents = { events: [] };
     scenario.sessionGroups = [...hub.groups];
     scenario.bootstrapPreferences = {
