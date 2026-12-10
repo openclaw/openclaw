@@ -132,7 +132,9 @@ it("stops a pre-probed account during webhook cleanup without polling", async (c
         workers.filter((row) => !row.exited).map(({ worker }) => worker.terminate()),
       );
       await Promise.allSettled(tasks);
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
       clearTelegramRuntimeForTest();
       await closeOpenClawStateDatabaseAsync();
       closeOpenClawStateDatabaseForTest();
