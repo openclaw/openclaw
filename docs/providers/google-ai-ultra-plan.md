@@ -119,6 +119,7 @@ For thinking levels and model capabilities, see [Google (Gemini)](/providers/goo
 You can keep a plan sign-in and a Gemini API key under the `google` provider at the same time.
 
 - **The plan comes first.** When both are configured, OpenClaw uses your plan.
+- **Image, video, and music generation use a Gemini API key.** The plan does not cover these requests. A key in the environment or provider config can be used and billed even when your auth order lists only the plan profile. With an explicit auth order, list a saved API-key profile in the order or bind it directly with `models.providers.google.apiKey` to use it for generation.
 - **No surprise billing.** Without an explicit auth order that includes both routes, a plan turn never moves to your Gemini API key. This applies to plan limits, expired sign-ins, and other errors. Configured model fallbacks still apply.
 - **Opt in to the key as a backup.** List both the plan profile and an API-key profile in the auth order. A plan-only order does not authorize retries on an inline provider key:
 
@@ -220,6 +221,10 @@ You can also remove OpenClaw at [Google Account Connections](https://myaccount.g
 
   <Accordion title="A Gemini model is missing on the plan">
     A plan account serves only the five models above. Without a Gemini API key, `openclaw models list` and the model picker show other Gemini models, such as `google/gemini-4-argon`, as unavailable. Add a Gemini API key to use them.
+  </Accordion>
+
+  <Accordion title="Image, video, or music generation is missing on the plan">
+    The plan does not cover Google's image, video, or music generation models. With a plan sign-in and no Gemini API key, OpenClaw does not offer Google for `image_generate`, `video_generate`, or `music_generate`. Add a Gemini API key to use them.
   </Accordion>
 </AccordionGroup>
 
