@@ -27,19 +27,15 @@ type SystemAgentDialogueOptions = {
   readonly verifiedInference: SystemAgentVerifiedInferenceBinding;
 };
 
-export function approvalQuestion(operation: SystemAgentOperation): string {
-  return `Apply this operation: ${describeSystemAgentPersistentOperation(operation)}?`;
-}
-
 /** Both card and text clients receive the complete host-owned approval. */
 export function createSystemAgentApprovalReply(
   operation: SystemAgentOperation,
   notice?: string,
   description?: string,
 ): SystemAgentChatReply {
-  const question = description
-    ? `Apply this operation: ${description}?`
-    : approvalQuestion(operation);
+  const question = `Apply this operation: ${
+    description || describeSystemAgentPersistentOperation(operation)
+  }?`;
   return {
     text: [notice ?? "", question].filter(Boolean).map(escapeMarkdownText).join("\n\n"),
     action: "none",

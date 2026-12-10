@@ -26,7 +26,6 @@ import {
   type OpenClawConfig,
   type SystemAgentChatEngineOptions,
 } from "./chat-engine.test-support.js";
-import { approvalQuestion } from "./dialogue.js";
 import { createInferenceConfigFixture } from "./inference-config.test-support.js";
 
 vi.mock("../agents/embedded-agent.js", async (importOriginal) => ({
@@ -101,7 +100,8 @@ it.each([
   "shows the host description once when the model stages a proposal after %j",
   async (modelText) => {
     const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
-    const question = approvalQuestion({ kind: "setup", workspace: "/tmp/release-notes" });
+    const question =
+      "Apply this operation: bootstrap OpenClaw setup for workspace /tmp/release-notes?";
     vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
       if (!params.systemAgentTool) {
         throw new Error("system agent tool missing");
