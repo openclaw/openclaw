@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { classifyGooglePlanError, formatGooglePlanError } from "./plan-errors.js";
+import {
+  classifyGooglePlanError,
+  formatGooglePlanError,
+  readGooglePlanAuthError,
+} from "./plan-errors.js";
 import { buildGoogleProvider } from "./provider-registration.js";
 
 const allowance = {
@@ -9,6 +13,36 @@ const allowance = {
 };
 
 describe("Google AI Ultra plan errors", () => {
+  it.each([
+    ["ACCESS_TOKEN_SCOPE_INSUFFICIENT", "scope-missing"],
+    ["Request had insufficient authentication scopes.", "scope-missing"],
+    ["SERVICE_DISABLED", "client-disabled"],
+    ["OAuth client is not authorized", "client-disabled"],
+  ])("distinguishes Google plan auth refusal %s", (detail, kind) => {
+    const errorMessage = `Google Interactions API error HTTP 403: ${JSON.stringify({
+      error: { code: 403, message: detail, status: "PERMISSION_DENIED" },
+    })}`;
+    expect(readGooglePlanAuthError(errorMessage)).toBe(kind);
+    expect(readGooglePlanAuthError(errorMessage, 401)).toBeUndefined();
+    expect(classifyGooglePlanError({ errorMessage })).toBeUndefined();
+    expect(formatGooglePlanError({ errorMessage })).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "google_plan_scope_missing",
+      'Google no longer grants OpenClaw the Gemini permission.\nSign in again and keep "Use your Google Account to access generative AI capabilities" checked.',
+    ],
+    [
+      "google_plan_client_disabled",
+      "Google has disabled Gemini access for OpenClaw’s sign-in.\nSigning in again won’t help. Use a Gemini API key instead.",
+    ],
+  ])("shows the next step without a renewal loop for %s", (code, copy) => {
+    const ctx = { code, status: 403, errorMessage: "Google refused access to AI Ultra." };
+    expect(classifyGooglePlanError(ctx)).toBe("auth_permanent");
+    expect(formatGooglePlanError(ctx)).toBe(copy);
+  });
+
   it("pauses the shared allowance with its reset and no upgrade link", () => {
     const ctx = {
       ...allowance,

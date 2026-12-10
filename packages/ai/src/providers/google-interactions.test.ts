@@ -71,6 +71,7 @@ describe("google-interactions provider", () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
+    vi.useRealTimers();
     configureAiTransportHost({});
   });
 
@@ -166,6 +167,107 @@ describe("google-interactions provider", () => {
     expect(result.errorMessage).toContain("HTTP 429: burst limit");
     expect(result.errorMessage).toContain("Retry-After: 60 seconds");
     expect(result.retryAfterMs).toBe(60_000);
+  });
+
+  it.each([
+    { status: 503, message: "Unavailable", delays: [2_000, 4_000] },
+    { status: 504, message: "Deadline exceeded", delays: [2_000, 4_000] },
+    {
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      delays: [2_000, 4_000, 8_000, 15_000, 30_000],
+    },
+  ])("bounds plan HTTP $status retries before opening", async ({ status, message, delays }) => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () =>
+      Response.json({ error: { code: status, message } }, { status }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const observed: number[] = [];
+    const result = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "plan-token",
+      perUserQuota: true,
+      onResponse: (response) => {
+        observed.push(response.status);
+      },
+    }).result();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    for (const [index, delay] of delays.entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(fetchMock).toHaveBeenCalledTimes(index + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledTimes(index + 2);
+    }
+    expect((await result).errorMessage).toContain(`HTTP ${status}`);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(delays.length + 1);
+    expect(observed).toEqual(Array(delays.length + 1).fill(status));
+  });
+
+  it.each([
+    { status: 503, message: "Unavailable" },
+    { status: 504, message: "Deadline exceeded" },
+    { status: 403, message: "Propagation of the new permission may take a few minutes." },
+  ])("opens after a temporary plan HTTP $status", async ({ status, message }) => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ error: { message } }, { status }))
+      .mockImplementation(async () => sseResponse(completedSse()));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "plan-token",
+      perUserQuota: true,
+    }).result();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await result).stopReason).toBe("stop");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
+  });
+
+  it.each([
+    { status: 403, message: "Permission denied", perUserQuota: true },
+    { status: 403, message: "ACCESS_TOKEN_SCOPE_INSUFFICIENT", perUserQuota: true },
+    { status: 403, message: "SERVICE_DISABLED", perUserQuota: true },
+    { status: 401, message: "UNAUTHENTICATED", perUserQuota: true },
+    {
+      status: 429,
+      message: "You've reached your monthly Google AI Ultra allowance.",
+      perUserQuota: true,
+    },
+    { status: 503, message: "Unavailable", perUserQuota: false },
+    {
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      perUserQuota: false,
+    },
+  ])("does not replay other opening failures: %j", async ({ status, message, perUserQuota }) => {
+    const fetchMock = vi.fn(async () => Response.json({ error: { message } }, { status }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-token",
+      perUserQuota,
+    }).result();
+    expect(result.errorMessage).toContain(message);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("aborts a plan retry wait without sending another request", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async () => new Response("Unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "plan-token",
+      perUserQuota: true,
+      signal: controller.signal,
+    }).result();
+    await vi.advanceTimersByTimeAsync(1_999);
+    controller.abort();
+    expect((await result).stopReason).toBe("aborted");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it.each([

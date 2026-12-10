@@ -7,7 +7,27 @@ type PlanError =
   | { kind: "not-entitled" }
   | { kind: "not-on-plan" }
   | { kind: "region" }
+  | { kind: "scope-missing" | "client-disabled" }
   | { kind: "failed" };
+
+export function readGooglePlanAuthError(
+  errorMessage: string,
+  status?: number,
+): "scope-missing" | "client-disabled" | undefined {
+  const httpStatus = status ?? Number(/\bHTTP (\d{3})\b/.exec(errorMessage)?.[1]);
+  if (httpStatus !== 403) {
+    return undefined;
+  }
+  if (/\bSERVICE_DISABLED\b|OAuth client is not authorized/i.test(errorMessage)) {
+    return "client-disabled";
+  }
+  if (
+    /\bACCESS_TOKEN_SCOPE_INSUFFICIENT\b|insufficient authentication scopes/i.test(errorMessage)
+  ) {
+    return "scope-missing";
+  }
+  return undefined;
+}
 
 function readPlanReset(errorMessage: string): string | undefined {
   const seconds = Number(/;\s*Retry-After:\s*(\d+(?:\.\d+)?) seconds$/.exec(errorMessage)?.[1]);
@@ -38,6 +58,12 @@ function readPlanReset(errorMessage: string): string | undefined {
 
 function readPlanError({ errorMessage, status, code }: ProviderFailoverErrorContext) {
   const httpStatus = status ?? Number(/\bHTTP (\d{3})\b/.exec(errorMessage)?.[1]);
+  if (code === "google_plan_scope_missing") {
+    return { kind: "scope-missing" } satisfies PlanError;
+  }
+  if (code === "google_plan_client_disabled") {
+    return { kind: "client-disabled" } satisfies PlanError;
+  }
   if (/completed with status: failed\b/i.test(errorMessage)) {
     return { kind: "failed" } satisfies PlanError;
   }
@@ -62,6 +88,9 @@ function readPlanError({ errorMessage, status, code }: ProviderFailoverErrorCont
 
 export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {
   switch (readPlanError(ctx)?.kind) {
+    case "scope-missing":
+    case "client-disabled":
+      return "auth_permanent" as const;
     case "allowance":
       return "rate_limit" as const;
     case "not-entitled":
@@ -78,6 +107,12 @@ export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {
 
 export function formatGooglePlanError(ctx: ProviderFailoverErrorContext): string | undefined {
   const error = readPlanError(ctx);
+  if (error?.kind === "scope-missing") {
+    return 'Google no longer grants OpenClaw the Gemini permission.\nSign in again and keep "Use your Google Account to access generative AI capabilities" checked.';
+  }
+  if (error?.kind === "client-disabled") {
+    return "Google has disabled Gemini access for OpenClaw’s sign-in.\nSigning in again won’t help. Use a Gemini API key instead.";
+  }
   if (error?.kind === "allowance") {
     return `You've used your Google AI Ultra plan allowance for Gemini in OpenClaw.${error.resetsIn ? ` It refreshes in ${error.resetsIn}.` : ""}\nUntil then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect`;
   }

@@ -9,6 +9,7 @@ import {
   asRecord,
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
+import { sleepWithAbort } from "../../../retry/src/index.js";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
@@ -52,6 +53,8 @@ import {
 } from "./google-video-slots.js";
 import { buildBaseOptions } from "./simple-options.js";
 
+const PLAN_TRANSIENT_RETRY_DELAYS_MS = [2_000, 4_000] as const;
+const PLAN_PERMISSION_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 15_000, 30_000] as const;
 let toolCallCounter = 0;
 
 function resolveGoogleInteractionsApiKey<T extends GoogleApiType>(
@@ -317,21 +320,46 @@ export const streamGoogleInteractions: StreamFunction<
       const guardedFetch = buildGuardedModelFetch({ ...model, baseUrl }, timeoutMs, {
         sanitizeSse: true,
       });
-      const response = await guardedFetch(url, {
-        method: "POST",
-        headers: omitNullRequestHeaders(headers),
-        body: finalJson ? await finalJson(JSON.stringify(body)) : JSON.stringify(body),
-        signal: options?.signal,
-      });
-      await notifyProviderHttpResponse({ options, response, model });
+      const requestBody = finalJson ? await finalJson(JSON.stringify(body)) : JSON.stringify(body);
+      let response: Response;
+      let transientRetries = 0;
+      let propagationRetries = 0;
+      for (;;) {
+        response = await guardedFetch(url, {
+          method: "POST",
+          headers: omitNullRequestHeaders(headers),
+          body: requestBody,
+          signal: options?.signal,
+        });
+        await notifyProviderHttpResponse({ options, response, model });
 
-      logGoogleInteractionsDebug("response", {
-        status: response.status,
-        statusText: response.statusText,
-      });
+        logGoogleInteractionsDebug("response", {
+          status: response.status,
+          statusText: response.statusText,
+        });
 
-      if (!response.ok) {
+        if (response.ok) {
+          break;
+        }
         const errorText = await response.text();
+        let delayMs: number | undefined;
+        if (options?.perUserQuota) {
+          if (response.status === 503 || response.status === 504) {
+            delayMs = PLAN_TRANSIENT_RETRY_DELAYS_MS[transientRetries++];
+          } else if (
+            response.status === 403 &&
+            /\bpropagation of the new permission may take a few minutes\b/i.test(errorText) &&
+            !/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes|SERVICE_DISABLED|OAuth client is not authorized/i.test(
+              errorText,
+            )
+          ) {
+            delayMs = PLAN_PERMISSION_RETRY_DELAYS_MS[propagationRetries++];
+          }
+        }
+        if (delayMs !== undefined) {
+          await sleepWithAbort(delayMs, options?.signal);
+          continue;
+        }
         logGoogleInteractionsDebug("request failed", {
           status: response.status,
         });
