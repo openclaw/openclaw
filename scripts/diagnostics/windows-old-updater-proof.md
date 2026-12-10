@@ -38,3 +38,9 @@ The historical root CLI only projects canonical state/config paths from that fla
 not from `OPENCLAW_PROFILE` alone. The fixture requires the config file at the
 selected profile and tracks the initially absent default profile in cleanup too.
 Only shared supported seed fields are used; no retired heartbeat setting is added.
+
+The config display intentionally redacts the token. Preservation checks compare
+the selected owned config file's token, while authenticated RPC and readiness
+checks prove the running service still accepts it. The 9.x task preparation uses
+the released `gateway stop --force` confirmation only on the fixture-created
+service before S4U registration and before any update; it is never a rescue.

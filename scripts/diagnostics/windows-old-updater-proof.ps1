@@ -183,7 +183,8 @@ function Preserved([string]$label) {
     Assert "$label.workspace" ($file.file.content -ceq $marker -and (Hash (Join-Path $workspace 'USER.md')) -ceq $script:workspaceHash) 'baseline-authored workspace bytes'
     Require ((Invoke-InstalledCli "$label-config" @('config','get','gateway','--json')) -eq 0) 'config readback failed'
     $config = Json "$label-config"
-    Assert "$label.config" ($config.mode -ceq 'local' -and $config.bind -ceq 'loopback' -and $config.port -eq $port -and $config.auth.mode -ceq 'token' -and $config.auth.token -ceq $token) 'baseline gateway settings preserved'
+    $storedConfig = Get-Content -LiteralPath (Join-Path $state 'openclaw.json') -Raw | ConvertFrom-Json
+    Assert "$label.config" ($config.mode -ceq 'local' -and $config.bind -ceq 'loopback' -and $config.port -eq $port -and $config.auth.mode -ceq 'token' -and $storedConfig.gateway.auth.token -ceq $token) 'gateway settings and stored authentication token preserved; display output remains redacted'
 }
 
 function Cleanup {
@@ -283,14 +284,14 @@ try {
     $seed = @{gateway=@{mode='local';port=$port;bind='loopback';auth=@{mode='token';token=$token}};agents=@{defaults=@{workspace=$workspace}};logging=@{file=(Join-Path $state 'logs\gateway.log')}}
     $seedPath = Join-Path $root 'seed.json'
     [IO.File]::WriteAllText($seedPath,($seed | ConvertTo-Json -Depth 8),$utf8)
-    Require ((Invoke-InstalledCli 'baseline-config' @('config','patch','--file',$seedPath)) -eq 0) 'Baseline config API failed'
+    Require ((Invoke-InstalledCli 'seed-config' @('config','patch','--file',$seedPath)) -eq 0) 'Baseline config API failed'
     Require (Test-Path (Join-Path $state 'openclaw.json')) 'Baseline config was not written to the selected canonical profile'
     Require ((Invoke-InstalledCli 'baseline-install-service' @('gateway','install','--force','--port',"$port")) -eq 0) 'Baseline service installation failed'
     $task = NativeTask
     Require ($null -ne $task) 'Baseline did not create its native task'
     Capture 'baseline-generated-service'
     if ($task.Xml -notmatch '<LogonType>S4U</LogonType>') {
-        Require ((Invoke-InstalledCli 'baseline-stop-for-s4u' @('gateway','stop')) -eq 0) 'Cannot stop baseline for S4U fixture preparation'
+        Require ((Invoke-InstalledCli 'baseline-stop-for-s4u' @('gateway','stop','--force')) -eq 0) 'Cannot stop baseline for S4U fixture preparation'
         $stoppedBy = [DateTime]::UtcNow.AddSeconds(30)
         while (@(Listeners).Count -gt 0 -and [DateTime]::UtcNow -lt $stoppedBy) { Start-Sleep -Seconds 1 }
         Require (@(Listeners).Count -eq 0) 'Interactive baseline listener did not stop before S4U preparation'
