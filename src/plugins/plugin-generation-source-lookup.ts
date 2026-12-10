@@ -429,7 +429,7 @@ function joinBrokerRecoveryDisposal(source: PluginRecoverySource): PluginRecover
   };
 }
 
-function retainRecoverySource(
+export function retainRecoverySource(
   input: RecoveryInput,
   sourceCapture: ReturnType<typeof createPluginSourceCapture>,
 ): PluginRecoverySource {

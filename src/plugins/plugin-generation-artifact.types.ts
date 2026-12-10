@@ -27,6 +27,7 @@ export type PluginGenerationArtifact = {
   /** Nonblocking copy through the same capture owner; custody and forks stay synchronous. */
   captureRecoverySourceAsync?: () => Promise<PluginSourceCustodyFork["source"]>;
   retainSourceCustody: () => PluginSourceCustodyFork;
+  takeSourceCustody: () => PluginSourceCustodyFork;
   describeSourceCustody?: () => PluginSourceCustodyTransfer;
   sourceForCaptured: (file: string) => string | undefined;
   moduleFacts: (importer: string) => Readonly<PluginModuleCapture> | undefined;

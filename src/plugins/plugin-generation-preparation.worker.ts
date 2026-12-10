@@ -437,12 +437,14 @@ function createPreparationSession(
                 artifact.captureRecoverySource = markPluginSourceCaptureOperation(() =>
                   ownRecovery(captureRecovery()),
                 );
-                const retainCustody = artifact.retainSourceCustody.bind(artifact);
-                artifact.retainSourceCustody = markPluginSourceCaptureOperation(() => {
-                  const custody = retainCustody();
-                  ownRecovery(custody.source);
-                  return custody;
-                });
+                for (const method of ["retainSourceCustody", "takeSourceCustody"] as const) {
+                  const captureCustody = artifact[method].bind(artifact);
+                  artifact[method] = markPluginSourceCaptureOperation(() => {
+                    const custody = captureCustody();
+                    ownRecovery(custody.source);
+                    return custody;
+                  });
+                }
                 if (command.retainSourceCustody) {
                   result = { sourceDigest: artifact.sourceDigest };
                 } else if (command.independentOperationSource) {
@@ -457,7 +459,7 @@ function createPreparationSession(
                   }
                   result = transfer;
                 } else {
-                  const custody = artifact.retainSourceCustody();
+                  const custody = artifact.takeSourceCustody();
                   failedCapture = custody.source;
                   result = custody;
                   await artifact.disposeAsync();
