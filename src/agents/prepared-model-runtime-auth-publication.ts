@@ -481,6 +481,9 @@ export function invalidatePreparedModelRuntimeOwnersForAuthMutation(
     retirePreparedModelRuntimeGeneration(owner);
     owner.needsRefresh = true;
     owner.refreshError = staleError;
+    if (owner.catalogInventory?.nativeGeneration) {
+      owner.catalogInventory = { ...owner.catalogInventory, nativeGeneration: undefined };
+    }
     if (event.profileSetChanged) {
       owner.catalogStale = true;
     }
