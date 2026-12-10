@@ -56,7 +56,7 @@ export async function createInvite(
   const rootFp = await fingerprint(link.rootPub as PublicKeyText);
   return {
     email,
-    url: buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp }),
+    url: `${buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp })}&invite_email=${encodeURIComponent(email)}`,
     expiresAt: now + PENDING_REDEMPTION_TTL_SECONDS,
     ...(registered?.profileId ? { profileId: registered.profileId } : {}),
   };

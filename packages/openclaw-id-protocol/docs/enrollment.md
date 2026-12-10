@@ -153,8 +153,9 @@ Not modeled here (Gateway work): pending-redemption expiry after 7 days, and per
    **proof key** = HKDF-SHA-256(secret, salt `openclaw/invite/v1`, info `proof-key`), signs an
    InviteCap with `secret_hash = SHA-256(proof key)`, and registers cap + proof key
    **directly** at the Gateway. Discovery never sees the secret or the proof key.
-2. Link: `https://<host>/join#i=<invite_id>.<base64url secret>&r=<fp(R) hex>`. The fragment
-   never reaches a server.
+2. Link: `https://<host>/join#i=<invite_id>.<base64url secret>&r=<fp(R) hex>`. Email invitations append
+   `&invite_email=<URL-encoded address>` to the fragment. The loader can forward that address
+   to OpenClaw ID to restrict GitHub sign-in. The Gateway still checks the signed audience.
 3. The invitee signs in, makes D_I and W_I, and mails a self-signed `InviteRedemption` with
    required display `label` and
    `proof = HMAC-SHA-256(proof key, "openclaw/invite-proof/v1\0" || JCS({ account_id,

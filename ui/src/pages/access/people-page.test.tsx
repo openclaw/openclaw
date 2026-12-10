@@ -118,7 +118,7 @@ describe("Access page", () => {
     picker.value = "person-mia";
     picker.dispatchEvent(new Event("change", { bubbles: true }));
     const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;
-    input.value = "friend@example.test";
+    input.value = "me+id@example.test";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     flush();
     button(container, "Create invite link")!.click();
@@ -135,6 +135,8 @@ describe("Access page", () => {
       expect.not.objectContaining({ existingProfileId: expect.anything() }),
     );
     await vi.waitFor(() => expect(button(container, "Invite someone")).toBeDefined());
+    const { hash } = new URL(container.querySelector<HTMLElement>(".ocid-access__url")!.title);
+    expect(new URLSearchParams(hash.slice(1)).get("invite_email")).toBe("me+id@example.test");
     button(container, "Invite someone")!.click();
     flush();
     expect(
