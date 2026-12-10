@@ -102,18 +102,20 @@ openclaw-assistant-panel {
 }
 
 .assistant-panel-session-link {
-  margin: -5px -4px;
-  padding: 5px 4px;
-  border-radius: 4px;
+  margin-inline: -6px;
+  padding: calc((var(--rail-header-action-size) - 1lh) / 2) 6px;
+  border-radius: var(--radius-md);
   text-decoration: none;
-  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
-  text-underline-offset: 3px;
+  transition: background var(--duration-fast) var(--ease-out);
 }
 
 .assistant-panel-session-link:hover {
-  color: var(--text-strong);
-  text-decoration-line: underline;
-  text-decoration-thickness: 1px;
+  background: var(--surface-hover);
+  text-decoration: none;
+}
+
+.assistant-panel-session-link:focus-visible {
+  outline-offset: 1px;
 }
 
 .assistant-panel[hidden] {
