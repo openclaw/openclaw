@@ -1224,6 +1224,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           exitAfterDeclinedRecovery:
             isRestartIteration &&
             params.ownsProcessLifecycle === true &&
+            params.onRestartStartupFailure !== undefined &&
             restartDecision.mode === "disabled" &&
             restartDecision.reason === "no-respawn",
           cleanup,
