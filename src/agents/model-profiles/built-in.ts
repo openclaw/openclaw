@@ -1,5 +1,5 @@
 import { parseAgentProfileV2Yaml } from "agentprofiles";
-import { prepareOpenClawModelProfiles, toolSearchDefaultsSchema } from "../model-profile.js";
+import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
 import {
   GPT5_PROMPT_CLASS,
@@ -9,12 +9,15 @@ import { ANTHROPIC_HAIKU_55_MODEL_PROFILE } from "./anthropic-haiku-5-5.generate
 import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.js";
 import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.generated.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
+import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./deepseek-v4-flash.generated.js";
 import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
 import { QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-3-8-flash.generated.js";
+import { QWEN_38_MAX_MODEL_PROFILE } from "./qwen-3-8-max.generated.js";
+import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
 
@@ -33,6 +36,9 @@ const profiles = [
   ZAI_GLM_53_MODEL_PROFILE,
   META_MUSE_SPARK_1_3_MODEL_PROFILE,
   QWEN_38_FLASH_MODEL_PROFILE,
+  QWEN_38_MAX_MODEL_PROFILE,
+  QWEN_4_MAX_MODEL_PROFILE,
+  DEEPSEEK_V4_FLASH_MODEL_PROFILE,
 ];
 const profilesWithReasoningDefault = profiles.filter(
   (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
@@ -76,9 +82,15 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       { selector: { canonicalModelId: "glm-5.2" }, profileId: "openclaw/zai-glm-5-2" },
       { selector: { canonicalModelId: "glm-5.3" }, profileId: "openclaw/zai-glm-5-3" },
       { selector: { canonicalModelId: "qwen3.8-flash" }, profileId: "openclaw/qwen-3-8-flash" },
+      { selector: { canonicalModelId: "qwen3.8-max" }, profileId: "openclaw/qwen-3-8-max" },
+      { selector: { canonicalModelId: "qwen4-max" }, profileId: "openclaw/qwen-4-max" },
       {
         selector: { canonicalModelId: "muse-spark-1.3" },
         profileId: "openclaw/meta-muse-spark-1-3",
+      },
+      {
+        selector: { canonicalModelId: "deepseek-v4-flash" },
+        profileId: "openclaw/deepseek-v4-flash",
       },
     ],
   },
@@ -98,6 +110,9 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       "openclaw/zai-glm-5-3": "openclaw/built-in",
       "openclaw/meta-muse-spark-1-3": "openclaw/built-in",
       "openclaw/qwen-3-8-flash": "openclaw/built-in",
+      "openclaw/qwen-3-8-max": "openclaw/built-in",
+      "openclaw/qwen-4-max": "openclaw/built-in",
+      "openclaw/deepseek-v4-flash": "openclaw/built-in",
     },
   },
 );
@@ -144,8 +159,3 @@ const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "cha
 
 /** Embedded tool presentation can use these defaults even when inference is native-owned. */
 export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;
-
-/** Shared defaults for callers that resolve Tool Search without a selected model. */
-export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(
-  toolSearchDefaultsSchema.parse(builtInBase.toolSearch.defaults),
-);

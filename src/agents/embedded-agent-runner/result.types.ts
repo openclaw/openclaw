@@ -2,6 +2,7 @@
 import type { ProviderRefusalReview } from "@openclaw/llm-core/diagnostics";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { AgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type {
   CliSessionBinding,
@@ -18,6 +19,7 @@ import type { NormalizedUsage } from "../usage.js";
 
 export type EmbeddedAgentMeta = {
   sessionId: string;
+  requestedFastMode?: FastMode;
   sessionFile?: string;
   provider: string;
   model: string;
@@ -63,6 +65,8 @@ export type EmbeddedAgentMeta = {
   usage?: NormalizedUsage;
   /** Terminal cumulative usage for turn-level diagnostics and persisted CLI transcript accounting. */
   diagnosticUsage?: NormalizedUsage;
+  /** The hidden accounting write's terminal outcome; neither outcome is a delivery receipt. */
+  cliUsageWrite?: "recorded" | "blocked";
   /**
    * Usage from the last individual API call (not accumulated across tool-use
    * loops or compaction retries). Used for context-window utilization display
@@ -198,7 +202,6 @@ export type EmbeddedAgentRunMeta = {
     kind:
       | "context_overflow"
       | "compaction_failure"
-      | "compaction_replay_refresh_required"
       | "role_ordering"
       | "image_size"
       | "retry_limit"

@@ -244,8 +244,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     },
     onDirectAdapterHandoff: async () => {
       assertPlatformSendAuthorized();
-      generation?.assertCurrent();
-      params.assertDirectAdapterHandoff?.();
       await params.onPlatformSendDispatch?.();
       throwIfAborted(params.abortSignal);
       generation?.assertCurrent();
@@ -285,12 +283,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       await params.onPlatformSendDispatch?.();
       throwIfAborted(params.abortSignal);
       generation?.assertCurrent();
-    },
-    onPlatformDeliveryUncertain: (reason) => {
-      if (reason === "dispatch" && platformSendSourceIndex !== undefined) {
+      if (platformSendSourceIndex !== undefined) {
         platformDispatchedPayloads.add(platformSendSourceIndex);
       }
-      params.onPlatformDeliveryUncertain?.(reason);
     },
     onError: (err: unknown, payload: NormalizedOutboundPayload) => {
       if (deliveredResults.length === 0) {

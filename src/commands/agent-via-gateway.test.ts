@@ -19,6 +19,7 @@ import {
 import type { OpenClawConfig } from "../config/config.js";
 import * as processSignalBridge from "../infra/process-signal-bridge.js";
 import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
+import { SqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
 import { loggingState } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -579,6 +580,34 @@ it("retries gateway dispatch with shell env fallback for env URL auth", async ()
   expect(loadConfig).toHaveBeenCalledWith();
   expect(loadConfigWithShellEnvFallback).toHaveBeenCalledTimes(1);
   expect(loadConfigWithShellEnvFallback).toHaveBeenCalledWith();
+  expect(callGateway).toHaveBeenCalledTimes(2);
+});
+
+it("retries gateway dispatch with shell env fallback on a state database schema refusal and preserves it if the retry still refuses", async () => {
+  const fastConfig = loadConfig();
+  const refusal = new SqliteSchemaVersionError("State database uses newer schema version 999.");
+
+  loadConfig.mockReset();
+  loadConfig.mockReturnValueOnce(fastConfig);
+  loadConfigWithShellEnvFallback.mockReset();
+  loadConfigWithShellEnvFallback.mockResolvedValueOnce(fastConfig);
+  callGateway.mockRejectedValueOnce(refusal);
+  mockGatewaySuccessReply();
+
+  await runText({ sessionKey: "agent:main:incident-42" });
+
+  expect(loadConfigWithShellEnvFallback).toHaveBeenCalledTimes(1);
+  expect(callGateway).toHaveBeenCalledTimes(2);
+
+  loadConfig.mockReset();
+  loadConfig.mockReturnValueOnce(fastConfig);
+  loadConfigWithShellEnvFallback.mockReset();
+  loadConfigWithShellEnvFallback.mockResolvedValueOnce(fastConfig);
+  callGateway.mockReset();
+  callGateway.mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal);
+
+  await expect(runText({ sessionKey: "agent:main:incident-42" })).rejects.toBe(refusal);
+  expect(loadConfigWithShellEnvFallback).toHaveBeenCalledTimes(1);
   expect(callGateway).toHaveBeenCalledTimes(2);
 });
 

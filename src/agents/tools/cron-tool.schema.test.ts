@@ -244,7 +244,6 @@ describe("cron model schema regressions", () => {
       expect(propertyAt(disabled.parameters, `job.payload.${key}`)).toBeUndefined();
     }
     expect(disabled.description).toContain("TRIGGERS DISABLED");
-    expect(disabled.description).toContain("say it is unsupported");
   });
 
   it.each([
@@ -271,31 +270,35 @@ describe("cron model schema regressions", () => {
     "describes result routing for a %s default destination",
     (_, config, agentSessionKey, configured) => {
       const { description } = createCronTool({ config, agentSessionKey });
-      const defaultCopy = [
-        "the configured default destination when the job names no route",
-        "Route-less announce jobs use the configured default destination; any route field, even channel alone, opts out.",
-      ];
-      for (const copy of defaultCopy) {
-        expect(description.includes(copy)).toBe(configured);
-      }
-      expect(description.includes("(this conversation by default)")).toBe(!configured);
+      const localDescription = createCronTool({
+        config: { cron: { enabled: true } },
+        agentSessionKey,
+      }).description;
+      expect(description === localDescription).toBe(!configured);
     },
   );
 
-  it("keeps the full trigger surface and approval guidance when config omits cron.triggers", () => {
+  it.each([
+    ["with", { cron: { delivery: { channel: "telegram", to: "group" } } }],
+    ["without", { cron: { enabled: true } }],
+  ] as const)(
+    "keeps the creating chat out of explicit routes %s a default destination",
+    (_, config) => {
+      const tool = createCronTool({ config, agentSessionKey: "agent:main:main" });
+      expect(tool.description).toContain(
+        "Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them",
+      );
+      expect(propertyAt(tool.parameters, "job.delivery.threadId")?.description).toBe(
+        "Thread/topic id; set only when the user names that topic",
+      );
+    },
+  );
+
+  it("keeps the full trigger schema when config omits cron.triggers", () => {
     const defaults = createCronTool({ config: { cron: { enabled: true } } });
     expect(propertyAt(defaults.parameters, "job.trigger.script")).toMatchObject({ type: "string" });
     expect(propertyAt(defaults.parameters, "job.schedule.kind")?.enum).toContain("stream");
     expect(propertyAt(defaults.parameters, "job.payload.kind")?.enum).toContain("script");
-    expect(defaults.description).toContain(
-      "add/update waits for user approval through the native client",
-    );
-    expect(defaults.description).toContain(
-      "A saved add/update result means any required approval has already completed",
-    );
-    expect(defaults.description).toContain(
-      "Do not ask again or disable the saved stream solely because no user approval reply is visible in chat",
-    );
   });
 });
 

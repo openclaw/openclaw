@@ -189,9 +189,6 @@ function createPluginHandler(
   if (!messageText && !outbound?.sendText) {
     return null;
   }
-  const reportsPlatformRequestStart = Boolean(
-    outbound?.reportsPlatformRequestStart || params.message?.reportsPlatformRequestStart,
-  );
   const baseCtx = {
     cfg: params.cfg,
     to: params.to,
@@ -217,23 +214,7 @@ function createPluginHandler(
     deliveryQueueId: params.deliveryQueueId,
     preparedMessageId: params.preparedMessageId,
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
-    onPlatformSendDispatch:
-      params.onPlatformSendDispatch ||
-      (!reportsPlatformRequestStart && params.onPlatformDeliveryUncertain)
-        ? async () => {
-            await params.onPlatformSendDispatch?.();
-            if (!reportsPlatformRequestStart) {
-              params.onPlatformDeliveryUncertain?.("dispatch");
-            }
-          }
-        : undefined,
-    ...(reportsPlatformRequestStart && params.onPlatformDeliveryUncertain
-      ? {
-          onPlatformRequestStart: () => {
-            params.onPlatformDeliveryUncertain?.("dispatch");
-          },
-        }
-      : {}),
+    onPlatformSendDispatch: params.onPlatformSendDispatch,
     onDeliveryResult: params.onDeliveryResult,
   };
   const sendText = outbound?.sendText;
@@ -259,9 +240,6 @@ function createPluginHandler(
       // Retirement is terminal even when preparation failed before reaching this handoff.
       if (preparationFailure) {
         throw preparationFailure.error;
-      }
-      if (!reportsPlatformRequestStart) {
-        params.onPlatformDeliveryUncertain?.("handoff");
       }
       return send();
     };

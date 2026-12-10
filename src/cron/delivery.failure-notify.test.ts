@@ -181,19 +181,19 @@ describe("sendCronAnnouncePayloadStrict", () => {
         return [delivered];
       },
     );
-    const onDeliveryAttempt = vi.fn();
+    const onDeliveryState = vi.fn();
     const delivery = send({
-      onDeliveryAttempt,
+      onDeliveryState,
     });
 
     await firstResult;
     try {
-      expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+      expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
     } finally {
       releaseDelivery();
       await delivery;
     }
-    expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+    expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
   });
 
   it.each([
@@ -211,15 +211,17 @@ describe("sendCronAnnouncePayloadStrict", () => {
           return [];
         },
       );
-      const onDeliveryAttempt = vi.fn();
+      const onDeliveryState = vi.fn();
 
       const result = await send({
         payload: { text: "Scheduled result" },
-        onDeliveryAttempt,
+        onDeliveryState,
       });
 
       expect(result).toEqual({ status: "suppressed", reason });
-      expect(onDeliveryAttempt).toHaveBeenCalledExactlyOnceWith(recipientReached);
+      expect(onDeliveryState).toHaveBeenCalledExactlyOnceWith(
+        recipientReached ? "unknown" : "not-delivered",
+      );
       expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
     },
   );
@@ -260,175 +262,16 @@ describe("sendCronAnnouncePayloadStrict", () => {
           return failureKind === "raw-partial" ? [firstChunk] : [];
         },
       );
-      const onDeliveryAttempt = vi.fn();
+      const onDeliveryState = vi.fn();
 
       await expect(
         send({
-          onDeliveryAttempt,
+          onDeliveryState,
         }),
       ).rejects.toThrow(deliveryError.message);
 
-      expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+      expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
       expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
     },
   );
-
-  it("reports unknown at platform dispatch, resets on proven-not-sent retries, and latches on ambiguous post-dispatch failure", async () => {
-    vi.useFakeTimers();
-    const retryStates: string[] = [];
-    let attempt = 0;
-    mocks.deliverOutboundPayloads.mockImplementation(
-      async (params: DeliverOutboundPayloadsParams) => {
-        attempt += 1;
-        params.onPlatformDeliveryUncertain?.("dispatch");
-        if (attempt === 1) {
-          throw new PlatformMessageNotDispatchedError("connect failed", {
-            cause: Object.assign(new Error("connect ECONNREFUSED"), {
-              code: "ECONNREFUSED",
-              syscall: "connect",
-            }),
-          });
-        }
-        params.onBatchExternalDeliveryConfirmed?.();
-        return [{ channel: "telegram", messageId: "msg-2" }];
-      },
-    );
-
-    const retryDelivery = send({
-      onDeliveryState: (state) => retryStates.push(state),
-    });
-    await vi.advanceTimersByTimeAsync(5_000);
-    await expect(retryDelivery).resolves.toMatchObject({ status: "sent" });
-    expect(attempt).toBe(2);
-    expect(retryStates).toEqual(["unknown", "not-delivered", "unknown", "delivered"]);
-
-    const ambiguousStates: string[] = [];
-    const onDeliveryAttempt = vi.fn();
-    mocks.deliverOutboundPayloads
-      .mockReset()
-      .mockImplementationOnce(async (params: DeliverOutboundPayloadsParams) => {
-        params.onPlatformDeliveryUncertain?.("dispatch");
-        throw new Error("socket hang up after request sent");
-      });
-
-    await expect(
-      send({
-        onDeliveryAttempt,
-        onDeliveryState: (state) => ambiguousStates.push(state),
-      }),
-    ).rejects.toThrow("socket hang up after request sent");
-    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
-    expect(onDeliveryAttempt).toHaveBeenCalledExactlyOnceWith(true);
-    expect(ambiguousStates).toEqual(["unknown"]);
-  });
-
-  it("reports delivered on batch external confirmation before post-send work settles", async () => {
-    let releasePostSend = () => {};
-    const postSendPending = new Promise<void>((resolve) => {
-      releasePostSend = resolve;
-    });
-    let confirmEntered = () => {};
-    const confirmed = new Promise<void>((resolve) => {
-      confirmEntered = resolve;
-    });
-    const states: string[] = [];
-    mocks.deliverOutboundPayloads.mockImplementationOnce(
-      async (params: DeliverOutboundPayloadsParams) => {
-        params.onPlatformDeliveryUncertain?.("dispatch");
-        params.onBatchExternalDeliveryConfirmed?.();
-        confirmEntered();
-        await postSendPending;
-        return [{ channel: "telegram", messageId: "msg-confirmed" }];
-      },
-    );
-
-    const delivery = send({
-      onDeliveryState: (state) => states.push(state),
-    });
-
-    await confirmed;
-    try {
-      expect(states).toEqual(["unknown", "delivered"]);
-    } finally {
-      releasePostSend();
-      await delivery;
-    }
-    expect(states).toEqual(["unknown", "delivered"]);
-  });
-
-  it("settles not-delivered when an adapter fails before dispatch even after handoff", async () => {
-    const states: string[] = [];
-    const onDeliveryAttempt = vi.fn();
-    mocks.deliverOutboundPayloads.mockImplementationOnce(
-      async (params: DeliverOutboundPayloadsParams) => {
-        params.onPlatformDeliveryUncertain?.("handoff");
-        throw new Error('Telegram bot token missing for account "default"');
-      },
-    );
-
-    await expect(
-      send({
-        onDeliveryAttempt,
-        onDeliveryState: (state) => states.push(state),
-      }),
-    ).rejects.toThrow('Telegram bot token missing for account "default"');
-    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
-    expect(onDeliveryAttempt).toHaveBeenCalledExactlyOnceWith(false);
-    expect(states).toEqual(["unknown", "not-delivered"]);
-  });
-
-  it("stays not-delivered when pre-wire retries straddle an abort deadline without request start", async () => {
-    vi.useFakeTimers();
-    const abortController = new AbortController();
-    const states: string[] = [];
-    let attempt = 0;
-    let secondAttemptStarted!: () => void;
-    const secondAttempt = new Promise<void>((resolve) => {
-      secondAttemptStarted = resolve;
-    });
-    mocks.deliverOutboundPayloads.mockImplementation(
-      async (params: DeliverOutboundPayloadsParams) => {
-        attempt += 1;
-        if (attempt === 1) {
-          throw Object.assign(new Error("connect ECONNREFUSED"), {
-            code: "ECONNREFUSED",
-            syscall: "connect",
-          });
-        }
-        secondAttemptStarted();
-        await new Promise<never>((_resolve, reject) => {
-          params.abortSignal?.addEventListener(
-            "abort",
-            () =>
-              reject(
-                params.abortSignal?.reason instanceof Error
-                  ? params.abortSignal.reason
-                  : new Error("aborted"),
-              ),
-            { once: true },
-          );
-        });
-        return [];
-      },
-    );
-
-    const delivery = send({
-      abortSignal: abortController.signal,
-      onDeliveryState: (state) => states.push(state),
-    });
-    const outcome = delivery.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    await vi.advanceTimersByTimeAsync(5_000);
-    await secondAttempt;
-    expect(states).toEqual([]);
-
-    abortController.abort(new Error("cron: failure alert announcement timed out"));
-    await expect(outcome).resolves.toMatchObject({
-      message: "cron: failure alert announcement timed out",
-    });
-    expect(attempt).toBe(2);
-    expect(states).toEqual([]);
-  });
 });

@@ -10,7 +10,6 @@ import {
   assertTelegramRequestAuthority,
   findTelegramRequestAuthorityError,
   getTelegramRequestAuthority,
-  getTelegramRequestStartObserver,
   withoutTelegramRequestAuthority,
 } from "./request-authority.js";
 import { getTelegramUploadBytes, resolveTelegramRequestTimeoutMs } from "./request-timeouts.js";
@@ -68,7 +67,6 @@ export function createTelegramClientFetch(params: {
   return async (input: TelegramFetchInput, init?: TelegramFetchInit) => {
     const effect = captureEffectAuthority();
     const assertCurrent = getTelegramRequestAuthority(init);
-    const onRequestStart = getTelegramRequestStartObserver(init);
     const method = extractTelegramApiMethod(input);
     const requestTimeoutMs = resolveTelegramRequestTimeoutMs(
       method,
@@ -128,9 +126,6 @@ export function createTelegramClientFetch(params: {
         const request = () => {
           assertTelegramRequestAuthority(assertCurrent);
           controller.signal.throwIfAborted();
-          if (isRawSourceFetch) {
-            assertTelegramRequestAuthority(onRequestStart);
-          }
           return callFetch(input, {
             ...(isRawSourceFetch ? withoutTelegramRequestAuthority(init) : init),
             signal: controller.signal,

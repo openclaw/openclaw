@@ -77,6 +77,7 @@ const enCron = {
     },
     detail: {
       newTitle: "New automation",
+      editTitle: "Edit automation",
       back: "All automations",
       settingsTab: "Settings",
       edit: "Edit",
@@ -88,6 +89,9 @@ const enCron = {
     },
     actions: {
       runNow: "Run now",
+      enable: "Enable",
+      disable: "Disable",
+      markRead: "Mark as read",
       pauseJob: "Pause: {name}",
       resumeJob: "Resume: {name}",
       clone: "Clone",
@@ -184,7 +188,10 @@ const enCron = {
     form: {
       humanOwner: "Owner",
       humanOwnerHelp:
-        "With automation access, the owner or creator can edit this automation from any chat. Changing the owner pauses it and removes the previous owner’s saved access.",
+        "The owner or creator can edit from any chat. Active jobs keep running during transfer; paused jobs stay paused.",
+      transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
+      acceptTransfer: "Accept and use my account",
+      cancelTransfer: "Cancel transfer",
       ownerUnassigned: "Unassigned",
       requiredSr: "required",
       fieldName: "Name",
@@ -413,6 +420,13 @@ const enCron = {
       hideDetails: "Hide details",
       next: "Next {rel}",
     },
+    script: {
+      offerTitle: "Run this automation as a script?",
+      offerBody: "A script made the same choice on every run it could check.",
+      offerSavings: "Saves about {count} tokens per run.",
+      notNow: "Not now",
+      switch: "Switch to script",
+    },
     events: {
       label: "Event",
       server: "MCP server",
@@ -431,7 +445,7 @@ const enCron = {
       unavailable:
         "MCP Events is unavailable. Enable and configure the plugin to manage this source.",
       discoveryFailed: "Couldn’t load events. Refresh the catalog before saving.",
-      catalogUnavailable: "Couldn’t load events. Try {action}. Details: {error}",
+      catalogUnavailable: "Couldn’t load events.",
       catalogMismatch: "The event catalog returned a different server. Refresh and try again.",
       catalogCursor: "The event catalog repeated a page. Check the MCP server and refresh.",
       catalogLimit:

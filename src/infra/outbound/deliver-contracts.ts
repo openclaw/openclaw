@@ -171,8 +171,6 @@ type OutboundChannelContext = {
   assertDirectAdapterHandoff?: () => void;
   /** @internal Refresh durable timing before recipient-visible or finalizing platform I/O. */
   onPlatformSendDispatch?: () => Promise<void>;
-  /** @internal Report once a send attempt enters uncertain external delivery. */
-  onPlatformDeliveryUncertain?: (reason: "handoff" | "dispatch") => void;
   /** @internal Runs after each identified platform result, before further fallible work. */
   onDeliveryResult?: (result: OutboundDeliveryResult) => Promise<void> | void;
 };
@@ -202,8 +200,6 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   onPayload?: (payload: NormalizedOutboundPayload) => void;
   /** @internal Reports the effective payload only after an identified platform send. */
   onDeliveredPayload?: (payload: NormalizedOutboundPayload) => void;
-  /** @internal Reports once after all accepted payloads in this batch have complete provider acknowledgments, before post-send transcript bookkeeping. */
-  onBatchExternalDeliveryConfirmed?: () => void;
   onPayloadDeliveryOutcome?: (outcome: OutboundPayloadDeliveryOutcome) => void;
   /** @internal Reports a settled native payload for post-terminal message_sent observation. */
   onMessageSentEvent?: (event: MessageSentEvent, sourceIndex: number) => void;

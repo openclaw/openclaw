@@ -30,6 +30,8 @@ describe("shouldPauseGatewayReconnect", () => {
     "CONTROL_UI_ORIGIN_NOT_ALLOWED",
     "AUTH_TOKEN_NOT_CONFIGURED",
     "AUTH_PASSWORD_NOT_CONFIGURED",
+    "AUTH_DEVICE_TOKEN_STALE",
+    "AUTH_DEVICE_TOKEN_LEGACY",
   ])("pauses reconnect for %s", (code) => {
     expect(shouldPause({ code })).toBe(true);
   });

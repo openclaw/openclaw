@@ -233,7 +233,6 @@ export async function deliverOutboundPayloadsCore(
       withDirectAdapterHandoff: params.withDirectAdapterHandoff,
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       onPlatformSendDispatch: params.onPlatformSendDispatch,
-      onPlatformDeliveryUncertain: params.onPlatformDeliveryUncertain,
       onDeliveryResult: reportIdentifiedDeliveryResult,
     });
   const baseHandler = await createHandler([]);
@@ -311,24 +310,6 @@ export async function deliverOutboundPayloadsCore(
     }
   };
   const acceptedEntries = acceptedPreparedOutboundEntries(preparedBatch);
-  let confirmedDeliveredPayloads = 0;
-  let batchIncompleteOrFailed = false;
-  let batchConfirmedReported = false;
-  const reportBatchExternalDeliveryConfirmed = (): void => {
-    if (batchConfirmedReported) {
-      return;
-    }
-    batchConfirmedReported = true;
-    try {
-      params.onBatchExternalDeliveryConfirmed?.();
-    } catch (error) {
-      log.warn("Outbound batch-delivery observer failed after platform send.", {
-        channel,
-        to,
-        error: formatErrorMessage(error),
-      });
-    }
-  };
   const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [
     ...preparedOutboundSuppressionOutcomes(preparedBatch),
   ];
@@ -345,7 +326,6 @@ export async function deliverOutboundPayloadsCore(
     payload: ReplyPayload,
     payloadSummary: NormalizedOutboundPayload,
     payloadIndex: number,
-    options?: { confirmBatchBeforeTranscript?: boolean },
   ): Promise<void> => {
     // Post-send observers are bookkeeping only. Never turn an identified
     // platform delivery into a retryable failure if an observer misbehaves.
@@ -357,9 +337,6 @@ export async function deliverOutboundPayloadsCore(
         to,
         error: formatErrorMessage(error),
       });
-    }
-    if (options?.confirmBatchBeforeTranscript) {
-      reportBatchExternalDeliveryConfirmed();
     }
     await recordConfirmedTranscript({
       params,
@@ -512,9 +489,6 @@ export async function deliverOutboundPayloadsCore(
         await recordIdentifiedDeliveryResult(delivery);
         adoptSuccessfulResultsSince(beforeCount);
         if (results.length <= beforeCount) {
-          if (payloadEvidence.suppressionReason !== "adapter_returned_no_send") {
-            batchIncompleteOrFailed = true;
-          }
           finishDeliveryDiagnostics(0);
           recordSuppressedPayload(
             payloadEvidence.suppressionReason ?? "adapter_returned_no_identity",
@@ -592,24 +566,10 @@ export async function deliverOutboundPayloadsCore(
           reportedPlacement: payloadEvidence.placement.snapshot(),
         });
         // A partially delivered payload cannot prove what the destination showed.
-        if (incompleteReason) {
-          batchIncompleteOrFailed = true;
-        } else {
-          confirmedDeliveredPayloads += 1;
-          const pin = effectivePayload.delivery?.pin;
-          const requiresPin =
-            typeof pin === "object" && pin !== null && pin.enabled && pin.required === true;
-          await recordDeliveredPayload(deliveredPayload, deliveredSummary, payloadIndex, {
-            confirmBatchBeforeTranscript:
-              !batchIncompleteOrFailed &&
-              deliveryPayloadIndex === acceptedEntries.length - 1 &&
-              !requiresPin,
-          });
+        if (!incompleteReason) {
+          await recordDeliveredPayload(deliveredPayload, deliveredSummary, payloadIndex);
         }
       } else {
-        if (payloadEvidence.suppressionReason !== "adapter_returned_no_send") {
-          batchIncompleteOrFailed = true;
-        }
         recordSuppressedPayload(
           payloadEvidence.suppressionReason ?? "adapter_returned_no_identity",
         );
@@ -645,7 +605,6 @@ export async function deliverOutboundPayloadsCore(
       });
       finishDeliveryDiagnostics(deliveredResults.length);
     } catch (caughtError) {
-      batchIncompleteOrFailed = true;
       let err = caughtError;
       if (!payloadSendStarted) {
         // Rendering and handler preparation cannot have dispatched this payload.
@@ -701,9 +660,6 @@ export async function deliverOutboundPayloadsCore(
       }
       params.onError?.(err, payloadSummary);
     }
-  }
-  if (confirmedDeliveredPayloads > 0 && !batchIncompleteOrFailed) {
-    reportBatchExternalDeliveryConfirmed();
   }
   return results;
 }

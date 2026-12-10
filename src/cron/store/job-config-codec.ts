@@ -46,6 +46,8 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
   // Runtime state and authority have separate owners; JSON is canonical for config.
   return {
     ...rest,
+    // Older releases must hold this job, not use the previous chat’s account.
+    ...(rest.useTransferredOwnerAccount ? { ownerTransferPending: true } : {}),
     ...(rawStreamOperatorSource !== undefined
       ? { streamOperatorSource: decodeCronStreamOperatorSource(rawStreamOperatorSource) }
       : {}),
@@ -95,6 +97,7 @@ export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): strin
     enabled: _enabled,
     state: _state,
     ownerProfileId: _ownerProfileId,
+    pendingOwnerProfileId: _offer,
     ownerTransferPending: _ownerTransferPending,
     ...definition
   } = storedDefinition;
@@ -108,8 +111,12 @@ export function decodeStoredCronJobConfig(
   const schedule = isRecord(jobJson.schedule) ? jobJson.schedule : undefined;
   const payload = isRecord(jobJson.payload) ? jobJson.payload : undefined;
   const streamSandbox = parseCronStreamSandboxTarget(jobJson.streamSandbox);
+  const config = decodeDeliveryConfig(jobJson);
+  if (jobJson.useTransferredOwnerAccount === true) {
+    delete config.ownerTransferPending;
+  }
   return {
-    ...decodeDeliveryConfig(jobJson),
+    ...config,
     ...(jobJson.streamOperatorSource !== undefined
       ? { streamOperatorSource: decodeCronStreamOperatorSource(jobJson.streamOperatorSource) }
       : {}),

@@ -47,7 +47,6 @@ import {
   bindTelegramTransportAuthority,
   findTelegramRequestAuthorityError,
   getTelegramRequestAuthority,
-  getTelegramRequestStartObserver,
 } from "./request-authority.js";
 
 export { normalizeTelegramApiRoot as resolveTelegramApiBase } from "./api-root.js";
@@ -572,7 +571,6 @@ export function createTelegramTransport(
     const requestFetch = bindTelegramTransportAuthority(
       sourceFetch,
       getTelegramRequestAuthority(init),
-      getTelegramRequestStartObserver(init),
     );
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const callerProvidedDispatcher = Boolean(

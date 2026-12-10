@@ -13,7 +13,6 @@ import type { CliDeps } from "../cli/deps.types.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
-import { isProvenDeliveryNotSentError } from "../infra/delivery-recovery.shared.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
@@ -35,7 +34,7 @@ import {
   normalizeDirectCronDeliveryPayloads,
 } from "./isolated-agent/delivery-payload-normalization.js";
 import { createCronExecutionId } from "./run-id.js";
-import type { CronDeliveryTrace, CronJob } from "./types.js";
+import type { CronDeliveryTrace, CronJob, CronWebhookDeliveryOutcome } from "./types.js";
 export { resolveCronDeliveryPlan } from "./delivery-plan.js";
 
 type CronAnnounceTarget = {
@@ -72,8 +71,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
     runStartedAt: number;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
   };
-  onDeliveryAttempt?: (reachedRecipient: boolean) => void;
-  onDeliveryState?: (state: "not-delivered" | "unknown" | "delivered") => void;
+  onDeliveryState?: (status: CronWebhookDeliveryOutcome["status"]) => void;
   onDeliveryReceipt?: (receipt: NonNullable<CronDeliveryTrace["receipts"]>[number]) => void;
 }): Promise<CronAnnounceResult> {
   const delivery = params.target;
@@ -104,7 +102,6 @@ export async function sendCronAnnouncePayloadStrict(params: {
     try {
       if (await isCompletedDirectCronDelivery(id, queueName)) {
         fence?.assertCurrent();
-        params.onDeliveryAttempt?.(true);
         params.onDeliveryState?.("delivered");
         // Completed receipts retain no payload projection; never reconstruct one from new input.
         return { status: "sent", payloads: [] };
@@ -141,151 +138,101 @@ export async function sendCronAnnouncePayloadStrict(params: {
     sessionKey: params.target.sessionKey,
   });
   const identity = resolveAgentOutboundIdentity(params.cfg, params.agentId);
-  let confirmedRecipientProgress = false;
-  let deliveryConfirmed = false;
-  let deliveryState: "not-delivered" | "unknown" | "delivered" = "not-delivered";
-  const publishDeliveryState = (next: "not-delivered" | "unknown" | "delivered") => {
-    if (deliveryConfirmed && next !== "delivered") {
-      return;
+  let recipientReached = false;
+  const reachRecipient = () => {
+    if (!recipientReached) {
+      recipientReached = true;
+      params.onDeliveryState?.("unknown");
     }
-    if (deliveryState === next) {
-      return;
-    }
-    deliveryState = next;
-    params.onDeliveryState?.(next);
-  };
-  const markConfirmedRecipientProgress = () => {
-    if (!confirmedRecipientProgress) {
-      confirmedRecipientProgress = true;
-      params.onDeliveryAttempt?.(true);
-    }
-  };
-  const markDeliveryConfirmed = () => {
-    markConfirmedRecipientProgress();
-    deliveryConfirmed = true;
-    publishDeliveryState("delivered");
   };
   return await retryTransientDirectCronDelivery({
     jobId: params.jobId,
     signal: params.abortSignal,
-    shouldRetryError: () => !confirmedRecipientProgress,
+    shouldRetryError: () => !recipientReached,
     run: async () => {
       const deliveredPayloads: ReplyPayload[] = [];
-      let attemptDispatched = false;
+      let completePayloads = 0;
       await fence?.beforeAttempt();
       params.abortSignal.throwIfAborted();
       fence?.assertCurrent();
-      let result: Awaited<ReturnType<typeof sendDurableMessageBatchCore>>;
-      try {
-        result = await sendDurableMessageBatchCore(
-          {
-            cfg: params.cfg,
-            channel: delivery.channel,
-            to: delivery.to,
-            accountId: delivery.accountId,
-            threadId: delivery.threadId,
-            payloads,
-            session,
-            transcriptRoute: params.transcriptRoute,
-            onTranscriptDiagnostic: params.onTranscriptDiagnostic,
-            // Completion rows name the run that produced them; alerts have no run result.
-            ...(params.completion
-              ? {
-                  transcriptProvenance: {
-                    kind: "cron" as const,
-                    jobId: params.jobId,
-                    runId: createCronExecutionId(params.jobId, params.completion.runStartedAt),
-                  },
-                }
-              : {}),
-            assertTranscriptCurrent: fence?.assertCurrent,
-            identity,
-            bestEffort: params.bestEffort === true,
-            durability: params.bestEffort === true ? "best_effort" : "required",
-            ...(id
-              ? {
-                  deliveryIntentId: id,
-                  reusePendingDeliveryIntent: true,
-                  completionRetention: DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
-                }
-              : {}),
-            deps: createOutboundSendDeps(params.deps),
-            signal: params.abortSignal,
-            assertDirectAdapterHandoff: fence?.assertCurrent,
-            onPlatformDeliveryUncertain: (reason) => {
-              if (reason === "dispatch") {
-                attemptDispatched = true;
+      const result = await sendDurableMessageBatchCore(
+        {
+          cfg: params.cfg,
+          channel: delivery.channel,
+          to: delivery.to,
+          accountId: delivery.accountId,
+          threadId: delivery.threadId,
+          payloads,
+          session,
+          transcriptRoute: params.transcriptRoute,
+          onTranscriptDiagnostic: params.onTranscriptDiagnostic,
+          // Completion rows name the run that produced them; alerts have no run result.
+          ...(params.completion
+            ? {
+                transcriptProvenance: {
+                  kind: "cron" as const,
+                  jobId: params.jobId,
+                  runId: createCronExecutionId(params.jobId, params.completion.runStartedAt),
+                },
               }
-              if (!deliveryConfirmed) {
-                publishDeliveryState("unknown");
+            : {}),
+          assertTranscriptCurrent: fence?.assertCurrent,
+          identity,
+          bestEffort: params.bestEffort === true,
+          durability: params.bestEffort === true ? "best_effort" : "required",
+          ...(id
+            ? {
+                deliveryIntentId: id,
+                reusePendingDeliveryIntent: true,
+                completionRetention: DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
               }
-            },
-            onDeliveredPayload: ({ hookContent, ...payload }) =>
-              deliveredPayloads.push({ ...payload, spokenText: hookContent }),
-            onBatchExternalDeliveryConfirmed: () => {
-              markDeliveryConfirmed();
-            },
-            onDeliveryResult: (deliveryResult) => {
-              if (params.onDeliveryReceipt) {
-                const receipt = createMessageReceiptFromOutboundResults({
-                  results: [deliveryResult],
-                });
-                for (const part of receipt.parts) {
-                  params.onDeliveryReceipt({
-                    channel: part.raw?.channel ?? deliveryResult.channel,
-                    to: part.raw?.target?.id ?? deliveryResult.target?.id ?? delivery.to,
-                    accountId: delivery.accountId,
-                    threadId: part.threadId ?? delivery.threadId,
-                    messageId: part.platformMessageId,
-                  });
-                }
-              }
-              markConfirmedRecipientProgress();
-              if (!deliveryConfirmed) {
-                publishDeliveryState("unknown");
-              }
-            },
+            : {}),
+          deps: createOutboundSendDeps(params.deps),
+          signal: params.abortSignal,
+          assertDirectAdapterHandoff: fence?.assertCurrent,
+          onPlatformSendDispatch: async () => {
+            if (!recipientReached) {
+              params.onDeliveryState?.("unknown");
+            }
           },
-          undefined,
-          undefined,
-          params.sessionGeneration,
-          params.admittedReasoning,
-        );
-      } catch (err) {
-        if (!confirmedRecipientProgress && isProvenDeliveryNotSentError(err)) {
-          params.onDeliveryAttempt?.(false);
-          publishDeliveryState("not-delivered");
-        } else if (attemptDispatched) {
-          markConfirmedRecipientProgress();
-          publishDeliveryState("unknown");
-        } else if (!confirmedRecipientProgress) {
-          params.onDeliveryAttempt?.(false);
-          publishDeliveryState("not-delivered");
-        }
-        throw err;
-      }
-      const resultMayHaveReachedRecipient = durableMessageBatchMayHaveReachedRecipient(result);
-      if (resultMayHaveReachedRecipient) {
-        if (result.status === "sent") {
-          markDeliveryConfirmed();
-        } else {
-          markConfirmedRecipientProgress();
-          publishDeliveryState("unknown");
-        }
-      } else if (result.status === "failed") {
-        if (!confirmedRecipientProgress && isProvenDeliveryNotSentError(result.error)) {
-          params.onDeliveryAttempt?.(false);
-          publishDeliveryState("not-delivered");
-        } else if (attemptDispatched) {
-          markConfirmedRecipientProgress();
-          publishDeliveryState("unknown");
-        } else if (!confirmedRecipientProgress) {
-          params.onDeliveryAttempt?.(false);
-          publishDeliveryState("not-delivered");
-        }
-      } else if (!confirmedRecipientProgress) {
-        params.onDeliveryAttempt?.(false);
-        publishDeliveryState("not-delivered");
+          onPayloadDeliveryOutcome: (outcome) => {
+            if (outcome.status !== "sent" || outcome.incompleteReason) {
+              return;
+            }
+            reachRecipient();
+            if (++completePayloads === payloads.length) {
+              params.onDeliveryState?.("delivered");
+            }
+          },
+          onDeliveredPayload: ({ hookContent, ...payload }) =>
+            deliveredPayloads.push({ ...payload, spokenText: hookContent }),
+          onDeliveryResult: (deliveryResult) => {
+            if (params.onDeliveryReceipt) {
+              const receipt = createMessageReceiptFromOutboundResults({
+                results: [deliveryResult],
+              });
+              for (const part of receipt.parts) {
+                params.onDeliveryReceipt({
+                  channel: part.raw?.channel ?? deliveryResult.channel,
+                  to: part.raw?.target?.id ?? deliveryResult.target?.id ?? delivery.to,
+                  accountId: delivery.accountId,
+                  threadId: part.threadId ?? delivery.threadId,
+                  messageId: part.platformMessageId,
+                });
+              }
+            }
+            reachRecipient();
+          },
+        },
+        undefined,
+        undefined,
+        params.sessionGeneration,
+        params.admittedReasoning,
+      );
+      if (durableMessageBatchMayHaveReachedRecipient(result)) {
+        reachRecipient();
+      } else if (!recipientReached) {
+        params.onDeliveryState?.("not-delivered");
       }
       if (
         result.status === "failed" &&
@@ -297,7 +244,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
         }))
       ) {
         fence?.assertCurrent();
-        markDeliveryConfirmed();
+        params.onDeliveryState?.("delivered");
         return { status: "sent" as const, payloads: deliveredPayloads };
       }
       if (result.status === "failed" || result.status === "partial_failed") {
@@ -307,7 +254,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
         ? { status: "sent" as const, payloads: deliveredPayloads }
         : {
             status: "suppressed" as const,
-            reason: confirmedRecipientProgress ? "adapter_returned_no_identity" : result.reason,
+            reason: recipientReached ? "adapter_returned_no_identity" : result.reason,
           };
     },
   });

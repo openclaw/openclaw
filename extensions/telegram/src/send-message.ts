@@ -167,7 +167,6 @@ export async function sendMessageTelegram(
       warn: (message) => sendLogger.warn(message),
       request: async (send, label, options) => {
         await opts.onPlatformSendDispatch?.();
-        apiContext.markSendRequestPhase();
         return requestWithChatNotFound(send, label, options);
       },
       assertPlatformSendAuthorized: () => {

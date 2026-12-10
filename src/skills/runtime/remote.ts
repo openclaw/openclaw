@@ -635,7 +635,10 @@ export function getRemoteSkillEligibility(options?: {
       bins.add(bin);
     }
   }
-  const labels = macNodes.map((node) => node.displayName ?? node.nodeId).filter(Boolean);
+  const labels = macNodes
+    .map((node) => node.displayName ?? node.nodeId)
+    .filter(Boolean)
+    .toSorted();
   const note =
     options?.advertiseExecNode === false
       ? undefined

@@ -60,11 +60,12 @@ import {
   isSessionToolMainAlias,
   resolveSessionReference,
   resolveSessionToolAccess,
-  resolveSessionToolContext,
+  resolveSessionReadToolContext,
   resolveVisibleSessionReference,
   shouldResolveSessionIdInput,
 } from "./sessions-helpers.js";
 import { projectActivityHistory } from "./sessions-history-activity-view.js";
+import { SESSIONS_HISTORY_MAX_BYTES } from "./sessions-history-limits.js";
 
 // Bounds Gateway calls and their requested limits, not physical database reads.
 const MAX_SCAN_PAGES = 8;
@@ -179,7 +180,6 @@ const SessionsHistoryOutputSchema = Type.Union([
   ),
 ]);
 
-const SESSIONS_HISTORY_MAX_BYTES = 80 * 1024;
 const SESSIONS_HISTORY_TEXT_MAX_CHARS = 4000;
 const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &
@@ -578,7 +578,8 @@ export function createSessionsHistoryTool(opts?: {
         restrictToSpawned,
         sessionVisibility: visibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReads,
+      } = await resolveSessionReadToolContext(opts, gatewayCall);
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: effectiveRequesterKey,
@@ -675,6 +676,7 @@ export function createSessionsHistoryTool(opts?: {
         requesterOwned: visibleSession.requesterOwned,
         visibility,
         a2aPolicy,
+        creatorReads,
         callGateway: gatewayCall,
       });
       if (!access.allowed) {

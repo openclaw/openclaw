@@ -477,8 +477,11 @@ export async function readAdmittedConfigSnapshot(params: {
         // that candidate only after the unchanged readiness checks below admit it.
         if (!("recovery" in admitted && admitted.recovery)) {
           // Ordinary config reads must not load Gateway bootstrap or schema maintenance.
-          const { getGatewayStartGuardErrors, publishGatewayRunConfigMigration } =
-            await import("../cli/gateway-cli/pre-bootstrap.js");
+          const {
+            getGatewayStartGuardErrors,
+            publishGatewayRunConfigMigration,
+            deferGatewayRunRecoveryCleanup,
+          } = await import("../cli/gateway-cli/pre-bootstrap.js");
           const { upgradeStateOnGatewayStart } = await import("../state/state-upgrade-startup.js");
           const upgrade = await measureDoctorConfigPreflightStep("state-upgrade", () =>
             upgradeStateOnGatewayStart(
@@ -488,6 +491,7 @@ export async function readAdmittedConfigSnapshot(params: {
                   configExists: admitted.snapshot.exists,
                   mode: admitted.snapshot.config.gateway?.mode,
                 }).length === 0,
+              deferGatewayRunRecoveryCleanup,
             ),
           );
           if (upgrade?.status === "upgraded") {

@@ -83,10 +83,7 @@ export async function sendStickerTelegram(
 }
 
 type TelegramPollOpts = TelegramThreadedSendOpts &
-  Pick<
-    TelegramSendOpts,
-    "assertPlatformSendAuthorized" | "onPlatformSendDispatch" | "onPlatformRequestStart" | "silent"
-  > & {
+  Pick<TelegramSendOpts, "assertPlatformSendAuthorized" | "onPlatformSendDispatch" | "silent"> & {
     /** Whether votes are anonymous. Defaults to true (Telegram default). */
     isAnonymous?: boolean;
   };
@@ -132,7 +129,6 @@ export async function sendPollTelegram(
     };
 
     await opts.onPlatformSendDispatch?.();
-    context.markSendRequestPhase();
     const result = await prepared.request(() => {
       opts.assertPlatformSendAuthorized?.();
       return api.sendPoll(

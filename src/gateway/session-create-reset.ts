@@ -92,6 +92,8 @@ async function resetGatewaySessionForCreation(
     ...(spawnedCwd ? { spawnedCwd } : {}),
     ...(params.sessionRoot ? { sessionRoot: params.sessionRoot } : {}),
     ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
+    recordFullAccessConsent:
+      params.recordFullAccessConsent === true && params.permissionMode === "full",
     ...(params.fastMode !== undefined
       ? {
           fastModeSelection: {

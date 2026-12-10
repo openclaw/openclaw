@@ -130,11 +130,11 @@ describe.skipIf(!connection)("agent database port", () => {
     await port(sqlite(source), pg(namespace), descriptor, randomUUID());
     expect(
       await rows(
-        `SELECT text = $1 AS complete, openclaw_search IS NULL AS unindexed
+        `SELECT text = $1 AS complete, openclaw_search IS NULL AS unindexed, openclaw_search_folded IS NULL AS folded_unindexed
       FROM "${namespace}".session_transcript_fts WHERE message_id = 'note'`,
         [text],
       ),
-    ).toEqual([{ complete: true, unindexed: true }]);
+    ).toEqual([{ complete: true, unindexed: true, folded_unindexed: true }]);
   });
 
   it("refuses ambiguous voice JSON before publishing a PostgreSQL namespace", async () => {

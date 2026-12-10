@@ -24,6 +24,7 @@ import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
   composerInputHasFocus,
   focusComposerInput,
+  preserveComposerActionTarget,
   syncComposerInput,
 } from "../../lib/composer-input.ts";
 import {
@@ -44,6 +45,7 @@ import {
   handleChatAttachmentPaste,
 } from "../chat/components/chat-attachments.ts";
 import { AttachmentPreview, AttachmentReadStatus } from "../chat/components/chat-attachments.tsx";
+import { ComposerTalkStartButton } from "../chat/components/chat-composer-controls.tsx";
 import {
   adjustTextareaHeight,
   handleTextareaOverflowInteraction,
@@ -654,7 +656,11 @@ export function NewSessionComposer(props: {
             </span>
           </div>
         </div>
-        <div class="agent-chat__composer-footer" ref={(element) => (footer = element)}>
+        <div
+          class="agent-chat__composer-footer"
+          onMouseDown={preserveComposerActionTarget}
+          ref={(element) => (footer = element)}
+        >
           <div
             class="agent-chat__composer-lead"
             ref={(element) => {
@@ -700,10 +706,17 @@ export function NewSessionComposer(props: {
             >
               {options().voiceControl}
               <Show when={!options().dictationActive}>
-                <StartControl
-                  options={options()}
-                  onSubmit={() => submitNewSession(options(), textarea)}
-                />
+                <Show
+                  when={options().onStartTalk}
+                  fallback={
+                    <StartControl
+                      options={options()}
+                      onSubmit={() => submitNewSession(options(), textarea)}
+                    />
+                  }
+                >
+                  {(start) => <ComposerTalkStartButton onStart={() => start()()} />}
+                </Show>
               </Show>
             </div>
           </div>

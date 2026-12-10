@@ -35,7 +35,6 @@ type ChannelMessageOutboundBridgeAdapter<TConfig = unknown> = {
   deliveryCapabilities?: {
     durableFinal?: DurableFinalDeliveryRequirementMap;
   };
-  reportsPlatformRequestStart?: boolean;
   sendText?: (
     ctx: ChannelMessageOutboundBridgeContext<ChannelMessageSendTextContext<TConfig>>,
   ) => Promise<ChannelMessageOutboundBridgeResult>;
@@ -203,7 +202,6 @@ export function createChannelMessageAdapterFromOutbound<TConfig = unknown>(
       capabilities: params.capabilities ?? params.outbound.deliveryCapabilities?.durableFinal,
     },
     send,
-    ...(params.outbound.reportsPlatformRequestStart ? { reportsPlatformRequestStart: true } : {}),
     ...(params.live ? { live: params.live } : {}),
     receive: params.receive ?? defaultManualReceiveAdapter,
   };

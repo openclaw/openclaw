@@ -6,7 +6,10 @@ import {
 import type { CliDeps } from "../cli/deps.types.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../cron/agent-id.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { CRON_QUEUED_JOB_REMOVED } from "../cron/execution-error-constants.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../cron/execution-error-constants.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
 import type { CronJob } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
@@ -211,6 +214,12 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     { name: "quiet trigger", status: "skipped", quietTrigger: true, notice: false },
     { name: "unstarted skip", status: "skipped", quietTrigger: false, notice: true },
     { name: "deleted job", status: "skipped", error: CRON_QUEUED_JOB_REMOVED, notice: false },
+    {
+      name: "rescheduled job",
+      status: "skipped",
+      error: CRON_QUEUED_JOB_RESCHEDULED,
+      notice: false,
+    },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
@@ -542,16 +551,14 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       mocks.sendCronAnnouncePayloadStrict.mockImplementationOnce(
         ({
           abortSignal,
-          onDeliveryAttempt: reportDeliveryAttempt,
+          onDeliveryState,
         }: {
           abortSignal: AbortSignal;
-          onDeliveryAttempt?: (reachedRecipient: boolean) => void;
+          onDeliveryState?: (status: "delivered" | "not-delivered" | "unknown") => void;
         }) =>
           new Promise<void>(() => {
             deliverySignal = abortSignal;
-            if (recipientReached) {
-              reportDeliveryAttempt?.(true);
-            }
+            onDeliveryState?.(recipientReached ? "unknown" : "not-delivered");
             senderEntered.resolve();
           }),
       );
@@ -587,147 +594,6 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       expect(vi.getTimerCount()).toBe(0);
     },
   );
-
-  it("settles unknown on timeout after dispatch and upgrades to delivered after initial settlement", async () => {
-    vi.useFakeTimers();
-    const senderEntered = createVoidDeferred();
-    const initialPersistEntered = createVoidDeferred();
-    const releaseInitialPersist = createVoidDeferred();
-    const latePersistDone = createVoidDeferred();
-    let reportState: ((state: "not-delivered" | "unknown" | "delivered") => void) | undefined;
-    const settledStatuses: string[] = [];
-    const settleHook = vi.fn(async (outcome: { status: string }) => {
-      settledStatuses.push(`start:${outcome.status}`);
-      if (outcome.status === "unknown") {
-        initialPersistEntered.resolve();
-        await releaseInitialPersist.promise;
-      }
-      settledStatuses.push(`end:${outcome.status}`);
-      if (outcome.status === "delivered") {
-        latePersistDone.resolve();
-      }
-    });
-    mocks.sendCronAnnouncePayloadStrict.mockImplementationOnce(
-      ({
-        onDeliveryState,
-      }: {
-        onDeliveryState?: (state: "not-delivered" | "unknown" | "delivered") => void;
-      }) =>
-        new Promise<void>(() => {
-          reportState = onDeliveryState;
-          onDeliveryState?.("unknown");
-          senderEntered.resolve();
-        }),
-    );
-
-    const delivery = sendGatewayCronFailureAlert({
-      job: announceJob(),
-      onDeliverySettled: settleHook,
-    });
-    const deliveryOutcome = delivery.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-
-    await awaitGateBeforeSettlement(
-      senderEntered.promise,
-      delivery,
-      "failure alert settled before entering sender",
-    );
-    await vi.advanceTimersByTimeAsync(10_000);
-    await initialPersistEntered.promise;
-
-    // Late confirmation arrives while the initial unknown settlement is still persisting.
-    reportState?.("delivered");
-    await Promise.resolve();
-    expect(settledStatuses).toEqual(["start:unknown"]);
-
-    releaseInitialPersist.resolve();
-    await expect(deliveryOutcome).resolves.toEqual(
-      expect.objectContaining({ message: "cron: failure alert announcement timed out" }),
-    );
-    expect(getActiveGatewayRootWorkCount()).toBe(0);
-
-    await latePersistDone.promise;
-    expect(settledStatuses).toEqual([
-      "start:unknown",
-      "end:unknown",
-      "start:delivered",
-      "end:delivered",
-    ]);
-    expect(settleHook).toHaveBeenNthCalledWith(2, {
-      delivered: true,
-      status: "delivered",
-    });
-  });
-
-  it("settles delivered without throwing when post-send work times out after confirmation", async () => {
-    vi.useFakeTimers();
-    const senderEntered = createVoidDeferred();
-    const logger = { warn: vi.fn() };
-    mocks.sendCronAnnouncePayloadStrict.mockImplementationOnce(
-      ({
-        onDeliveryState,
-      }: {
-        onDeliveryState?: (state: "not-delivered" | "unknown" | "delivered") => void;
-      }) =>
-        new Promise<void>(() => {
-          onDeliveryState?.("unknown");
-          onDeliveryState?.("delivered");
-          senderEntered.resolve();
-        }),
-    );
-
-    const delivery = sendGatewayCronFailureAlert({ job: announceJob(), logger });
-    await awaitGateBeforeSettlement(
-      senderEntered.promise,
-      delivery,
-      "failure alert settled before entering sender",
-    );
-    await vi.advanceTimersByTimeAsync(10_000);
-    await expect(delivery).resolves.toBeUndefined();
-    expectSettlement("delivered");
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ jobId: "job-1" }),
-      "cron: failure alert delivered before post-send timeout",
-    );
-    expect(getActiveGatewayRootWorkCount()).toBe(0);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("settles not-delivered on timeout after a proven-not-sent dispatch resets delivery state", async () => {
-    vi.useFakeTimers();
-    const senderEntered = createVoidDeferred();
-    mocks.sendCronAnnouncePayloadStrict.mockImplementationOnce(
-      ({
-        onDeliveryState,
-      }: {
-        onDeliveryState?: (state: "not-delivered" | "unknown" | "delivered") => void;
-      }) =>
-        new Promise<void>(() => {
-          onDeliveryState?.("unknown");
-          onDeliveryState?.("not-delivered");
-          senderEntered.resolve();
-        }),
-    );
-
-    const delivery = sendGatewayCronFailureAlert({ job: announceJob() });
-    const deliveryOutcome = delivery.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    await awaitGateBeforeSettlement(
-      senderEntered.promise,
-      delivery,
-      "failure alert settled before entering sender",
-    );
-    await vi.advanceTimersByTimeAsync(10_000);
-    await expect(deliveryOutcome).resolves.toEqual(
-      expect.objectContaining({ message: "cron: failure alert announcement timed out" }),
-    );
-    expectSettlement("not-delivered", "cron: failure alert announcement timed out");
-    expect(getActiveGatewayRootWorkCount()).toBe(0);
-  });
 
   it("defers detached completion delivery while suspension is prepared", async () => {
     const job = createCompletionWebhookJob();
