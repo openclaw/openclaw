@@ -754,6 +754,29 @@ suite.define(() => {
       const customize = customizeSidebar(page, false);
       await customize.select();
       await waitForControlUiRoute(page, { pathname: "/plugins", routeId: "plugins" });
+      await captureScreenshot(page, "clawhub-rail.png");
+      const rail = page.locator("openclaw-app-sidebar .sidebar-rail");
+      for (const [route, size] of [
+        ["cron", 19],
+        ["plugins", 23],
+        ["usage", 19],
+      ] as const) {
+        const dimensions = await rail
+          .locator(`[data-sidebar-entry="route:${route}"] .nav-item`)
+          .evaluate((button) => {
+            const control = button.getBoundingClientRect();
+            const icon = button.querySelector("svg")!.getBoundingClientRect();
+            return {
+              button: [control.width, control.height],
+              icon: [icon.width, icon.height],
+              center: [
+                icon.x + icon.width / 2 - control.x - control.width / 2,
+                icon.y + icon.height / 2 - control.y - control.height / 2,
+              ],
+            };
+          });
+        expect(dimensions, route).toEqual({ button: [36, 36], icon: [size, size], center: [0, 0] });
+      }
       await customize.row("Templates").waitFor();
       expect(
         await customize.sidebar
