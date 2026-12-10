@@ -771,29 +771,27 @@ it("keeps the pending terminal receipt within 64 rows until reconciliation relea
 it("keeps duplicate delivered history unchanged while accepting late metadata", async () => {
   const { storePath, job } = await storeJob(makeCronJob({ state: { lastRunAtMs: 1000 } }));
   const storeKey = cronStoreKey(storePath);
-  const receipt = { storeKey, jobId: job.id, startedAtMs: 1000, receiptId: "delivery-receipt" };
   const input: CronRunHistoryWrite = {
     storeKey,
     jobId: job.id,
-    runId: `${createCronExecutionId(job.id, 1000)}:${receipt.receiptId}`,
+    runId: `${createCronExecutionId(job.id, 1000)}:delivery-receipt`,
     startedAt: 1000,
     endedAt: 1010,
-    status: "failed",
+    status: "succeeded",
     sessionKey: "agent:main:cron:original",
     summary: "Original result",
     detail: {
       kind: "cron-run",
       storeKey,
       status: "ok",
-      delivered: false,
-      deliveryStatus: "unknown",
-      deliveryError: "Reply lost",
+      delivered: true,
+      deliveryStatus: "delivered",
+      completionStatus: "succeeded",
     },
   };
   const write = (value: CronRunHistoryWrite) =>
     runOpenClawStateWriteTransaction(({ db }) => recordCronRunInDatabase(db, value));
   write(input);
-  runOpenClawStateWriteTransaction(({ db }) => settleCronDeliveryInDatabase(db, receipt));
   const db = openOpenClawStateDatabase().db;
   const row = () => db.prepare("SELECT * FROM task_runs WHERE run_id = ?").get(input.runId);
   const changes = () => Number(db.prepare("SELECT total_changes() AS n").get()?.n);
@@ -805,6 +803,7 @@ it("keeps duplicate delivered history unchanged while accepting late metadata", 
 
   const enriched: CronRunHistoryWrite = {
     ...input,
+    status: "failed",
     endedAt: 1020,
     sessionKey: "agent:main:cron:final",
     summary: "Final result",
@@ -814,6 +813,8 @@ it("keeps duplicate delivered history unchanged while accepting late metadata", 
       status: "ok",
       delivered: false,
       deliveryStatus: "unknown",
+      deliveryError: "Reply lost",
+      delivery: { intended: { channel: "matrix", to: "!room:example" }, delivered: false },
       usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 },
     },
   };
@@ -832,6 +833,7 @@ it("keeps duplicate delivered history unchanged while accepting late metadata", 
     delivered: true,
     deliveryStatus: "delivered",
     completionStatus: "succeeded",
+    delivery: { intended: { channel: "matrix", to: "!room:example" }, delivered: true },
     usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 },
   });
   expect(detail.deliveryError).toBeUndefined();

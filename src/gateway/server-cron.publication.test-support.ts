@@ -318,63 +318,52 @@ export function registerGatewayCronPublicationTests({
             },
           };
           const ordinary = { ...history, jobId: "ordinary", runId: "cron:ordinary:10" };
+          let barrierEndedAt = ordinary.endedAt;
           const reset = () =>
             [reader, sessionOnly].forEach((peer) => {
               peer.frames.length = 0;
             });
-          const flushHistory = async (write: () => void) => {
+          const write = (record: CronRunHistoryWrite) =>
+            runOpenClawStateWriteTransaction(({ db }) => recordCronRunInDatabase(db, record));
+          const correct = (record?: CronRunHistoryWrite, databasePath?: string) =>
+            runOpenClawStateWriteTransaction(
+              ({ db }) => {
+                if (record) {
+                  recordCronRunInDatabase(db, record);
+                }
+                confirmCronRunHistoryDeliveryInDatabase(db, owner);
+              },
+              { path: databasePath },
+            );
+          const flushHistory = async (change: () => void) => {
             const observed = createDeferred();
             const unsubscribe = subscribeCronRunHistoryChanges((databasePath) => {
               expect(typeof databasePath).toBe("string");
               observed.resolve();
             });
             try {
-              write();
+              change();
+              write({ ...ordinary, endedAt: ++barrierEndedAt });
               await observed.promise;
               await waitForImmediate();
             } finally {
               unsubscribe();
             }
           };
-          const correct = () =>
-            runOpenClawStateWriteTransaction(({ db }) => {
-              confirmCronRunHistoryDeliveryInDatabase(db, owner);
-              recordCronRunInDatabase(db, ordinary);
-            });
-          await flushHistory(() =>
-            runOpenClawStateWriteTransaction(({ db }) => {
-              recordCronRunInDatabase(db, history);
-            }),
-          );
+          await flushHistory(() => write(history));
           reset();
           await flushHistory(correct);
           expect(reader.frames, "unpublished cron candidate must not subscribe").toEqual([]);
-          await flushHistory(() =>
-            runOpenClawStateWriteTransaction(({ db }) => {
-              recordCronRunInDatabase(db, { ...history, runId: `${history.runId}:owned` });
-            }),
-          );
+          await flushHistory(() => write({ ...history, runId: `${history.runId}:owned` }));
           await expect(state.cron.start()).rejects.toBe(startupError);
           failedStart.mockRestore();
           reset();
           await flushHistory(correct);
           expect(reader.frames, "failed startup must release its history subscription").toEqual([]);
-          await flushHistory(() =>
-            runOpenClawStateWriteTransaction(({ db }) => {
-              recordCronRunInDatabase(db, { ...history, runId: `${history.runId}:retry` });
-            }),
-          );
+          await flushHistory(() => write({ ...history, runId: `${history.runId}:retry` }));
           await state.cron.start();
           reset();
-          await flushHistory(() =>
-            runOpenClawStateWriteTransaction(
-              ({ db }) => {
-                recordCronRunInDatabase(db, history);
-                confirmCronRunHistoryDeliveryInDatabase(db, owner);
-              },
-              { path: fixture.statePath("foreign.sqlite") },
-            ),
-          );
+          await flushHistory(() => correct(history, fixture.statePath("foreign.sqlite")));
           expect(reader.frames).toEqual([]);
           expect(() =>
             runOpenClawStateWriteTransaction(({ db }) => {
@@ -382,11 +371,7 @@ export function registerGatewayCronPublicationTests({
               throw new Error("rollback correction");
             }),
           ).toThrow("rollback correction");
-          await flushHistory(() =>
-            runOpenClawStateWriteTransaction(({ db }) => {
-              recordCronRunInDatabase(db, ordinary);
-            }),
-          );
+          await flushHistory(() => write(ordinary));
           expect(reader.frames).toEqual([]);
           await state.cron.remove(job.id);
           reset();
@@ -409,21 +394,12 @@ export function registerGatewayCronPublicationTests({
           await flushHistory(correct);
           expect(reader.frames).toEqual([]);
           await state.cron.stopAndDrain?.();
-          const next = { ...history, runId: `${history.runId}:after-stop` };
-          await flushHistory(() =>
-            runOpenClawStateWriteTransaction(({ db }) => {
-              recordCronRunInDatabase(db, next);
-              confirmCronRunHistoryDeliveryInDatabase(db, owner);
-            }),
-          );
+          await flushHistory(() => correct({ ...history, runId: `${history.runId}:after-stop` }));
           expect(reader.frames).toEqual([]);
           await state.cron.start();
           reset();
           await flushHistory(() =>
-            runOpenClawStateWriteTransaction(({ db }) => {
-              recordCronRunInDatabase(db, { ...history, runId: `${history.runId}:after-restart` });
-              confirmCronRunHistoryDeliveryInDatabase(db, owner);
-            }),
+            correct({ ...history, runId: `${history.runId}:after-restart` }),
           );
           expect(reader.frames).toEqual([
             { type: "event", event: "cron.inventory.changed", seq: expect.any(Number) },

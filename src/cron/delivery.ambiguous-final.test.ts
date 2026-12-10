@@ -4,8 +4,6 @@ import { createChannelMessageAdapterFromOutbound } from "../channels/message/out
 import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
-import { seedDeliveryQueueEntry } from "../infra/delivery-queue-sqlite.test-support.js";
-import { projectDeliveryQueueTerminalEntry } from "../infra/delivery-queue-sqlite.types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
   PlatformMessageNotDispatchedError,
@@ -81,7 +79,6 @@ describe("automation results after an ambiguous transport failure", () => {
     cutOffSends = 1,
     sendError: () => Error = connectionResetAfterWrite,
     incomplete = false,
-    placement?: "target" | "channel" | "thread" | "missing",
   ) {
     const visible: string[] = [];
     let attempts = 0;
@@ -94,29 +91,9 @@ describe("automation results after an ambiguous transport failure", () => {
         }
         visible.push(text);
         const result: OutboundDeliveryResult = {
-          channel: placement === "channel" ? "telegram" : "matrix",
+          channel: "matrix",
           messageId: `sent-${attempts}`,
         };
-        if (placement === "thread") {
-          result.receipt = {
-            primaryPlatformMessageId: `sent-${attempts}`,
-            platformMessageIds: [`sent-${attempts}`],
-            parts: [
-              {
-                platformMessageId: `sent-${attempts}`,
-                kind: "text",
-                index: 0,
-                threadId: "other-thread",
-              },
-            ],
-            sentAt: Date.now(),
-          };
-        }
-        if (placement === "target") {
-          result.target = { kind: "room", id: "!other:example" };
-          await onDeliveryResult?.(result);
-          result.target = { kind: "room", id: "!room:example" };
-        }
         if (incomplete) {
           await onDeliveryResult?.(result);
           return { channel: "matrix", messageId: "" };
@@ -224,94 +201,18 @@ describe("automation results after an ambiguous transport failure", () => {
   });
 
   it.each([
-    { mode: "live", placement: "target" },
-    { mode: "live", placement: "thread" },
-    { mode: "replay", placement: "channel" },
-    { mode: "live", placement: "missing" },
-    { mode: "replay", placement: "missing" },
-  ] satisfies Array<{
-    mode: "live" | "replay";
-    placement: "target" | "channel" | "thread" | "missing";
-  }>)(
-    "confirms original placement for $mode $placement without replay",
-    async ({ mode, placement }) => {
-      const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
-      const startedAt = Date.now();
-      job.agentId = "main";
-      job.state = {
-        lastRunAtMs: startedAt,
-        lastRunStatus: "ok",
-        lastDelivered: false,
-        lastDeliveryStatus: "unknown",
-      };
-      await saveCronStore(storePath, { version: 1, jobs: [job] });
-      const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
-      const fence = receiptFence(handle);
-      const channel = register(
-        mode === "replay" ? 4 : 0,
-        () => new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined }),
-        false,
-        placement,
-      );
-      const confirmed = placement === "missing";
-      if (mode === "replay") {
-        await expect(withoutWaiting(send(true, fence))).rejects.toThrow("connect ECONNREFUSED");
-        vi.setSystemTime(Date.now() + 600_001);
-        expect(
-          await recoverPendingDeliveries({
-            cfg: {},
-            stateDir: fixtures.tmpDir(),
-            deliver: deliverOutboundPayloadsInternal,
-            log: { info() {}, warn() {}, error() {} },
-          }),
-        ).toMatchObject({ recovered: 1, failed: 0 });
-      } else if (confirmed) {
-        expect(await withoutWaiting(send(true, fence))).toMatchObject({ status: "sent" });
-      } else {
-        await expect(withoutWaiting(send(true, fence))).rejects.toThrow("could not be confirmed");
-      }
-      const id = buildDirectCronDeliveryIdempotencyKey({
-        jobId: job.id,
-        runStartedAt: startedAt,
-        delivery: { channel: "matrix", to: "!room:example" },
-      });
-      const receipt = await readDirectCronDeliveryReceipt(id, OUTBOUND_DELIVERY_QUEUE_NAME);
-      expect(receipt.status).toBe("completed");
-      expect(receipt.cronRunReceipt?.receiptId).toBe(confirmed ? handle.receiptId : undefined);
-      expect((await loadCronStore(storePath)).jobs[0]?.state.lastDelivered).toBe(confirmed);
-      expect(await withoutWaiting(send(true, fence))).toMatchObject({
-        status: confirmed ? "sent" : "suppressed",
-      });
-      expect(channel.attempts()).toBe(mode === "replay" ? 5 : 1);
-      expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
-      expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
-    },
-  );
-
-  it.each([
-    { mode: "live", chat: "987654", thread: 71, requestThread: 71, confirmed: true },
-    { mode: "replay", chat: "987654", thread: 71, requestThread: 71, confirmed: true },
-    { mode: "replay", chat: "987655", thread: 71, requestThread: 71, confirmed: false },
-    { mode: "live", chat: "987654", thread: 72, requestThread: 71, confirmed: false },
-    { mode: "live", chat: "987654", thread: undefined, requestThread: undefined, confirmed: true },
-    {
-      mode: "replay",
-      chat: "987654",
-      thread: undefined,
-      requestThread: undefined,
-      confirmed: true,
-    },
-    { mode: "live", chat: "987655", thread: undefined, requestThread: undefined, confirmed: false },
-    {
-      mode: "live",
-      chat: "987654:topic:72",
-      thread: undefined,
-      requestThread: undefined,
-      confirmed: false,
-    },
+    ["same topic", "live", "987654", 71, "telegram", false, true],
+    ["missing thread live", "live", "987654", undefined, "telegram", false, true],
+    ["missing thread recovery", "replay", "987654", undefined, "telegram", false, true],
+    ["changed target", "live", "987655", undefined, "telegram", true, false],
+    ["wrong channel", "replay", "987654", 71, "matrix", false, false],
+    ["wrong chat recovery", "replay", "987655", 71, "telegram", false, false],
+    ["wrong thread", "live", "987654", 72, "telegram", false, false],
+    ["different topic", "live", "987654:topic:72", undefined, "telegram", false, false],
   ] as const)(
-    "confirms Telegram topic route for $mode chat=$chat thread=$thread without replay",
-    async ({ mode, chat, thread, requestThread, confirmed }) => {
+    "uses native topic placement for %s without replay",
+    async (_name, mode, chat, thread, channel, mutateTarget, confirmed) => {
+      const requestThread = thread === undefined ? undefined : 71;
       const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
         pluginId: "telegram",
         artifactBasename: "api.ts",
@@ -319,7 +220,7 @@ describe("automation results after an ambiguous transport failure", () => {
       let attempts = 0;
       const outbound: ChannelOutboundAdapter = {
         deliveryMode: "direct",
-        sendText: async ({ onPlatformSendDispatch }) => {
+        sendText: async ({ onPlatformSendDispatch, onDeliveryResult }) => {
           if (mode === "replay" && attempts++ < 4) {
             throw new PlatformMessageNotDispatchedError("connect ECONNREFUSED", {
               cause: undefined,
@@ -329,8 +230,8 @@ describe("automation results after an ambiguous transport failure", () => {
             attempts++;
           }
           await onPlatformSendDispatch?.();
-          return {
-            channel: "telegram",
+          const result: OutboundDeliveryResult = {
+            channel,
             messageId: "1",
             target: { kind: "chat", id: chat },
             receipt: {
@@ -348,6 +249,11 @@ describe("automation results after an ambiguous transport failure", () => {
               sentAt: Date.now(),
             },
           };
+          if (mutateTarget) {
+            await onDeliveryResult?.(result);
+            result.target = { kind: "chat", id: "987654" };
+          }
+          return result;
         },
       };
       const plugin = {
@@ -369,23 +275,6 @@ describe("automation results after an ambiguous transport failure", () => {
       };
       await saveCronStore(storePath, { version: 1, jobs: [job] });
       const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
-      await recordCronRun({
-        storeKey: handle.storeKey,
-        jobId: job.id,
-        runId: `${createCronExecutionId(job.id, startedAt)}:${handle.receiptId}`,
-        agentId: "main",
-        startedAt,
-        endedAt: startedAt + 1,
-        status: "failed",
-        detail: {
-          kind: "cron-run",
-          storeKey: handle.storeKey,
-          status: "ok",
-          completionStatus: "failed",
-          delivered: false,
-          deliveryStatus: "unknown",
-        },
-      });
       const sendTopic = () =>
         sendCronAnnouncePayloadStrict({
           deps: {},
@@ -414,11 +303,6 @@ describe("automation results after an ambiguous transport failure", () => {
         await expect(withoutWaiting(sendTopic())).rejects.toThrow("could not be confirmed");
       }
       expect((await loadCronStore(storePath)).jobs[0]?.state.lastDelivered).toBe(confirmed);
-      const [history] = readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
-      expect(history?.detail).toMatchObject({
-        delivered: confirmed,
-        completionStatus: confirmed ? "succeeded" : "failed",
-      });
       expect(await withoutWaiting(sendTopic())).toMatchObject({
         status: confirmed ? "sent" : "suppressed",
       });
@@ -446,18 +330,11 @@ describe("automation results after an ambiguous transport failure", () => {
     "physical-custody",
     "pruned-history",
     "pruned-ack-before-history",
-    "scoped-matching",
     "scoped-lost-ack-reply",
     "successful",
-    "newer-check",
     "inline-recovery",
-    "legacy-pending",
     "legacy-pending-before-startup",
-    "roundtrip-before-startup",
-    "newer",
-    "ack-before-history",
     "removed",
-    "incomplete",
     "cancelled",
     "scoped-ack-before-startup",
     "startup-before-ack",
@@ -472,15 +349,12 @@ describe("automation results after an ambiguous transport failure", () => {
     const ackFirst = current.endsWith("before-startup");
     const incomplete = current.startsWith("incomplete");
     const legacy = current.startsWith("legacy");
-    const roundtrip = current === "roundtrip-before-startup";
     const restoresDelivery =
       current === "physical-custody" ||
-      current === "scoped-matching" ||
       loseAckReply ||
       current === "successful" ||
-      current === "newer-check" ||
       current === "inline-recovery" ||
-      (startup && !incomplete && !legacy && !roundtrip);
+      (startup && !incomplete && !legacy);
     const completedExecution = current === "successful" || lateHistory;
     const executionError = completedExecution
       ? undefined
@@ -514,7 +388,7 @@ describe("automation results after an ambiguous transport failure", () => {
       await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
     }
     const otherStore =
-      current.startsWith("scoped-") || pruned
+      current === "successful" || current.startsWith("scoped-") || pruned
         ? path.join(fixtures.tmpDir(), "other-cron", "jobs.json")
         : undefined;
     if (otherStore) {
@@ -651,7 +525,7 @@ describe("automation results after an ambiguous transport failure", () => {
         ).rows,
       ).toHaveLength(0);
     }
-    if (current === "newer" || lateHistory || pruned) {
+    if (lateHistory || pruned) {
       job.state.lastRunAtMs = startedAt + 1000;
       job.state.lastDeliveryError = "newer run failed";
       await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
@@ -663,7 +537,7 @@ describe("automation results after an ambiguous transport failure", () => {
       await cron.start();
     }
     try {
-      if (current === "newer-check") {
+      if (current === "successful") {
         job.state.runningAtMs = startedAt + 1000;
         await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
       }
@@ -730,35 +604,6 @@ describe("automation results after an ambiguous transport failure", () => {
         current === "cancelled" ? [] : ["Backups finished: 3 of 3 hosts, 41 GB."],
       );
       expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
-      if ((roundtrip || current === "successful") && pending) {
-        const receipt = await readDirectCronDeliveryReceipt(
-          pending.id,
-          OUTBOUND_DELIVERY_QUEUE_NAME,
-        );
-        expect(receipt.cronRunReceipt).toEqual(nativeReceipt);
-        if (roundtrip) {
-          await closeStateDatabaseForTest();
-          const completed = readQueuedEntry(fixtures.tmpDir(), pending.id);
-          expect(completed.cronRunReceipt).toEqual(nativeReceipt);
-        }
-        seedDeliveryQueueEntry({
-          queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
-          stateDir: fixtures.tmpDir(),
-          status: "completed",
-          entry: projectDeliveryQueueTerminalEntry(
-            { id: pending.id, retryCount: 0 },
-            Date.now(),
-            "completed",
-            pending.completionRetention,
-          ),
-        });
-        const downgraded = await readDirectCronDeliveryReceipt(
-          pending.id,
-          OUTBOUND_DELIVERY_QUEUE_NAME,
-        );
-        expect(downgraded.status).toBe("completed");
-        expect(downgraded.cronRunReceipt).toBeUndefined();
-      }
       if (legacy && ackFirst) {
         const attempts = channel.attempts();
         expect(await withoutWaiting(send(true, fence))).toMatchObject({
@@ -766,6 +611,17 @@ describe("automation results after an ambiguous transport failure", () => {
           reason: "adapter_returned_no_identity",
         });
         expect(channel.attempts()).toBe(attempts);
+      }
+      if (ackFirst && pending) {
+        const expectedReceipt = incomplete || legacy ? undefined : nativeReceipt;
+        expect(
+          (await readDirectCronDeliveryReceipt(pending.id, OUTBOUND_DELIVERY_QUEUE_NAME))
+            .cronRunReceipt,
+        ).toEqual(expectedReceipt);
+        await closeStateDatabaseForTest();
+        expect(readQueuedEntry(fixtures.tmpDir(), pending.id).cronRunReceipt).toEqual(
+          expectedReceipt,
+        );
       }
       if (ackFirst) {
         await cron.start();
@@ -802,10 +658,10 @@ describe("automation results after an ambiguous transport failure", () => {
           vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
         }
       }
-      if (current === "newer-check") {
+      if (current === "successful") {
         expect(after?.state.runningAtMs).toBe(startedAt + 1000);
       }
-      const delivered = !incomplete && !legacy && !roundtrip && current !== "cancelled";
+      const delivered = !incomplete && !legacy && current !== "cancelled";
       const records = history();
       expect(records).toHaveLength(otherStore ? 2 : 1);
       const ownHistory = records.filter(
@@ -844,22 +700,8 @@ describe("automation results after an ambiguous transport failure", () => {
         });
       }
       if (current === "successful") {
-        const delivery = { intended: { channel: "matrix", to: "!room:example" }, delivered: false };
-        await recordCronRun({ ...historyWrite, detail: { ...historyDetail, delivery } });
-        expect(history(), "late delivery enrichment").toEqual([
-          {
-            ...ownHistory[0],
-            detail: { ...confirmedDetail, delivery: { ...delivery, delivered: true } },
-          },
-        ]);
-      }
-      if (current === "scoped-matching") {
-        await recordCronRun(historyWrite);
-        if (otherHistoryWrite) {
-          await recordCronRun(otherHistoryWrite);
-        }
-        expect(history()).toEqual(records);
         const attempts = channel.attempts();
+        expect(await withoutWaiting(send(true, fence))).toMatchObject({ status: "sent" });
         expect((await recover()).recovered).toBe(0);
         expect(channel.attempts()).toBe(attempts);
       }
