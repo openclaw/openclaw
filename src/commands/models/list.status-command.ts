@@ -12,11 +12,7 @@ import {
   resolveAgentModelFallbacksOverride,
   resolveAgentWorkspaceDir,
 } from "../../agents/agent-scope.js";
-import {
-  buildAuthHealthSummary,
-  DEFAULT_OAUTH_WARN_MS,
-  formatRemainingShort,
-} from "../../agents/auth-health.js";
+import { buildAuthHealthSummary, formatRemainingShort } from "../../agents/auth-health.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths.js";
 import {
@@ -747,7 +743,6 @@ async function runModelsStatusCommand(
       const authHealth = buildAuthHealthSummary({
         store: healthStore,
         cfg,
-        warnAfterMs: DEFAULT_OAUTH_WARN_MS,
         runtimeCredentialsByProvider,
       });
       const authProfileHealthById = new Map(
@@ -1378,7 +1373,7 @@ async function runModelsStatusCommand(
           for (const profile of profiles) {
             const labelText = profile.label || profile.profileId;
             const labelLocal = colorize(rich, theme.accent, terminalText`${labelText}`);
-            const status = await formatAuthProfileStatus(profile, healthStore, cfg, rich);
+            const status = formatAuthProfileStatus(profile, rich);
             runtime.log(`  - ${labelLocal} ${status}`);
           }
         }

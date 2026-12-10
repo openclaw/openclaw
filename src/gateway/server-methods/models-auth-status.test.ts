@@ -635,7 +635,7 @@ describe("models.authStatus", () => {
     const cli = await import("../../agents/cli-credentials.js");
     const readExternal = vi.spyOn(cli, "readMiniMaxCliCredentialsCached").mockReturnValue(null);
     setPreparedProfiles({
-      "minimax-portal:minimax-cli": oauthCredential("minimax-portal", { expires: 1 }),
+      "minimax-portal:minimax-cli": oauthCredential("minimax-portal", { expires: 1, refresh: "" }),
     });
     try {
       expect((await firstAuthStatusProvider())?.status).toBe("expired");
@@ -775,40 +775,48 @@ describe("models.authStatus", () => {
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(2);
   });
 
-  it("updates expiry labels on cache hits and health at warning and expiry boundaries", async () => {
-    await useRealHealth();
-    mocks.getRuntimeConfig.mockReturnValue({
-      auth: { profiles: { "anthropic:default": { provider: "anthropic", mode: "oauth" } } },
-    });
-    const now = 1_000_000;
-    const day = 24 * 60 * 60_000;
-    const expires = now + 2 * day;
-    setPreparedProfiles({
-      "anthropic:default": {
-        type: "token",
-        provider: "anthropic",
-        token: "fixture-token",
-        expires,
-      },
-    });
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      vi.setSystemTime(now);
-      expect((await readAuthStatus()).providers[0]?.status).toBe("ok");
-      vi.setSystemTime(now + 60_000);
-      expect((await readAuthStatus()).providers[0]?.profiles[0]?.expiry?.remainingMs).toBe(
-        2 * day - 60_000,
-      );
-      expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
-      vi.setSystemTime(expires - day);
-      expect((await readAuthStatus()).providers[0]?.status).toBe("expiring");
-      vi.setSystemTime(expires);
-      expect((await readAuthStatus()).providers[0]?.status).toBe("expired");
-      expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(3);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each(["token", "oauth"] as const)(
+    "updates %s health at its warning and expiry boundaries",
+    async (type) => {
+      await useRealHealth();
+      mocks.getRuntimeConfig.mockReturnValue({
+        auth: { profiles: { "anthropic:default": { provider: "anthropic", mode: "oauth" } } },
+      });
+      const now = 1_000_000;
+      const day = 24 * 60 * 60_000;
+      const expires = now + 2 * day;
+      setPreparedProfiles({
+        "anthropic:default":
+          type === "token"
+            ? { type, provider: "anthropic", token: "fixture-token", expires }
+            : {
+                type,
+                provider: "anthropic",
+                access: "fixture-access",
+                refresh: "fixture-refresh",
+                expires: now + 3_600_000,
+                refreshExpiresAt: expires,
+              },
+      });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(now);
+        expect((await readAuthStatus()).providers[0]?.status).toBe("ok");
+        vi.setSystemTime(now + 60_000);
+        expect((await readAuthStatus()).providers[0]?.profiles[0]?.expiry?.remainingMs).toBe(
+          2 * day - 60_000,
+        );
+        expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
+        vi.setSystemTime(expires - day);
+        expect((await readAuthStatus()).providers[0]?.status).toBe("expiring");
+        vi.setSystemTime(expires);
+        expect((await readAuthStatus()).providers[0]?.status).toBe("expired");
+        expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([false, true])(
     "does not publish usage captured before a concurrent logout (refreshUsage=%s)",
