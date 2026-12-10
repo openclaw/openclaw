@@ -16,7 +16,7 @@ import { GitHistory, GitUnavailable, type GitBatch, type GitChange } from "./git
 import { SqliteIdentityStore } from "./identity-store.js";
 import type { SourceIdentity } from "./ingestion-contract.js";
 import { applyLifecycleGuards } from "./lifecycle.js";
-import type { LoadedRecord } from "./model.js";
+import type { Evidence, LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import { RealVault, type StoreConfig } from "./real-vault.js";
@@ -378,6 +378,41 @@ export class StorageBase {
     }
     return sources;
   }
+  protected changedGitOriginals(
+    records: LoadedRecord[],
+    scope: string,
+    alreadyTracked: (path: string, hash: string) => boolean,
+    sizeOf: (evidence: Evidence) => number,
+  ) {
+    const originals = new Map<string, string>();
+    for (const record of records) {
+      for (const file of [
+        ...(record.metadata.evidence ?? []),
+        ...annotationEvidence(record.metadata),
+      ]) {
+        const relative = `${scope}/${file.path}`;
+        if (
+          !file.path.startsWith("artifacts/") ||
+          originals.get(relative) === file.sha256 ||
+          alreadyTracked(relative, file.sha256) ||
+          /^(image|audio|video)\//.test(file.mediaType ?? "") ||
+          /\.(png|jpe?g|gif|webp|mp[34]|mov|wav|ogg|flac)$/i.test(file.filename ?? file.path)
+        ) {
+          continue;
+        }
+        let size;
+        try {
+          size = sizeOf(file);
+        } catch {
+          continue;
+        }
+        if (size < 100 * 1024 * 1024) {
+          originals.set(relative, file.sha256);
+        }
+      }
+    }
+    return originals;
+  }
   private observe(
     records: LoadedRecord[],
     access: VaultAccess,
@@ -404,7 +439,6 @@ export class StorageBase {
         const snapshot = files.snapshot(key, true);
         // Content hashes per file, re-read only when its stamp changed.
         const current = new Map<string, string>();
-        const originals = new Map<string, string>();
         // SAFETY: the snapshot is the JSON [path, stamp] list this class serialized.
         for (const [relative, stamp] of JSON.parse(snapshot) as [string, string][]) {
           if (stamp === "directory") {
@@ -450,25 +484,6 @@ export class StorageBase {
           for (const [p, , hash] of this.sourceDependencies(r, key, evidence)) {
             current.set(`${key}/${p}`, hash);
           }
-          for (const file of [...(r.metadata.evidence ?? []), ...annotationEvidence(r.metadata)]) {
-            if (!file.path.startsWith("artifacts/")) {
-              continue;
-            }
-            const relative = `${key}/${file.path}`;
-            try {
-              const checked = evidence.inspect(file);
-              // Match gbrain's Git sidecar routing threshold; media/large originals
-              // remain in the local vault, outside automatic Git snapshots.
-              const media =
-                /^(image|audio|video)\//.test(file.mediaType ?? "") ||
-                /\.(png|jpe?g|gif|webp|mp[34]|mov|wav|ogg|flac)$/i.test(file.filename ?? file.path);
-              if (!media && checked.size < 100 * 1024 * 1024) {
-                originals.set(relative, file.sha256);
-              }
-            } catch {
-              /* Validation already reports unsafe/missing evidence. */
-            }
-          }
         }
         const prior = new Map(
           db
@@ -485,10 +500,13 @@ export class StorageBase {
             }
             return { path: file, raw };
           });
-        for (const [file, fileHash] of originals) {
-          if (prior.get(file) !== fileHash) {
-            changes.push({ path: file, raw: null, fileHash });
-          }
+        for (const [file, fileHash] of this.changedGitOriginals(
+          records,
+          key,
+          (relative, hash) => prior.get(relative) === hash,
+          (file) => evidence.inspect(file).size,
+        )) {
+          changes.push({ path: file, raw: null, fileHash });
         }
         // Artifacts are retained originals; absent references are not deletions.
         for (const p of prior.keys()) {

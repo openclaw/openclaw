@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -7,6 +8,8 @@ import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import type { AttachInput } from "./attachment-contract.js";
 import { attachChunk } from "./attachments.js";
+import { withEvidenceFile } from "./evidence-files.js";
+import type { GitChange } from "./git-history.js";
 import { SourceCheckInput, type SourceIdentity } from "./ingestion-contract.js";
 import { releaseSupersessionGuards } from "./lifecycle.js";
 import type { Receipt } from "./mutation-contract.js";
@@ -145,7 +148,21 @@ export class StorageJournal extends StorageBase {
         serializedReceipt = JSON.stringify(receipt);
       // The publication hands its bounded excerpt to the exact-byte Git outbox.
       const excerptPath = plan.rememberPlan && `${plan.scope}/artifacts/${requestId}/excerpt.txt`;
-      const gitChanges = [...gitFiles].map(([path, raw]) => ({ path, raw }));
+      const gitChanges: GitChange[] = [...gitFiles].map(([path, raw]) => ({ path, raw }));
+      const records = plan.records ?? [plan.record];
+      if (receipt.state === "published") {
+        const tracked = db.prepare("SELECT hash FROM git_files WHERE scope=? AND path=?");
+        const root = path.join(this.config.root, plan.scope);
+        for (const [file, fileHash] of this.changedGitOriginals(
+          records,
+          plan.scope,
+          (relative, hash) =>
+            gitFiles.has(relative) || tracked.get(plan.scope, relative)?.hash === hash,
+          (original) => original.size ?? withEvidenceFile(root, original.path, (_fd, size) => size),
+        )) {
+          gitChanges.push({ path: file, raw: null, fileHash });
+        }
+      }
       const publishedPlan =
         receipt.state === "published" && excerptPath && gitFiles.has(excerptPath)
           ? JSON.stringify({ ...plan, changes: plan.changes.filter((c) => c.path !== excerptPath) })
@@ -170,7 +187,6 @@ export class StorageJournal extends StorageBase {
               after,
               checkpointKey(this.config.vaultId),
             );
-            const records = plan.records ?? [plan.record];
             observeWithdrawals(db, records, this.retrievalBinding(access));
             releaseSupersessionGuards(db, plan.restored ?? [], this.retrievalBinding(access));
             for (const record of records) {
