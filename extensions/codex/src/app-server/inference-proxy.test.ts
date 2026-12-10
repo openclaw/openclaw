@@ -604,7 +604,6 @@ describe("private inference HTTP relay", () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const start = Date.UTC(2026, 0, 1);
     vi.setSystemTime(start);
-    // Node's native timeout uses a timer captured before the fake clock is installed.
     const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((delay) => {
       const controller = new AbortController();
       setTimeout(() => {
