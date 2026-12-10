@@ -1,4 +1,5 @@
 import { createLazyAcpElicitationHandler } from "../../auto-reply/reply/acp-elicitation-handler-lazy.js";
+import { createLazyAcpPermissionHandler } from "../../auto-reply/reply/acp-permission-handler-lazy.js";
 import { resolveInlineAgentImageAttachments } from "../../auto-reply/reply/agent-turn-attachments.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
@@ -131,7 +132,7 @@ export async function runAcpAgentCommand(params: {
     const acpImageAttachments = resolveInlineAgentImageAttachments(params.opts.images);
     assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
     const admittedRunContext = await params.preparedRunAdmission.admit("acp");
-    const isElicitationActive = () => {
+    const isTurnActive = () => {
       if (
         params.opts.abortSignal?.aborted === true ||
         getAdmittedRunDelegatedAuthority(admittedRunContext) === undefined
@@ -153,7 +154,7 @@ export async function runAcpAgentCommand(params: {
       runId: params.runId,
       delivery: {
         deliver: async (_kind, payload) => {
-          if (!isElicitationActive()) {
+          if (!isTurnActive()) {
             throw new Error("ACP input request is no longer active.");
           }
           if (payload.text) {
@@ -165,8 +166,51 @@ export async function runAcpAgentCommand(params: {
           return true;
         },
       },
-      isActive: isElicitationActive,
+      isActive: isTurnActive,
     });
+    const onPermissionRequest =
+      params.opts.swarmCollector === true
+        ? undefined
+        : createLazyAcpPermissionHandler({
+            admittedRunContext,
+            cfg: params.cfg,
+            canonicalSessionKey: params.sessionKey,
+            acpAgentId: params.sessionAgentId,
+            resolvedAcpAgent: acpAgent,
+            meta: params.acpResolution.meta,
+            entry: params.sessionEntry,
+            turnSource: {
+              channel:
+                params.opts.replyChannel ??
+                params.opts.channel ??
+                params.opts.messageChannel ??
+                params.opts.messageProvider ??
+                params.opts.requesterOrigin?.messageProvider ??
+                undefined,
+              to:
+                params.opts.replyTo ??
+                params.opts.to ??
+                params.opts.runContext?.currentChannelId ??
+                params.opts.requesterOrigin?.conversationId ??
+                undefined,
+              accountId:
+                params.opts.replyAccountId ??
+                params.opts.accountId ??
+                params.opts.runContext?.accountId ??
+                params.opts.requesterOrigin?.accountId ??
+                undefined,
+              threadId:
+                params.opts.threadId ??
+                params.opts.runContext?.currentThreadTs ??
+                params.opts.requesterOrigin?.messageThreadId ??
+                undefined,
+            },
+            ...(params.opts.approvalReviewerDeviceId
+              ? { approvalReviewerDeviceIds: [params.opts.approvalReviewerDeviceId] }
+              : {}),
+            ...(params.opts.abortSignal ? { signal: params.opts.abortSignal } : {}),
+            isActive: isTurnActive,
+          });
     await params.acpManager.runTurn({
       admittedRunContext,
       cfg: params.cfg,
@@ -179,6 +223,7 @@ export async function runAcpAgentCommand(params: {
       requestId: params.runId,
       signal: params.opts.abortSignal,
       onElicitation,
+      ...(onPermissionRequest ? { onPermissionRequest } : {}),
       onBeforePrompt: async () => {
         const recorder = params.opts.userTurnTranscriptRecorder;
         if (recorder && !recorder.hasPersisted() && !(await recorder.persistApproved())) {

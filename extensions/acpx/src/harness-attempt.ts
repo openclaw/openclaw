@@ -416,7 +416,7 @@ export async function runAcpHarnessAttempt(params: {
       await input.onPartialReply?.({ text: next });
     };
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
-    const turn: AcpRuntimeTurnInput &
+    const turn: Omit<AcpRuntimeTurnInput, "onPermissionRequest"> &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
       handle,
       text: promptParts.join("\n\n"),
