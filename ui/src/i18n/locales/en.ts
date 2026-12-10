@@ -115,6 +115,27 @@ type EnglishCatalog = TranslationMap & {
       detailPanel: TranslationMap;
       welcome: TranslationMap & { suggestions: TranslationMap & { whatCanYouDo: string } };
       goals: TranslationMap;
+      reminder: TranslationMap &
+        Record<
+          | "title"
+          | "description"
+          | "whenLabel"
+          | "presetIn10Minutes"
+          | "presetIn1Hour"
+          | "presetTomorrow"
+          | "presetCustom"
+          | "customTimeLabel"
+          | "noteLabel"
+          | "notePlaceholder"
+          | "willRemind"
+          | "invalidTime"
+          | "create"
+          | "creating"
+          | "createFailed"
+          | "created"
+          | "openAutomation",
+          string
+        >;
       messages: TranslationMap &
         Record<
           | "copySelection"
@@ -125,7 +146,8 @@ type EnglishCatalog = TranslationMap & {
           | "tooLargeToDisplay"
           | "unattributedSender"
           | "toolSender"
-          | "errorSender",
+          | "errorSender"
+          | "remindMe",
           string
         >;
       pullRequests: TranslationMap & Record<"open" | "draft" | "merged" | "closed", string>;
@@ -1785,6 +1807,26 @@ const startupEnglish = {
       toolSender: "Tool",
       errorSender: "Error",
       agentName: "Agent",
+      remindMe: "Remind me…",
+    },
+    reminder: {
+      title: "Remind me about this message",
+      description: "Creates a one-time automation that posts the reminder in this conversation.",
+      whenLabel: "When",
+      presetIn10Minutes: "In 10 minutes",
+      presetIn1Hour: "In 1 hour",
+      presetTomorrow: "Tomorrow, 9:00",
+      presetCustom: "Pick a time",
+      customTimeLabel: "Date and time",
+      noteLabel: "Note (optional)",
+      notePlaceholder: "Why does this matter?",
+      willRemind: "Reminder will arrive {when}.",
+      invalidTime: "Pick a time in the future.",
+      create: "Create reminder",
+      creating: "Creating…",
+      createFailed: "Could not create the reminder. Try again.",
+      created: "Reminder set for {when}.",
+      openAutomation: "Open automation",
     },
     mediaPlayer: {},
     youtube: {},

@@ -30,6 +30,7 @@ import type {
 } from "../../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import type { InlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 // Pane-local search, context menus, selection actions, and presentation resets.
 import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
@@ -53,6 +54,7 @@ import {
   openChatRewindConfirmation,
 } from "./chat-message-confirmation-view.tsx";
 import type { MessageActionDetails, MessageReplyTarget } from "./chat-message-markdown.types.ts";
+import { openMessageReminderDialog } from "./chat-message-reminder.tsx";
 import type { ChatSendStatusActions } from "./chat-message-send-status-view.tsx";
 import type { ReplyMessageStatus } from "./chat-reply-preview.ts";
 import {
@@ -260,6 +262,8 @@ type TranscriptInteractionProps = Pick<
   | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
+  | "sessionKey"
+  | "gatewayClient"
 >;
 
 const transcriptStates = new Map<string, ChatThreadState>();
@@ -680,6 +684,26 @@ export function handleTranscriptContextMenu(
         props.onSetReply?.(replyTarget);
         removeReplyContextMenu();
         props.onFocusComposer?.();
+      },
+    });
+  }
+  const remindText = replyTarget?.text ?? selectedText;
+  const canRemind = Boolean(remindText && props.sessionKey && props.gatewayClient);
+  if (canRemind && props.gatewayClient && props.sessionKey) {
+    const client = props.gatewayClient;
+    const sessionKey = props.sessionKey;
+    const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? null;
+    actions.push({
+      label: t("chat.messages.remindMe"),
+      tooltip: t("chat.messages.remindMe"),
+      onClick: () => {
+        removeReplyContextMenu(props.paneId);
+        openMessageReminderDialog({
+          client,
+          sessionKey,
+          agentId,
+          messageText: remindText,
+        });
       },
     });
   }
