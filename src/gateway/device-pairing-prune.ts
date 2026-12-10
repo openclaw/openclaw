@@ -67,10 +67,6 @@ export async function pruneSupersededSilentPairingsAfterApproval(params: {
   return pruned;
 }
 
-/**
- * A saved automation re-admits the device it was created through on every run, so
- * housekeeping must not delete that pairing: only an explicit removal revokes it.
- */
 async function listAutomationDeviceIds(cron: PruneContext["cron"]): Promise<string[]> {
   if (!cron) {
     return [];
