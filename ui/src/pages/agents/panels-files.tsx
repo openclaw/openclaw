@@ -372,9 +372,8 @@ export function AgentFiles(
                             ref={(element) => (saveButton = element)}
                             disabled={
                               !params.canWrite ||
-                              loading() ||
                               !hasContent() ||
-                              (!saving() && !isDirty())
+                              (!saving() && (loading() || !isDirty()))
                             }
                             aria-disabled={saving() ? "true" : undefined}
                             tabindex={saving() ? -1 : undefined}

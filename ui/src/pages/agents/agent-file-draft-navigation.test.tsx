@@ -47,7 +47,9 @@ it.each([
   const draft = transition === "empty draft" ? "" : "unsaved local instructions";
   const pendingSave = createDeferred();
   const pendingRefresh = createDeferred();
+  const pendingRebase = createDeferred();
   let holdRefresh = false;
+  let refuseOverwrite = false;
   const request = vi.fn(
     async (
       method: string,
@@ -76,6 +78,9 @@ it.each([
             details: { type: "agent_file_conflict" },
           });
         }
+        if (refuseOverwrite) {
+          throw new Error("Write refused after rebasing");
+        }
         mainContent = params.content ?? "";
         if (transition === "pending save" || transition === "pending reconnect") {
           mainHash = "c".repeat(64);
@@ -83,6 +88,8 @@ it.each([
         }
       } else if (method !== "agents.files.get") {
         throw new Error(`Unexpected method ${method}`);
+      } else if (refuseOverwrite) {
+        await pendingRebase.promise;
       }
       return {
         agentId: params.agentId,
@@ -296,6 +303,22 @@ it.each([
       await settle();
       expect(textarea().value).toBe(draft);
       expect(container.querySelector(".callout.danger")?.textContent).toContain("Overwrite");
+      if (transition === "external update") {
+        const overwrite = [
+          ...container.querySelectorAll<HTMLButtonElement>(".callout.danger button"),
+        ].find((button) => button.textContent?.trim() === "Overwrite");
+        expect(overwrite).toBeDefined();
+        refuseOverwrite = true;
+        overwrite!.focus();
+        overwrite!.click();
+        await vi.waitFor(() => expect(save().getAttribute("aria-disabled")).toBe("true"));
+        pendingRebase.resolve();
+        await vi.waitFor(() =>
+          expect(container.textContent).toContain("Write refused after rebasing"),
+        );
+        expect(document.activeElement).toBe(save());
+        expect(textarea().value).toBe(draft);
+      }
     } else if (transition === "matching external update") {
       expect(save().disabled).toBe(true);
       const next = textarea();
@@ -318,6 +341,7 @@ it.each([
   } finally {
     pendingSave.resolve();
     pendingRefresh.resolve();
+    pendingRebase.resolve();
     page.dispose();
     mounted.unmount();
   }
