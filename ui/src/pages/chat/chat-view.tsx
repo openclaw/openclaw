@@ -1,6 +1,6 @@
 import { dynamic } from "@solidjs/web";
 import type { Component } from "solid-js";
-import { createMemo, createUniqueId, lazy, merge, Show, untrack } from "solid-js";
+import { createMemo, createUniqueId, lazy, merge, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
@@ -471,7 +471,7 @@ function ChatContent(input: {
       (retryControl.read() ?? getTranscriptElement())?.focus({ preventScroll: true });
     let interim: HTMLDivElement | null = null;
     view?.requestAnimationFrame(() => {
-      if (action.isConnected || document.activeElement !== document.body || !untrack(isCurrent)) {
+      if (action.isConnected || document.activeElement !== document.body || !isCurrent()) {
         return;
       }
       focusConversation();
@@ -483,7 +483,7 @@ function ChatContent(input: {
     });
     const settle = () => {
       view?.requestAnimationFrame(() => {
-        if (interim && document.activeElement === interim && untrack(isCurrent)) {
+        if (interim && document.activeElement === interim && isCurrent()) {
           focusConversation();
         }
       });
