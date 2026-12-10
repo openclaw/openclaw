@@ -4,11 +4,14 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import * as childRuntime from "../../infra/child-runtime-viability.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { runCommandWithTimeout, type CommandOptions } from "../exec-runner.js";
 import { withCommandProcessScope } from "../exec-spawn.js";
 import { closeOwnedStdioProcess } from "../owned-stdio.js";
+import { runWithSpawnBroker } from "../spawn-broker/context.js";
+import { createSpawnBrokerHost } from "../spawn-broker/host.js";
 import * as childAdapter from "./adapters/child.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import { runWithProcessCleanupBudget } from "./cleanup-budget.js";
@@ -986,6 +989,33 @@ async function runRelayBackedChild(options: CommandOptions) {
   expect(sent).toContainEqual(expect.objectContaining({ type: "launch" }));
   return { ...peer, stub, result, sent };
 }
+
+it("releases unused custody and reports a broker refusal before launch", async () => {
+  mockProcessPlatform("linux");
+  vi.spyOn(childRuntime, "assertChildRuntimeAvailable").mockImplementationOnce(() => {
+    throw new Error("Broker worker unavailable");
+  });
+  const broker = createSpawnBrokerHost();
+  onTestFinished(() => broker.close());
+  const reservation = { spawned: vi.fn(), settled: vi.fn() };
+  const run = runWithSpawnBroker(broker, () =>
+    withCommandProcessScope(
+      () =>
+        runCommandWithTimeout(["fixture-command"], {
+          hostBoundTree: "require-extinction",
+          killProcessTree: true,
+        }),
+      undefined,
+      { reserve: () => reservation },
+    ),
+  );
+  await expect(run).rejects.toMatchObject({
+    code: "ERR_SPAWN_BROKER_UNAVAILABLE",
+    message: "Spawn broker is unavailable",
+  });
+  expect(reservation.spawned).not.toHaveBeenCalled();
+  expect(reservation.settled).toHaveBeenCalledOnce();
+});
 
 it("retains custody if cancellation after launch cannot confirm extinction", async () => {
   clock();
