@@ -412,6 +412,15 @@ compaction command and appears only with the required permissions; it is
 disabled while a run is active. Latest input/output token counts appear in the
 same panel. Compaction preserves the composer draft.
 
+When the provider reports how long the session's prompt cache lives, the
+popover that the context ring opens shows a **Prompt cache** row in its Usage
+table: `warm for 2:30` counts down, `expired` follows once it runs out, and `—`
+stands in while a run is active. With more than five minutes left, as with
+hour-long caches, the row shows the clock time it expires (`warm until 2:31 PM`)
+and counts down only in the last five minutes. The row is absent when the lifetime is unknown, including after
+compaction or a model switch. Idle keep-warm pushes it forward with each
+prewarm. `/usage` reports the same countdown, or that the cache has expired.
+
 ## Math rendering
 
 The Control UI renders inline LaTeX written as `\(x^2\)`. Single-dollar
@@ -1164,6 +1173,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     On mobile, tap the microphone to dictate, even when a reply is running. With an empty composer, **Stop generating** is at the end of the row, separate from the microphone. While you dictate, the microphone becomes **Stop and keep text**. Choose **+ → Microphone options** to select an input. If Talk is available, the same menu offers **Tap to talk**.
 
     The microphone stays active while the page is in the background. Closing or reloading the page, changing the conversation or draft, and microphone or connection failures can still end capture. Browsers and operating systems may suspend background capture, especially on mobile or when the device locks; OpenClaw does not keep the device awake or restart recording automatically.
+
+    If the connection drops or you close the browser while dictating in an existing chat, the Gateway can finish transcribing audio it already received. Reopen the same conversation in the same browser and account to recover the text into the composer. If the draft has changed, you can insert the recovered text without replacing your edits. Recovery never sends a message. The browser remembers the recording locally; if browser draft storage is unavailable or cleared, reopening cannot recover it. The Gateway can hold the finished text in memory for up to 30 minutes after transcription; it does not survive a Gateway restart. Cancelled and Incognito dictation are not restored this way.
 
   </Accordion>
   <Accordion title="Talk mode (browser realtime)">
