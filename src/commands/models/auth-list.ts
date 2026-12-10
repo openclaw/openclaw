@@ -218,14 +218,21 @@ export function renderGatewayModelsAuthList(
     .toSorted((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
 
   const shadowedEnvKeys = matchingProviders.flatMap((entry) => {
-    if (entry.apiKey?.source !== "env" || entry.profiles.length === 0) {
+    if (entry.apiKey?.source !== "env" || entry.apiKey.shadowedByProfiles !== true) {
+      return [];
+    }
+    const shadowedBy =
+      entry.effectiveProfileOrder && entry.effectiveProfileOrder.length > 0
+        ? entry.effectiveProfileOrder
+        : entry.profiles.map((profile) => profile.profileId);
+    if (shadowedBy.length === 0) {
       return [];
     }
     return [
       {
         provider: resolveProviderIdForAuth(entry.authProvider ?? entry.provider),
         envVar: entry.apiKey.envVar ?? null,
-        shadowedBy: entry.profiles.map((profile) => profile.profileId),
+        shadowedBy,
       },
     ];
   });

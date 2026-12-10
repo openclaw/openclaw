@@ -503,6 +503,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       const {
         authAliasLookupParams,
         apiKeys,
+        explicitConfigApiKeyProviders,
         expectsOAuth,
         authHealth,
         usageProviderIds,
@@ -568,7 +569,16 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           Date.now(),
           expectsOAuth.has(prov.provider),
         );
-        const apiKey = apiKeys.get(normalizeProviderId(prov.provider));
+        const rawApiKey = apiKeys.get(providerKey);
+        const effectiveProfileOrder = (prov.effectiveProfiles ?? prov.profiles).map(
+          (profile) => profile.profileId,
+        );
+        const apiKey =
+          rawApiKey?.source === "env" &&
+          effectiveProfileOrder.length > 0 &&
+          !explicitConfigApiKeyProviders.has(providerKey)
+            ? { ...rawApiKey, shadowedByProfiles: true as const }
+            : rawApiKey;
         const hasRefreshableProfile = prov.profiles.some(
           (profile) => profile.type === "oauth" || profile.type === "token",
         );
@@ -705,9 +715,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             }
             return profile;
           }),
-          effectiveProfileOrder: (prov.effectiveProfiles ?? prov.profiles).map(
-            (profile) => profile.profileId,
-          ),
+          effectiveProfileOrder,
           ...(profileOrder.order !== undefined ? { profileOrder: profileOrder.order } : {}),
           ...(profileOrder.fromStore && localOrderStored ? { profileOrderStored: true } : {}),
           ...(providerOrderLocked

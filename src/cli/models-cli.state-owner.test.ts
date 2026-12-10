@@ -157,7 +157,7 @@ it("delegates models auth list to the live owner via models.authStatus without l
             recoveryHint: "Re-authenticate or replace the API key.",
           },
         ],
-        apiKey: { source: "env", envVar: "OPENROUTER_API_KEY" },
+        apiKey: { source: "env", envVar: "OPENROUTER_API_KEY", shadowedByProfiles: true },
       },
     ],
   } as never);
@@ -182,6 +182,36 @@ it("delegates models auth list to the live owner via models.authStatus without l
   expect(output).toContain("Re-authenticate or replace the API key.");
   expect(output).toContain("OPENROUTER_API_KEY");
   expect(output).toContain("shadowed");
+  expectNoLocalAdmission();
+});
+
+it("does not report env shadowing when models.authStatus omits shadowedByProfiles", async () => {
+  mocks.gateway.mockResolvedValueOnce({
+    ts: Date.now(),
+    providers: [
+      {
+        provider: "openrouter",
+        authProvider: "openrouter",
+        status: "static",
+        profiles: [
+          {
+            profileId: "openrouter:default",
+            type: "api_key",
+            status: "static",
+            source: "saved",
+          },
+        ],
+        apiKey: { source: "env", envVar: "OPENROUTER_API_KEY" },
+      },
+    ],
+  } as never);
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+  await runAuth("auth list --provider openrouter");
+
+  const output = log.mock.calls.flat().join("\n");
+  expect(output).toContain("openrouter:default");
+  expect(output).not.toContain("shadowed");
   expectNoLocalAdmission();
 });
 

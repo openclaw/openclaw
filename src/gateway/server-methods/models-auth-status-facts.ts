@@ -21,6 +21,7 @@ import { resolveProviderConfigSecretInput } from "../../agents/model-auth-provid
 import {
   resolveProviderEntryApiKeyProfileReference,
   resolveUsableCustomProviderApiKey,
+  shouldPreferExplicitConfigApiKeyAuth,
 } from "../../agents/model-auth.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -84,6 +85,7 @@ function buildModelAuthStatusFacts(
     ...listProviderEnvAuthLookupKeys(lookupMaps),
   ]);
   const apiKeys = new Map<string, ModelAuthStatusProvider["apiKey"]>();
+  const explicitConfigApiKeyProviders = new Set<string>();
   for (const rawProvider of providerIds) {
     const provider = normalizeProviderId(rawProvider);
     if (!provider) {
@@ -116,6 +118,9 @@ function buildModelAuthStatusFacts(
                 ? rawKey
                 : resolveEnvVarName(available.source);
           apiKeys.set(provider, envVar ? { source: "env", envVar } : { source: "config" });
+          if (shouldPreferExplicitConfigApiKeyAuth(cfg, provider)) {
+            explicitConfigApiKeyProviders.add(provider);
+          }
           continue;
         }
       }
@@ -257,6 +262,7 @@ function buildModelAuthStatusFacts(
   return {
     authAliasLookupParams,
     apiKeys,
+    explicitConfigApiKeyProviders,
     expectsOAuth,
     authHealth,
     readAuthHealth: readsExternalAuth ? readAuthHealth : undefined,

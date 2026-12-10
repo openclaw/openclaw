@@ -68,6 +68,8 @@ export type ModelAuthStatusProvider = {
   apiKey?: {
     source: "config" | "env";
     envVar?: string;
+    /** True when effective saved profiles take precedence over this env key. */
+    shadowedByProfiles?: true;
   };
   /** Provider-plugin actions for its saved OAuth sign-ins. */
   oauthAccountActions?: {
