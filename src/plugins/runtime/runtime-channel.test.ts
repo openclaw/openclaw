@@ -10,9 +10,10 @@ import {
 import type { FollowupCompletionOwner } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
+import { createQueueCase } from "../../auto-reply/reply/queue.case.test-support.js";
+import { admitFollowupRunLifecycle, type FollowupRun } from "../../auto-reply/reply/queue.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
-import { collectRuntimeMetadata } from "../../auto-reply/reply/queue/delivery-context.js";
-import { createAggregateCancellation } from "../../auto-reply/reply/queue/envelope.js";
+import { clearFollowupQueue, getExistingFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import { replyCallbackCustody } from "../../auto-reply/reply/reply-callback-custody.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { prepareSourceReplyContinuation } from "../../auto-reply/reply/source-reply-continuation.js";
@@ -157,7 +158,7 @@ describe("inbound dispatch", () => {
         }),
       ];
       const service = new AbortController();
-      let cancellation: ReturnType<typeof createAggregateCancellation> | undefined;
+      let queueCase: ReturnType<typeof createQueueCase> | undefined;
       let completion: FollowupCompletionOwner | undefined;
       let continuation: ReturnType<typeof prepareSourceReplyContinuation>;
       Object.assign(delivered, { ownsCompletion: () => true, onYielded: () => undefined });
@@ -182,30 +183,46 @@ describe("inbound dispatch", () => {
           },
           { sessionKey, agentId: "main" },
         );
+        const yieldRun = async (followupRun: FollowupRun) => {
+          if (outcome === "collected-stop") {
+            expect(followupRun.controllerClaim?.sources).toHaveLength(2);
+          }
+          await admitFollowupRunLifecycle(followupRun);
+          continuation = prepareSourceReplyContinuation({ followupRun }, runId);
+          promoteFollowupYield({ requesterTurnRunId: runId, entries, rearmGeneration: 1 });
+          completion = getFollowupForCohort(entries);
+          await continuation?.settle({
+            runId,
+            outcome: {
+              kind: "settled",
+              status: "ok",
+              result: { payloads: [], meta: { durationMs: 0, yielded: true } },
+              resolved: { provider: "openai", model: "test" },
+              fallback: { exhausted: false, attempts: [] },
+              autoCompactionCount: 0,
+            },
+          });
+          continuation?.close();
+        };
         if (outcome === "collected-stop") {
-          const sources = [0, 1].map(() => ({
-            ...run,
-            abortSignal: options.turnAdoptionLifecycle?.abortSignal,
-          }));
-          cancellation = createAggregateCancellation(sources);
-          cancellation.admit();
-          Object.assign(run, collectRuntimeMetadata(sources, cancellation.signal));
+          queueCase = createQueueCase();
+          for (let index = 0; index < 2; index += 1) {
+            queueCase.add({
+              ...run,
+              abortSignal: AbortSignal.any([service.signal, new AbortController().signal]),
+            });
+          }
+          const queue = getExistingFollowupQueue(queueCase.key);
+          if (!queue) {
+            throw new Error("Source inputs were not queued");
+          }
+          const settlements = queue.entries.map((input) => input.settlement.promise);
+          queueCase.start(yieldRun);
+          await Promise.allSettled(settlements);
+          await vi.waitFor(() => expect(queue.inFlight.size).toBe(0));
+        } else {
+          await yieldRun(run);
         }
-        continuation = prepareSourceReplyContinuation({ followupRun: run }, runId);
-        promoteFollowupYield({ requesterTurnRunId: runId, entries, rearmGeneration: 1 });
-        completion = getFollowupForCohort(entries);
-        await continuation?.settle({
-          runId,
-          outcome: {
-            kind: "settled",
-            status: "ok",
-            result: { payloads: [], meta: { durationMs: 0, yielded: true } },
-            resolved: { provider: "openai", model: "test" },
-            fallback: { exhausted: false, attempts: [] },
-            autoCompactionCount: 0,
-          },
-        });
-        continuation?.close();
         return { status: "handled" };
       });
       try {
@@ -217,7 +234,6 @@ describe("inbound dispatch", () => {
           throw new Error("Yield did not retain its completion owner");
         }
         expect(owner.hasRetainedConsumers).toBe(true);
-        cancellation?.dispose();
         if (outcome === "service-stop" || outcome === "collected-stop") {
           service.abort();
           await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
@@ -254,7 +270,9 @@ describe("inbound dispatch", () => {
         );
         await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
       } finally {
-        cancellation?.dispose();
+        if (queueCase) {
+          clearFollowupQueue(queueCase.key);
+        }
         completion?.close();
         continuation?.close();
         await owner.dispose();
