@@ -1298,6 +1298,7 @@ describe("preflightDiscordMessage", () => {
       ).toBe(false);
       expect(echoCfg.tools.media.audio.echoTranscript).toBe(true);
       expect(result?.preflightAudioTranscript ?? null).toBe(admitted ? transcript : null);
+      expect(result?.preflightAudioAttachmentIndex ?? null).toBe(admitted ? 0 : null);
     },
   );
 });

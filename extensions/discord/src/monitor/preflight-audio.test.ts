@@ -47,7 +47,11 @@ describe("resolveDiscordPreflightAudioMentionContext", () => {
       cfg,
       agentDir: undefined,
     });
-    expect(result).toEqual({ hasTypedText: false, transcript: "hello from dm" });
+    expect(result).toEqual({
+      hasTypedText: false,
+      transcript: "hello from dm",
+      attachmentIndex: 0,
+    });
   });
 
   it.each([
@@ -101,16 +105,30 @@ describe("resolveDiscordPreflightAudioMentionContext", () => {
     });
   });
 
-  it("defers transcript echo during preflight without mutating config", async () => {
+  it("defers transcript echo during preflight without mutating config and keeps attachment index", async () => {
     const url = "https://cdn.discordapp.com/attachments/voice.ogg";
     const echoCfg = { tools: { media: { audio: { echoTranscript: true } } } };
     transcribeFirstAudioMock.mockResolvedValue("hello from dm");
-    await resolveDiscordPreflightAudioMentionContext({
-      message: { attachments: [{ url, content_type: "audio/ogg", filename: "voice.ogg" }] },
+    const result = await resolveDiscordPreflightAudioMentionContext({
+      message: {
+        attachments: [
+          {
+            url: "https://cdn.discordapp.com/attachments/pic.png",
+            content_type: "image/png",
+            filename: "pic.png",
+          },
+          { url, content_type: "application/ogg", filename: "voice.ogg", waveform: "AAAA" },
+        ],
+      },
       isDirectMessage: true,
       shouldRequireMention: false,
       mentionRegexes: [],
       cfg: echoCfg,
+    });
+    expect(result).toEqual({
+      hasTypedText: false,
+      transcript: "hello from dm",
+      attachmentIndex: 1,
     });
     expect(
       transcribeFirstAudioMock.mock.calls[0]?.[0]?.cfg?.tools?.media?.audio?.echoTranscript,

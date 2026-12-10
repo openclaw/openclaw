@@ -609,11 +609,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       ctxPayload,
       afterRecord: async () => {
         reactions.queueInitialAckReactionAfterRecord();
-        if (
-          ctx.preflightAudioTranscript &&
-          !abortSignal?.aborted &&
-          isPolicyCurrent?.() !== false
-        ) {
+        if (ctx.preflightAudioTranscript && !abortSignal?.aborted) {
           await sendDiscordPreflightAudioTranscriptEcho({
             transcript: ctx.preflightAudioTranscript,
             cfg,
