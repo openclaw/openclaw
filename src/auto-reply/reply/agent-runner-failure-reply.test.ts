@@ -43,6 +43,22 @@ const externalReply = (error: Error) =>
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
 
+it("shows a safe Fast mode startup recovery instead of the generic chat failure", () => {
+  const error = Object.assign(new Error("Claude Code process exited with code 1"), {
+    code: "claude_cli_fast_mode_unsupported",
+  });
+  const reply = externalReply(error);
+  expect(reply).toMatchObject({
+    text: expect.stringContaining("Turn Fast mode off"),
+    isGenericRunnerFailure: false,
+  });
+  expect(reply.text).toContain("--fast-mode");
+  expect(reply.text).not.toContain("process exited");
+  expect(
+    knownReply(error, { Provider: "telegram", Surface: "telegram", ChatType: "group" }),
+  ).toMatchObject({ text: reply.text, isError: true });
+});
+
 it("offers private login recovery in a Telegram group after Claude Code reports revoked OAuth", () => {
   const error = createCliExitFailoverError({
     context: { provider: "claude-cli", model: "claude-opus-5-5" },

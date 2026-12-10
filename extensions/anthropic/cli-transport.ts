@@ -65,6 +65,7 @@ export async function createClaudeCliTransport(params: {
   let forcedExit = false;
   let hasExited = false;
   let exitError: Error | undefined;
+  let initialized = false;
   let inputFailure: Promise<unknown> | undefined;
   let terminateTimer: ReturnType<typeof setTimeout> | undefined;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
@@ -140,7 +141,7 @@ export async function createClaudeCliTransport(params: {
           : forcedExit
             ? error
             : processExitError();
-        return owner.withDiagnostics(failure);
+        return owner.withDiagnostics(failure, initialized ? undefined : params.args);
       })
       .catch((failure: unknown) => failure)
       .then((failure) => (context?.abortSignal?.aborted ? context.abortSignal.reason : failure));
@@ -150,7 +151,8 @@ export async function createClaudeCliTransport(params: {
     if (closed) {
       return;
     }
-    const diagnostic = await (inputFailure ?? owner.withDiagnostics(error));
+    const diagnostic = await (inputFailure ??
+      owner.withDiagnostics(error, initialized ? undefined : params.args));
     if (!closed) {
       rejectReady(diagnostic);
       params.onError(diagnostic);
@@ -259,6 +261,7 @@ export async function createClaudeCliTransport(params: {
       const response = message.response;
       if (isRecord(response) && response.request_id === initializeId) {
         if (response.subtype === "success") {
+          initialized = true;
           resolveReady(isRecord(response.response) ? response.response : {});
         } else {
           throw new Error("Claude CLI initialization failed.");

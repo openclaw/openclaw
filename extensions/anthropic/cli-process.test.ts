@@ -59,6 +59,7 @@ const PROTOCOL_CHILD = `
         process.exit(text === "exit without result" ? 0 : 1);
       }
       if (text === "success with stderr") writeSync(2, "previous turn diagnostic\\n");
+      if (text === "success with option stderr") writeSync(2, "error: unknown option '--fast-mode'\\n");
       if (text === "success with delayed stderr") {
         delayedDiagnostic = "previous turn diagnostic " + credential + "\\n";
       }
@@ -549,6 +550,35 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
     expectDiagnostic(error, [
       "stderr (process-wide; may include earlier turns): previous turn diagnostic",
     ]);
+  });
+
+  it("surfaces an unsupported option only when the fresh CLI rejected an invoked flag", async () => {
+    const source = `process.stderr.write("error: unknown option '--fast-mode'\\n"); process.exit(1);`;
+    interceptSpawn(
+      (_owner, spawn) => async (options) => spawn({ ...options, args: [options.args[0]!] }),
+    );
+    const matched = await contextForChild(source);
+    const matchedError = await failureOf(
+      collect({ ...matched, args: [...matched.args, "--fast-mode", "on"] }),
+    );
+    expectFailure(
+      matchedError,
+      "Claude Code does not support --fast-mode. Update Claude Code or disable the setting that adds this option.",
+    );
+    expect(matchedError).toHaveProperty("code", "claude_cli_fast_mode_unsupported");
+
+    const unmatched = await contextForChild(source);
+    const unmatchedError = await failureOf(collect(unmatched));
+    expectFailure(unmatchedError);
+    expectDiagnostic(unmatchedError, ["unknown option '--fast-mode'"]);
+
+    const warm = await contextForChild(PROTOCOL_CHILD);
+    attachLiveSession(warm);
+    warm.args.push("--fast-mode", "on");
+    await collect({ ...warm, prompt: "success with option stderr" });
+    const warmError = await failureOf(collect({ ...warm, prompt: "fail silently" }));
+    expectFailure(warmError);
+    expectDiagnostic(warmError, ["unknown option '--fast-mode'"]);
   });
 
   it.each([
