@@ -181,7 +181,6 @@ const catalog = {
       voiceTranscript: "Voice transcript",
     },
     queue: {
-      steerLoadFailed: "Couldn’t load Steer. Your message is still queued. Reload and try again.",
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
       removeFailed:
         "Couldn’t confirm that your browser removed this message. If Remove is still available, try it again.",
