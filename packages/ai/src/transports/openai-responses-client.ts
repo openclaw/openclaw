@@ -99,6 +99,26 @@ import {
 } from "./transport-stream-shared.js";
 import { redactIdentifier } from "./transport-utils.js";
 
+const FREEFORM_EXEC_GRAMMAR = String.raw`start: pragma_source | plain_source
+pragma_source: PRAGMA_LINE NEWLINE SOURCE
+plain_source: SOURCE
+PRAGMA_LINE: /[ \t]*\/\/ @exec:[^\r\n]*/
+NEWLINE: /\r?\n/
+SOURCE: /[\s\S]+/`;
+
+function toFreeformExecTool<T extends { type: string }>(tool: T): T {
+  if (tool.type !== "function" || (tool as { name?: unknown }).name !== "exec") {
+    return tool;
+  }
+  const { description } = tool as { description?: string };
+  return {
+    type: "custom",
+    name: "exec",
+    description: `${description ?? ""} Send raw JavaScript source, not JSON or markdown fences. Optional first line: \`// @exec: {"title":"...","awaitResults":true}\`.`,
+    format: { type: "grammar", syntax: "lark", definition: FREEFORM_EXEC_GRAMMAR },
+  } as unknown as T;
+}
+
 type ResponsesStreamParams = Parameters<typeof createResponsesStreamWithRecovery>[0] & {
   requestOptions: ReturnType<typeof buildOpenAISdkRequestOptions>;
 };
@@ -217,6 +237,9 @@ function createResponsesTransportExecutor(config: {
               codeModeToolSurfaceObserver.get(options),
             );
             assertCodeModeResponsesToolSurface(params, visibleToolNames, allowedHostedToolTypes);
+            if (supportsNativeOpenAIResponsesEndpoint(model) && params.tools) {
+              params.tools = params.tools.map(toFreeformExecTool);
+            }
           }
           if (
             asyncToolExecutionEligible &&

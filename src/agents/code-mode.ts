@@ -238,7 +238,7 @@ export function buildCodeModeCatalogPrompt(
   // Only the effective core binding proves shell capability after client overrides.
   const shellTool = bindings.find((entry) => entry.id === "openclaw:core:exec");
   const shellGuidance = shellTool
-    ? ` Use the shell tool \`${shellTool.callableName}\` for commands and heavier computation. For multiline commands, join JavaScript strings with \`"\\n"\`, e.g. \`${shellTool.callableName}({command:["pwd","git diff --check"].join("\\n")})\`; never put literal newlines inside ordinary quoted strings.`
+    ? ` Use the shell tool \`${shellTool.callableName}\` for commands and heavier computation. Put multiline scripts and file text in raw input blocks before the program instead of escaped strings: a line \`// @input: script <<'EOF'\`, the raw text, then a line \`EOF\`; the program reads it as \`inputs.script\`, e.g. \`${shellTool.callableName}({command: inputs.script})\`.`
     : "";
   const editTools = bindings.filter(
     (entry) => entry.id === "openclaw:core:edit" || entry.id === "openclaw:core:apply_patch",
@@ -271,6 +271,29 @@ export function buildCodeModeCatalogPrompt(
   prompts.set(cacheKey, prompt);
   pruneMapToMaxSize(prompts, 12);
   return prompt;
+}
+
+const INPUT_BLOCK_OPENER =
+  /^\s*\/\/\s*@input:\s*([A-Za-z_$][\w$]*)\s*<<\s*(['"]?)([A-Za-z_$][\w$]*)\2\s*$/;
+
+function extractInputBlocks(source: string): string {
+  const lines = source.split("\n");
+  const inputs: Record<string, string> = {};
+  let found = false;
+  for (let index = 0; index < lines.length; index++) {
+    const match = INPUT_BLOCK_OPENER.exec(lines[index] ?? "");
+    const close = match
+      ? lines.findIndex((line, at) => at > index && line.trimEnd() === match[3])
+      : -1;
+    if (!match || close === -1 || Object.hasOwn(inputs, match[1]!)) {
+      continue;
+    }
+    inputs[match[1]!] = lines.slice(index + 1, close).join("\n");
+    lines.fill("", index, close + 1);
+    found = true;
+    index = close;
+  }
+  return found ? `const inputs = ${JSON.stringify(inputs)};${lines.join("\n")}` : source;
 }
 
 function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeModeConfig>): string {
@@ -384,6 +407,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
       // cancellation so sessions_yield can still finish its initiating handoff.
       ctx.abortSignal?.throwIfAborted();
       const input = readCode(args);
+      input.code = extractInputBlocks(input.code);
       let runtime: ToolSearchRuntime | undefined;
       const start = ctx.runId
         ? toolStartData.get(buildToolStartKey(ctx.runId, toolCallId))

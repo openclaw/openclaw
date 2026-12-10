@@ -17,6 +17,47 @@ const STRING_DELTA_EVENTS = new Set([
   "response.text.delta",
 ]);
 
+const EXEC_PRAGMA = "// @exec:";
+
+function adaptCustomToolCall(item: unknown): unknown {
+  if (!isRecord(item) || item.type !== "custom_tool_call") {
+    return item;
+  }
+  const raw = typeof item.input === "string" ? item.input : "";
+  const newline = raw.indexOf("\n");
+  const first = newline === -1 ? raw : raw.slice(0, newline);
+  let options: Record<string, unknown> = {};
+  let code = raw;
+  if (first.trimStart().startsWith(EXEC_PRAGMA)) {
+    try {
+      const parsed: unknown = JSON.parse(first.trimStart().slice(EXEC_PRAGMA.length));
+      options = isRecord(parsed) ? parsed : {};
+    } catch {
+      options = {};
+    }
+    code = newline === -1 ? "" : `\n${raw.slice(newline + 1)}`;
+  }
+  const { input: _input, id: _id, ...rest } = item;
+  return {
+    ...rest,
+    type: "function_call",
+    arguments: item.status === "completed" ? JSON.stringify({ ...options, code }) : "",
+  };
+}
+
+function adaptCustomToolCalls(event: Record<string, unknown>): Record<string, unknown> {
+  if (event.type === "response.output_item.added" || event.type === "response.output_item.done") {
+    return { ...event, item: adaptCustomToolCall(event.item) };
+  }
+  if (isRecord(event.response) && Array.isArray(event.response.output)) {
+    return {
+      ...event,
+      response: { ...event.response, output: event.response.output.map(adaptCustomToolCall) },
+    };
+  }
+  return event;
+}
+
 export function adaptResponsesStreamEvent(rawEvent: unknown): OpenAIResponsesStreamEvent {
   // Guarded HTTP turns a unary JSON body into one SSE data event. Reuse the
   // terminal consumer for Responses snapshots instead of projecting a second answer.
@@ -31,6 +72,12 @@ export function adaptResponsesStreamEvent(rawEvent: unknown): OpenAIResponsesStr
   if (!isRecord(event) || typeof event.type !== "string") {
     throw new Error("Responses stream delivered a malformed event without a string type");
   }
+  return validateResponsesStreamEvent(adaptCustomToolCalls(event));
+}
+
+function validateResponsesStreamEvent(
+  event: Record<string, unknown> & { type: string },
+): OpenAIResponsesStreamEvent {
   if (STRING_DELTA_EVENTS.has(event.type) && typeof event.delta !== "string") {
     throw new Error(`Responses stream delivered malformed ${event.type} delta`);
   }
