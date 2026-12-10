@@ -456,7 +456,7 @@ const enCron = {
       subscription: "Subscription",
       pending: "Waiting for subscription status. Refresh to check activation.",
       paused: "Paused — events won’t start this automation.",
-      gap: "Replay gap: the server could not replay every event. Some events may be missing.",
+      gap: "The MCP server couldn’t resend every event. This automation may have missed some.",
       retryAt: "Next attempt: {at}",
       agentTurnRequired: "Event automations need an agent task in a separate or existing session.",
       eventServerRequired: "Choose an MCP server.",
