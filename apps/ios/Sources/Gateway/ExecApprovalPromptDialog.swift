@@ -140,24 +140,24 @@ private struct SessionApprovalCard: View {
                 Button(action: self.dismiss) {
                     Text("Dismiss").font(OpenClawType.body)
                 }
-                    .buttonStyle(OpenClawDecisionButtonStyle.quiet)
+                .buttonStyle(OpenClawDecisionButtonStyle.quiet)
             } else if self.prompt.kind == ApprovalKind.systemAgent.rawValue {
                 // A proposed change is read before it is decided.
                 if self.canReview {
                     Button(action: self.review) {
                         Text("Review approval").font(OpenClawType.body)
                     }
-                        .buttonStyle(OpenClawDecisionButtonStyle.prominent)
-                        .accessibilityIdentifier("approval-system-review")
+                    .buttonStyle(OpenClawDecisionButtonStyle.prominent)
+                    .accessibilityIdentifier("approval-system-review")
                 }
             } else {
                 ForEach(self.prompt.cardDecisions, id: \.self) { decision in
                     Button { self.decide(decision) } label: {
                         Text(decision.label).font(OpenClawType.body)
                     }
-                        .buttonStyle(decision == .deny
-                            ? OpenClawDecisionButtonStyle.quiet : OpenClawDecisionButtonStyle.prominent)
-                        .disabled(self.isResolving)
+                    .buttonStyle(decision == .deny
+                        ? OpenClawDecisionButtonStyle.quiet : OpenClawDecisionButtonStyle.prominent)
+                    .disabled(self.isResolving)
                 }
             }
         }
