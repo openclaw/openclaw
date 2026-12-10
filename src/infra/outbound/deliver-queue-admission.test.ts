@@ -60,6 +60,12 @@ describe("stageAndEnqueueOutboundDelivery", () => {
       to: "original",
       preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
     };
+    const nativeReceipt = {
+      receiptId: "original-owner",
+      storeKey: "original-store",
+      jobId: "original-job",
+      startedAtMs: 1,
+    };
     const generation = chatRef({
       agentId: "main",
       storePath: "/synthetic/agent.sqlite",
@@ -67,26 +73,30 @@ describe("stageAndEnqueueOutboundDelivery", () => {
     });
     expect(
       restoreQueuedDeliveryCustody(
-        { ...params, sessionGeneration: generation, cronRunReceiptId: "new-caller" },
+        {
+          ...params,
+          sessionGeneration: generation,
+          cronRunReceipt: { ...nativeReceipt, receiptId: "new-caller" },
+        },
         entry,
       ),
     ).toMatchObject({
       to: entry.to,
       payloads,
       sessionGeneration: undefined,
-      cronRunReceiptId: undefined,
+      cronRunReceipt: undefined,
     });
     expect(
       restoreQueuedDeliveryCustody(params, {
         ...entry,
         sessionGeneration: generation,
-        cronRunReceiptId: "original-owner",
+        cronRunReceipt: nativeReceipt,
       }),
     ).toMatchObject({
       to: entry.to,
       payloads,
       sessionGeneration: generation,
-      cronRunReceiptId: "original-owner",
+      cronRunReceipt: nativeReceipt,
     });
   });
 

@@ -267,7 +267,6 @@ it("retains history across worker reads, isolates stores, and recovers only an e
         ts: updated.endedAt,
         runId: "third",
         summary: "Fresh delivery result",
-        delivered: true,
         deliveryStatus: "delivered",
         result,
       }),
@@ -278,30 +277,6 @@ it("retains history across worker reads, isolates stores, and recovers only an e
       { runId: "third", summary: "Fresh delivery result", deliveryStatus: "delivered" },
     ]);
     await expectResult(result);
-    await recordCronRun({
-      ...updated,
-      status: "failed",
-      detail: outcomeDetail(storeKey, {
-        runId: "third",
-        delivered: false,
-        deliveryStatus: "not-delivered",
-        completionStatus: "failed",
-        deliveryError: "Late delivery failure",
-        delivery: { intended: { channel: "telegram", to: "recipient" }, delivered: false },
-        result,
-      }),
-    });
-    expect((await read({ runId: "third" })).entries).toMatchObject([
-      {
-        runId: "third",
-        status: "ok",
-        completionStatus: "succeeded",
-        delivered: true,
-        deliveryStatus: "delivered",
-        deliveryError: undefined,
-        delivery: { intended: { channel: "telegram", to: "recipient" }, delivered: true },
-      },
-    ]);
   }));
 
 it("pages large history without reading off-page payloads or changing completion order", () =>

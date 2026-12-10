@@ -17,6 +17,7 @@ import { isCronExecutionIdle } from "../cron/execution-idle.js";
 import { cronScriptFailureMetadata } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
+import { subscribeCronRunHistoryChanges } from "../cron/store/run-history-changes.js";
 import { createCronScriptRuntime } from "../cron/trigger-script.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -44,6 +45,8 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { captureOpenClawStateReadContext } from "../state/openclaw-state-worker-context.js";
 import { runCronCommandUnderSource, withCronHostProcessSource } from "./cron-command-source.js";
 import {
   createCronExitWatchers,
@@ -111,6 +114,8 @@ export function buildGatewayCronService(params: {
     params.resolvePluginRegistry,
   );
   const { storePath, env = process.env } = params;
+  const historyDatabasePath = captureOpenClawStateReadContext(resolveOpenClawStateSqlitePath(env))
+    .admission.identity.canonicalPath;
   const cronEnabled =
     env.OPENCLAW_SKIP_CRON !== "1" && (params.cfg.cron?.enabled ?? DEFAULT_CRON_ENABLED);
   const hostExecutionDisabled = isTruthyEnvValue(env.OPENCLAW_DISABLE_CRON_HOST_EXECUTION);
@@ -834,6 +839,13 @@ export function buildGatewayCronService(params: {
     return stopPromise;
   };
   const automationSource = createSessionAutomationSource(cron, cronEnabled);
+  const subscribeHistoryChanges = () =>
+    subscribeCronRunHistoryChanges((databasePath, reason) => {
+      if (databasePath === historyDatabasePath && reason === "delivery-corrected") {
+        publishCronInventoryChange(undefined, undefined);
+      }
+    });
+  let unsubscribeHistoryChanges: (() => void) | undefined;
   const stopCron = cron.stop.bind(cron);
   let stopped = false;
   let started = false;
@@ -842,6 +854,8 @@ export function buildGatewayCronService(params: {
   let schedulingResume: Deferred | undefined;
   const stopCronLifecycle = (handover = false) => {
     stopped = true;
+    unsubscribeHistoryChanges?.();
+    unsubscribeHistoryChanges = undefined;
     heartbeatSummary.clear();
     started = false;
     legacyProjectionClosed = true;
@@ -973,9 +987,19 @@ export function buildGatewayCronService(params: {
       return await startPromise;
     }
     stopped = false;
+    const newHistorySubscription = unsubscribeHistoryChanges
+      ? undefined
+      : subscribeHistoryChanges();
+    unsubscribeHistoryChanges ??= newHistorySubscription;
     startPromise = startCronLifecycle();
     try {
       await startPromise;
+    } catch (error) {
+      if (newHistorySubscription && unsubscribeHistoryChanges === newHistorySubscription) {
+        newHistorySubscription();
+        unsubscribeHistoryChanges = undefined;
+      }
+      throw error;
     } finally {
       startPromise = undefined;
     }

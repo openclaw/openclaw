@@ -144,39 +144,45 @@ describe("cron view run history", () => {
     ).toEqual(["Show details"]);
   });
 
-  it("keeps distinct delivery explanations and drops copies of the run error", async () => {
-    const container = await renderView({
-      runs: [
-        createRun({
-          ts: 3,
-          summary: "Report ready",
-          deliveryStatus: "not-delivered",
-          deliveryError: "Telegram chat not found",
-        }),
-        createRun({
-          ts: 2,
-          summary: "Report ready",
-          completionStatus: "unknown",
-          deliveryStatus: "unknown",
-          deliveryError: "Send returned no message id",
-        }),
-        createRun({
-          ts: 1,
-          status: "error",
-          error: "boom",
-          deliveryStatus: "unknown",
-          deliveryError: "boom",
-        }),
-      ],
-    });
-    const [failed, uncertain, copied] = container.querySelectorAll(".cron-run-entry");
-    expect(entryText(failed, "delivery-error")).toBe("Delivery failed: Telegram chat not found");
-    expect(entryText(uncertain, "delivery-error")).toBe("Delivery: Send returned no message id");
-    expect(entryText(uncertain, "status")).toBe("Delivery unconfirmed");
-    expect(uncertain?.getAttribute("data-tone")).toBe("muted");
-    expect(entryText(uncertain, "facts")).toBe("Completed");
-    expect(copied?.querySelector(".cron-run-entry__delivery-error")).toBeNull();
-  });
+  it.each(["Send returned no message id", undefined])(
+    "keeps delivery guidance and raw explanations: %s",
+    async (rawError) => {
+      const container = await renderView({
+        runs: [
+          createRun({
+            ts: 3,
+            summary: "Report ready",
+            deliveryStatus: "not-delivered",
+            deliveryError: "Telegram chat not found",
+          }),
+          createRun({
+            ts: 2,
+            summary: "Report ready",
+            completionStatus: "unknown",
+            deliveryStatus: "unknown",
+            deliveryError: rawError,
+          }),
+          createRun({
+            ts: 1,
+            status: "error",
+            error: "boom",
+            deliveryStatus: "unknown",
+            deliveryError: "boom",
+          }),
+        ],
+      });
+      const [failed, uncertain, copied] = container.querySelectorAll(".cron-run-entry");
+      expect(entryText(failed, "delivery-error")).toBe("Delivery failed: Telegram chat not found");
+      expect(entryText(uncertain, "delivery-error")).toBe(
+        rawError ? `Delivery: ${rawError}` : undefined,
+      );
+      expect(uncertain?.textContent).toContain("Check the destination before sending again.");
+      expect(entryText(uncertain, "status")).toBe("Delivery unconfirmed");
+      expect(uncertain?.getAttribute("data-tone")).toBe("muted");
+      expect(entryText(uncertain, "facts")).toBe("Completed");
+      expect(copied?.querySelector(".cron-run-entry__delivery-error")).toBeNull();
+    },
+  );
 
   it("formats run token counts and durations in the rendered entry", async () => {
     const container = await renderView({

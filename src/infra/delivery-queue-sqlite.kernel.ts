@@ -1,5 +1,6 @@
 // Connection-bound delivery queue operations shared by standalone and compound owners.
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
+import type { CronRunDeliveryReceipt } from "../cron/store/run-receipt.types.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
@@ -89,14 +90,14 @@ export function inspectDeliveryQueueReceiptInDatabase(
       const status = selectDeliveryQueueEntryOwners(database, [input.queueName], [input.id])
         .get(input.id)
         ?.get(input.queueName)?.status;
-      const cronRunReceiptId =
+      const cronRunReceipt =
         status === "completed"
           ? loadDeliveryQueueEntryInDatabase(database, input.queueName, input.id, "all")
-              ?.cronRunReceiptId
+              ?.cronRunReceipt
           : undefined;
       return {
         status,
-        ...(typeof cronRunReceiptId === "string" ? { cronRunReceiptId } : {}),
+        ...(cronRunReceipt !== undefined ? { cronRunReceipt } : {}),
         pendingEntry:
           input.includePending && status === "pending"
             ? loadDeliveryQueueEntryInDatabase(database, input.queueName, input.id, "pending")
@@ -244,7 +245,7 @@ export function completeLoadedDeliveryQueueEntryInDatabase(
   id: string,
   current: DeliveryQueueEntryState | null,
   now = Date.now(),
-  cronRunReceiptId?: string,
+  cronRunReceipt?: CronRunDeliveryReceipt,
 ): void {
   const requestedRetention = current?.completionRetention;
   const retention = parseDeliveryQueueCompletionRetention(requestedRetention, id);
@@ -253,7 +254,7 @@ export function completeLoadedDeliveryQueueEntryInDatabase(
   }
   const tombstone = {
     ...projectDeliveryQueueTerminalEntry({ id, retryCount: 0 }, now, "completed", retention),
-    ...(cronRunReceiptId ? { cronRunReceiptId } : {}),
+    ...(cronRunReceipt ? { cronRunReceipt } : {}),
   };
   const completed = upsertDeliveryQueueEntryInDatabase(
     {

@@ -74,7 +74,7 @@ export function restoreQueuedDeliveryCustody(
     ...custody,
     payloads,
     sessionGeneration: entry.sessionGeneration,
-    cronRunReceiptId: entry.cronRunReceiptId,
+    cronRunReceipt: entry.cronRunReceipt,
   };
 }
 

@@ -8,6 +8,7 @@ import type {
 } from "../../channels/plugins/types.adapters.js";
 import type { ReplyToMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { CronRunDeliveryReceipt } from "../../cron/store/run-receipt.types.js";
 import type { MessagePresentation, ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import type { BackgroundSessionResultProvenance } from "../../sessions/background-session-result.js";
@@ -273,7 +274,7 @@ export type DeliverOutboundPayloadsParams = DeliverOutboundPayloadsCoreParams & 
 
 /** Private owner facts excluded from SDK delivery parameters. */
 export type InternalDeliverOutboundPayloadsParams = DeliverOutboundPayloadsParams & {
-  cronRunReceiptId?: string;
+  cronRunReceipt?: CronRunDeliveryReceipt;
   /** Host-captured session generation retained independently by this delivery intent. */
   sessionGeneration?: ChatRef;
   conversationDeliveryTarget?: ConversationDeliveryTarget;

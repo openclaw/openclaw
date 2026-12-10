@@ -34,7 +34,7 @@ import {
 import { publishCronRunHistoryChange } from "./run-history-changes.js";
 import type { CronJsonValue, CronRunHistoryWrite, CronRunRecord } from "./run-history.types.js";
 import type { CronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
-import type { CronRunReceiptHandle } from "./run-receipt.types.js";
+import type { CronRunDeliveryReceipt } from "./run-receipt.types.js";
 
 const query = (db: EngineConnection) =>
   getNodeSqliteKysely<
@@ -213,17 +213,12 @@ export function readCronRunRecordsInDatabase(
   });
 }
 
-type CronDeliveryOwner = Pick<
-  CronRunReceiptHandle,
-  "receiptId" | "storeKey" | "jobId" | "startedAtMs"
->;
-
 export function hasCompletedCronDeliveryInDatabase(
   db: EngineConnection,
-  owner: CronDeliveryOwner,
+  owner: CronRunDeliveryReceipt,
 ): boolean {
   const prefix = `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}${createCronExecutionId(owner.jobId, owner.startedAtMs)}`;
-  const completed = executeSqliteQuerySync(
+  return executeSqliteQuerySync(
     db,
     deliveryQueueEntriesQuery({ db }, OUTBOUND_EXECUTABLE_QUEUE_NAMES, "all")
       .where("id", ">=", `${prefix}:`)
@@ -235,20 +230,15 @@ export function hasCompletedCronDeliveryInDatabase(
           eb("enqueued_at", ">=", eb(eb.val(Date.now()), "-", eb.ref("retention_max_age_ms"))),
         ]),
       ),
-  ).rows.some((row) => inflateDeliveryQueueRow(row)?.cronRunReceiptId === owner.receiptId);
-  return (
-    completed &&
-    executeSqliteQueryTakeFirstSync(
-      db,
-      query(db)
-        .selectFrom("cron_run_receipts")
-        .select("receipt_id")
-        .where("receipt_id", "=", owner.receiptId)
-        .where("store_key", "=", owner.storeKey)
-        .where("job_id", "=", owner.jobId)
-        .where("started_at_ms", "=", owner.startedAtMs),
-    ) !== undefined
-  );
+  ).rows.some((row) => {
+    const receipt = inflateDeliveryQueueRow(row)?.cronRunReceipt;
+    return (
+      receipt?.receiptId === owner.receiptId &&
+      receipt.storeKey === owner.storeKey &&
+      receipt.jobId === owner.jobId &&
+      receipt.startedAtMs === owner.startedAtMs
+    );
+  });
 }
 
 function confirmedCronDeliveryDetail(detail: CronJsonValue): CronJsonValue {
@@ -280,7 +270,7 @@ function confirmedCronDeliveryStorageStatus(
 
 export function confirmCronRunHistoryDeliveryInDatabase(
   db: EngineConnection,
-  owner: CronDeliveryOwner,
+  owner: CronRunDeliveryReceipt,
 ): void {
   const runId = `${createCronExecutionId(owner.jobId, owner.startedAtMs)}:${owner.receiptId}`;
   const rows = executeSqliteQuerySync(
@@ -321,7 +311,7 @@ export function confirmCronRunHistoryDeliveryInDatabase(
         .where("runtime", "=", "cron")
         .where("task_id", "=", row.task_id),
     );
-    publishCronRunHistoryChange(db);
+    publishCronRunHistoryChange(db, "delivery-corrected");
   }
 }
 

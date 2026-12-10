@@ -86,7 +86,7 @@ export async function runOutboundDelivery(
     ...params,
     conversationDeliveryTarget: undefined,
     sessionGeneration: undefined,
-    cronRunReceiptId: undefined,
+    cronRunReceipt: undefined,
     deliveryQueueStateContext: undefined,
   });
 }

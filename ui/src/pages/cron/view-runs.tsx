@@ -773,6 +773,9 @@ function Run(props: {
           </Show>
         )}
       </Show>
+      <Show when={deliveryUnconfirmed(props.entry)}>
+        <div class="cron-run-entry__body muted">{t("cron.runs.deliveryUnconfirmedHint")}</div>
+      </Show>
       <Show when={error()}>
         {(message) => (
           <div class="cron-run-entry__body">

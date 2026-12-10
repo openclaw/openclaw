@@ -124,11 +124,11 @@ export function ackDeliveryInDatabase(
         preparedOutboundPayloads(current.preparedBatch),
         stateDir,
       );
-      const cronRunReceiptId =
+      const cronRunReceipt =
         hasExpectedClaim &&
         options?.confirmedDelivery === true &&
         options.suppressCompletionReceipt !== true
-          ? current.cronRunReceiptId
+          ? current.cronRunReceipt
           : undefined;
       if (current.completionRetention && options?.suppressCompletionReceipt !== true) {
         completeLoadedDeliveryQueueEntryInDatabase(
@@ -137,13 +137,13 @@ export function ackDeliveryInDatabase(
           id,
           current,
           Date.now(),
-          cronRunReceiptId,
+          cronRunReceipt,
         );
       } else {
         deleteDeliveryQueueEntryInDatabase(database, queueName, id);
       }
-      if (cronRunReceiptId) {
-        cronStoreKey = settleCronDeliveryInDatabase(database.db, cronRunReceiptId);
+      if (cronRunReceipt) {
+        cronStoreKey = settleCronDeliveryInDatabase(database.db, cronRunReceipt);
       }
     },
   );

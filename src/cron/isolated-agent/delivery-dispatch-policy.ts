@@ -6,6 +6,7 @@ import type { TtsAutoMode } from "../../config/types.tts.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import {
   captureDeliveryQueueStateContext,
+  type DeliveryQueueStateContext,
   inspectDeliveryQueueReceipt,
 } from "../../infra/delivery-queue-sqlite.js";
 import * as deliveryRecovery from "../../infra/delivery-recovery.shared.js";
@@ -285,8 +286,11 @@ export function buildDirectCronDeliveryIdempotencyKey(params: {
 }
 
 /** Receipts own recipient delivery; projections never stand in for custody. */
-export async function readDirectCronDeliveryReceipt(id: string, queueName: string) {
-  const context = captureDeliveryQueueStateContext();
+export async function readDirectCronDeliveryReceipt(
+  id: string,
+  queueName: string,
+  context = captureDeliveryQueueStateContext(),
+) {
   return await inspectDeliveryQueueReceipt(queueName, id, false, context);
 }
 
@@ -294,9 +298,10 @@ export async function readDirectCronDeliveryReceipt(id: string, queueName: strin
 export async function waitForCompletedDirectCronDelivery(params: {
   id: string;
   queueName: string;
+  context?: DeliveryQueueStateContext;
   signal?: AbortSignal;
 }): Promise<Awaited<ReturnType<typeof inspectDeliveryQueueReceipt>> | undefined> {
-  const context = captureDeliveryQueueStateContext();
+  const context = params.context ?? captureDeliveryQueueStateContext();
   // SQLite producer leases fence cross-process sends for at most 30 seconds.
   for (let attempt = 0; attempt < 120; attempt += 1) {
     params.signal?.throwIfAborted();

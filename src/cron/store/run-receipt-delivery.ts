@@ -8,7 +8,7 @@ import {
   hasCompletedCronDeliveryInDatabase,
 } from "./run-history.kernel.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
-import type { CronRunReceiptHandle } from "./run-receipt.types.js";
+import type { CronRunDeliveryReceipt, CronRunReceiptHandle } from "./run-receipt.types.js";
 
 function applyConfirmedCronDelivery(job: CronJob, startedAtMs: number): boolean {
   if (
@@ -27,31 +27,16 @@ function applyConfirmedCronDelivery(job: CronJob, startedAtMs: number): boolean 
 
 export function settleCronDeliveryInDatabase(
   database: EngineConnection,
-  cronRunReceiptId: string,
+  receipt: CronRunDeliveryReceipt,
 ): string | undefined {
-  const receipt = executeSqliteQuerySync(
-    database,
-    getNodeSqliteKysely<CronRunReceiptDatabase>(database)
-      .selectFrom("cron_run_receipts")
-      .select(["store_key", "job_id", "started_at_ms"])
-      .where("receipt_id", "=", cronRunReceiptId),
-  ).rows[0];
-  if (!receipt) {
-    return undefined;
-  }
-  confirmCronRunHistoryDeliveryInDatabase(database, {
-    receiptId: cronRunReceiptId,
-    storeKey: receipt.store_key,
-    jobId: receipt.job_id,
-    startedAtMs: receipt.started_at_ms,
-  });
-  const row = loadCronRows(database, receipt.store_key, new Set([receipt.job_id]))[0];
+  confirmCronRunHistoryDeliveryInDatabase(database, receipt);
+  const row = loadCronRows(database, receipt.storeKey, new Set([receipt.jobId]))[0];
   const job = row ? loadedCronStoreFromRows([row]).store.jobs[0] : undefined;
-  if (!job || !applyConfirmedCronDelivery(job, receipt.started_at_ms)) {
+  if (!job || !applyConfirmedCronDelivery(job, receipt.startedAtMs)) {
     return undefined;
   }
-  updateCronRuntimeRow(database, receipt.store_key, job);
-  return receipt.store_key;
+  updateCronRuntimeRow(database, receipt.storeKey, job);
+  return receipt.storeKey;
 }
 
 export function restoreCompletedCronDeliveryInDatabase(

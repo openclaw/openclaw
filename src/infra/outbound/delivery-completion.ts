@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveMessageReceiptPrimaryId } from "../../channels/message/receipt.js";
+import {
+  resolveMessageReceiptPrimaryId,
+  resolveReceiptSourceId,
+} from "../../channels/message/receipt.js";
 import {
   ConversationDeliveryMissingError,
   markConversationDeliveryQueued,
@@ -280,6 +283,44 @@ export function hasCompleteDeliveryBatchEvidence(batch: DeliveryEvidenceBatch): 
             outcome.reason !== "adapter_returned_no_send" &&
             outcome.reason !== "adapter_returned_no_identity"),
     )
+  );
+}
+
+export function hasConfirmedDeliveryEvidence(
+  evidence:
+    | DeliveryEvidenceBatch
+    | {
+        results: OutboundDeliveryResult[];
+        payloadOutcomes?: readonly (
+          | Exclude<DeliveryEvidenceBatch["payloadOutcomes"][number], { status: "suppressed" }>
+          | { status: "suppressed"; reason: string }
+        )[];
+      },
+  destination: Parameters<typeof deliveryPlacementMatchesContext>[1],
+): boolean {
+  if ("payloadCount" in evidence && !hasCompleteDeliveryBatchEvidence(evidence)) {
+    return false;
+  }
+  const matches = (result: OutboundDeliveryResult) =>
+    Boolean(resolveReceiptSourceId(result)) &&
+    deliveryPlacementMatchesContext(captureDeliveryPlacementEvidence(result), destination);
+  const outcomes = evidence.payloadOutcomes;
+  return (
+    evidence.results.length > 0 &&
+    (outcomes?.length
+      ? outcomes.some((outcome) => outcome.status === "sent") &&
+        outcomes.every((outcome) =>
+          outcome.status === "sent"
+            ? outcome.incompleteReason === undefined &&
+              outcome.results.length > 0 &&
+              (outcome.reportedPlacement
+                ? deliveryPlacementMatchesContext(outcome.reportedPlacement, destination)
+                : outcome.results.every(matches))
+            : outcome.status === "suppressed" &&
+              outcome.reason !== "adapter_returned_no_send" &&
+              outcome.reason !== "adapter_returned_no_identity",
+        )
+      : evidence.results.every(matches))
   );
 }
 

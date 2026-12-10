@@ -6,13 +6,25 @@ import { readTrackedStateDatabaseIdentity } from "../../state/openclaw-state-db-
 
 const channelName = `openclaw.cron.history.${process.pid}`;
 
-/** History writers notify retention only after their owning transaction commits. */
-export function publishCronRunHistoryChange(database: EngineConnection): void {
+type CronRunHistoryChange = {
+  databasePath?: string;
+  reason?: "delivery-corrected";
+};
+
+export function publishCronRunHistoryChange(
+  database: EngineConnection,
+  reason?: CronRunHistoryChange["reason"],
+): void {
   const publish = () => {
     const channel = new BroadcastChannel(channelName);
     try {
       const notify = channel.postMessage.bind(channel);
-      notify(readTrackedStateDatabaseIdentity(sqlPublicationAnchor(database))?.canonicalPath);
+      const change: CronRunHistoryChange = {
+        databasePath: readTrackedStateDatabaseIdentity(sqlPublicationAnchor(database))
+          ?.canonicalPath,
+        reason,
+      };
+      notify(change);
     } finally {
       channel.close();
     }
@@ -23,13 +35,14 @@ export function publishCronRunHistoryChange(database: EngineConnection): void {
 }
 
 export function subscribeCronRunHistoryChanges(
-  listener: (databasePath: string) => void,
+  listener: (databasePath: string, reason?: CronRunHistoryChange["reason"]) => void,
 ): () => void {
   const channel = new BroadcastChannel(channelName);
   channel.unref();
   channel.addEventListener("message", (event) => {
-    if (typeof event.data === "string") {
-      listener(event.data);
+    const change: CronRunHistoryChange = event.data;
+    if (typeof change.databasePath === "string") {
+      listener(change.databasePath, change.reason);
     }
   });
   return () => channel.close();

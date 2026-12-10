@@ -37,7 +37,7 @@ import {
   type OutboundPayloadDeliveryOutcome,
 } from "./deliver-types.js";
 import { runOutboundDeliveryCommitHooks } from "./delivery-commit-hooks.js";
-import { hasCompleteDeliveryBatchEvidence, settleDurableDelivery } from "./delivery-completion.js";
+import { hasConfirmedDeliveryEvidence, settleDurableDelivery } from "./delivery-completion.js";
 import { prepareOutboundDeliveryGeneration } from "./delivery-generation.js";
 import type { DeliveryProducerLease } from "./delivery-queue-lease.js";
 import {
@@ -458,9 +458,11 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               .ack(
                 results.length === 0 && typeof params.completionRetention === "object"
                   ? { suppressCompletionReceipt: true }
-                  : params.cronRunReceiptId &&
-                      results.length > 0 &&
-                      hasCompleteDeliveryBatchEvidence({ results, payloadCount, payloadOutcomes })
+                  : params.cronRunReceipt &&
+                      hasConfirmedDeliveryEvidence(
+                        { results, payloadCount, payloadOutcomes },
+                        params,
+                      )
                     ? { confirmedDelivery: true }
                     : undefined,
               )

@@ -1,9 +1,20 @@
+import { setImmediate as waitForImmediate } from "node:timers/promises";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createRequireRecord } from "../../test/helpers/record.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { CronService } from "../cron/service.js";
 import type { CronServiceState } from "../cron/service/state.js";
+import { subscribeCronRunHistoryChanges } from "../cron/store/run-history-changes.js";
+import {
+  confirmCronRunHistoryDeliveryInDatabase,
+  readCronRunRecordsInDatabase,
+  recordCronRunInDatabase,
+} from "../cron/store/run-history.kernel.js";
+import type { CronRunHistoryWrite } from "../cron/store/run-history.types.js";
+import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -257,6 +268,170 @@ export function registerGatewayCronPublicationTests({
       },
       { broadcast },
     );
+  });
+
+  it("publishes recovered history through the live Gateway owner without replaying finished events", async () => {
+    const startupError = new Error("cron startup unavailable");
+    using failedStart = vi
+      .spyOn(CronService.prototype, "start")
+      .mockRejectedValueOnce(startupError);
+    await withOpenClawTestState({ layout: "state-only" }, async (fixture) => {
+      const reader = createBroadcastPeer("reader", true);
+      const sessionOnly = createBroadcastPeer("session-only", true, {
+        scopes: ["operator.sessions.read"],
+      });
+      const { broadcast } = broadcastFor([reader, sessionOnly]);
+      const cfg: OpenClawConfig = {
+        session: { mainKey: "main" },
+        cron: { enabled: false, triggers: { enabled: false } },
+      };
+      await withCronService(
+        cfg,
+        async (state) => {
+          const job = await addAgentTurnJob(state, "Recovered private result", "private task", {
+            agentId: "main",
+            enabled: false,
+            schedule: { kind: "every", everyMs: 60_000 },
+            state: { lastRunAtMs: 20, lastRunStatus: "ok" },
+          });
+          const owner = {
+            storeKey: expectDefined(state.cron.getStoreKey?.(), "prepared cron store"),
+            jobId: job.id,
+            startedAtMs: 10,
+            receiptId: "recovered-receipt",
+          };
+          const history: CronRunHistoryWrite = {
+            storeKey: owner.storeKey,
+            jobId: job.id,
+            runId: `cron:${job.id}:10:${owner.receiptId}`,
+            startedAt: 10,
+            endedAt: 11,
+            status: "failed",
+            summary: "Private result",
+            detail: {
+              kind: "cron-run",
+              storeKey: owner.storeKey,
+              status: "ok",
+              completionStatus: "failed",
+              delivered: false,
+              deliveryStatus: "not-delivered",
+            },
+          };
+          const ordinary = { ...history, jobId: "ordinary", runId: "cron:ordinary:10" };
+          const reset = () =>
+            [reader, sessionOnly].forEach((peer) => {
+              peer.frames.length = 0;
+            });
+          const flushHistory = async (write: () => void) => {
+            const observed = createDeferred();
+            const unsubscribe = subscribeCronRunHistoryChanges((databasePath) => {
+              expect(typeof databasePath).toBe("string");
+              observed.resolve();
+            });
+            try {
+              write();
+              await observed.promise;
+              await waitForImmediate();
+            } finally {
+              unsubscribe();
+            }
+          };
+          const correct = () =>
+            runOpenClawStateWriteTransaction(({ db }) => {
+              confirmCronRunHistoryDeliveryInDatabase(db, owner);
+              recordCronRunInDatabase(db, ordinary);
+            });
+          await flushHistory(() =>
+            runOpenClawStateWriteTransaction(({ db }) => {
+              recordCronRunInDatabase(db, history);
+            }),
+          );
+          reset();
+          await flushHistory(correct);
+          expect(reader.frames, "unpublished cron candidate must not subscribe").toEqual([]);
+          await flushHistory(() =>
+            runOpenClawStateWriteTransaction(({ db }) => {
+              recordCronRunInDatabase(db, { ...history, runId: `${history.runId}:owned` });
+            }),
+          );
+          await expect(state.cron.start()).rejects.toBe(startupError);
+          failedStart.mockRestore();
+          reset();
+          await flushHistory(correct);
+          expect(reader.frames, "failed startup must release its history subscription").toEqual([]);
+          await flushHistory(() =>
+            runOpenClawStateWriteTransaction(({ db }) => {
+              recordCronRunInDatabase(db, { ...history, runId: `${history.runId}:retry` });
+            }),
+          );
+          await state.cron.start();
+          reset();
+          await flushHistory(() =>
+            runOpenClawStateWriteTransaction(
+              ({ db }) => {
+                recordCronRunInDatabase(db, history);
+                confirmCronRunHistoryDeliveryInDatabase(db, owner);
+              },
+              { path: fixture.statePath("foreign.sqlite") },
+            ),
+          );
+          expect(reader.frames).toEqual([]);
+          expect(() =>
+            runOpenClawStateWriteTransaction(({ db }) => {
+              confirmCronRunHistoryDeliveryInDatabase(db, owner);
+              throw new Error("rollback correction");
+            }),
+          ).toThrow("rollback correction");
+          await flushHistory(() =>
+            runOpenClawStateWriteTransaction(({ db }) => {
+              recordCronRunInDatabase(db, ordinary);
+            }),
+          );
+          expect(reader.frames).toEqual([]);
+          await state.cron.remove(job.id);
+          reset();
+          await flushHistory(correct);
+          const rows = runOpenClawStateWriteTransaction(({ db }) =>
+            readCronRunRecordsInDatabase(db, job.id),
+          );
+          expect(rows).toHaveLength(3);
+          for (const row of rows) {
+            expect(row).toMatchObject({
+              status: "succeeded",
+              detail: { delivered: true, deliveryStatus: "delivered" },
+            });
+          }
+          expect(reader.frames).toEqual([
+            { type: "event", event: "cron.inventory.changed", seq: expect.any(Number) },
+          ]);
+          expect(sessionOnly.frames).toEqual([]);
+          reset();
+          await flushHistory(correct);
+          expect(reader.frames).toEqual([]);
+          await state.cron.stopAndDrain?.();
+          const next = { ...history, runId: `${history.runId}:after-stop` };
+          await flushHistory(() =>
+            runOpenClawStateWriteTransaction(({ db }) => {
+              recordCronRunInDatabase(db, next);
+              confirmCronRunHistoryDeliveryInDatabase(db, owner);
+            }),
+          );
+          expect(reader.frames).toEqual([]);
+          await state.cron.start();
+          reset();
+          await flushHistory(() =>
+            runOpenClawStateWriteTransaction(({ db }) => {
+              recordCronRunInDatabase(db, { ...history, runId: `${history.runId}:after-restart` });
+              confirmCronRunHistoryDeliveryInDatabase(db, owner);
+            }),
+          );
+          expect(reader.frames).toEqual([
+            { type: "event", event: "cron.inventory.changed", seq: expect.any(Number) },
+          ]);
+        },
+        { broadcast },
+      );
+    });
   });
 
   it("does not invalidate inventories or bindings for unchanged runs and state-only persistence", async () => {

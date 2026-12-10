@@ -1,6 +1,5 @@
 // Delivery queue recovery drains pending outbound sends with backoff, crash
 // replay protection, unknown-send reconciliation, and failed-entry pruning.
-import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import type {
   ChannelMessageSendCommitContext,
   ChannelMessageUnknownSendReconciliationResult,
@@ -51,7 +50,7 @@ import {
 } from "./delivery-commit-hooks.js";
 import {
   completeDurableDelivery,
-  hasCompleteDeliveryBatchEvidence,
+  hasConfirmedDeliveryEvidence,
   markDurableDeliveryQueued,
   settleDurableDelivery,
 } from "./delivery-completion.js";
@@ -578,16 +577,18 @@ async function drainQueuedEntry(
         const acceptedEntries = acceptedPreparedOutboundEntries(entry.preparedBatch);
         const acceptedEntry = acceptedEntries.length === 1 ? acceptedEntries[0] : undefined;
         await owner.ack(
-          entry.cronRunReceiptId &&
+          entry.cronRunReceipt &&
             acceptedEntry &&
-            resolveReceiptSourceId(result) &&
-            hasCompleteDeliveryBatchEvidence({
-              ...batch,
-              payloadOutcomes: [
-                ...preparedOutboundSuppressionOutcomes(entry.preparedBatch),
-                { index: acceptedEntry.sourceIndex, status: "sent", results: [result] },
-              ],
-            })
+            hasConfirmedDeliveryEvidence(
+              {
+                ...batch,
+                payloadOutcomes: [
+                  ...preparedOutboundSuppressionOutcomes(entry.preparedBatch),
+                  { index: acceptedEntry.sourceIndex, status: "sent", results: [result] },
+                ],
+              },
+              entry,
+            )
             ? { confirmedDelivery: true }
             : undefined,
         );
@@ -869,13 +870,15 @@ async function drainQueuedEntry(
         await owner.ack(
           results.length === 0 && typeof entry.completionRetention === "object"
             ? { suppressCompletionReceipt: true }
-            : entry.cronRunReceiptId &&
-                results.length > 0 &&
-                hasCompleteDeliveryBatchEvidence({
-                  results,
-                  payloadCount: entry.preparedBatch.sourcePayloadCount,
-                  payloadOutcomes,
-                })
+            : entry.cronRunReceipt &&
+                hasConfirmedDeliveryEvidence(
+                  {
+                    results,
+                    payloadCount: entry.preparedBatch.sourcePayloadCount,
+                    payloadOutcomes,
+                  },
+                  entry,
+                )
               ? { confirmedDelivery: true }
               : undefined,
         );

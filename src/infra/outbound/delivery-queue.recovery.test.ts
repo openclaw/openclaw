@@ -3,6 +3,7 @@ import path from "node:path";
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import {
   getConversationDeliveryOperation,
   markConversationDeliveryRejected,
@@ -738,6 +739,10 @@ describe("delivery-queue recovery", () => {
     expect(readOutboundQueueStatus(tmpDir(), id)).toBeUndefined();
   });
   it.each([
+    { kind: "aggregate", confirmed: true },
+    { kind: "partial-id", confirmed: false },
+    { kind: "physical-not-sent", confirmed: false },
+    { kind: "contradictory-recipient", confirmed: false },
     { kind: "single", confirmed: true },
     { kind: "provider-no-send", confirmed: false },
     { kind: "policy-omission-first", confirmed: true },
@@ -748,7 +753,12 @@ describe("delivery-queue recovery", () => {
     vi.setSystemTime(new Date("2026-08-02T10:00:00.000Z"));
     try {
       const id = "cron-direct-delivery:v1:restart-before-producer-lease-expiry";
-      const cronRunReceiptId = "reconciled-run-receipt";
+      const cronRunReceipt = {
+        receiptId: "reconciled-run-receipt",
+        storeKey: "reconciled-store",
+        jobId: "reconciled-job",
+        startedAtMs: Date.now(),
+      };
       const preparedBatch = createUnmodifiedPreparedOutboundBatch(
         kind === "multiple-accepted"
           ? [{ text: "accepted" }, { text: "second" }]
@@ -772,7 +782,7 @@ describe("delivery-queue recovery", () => {
       const originalClaimId = await enqueueClaimed(id, {
         completionRetention: COMPLETION_RETENTION,
         requiresProducerClaim: true,
-        cronRunReceiptId,
+        cronRunReceipt,
         preparedBatch,
       });
       await markDeliveryPlatformOutcomeUnknown(id, tmpDir(), originalClaimId);
@@ -780,10 +790,36 @@ describe("delivery-queue recovery", () => {
       if (leaseExpiry === undefined) {
         throw new Error("test invariant: the stable producer claim must have an expiry");
       }
+      const reconciliation = reconciledSent("reconciled-after-expiry", leaseExpiry);
+      const aggregate = [
+        "aggregate",
+        "partial-id",
+        "physical-not-sent",
+        "contradictory-recipient",
+      ].includes(kind);
       const reconcileUnknownSend = reconcileAs(
         kind === "identityless"
           ? { status: "sent", receipt: { platformMessageIds: [], parts: [], sentAt: leaseExpiry } }
-          : reconciledSent("reconciled-after-expiry", leaseExpiry),
+          : {
+              ...reconciliation,
+              messageId: aggregate ? "first" : reconciliation.messageId,
+              receipt: aggregate
+                ? createMessageReceiptFromOutboundResults({
+                    sentAt: leaseExpiry,
+                    results: [
+                      { channel: "demo-channel-a", messageId: "first" },
+                      {
+                        channel: "demo-channel-a",
+                        messageId: kind === "partial-id" ? "" : "second",
+                        ...(kind === "physical-not-sent" ? { outcome: "not_sent" as const } : {}),
+                        ...(kind === "contradictory-recipient"
+                          ? { target: { kind: "room" as const, id: "another-room" } }
+                          : {}),
+                      },
+                    ],
+                  })
+                : reconciliation.receipt,
+            },
       );
       deliver = vi.fn();
       const firstRun = await recover({ deliver });
@@ -799,8 +835,8 @@ describe("delivery-queue recovery", () => {
       expect(reconcileUnknownSend).toHaveBeenCalledOnce();
       expect(deliver).not.toHaveBeenCalled();
       expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
-      expect(readQueuedEntry(tmpDir(), id).cronRunReceiptId).toBe(
-        confirmed ? cronRunReceiptId : undefined,
+      expect(readQueuedEntry(tmpDir(), id).cronRunReceipt).toEqual(
+        confirmed ? cronRunReceipt : undefined,
       );
       expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
     } finally {

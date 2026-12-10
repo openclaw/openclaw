@@ -976,6 +976,9 @@ describe("dispatchCronDelivery", () => {
   it.each(["live", "stale"] as const)(
     "settles a competing cron delivery whose pending owner is %s",
     async (owner) => {
+      const params = withRunReceipt(
+        makeBaseParams({ synthesizedText: "Cross-process cron update." }),
+      );
       send.mockRejectedValueOnce(new Error("Stable delivery intent is already queued"));
       const status = vi
         .mocked(deliveryQueueSqlite.inspectDeliveryQueueReceipt)
@@ -994,12 +997,10 @@ describe("dispatchCronDelivery", () => {
         status.mockResolvedValueOnce({
           status: "completed",
           pendingEntry: null,
-          cronRunReceiptId: "test-cron-run-receipt",
+          cronRunReceipt: params.deliveryAttemptFence?.standingGrantAuthority?.handle,
         });
       }
-      const state = await dispatchCronDelivery(
-        withRunReceipt(makeBaseParams({ synthesizedText: "Cross-process cron update." })),
-      );
+      const state = await dispatchCronDelivery(params);
       expect(state.delivered).toBe(owner !== "stale");
       expect(state.deliveryAttempted).toBe(true);
       expect(deliverOutboundPayloads).toHaveBeenCalledOnce();
@@ -1041,13 +1042,6 @@ describe("dispatchCronDelivery", () => {
   );
 
   it("keeps regenerated signed media URLs on the same durable cron intent", async () => {
-    vi.mocked(deliveryQueueSqlite.inspectDeliveryQueueReceipt)
-      .mockResolvedValueOnce({ status: undefined, pendingEntry: null })
-      .mockResolvedValueOnce({
-        status: "completed",
-        pendingEntry: null,
-        cronRunReceiptId: "test-cron-run-receipt",
-      });
     const params = structuredParams(
       [
         {
@@ -1059,6 +1053,13 @@ describe("dispatchCronDelivery", () => {
     );
     params.runStartedAt = 1_000;
     withRunReceipt(params);
+    vi.mocked(deliveryQueueSqlite.inspectDeliveryQueueReceipt)
+      .mockResolvedValueOnce({ status: undefined, pendingEntry: null })
+      .mockResolvedValueOnce({
+        status: "completed",
+        pendingEntry: null,
+        cronRunReceipt: params.deliveryAttemptFence?.standingGrantAuthority?.handle,
+      });
     expect((await dispatchCronDelivery(params)).delivered).toBe(true);
     params.deliveryPayloads = [
       { text: "Signed media report.", mediaUrl: "https://example.com/report.png?signature=second" },

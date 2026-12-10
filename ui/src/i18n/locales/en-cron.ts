@@ -184,6 +184,7 @@ const enCron = {
       deliveryNotDelivered: "Not delivered",
       deliveryUnknown: "Unknown",
       deliveryUnconfirmed: "Delivery unconfirmed",
+      deliveryUnconfirmedHint: "Check the destination before sending again.",
       deliveryNotRequested: "No delivery requested",
     },
     form: {
