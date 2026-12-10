@@ -46,6 +46,11 @@ it("preserves thinking and vision for live-only upstream models", () => {
     input: ["text", "image"],
   });
   expect(resolveModel("anthropic/claude-sonnet-4-6").input).toEqual(["text", "image"]);
+  expect(resolveModel("openai/gpt-6.2-sol")).toMatchObject({
+    reasoning: true,
+    input: ["text", "image"],
+  });
+  expect(resolveModel("anthropic/claude-fable-5").input).toEqual(["text", "image"]);
 });
 
 it("filters non-language models and preserves vision and legacy rows", async () => {
