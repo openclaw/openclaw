@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { expect, it } from "vitest";
 import { WebSocket } from "ws";
+import { CRABBOX_MIN_VERSION } from "../../../../extensions/crabbox/src/crabbox-managed-binary.js";
 import {
   ResponseFrameSchema,
   type ResponseFrame,
@@ -83,7 +84,7 @@ it(
             commands.push(args);
             let result = { code: 0, stdout: "", stderr: "" };
             if (args[0] === "--version") {
-              result.stdout = "crabbox 0.83.2";
+              result.stdout = `crabbox ${CRABBOX_MIN_VERSION}`;
             } else if (args[0] === "providers") {
               result.stdout = "[]";
             } else if (args[0] === "config") {
