@@ -135,7 +135,6 @@ const DISCORD_DIRECT_SEND_REFUSALS: Record<number, string> = {
     "Discord has no user with this ID. Link the numeric Discord user ID.",
 };
 
-/** Discord refuses a DM when the user's privacy settings or a block stop it, or no server is shared. */
 export function describeDiscordDirectSendFailure(params: { error: unknown }): string | undefined {
   for (const candidate of collectErrorGraphCandidates(params.error, (current) => [
     current.cause,

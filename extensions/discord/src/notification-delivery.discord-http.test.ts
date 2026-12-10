@@ -12,9 +12,6 @@ import { createDiscordLoopbackRest } from "./send.test-harness.js";
 
 let discordPlugin: typeof import("./channel.js").discordPlugin;
 
-// The payload OpenClaw builds for a chat app notification: a linked title, the body, and
-// authored fallback text. Session titles are untrusted text, and the link must survive
-// query strings.
 const title = "Fix *bold* _x_ `code` [a](b) <@1> | end";
 const body = "Agent finished. Shipped it.";
 const url = "https://claw.example/chat/a(1)?x=1&y=<2>";
@@ -151,7 +148,6 @@ describe("notification delivery through the Discord adapter", () => {
         to: "user:123",
       });
     }
-    // A DM reply's origin and the DM target are the same conversation.
     expect(messaging.normalizeTarget!("user:123")).toBe(messaging.normalizeTarget!("discord:123"));
     expect(messaging.normalizeTarget!("channel:123")).not.toBe(
       messaging.normalizeTarget!("user:123"),
