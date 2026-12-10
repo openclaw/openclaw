@@ -1,7 +1,4 @@
-import {
-  parseWindowsNativeArguments,
-  tokenizeWindowsNativeArguments,
-} from "../process/windows-command-line.js";
+import { parseWindowsNativeArguments } from "../process/windows-command-line.js";
 import { assertNoCmdLineBreak } from "./cmd-set.js";
 
 export function quoteCmdScriptArg(
@@ -24,7 +21,10 @@ export function parseCmdScriptCommandLine(value: string): string[] {
   );
 }
 
-export function stripTrailingCmdRedirections(commandLine: string): string | null {
+export function stripTrailingCmdRedirections(
+  commandLine: string,
+  observeArgs?: (spans: readonly { start: number; end: number }[]) => void,
+): string | null {
   const tokens: { start: number; end: number; redirect?: string }[] = [];
   // Validate the entire command before removing anything. A compound command or
   // uncertain cmd/argv quote boundary must never become exact process-ownership proof.
@@ -96,6 +96,7 @@ export function stripTrailingCmdRedirections(commandLine: string): string | null
   const firstRedirect = tokens.findIndex((token) => token.redirect !== undefined);
   const firstToken = tokens[firstRedirect];
   if (!firstToken) {
+    observeArgs?.(tokens);
     return commandLine;
   }
   for (let index = firstRedirect; index < tokens.length; index++) {
@@ -121,17 +122,6 @@ export function stripTrailingCmdRedirections(commandLine: string): string | null
     }
   }
   // Redirection alone has no executable for the service reader to inspect.
+  observeArgs?.(tokens.slice(0, firstRedirect));
   return commandLine.slice(0, firstToken.start);
-}
-
-export function replaceCmdScriptArgument(
-  value: string,
-  index: number,
-  replacement: string,
-): string {
-  const token = tokenizeWindowsNativeArguments(value)[index];
-  if (!token) {
-    throw new Error("Scheduled Task entrypoint could not be located.");
-  }
-  return value.slice(0, token.start) + quoteCmdScriptArg(replacement) + value.slice(token.end);
 }

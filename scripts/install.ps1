@@ -2407,8 +2407,7 @@ function Refresh-GatewayServiceIfLoaded {
 }
 
 function Test-PreviousGitWrapper {
-    param([string]$Path = (Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd"))
-    $wrapper = $Path
+    $wrapper = Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd"
     if (-not (Test-Path -LiteralPath $wrapper -PathType Leaf)) { return $false }
     # `openclaw update` points a Git install's wrapper at the release launcher (padded so a running cmd.exe exits cleanly).
     return ([System.IO.File]::ReadAllText($wrapper) -match '^(@echo off\r?\nnode|@goto run\r?\n@rem x*\r?\n@exit /b %errorlevel%\r?\n:run\r?\n@node) ".+([\\/]dist[\\/]+entry\.js|[\\/]git-install[\\/]openclaw-launcher\.mjs)" %\*\r?\n?$')
@@ -2552,24 +2551,17 @@ function Main {
     }
 
     $finalGitDir = $null
-    $hadNpmOwner = $false
     $previousNpmRoot = $null
 
     # Step 2: OpenClaw
     if ($InstallMethod -eq "git") {
         try {
             $previousCommand = Get-OpenClawCommandPath
-            if ($previousCommand -and -not (Test-PreviousGitWrapper -Path $previousCommand)) {
-                $npmCommand = Get-NpmCommandPath
-                $rootOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -WorkingDirectory (Get-WindowsCommandSafeDirectory) -Arguments @("root", "-g") 2>$null)
-                if ($LASTEXITCODE -ne 0 -or $rootOutput.Count -eq 0 -or [string]::IsNullOrWhiteSpace($rootOutput[-1])) {
-                    throw "Could not resolve the previous npm owner."
+            if ($previousCommand -like "*.cmd" -and (Test-Path -LiteralPath $previousCommand -PathType Leaf)) {
+                $packageRoot = Join-Path (Split-Path -Parent $previousCommand) "node_modules/openclaw"
+                if (Test-NpmOpenClawCmdShim -Path $previousCommand -ExpectedLauncher (Join-Path $packageRoot "openclaw.mjs")) {
+                    $previousNpmRoot = Resolve-PhysicalDirectoryPath -Path $packageRoot
                 }
-                $previousNpmRoot = Resolve-PhysicalDirectoryPath -Path (Join-Path $rootOutput[-1].ToString().Trim() "openclaw")
-                if (-not (Test-NpmOpenClawCmdShim -Path $previousCommand -ExpectedLauncher (Join-Path $previousNpmRoot "openclaw.mjs"))) {
-                    throw "The previous CLI is not the npm-owned launcher."
-                }
-                $hadNpmOwner = $true
             }
         } catch {
             Write-Host "[!] Could not verify an npm-to-Git switch; leaving any previous npm install untouched. $($_.Exception.Message)" -ForegroundColor Yellow
@@ -2580,7 +2572,7 @@ function Main {
             Fail-Install
             return
         }
-        if ($hadNpmOwner) {
+        if ($previousNpmRoot) {
             $gitBin = Join-Path $env:USERPROFILE ".local\bin"
             $env:Path = (@($gitBin) + @($env:Path -split ";" | Where-Object { $_ -ine $gitBin })) -join ";"
         }
@@ -2651,7 +2643,7 @@ function Main {
     }
 
     Refresh-GatewayServiceIfLoaded
-    if ($hadNpmOwner) {
+    if ($previousNpmRoot) {
         $retirementVerified = $false
         try {
             Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
@@ -2661,7 +2653,7 @@ function Main {
             if ($retirementVerified) {
                 Write-Host "[!] Could not completely retire the previous npm install; continuing. $($_.Exception.Message)" -ForegroundColor Yellow
             } else {
-                Write-Host "[!] Keeping the previous npm install so the saved Gateway command remains usable; continuing. $($_.Exception.Message)" -ForegroundColor Yellow
+                Write-Host "[!] Keeping the previous npm install so the saved Gateway command remains usable; continuing. Run 'openclaw gateway status --no-probe' to inspect it, then rerun this installer. Leave disabled tasks disabled. $($_.Exception.Message)" -ForegroundColor Yellow
             }
         }
     }

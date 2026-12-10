@@ -32,7 +32,6 @@ export async function reconcileGatewayServiceDefinition(params: {
   root: string | undefined;
   command: GatewayServiceCommandConfig | null;
   expectedCommand: GatewayServiceExpectedCommand;
-  installerEntrypointRebind?: true;
   install: (hooks: GatewayServiceDefinitionTransactionHooks) => Promise<void>;
   warn: (message: string) => void;
 }): Promise<GatewayServiceDefinitionBackupReceipt> {
@@ -74,7 +73,6 @@ export async function reconcileGatewayServiceDefinition(params: {
       inspect: async () => {
         const current = await resolveGatewayService().readCommand(params.env, {
           requireEffective: true,
-          ...(params.installerEntrypointRebind ? { requireLoaded: true } : {}),
         });
         assertCurrent();
         if (!isDeepStrictEqual(current, command)) {
@@ -123,8 +121,7 @@ export async function reconcileGatewayServiceDefinition(params: {
         const audit = await auditGatewayServiceConfig({
           env: params.env,
           command,
-          expectedCommand: params.installerEntrypointRebind ? undefined : params.expectedCommand,
-          ...(params.installerEntrypointRebind ? { installerEntrypointRebind: true } : {}),
+          expectedCommand: params.expectedCommand,
         });
         assertCurrent();
         preservePolicy = [];
@@ -157,15 +154,14 @@ export async function reconcileGatewayServiceDefinition(params: {
         const preserveExecDelegation =
           isUpdateOwnedGatewayServiceCommand() ||
           isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
-        keys = params.installerEntrypointRebind
-          ? []
-          : (audit.definitionDrift
-              ?.filter(
-                (fact) =>
-                  fact.kind === "outdated" &&
-                  !(preserveExecDelegation && fact.key.startsWith("Service.Delegate")),
-              )
-              .map((fact) => fact.key) ?? []);
+        keys =
+          audit.definitionDrift
+            ?.filter(
+              (fact) =>
+                fact.kind === "outdated" &&
+                !(preserveExecDelegation && fact.key.startsWith("Service.Delegate")),
+            )
+            .map((fact) => fact.key) ?? [];
       },
     }).catch((error: unknown) => {
       if (hasCommandProcessCleanupError(error)) {

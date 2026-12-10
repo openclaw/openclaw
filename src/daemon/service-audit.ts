@@ -408,7 +408,6 @@ export async function auditGatewayServiceConfig(params: {
   env: Record<string, string | undefined>;
   command: GatewayServiceCommand;
   expectedCommand?: GatewayServiceExpectedCommand;
-  installerEntrypointRebind?: true;
   platform?: NodeJS.Platform;
   expectedGatewayToken?: string;
   expectedManagedServiceEnvKeys?: Iterable<string>;
@@ -521,8 +520,6 @@ export async function auditGatewayServiceConfig(params: {
         definitionDrift,
         params.timeoutMs,
         params.expectedCommand,
-        undefined,
-        params.installerEntrypointRebind,
       );
     }
   } catch {

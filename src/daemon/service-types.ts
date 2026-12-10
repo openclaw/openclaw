@@ -45,7 +45,6 @@ export type GatewayServiceInstallArgs = {
   runtimePinUpdate?: DaemonRuntimePinUpdate;
   /** Preserve the existing enable policy during an update-owned definition rebind. */
   preserveAutoStart?: boolean;
-  installerEntrypointRebind?: { previousProgramArguments: string[] };
   beforeMutation?: () => void | Promise<void>;
   /**
    * Runs only when a failed install's native recovery has stopped the replacement and is about to

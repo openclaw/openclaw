@@ -1,30 +1,58 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { copyTreeCloseOnExec } from "../../test/helpers/close-on-exec-copy.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { runInstallerDisabledGatewayRefresh } from "../cli/daemon-cli/install.js";
+import * as configGuard from "../cli/program/config-guard.js";
+import * as pluginInvocation from "../cli/run-main-plugin-cache.js";
+import * as cliScope from "../cli/runtime-cleanup-scope.js";
+import * as cliCleanup from "../cli/runtime-cleanup.js";
+import * as nodeSqlite from "../infra/node-sqlite.js";
+import * as openclawRoot from "../infra/openclaw-root.js";
 import { createNpmTarget, writePackageRoot } from "../infra/package-update-steps.test-support.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { swapStagedPackageInstall } from "../infra/package-update-swap.js";
 import { listenServer } from "../infra/ports.test-support.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
+import * as windowsEncoding from "../infra/windows-encoding.js";
+import { getWindowsCmdExePath } from "../infra/windows-install-roots.js";
 import { decodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
+import * as processExec from "../process/exec.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { captureFullEnv } from "../test-utils/env.js";
+import { quoteCmdScriptArg } from "./cmd-argv.js";
+import { renderCmdSetAssignment } from "./cmd-set.js";
 import { installDurableServiceCli } from "./durable-service-entrypoint.js";
+import {
+  commitDaemonRuntimePin,
+  readDaemonRuntimePin,
+  withDaemonRuntimePinMigration,
+} from "./runtime-pin-state.js";
 import { installScheduledTask, stageScheduledTask } from "./schtasks-install.js";
+import * as taskLayout from "./schtasks-layout.js";
 import {
   buildTaskScript,
   encodeWindowsLauncherScript,
   readScheduledTaskCommand,
   resolveTaskScriptPath,
 } from "./schtasks-layout.js";
+import * as taskProcess from "./schtasks-process.js";
+import { setScheduledTaskXmlEnabled } from "./schtasks-xml-enabled.js";
+import { buildScheduledTaskXml } from "./schtasks-xml.js";
 import type { GatewayServiceDefinitionTransactionHooks } from "./service-stage.js";
 import {
   assertGatewayServiceUpdateCurrent,
   withGatewayServiceUpdateAuthority,
 } from "./service-update-authority.js";
+import { mockSystemAccountHome } from "./service.test-helpers.js";
 
 const native = vi.hoisted(() => ({
+  useHostLauncherPaths: false,
   durableUpdate: vi.fn(),
   exec: vi.fn<typeof import("./schtasks-exec.js").execSchtasks>(),
   run: vi.fn<typeof import("./schtasks-control.js").runScheduledTaskOrThrow>(),
@@ -66,6 +94,7 @@ vi.mock("./service-operation-lock.js", () => ({
 vi.mock("./schtasks-state-probe.js", () => ({
   probeScheduledTaskState: native.probe,
   probeScheduledTaskExists: (name: string) => native.probe(name).status === "found",
+  probeScheduledTaskUpdateAccess: () => ({ status: "allowed" }),
 }));
 vi.mock("./schtasks-runtime.js", async (original) => ({
   ...(await original<typeof import("./schtasks-runtime.js")>()),
@@ -73,6 +102,17 @@ vi.mock("./schtasks-runtime.js", async (original) => ({
   resolveFallbackRuntime: native.runtime,
   waitForScheduledTaskRunningEvidence: native.running,
 }));
+vi.mock("./schtasks-layout.js", async (original) => {
+  const actual = await original<typeof import("./schtasks-layout.js")>();
+  const readCommand: typeof actual.readScheduledTaskCommand = (env, options) =>
+    actual.readScheduledTaskCommand(
+      env,
+      native.useHostLauncherPaths
+        ? { ...options, requireLoaded: false, requireEffective: true }
+        : options,
+    );
+  return { ...actual, readScheduledTaskCommand: readCommand };
+});
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const originalXml =
@@ -469,6 +509,178 @@ it("repairs a stopped Node launcher while preserving auto-start policy", async (
   expect(native.run).not.toHaveBeenCalled();
   expect(native.stop).not.toHaveBeenCalled();
   expect(native.exec).not.toHaveBeenCalled();
+});
+
+it("rebinds only the saved npm CLI entry before allowing npm retirement", async () => {
+  const { args, registration, scriptPath, launcherPath } = await fixture();
+  const host = process.platform;
+  const restore = captureFullEnv();
+  const { argv: callerArgv, exitCode } = process;
+  const root = args.env.USERPROFILE;
+  const npm = path.join(root, "npm");
+  const checkout = path.join(root, "Git checkout");
+  const previous = path.join(npm, "dist", "entry.js");
+  const replacement = path.join(checkout, "dist", "entry.js");
+  for (const entry of [previous, replacement]) {
+    const dist = path.dirname(entry);
+    await fs.mkdir(dist, { recursive: true });
+    await fs.writeFile(path.join(dist, "..", "package.json"), '{"name":"openclaw"}');
+    await fs.writeFile(entry, "");
+  }
+  const runtimePath = path.join(root, path.basename(process.execPath));
+  copyTreeCloseOnExec(process.execPath, runtimePath);
+  const shellState = path.join(root, ".openclaw-cutover");
+  const state = path.join(root, "saved state");
+  await fs.mkdir(shellState);
+  await fs.symlink(shellState, state, "junction");
+  const config = path.join(state, "openclaw.json");
+  const task = "OpenClaw Gateway (cutover)";
+  const environment = {
+    OPENCLAW_PROFILE: "cutover",
+    OPENCLAW_STATE_DIR: state,
+    OPENCLAW_CONFIG_PATH: config,
+    OPENCLAW_WINDOWS_TASK_NAME: "\\" + task,
+    OPENCLAW_TASK_SCRIPT: scriptPath,
+    OPENCLAW_SERVICE_KIND: "gateway",
+    OPENCLAW_SERVICE_MARKER: "openclaw",
+    OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway",
+    OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
+    PATH: path.dirname(process.execPath),
+    EMPTY_VALUE: "",
+  };
+  const argv = [runtimePath, "--max-old-space-size=2048", previous, "gateway", "--port", "19437"];
+  const content = buildTaskScript({ programArguments: argv, workingDirectory: root, environment })
+    .replace(
+      "@echo off\r\n",
+      [
+        "@echo off",
+        renderCmdSetAssignment("PATH", environment.PATH),
+        'set "EMPTY_VALUE="',
+        "",
+      ].join("\r\n"),
+    )
+    .replace(/< NUL\r\n$/u, '< "NUL"\r\n');
+  await Promise.all([
+    fs.writeFile(scriptPath, encodeWindowsLauncherScript({ format: "cmd", content })),
+    fs.writeFile(config, '{"gateway":{"mode":"local"}}'),
+    fs.writeFile(path.join(root, ".env"), "CUTOVER_BOOTSTRAP_SCOPE=saved\n"),
+  ]);
+  const xml = setScheduledTaskXmlEnabled(
+    buildScheduledTaskXml({
+      taskDescription: task,
+      taskUser: "operator",
+      launchPath: scriptPath,
+    }),
+    false,
+  );
+  registration.xml = xml;
+  const env = {
+    ...args.env,
+    ...environment,
+    OPENCLAW_HOME: root,
+    HOME: root,
+    USERNAME: "operator",
+    USERDOMAIN: "",
+  };
+  const shell = {
+    ...env,
+    OPENCLAW_STATE_DIR: shellState,
+    OPENCLAW_CONFIG_PATH: path.join(shellState, "openclaw.json"),
+  };
+  await withDaemonRuntimePinMigration(shell, () => undefined);
+  await withDaemonRuntimePinMigration(env, () => undefined);
+  native.probe.mockReturnValue({
+    status: "found",
+    taskPath: "\\" + task,
+    state: 1,
+    enabled: false,
+    actions: [
+      {
+        type: 0,
+        path: host === "win32" ? getWindowsCmdExePath() : process.execPath,
+        arguments: '/d /s /c ""' + scriptPath + '""',
+        workingDirectory: root,
+      },
+    ],
+  });
+  vi.spyOn(taskProcess, "readBoundedScheduledTaskProcess").mockImplementation(
+    async (_env, _deadline, command) => (command ? { port: 19437, pid: null, command } : null),
+  );
+  if (host !== "win32") {
+    const run = processExec.runExec;
+    vi.spyOn(processExec, "runExec").mockImplementation(
+      (command, runtimeArgs, options = 10_000) => {
+        if (path.basename(runtimeArgs[0] ?? "") !== "daemon-runtime-probe.mjs") {
+          return run(command, runtimeArgs, options);
+        }
+        const opts = typeof options === "number" ? { timeoutMs: options } : options;
+        return promisify(execFile)(command, runtimeArgs, {
+          encoding: "utf8",
+          cwd: opts.cwd,
+          env: { ...(opts.baseEnv ?? process.env), ...opts.env },
+          timeout: opts.timeoutMs,
+        });
+      },
+    );
+  }
+  vi.spyOn(windowsEncoding, "resolveWindowsOemCodePage").mockReturnValue(437);
+  const resolveRoot = openclawRoot.resolveOpenClawPackageRoot;
+  vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockImplementation((params) =>
+    params?.moduleUrl?.includes("/cli/daemon-cli/")
+      ? Promise.resolve(checkout)
+      : resolveRoot(params),
+  );
+  vi.spyOn(cliCleanup, "closeCliResources").mockResolvedValue(undefined);
+  vi.spyOn(cliScope, "withCliCommandCleanup").mockImplementation(async (_gateway, run) => run());
+  vi.spyOn(pluginInvocation, "withCliPluginInvocation").mockImplementation(async (_enabled, run) =>
+    run(),
+  );
+  const existingUri = nodeSqlite.resolveExistingSqliteFileUri;
+  vi.spyOn(nodeSqlite, "resolveExistingSqliteFileUri").mockImplementation((file) =>
+    existingUri(file, host),
+  );
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  mockSystemAccountHome();
+  try {
+    native.useHostLauncherPaths = host !== "win32";
+    process.argv = [process.execPath, replacement, "gateway", "install", "--force"];
+    process.exitCode = 0;
+    const scope = { kind: "gateway" as const, env };
+    const pin = { runtime: "node" as const, path: runtimePath };
+    const before = await taskLayout.readScheduledTaskCommand(env, { requireLoaded: true });
+    commitDaemonRuntimePin(scope, { expected: readDaemonRuntimePin(scope, before), pin }, before);
+    Object.assign(process.env, shell);
+    delete process.env.OPENCLAW_WINDOWS_TASK_NAME;
+    let bootstrap: unknown;
+    vi.spyOn(configGuard, "ensureConfigReady").mockImplementation(async () => {
+      bootstrap = [
+        process.env.OPENCLAW_STATE_DIR,
+        process.env.OPENCLAW_CONFIG_PATH,
+        process.env.OPENCLAW_WINDOWS_TASK_NAME,
+        process.env.CUTOVER_BOOTSTRAP_SCOPE,
+      ];
+    });
+    const mayRetire = await runInstallerDisabledGatewayRefresh(npm);
+    expect
+      .soft(bootstrap)
+      .toEqual([state, config, environment.OPENCLAW_WINDOWS_TASK_NAME, "saved"]);
+    const rebound = content.replace(quoteCmdScriptArg(previous), quoteCmdScriptArg(replacement));
+    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(rebound);
+    const after = await taskLayout.readScheduledTaskCommand(env, { requireLoaded: true });
+    expect(readDaemonRuntimePin(scope, after).pin).toEqual(pin);
+    expect(await fs.readFile(launcherPath, "utf8")).toBe("original hidden launcher");
+    expect(registration.xml).toBe(xml);
+    expect(native.run).not.toHaveBeenCalled();
+    expect(native.stop).not.toHaveBeenCalled();
+    expect(native.exec.mock.calls.every(([command]) => command[0] === "/Query")).toBe(true);
+    expect(mayRetire).toBe(true);
+  } finally {
+    native.useHostLauncherPaths = false;
+    await closeStateDatabaseForTest();
+    process.argv = callerArgv;
+    process.exitCode = exitCode;
+    restore.restore();
+  }
 });
 
 it("leaves both original launchers intact when staging cannot capture the hidden launcher", async () => {

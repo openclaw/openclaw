@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js";
 import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
@@ -28,6 +27,7 @@ import {
 import { restartScheduledTask, startScheduledTask, stopScheduledTask } from "./schtasks-control.js";
 import {
   installScheduledTask,
+  stageDisabledScheduledTaskEntrypoint,
   stageScheduledTask,
   uninstallScheduledTask,
 } from "./schtasks-install.js";
@@ -54,7 +54,6 @@ import type {
   GatewayServiceStartResult,
   GatewayServiceState,
 } from "./service-types.js";
-import { resolveManagedGatewayServiceCommand } from "./service-types.js";
 import {
   getGatewayServiceUpdateNativeCommand,
   withGatewayServiceUpdateAuthority,
@@ -368,6 +367,13 @@ export const stageGatewayBunLaunchAgent = guardGatewayServiceMutation(
   stageLaunchAgentBunRuntime,
 );
 
+export const stageWindowsInstallerGatewayEntrypoint = guardGatewayServiceMutation(
+  "gateway",
+  "rewrite the gateway service",
+  true,
+  stageDisabledScheduledTaskEntrypoint,
+);
+
 function withGatewayServiceMutationGuards(
   service: GatewayService,
   kind: ServiceKind,
@@ -394,7 +400,6 @@ function withGatewayServiceMutationGuards(
         }
         assertDaemonRuntimePinCurrent(scope, update.expected);
         const checkDefinition = Boolean(
-          args.installerEntrypointRebind ||
           update.pin ||
           update.expected.stored ||
           update.requireDefinitionMatch ||
@@ -423,23 +428,7 @@ function withGatewayServiceMutationGuards(
         }
         await mutate(args);
         if (checkDefinition) {
-          const command = await service.readCommand(
-            args.env,
-            args.installerEntrypointRebind
-              ? { requireEffective: true, requireLoaded: true }
-              : undefined,
-          );
-          const saved = resolveManagedGatewayServiceCommand(command);
-          if (
-            args.installerEntrypointRebind &&
-            (!saved ||
-              !isDeepStrictEqual(
-                [saved.programArguments, saved.workingDirectory, saved.environment],
-                [args.programArguments, args.workingDirectory, args.environment],
-              ))
-          ) {
-            throw new Error("Installer refresh changed the saved Gateway command or environment.");
-          }
+          const command = await service.readCommand(args.env);
           args.assertCurrent?.();
           assertDaemonRuntimePinDefinition(
             { programArguments: args.programArguments, workingDirectory: args.workingDirectory },

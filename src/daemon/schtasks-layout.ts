@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
@@ -16,7 +15,6 @@ import { splitArgsPreservingQuotes } from "./arg-split.js";
 import {
   parseCmdScriptCommandLine,
   quoteCmdScriptArg,
-  replaceCmdScriptArgument,
   stripTrailingCmdRedirections,
 } from "./cmd-argv.js";
 import { assertNoCmdLineBreak, parseCmdSetAssignment, renderCmdSetAssignment } from "./cmd-set.js";
@@ -34,7 +32,6 @@ import {
 } from "./schtasks-state-probe.js";
 import { resolveWindowsServiceCommandProfile } from "./service-env-merge.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
-import { resolveServiceEntrypointIndex } from "./service-layout.js";
 import type {
   GatewayServiceCommandConfig,
   GatewayServiceCommandSnapshot,
@@ -114,6 +111,15 @@ export function shouldUseHiddenWindowsTaskLauncher(env: GatewayServiceEnv): bool
 }
 
 type LauncherContentObserver = (content: string, sourcePath: string) => void;
+type TaskCommandEditor = (index: number, replacement: string) => string;
+type WindowsTaskReadOptions = GatewayServiceReadOptions & {
+  onLauncherContent?: LauncherContentObserver;
+  onScriptCommand?: (edit: TaskCommandEditor, externalRedirection: boolean) => void;
+  /** Inventory reads a Task's profile without admitting it as the caller's selected service. */
+  profileScope?: "registered";
+  /** Shared monotonic deadline for aggregate Windows inventory. */
+  deadline?: number;
+};
 
 export function resolveTaskLauncherScriptPath(env: GatewayServiceEnv, scriptPath: string): string {
   if (!shouldUseHiddenWindowsTaskLauncher(env)) {
@@ -225,13 +231,7 @@ async function readTaskLaunchers(
 
 export async function readScheduledTaskCommand(
   env: GatewayServiceEnv,
-  options?: GatewayServiceReadOptions & {
-    onLauncherContent?: LauncherContentObserver;
-    /** Inventory reads a Task's profile without admitting it as the caller's selected service. */
-    profileScope?: "registered";
-    /** Shared monotonic deadline for aggregate Windows inventory. */
-    deadline?: number;
-  },
+  options?: WindowsTaskReadOptions,
 ): Promise<GatewayServiceCommandConfig | null> {
   try {
     const command = await readWindowsTaskCommand({ kind: "scheduled-task", env }, options);
@@ -264,11 +264,7 @@ async function readWindowsTaskCommand(
   target:
     | { kind: "scheduled-task"; env: GatewayServiceEnv }
     | { kind: "startup-entry"; path: string },
-  options?: GatewayServiceReadOptions & {
-    onLauncherContent?: LauncherContentObserver;
-    profileScope?: "registered";
-    deadline?: number;
-  },
+  options?: WindowsTaskReadOptions,
 ): Promise<GatewayServiceCommandConfig | null> {
   const env = target.kind === "scheduled-task" ? target.env : {};
   const startupEntryPath = target.kind === "startup-entry" ? target.path : undefined;
@@ -432,6 +428,9 @@ async function readWindowsTaskCommand(
     options?.onLauncherContent?.(content, scriptPath);
     let workingDirectory = "";
     let commandLine = "";
+    let commandSource:
+      | { rawLine: string; line: string; spans: readonly { start: number; end: number }[] }
+      | undefined;
     const environment: Record<string, string> = {};
     for (const [lineIndex, rawLine] of content.split(/\r?\n/).entries()) {
       const line = rawLine.trim();
@@ -465,7 +464,13 @@ async function readWindowsTaskCommand(
         continue;
       }
       // Redirection targets are shell syntax, not executable argv or cwd.
-      const parsedCommand = lower.startsWith("cd /d ") ? line : stripTrailingCmdRedirections(line);
+      let spans: readonly { start: number; end: number }[] = [];
+      const parsedCommand = lower.startsWith("cd /d ")
+        ? line
+        : stripTrailingCmdRedirections(
+            line,
+            options?.onScriptCommand ? (args) => (spans = args) : undefined,
+          );
       if (parsedCommand === null && requireEffective) {
         throw launcherParseError(lineIndex + 1, "ambiguous command");
       }
@@ -486,11 +491,15 @@ async function readWindowsTaskCommand(
         continue;
       }
       commandLine = effectiveLine;
+      if (options?.onScriptCommand) {
+        commandSource = { rawLine, line, spans };
+      }
     }
     if (!commandLine) {
       throw new Error("Missing Scheduled Task command");
     }
-    const programArguments = parseCmdScriptCommandLine(commandLine).filter(
+    const rawArgs = parseCmdScriptCommandLine(commandLine);
+    const programArguments = rawArgs.filter(
       (argument) => argument !== WINDOWS_TASK_SUPERVISOR_FLAG,
     );
     if (requireEffective && programArguments.length === 0) {
@@ -526,6 +535,26 @@ async function readWindowsTaskCommand(
     };
     if (requireEffective && programArguments[0]) {
       options?.onEffectiveExecutable?.(programArguments[0]);
+    }
+    if (commandSource && options?.onScriptCommand) {
+      const { rawLine, line, spans } = commandSource;
+      options.onScriptCommand(
+        (index, replacement) => {
+          const span = spans.filter((_, i) => rawArgs[i] !== WINDOWS_TASK_SUPERVISOR_FLAG)[index];
+          if (!span || spans.length !== rawArgs.length) {
+            throw new Error("The saved Scheduled Task entrypoint could not be located.");
+          }
+          const offset = rawLine.length - rawLine.trimStart().length;
+          const updated =
+            rawLine.slice(0, offset + span.start) +
+            quoteCmdScriptArg(replacement) +
+            rawLine.slice(offset + span.end);
+          return content.replace(/[^\r\n]+/gu, (candidate) =>
+            candidate === rawLine ? updated : candidate,
+          );
+        },
+        commandLine !== line && !/^<\s*(?:NUL|"NUL")\s*$/iu.test(line.slice(commandLine.length)),
+      );
     }
     return {
       ...managedDefinition,
@@ -596,48 +625,6 @@ function createLauncherScriptLines(
     lines.push(`${hidden ? "'" : "rem"} ${trimmedDescription}`);
   }
   return lines;
-}
-
-export function rebindTaskScriptEntrypoint(
-  content: string,
-  previousArguments: string[],
-  programArguments: string[],
-): string {
-  const entry = resolveServiceEntrypointIndex(previousArguments);
-  const expected = [...previousArguments];
-  const replacement = entry === undefined ? undefined : programArguments[entry];
-  if (entry === undefined || !replacement) {
-    throw new Error("Scheduled Task entrypoint could not be inspected.");
-  }
-  expected[entry] = replacement;
-  if (!isDeepStrictEqual(expected, programArguments)) {
-    throw new Error("Installer refresh may only replace the saved CLI entrypoint.");
-  }
-  let replacements = 0;
-  const result = content.replace(/[^\r\n]+/g, (line) => {
-    const command = stripTrailingCmdRedirections(line);
-    if (command === null) {
-      return line;
-    }
-    const args = parseCmdScriptCommandLine(command);
-    const managed = args.filter((argument) => argument !== WINDOWS_TASK_SUPERVISOR_FLAG);
-    if (!isDeepStrictEqual(managed, previousArguments)) {
-      return line;
-    }
-    let managedIndex = 0;
-    const rawEntry = args.findIndex((argument) => {
-      if (argument === WINDOWS_TASK_SUPERVISOR_FLAG) {
-        return false;
-      }
-      return managedIndex++ === entry;
-    });
-    replacements++;
-    return replaceCmdScriptArgument(line, rawEntry, replacement);
-  });
-  if (replacements !== 1) {
-    throw new Error("The saved Scheduled Task command changed before refresh.");
-  }
-  return result;
 }
 
 export function buildTaskScript({
