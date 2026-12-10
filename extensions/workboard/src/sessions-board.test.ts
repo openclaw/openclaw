@@ -835,6 +835,19 @@ it("shows failure reasons, keeps stale facts, and falls back for unread sessions
   expect(read.sessions[0]).toMatchObject(known);
   await board.read();
   expect(board.logger.warn).toHaveBeenCalledOnce();
+  const caller = {
+    ...authority(() => true),
+    canRead: (row: WorkboardSessionFacts) => row.key === known.key,
+  };
+  const visibleFailure = await board.read(undefined, caller);
+  expect(visibleFailure.sessions).toMatchObject([known]);
+  expect(visibleFailure.warning).toContain("Session facts are unavailable for 1 sessions");
+  const deniedFailure = await board.read(undefined, {
+    ...authority(() => true),
+    canRead: () => false,
+  });
+  expect(deniedFailure.sessions).toEqual([]);
+  expect(deniedFailure.warning).toBeUndefined();
   board.publish("recovered", [facts("known"), facts("new")], []);
   const recovered = await board.read();
   expect(recovered.warning).toBeUndefined();

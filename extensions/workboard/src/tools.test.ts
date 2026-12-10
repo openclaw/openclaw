@@ -393,6 +393,18 @@ describe("workboard tools", () => {
         expect(
           (await store.listSessionPlacements("sessions")).map((pin) => pin.sessionKey),
         ).toEqual(allowed ? [target] : []);
+        Object.assign(expectDefined(rows[0], "Shared session"), {
+          unavailable: "fixture facts unavailable",
+        });
+        const unavailable = await runTool(tools, "sessions_board_read", {});
+        expect((unavailable.sessions as Array<{ key: string }>).map(({ key }) => key)).toEqual(
+          allowed ? [target] : [],
+        );
+        if (allowed) {
+          expect(unavailable.warning).toContain("fixture facts unavailable");
+        } else {
+          expect(unavailable.warning).toBeUndefined();
+        }
       } finally {
         unregister();
       }

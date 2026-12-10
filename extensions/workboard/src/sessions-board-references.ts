@@ -17,10 +17,11 @@ export type SessionReferenceReader = (row: WorkboardSessionFacts) => boolean | P
 export async function filterReadableSessionFacts(
   sessions: readonly SelectedSessionFacts[],
   canRead?: SessionReferenceReader,
+  options?: { includeUnavailable?: true },
 ): Promise<SelectedSessionFacts[]> {
   const readable: SelectedSessionFacts[] = [];
   for (const row of sessions) {
-    if (!row.unavailable && (!canRead || (await canRead(row)))) {
+    if ((options?.includeUnavailable || !row.unavailable) && (!canRead || (await canRead(row)))) {
       readable.push(row);
     }
   }

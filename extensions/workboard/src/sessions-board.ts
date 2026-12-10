@@ -403,7 +403,9 @@ function createOwner(
       const source = caller?.canRead
         ? {
             ...selected,
-            sessions: await filterReadableSessionFacts(selected.sessions, caller.canRead),
+            sessions: await filterReadableSessionFacts(selected.sessions, caller.canRead, {
+              includeUnavailable: true,
+            }),
           }
         : selected;
       scheduleRetryWake(source.retryAt);
