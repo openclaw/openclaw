@@ -424,7 +424,9 @@ resumes the conversation when it finishes, so you don't need to tell the agent.
 Only the connect session ID is stored in the chat; the card loads the link and
 code for a current Control UI administrator with access to that conversation. In
 other channels, run `openclaw onepassword connect` on the Gateway host instead.
-Pending sessions are memory-only: if the Gateway restarts, start consent again.
+The consent's private key stays in Gateway memory, so a Gateway restart ends a
+pending consent. The card then shows that OpenClaw restarted. If you had already
+selected **Continue to 1Password**, the conversation is also told to connect again.
 
 This preview is Gateway-owner-only in chat; CLI operations require Gateway admin
 access. It does not derive a human identity from an agent ID or a channel sender
@@ -451,13 +453,16 @@ plugin.
 
 Only a current Control UI administrator with access to the originating conversation
 and its Autofill tool policy can hydrate the private link. Links expire after about
-ten minutes and are discarded on plugin reload or Gateway restart. An unavailable
-view asks for a new request. Other channels show the Control UI requirement and
+ten minutes and are discarded on plugin reload or Gateway restart. A request you
+had not opened before a restart shows an unavailable view that asks for a new
+request. Other channels show the Control UI requirement and
 never claim that they delivered an approval link. Do not ask the model to copy or
 reconstruct it.
 
 Selecting the approval button records when it opened and starts one Gateway-owned
-status checker. The card updates automatically while waiting and shows the prompt's
+status checker. The checker runs as durable session work: OpenClaw admitted it when
+the agent made the request, and each run is checked again against the current
+policy for that conversation and its original requester. The card updates automatically while waiting and shows the prompt's
 two-minute countdown. **Open again** reopens the same prompt without starting another
 checker or extending the deadline. The card shows this recovery text:
 **Nothing opened? Open this chat on a computer with the 1Password app.**
@@ -501,11 +506,17 @@ Mobile standalone approval links and general browser-popup approval are still
 in development upstream. Multi-page sign-in can fill the same granted entry on
 each page. Social-sign-in method pickers are not supported.
 
-Approval and connect checks run in Gateway memory. If the Gateway restarts while
-one is pending, the check is cancelled: nothing is granted, and the agent does
-not resume the conversation on its own. Request a new approval or start consent
-again after the restart. A later release moves these checks to durable,
-host-checked session work so they survive restarts.
+An opened approval check survives a Gateway restart. The restarted Gateway resumes
+it, and when you approve, the conversation continues. If the restart outlasted the
+two-minute window, the Gateway checks once more and then stops. A resumed check
+ends without waking the conversation if the conversation was reset, its requester
+lost access, the Autofill tool is no longer allowed, or Agentic Autofill was
+disabled. A pending connect does not survive a restart; start consent again.
+
+Automatic checks need a requester the Gateway can authorize again after a restart,
+such as a signed-in Control UI chat. For a request made from a turn without one,
+such as a turn that arrived through a messaging channel, the card starts no
+background check. Tell the agent when you have approved.
 
 ### Privacy, storage, and disconnection
 
@@ -556,7 +567,8 @@ known successful rotation.
   stays valid.
 - **Approval view unavailable**: open the originating conversation in the OpenClaw
   Control UI with administrator access and the Autofill tool allowed. If the
-  private link expired or the Gateway restarted, ask for a new approval request.
+  private link expired, or the Gateway restarted before you opened it, ask for a
+  new approval request.
 - `gatewayOwnerRequired`: use an authenticated owner conversation; an agent ID
   or arbitrary channel sender is not a personal credential identity.
 - `integrationKeyMissingReconnect`: new consent did not issue a key and no

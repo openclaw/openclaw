@@ -53,12 +53,15 @@ export class AutofillApprovalLinks {
       return { ...metadata, state: record.status.state };
     }
     const link = this.links.get(id);
-    if (!link) {
-      return { ...metadata, state: "unavailable" };
-    }
     const deadline = record.openedAt === undefined ? undefined : record.openedAt + 120_000;
     if (deadline !== undefined && deadline <= this.clock.now()) {
       return { ...metadata, state: "expired" };
+    }
+    if (!link) {
+      // A restart drops the link, but an opened request's durable checker still runs.
+      return record.checking && deadline !== undefined
+        ? { ...metadata, state: record.status.state, openedAt: record.openedAt, deadline }
+        : { ...metadata, state: "unavailable" };
     }
     return {
       ...metadata,

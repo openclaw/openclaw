@@ -8,6 +8,7 @@ import type {
   AgenticAutofillExtension,
   AutofillAuthority,
   AutofillRequest,
+  AutofillWork,
   ExtResult,
 } from "./autofill-contract.js";
 import { accessRequestInputSchema, decodeConnectionPath, publicRequest } from "./autofill-input.js";
@@ -34,7 +35,7 @@ type AutofillStores = {
   connections: Store<AutofillConnection>;
   requests: Store<AutofillRequest>;
 };
-export type { AutofillAuthority, AutofillRequest } from "./autofill-contract.js";
+export type { AutofillAuthority, AutofillRequest, AutofillWork } from "./autofill-contract.js";
 type ServiceOptions = {
   stores: AutofillStores;
   relay: Pick<AutofillRelayClient, "create" | "pickup" | "refresh" | "revoke">;
@@ -426,7 +427,12 @@ export class AutofillService {
   }
 
   /** Request a task's logins and hand its opaque approval link only to sensitive delivery code. */
-  async requestLogins(input: AccessRequestInput, scope: string, authority: AutofillAuthority) {
+  async requestLogins(
+    input: AccessRequestInput,
+    scope: string,
+    authority: AutofillAuthority,
+    work: AutofillWork,
+  ) {
     const parsed = accessRequestInputSchema.safeParse(input);
     if (!parsed.success) {
       throw new AutofillError("invalidRequest");
@@ -456,6 +462,7 @@ export class AutofillService {
           state: created.accessRequest.state,
           resolved: [],
         },
+        work,
       };
       await this.options.stores.requests.register(created.accessRequest.id, record, {
         assertCurrent: () => this.assertCurrent(authority),
@@ -499,21 +506,87 @@ export class AutofillService {
     return this.approvalLinks.snapshot(record);
   }
 
-  /** Persist the explicit button click before admitting a service-owned checker. */
-  async noteApprovalOpened(id: string, scope: string, authority: AutofillAuthority): Promise<void> {
+  /**
+   * Persist the explicit button click. True when the click hands a recoverable request
+   * to the service-owned checker, whose durable marker survives a Gateway restart.
+   */
+  async noteApprovalOpened(
+    id: string,
+    scope: string,
+    authority: AutofillAuthority,
+  ): Promise<boolean> {
     const openedAt = this.clock.now();
     const initial = await this.request(id, scope, authority);
-    await this.serialize(initial.connectionPath, async () => {
+    return this.serialize(initial.connectionPath, async () => {
       const current = await this.request(id, scope, authority, false);
-      if (current.status.state === "pending" && current.openedAt === undefined) {
-        await this.options.stores.requests.register(
-          id,
-          { ...current, openedAt },
-          {
-            assertCurrent: () => this.assertCurrent(authority),
-          },
-        );
+      if (current.status.state !== "pending" || current.openedAt !== undefined) {
+        return false;
       }
+      const checking = current.work?.recoverable === true;
+      await this.options.stores.requests.register(
+        id,
+        { ...current, openedAt, ...(checking ? { checking: true as const } : {}) },
+        { assertCurrent: () => this.assertCurrent(authority) },
+      );
+      return checking;
+    });
+  }
+
+  /** Requests a service-owned checker still owns, for the startup scan. Data, not authority. */
+  async checkingRequests(): Promise<string[]> {
+    return (await this.options.stores.requests.entries())
+      .filter((entry) => entry.value.checking)
+      .map((entry) => entry.key);
+  }
+
+  /** Locate a checker's request without authority; the checker reauthorizes before any effect. */
+  async storedRequest(id: string): Promise<AutofillRequest | undefined> {
+    return this.options.stores.requests.lookup(id);
+  }
+
+  /** Count one deferred checker attempt; the caller ends the check past its bound. */
+  async deferCheck(id: string, assertCurrent: () => void): Promise<number | undefined> {
+    const initial = await this.options.stores.requests.lookup(id);
+    if (!initial?.checking) {
+      return undefined;
+    }
+    return this.serialize(initial.connectionPath, async () => {
+      const current = await this.options.stores.requests.lookup(id);
+      assertCurrent();
+      if (!current?.checking) {
+        return undefined;
+      }
+      const retries = (current.checkRetries ?? 0) + 1;
+      await this.options.stores.requests.register(
+        id,
+        { ...current, checkRetries: retries },
+        { assertCurrent },
+      );
+      return retries;
+    });
+  }
+
+  /** Release the checker's ownership. An ended check also retires the private link. */
+  async finishCheck(id: string, ended: boolean, assertCurrent: () => void): Promise<void> {
+    if (ended) {
+      this.forgetApprovalLink(id);
+    }
+    const initial = await this.options.stores.requests.lookup(id);
+    if (!initial?.checking) {
+      return;
+    }
+    await this.serialize(initial.connectionPath, async () => {
+      const current = await this.options.stores.requests.lookup(id);
+      assertCurrent();
+      if (!current?.checking) {
+        return;
+      }
+      const { checking: _checking, checkRetries: _retries, ...rest } = current;
+      await this.options.stores.requests.register(
+        id,
+        ended ? { ...rest, pollingEnded: true } : rest,
+        { assertCurrent },
+      );
     });
   }
 
@@ -592,6 +665,11 @@ export class AutofillService {
         guidance: "A status checker is already running for this request.",
       };
     }
+    return this.startChecker(record, authority);
+  }
+
+  private async startChecker(record: AutofillRequest, authority: AutofillAuthority) {
+    const id = record.request.id;
     const pending = this.pollRequest(record, authority);
     this.checkers.set(id, pending);
     try {
@@ -599,6 +677,23 @@ export class AutofillService {
     } finally {
       this.checkers.delete(id);
     }
+  }
+
+  /**
+   * The service-owned checker's step, under freshly reauthorized session work. It joins
+   * a check already in flight instead of reporting it, then reads the settled record.
+   */
+  async resumeCheck(id: string, scope: string, authority: AutofillAuthority) {
+    const running = this.checkers.get(id);
+    if (running) {
+      await running.catch(() => undefined);
+      this.assertCurrent(authority);
+    }
+    const record = await this.request(id, scope, authority);
+    if (record.status.state !== "pending" || record.pollingEnded) {
+      return publicRequest(record);
+    }
+    return this.startChecker(record, authority);
   }
 
   private async pollRequest(initial: AutofillRequest, authority: AutofillAuthority) {
@@ -630,8 +725,12 @@ export class AutofillService {
         guidance: "Request finished; it will not be checked again.",
       };
     }
-    if (record.pollingEnded) {
+    if (
+      record.pollingEnded ||
+      (record.openedAt !== undefined && this.clock.now() >= record.openedAt + 120_000)
+    ) {
       // After the automatic window, an explicit user acknowledgement permits exactly one check.
+      // A checker that resumes after a restart past the window gets the same single check.
       const final = await this.checkOnce(record, authority);
       return {
         ...publicRequest(final),
@@ -684,7 +783,7 @@ export class AutofillService {
   ): Promise<AutofillRequest> {
     return this.serialize(record.connectionPath, async () => {
       const status = unwrap(await this.statusCheck(record, authority));
-      const updated = { ...record, status };
+      const updated = { ...record, status, pollingEnded: true };
       await this.options.stores.requests.register(record.request.id, updated, {
         assertCurrent: () => this.assertCurrent(authority),
       });

@@ -54,6 +54,9 @@ export interface AgenticAutofillExtension {
   ): Promise<ExtResult<{ status: "fill_submitted" }>>;
 }
 
+/** Host session-work admission for one accepted request; an id, never authority. */
+export type AutofillWork = { id: string; recoverable: boolean };
+
 export type AutofillRequest = {
   connectionPath: string;
   integrationKeyFingerprint: string;
@@ -62,4 +65,8 @@ export type AutofillRequest = {
   status: AccessRequestStatus;
   openedAt?: number;
   pollingEnded?: boolean;
+  work?: AutofillWork;
+  /** The service-owned checker owns this request until it publishes or ends; survives restarts. */
+  checking?: true;
+  checkRetries?: number;
 };

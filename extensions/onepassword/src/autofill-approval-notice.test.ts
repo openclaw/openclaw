@@ -31,17 +31,27 @@ it("tells the agent how to continue only when a login was granted", async () => 
   expect(texts[1]).toContain("sign-in for example.com wasn't approved");
 });
 
-it("never wakes the session for a request that is still pending or was not captured", async () => {
+it("never wakes the session for a request that is still pending", async () => {
   const s = setup();
   await s.notifier.notify(captured, finished(false, "pending"));
-  await s.notifier.notify(undefined, finished(true));
   expect(s.events.enqueueSessionEvent).not.toHaveBeenCalled();
 });
 
-it("keeps approval working when the session cannot be captured", async () => {
+it("keys each notice so a retried wake never starts a second turn", async () => {
+  const s = setup();
+  await s.notifier.notify(captured, finished(true));
+  expect(s.events.enqueueSessionEvent.mock.calls[0]![1]).toMatchObject({
+    contextKey: "onepassword-approval:request",
+    idempotencyKey: "onepassword-approval:request",
+  });
+});
+
+it("reports a failed capture so the checker can retry it", async () => {
   const s = setup(async () => {
     throw new Error("session reset");
   });
-  expect(await s.notifier.capture({ agentId: "main", sessionKey: "chat" })).toBeUndefined();
+  await expect(s.notifier.capture({ agentId: "main", sessionKey: "chat" })).rejects.toThrow(
+    "session reset",
+  );
   expect(s.warn).toHaveBeenCalledTimes(1);
 });

@@ -18,6 +18,8 @@ function failureDetail(code: string | undefined): string {
   switch (code) {
     case "connectCheckStopped":
       return "The connection check stopped. Ask the agent to check the connection before trying again.";
+    case "connectInterrupted":
+      return "OpenClaw restarted before the connection finished. Ask the agent to connect again.";
     case "disconnectExistingConnectionFirst":
       return "Another 1Password account is already connected. Disconnect it first, then connect again.";
     case "connectionMismatch":
