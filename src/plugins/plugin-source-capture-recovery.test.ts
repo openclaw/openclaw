@@ -284,26 +284,56 @@ it("recovers a removed captures directory without releasing a live instance", as
   expectExists(root);
 });
 
-it.skipIf(process.platform === "win32")(
-  "allocates a fresh owned root after a tmp purge",
-  async () => {
-    const { instance, root } = captureFixture();
-    await using resources = cleanupStack([() => instance.releaseAsync()]);
-    await sweepPluginSourceCapturesForTest(stateDir);
+it
+  .skipIf(process.platform === "win32")
+  .each([
+    "root already gone",
+    "purged before mkdir",
+    "purged after mkdir",
+    "payload already repaired",
+  ] as const)("retains capture custody across a tmp cleanup: %s", async (phase) => {
+  const { instance, directory, root } = captureFixture();
+  await using resources = cleanupStack([() => instance.releaseAsync()]);
+  const sweep = sweepPluginSourceCapturesForTest(stateDir);
+  resources.defer(() => sweep);
+  const captures = path.dirname(directory);
+  if (phase === "root already gone") {
     fs.rmSync(root, { recursive: true });
+  } else {
+    fs.rmSync(captures, { recursive: true });
+    const mkdir = fs.mkdirSync.bind(fs);
+    const repair = vi.spyOn(fs, "mkdirSync").mockImplementation((target, options) => {
+      if (target === captures) {
+        if (phase === "payload already repaired") {
+          mkdir(captures, { mode: 0o700 });
+        } else if (phase === "purged before mkdir") {
+          fs.rmSync(root, { recursive: true });
+        } else {
+          const result = mkdir(target, options);
+          fs.rmSync(root, { recursive: true });
+          return result;
+        }
+      }
+      return mkdir(target, options);
+    });
+    resources.defer(() => {
+      repair.mockRestore();
+    });
+  }
 
-    const worker = sourceWorker();
-    resources.defer(() => worker.release());
-    const fresh = path.dirname(path.dirname(worker.directory));
-    expect(path.dirname(fresh)).toBe(path.dirname(root));
-    expect(fresh).not.toBe(root);
-    expectExists(root);
-    expectExists(path.join(fresh, "owner.sqlite"), true);
-    expect(path.dirname(instance.createDirectory())).toBe(path.dirname(worker.directory));
-    await resources.disposeAsync();
-    expectExists(fresh);
-  },
-);
+  const worker = sourceWorker();
+  resources.defer(() => worker.release());
+  await sweep;
+  const active = path.dirname(path.dirname(worker.directory));
+  expect(path.dirname(active)).toBe(path.dirname(root));
+  expect(active === root).toBe(phase === "payload already repaired");
+  expectExists(root, phase === "payload already repaired");
+  expectExists(path.join(active, "owner.sqlite"), true);
+  expect(fs.statSync(worker.directory).isDirectory()).toBe(true);
+  expect(path.dirname(instance.createDirectory())).toBe(path.dirname(worker.directory));
+  await resources.disposeAsync();
+  expectExists(active);
+});
 
 it.each(["sync", "async"])(
   "keeps published native bytes across %s disposal and later ordinary sweeps",

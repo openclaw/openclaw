@@ -1224,7 +1224,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           exitAfterDeclinedRecovery:
             isRestartIteration &&
             params.ownsProcessLifecycle === true &&
-            supervisorMode === "systemd" &&
             restartDecision.mode === "disabled" &&
             restartDecision.reason === "no-respawn",
           cleanup,

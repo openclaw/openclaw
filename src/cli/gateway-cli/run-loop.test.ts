@@ -272,34 +272,40 @@ describe("runGatewayLoop", () => {
     });
   });
 
-  it("cancels and joins triage before stopping a failed in-process restart", async () => {
-    await testLoop.withIsolatedSignals(async ({ captureSignal }) => {
-      const triage = testLoop.createLifecycleGate();
-      let triageSignal: AbortSignal | undefined;
-      const start = vi
-        .fn()
-        .mockResolvedValueOnce(testLoop.createGatewayServer(testLoop.createCloseMock()))
-        .mockRejectedValueOnce(new Error("replacement startup failed"));
-      const { runtime, exited } = launchLoop(start, {
-        onRestartStartupFailure: async (_error, signal) => {
-          triageSignal = signal;
-          await triage.wait();
-        },
+  it.each(["SIGINT", "SIGTERM"] as const)(
+    "joins triage and drains a failed no-respawn restart on %s",
+    async (stopSignal) => {
+      process.env.OPENCLAW_NO_RESPAWN = "1";
+      const receipt = vi.fn();
+      await testLoop.withIsolatedSignals(async ({ captureSignal }) => {
+        const triage = testLoop.createLifecycleGate();
+        const triageAborted = createDeferred();
+        const { start, started } = testLoop.createSignaledStart(testLoop.createCloseMock());
+        const { runtime, exited } = launchLoop(start, {
+          ownsProcessLifecycle: true,
+          onProcessResourcesSettled: receipt,
+          onRestartStartupFailure: async (_error, signal) => {
+            signal.addEventListener("abort", () => triageAborted.resolve(), { once: true });
+            await triage.wait();
+          },
+        });
+        await testLoop.waitForStart(started);
+        start.mockRejectedValueOnce(new Error("replacement startup failed"));
+        captureSignal("SIGUSR2")();
+        await triage.entered;
+        captureSignal(stopSignal)();
+        try {
+          await triageAborted.promise;
+          expect(runtime.exit).not.toHaveBeenCalled();
+        } finally {
+          triage.release();
+        }
+        await expect(exited).resolves.toBe(0);
+        expect(receipt).toHaveBeenCalledExactlyOnceWith("drained");
+        expect(start).toHaveBeenCalledTimes(2);
       });
-      await waitForCalls(start, 1);
-      captureSignal("SIGUSR2")();
-      await triage.entered;
-      captureSignal("SIGINT")();
-      try {
-        expect(triageSignal?.aborted).toBe(true);
-        expect(runtime.exit).not.toHaveBeenCalled();
-      } finally {
-        triage.release();
-      }
-      await expect(exited).resolves.toBe(0);
-      expect(start).toHaveBeenCalledTimes(2);
-    });
-  });
+    },
+  );
 
   registerGatewayStartupFailureTests(mocks.gatewayLog, fixtures);
   registerGatewayStartupSignalTests(fixtures);

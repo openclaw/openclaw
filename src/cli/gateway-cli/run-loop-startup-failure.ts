@@ -207,7 +207,12 @@ export async function settleGatewayStartupFailure({
       throw recoveryError;
     }
   }
-  completeStartupFailure(TAILSCALE_BACKEND_AUTH_REQUIRED_REASON);
+  if (canWaitForTailscaleServe) {
+    completeStartupFailure(TAILSCALE_BACKEND_AUTH_REQUIRED_REASON);
+  }
+  if (await cleanup.waitForStop(iterationStartupOperations)) {
+    return "stop";
+  }
   if (!retryAfterStartupRecovery && !isShuttingDown()) {
     if (exitAfterDeclinedRecovery) {
       return failAfterCleanup();
