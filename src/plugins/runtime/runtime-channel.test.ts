@@ -11,6 +11,8 @@ import type { FollowupCompletionOwner } from "../../agents/subagents/completion/
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
+import { collectRuntimeMetadata } from "../../auto-reply/reply/queue/delivery-context.js";
+import { createAggregateCancellation } from "../../auto-reply/reply/queue/envelope.js";
 import { replyCallbackCustody } from "../../auto-reply/reply/reply-callback-custody.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { prepareSourceReplyContinuation } from "../../auto-reply/reply/source-reply-continuation.js";
@@ -138,7 +140,7 @@ describe("inbound dispatch", () => {
     };
   }
 
-  it.each(["suppressed", "failed"] as const)(
+  it.each(["suppressed", "room-event", "failed", "service-stop", "collected-stop"] as const)(
     "settles a retained source through its SDK callback (%s)",
     async (outcome) => {
       const { owner, delivered, dispatch } = createOwnedInboundFixture();
@@ -154,6 +156,8 @@ describe("inbound dispatch", () => {
           requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
         }),
       ];
+      const service = new AbortController();
+      let cancellation: ReturnType<typeof createAggregateCancellation> | undefined;
       let completion: FollowupCompletionOwner | undefined;
       let continuation: ReturnType<typeof prepareSourceReplyContinuation>;
       Object.assign(delivered, { ownsCompletion: () => true, onYielded: () => undefined });
@@ -162,26 +166,32 @@ describe("inbound dispatch", () => {
         if (!options?.onQueuedFollowupReplyBatch) {
           throw new Error("Source callback is missing");
         }
-        continuation = prepareSourceReplyContinuation(
+        const run = createQueueTestRun(
           {
-            followupRun: {
-              ...createQueueTestRun(
-                {
-                  prompt: "Delegate the request",
-                  originatingChannel: "owned-channel",
-                  queuedFollowupReplyDisposition: {
-                    kind: "deliver",
-                    deliver: options.onQueuedFollowupReplyBatch,
-                  },
-                },
-                { sessionKey, agentId: "main" },
-              ),
-              sourceReplySendPolicy: outcome === "suppressed" ? "deny" : "allow",
-              [replyCallbackCustody]: options[replyCallbackCustody],
+            prompt: "Delegate the request",
+            originatingChannel: "owned-channel",
+            currentInboundEventKind: outcome === "room-event" ? "room_event" : undefined,
+            abortSignal: new AbortController().signal,
+            turnAdoptionLifecycle: options.turnAdoptionLifecycle,
+            sourceReplySendPolicy: outcome === "suppressed" ? "deny" : "allow",
+            [replyCallbackCustody]: options[replyCallbackCustody],
+            queuedFollowupReplyDisposition: {
+              kind: "deliver",
+              deliver: options.onQueuedFollowupReplyBatch,
             },
           },
-          runId,
+          { sessionKey, agentId: "main" },
         );
+        if (outcome === "collected-stop") {
+          const sources = [0, 1].map(() => ({
+            ...run,
+            abortSignal: options.turnAdoptionLifecycle?.abortSignal,
+          }));
+          cancellation = createAggregateCancellation(sources);
+          cancellation.admit();
+          Object.assign(run, collectRuntimeMetadata(sources, cancellation.signal));
+        }
+        continuation = prepareSourceReplyContinuation({ followupRun: run }, runId);
         promoteFollowupYield({ requesterTurnRunId: runId, entries, rearmGeneration: 1 });
         completion = getFollowupForCohort(entries);
         await continuation?.settle({
@@ -199,11 +209,21 @@ describe("inbound dispatch", () => {
         return { status: "handled" };
       });
       try {
-        await dispatch();
+        await dispatch({
+          onQueuedFollowupReplyBatch: delivered,
+          turnAdoptionLifecycle: { abortSignal: service.signal, onAdopted: () => undefined },
+        });
         if (!completion) {
           throw new Error("Yield did not retain its completion owner");
         }
         expect(owner.hasRetainedConsumers).toBe(true);
+        cancellation?.dispose();
+        if (outcome === "service-stop" || outcome === "collected-stop") {
+          service.abort();
+          await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
+          expect(delivered).not.toHaveBeenCalled();
+          return;
+        }
         if (outcome === "failed") {
           completion.close(new Error("Continuation failed before settlement"));
         } else {
@@ -234,6 +254,7 @@ describe("inbound dispatch", () => {
         );
         await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
       } finally {
+        cancellation?.dispose();
         completion?.close();
         continuation?.close();
         await owner.dispose();
@@ -337,7 +358,10 @@ describe("inbound dispatch", () => {
       return { status: "handled" };
     });
     try {
-      await dispatch();
+      const replyOptions = observerOnly
+        ? { onModelSelected: delivered }
+        : { onQueuedFollowupReplyBatch: delivered };
+      await dispatch(replyOptions);
       const queued = dispatchRoutedChannelTurn.mock.calls.at(-1)?.[0];
       if (!queued) {
         throw new Error("Dispatch did not retain the queued source");
@@ -356,6 +380,7 @@ describe("inbound dispatch", () => {
       await callback();
       expect(owner.hasRetainedConsumers).toBe(true);
       expect(delivered).toHaveBeenCalledExactlyOnceWith(observerOnly ? model : batch);
+      expect(delivered.mock.contexts).toEqual([replyOptions]);
       await settle?.();
       expect(owner.hasRetainedConsumers).toBe(false);
       expect(callback).toThrow("consumer is closed");

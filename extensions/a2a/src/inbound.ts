@@ -194,6 +194,9 @@ export async function dispatchA2aInbound(params: {
       // starts a separate outbound message without that task correlation.
       replyOptions: {
         abortSignal: params.signal,
+        ...(params.signal
+          ? { turnAdoptionLifecycle: { abortSignal: params.signal, onAdopted: () => undefined } }
+          : {}),
         sourceReplyDeliveryMode: "automatic",
         onQueuedFollowupReplyBatch: deliverQueuedReply,
         // Also called when this message's queued followup run starts after dispatch returned.

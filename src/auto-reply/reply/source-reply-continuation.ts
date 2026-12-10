@@ -6,6 +6,7 @@ import { SessionFollowupCompletion } from "../../agents/subagents/completion/ses
 import type { FollowupReply } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import { runOutsideAdmittedTurnScopes } from "./queue/drain-admission-scope.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
@@ -26,8 +27,15 @@ export function prepareSourceReplyContinuation(
     return undefined;
   }
   let releaseCallbacks: (() => void) | undefined;
+  const suppressReply =
+    params.followupRun.sourceReplySendPolicy === "deny" ||
+    (params.followupRun.currentInboundEventKind === "room_event" &&
+      !isInternalMessageChannel(channel));
   const signal =
-    params.followupRun.abortSignal ?? params.opts?.abortSignal ?? new AbortController().signal;
+    params.followupRun.turnAdoptionLifecycle?.abortSignal ??
+    params.followupRun.abortSignal ??
+    params.opts?.abortSignal ??
+    new AbortController().signal;
   const completion = SessionFollowupCompletion.bind({
     runId,
     targetSessionKey: sessionKey,
@@ -83,10 +91,7 @@ export function prepareSourceReplyContinuation(
             kind: "queued-followup",
             runId: completion.runId,
             originatingChannel: channel,
-            payloads:
-              classification === "success" && params.followupRun.sourceReplySendPolicy !== "deny"
-                ? (reply?.payloads ?? [])
-                : [],
+            payloads: classification === "success" && !suppressReply ? (reply?.payloads ?? []) : [],
             completion:
               classification === "success"
                 ? { kind: "completed" }
