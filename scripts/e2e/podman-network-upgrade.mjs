@@ -236,7 +236,25 @@ try {
       );
       const serving = probe.targets.find((entry) => entry.url === `ws://127.0.0.1:${port}`);
       assert.equal(serving?.connect.ok, true);
-      assert.equal(serving.connect.rpcOk, true);
+      const readStatus = JSON.parse(
+        execFileSync(
+          cli,
+          [
+            "gateway",
+            "call",
+            "status",
+            "--port",
+            String(port),
+            "--token",
+            token,
+            "--expect-url",
+            `ws://127.0.0.1:${port}`,
+            "--json",
+          ],
+          { env, cwd: packageRoot, encoding: "utf8" },
+        ),
+      );
+      assert.ok(readStatus && typeof readStatus === "object");
       assert.equal(serving.server.buildId, expected.buildId);
       const status = JSON.parse(
         execFileSync(cli, ["update", "status", "--json"], {
