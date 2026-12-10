@@ -122,6 +122,16 @@ export function isClickClackChannelNameConflict(error: unknown): boolean {
   );
 }
 
+export function isClickClackQuotedMessageOutOfScope(error: unknown): boolean {
+  return (
+    error instanceof ClickClackHttpError &&
+    error.status === 400 &&
+    error.message
+      .toLowerCase()
+      .includes("quoted message is not in this channel, conversation, or thread")
+  );
+}
+
 /** Accepts the same bounded request-correlation shape as the ClickClack API. */
 export function normalizeClickClackCorrelationId(value: unknown): string | undefined {
   if (typeof value !== "string") {

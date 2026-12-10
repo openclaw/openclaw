@@ -34,6 +34,18 @@ import type { CoreConfig, ResolvedClickClackAccount } from "./types.js";
 
 const CHANNEL_ID = CLICKCLACK_CHANNEL_ID;
 
+function normalizeClickClackTargetSafe(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  try {
+    return buildClickClackTarget(parseClickClackTarget(trimmed));
+  } catch {
+    return undefined;
+  }
+}
+
 const clickClackTextMessageAdapter = createChannelMessageAdapterFromOutbound<CoreConfig>({
   outbound: {
     sendText: async (ctx) => ({
@@ -173,6 +185,26 @@ export const clickClackPlugin: ChannelPlugin<ResolvedClickClackAccount> = create
     }),
     gateway: {
       startAccount: startClickClackGatewayAccount,
+    },
+    threading: {
+      resolveAutoThreadId: ({ to, toolContext, replyToId }) => {
+        if (replyToId || !toolContext?.currentThreadTs) {
+          return undefined;
+        }
+        const currentProvider = toolContext.currentChannelProvider?.trim();
+        if (currentProvider && currentProvider !== CHANNEL_ID) {
+          return undefined;
+        }
+        const normalizedTo = normalizeClickClackTargetSafe(to);
+        if (!normalizedTo) {
+          return undefined;
+        }
+        const matchesCurrentTarget = [
+          toolContext.currentMessagingTarget,
+          toolContext.currentChannelId,
+        ].some((candidate) => normalizeClickClackTargetSafe(candidate) === normalizedTo);
+        return matchesCurrentTarget ? toolContext.currentThreadTs : undefined;
+      },
     },
     message: clickClackMessageAdapter,
   },
