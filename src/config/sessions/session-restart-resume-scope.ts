@@ -86,11 +86,11 @@ export function createLiveRestartResumeMarker(
     sourceRunId = undefined;
   }
   const exact = sourceRunId && previous?.sourceRunId === sourceRunId ? previous : undefined;
-  const captured = exact?.operatorSource ?? exact?.admittedSource;
+  const captured = exact?.admittedSource ?? exact?.operatorSource;
+  const localChatSource = captured?.kind === "gateway" && captured.localChat ? captured : undefined;
   return createRestartResumeMarker(
     {
       ...marker,
-      ...(exact?.knowledgeScribe && { knowledgeScribe: exact.knowledgeScribe }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
         marker.directChat ??
@@ -98,12 +98,10 @@ export function createLiveRestartResumeMarker(
       // A later cancellation callback can arrive after its input custody closed. An
       // exact saved requester survives that loss; a newly captured source otherwise wins.
       operatorSource:
-        marker.operatorSource?.kind === "unavailable" &&
-        sourceRunId &&
-        sourceRunId === liveRunId &&
-        previous?.sourceRunId === sourceRunId
+        localChatSource ??
+        (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
-          : (marker.operatorSource ?? captured ?? previous?.operatorSource),
+          : (marker.operatorSource ?? previous?.operatorSource)),
     },
     scope,
   );

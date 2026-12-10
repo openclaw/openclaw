@@ -398,7 +398,9 @@ export async function handleChatSendWithStorage(
       const staged = await withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
         userTurnRecorder.stageApproved?.({
           ...pendingAdmission,
-          recoverySource: captureQueuedOperatorRecoverySource(admission.operatorAuthority),
+          recoverySource:
+            userTurn.recoverySource ??
+            captureQueuedOperatorRecoverySource(admission.operatorAuthority),
         }),
       );
       stagePhase?.finish();

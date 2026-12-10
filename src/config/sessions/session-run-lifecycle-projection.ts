@@ -442,6 +442,17 @@ export function projectSessionLifecyclePatch(
       currentLifecycleGeneration: params.currentLifecycleGeneration,
       lastRunError: params.lastRunError,
     });
+  if (
+    !params.gatewayShutdown &&
+    patch.lifecycleRunId &&
+    params.restartOperatorSource?.kind === "gateway" &&
+    params.restartOperatorSource.localChat
+  ) {
+    patch.resumeAfterRestart = createRestartResumeMarker({
+      sourceRunId: patch.lifecycleRunId,
+      admittedSource: params.restartOperatorSource,
+    });
+  }
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
   }

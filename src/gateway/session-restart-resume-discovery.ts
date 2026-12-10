@@ -267,7 +267,6 @@ export function resolveStartupRestartMarker(
             ? {
                 sourceRunId: orphanedRun,
                 ...(operatorSource && { operatorSource }),
-                ...(crashed?.knowledgeScribe && { knowledgeScribe: crashed.knowledgeScribe }),
               }
             : {},
         )

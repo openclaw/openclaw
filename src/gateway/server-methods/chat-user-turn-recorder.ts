@@ -65,6 +65,7 @@ export type GatewayChatUserTurnPersist = (options?: {
 }) => ReturnType<UserTurnTranscriptRecorder["persistFallback"]>;
 
 type GatewayChatUserTurnController = {
+  recoverySource: ReturnType<typeof captureQueuedOperatorRecoverySource>;
   baseInput: UserTurnInput;
   persist: GatewayChatUserTurnPersist;
   persistBestEffort: GatewayChatUserTurnPersist;
@@ -264,20 +265,24 @@ export function createGatewayChatUserTurnController(params: {
   const submittedInput =
     requiresRuntimeApproval && !deferTranscript ? createDeferredCore() : undefined;
   const scribe = request.toolBindings?.knowledge_scribe;
-  const admittedSource =
+  const localChat =
     humanInput &&
-    params.client?.internal?.authenticatedOperator &&
-    !isSyntheticGatewayCaller(params.client) &&
+    (recoveredInput ||
+      (params.client?.internal?.authenticatedOperator &&
+        !isSyntheticGatewayCaller(params.client))) &&
+    admission.originatingRoute.originatingChannel === INTERNAL_MESSAGE_CHANNEL &&
     (!request.toolBindings || isKnowledgeScribeScope(scribe))
-      ? captureQueuedOperatorRecoverySource(admission.operatorAuthority)
+      ? { ...(isKnowledgeScribeScope(scribe) && { knowledgeScribe: scribe }) }
       : undefined;
+  const recoverySource = localChat
+    ? captureQueuedOperatorRecoverySource(admission.operatorAuthority, localChat)
+    : undefined;
   const recorder: UserTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
     restartMarker:
-      admittedSource?.kind === "gateway"
+      recoverySource?.kind === "gateway" && recoverySource.localChat
         ? createRestartResumeMarker({
             sourceRunId: session.clientRunId,
-            admittedSource,
-            ...(isKnowledgeScribeScope(scribe) && { knowledgeScribe: scribe }),
+            admittedSource: recoverySource,
           })
         : undefined,
     onMessagePersisted: params.onMessagePersisted,
@@ -533,6 +538,10 @@ export function createGatewayChatUserTurnController(params: {
   };
   return {
     baseInput,
+    recoverySource:
+      recoverySource?.kind === "gateway" && !recoverySource.localChat?.knowledgeScribe
+        ? { kind: "gateway", snapshot: recoverySource.snapshot }
+        : recoverySource,
     persist,
     persistBestEffort: async (options) => {
       return await persist(options).catch(() => undefined);

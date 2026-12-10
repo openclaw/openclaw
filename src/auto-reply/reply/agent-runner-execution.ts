@@ -24,6 +24,7 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { CronWorkspaceLease } from "../../cron/run-workspace.js";
+import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
 import { logVerbose } from "../../globals.js";
 import {
   captureAgentRunLifecycleGeneration,
@@ -174,6 +175,12 @@ async function executeAgentTurnInternalLoop(
       params.opts.sourceReplyDeliveryMode !== "message_tool_only"
         ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }
         : {}),
+      ...(effectiveRun.internalEventExecution?.localChat && {
+        restartedChatSource: captureQueuedOperatorRecoverySource(
+          effectiveRun.operatorAuthority,
+          effectiveRun.internalEventExecution.localChat,
+        ),
+      }),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,

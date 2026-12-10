@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import {
+  isKnowledgeScribeScope,
+  type KnowledgeScribeScope,
+} from "../agents/knowledge-scribe-scope.js";
 import { boundSessionParticipationSchema } from "../config/sessions/session-participation-source.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { GatewayOperatorRoleDefinitionSchema } from "../config/zod-schema.gateway-roles.js";
@@ -136,7 +140,15 @@ const recoveryUnavailableReasonSchema = z.enum([
 export type OperatorRecoveryUnavailableReason = z.infer<typeof recoveryUnavailableReasonSchema>;
 
 const queuedSourceSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("gateway"), snapshot: operatorRunRecoverySnapshotSchema }),
+  z.strictObject({
+    kind: z.literal("gateway"),
+    snapshot: operatorRunRecoverySnapshotSchema,
+    localChat: z
+      .strictObject({
+        knowledgeScribe: z.custom<KnowledgeScribeScope>(isKnowledgeScribeScope).optional(),
+      })
+      .optional(),
+  }),
   z.strictObject({ kind: z.literal("channel"), snapshot: channelSnapshotSchema }),
   z.strictObject({
     kind: z.literal("local-owner"),
@@ -160,6 +172,10 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
     reason: recoveryUnavailableReasonSchema.optional(),
   }),
 ]);
+
+export type LocalChatRecovery = NonNullable<
+  Extract<z.infer<typeof queuedSourceSchema>, { kind: "gateway" }>["localChat"]
+>;
 
 /** Private accepted-input basis; only its current input owner may restore authority. */
 export type QueuedOperatorRecoverySource = z.infer<typeof queuedSourceSchema>;

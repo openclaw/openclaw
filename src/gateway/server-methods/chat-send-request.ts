@@ -414,6 +414,8 @@ export function normalizeChatSendRequest(params: {
   const modelMessage = workContext
     ? [rawMessage, formatChatWorkContext(workContext.snapshot)].filter(Boolean).join("\n\n")
     : rawMessage;
+  const restoredScribe = recoveredInput?.localChat?.knowledgeScribe;
+  const toolBindings = restoredScribe ? { knowledge_scribe: restoredScribe } : p.toolBindings;
   const targetPrecondition = captureSessionWorkTarget(p);
   const requestInput = JSON.stringify([
     p.message,
@@ -421,9 +423,7 @@ export function normalizeChatSendRequest(params: {
       ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
       : []),
     p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
-    ...(p.toolBindings?.knowledge_scribe
-      ? [{ knowledgeScribe: p.toolBindings.knowledge_scribe }]
-      : []),
+    ...(toolBindings?.knowledge_scribe ? [{ knowledgeScribe: toolBindings.knowledge_scribe }] : []),
     ...(workContext ? [workContext.snapshot] : []),
     ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
     ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
@@ -457,7 +457,7 @@ export function normalizeChatSendRequest(params: {
     systemProvenanceReceipt,
     suppressCommandInterpretation: commandInterpretationSuppressed,
     ...(widgetPromptSuppression ? { widgetPrompt: true } : {}),
-    toolBindings: p.toolBindings,
+    toolBindings,
     stopCommand,
     turnKind,
     normalizedAttachments,

@@ -77,7 +77,9 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
       (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
     : undefined;
   // The controller lookup selects one live operation; the lifecycle writer owns target checks.
-  const restartOperatorSource = captureSessionRestartOperatorSource(operation);
+  const restartOperatorSource =
+    (phase === "start" && runId ? getAgentRunContext(runId)?.restartedChatSource : undefined) ??
+    captureSessionRestartOperatorSource(operation);
   const prepared = loadGatewaySessionEntryReadOnlyInWorker({
     cfg: getRuntimeConfig(),
     key: params.sessionKey,
@@ -139,6 +141,8 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   const startedRunId = phase === "start" ? normalizeLifecycleRunId(params.event.runId) : undefined;
   if (
     startedRunId &&
+    (!restartOperatorSource ||
+      sessionEntry.entry.resumeAfterRestart?.sourceRunId === startedRunId) &&
     sessionEntry.entry.lifecycleRunId === startedRunId &&
     sessionEntry.entry.status === undefined &&
     sessionEntry.entry.endedAt === undefined &&
