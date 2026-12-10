@@ -54,7 +54,9 @@ suite.define(() => {
           },
         });
         await page.goto(`${suite.server.baseUrl}portals`);
-        const row = page.locator(".portals-rail__item--closed");
+        const row = page
+          .getByRole("link", { name: title })
+          .or(page.getByRole("button", { name: title }));
         if (touch) {
           await row.tap();
         } else {
@@ -83,6 +85,9 @@ suite.define(() => {
           await reopen.tap();
         } else {
           await page.keyboard.press("Tab");
+          if (await page.locator('[aria-label="Resize sidebar"]:focus').count()) {
+            await page.keyboard.press("Tab");
+          }
           expect(await reopen.evaluate((button) => button.matches(":focus"))).toBe(true);
           await page.keyboard.press("Enter");
         }
