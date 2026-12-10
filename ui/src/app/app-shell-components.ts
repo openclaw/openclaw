@@ -32,7 +32,7 @@ export type ShellComponent = keyof typeof SHELL_COMPONENT_TAGS;
 
 export interface ShellOwnedElements {
   commandPalette?: CommandPaletteElement;
-  approvalOverlay?: HTMLElement & Pick<ExecApprovalElement, "show" | "dialogOpen">;
+  approvalOverlay?: HTMLElement & Pick<ExecApprovalElement, "show"> & { dialogOpen?: boolean };
   debugOverlay?: DebugOverlayElement;
   pendingDebugOverlayFrame?: HTMLElement;
   keyboardShortcuts?: KeyboardShortcutsDialogElement;

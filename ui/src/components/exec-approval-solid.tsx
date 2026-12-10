@@ -27,7 +27,7 @@ import {
   resolveApprovalDecisions,
 } from "./exec-approval-card-solid.tsx";
 import { activeElement } from "./focus-navigation.ts";
-import { OpenClawModalDialog } from "./modal-dialog.tsx";
+import "./modal-dialog.tsx";
 
 export type ExecApprovalProps = {
   queue: readonly ExecApprovalRequest[];
@@ -205,10 +205,12 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
       event.preventDefault();
       void decide?.(request.id, decision);
     };
+    let dialogRef: HTMLElementTagNameMap["openclaw-modal-dialog"] | undefined;
     const handleCancel = (event: Event) => {
-      const dialog = event.currentTarget;
+      const dialog = dialogRef;
       if (
-        !(dialog instanceof OpenClawModalDialog) ||
+        !dialog ||
+        event.currentTarget !== dialog ||
         event.target !== dialog ||
         event.defaultPrevented
       ) {
@@ -233,6 +235,9 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
       <>
         {focusOrigin() && active() && bridgeProps.props ? (
           <openclaw-modal-dialog
+            ref={(element) => {
+              dialogRef = element;
+            }}
             label={approvalTitle(active()!)}
             description={approvalRemainingLabel(
               active()!.expiresAtMs,
