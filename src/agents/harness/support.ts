@@ -26,7 +26,7 @@ import type {
   AgentRuntimeAuthPlan,
 } from "../runtime-plan/types.js";
 import { resolveAgentHarnessAutoSelectionHint } from "./auto-selection.js";
-import { AgentHarnessToolPolicyError } from "./errors.js";
+import { AgentHarnessToolPolicyError, recordAgentHarnessPreflightOwner } from "./errors.js";
 import { listRegisteredAgentHarnesses } from "./registry.js";
 import { resolveAgentHarnessSupport } from "./route-support.js";
 import type {
@@ -319,9 +319,11 @@ export function assertPluginHarnessConversationToolPolicySupport(
     restricted &&
     harness.conversationToolPolicySupport !== "exact"
   ) {
-    throw new AgentHarnessToolPolicyError(
+    const error = new AgentHarnessToolPolicyError(
       `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
       harness.label,
     );
+    recordAgentHarnessPreflightOwner(error, harness.id);
+    throw error;
   }
 }

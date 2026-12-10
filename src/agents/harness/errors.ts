@@ -115,7 +115,10 @@ export function isAgentHarnessThreadBusyRefusal(err: unknown): err is AgentHarne
 const agentHarnessPreflightOwners = new WeakMap<AgentHarnessPreflightError, string>();
 
 export function recordAgentHarnessPreflightOwner(error: unknown, harnessId: string): void {
-  if (isAgentHarnessPreflightError(error) && error.scope === "harness") {
+  if (
+    isAgentHarnessPreflightError(error) &&
+    (error.scope === "harness" || error instanceof AgentHarnessToolPolicyError)
+  ) {
     agentHarnessPreflightOwners.set(error, harnessId);
   }
 }

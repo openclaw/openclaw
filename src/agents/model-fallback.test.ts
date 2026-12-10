@@ -39,6 +39,7 @@ import {
   AgentHarnessToolPolicyError,
   MissingAgentHarnessError,
   recordAgentHarnessPreflightOwner,
+  resolveAgentHarnessPreflightOwner,
 } from "./harness/errors.js";
 import { prepareAgentHarnessNativeToolPolicyRestricted } from "./harness/execution-environment.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js";
@@ -725,6 +726,21 @@ describe("runWithModelFallback", () => {
       );
     },
   );
+
+  it("attributes the rejected tool policy to the selected plugin harness", async () => {
+    const harness = registerFallbackHarness("native-fixture");
+    const restricted = await prepareAgentHarnessNativeToolPolicyRestricted(
+      { config: {}, provider: "openai", modelId: "primary", toolsAllow: ["message"] },
+      harness,
+    );
+    expect.assertions(2);
+    try {
+      assertPluginHarnessConversationToolPolicySupport(harness, restricted);
+    } catch (error) {
+      expect(error).toBeInstanceOf(AgentHarnessToolPolicyError);
+      expect(resolveAgentHarnessPreflightOwner(error)).toBe(harness.id);
+    }
+  });
 
   it.each(["available", "cached auth failure", "billing cooldown"] as const)(
     "handles a model-specific tool refusal when the backup has status %s",
