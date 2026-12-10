@@ -254,6 +254,9 @@ describe("actions on the imported original PR", () => {
     await expect(f.invoke("guest", args)).rejects.toThrow(/write access/i);
     expect(f.writes).toEqual([]);
     f.setPermission("write");
+    f.state.head.ref = "release/2026.12.7";
+    await expect(f.invoke("guest", args)).rejects.toThrow(/release branch/i);
+    f.state.head.ref = "release-notes";
     expect(
       (await f.invoke("guest", { action: "rebase", pullRequestUrl: url })).details,
     ).toMatchObject({ status: "inspected", headCommit, baseCommit: f.state.base.sha, url });

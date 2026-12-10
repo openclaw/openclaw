@@ -80,7 +80,9 @@ export async function assertExistingPullRequestWriteAccess(params: {
       !headRepository.defaultBranch ||
       head.branch === headRepository.defaultBranch ||
       (head.repositoryId === pr.base.repositoryId && head.branch === pr.base.branch) ||
-      /^(?:main$|master$|releases?(?:$|[/-]))/iu.test(head.branch))
+      /^(?:main|master|release|releases)$/iu.test(head.branch) ||
+      /^release\/\d{4}\.\d{1,2}\.\d+$/u.test(head.branch) ||
+      /^release-(?:ci|publish)\//u.test(head.branch))
   ) {
     throw new Error(
       "Rebase requires a verified topic branch, not a default, base, or release branch.",
