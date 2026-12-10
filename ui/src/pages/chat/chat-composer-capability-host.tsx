@@ -535,9 +535,9 @@ export class ChatComposerCapabilityHost {
       canAdmin: access.canAdmin && gatewayAvailable,
       adminBlockedReason,
       library: {
-        result: this.library.result,
+        result: this.library.displayResult,
         loading: this.library.loading,
-        busy: this.library.busy,
+        busy: this.library.actionsBlocked,
         error: this.library.error,
         canWrite: canWriteLibrary,
         onReload: () => {
