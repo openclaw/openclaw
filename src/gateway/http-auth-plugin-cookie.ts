@@ -131,7 +131,7 @@ function resolveControlUiPluginCookieRequest(
         allowRealIpFallback: cfg.gateway?.allowRealIpFallback,
       })
     : undefined;
-  return { cfg, grants, profileId, personalIngress };
+  return { ...selected, personalIngress };
 }
 
 export async function prepareControlUiPluginCookieRequest(
