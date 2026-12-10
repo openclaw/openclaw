@@ -77,8 +77,6 @@ export function startWebSocketKeepalive(
     if (options?.controlUiOperator) {
       lastInboundAt = performance.now();
     }
-    // One ping is outstanding at a time. A hop that answers it without the
-    // payload still answers it; a pong carrying different data does not.
     const echoed = !attempt?.payload || data?.equals(attempt.payload) === true;
     if (!echoed && data?.length) {
       return;
@@ -156,8 +154,6 @@ export function startWebSocketKeepalive(
               attempt.pingWriteState = error ? "failed" : "completed";
               clearWriteTimeout();
               if (!error) {
-                // Allow loss recovery on browser links, bounded even on slow paths.
-                // Only a pong for this ping clears the Control UI wait.
                 if (options?.controlUiOperator) {
                   attempt.flushedAt = performance.now();
                   const graceMs = Math.min(

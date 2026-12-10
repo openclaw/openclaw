@@ -102,7 +102,6 @@ it("lets a queued browser ping flush after 30 seconds of progressing writes", ()
     vi.advanceTimersByTime(25_000);
     expect(socket.ping).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(15_000);
-    // A partial write refreshes the transport's inactivity deadline.
     transport.setTimeout(transport.timeout);
     vi.advanceTimersByTime(10_000);
     expect(missed).not.toHaveBeenCalled();
