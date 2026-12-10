@@ -407,7 +407,7 @@ export function runServiceChildGroupAnchor(): void {
     await closeAuthority(reason, true);
   };
 
-  const settleDescendants = async (release = false) => {
+  const settleDescendants = async (explicitRelease = false) => {
     if (!start || start.ownedWorker || !command || state !== "active") {
       return;
     }
@@ -449,7 +449,7 @@ export function runServiceChildGroupAnchor(): void {
       void requestCleanup("cancel");
       return;
     }
-    if (start.retainOwnerOnRootExit && !release && !payloadGroup) {
+    if (start.retainOwnerOnRootExit && !explicitRelease && !payloadGroup) {
       if (retainedOwner) {
         return;
       }
@@ -464,7 +464,10 @@ export function runServiceChildGroupAnchor(): void {
       for (const release of releaseOutput) {
         void release();
       }
-      while (state === "active") {
+      for (;;) {
+        if (state !== "active") {
+          return;
+        }
         descendantsReaped = subreaper?.drain() ?? false;
         if (
           rootExit &&
@@ -477,7 +480,6 @@ export function runServiceChildGroupAnchor(): void {
         }
         await delay(1_000, true);
       }
-      return;
     }
     state = "closed";
     closingSequence = sequence + 1;

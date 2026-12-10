@@ -128,8 +128,8 @@ describe("one-shot tool-generation process cleanup", () => {
     child.settle(0);
     await Promise.all([externalRun.wait(), hostRun.wait()]);
     const closing = cleanup("completed");
+    await vi.waitFor(() => expect(child.killMock).toHaveBeenCalledExactlyOnceWith("SIGTERM"));
     await expectPending(closing);
-    expect(child.killMock).toHaveBeenCalledExactlyOnceWith("SIGTERM");
     extinction.reject(new Error("owned host cleanup failed"));
     await expect(closing).rejects.toThrow("owned host cleanup failed");
     await expect(supervisor.shutdown()).resolves.toBeUndefined();

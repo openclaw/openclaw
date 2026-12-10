@@ -518,7 +518,9 @@ export async function createServiceChildRelayAdapter(
         return;
       }
       if (!params.initiateSpawn && !params.prepareTargetSpawn) {
-        void sendControlMessage({ type: "launch" }).catch((error) => loseIdentity(String(error)));
+        void sendControlMessage({ type: "launch" }).catch((error: unknown) =>
+          loseIdentity(String(error)),
+        );
         return;
       }
       grantServiceChildLaunch({
