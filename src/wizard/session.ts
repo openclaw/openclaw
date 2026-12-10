@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type {
   WizardNextResult as ProtocolWizardNextResult,
@@ -240,6 +241,7 @@ export class WizardSession {
     {
       deferred: Deferred<unknown>;
       text: boolean;
+      selectOptions?: WizardStep["options"];
       validate?: (value: string) => string | undefined;
     }
   >();
@@ -360,6 +362,12 @@ export class WizardSession {
         return undefined;
       }
       throw new Error("wizard: no pending step");
+    }
+    if (
+      pending.selectOptions &&
+      !pending.selectOptions.some((option) => isDeepStrictEqual(option.value, value))
+    ) {
+      return "wizard: choose one of the offered options";
     }
     const normalizedValue = pending.text ? normalizeTextAnswer(value) : value;
     if (pending.text && normalizedValue === undefined) {
@@ -612,7 +620,12 @@ export class WizardSession {
       this.finishPreparation();
     }
     const deferred = createDeferredCore<unknown>();
-    this.answerDeferred.set(step.id, { deferred, text: step.type === "text", validate });
+    this.answerDeferred.set(step.id, {
+      deferred,
+      text: step.type === "text",
+      selectOptions: step.type === "select" ? (step.options ?? []) : undefined,
+      validate,
+    });
     const abort = () => {
       this.answerDeferred.delete(step.id);
       if (this.currentStep?.id === step.id) {

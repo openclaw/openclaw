@@ -40,6 +40,34 @@ function textSession(options: Parameters<WizardPrompter["text"]>[0] = { message:
 }
 
 describe("WizardSession", () => {
+  test.each(["false", null])(
+    "rejects an unoffered select answer without advancing (%j)",
+    async (answer) => {
+      let selected: boolean | undefined;
+      const session = new WizardSession(async (prompter) => {
+        selected = await prompter.select({
+          message: "Verify only or switch?",
+          options: [
+            { value: false, label: "Verify only" },
+            { value: true, label: "Switch" },
+          ],
+          initialValue: false,
+        });
+      });
+      cleanupSession(session);
+      const step = await nextStep(session, { type: "select" });
+      expect(await session.answer(step.id, answer)).toBe(
+        "wizard: choose one of the offered options",
+      );
+      expect(selected).toBeUndefined();
+      expect((await session.next()).step?.id).toBe(step.id);
+      expect(await session.answer(step.id, false)).toBeUndefined();
+      await session.whenSettled();
+      expect(selected).toBe(false);
+      await expectTerminal(session);
+    },
+  );
+
   test.each([true, "false"])("only literal true confirms a wire answer (%j)", async (answer) => {
     let confirmed: boolean | undefined;
     const session = new WizardSession(async (prompter) => {

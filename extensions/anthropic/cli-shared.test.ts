@@ -129,6 +129,7 @@ describe("Claude CLI adapter equivalence", () => {
     expect(prepared).toEqual({
       env: { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" },
       isolatedCompletionEnforced: true,
+      stopModelFallback: true,
     });
   });
 
@@ -468,6 +469,7 @@ describe("normalizeClaudeBackendConfig", () => {
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000",
       },
+      stopModelFallback: true,
     });
   });
 
@@ -501,7 +503,9 @@ describe("normalizeClaudeBackendConfig", () => {
   it("runs native Claude login through the CLI transport without forwarding credentials", () => {
     const prepared = prepare(backend, { executionMode: "agent" });
 
-    expect(prepared).toEqual(expect.objectContaining({ execute: expect.any(Function) }));
+    expect(prepared).toEqual(
+      expect.objectContaining({ execute: expect.any(Function), stopModelFallback: true }),
+    );
     expect(prepared).not.toHaveProperty("secretInput");
     expect(prepared).not.toHaveProperty("env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR");
     expect(prepared).not.toHaveProperty("env.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR");
@@ -518,6 +522,7 @@ describe("normalizeClaudeBackendConfig", () => {
     })) as ClaudePreparedExecutionWithSecret;
 
     expectSecret(prepared, envName, key);
+    expect(prepared).not.toHaveProperty("stopModelFallback");
     expect(prepared.env).not.toHaveProperty("ANTHROPIC_API_KEY");
     await expectSecretDestroyed(prepared);
   });

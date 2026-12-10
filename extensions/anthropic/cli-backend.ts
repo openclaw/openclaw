@@ -336,9 +336,9 @@ export function buildAnthropicCliBackend(
         };
         return {
           env,
+          ...(!authInput ? { stopModelFallback: true as const } : {}),
           ...(usesNativeReference
             ? {
-                stopModelFallback: true as const,
                 beforeExecution: async () => {
                   if (context.executionHost === "node") {
                     throw new Error(

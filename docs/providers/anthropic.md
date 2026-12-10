@@ -87,7 +87,10 @@ OpenClaw stores a non-secret reference to the native configuration directory and
 reported account, not a copy of Claude's tokens. The native runtime refuses an
 account mismatch or non-subscription login before dispatch. Claude Code still
 owns sign-in, refresh, and credential storage. Removing an OpenClaw reference is
-not a provider-side sign-out. These account references are Gateway-local; paired-node
+not a provider-side sign-out. Requests using Claude Code's own login keep their
+stop-on-failure policy even after an OpenClaw reference is removed. Explicitly
+forwarded API credentials retain their existing fallback behavior.
+These account references are Gateway-local; paired-node
 execution is refused rather than borrowing the node's native login.
 
 Subscription access is what Claude Code reports, not a guarantee of included
