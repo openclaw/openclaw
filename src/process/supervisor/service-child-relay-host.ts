@@ -7,7 +7,6 @@ import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
 import { joinProcessCompletionAndOutput } from "../decoded-output.js";
-import type { SpawnResult } from "../exec-result.js";
 import { pipeProcessOutput } from "../pipe-output.js";
 import {
   createServiceChildControlSender,
@@ -40,21 +39,19 @@ import {
   retainServiceChildNativeCustody,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
-import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
+import type {
+  AwaitedStdoutConsumer,
+  CommandRelayControl,
+  CommandTreeSignal,
+  ProcessAdapterStartup,
+} from "./types.js";
 
-type TreeSignal = "SIGTERM" | "SIGKILL";
-type CommandCleanup = NonNullable<SpawnResult["cleanup"]>;
-export type CommandRelayStartup = ProcessAdapterStartup<ServiceChildRelayAdapter> & {
-  readonly killed: boolean;
-  readonly stopping: boolean;
-  stop: (signal?: TreeSignal) => boolean;
-  complete: (cleanExit: boolean) => Promise<CommandCleanup>;
-};
+type CommandRelayStartup = ProcessAdapterStartup<ServiceChildRelayAdapter> & CommandRelayControl;
 
 type CommandRelayOptions = {
   attach: (owner: ChildProcess) => void;
   signal?: AbortSignal;
-  killSignal: TreeSignal;
+  killSignal: CommandTreeSignal;
   forceKillAfterDelay?: number;
 };
 
@@ -156,8 +153,8 @@ export async function createServiceChildRelayAdapter(
     : undefined;
   const relayExit = createDeferredCore();
   const lineageEnd = createDeferredCore();
-  let requestedSignal: TreeSignal | undefined;
-  let deliveredSignal: TreeSignal | undefined;
+  let requestedSignal: CommandTreeSignal | undefined;
+  let deliveredSignal: CommandTreeSignal | undefined;
   let killed = false;
   const abortCommand = () => kill(commandOptions?.killSignal);
   let waitError: Error | undefined;
@@ -862,8 +859,8 @@ export async function createServiceChildRelayAdapter(
     get stopping() {
       return requestedSignal !== undefined;
     },
-    stop: (signal?: TreeSignal) => (!signal && requestedSignal ? false : kill(signal ?? "SIGKILL")),
-    async complete(cleanExit: boolean): Promise<CommandCleanup> {
+    stop: (signal) => (!signal && requestedSignal ? false : kill(signal ?? "SIGKILL")),
+    async complete(cleanExit) {
       try {
         if (!requestedSignal && state !== "closed") {
           if (cleanExit) {
@@ -885,5 +882,5 @@ export async function createServiceChildRelayAdapter(
         adapter.dispose();
       }
     },
-  };
+  } satisfies CommandRelayStartup;
 }

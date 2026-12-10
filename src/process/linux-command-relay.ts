@@ -8,8 +8,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { createSanitizedCommandError, type SpawnResult } from "./exec-result.js";
 import type { CommandSpawnOptions, CommandSubprocess } from "./spawn-broker/execa-types.js";
 import { getInheritedProcessLineageFds } from "./supervisor/inherited-process-lineage.js";
-import type { CommandRelayStartup } from "./supervisor/service-child-relay-host.js";
-import type { ProcessAdapterConstruction } from "./supervisor/types.js";
+import type { CommandRelayControl, ProcessAdapterConstruction } from "./supervisor/types.js";
 
 type RelayOptions = Pick<
   CommandSpawnOptions,
@@ -52,7 +51,7 @@ export class LinuxRelayChild extends EventEmitter {
   readonly cleanup: Promise<Cleanup>;
   private readonly failure = createDeferredCore<never>();
   private cleanupConfirmed = Promise.resolve(true);
-  private owner?: CommandRelayStartup;
+  private owner?: CommandRelayControl;
   private pendingStop?: "SIGTERM" | "SIGKILL";
   private exited = false;
 
@@ -119,7 +118,7 @@ export class LinuxRelayChild extends EventEmitter {
       throw new Error("Command stopped during startup");
     }
     const strict = requireExtinction || getInheritedProcessLineageFds().length > 0;
-    this.owner = await createServiceChildRelayAdapter(
+    const owner = await createServiceChildRelayAdapter(
       {
         command,
         args,
@@ -150,7 +149,8 @@ export class LinuxRelayChild extends EventEmitter {
         killSignal,
       },
     );
-    const { adapter, ready } = this.owner;
+    this.owner = owner;
+    const { adapter, ready } = owner;
     if (this.pendingStop) {
       this.owner.stop(this.pendingStop);
     }
