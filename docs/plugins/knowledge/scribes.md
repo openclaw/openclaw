@@ -588,15 +588,15 @@ code doesn't run for this, and the plugin name shown is the manifest `name`.
   each, and at most 64 combinations. Choices in a setting need their own
   `value` and their own `words`.
 - `tools` is optional: up to 16 tool names, tool groups or plugin ids the
-  skill needs beyond Knowledge and the offering plugin, such as `exec`. `*` is
-  not allowed.
+  skill needs beyond Knowledge, the offering plugin and `skills_read`, such as
+  `exec`. `*` is not allowed.
 - A scribe with a field Knowledge can't read, `null` included, is left out
   whole, and a recipe that is not version 1 is ignored.
 - Discovering a scribe grants nothing. **Set up** shows the plugin, the tools
   the scribe can use and the full run instructions before **Start**. A supplied
   scribe's automation is limited to Knowledge's tools, the offering plugin's
-  own tools and the recipe's `tools` list, and the agent's own tool policy
-  still applies. A built-in scribe's automation records the all-tools cap.
+  own tools, `skills_read` (so the run can load its skill) and the recipe's
+  `tools` list, and the agent's own tool policy still applies. A built-in scribe's automation records the all-tools cap.
 
 The run message an automation saves is what later runs follow, so the
 automation is kept when the plugin changes or goes away, though its runs still

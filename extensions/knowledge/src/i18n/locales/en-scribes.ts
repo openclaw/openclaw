@@ -122,8 +122,8 @@ export default {
     defaultModel: "{agent}’s default",
     skill: "{skill} skill · ships with Knowledge",
     suppliedSkill: "{skill} skill · ships with {plugin}",
-    suppliedTools: "Knowledge and {plugin} tools, plus: {tools}",
-    suppliedToolsOnly: "Knowledge and {plugin} tools only",
+    suppliedTools: "Knowledge and {plugin} tools and skill reading, plus: {tools}",
+    suppliedToolsOnly: "Knowledge and {plugin} tools and skill reading only",
     noAlert: "No alert",
     alertAfter: {
       one: "Alert after {count} failed run",

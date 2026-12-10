@@ -85,7 +85,7 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
   const dialog = page.querySelector("dialog")!;
   expect(dialog.textContent).toContain("Every hour, on the hour");
   expect(dialog.textContent).toContain("daily-notes skill · ships with Notes A");
-  expect(dialog.textContent).toContain("Knowledge and Notes A tools, plus: exec");
+  expect(dialog.textContent).toContain("Knowledge and Notes A tools and skill reading, plus: exec");
   expect(dialog.querySelector("details")!.open).toBe(true);
   const since = dialog.querySelector("select")!;
   since.value = "all";
@@ -99,7 +99,9 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
     description: "Follows the daily-notes skill from Notes A.",
     schedule: { kind: "cron", expr: "0 * * * *" },
   });
-  expect(add.payload).toMatchObject({ toolsAllow: ["knowledge", "notes-a", "exec"] });
+  expect(add.payload).toMatchObject({
+    toolsAllow: ["knowledge", "notes-a", "skills_read", "exec"],
+  });
   const message = (add.payload as { message: string }).message;
   expect(message).toContain("- Notes: every note.");
   expect(message).toContain(WORK);

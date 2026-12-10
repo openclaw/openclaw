@@ -26,7 +26,7 @@ export function suppliedFields(
         }),
       ),
     );
-    const extra = scribe.supplied.tools.slice(2);
+    const extra = scribe.supplied.tools.slice(3);
     const tools = el("div", undefined, "knowledge-field");
     tools.append(
       el("span", t("knowledge.scribes.facts.tools")),

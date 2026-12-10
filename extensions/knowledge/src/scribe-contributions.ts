@@ -129,7 +129,7 @@ export function parseScribeRecipe(recipe: unknown): ScribeDefinition | undefined
       counts,
       schedule,
       settings,
-      tools: [...new Set(["knowledge", recipe.pluginId, ...tools])],
+      tools: [...new Set(["knowledge", recipe.pluginId, "skills_read", ...tools])],
     },
   };
 }

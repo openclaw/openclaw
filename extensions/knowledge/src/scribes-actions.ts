@@ -134,8 +134,8 @@ async function declareScribe(
         agentId,
         declarationKey: scribeDeclarationKey(scribe.id),
         // An explicit cap records the administrator's authority for a built-in scribe's tools,
-        // channel reads included; a supplied scribe is held to Knowledge, its plugin and the
-        // tools its recipe lists, and a saved cap replaces either.
+        // channel reads included; a supplied scribe is held to Knowledge, its plugin, skill reading
+        // and the tools its recipe lists, and a saved cap replaces either.
         payload: {
           toolsAllow: scribe.supplied ? [...scribe.supplied.tools] : ["*"],
           ...declaration.saved?.payload,
