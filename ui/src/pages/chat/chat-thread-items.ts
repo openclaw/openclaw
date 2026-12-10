@@ -366,6 +366,7 @@ export function queuedSendThreadMessage(item: ChatQueueItem): Record<string, unk
     workContext: item.workContext,
     appContext: item.appContext,
     mentions: item.mentions,
+    agentMentions: item.agentMentions,
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
