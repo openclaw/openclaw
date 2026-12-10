@@ -6,7 +6,6 @@ import {
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
-import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   postJsonResponse,
   sanitizeConfiguredModelProviderRequest,
@@ -114,9 +113,8 @@ function googleInlineDataFromPart(part: unknown): Record<string, unknown> | unde
 
 export const googleImageGenerationProvider: ImageGenerationProvider = {
   ...createGoogleImageGenerationProviderMetadata(),
-  isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "google", ...ctx }),
   async generateImage(req) {
-    const apiKey = await resolveGoogleGenerationApiKey(req);
+    const apiKey = await resolveGoogleGenerationApiKey(req, "image-generation");
 
     const model = normalizeGoogleModelId(req.model?.trim() || DEFAULT_GOOGLE_IMAGE_MODEL);
     const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =

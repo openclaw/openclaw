@@ -10,6 +10,7 @@ import type {
   VideoGenerationProvider,
   VideoGenerationProviderConfiguredContext,
 } from "openclaw/plugin-sdk/video-generation";
+import type { GoogleGenerationCapability } from "./model-auth-policy.js";
 
 export const DEFAULT_GOOGLE_IMAGE_MODEL = "gemini-3.1-flash-image";
 const GOOGLE_NANO_BANANA_2_1 = "gemini-nano-banana-2.1";
@@ -31,8 +32,9 @@ const GOOGLE_VIDEO_MAX_DURATION_SECONDS = GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS[
 
 function isGoogleProviderConfiguredAsync(
   ctx: VideoGenerationProviderConfiguredContext,
+  capability: GoogleGenerationCapability,
 ): Promise<boolean> {
-  return isProviderApiKeyConfiguredAsync({ provider: "google", ...ctx });
+  return isProviderApiKeyConfiguredAsync({ ...ctx, provider: "google", capability });
 }
 
 function createGoogleVideoCommonCapabilities() {
@@ -50,12 +52,13 @@ function createGoogleVideoCommonCapabilities() {
 
 export function createGoogleImageGenerationProviderMetadata(): Omit<
   ImageGenerationProvider,
-  "generateImage" | "isConfigured" | "isConfiguredAsync"
+  "generateImage" | "isConfigured"
 > {
   return {
     id: "google",
     label: "Google",
     defaultModel: DEFAULT_GOOGLE_IMAGE_MODEL,
+    isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "image-generation"),
     models: [DEFAULT_GOOGLE_IMAGE_MODEL, GOOGLE_NANO_BANANA_2_1, "gemini-3-pro-image"],
     capabilities: {
       generate: {
@@ -137,7 +140,7 @@ export function createGoogleMusicGenerationProviderMetadata(): Omit<
     label: "Google",
     defaultModel: DEFAULT_GOOGLE_MUSIC_MODEL,
     models: [DEFAULT_GOOGLE_MUSIC_MODEL, GOOGLE_PRO_MUSIC_MODEL],
-    isConfiguredAsync: isGoogleProviderConfiguredAsync,
+    isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "music-generation"),
     capabilities: {
       generate: createModeCapabilities(),
       edit: {
@@ -161,7 +164,7 @@ export function createGoogleVideoGenerationProviderMetadata(): Omit<
       "veo-3.1-generate-preview",
       "veo-3.1-lite-generate-preview",
     ],
-    isConfiguredAsync: isGoogleProviderConfiguredAsync,
+    isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "video-generation"),
     capabilities: {
       generate: {
         maxVideos: 1,

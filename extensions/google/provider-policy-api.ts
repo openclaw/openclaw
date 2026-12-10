@@ -11,6 +11,7 @@ import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
 
 export { resolveGoogleThinkingProfile as resolveThinkingProfile } from "./provider-policy.js";
 export { resolveGoogleFastModeSupport as resolveFastModeSupport } from "./provider-policy.js";
+export { resolveModelAuthPolicy } from "./model-auth-policy.js";
 
 export function normalizeConfig(params: { provider: string; providerConfig: ModelProviderConfig }) {
   return normalizeGoogleProviderConfig(params.provider, params.providerConfig);

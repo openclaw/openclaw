@@ -203,3 +203,14 @@ it("sends a panoramic aspect ratio for an explicitly selected Nano Banana 2.1 ed
     { aspectRatio: "8:1" },
   );
 });
+
+it("asks for a credential that may call the image API", async () => {
+  const resolveSpy = vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider");
+  installGoogleFetchMock();
+
+  await generateImage();
+
+  expect(resolveSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ provider: "google", capability: "image-generation" }),
+  );
+});
