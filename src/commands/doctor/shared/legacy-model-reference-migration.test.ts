@@ -607,6 +607,28 @@ describe("canonical model-reference migration", () => {
         },
       },
     ],
+    [
+      "a hook CLI override beside a channel override using an agent-local API alias",
+      {
+        agents: {
+          defaults: {
+            model: "openai/gpt-5.5",
+            modelPolicy: {},
+          },
+          entries: {
+            chat: { models: { [api]: { alias: "API-Opus" } } },
+          },
+        },
+        channels: {
+          modelByChannel: {
+            discord: { "*": "API-Opus" },
+          },
+        },
+        hooks: {
+          mappings: [{ match: { path: "triage" }, agentId: "chat", model: cli }],
+        },
+      },
+    ],
   ])("keeps legacy CLI refs beside %s", (_case, config) => {
     const changes: string[] = [];
     const warnings: string[] = [];

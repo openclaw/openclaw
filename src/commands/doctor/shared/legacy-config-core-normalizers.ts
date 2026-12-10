@@ -407,7 +407,11 @@ function* routeGroups(
     modelFieldRefs(agent?.utilityModel),
   ];
   const inherited = selections(defaults);
-  const external = externalTurnModelRefs(cfg).map(({ ref, agentId }) =>
+  const externalEntries = externalTurnModelRefs(cfg);
+  const unscopedExternalRefs = externalEntries
+    .filter((entry) => !entry.agentId)
+    .map((entry) => entry.ref);
+  const external = externalEntries.map(({ ref, agentId }) =>
     resolveScopeModelRef({
       cfg,
       ref,
@@ -439,6 +443,16 @@ function* routeGroups(
       agentId,
       agentModels,
     });
+    const scopedExternal =
+      isDefaults || unscopedExternalRefs.length === 0
+        ? []
+        : resolveScopeModelRefs({
+            cfg,
+            refs: unscopedExternalRefs,
+            aliasIndex: scopeAliases,
+            agentId,
+            agentModels,
+          });
     const rawAllow = isRecord(agent.modelPolicy) ? agent.modelPolicy.allow : undefined;
     const allow = resolveScopeModelRefs({
       cfg,
@@ -452,7 +466,9 @@ function* routeGroups(
       path,
       agentId,
       groups: [
-        isDefaults ? [...effective, ...externalLegacy] : [...effective, ...inheritedLegacy],
+        isDefaults
+          ? [...effective, ...externalLegacy]
+          : [...effective, ...scopedExternal, ...inheritedLegacy],
         Object.keys(isRecord(agent.models) ? agent.models : {}).filter(
           (ref) => migrate(ref) || direct.has(canonicalModelRef(ref)),
         ),
