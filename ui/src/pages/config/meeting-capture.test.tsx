@@ -380,6 +380,28 @@ describe("curated meeting capture", () => {
     await expectSaved(runtimeConfig, request, [{ ...source, title: "Future occupied room" }]);
   });
 
+  it("returns focus to the exact source action after closing the editor", async () => {
+    const { page, runtimeConfig, original } = await mount();
+    const second = { ...original, meetingUrl: "https://example.test/second-meeting" };
+    runtimeConfig.patchForm(["transcripts", "autoStart"], [original, second]);
+    flush();
+
+    const firstEdit = click(page, "Edit source 1");
+    const secondEdit = click(page, "Edit source 2");
+    expect(inputControl(page, "meetingUrl").value).toBe(second.meetingUrl);
+    settingsButton(page, "Cancel").focus();
+    click(page, "Cancel");
+    expect(page.querySelector("form")).toBeNull();
+    expect(document.activeElement).toBe(secondEdit);
+
+    click(page, "Edit source 1");
+    settingsButton(page, "Save source").focus();
+    click(page, "Save source");
+    expect(page.querySelector("form")).toBeNull();
+    expect(document.activeElement).toBe(firstEdit);
+    expectSources(runtimeConfig, [original, second]);
+  });
+
   it("does not save another entry's dirty locator when switching directly between equal sources", async () => {
     const { page, runtimeConfig, original } = await mount();
     const second = { ...original, title: "Second source" };

@@ -298,7 +298,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
             controller.signal.throwIfAborted();
             const { checkRelease } = await import("../update/check-release.js");
             controller.signal.throwIfAborted();
-            return checkRelease({ timeoutMs });
+            return checkRelease();
           },
           { signal: controller.signal, deadlineOwnedByCaller: false },
         );

@@ -32,6 +32,20 @@ export type ModelAuthStatusProfile = Pick<
   nameManagedByConfig?: true;
   email?: string;
   lastUsedAt?: number;
+  /** Active cooldown deadline, in ms since epoch. */
+  cooldownUntil?: number;
+  cooldownReason?: string;
+  cooldownClassification?: string;
+  /** Active disable deadline, in ms since epoch. */
+  disabledUntil?: number;
+  disabledReason?: string;
+  /** Active subscription-block deadline, in ms since epoch. */
+  blockedUntil?: number;
+  blockedReason?: string;
+  blockedSource?: string;
+  blockedScope?: "model" | "profile";
+  blockedModel?: string;
+  recoveryHint?: string;
 };
 
 export type ModelAuthStatusProvider = {
@@ -42,6 +56,8 @@ export type ModelAuthStatusProvider = {
   status: AuthProviderHealthStatus;
   expiry?: ModelAuthExpiry;
   profiles: ModelAuthStatusProfile[];
+  /** Effective profile selection order resolved by the auth owner. */
+  effectiveProfileOrder?: string[];
   /** Prepared native login display facts; never a saved/removable account. */
   nativeAuth?: ProviderNativeAuthDisplay;
   /** Explicit stored/config priority. Omitted when selection is automatic. */
@@ -53,6 +69,8 @@ export type ModelAuthStatusProvider = {
   apiKey?: {
     source: "config" | "env";
     envVar?: string;
+    /** True when effective saved profiles take precedence over this env key. */
+    shadowedByProfiles?: true;
   };
   /** Provider-plugin actions for its saved OAuth sign-ins. */
   oauthAccountActions?: {

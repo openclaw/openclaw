@@ -90,10 +90,9 @@ struct ChatActivityPullRequestPage: View {
             if let url {
                 Button { self.openURL(url) } label: {
                     Text("Open on GitHub")
-                        .font(OpenClawChatTypography.settingsBody).fontWeight(.semibold)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity)
                 }
-                .modifier(ChatPRButtonStyle())
+                .openClawFloatingAction()
                 .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 8)
                 .accessibilityIdentifier("chat-activity-pr-open")
             }
@@ -153,7 +152,7 @@ private struct ChatPRGroupedCard<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) { self.content() }
             .padding(.horizontal, 20)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26))
+            .chatSectionSurface()
     }
 }
 
@@ -256,16 +255,6 @@ private struct ChatPRHeader: View {
                     .accessibilityHidden(true)
                 self.branchText
             }
-        }
-    }
-}
-
-private struct ChatPRButtonStyle: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.buttonStyle(.glass).buttonBorderShape(.capsule).tint(.primary)
-        } else {
-            content.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.primary)
         }
     }
 }

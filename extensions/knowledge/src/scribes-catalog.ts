@@ -7,6 +7,7 @@ export type ScribeId =
   | "granola"
   | "mail"
   | "memory"
+  | "notion"
   | "slack";
 export type ScribeMode = "once" | "ongoing";
 export type ConversationScope = "active" | "all";
@@ -15,6 +16,8 @@ export type MemorySource = "memory-md" | "daily-notes" | "dreams";
 /** Granola meetings to learn from: the owner's own, or every meeting the account can read. */
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
+export type NotionCoverage = "edited" | "created";
+export type NotionSince = "7d" | "30d" | "today";
 export type SlackSince = "7d" | "30d" | "today";
 export type MailSince = "7d" | "30d" | "today";
 export type ReviewSchedule = typeof REVIEW_WEEKLY_SCHEDULE | typeof REVIEW_NIGHTLY_SCHEDULE;
@@ -27,6 +30,7 @@ export type ScribeOptions = {
   /** `sent` also lists threads with mail the owner sent, not only mail they received. */
   mail: { since: MailSince; sent: boolean; schedule?: string };
   memory: { sources: MemorySource[] };
+  notion: { coverage: NotionCoverage; since: NotionSince; schedule?: string };
   /**
    * `userToken` also reads the channels the owner's Slack user token can access; `dms` also reads
    * direct messages and group DMs.
@@ -73,6 +77,7 @@ export type ScribeDefinition = {
   /** Plugin whose tools the scribe reads its source through; the page checks it is connected. */
   plugin?: ScribePlugin;
   modes: readonly ScribeMode[];
+  requiredTools?: { core: readonly string[]; knowledge: readonly string[] };
 };
 
 /** Schedule an ongoing conversations scribe uses: daily at 4:00 AM in the operator's timezone. */
@@ -83,6 +88,7 @@ export const GRANOLA_SCHEDULE = "0 10,14,18 * * 1-5";
 export const SLACK_SCHEDULE = "30 9,13,17 * * 1-5";
 /** Schedule an ongoing Mail scribe uses: weekdays at 8 AM, 12 PM and 4 PM. */
 export const MAIL_SCHEDULE = "0 8,12,16 * * 1-5";
+export const NOTION_SCHEDULE = "0 6 * * *";
 /** Default review schedule: Sundays at 3:45 AM in the operator's timezone. */
 export const REVIEW_WEEKLY_SCHEDULE = "45 3 * * 0";
 /** Nightly review schedule: 3:45 AM, after the default 3:30 AM maintenance relink. */
@@ -96,9 +102,34 @@ export const SCRIBES: readonly ScribeDefinition[] = [
     icon: "link",
     tone: "blue",
     modes: ["ongoing"],
+    requiredTools: {
+      core: ["skills_read"],
+      knowledge: [
+        "knowledge_status",
+        "knowledge_ontology",
+        "knowledge_records",
+        "knowledge_grep",
+        "knowledge_record",
+        "knowledge_annotate",
+        "knowledge_supersede",
+        "knowledge_withdraw",
+        "knowledge_edit_body",
+        "knowledge_extract_section",
+        "knowledge_save_page",
+        "knowledge_verify",
+      ],
+    },
   },
   {
     id: "conversations",
+    requiredTools: {
+      core: ["skills_read", "sessions_list", "sessions_history"],
+      knowledge: [
+        "knowledge_status",
+        "knowledge_plan_conversations",
+        "knowledge_finish_conversation",
+      ],
+    },
     title: "Learn from conversations",
     skill: "knowledge-ingest",
     icon: "messageSquare",
@@ -130,11 +161,24 @@ export const SCRIBES: readonly ScribeDefinition[] = [
   },
   {
     id: "memory",
+    requiredTools: {
+      core: ["skills_read"],
+      knowledge: ["knowledge_status", "knowledge_memory_import_progress"],
+    },
     title: "Learn from Memory",
     skill: "knowledge-ingest",
     icon: "brain",
     tone: "amber",
     modes: ["once"],
+  },
+  {
+    id: "notion",
+    title: "Learn from Notion",
+    skill: "knowledge-source-ingest",
+    icon: "fileText",
+    tone: "teal",
+    plugin: { id: "notion", name: "Notion", catalogPath: "openclaw/notion" },
+    modes: ["ongoing", "once"],
   },
   {
     id: "slack",
@@ -187,6 +231,7 @@ export function defaultOptions<Id extends ScribeId>(id: Id): ScribeOptions[Id] {
     granola: { meetings: "mine", since: "7d", schedule: GRANOLA_SCHEDULE },
     mail: { since: "7d", sent: true, schedule: MAIL_SCHEDULE },
     memory: { sources: ["memory-md", "daily-notes"] },
+    notion: { coverage: "edited", since: "7d", schedule: NOTION_SCHEDULE },
     slack: { since: "7d", userToken: false, dms: false, schedule: SLACK_SCHEDULE },
   };
   return defaults[id];
@@ -213,6 +258,7 @@ const SCHEDULE_WORDS: Record<string, string> = {
   [GRANOLA_SCHEDULE]: "weekdays at 10:00 AM, 2:00 PM and 6:00 PM",
   [SLACK_SCHEDULE]: "weekdays at 9:30 AM, 1:30 PM and 5:30 PM",
   [MAIL_SCHEDULE]: "weekdays at 8:00 AM, 12:00 PM and 4:00 PM",
+  [NOTION_SCHEDULE]: "daily at 6:00 AM",
 };
 const SINCE_WORDS: Record<ConversationSince, string> = {
   "30d": "from the last 30 days",
@@ -243,6 +289,17 @@ const MAIL_SENT_WORDS = {
   off: "list only threads with mail the owner received; the owner's replies in them are still read.",
   on: "also list threads with mail the owner sent, so their own requests and promises are read.",
 } as const;
+const NOTION_SINCE_WORDS: Record<NotionSince, string> = {
+  "7d": "from the last 7 days",
+  "30d": "from the last 30 days",
+  today: "from today on",
+};
+const NOTION_COVERAGE_WORDS: Record<NotionCoverage, string> = {
+  edited:
+    "pages the owner edited (needs a Notion Business or Enterprise plan; on another plan, stop and say so)",
+  created:
+    "pages the owner created, chosen by the owner (misses pages others created that the owner only edited)",
+};
 const SLACK_USER_TOKEN_WORDS = {
   off: "not used; read only channels the Slack bot is a member of.",
   on: "also read every channel the owner's Slack user token can access, when one is configured.",
@@ -263,6 +320,7 @@ export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
   conversations: [CONVERSATIONS_SCHEDULE],
   granola: [GRANOLA_SCHEDULE],
   mail: [MAIL_SCHEDULE],
+  notion: [NOTION_SCHEDULE],
 };
 /** An offered cron schedule in words ("weekly, Sundays at 3:45 AM"); undefined for any other. */
 export const scheduleWords = (expr: string): string | undefined => SCHEDULE_WORDS[expr];
@@ -289,6 +347,9 @@ const SLACK_CHANNELS_PER_RUN = 6;
  */
 const MAIL_THREADS_PER_RUN = 10;
 const MAIL_TRIAGE_PER_RUN = 80;
+const NOTION_CONNECTION = "notion";
+const NOTION_PAGES_PER_RUN = 8;
+const NOTION_FETCHES_PER_RUN = 40;
 /** How a settings line naming a scheduled run's amount begins. */
 const EACH_RUN = "Each run:";
 
@@ -333,6 +394,17 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
         : []),
     ];
   }
+  if ("coverage" in options) {
+    return [
+      `Notion connection: the MCP server named ${NOTION_CONNECTION} (the Notion plugin's account).`,
+      `Notion pages: ${NOTION_COVERAGE_WORDS[options.coverage]}, ${NOTION_SINCE_WORDS[options.since] ?? options.since}.`,
+      ...(scheduled
+        ? [
+            `${EACH_RUN} ingest ${NOTION_PAGES_PER_RUN} pages, fetching at most ${NOTION_FETCHES_PER_RUN}.`,
+          ]
+        : []),
+    ];
+  }
   // A once run carries no schedule, and a custom schedule has no amounts.
   const amount = scheduled ? CONSOLIDATION_AMOUNTS[options.schedule] : undefined;
   return amount
@@ -351,6 +423,8 @@ const PURPOSE: Record<ScribeId, string> = {
   mail: "This scribe reads the owner's Gmail, read-only, through the Composio CLI, decides which threads are worth remembering (with the agent's decision model when one is set), and saves their decisions, commitments in both directions and news to Knowledge, keeping the people and projects in them up to date.",
   memory:
     "This scribe brings what Memory already knows into Knowledge. Memory itself is left as it is.",
+  notion:
+    "This scribe reads the owner's Notion pages, read-only, through one Notion connection of this Gateway (the settings name it; a connection belongs to the Gateway, not to one person), and saves the decisions, commitments and project state in them to Knowledge, keeping the people and projects in them up to date.",
   slack:
     "This scribe reads Slack channels through the Slack plugin's message actions and saves the decisions, commitments and project news discussed there to Knowledge, keeping the people and projects in them up to date.",
 };
@@ -366,6 +440,8 @@ const WORK: Record<ScribeId, string> = {
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
     'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. Save each source with its returned path, hash, verbatim excerpt and the facts from that source. Use "Learn from Memory" in the knowledge-ingest skill for details. Leave the originals unchanged.',
+  notion:
+    'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Notion connection and pages in the settings. Read Notion only with that connection\'s notion-get-self, notion-get-tool-access, notion-search and notion-fetch tools; never create, edit, move, comment on or delete anything in Notion.',
   slack:
     'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
 };
@@ -379,6 +455,8 @@ const COUNTS: Record<ScribeId, string> = {
     "meetings ingested, already in Knowledge, left pending and without a transcript, pages and claims written",
   mail: "threads listed, left out by the prefilter, triaged, skipped, ingested and left for a later run, pages and claims written",
   memory: "files read, items saved, already known and skipped",
+  notion:
+    "pages listed, already read, left out, ingested, failed and left for a later run, days listed only in part, pages and claims written",
   slack:
     "channels read, channels left for a later run, messages read, discussions ingested, pages and claims written",
 };
@@ -552,6 +630,7 @@ export const EDITABLE_SETTINGS: ReadonlySet<ScribeId> = new Set([
   "conversations",
   "granola",
   "mail",
+  "notion",
   "slack",
 ]);
 
@@ -565,6 +644,11 @@ export function settingsSummary(options: ScribeOptions[ScribeId]) {
   }
   if ("sent" in options) {
     return options.sent ? "Mail you received and sent" : "Mail you received";
+  }
+  if ("coverage" in options) {
+    return options.coverage === "created"
+      ? "Pages you created (misses pages others created that you only edited)"
+      : "Pages you edited (Business or Enterprise plan)";
   }
   if ("userToken" in options) {
     return [
@@ -589,6 +673,11 @@ function settingsChoices(id: ScribeId): ScribeOptions[ScribeId][] {
   if (id === "mail") {
     return choicesOf(MAIL_SINCE_WORDS).flatMap((since) =>
       [true, false].map((sent) => ({ since, sent })),
+    );
+  }
+  if (id === "notion") {
+    return choicesOf(NOTION_COVERAGE_WORDS).flatMap((coverage) =>
+      choicesOf(NOTION_SINCE_WORDS).map((since) => ({ coverage, since })),
     );
   }
   if (id === "slack") {

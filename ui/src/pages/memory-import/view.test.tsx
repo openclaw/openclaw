@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSelectElement } from "../../components/agent-select.tsx";
 import { i18n, t } from "../../i18n/index.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
-import { flush } from "../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { MemoryImport } from "./view.tsx";
 
@@ -188,7 +188,7 @@ describe("renderMemoryImport", () => {
   it("renders the avatar agent picker and routes agent changes", async () => {
     const onSelectAgent = vi.fn();
     const container = renderView({
-      agents: [research, writer],
+      agents: [research, { ...writer, name: research.name }],
       onSelectAgent,
     });
 
@@ -199,9 +199,62 @@ describe("renderMemoryImport", () => {
     expect(picker?.options.map((option) => option.value)).toEqual(["research", "writer"]);
     expect(picker?.querySelector(".identity-avatar__text")?.getAttribute("data-avatar")).toBe("🔎");
 
-    picker?.onSelect("writer");
-    expect(onSelectAgent).toHaveBeenCalledWith("writer");
+    picker?.querySelector<HTMLButtonElement>(".agent-select__trigger")?.click();
+    const choices = () => [...picker!.querySelectorAll<HTMLElement>("[role=option]")];
+    await waitForSolid(() => expect(choices()).toHaveLength(2));
+    expect(choices().map((choice) => choice.getAttribute("aria-label"))).toEqual([
+      `${research.name}, research`,
+      `${research.name}, writer`,
+    ]);
+    const target = choices().find((choice) =>
+      choice.getAttribute("aria-label")?.endsWith(", writer"),
+    );
+    expect(target?.textContent).toContain("writer");
+    target!.click();
+    expect(onSelectAgent).toHaveBeenCalledExactlyOnceWith("writer");
   });
+
+  it.each([
+    {
+      surface: "preview",
+      expectedSummary: "Candidates: 1 · Days: 1",
+      props: {
+        readPreview: () => ({
+          days: 1,
+          candidates: 1,
+          perDay: [{ day: "2026-07-01", candidateCount: 1, sample: ["Bring a notebook."] }],
+          staged: 0,
+          legacyProgress: [{ source: "older-session", firstLine: 3, count: 1 }],
+        }),
+      },
+    },
+    {
+      surface: "progress",
+      expectedSummary: "Added to short-term memory: 1",
+      props: {
+        backfillProgress: {
+          days: 1,
+          candidates: 1,
+          staged: 1,
+          complete: true,
+          hasLegacyMatches: true,
+        },
+      },
+    },
+  ])(
+    "explains legacy omissions alongside the $surface result",
+    ({ surface, expectedSummary, props }) => {
+      const container = renderView(props);
+      const result = expectDefined(
+        container.querySelector(`.memory-import__backfill-${surface}`),
+        `backfill ${surface}`,
+      );
+      expect(result.querySelector("strong")?.textContent).toBe(expectedSummary);
+      expect(result.querySelector(".callout.warn")?.textContent).toBe(
+        "OpenClaw left out some messages to avoid duplicates. It couldn’t tell whether they’d already been imported.",
+      );
+    },
+  );
 
   it("explains the cursor reset before confirming session backfill rollback", () => {
     const onBackfillRollbackConfirm = vi.fn();

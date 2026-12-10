@@ -132,7 +132,7 @@ it("retains current diagnostics when the catalog fails and ignores retired sourc
   });
   const { controller, scope } = eventCatalog(request);
   await controller.load({ ...scope, jobId: "job", sourceIdentity: "new" });
-  expect(controller.error).toContain("catalog offline");
+  expect(controller.error).toEqual({ message: "catalog offline" });
   expect(controller.subscriptions).toEqual([current]);
   expect(controller.loading).toBe(false);
 });

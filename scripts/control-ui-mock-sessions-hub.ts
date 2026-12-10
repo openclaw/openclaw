@@ -29,6 +29,12 @@ export function buildSessionsHubFixture(now: number) {
     createdActor: PEOPLE[person],
     owner: { actor: PEOPLE[person] },
   });
+  const opus = {
+    model: "claude-opus-5-5",
+    modelProvider: "anthropic",
+    modelDisplayName: "Claude Opus 5.5",
+  };
+  const sol = { model: "gpt-6.2-sol", modelProvider: "openai", modelDisplayName: "GPT-6.2 Sol" };
   const parentKey = "agent:lumen:ui-inventory";
   const sessions = [
     sessionRow(
@@ -67,7 +73,7 @@ export function buildSessionsHubFixture(now: number) {
       {
         spawnedBy: parentKey,
         parentSessionKey: parentKey,
-        modelDisplayName: "Claude Opus 5.5",
+        ...opus,
         status: "running",
         hasActiveRun: true,
       },
@@ -79,7 +85,7 @@ export function buildSessionsHubFixture(now: number) {
       {
         spawnedBy: parentKey,
         parentSessionKey: parentKey,
-        modelDisplayName: "Claude Opus 5.5",
+        ...opus,
         status: "done",
         runtimeMs: 401_000,
       },
@@ -91,7 +97,7 @@ export function buildSessionsHubFixture(now: number) {
       {
         spawnedBy: parentKey,
         parentSessionKey: parentKey,
-        modelDisplayName: "GPT-6.2 Sol",
+        ...sol,
         status: "failed",
       },
     ),
@@ -199,9 +205,108 @@ export function buildSessionsHubFixture(now: number) {
     // The agent's main chat exists in every install; it sits with older work.
     sessionRow("agent:main:main", "Molty", now - 9 * DAY, { isMain: true }),
   ];
+  const checkout = (
+    name: string,
+    branch: string,
+    repo: string,
+    lastActiveAt: number,
+    owner: { ownerKind: "session" | "workboard" | "manual"; ownerId?: string },
+    extra: { removedAt?: number; cleanup?: { reason: string } } = {},
+  ) => ({
+    id: "wt-" + name,
+    name,
+    repoFingerprint: "a1b2c3d4e5f6" + String(repo.length).padStart(4, "0"),
+    repoRoot: "/Users/demo/Code/" + repo,
+    path: "/Users/demo/.openclaw/worktrees/" + repo + "/" + name,
+    branch,
+    baseRef: "origin/main",
+    ...owner,
+    createdAt: lastActiveAt - DAY,
+    lastActiveAt,
+    ...(extra.removedAt
+      ? { removedAt: extra.removedAt, snapshotRef: "refs/openclaw/" + name }
+      : {}),
+    ...(extra.cleanup
+      ? {
+          cleanup: {
+            state: "preserved" as const,
+            reason: extra.cleanup.reason,
+            attempts: 1,
+            nextAttemptAt: null,
+          },
+        }
+      : {}),
+  });
+  const session = (ownerId: string) => ({ ownerKind: "session" as const, ownerId });
+  const worktrees = [
+    checkout(
+      "control-ui-inventory",
+      "design/control-ui-inventory",
+      "openclaw",
+      now - MINUTE,
+      session(parentKey),
+    ),
+    checkout(
+      "nav-labels",
+      "research/nav-labels",
+      "openclaw",
+      now - 40 * MINUTE,
+      session("agent:scout:nav-labels"),
+    ),
+    checkout(
+      "activity-reconnect",
+      "fix/activity-reconnect",
+      "openclaw",
+      now - HOUR,
+      session("agent:beaker:activity-reconnect"),
+    ),
+    checkout("wb-card-1187", "workboard/card-1187-search-ranking", "clawhub", now - 3 * HOUR, {
+      ownerKind: "workboard",
+      ownerId: "card-1187",
+    }),
+    checkout("release-2026-12", "release/2026.12", "openclaw", now - 19 * HOUR, {
+      ownerKind: "manual",
+    }),
+    checkout(
+      "gpui-shell-spike",
+      "spike/gpui-shell",
+      "openclaw",
+      now - 2 * DAY,
+      { ownerKind: "manual" },
+      {
+        cleanup: {
+          reason:
+            "Checkout preserved: nested-repository; move the nested repository out of the worktree.",
+        },
+      },
+    ),
+    checkout(
+      "onboarding-credentials",
+      "design/onboarding-credentials",
+      "openclaw",
+      now - 5 * DAY,
+      session("agent:lumen:onboarding-credentials"),
+      { removedAt: now - 4 * DAY },
+    ),
+    checkout(
+      "site-hero",
+      "design/site-hero",
+      "openclaw.ai",
+      now - 6 * DAY,
+      { ownerKind: "manual" },
+      { removedAt: now - 5 * DAY },
+    ),
+  ];
   return {
     agents: AGENTS,
+    models: [opus, sol].map(({ model, modelDisplayName, modelProvider }) => ({
+      id: model,
+      name: modelDisplayName,
+      provider: modelProvider,
+      available: true,
+    })),
     sessions,
+    worktrees,
     owners: Object.values(PEOPLE),
     groups: ["Personal", "Design", "Research", "Operations", "Release"],
     pins: [
