@@ -134,6 +134,7 @@ Standalone App windows opened from a launch link are held to the same current se
 
 ## Behavior and security boundaries
 
+- App actions that can call tools use the same agent and sandbox admission rules as a new assistant turn. If your role requires a sandbox, create a new conversation instead of reopening an App in an older unsandboxed conversation.
 - OpenClaw advertises the `io.modelcontextprotocol/ui` extension only when Apps are enabled.
 - Only `ui://` resources with the exact `text/html;profile=mcp-app` MIME type render.
 - UI resources are capped at 2 MiB, placed behind a double-iframe proxy on a dedicated outer origin, loaded into an opaque inner App origin, and constrained by CSP derived from the resource metadata.
