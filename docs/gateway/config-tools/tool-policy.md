@@ -327,6 +327,34 @@ Further restrict tools for specific providers or models. Order: base profile →
 }
 ```
 
+### Require a provider or model grant
+
+Set `tools.defaultDeny` to a list of tool names or `*` wildcard patterns to
+require an explicit provider or model grant for matching tools. Set it to `true`
+(equivalent to `["*"]`) to require a grant for every tool. Omit it, set it to
+`false`, or use `[]` to keep the normal policy.
+
+```json5
+{
+  tools: {
+    defaultDeny: ["my-mcp__*"],
+    byProvider: {
+      "openai/gpt-5.4": { alsoAllow: ["my-mcp__search"] },
+    },
+  },
+}
+```
+
+Only `openai/gpt-5.4` has a grant for `my-mcp__search`. Other tools from
+that MCP server require their own grant; tools outside the pattern keep their
+normal policy. This controls tool access, not MCP server connections.
+
+Only an authored `allow` or `alsoAllow` in the selected global or per-agent
+`byProvider` entry counts. In each map, a `provider/model` entry replaces the
+provider entry for that model. Use `alsoAllow` for a grant without limiting that
+provider to only the listed tools. Grants do not override explicit denies or
+other restrictions, such as the base tool profile or sandbox policy.
+
 ### Per-model exec ceiling
 
 `exec.mode` in a `byProvider` entry caps host exec for turns that run on that provider or `provider/model`. The ceiling only restricts: the lower security level applies, allowlist misses stay denied when either side denies them, a human `ask` beats reviewer `auto`, and a configured `ask: "always"` keeps prompting for every command. It caps per-run `/exec` overrides and full-permission sessions too. Global and agent `byProvider` entries both apply.

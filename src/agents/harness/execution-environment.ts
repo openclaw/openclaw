@@ -647,6 +647,7 @@ export function resolvePluginHarnessToolPolicies(
     mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
     mergeAlsoAllowPolicy(policy.providerProfilePolicy, policy.providerProfileAlsoAllow),
   ];
+  const grantRequired = policy.globalProviderPolicy?.grantRequired;
   const systemAgentOnlyAllowlist =
     isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(params.toolsAllow);
   const senderScopedGroupPolicy = resolveSenderScopedGroupToolPolicy(
@@ -695,8 +696,9 @@ export function resolvePluginHarnessToolPolicies(
       // Delegated tools require OpenClaw’s live pre-effect grant checks.
       Boolean(policy.delegatedToolPolicy) ||
       params.swarmCollector === true ||
-      nativeToolNames?.some((toolName) => !isToolAllowedByPolicies(toolName, profilePolicies)) ===
-        true ||
+      nativeToolNames?.some(
+        (toolName) => !isToolAllowedByPolicies(toolName, [...profilePolicies, { grantRequired }]),
+      ) === true ||
       explicitPolicies.some((explicitPolicy) =>
         toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
       ),

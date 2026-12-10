@@ -53,45 +53,35 @@ export function createToolPolicyMatcher(
     raw: expandToolGroups(policy.allow ?? []),
     normalize: normalizeToolPolicyName,
   });
+  const required = compileGlobPatterns({
+    raw: expandToolGroups(policy.grantRequired?.tools),
+    normalize: normalizeToolPolicyName,
+  });
+  const grants = compileGlobPatterns({
+    raw: expandToolGroups(policy.grantRequired?.grants),
+    normalize: normalizeToolPolicyName,
+  });
   return (name: string) => {
     const normalized = normalizeToolPolicyName(name);
     // Shipped wildcard policies (for example tool_*) also govern the renamed dispatcher.
     const legacyDispatcher = normalized === "dispatch_action";
-    if (
-      matchesAnyGlobPattern(normalized, deny) ||
-      (legacyDispatcher && matchesAnyGlobPattern("tool_call", deny))
-    ) {
+    const matches = (patterns: typeof deny) =>
+      matchesAnyGlobPattern(normalized, patterns) ||
+      (legacyDispatcher && matchesAnyGlobPattern("tool_call", patterns));
+    if (matches(deny)) {
       return false;
     }
-    if (allow.length === 0) {
-      return true;
-    }
-    if (
-      matchesAnyGlobPattern(normalized, allow) ||
-      (legacyDispatcher && matchesAnyGlobPattern("tool_call", allow))
-    ) {
-      return true;
-    }
-    // Code Mode shipped whole skill reads under the ordinary read grant.
-    // The separately named tool keeps that grant; explicit denials still win.
-    if (
-      normalized === "skills_read" &&
-      matchesAnyGlobPattern("read", allow) &&
-      !matchesAnyGlobPattern("read", deny)
-    ) {
-      return true;
-    }
-    // Runtime policy historically treats `write` as covering `apply_patch`.
-    // Construction planning can disable that compatibility to avoid selecting a shell factory.
-    if (
-      writeAllowsApplyPatch &&
-      normalized === "apply_patch" &&
-      matchesAnyGlobPattern("write", allow) &&
-      !matchesAnyGlobPattern("write", deny)
-    ) {
-      return true;
-    }
-    return false;
+    // Preserve shipped allow aliases for both ordinary allows and explicit grants.
+    const permits = (patterns: typeof allow) =>
+      matches(patterns) ||
+      (normalized === "skills_read" &&
+        matchesAnyGlobPattern("read", patterns) &&
+        !matchesAnyGlobPattern("read", deny)) ||
+      (writeAllowsApplyPatch &&
+        normalized === "apply_patch" &&
+        matchesAnyGlobPattern("write", patterns) &&
+        !matchesAnyGlobPattern("write", deny));
+    return (!matches(required) || permits(grants)) && (allow.length === 0 || permits(allow));
   };
 }
 

@@ -70,6 +70,7 @@ function prepare(
   value = catalog(),
   config?: Parameters<typeof prepareNativeMcpPolicy>[0]["config"],
   runtimeToolsAllow?: string[],
+  model?: { modelProvider: string; modelId: string },
 ) {
   const workspaceDir = "/tmp/openclaw-native-mcp-policy";
   const runtime: SessionMcpRuntime = {
@@ -88,7 +89,7 @@ function prepare(
     runtime,
     config,
     workspaceDir,
-    capabilityProfile: resolveConversationCapabilityProfile({ config }),
+    capabilityProfile: resolveConversationCapabilityProfile({ config, ...model }),
     runtimeToolsAllow,
     warn: () => {},
   });
@@ -124,6 +125,25 @@ describe("prepareNativeMcpPolicy", () => {
   it("treats an empty runtime allowlist as an exact deny-all cap", async () => {
     const prepared = await prepare(catalog(), undefined, []);
     expect(Object.values(prepared.servers).flatMap((server) => server.allowedTools)).toEqual([]);
+  });
+
+  it("projects MCP grants only for the selected model", async () => {
+    const config = {
+      tools: {
+        defaultDeny: ["docs__*"],
+        byProvider: { "openai/gpt-5.4": { alsoAllow: ["docs__read_docs"] } },
+      },
+    };
+    const granted = await prepare(catalog(), config, undefined, {
+      modelProvider: "openai",
+      modelId: "gpt-5.4",
+    });
+    const ungranted = await prepare(catalog(), config, undefined, {
+      modelProvider: "another-provider",
+      modelId: "fallback",
+    });
+    expect(granted.servers["docs!"]?.allowedTools).toEqual(["read_docs"]);
+    expect(ungranted.servers["docs!"]?.allowedTools).toEqual([]);
   });
 
   it("preserves callable identities when an App-only raw name collides", async () => {
