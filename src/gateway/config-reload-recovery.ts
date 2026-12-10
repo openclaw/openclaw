@@ -60,7 +60,6 @@ const PROVIDER_AUTH_RELEVANT_CONFIG_ROOTS = new Set([
   "<root>",
   "acp",
   "auth",
-  "skills",
   "env",
   "models",
   "plugins",

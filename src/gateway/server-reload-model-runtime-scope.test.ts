@@ -73,30 +73,49 @@ it.each([
       ...diffConfigPaths(previous, next),
       `agents.defaults.models.${key}.alias`,
     ]);
-    const reload = createGatewayModelRuntimeReload().prepare(plan, previous, next);
+    const runtime = createGatewayModelRuntimeReload();
+    const reload = runtime.prepare(plan, previous, next);
     expect(reload.scope.preservePluginGenerations === true).toBe(preserve);
+    reload.defer();
+    const retry = runtime.prepare(buildGatewayReloadPlan([]), next, next);
+    expect(retry.scope.preservePluginGenerations === true).toBe(preserve);
   },
 );
 
-it("scopes alias edits and removal to the full dotted agent key", () => {
+it("scopes alias edits and bare adds and deletes to the full dotted agent key", () => {
   const config = (alias: string): OpenClawConfig => ({
     agents: { entries: { team: {}, "team.alpha": { models: { "fixture/model": { alias } } } } },
   });
   const previous = config("Old");
-  const reload = (next: OpenClawConfig) =>
+  const reload = (before: OpenClawConfig, after: OpenClawConfig) =>
     createGatewayModelRuntimeReload().prepare(
-      buildGatewayReloadPlan(diffConfigPaths(previous, next)),
-      previous,
-      next,
+      buildGatewayReloadPlan(diffConfigPaths(before, after)),
+      before,
+      after,
     );
-  expect(reload(config("New"))).toMatchObject({
+  expect(reload(previous, config("New"))).toMatchObject({
     required: true,
     agentIds: new Set(["team-alpha"]),
     scope: { preservePluginGenerations: true },
   });
-  const removed = reload({ agents: { entries: { team: {} } } });
-  expect(removed).toMatchObject({ required: true, agentIds: new Set(["team-alpha"]) });
-  expect(removed.scope.preservePluginGenerations).toBeUndefined();
+  const absent = { agents: { entries: { team: {} } } };
+  for (const [before, after] of [
+    [absent, previous],
+    [previous, absent],
+  ] as const) {
+    expect(diffConfigPaths(before, after)).toEqual(["agents.entries.team.alpha"]);
+    const prepared = reload(before, after);
+    expect(prepared).toMatchObject({ required: true, agentIds: new Set(["team-alpha"]) });
+    expect(prepared.scope.preservePluginGenerations).toBeUndefined();
+  }
+});
+
+it("does not rebuild model runtime for a skill-only toggle", () => {
+  const config = (enabled: boolean) => ({ skills: { entries: { fixture: { enabled } } } });
+  const before = config(false);
+  const after = config(true);
+  const plan = buildGatewayReloadPlan(diffConfigPaths(before, after));
+  expect(createGatewayModelRuntimeReload().prepare(plan, before, after).required).toBe(false);
 });
 
 it.each<[string, Pick<OpenClawConfig, "bindings" | "hooks">]>([
