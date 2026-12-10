@@ -5,6 +5,7 @@ import type {
   OpenClawPluginNodeInvokePolicy,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import manifest from "../openclaw.plugin.json" with { type: "json" };
 
 const loadNodeExecServerRuntime = createLazyRuntimeModule(
   () => import("./node-exec-server.runtime.js"),
@@ -55,7 +56,7 @@ export function createCodexNodeExecServerCommand(): OpenClawPluginNodeHostComman
   return {
     command: CODEX_NODE_EXEC_SERVER_COMMAND,
     cap: CODEX_NODE_EXEC_SERVER_CAPABILITY,
-    dangerous: true,
+    dangerous: manifest.nodeCommands.dangerous.includes(CODEX_NODE_EXEC_SERVER_COMMAND),
     duplex: true,
     hasActiveWork: () => activeProcesses.size > 0,
     onDisconnect: async () => {
@@ -120,7 +121,7 @@ export function createCodexNodeExecServerCommand(): OpenClawPluginNodeHostComman
 export function createCodexNodeExecServerInvokePolicy(): OpenClawPluginNodeInvokePolicy {
   return {
     commands: [CODEX_NODE_EXEC_SERVER_COMMAND],
-    dangerous: true,
+    dangerous: manifest.nodeCommands.dangerous.includes(CODEX_NODE_EXEC_SERVER_COMMAND),
     standingApproval: { kind: "placement", scope: CODEX_NODE_EXEC_SERVER_CAPABILITY },
     classifyRisk: () => ({ level: "high", family: CODEX_NODE_EXEC_SERVER_CAPABILITY }),
     handle: async (context) => {

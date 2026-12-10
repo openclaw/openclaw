@@ -2,11 +2,16 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parse as parseToml } from "smol-toml";
+import manifest from "../openclaw.plugin.json" with { type: "json" };
 
-const PREFIX = "codex.app-server.stdio.v1";
+const PREFIX = expectDefined(
+  manifest.nodeCommands.sha256VersionedDangerous[0],
+  "Codex app-server command",
+);
 
 /** Availability and execution consume the same enrolled command-auth contract. */
 export function resolveCodexWorkerAuthHelper(config: string, directory: string): string {

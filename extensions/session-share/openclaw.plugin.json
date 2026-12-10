@@ -1,5 +1,21 @@
 {
   "id": "session-share",
+  "nodeCommands": {
+    "defaults": {
+      "macos": [
+        "openclaw.sessions.list.v1",
+        "openclaw.sessions.read.v1"
+      ],
+      "linux": [
+        "openclaw.sessions.list.v1",
+        "openclaw.sessions.read.v1"
+      ],
+      "windows": [
+        "openclaw.sessions.list.v1",
+        "openclaw.sessions.read.v1"
+      ]
+    }
+  },
   "categories": ["inbox-collaboration"],
   "activation": {
     "onStartup": false,

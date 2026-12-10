@@ -412,6 +412,7 @@ export function buildPluginManifestRecord(params: {
     cliBackends: params.manifest.cliBackends ?? [],
     syntheticAuthRefs: params.manifest.syntheticAuthRefs ?? [],
     nonSecretAuthMarkers: params.manifest.nonSecretAuthMarkers ?? [],
+    nodeCommands: params.manifest.nodeCommands,
     commandAliases: params.manifest.commandAliases,
     cliCommands: params.manifest.cliCommands,
     providerUsageAuthEnvVars: params.manifest.providerUsageAuthEnvVars,

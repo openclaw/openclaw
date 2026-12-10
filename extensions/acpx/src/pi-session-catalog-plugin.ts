@@ -9,6 +9,7 @@ import {
   type SessionCatalogProvider,
 } from "openclaw/plugin-sdk/session-catalog";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import manifest from "../openclaw.plugin.json" with { type: "json" };
 import {
   PI_LOCAL_SESSION_HOST_ID,
   PI_SESSIONS_CAPABILITY,
@@ -117,6 +118,6 @@ export function registerPiSessionCatalog(api: OpenClawPluginApi): void {
     api.registerNodeHostCommand(command);
   }
   for (const policy of nodeHost.policies) {
-    api.registerNodeInvokePolicy(policy);
+    api.registerNodeInvokePolicy({ ...policy, commands: manifest.nodeCommands.defaults.macos });
   }
 }

@@ -1,5 +1,24 @@
 {
   "id": "acpx",
+  "nodeCommands": {
+    "defaults": {
+      "macos": [
+        "acpx.pi.sessions.list.v1",
+        "acpx.pi.sessions.read.v1",
+        "acpx.pi.terminal.resume.v1"
+      ],
+      "linux": [
+        "acpx.pi.sessions.list.v1",
+        "acpx.pi.sessions.read.v1",
+        "acpx.pi.terminal.resume.v1"
+      ],
+      "windows": [
+        "acpx.pi.sessions.list.v1",
+        "acpx.pi.sessions.read.v1",
+        "acpx.pi.terminal.resume.v1"
+      ]
+    }
+  },
   "categories": ["agent-runtimes"],
   "backupResources": [
     {

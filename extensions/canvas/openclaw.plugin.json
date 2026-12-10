@@ -9,6 +9,15 @@
     "onStartup": true
   },
   "enabledByDefault": true,
+  "nodeCommands": {
+    "defaults": {
+      "macos": [
+        "canvas.present",
+        "canvas.hide",
+        "canvas.navigate"
+      ]
+    }
+  },
   "name": "Canvas",
   "description": "Presents hosted widget documents on paired macOS panels.",
   "skills": ["./skills"],

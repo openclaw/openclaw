@@ -1,5 +1,24 @@
 {
   "id": "opencode",
+  "nodeCommands": {
+    "defaults": {
+      "macos": [
+        "opencode.sessions.list.v1",
+        "opencode.sessions.read.v1",
+        "opencode.terminal.resume.v1"
+      ],
+      "linux": [
+        "opencode.sessions.list.v1",
+        "opencode.sessions.read.v1",
+        "opencode.terminal.resume.v1"
+      ],
+      "windows": [
+        "opencode.sessions.list.v1",
+        "opencode.sessions.read.v1",
+        "opencode.terminal.resume.v1"
+      ]
+    }
+  },
   "categories": ["models"],
   "activation": { "onStartup": true },
   "providerCatalogEntry": "./provider-discovery.ts",

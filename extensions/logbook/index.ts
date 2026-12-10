@@ -15,6 +15,7 @@ import {
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { resolveLogbookConfig } from "./src/config.js";
 import { dayKeyFor } from "./src/day.js";
 import { LogbookService } from "./src/service.js";
@@ -106,7 +107,7 @@ export default definePluginEntry({
     // Adds logbook.snapshot to the default macOS node allowlist; without a
     // policy the gateway strips plugin commands from pairing surfaces.
     api.registerNodeInvokePolicy({
-      commands: ["logbook.snapshot"],
+      commands: manifest.nodeCommands.defaults.macos,
       defaultPlatforms: ["macos"],
       handle: async (ctx) => {
         // Honor the operator's screen-capture kill switch: a screen.snapshot

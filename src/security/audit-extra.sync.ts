@@ -19,9 +19,11 @@ import { resolveGatewayAuthForConfig, type ResolvedGatewayAuth } from "../gatewa
 import { resolveAllowedAgentIds } from "../gateway/hooks-policy.js";
 import {
   DEFAULT_DANGEROUS_NODE_COMMANDS,
-  listDangerousPluginNodeCommands,
-  resolveNodePairingCommandAllowlist,
+  IOS_WATCH_RELAY_COMMANDS,
+  PLATFORM_DEFAULTS,
+  TALK_PTT_COMMANDS,
 } from "../gateway/node-command-policy.js";
+import { NODE_DEVICE_APPS_COMMAND, isPrivateNodeInvokeCommand } from "../infra/node-commands.js";
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
@@ -113,34 +115,32 @@ function isWildcardEntry(value: unknown): boolean {
   return normalizeStringifiedOptionalString(value) === "*";
 }
 
-function listKnownNodeCommands(cfg: OpenClawConfig): Set<string> {
-  const baseCfg: OpenClawConfig = {
-    ...cfg,
-    gateway: {
-      ...cfg.gateway,
-      nodes: {
-        ...cfg.gateway?.nodes,
-        commands: { ...cfg.gateway?.nodes?.commands, deny: [] },
-      },
-    },
-  };
+type PluginNodeCommandFacts = {
+  dangerous: readonly string[];
+  defaults: readonly string[];
+};
+
+function listKnownNodeCommands(
+  cfg: OpenClawConfig,
+  pluginNodeCommands: PluginNodeCommandFacts,
+): Set<string> {
   const out = new Set<string>();
-  const platformNodes = [
-    { platform: "ios", deviceFamily: "iPhone" },
-    { platform: "android", deviceFamily: "Android" },
-    { platform: "macos", deviceFamily: "Mac" },
-    { platform: "linux", deviceFamily: "Linux" },
-    { platform: "windows", deviceFamily: "Windows" },
-    { platform: "unknown" },
-  ];
   for (const commands of [
-    ...platformNodes.map((node) => resolveNodePairingCommandAllowlist(baseCfg, node)),
-    resolveNodePairingCommandAllowlist(baseCfg, { caps: ["talk"] }),
+    ...Object.values(PLATFORM_DEFAULTS),
+    IOS_WATCH_RELAY_COMMANDS,
+    TALK_PTT_COMMANDS,
     DEFAULT_DANGEROUS_NODE_COMMANDS,
+    cfg.gateway?.nodes?.commands?.allow ?? [],
+    pluginNodeCommands.defaults,
+    pluginNodeCommands.dangerous,
   ]) {
     for (const cmd of commands) {
       const normalized = normalizeNodeCommand(cmd);
-      if (normalized) {
+      if (
+        normalized &&
+        !isPrivateNodeInvokeCommand(normalized) &&
+        (normalized !== NODE_DEVICE_APPS_COMMAND || cfg.wizard?.appRecommendations !== false)
+      ) {
         out.add(normalized);
       }
     }
@@ -698,7 +698,10 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
   return findings;
 }
 
-export function collectNodeDenyCommandPatternFindings(cfg: OpenClawConfig): SecurityAuditFinding[] {
+export function collectNodeDenyCommandPatternFindings(
+  cfg: OpenClawConfig,
+  pluginNodeCommands: PluginNodeCommandFacts = { dangerous: [], defaults: [] },
+): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const denyListRaw = cfg.gateway?.nodes?.commands?.deny;
   if (!Array.isArray(denyListRaw) || denyListRaw.length === 0) {
@@ -710,7 +713,7 @@ export function collectNodeDenyCommandPatternFindings(cfg: OpenClawConfig): Secu
     return findings;
   }
 
-  const knownCommands = listKnownNodeCommands(cfg);
+  const knownCommands = listKnownNodeCommands(cfg, pluginNodeCommands);
   const patternLike = denyList.filter((entry) => looksLikeNodeCommandPattern(entry));
   const unknownExact = denyList.filter(
     (entry) => !looksLikeNodeCommandPattern(entry) && !knownCommands.has(entry),
@@ -759,6 +762,7 @@ export function collectNodeDenyCommandPatternFindings(cfg: OpenClawConfig): Secu
 
 export function collectNodeDangerousAllowCommandFindings(
   cfg: OpenClawConfig,
+  pluginNodeCommands: PluginNodeCommandFacts = { dangerous: [], defaults: [] },
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const allowRaw = cfg.gateway?.nodes?.commands?.allow;
@@ -773,8 +777,7 @@ export function collectNodeDangerousAllowCommandFindings(
 
   const deny = new Set((cfg.gateway?.nodes?.commands?.deny ?? []).map(normalizeNodeCommand));
   const dangerousAllowed = [
-    ...DEFAULT_DANGEROUS_NODE_COMMANDS,
-    ...listDangerousPluginNodeCommands(),
+    ...new Set([...DEFAULT_DANGEROUS_NODE_COMMANDS, ...pluginNodeCommands.dangerous]),
   ].filter((cmd) => allow.has(cmd) && !deny.has(cmd));
   if (dangerousAllowed.length === 0) {
     return findings;

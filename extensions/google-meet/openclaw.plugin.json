@@ -1,5 +1,10 @@
 {
   "id": "google-meet",
+  "nodeCommands": {
+    "dangerous": [
+      "googlemeet.chrome"
+    ]
+  },
   "categories": ["voice"],
   "doctorContract": {
     "configRepair": true

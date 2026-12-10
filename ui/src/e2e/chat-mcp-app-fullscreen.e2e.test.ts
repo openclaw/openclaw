@@ -175,6 +175,7 @@ it.each(["chromium", "webkit"] as const)(
         marker.parentNode!.insertBefore(row, marker);
         marker.remove();
       });
+      await expect.poll(() => retainedFrame?.evaluate((frame) => frame.isConnected)).toBe(false);
       await expect
         .poll(() => app.getByRole("button", { name: "Edit", exact: true }).isVisible())
         .toBe(true);

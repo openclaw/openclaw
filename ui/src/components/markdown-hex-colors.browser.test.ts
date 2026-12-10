@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished } from "vitest";
+import { waitForRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
 import { handleMarkdownTableInteraction, releaseMarkdownTables } from "./markdown-tables.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
@@ -88,6 +89,7 @@ describe("Markdown hex colors", () => {
     });
     owner.addEventListener("click", handleMarkdownTableInteraction);
     owner.querySelector<HTMLButtonElement>(".markdown-table__expand")!.click();
+    await waitForRenderedModalDialog(owner);
     await expect
       .poll(() =>
         owner

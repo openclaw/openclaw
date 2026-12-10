@@ -1,5 +1,10 @@
 {
   "id": "zoom-meetings",
+  "nodeCommands": {
+    "dangerous": [
+      "zoommeetings.chrome"
+    ]
+  },
   "categories": ["voice"],
   "name": "Zoom meetings",
   "description": "Join Zoom meetings as a Chrome browser guest.",

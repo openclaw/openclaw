@@ -5,6 +5,18 @@
     "onStartup": true
   },
   "enabledByDefault": true,
+  "nodeCommands": {
+    "dangerous": [
+      "file.stat",
+      "file.fetch",
+      "dir.list",
+      "dir.fetch",
+      "file.create",
+      "file.write",
+      "workspace.memory",
+      "workspace.skills"
+    ]
+  },
   "name": "File Transfer",
   "description": "Fetch, list, and write files on paired nodes via dedicated node commands. Bypasses bash stdout truncation by using base64 over node.invoke for binaries up to 16 MB.",
   "cliCommands": [

@@ -6,6 +6,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { jsonResult as json } from "openclaw/plugin-sdk/tool-results";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { GOOGLE_MEET_CLI_DESCRIPTOR } from "./src/cli-output-mode.js";
 import {
   InvalidGoogleMeetRequest,
@@ -368,7 +369,7 @@ export default definePluginEntry({
     api.registerNodeHostCommand({
       command: GOOGLE_MEET_NODE_COMMAND,
       cap: "google-meet",
-      dangerous: true,
+      dangerous: manifest.nodeCommands.dangerous.includes(GOOGLE_MEET_NODE_COMMAND),
       hasActiveWork: () => nodeHost?.handleGoogleMeetNodeHostCommand.hasActiveWork() ?? false,
       handle: async (paramsJSON) => {
         nodeHost ??= await loadGoogleMeetNodeHostModule();
