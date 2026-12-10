@@ -35,6 +35,7 @@ const enChatMessageMetadata = {
       replyToMessage: "Reply to message",
       replyingTo: en.chat.messages.replyingTo,
       replyingToLabel: "Replying to",
+      replyToExternalMessage: "Reply to {channelLabel} message #{messageId}",
       originalUnavailable: "Couldn’t open the original message.",
       replyOriginalUnavailable: "Original message unavailable",
       message: en.chat.messages.message,

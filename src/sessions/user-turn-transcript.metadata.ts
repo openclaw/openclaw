@@ -5,6 +5,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
@@ -67,6 +68,9 @@ export function buildPersistedUserTurnMetadata(
   const senderIdentity = externalChannelTurn
     ? readTranscriptSenderIdentity(input.sender?.identity)
     : undefined;
+  const externalReply = externalChannelTurn
+    ? readExternalReplyReference(input.externalReply)
+    : undefined;
   const replyToId = normalizeOptionalString(input.replyToId);
   const replyPreviewText = normalizeOptionalString(input.replyToPreview?.text);
   const replyPreviewSender = normalizeOptionalString(input.replyToPreview?.senderLabel);
@@ -91,6 +95,7 @@ export function buildPersistedUserTurnMetadata(
     ...(senderIdentity && senderIdentity.id === senderId ? { senderIdentity } : {}),
     ...(suggestedBy ? { suggestedBy } : {}),
     ...(externalChannelTurn && input.sender?.forwarded === true ? { forwarded: true } : {}),
+    ...(externalReply ? { externalReply } : {}),
     ...(input.workContext ? { workContext: structuredClone(input.workContext) } : {}),
     ...(input.appContext ? { appContext: structuredClone(input.appContext) } : {}),
     ...(input.mentions?.length
@@ -286,6 +291,7 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
         ...(replyPreviewSender ? { senderLabel: replyPreviewSender } : {}),
       }
     : undefined;
+  const externalReply = readExternalReplyReference(originalMeta?.externalReply);
   const originalTransport = originalMeta?.transport;
   const steerTargetRunId = normalizePersistedSteerTargetRunId(originalMeta?.steerTargetRunId);
   const humanAddressed = originalMeta?.humanAddressed === true;
@@ -323,6 +329,11 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
     ...(mediaImageLayout === undefined ? {} : { mediaImageLayout }),
     ...(intent === undefined ? {} : { intent }),
   };
+  if (externalReply) {
+    protectedMeta.externalReply = externalReply;
+  } else {
+    delete protectedMeta.externalReply;
+  }
   if (intent === undefined) {
     delete protectedMeta.intent;
   }

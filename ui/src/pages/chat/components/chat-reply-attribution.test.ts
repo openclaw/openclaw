@@ -132,6 +132,41 @@ function draw(
   };
 }
 
+it("shows an external reply without opening or looking up a transcript message", () => {
+  container = document.body.appendChild(document.createElement("div"));
+  const resolveReplyPreview = vi.fn();
+  const onOpenReply = vi.fn();
+  createMessageGroupHarness(container).render(
+    {
+      kind: "group",
+      key: "incoming",
+      role: "user",
+      timestamp: 1,
+      isStreaming: false,
+      visibleContent: "text",
+      sender: alice,
+      senderLabel: "Alice",
+      replyShared: true,
+      messages: [
+        {
+          key: "42",
+          hasVisibleContent: true,
+          message: {
+            role: "user",
+            content: "My reply",
+            __openclaw: { id: "42", externalReply: { channelLabel: "Nextcloud", messageId: "41" } },
+          },
+        },
+      ],
+    },
+    { showReasoning: false, resolveReplyPreview, onOpenReply },
+  );
+  const row = container.querySelector(".chat-reply-attribution");
+  expect(row?.textContent?.trim()).toBe("Reply to Nextcloud message #41");
+  expect(row?.querySelector("a, button, .chat-author-avatar")).toBeNull();
+  expect(resolveReplyPreview).not.toHaveBeenCalled();
+});
+
 it("renders one recipient per group and navigates from the name by persisted ID", () => {
   const { row, onOpenReply } = draw(prompt, [
     { role: "assistant", content: "First answer" },

@@ -93,6 +93,7 @@ export async function prepareChannelCommandUserTurn(params: {
     userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
       input: {
         text,
+        externalReply: ctx.ExternalReply,
         senderIsOwner,
         requesterOrigin: captureRequesterOrigin({
           ...resolveInboundReplyToolAuthorityOverlay({
