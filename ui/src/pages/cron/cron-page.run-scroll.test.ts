@@ -62,8 +62,11 @@ it.each([true, false])(
       expect(page.cron.cronEditingJob?.configRevision).toBe(
         sameJob ? "original-revision" : "refreshed-revision",
       );
-      if (sameJob) expect(page.cron.cronEditingJob).toBe(editingSnapshot);
-      else expect(page.cron.cronEditingJob).not.toBe(editingSnapshot);
+      if (sameJob) {
+        expect(page.cron.cronEditingJob).toBe(editingSnapshot);
+      } else {
+        expect(page.cron.cronEditingJob).not.toBe(editingSnapshot);
+      }
     } finally {
       page.remove();
     }
