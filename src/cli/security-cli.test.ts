@@ -8,6 +8,7 @@ const mocks = await vi.hoisted(async () => {
   const runtime = createCliRuntimeMock(vi);
   return {
     loadConfig: vi.fn(),
+    ensureConfigReady: vi.fn(),
     runSecurityAuditCore: vi.fn(),
     fixSecurityFootguns: vi.fn(),
     resolveCommandSecretRefsViaGateway: vi.fn(),
@@ -34,9 +35,13 @@ vi.mock("../config/config.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => mocks.loadConfig(),
 }));
 
-vi.mock("../runtime.js", () => ({
+vi.mock("../runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: mocks.defaultRuntime,
 }));
+
+// mock-isolation: CLI fixtures exercise audit dispatch without preparing the host state.
+vi.mock("./program/config-guard.js", () => ({ ensureConfigReady: mocks.ensureConfigReady }));
 
 // mock-isolation: Command fixtures supply audit results without inspecting the host or live services.
 vi.mock("../security/audit.js", () => ({ runSecurityAuditCore: mocks.runSecurityAuditCore }));
@@ -74,6 +79,7 @@ describe("security CLI", () => {
     runtimeLogs.length = 0;
     for (const mock of [
       loadConfig,
+      mocks.ensureConfigReady,
       runSecurityAuditCore,
       fixSecurityFootguns,
       resolveCommandSecretRefsViaGateway,
@@ -89,6 +95,26 @@ describe("security CLI", () => {
       diagnostics: [],
     });
     runSecurityAuditCore.mockResolvedValue(auditReport());
+  });
+
+  it("returns the root-path finding without auditing or fixing rejected config", async () => {
+    mocks.ensureConfigReady.mockImplementationOnce(async ({ beforeStatePreparation }) => {
+      await beforeStatePreparation({
+        valid: false,
+        sourceConfig: { hooks: { enabled: true, path: "//" } },
+      });
+    });
+
+    await expect(run("--json", "--deep", "--fix")).rejects.toMatchObject({ code: 78 });
+    expect(mocks.defaultRuntime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        summary: { critical: 1, warn: 0, info: 0 },
+        findings: [expect.objectContaining({ checkId: "hooks.path_root", severity: "critical" })],
+      }),
+    );
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(runSecurityAuditCore).not.toHaveBeenCalled();
+    expect(fixSecurityFootguns).not.toHaveBeenCalled();
   });
 
   it("runs audit with read-only SecretRef resolution and prints JSON diagnostics", async () => {

@@ -2844,7 +2844,6 @@
 ["src/cli/secrets-store-cli.test.ts","../runtime.js","ae5f194dcf6de3b8e4efa1028270453ce6bdbdf7a50fe1132f650f12a152cdaa",1]
 ["src/cli/secrets-store-cli.test.ts","../secrets/store/secret-store.js","78645f88d82139ef22eee5f15c59fac1047468ed032f7b63cad1e14b4fb3fe3d",1]
 ["src/cli/secrets-store-cli.test.ts","./one-shot-exit.js","8f430f08b312eb1183ec570fd01634860c80dccfe3c672c92abd3fc7c7017c10",1]
-["src/cli/security-cli.test.ts","../runtime.js","c16762af0d3584b5012d69f7d3cde52553a84f822e49a786d2be054e90712da3",1]
 ["src/cli/security-cli.test.ts","./command-secret-targets.js","5a2a7ca9d65620ae99a63ab53cbe8bd3915003b1fa7c1f495a55f0f07d60affa",1]
 ["src/cli/send-runtime/channel-outbound-send.test.ts","../../channels/plugins/outbound/load.js","bfcf290679ec6879e0699f200db29ff3d996b4969a8a75c2863f0a7754207b7a",1]
 ["src/cli/sessions-import.test.ts","./session-target.js","937055911e3547d1ef319e7d8ca66eb3c245e7e6bacf8a9c76dc3a595c2a0635",1]

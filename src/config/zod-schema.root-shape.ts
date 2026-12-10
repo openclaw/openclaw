@@ -4,6 +4,7 @@ import { z } from "zod";
 import { UI_PREFERENCE_DEFAULTS } from "../../packages/gateway-protocol/src/schema/ui-appearance-preferences.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import { isValidCronExpression } from "../cron/expression.js";
+import { normalizeHooksBasePath, ROOT_HOOKS_PATH_MESSAGE } from "./hooks-base-path.js";
 import { REPOSITORY_BRANCH_PREFIX_PATTERN } from "./repository-branch-prefix.js";
 import { SilentReplyPolicyConfigSchema } from "./zod-schema.agent-defaults.js";
 import { ToolsSchema } from "./zod-schema.agent-runtime.js";
@@ -544,6 +545,9 @@ export const OpenClawSchemaShape = {
       internal: InternalHooksSchema,
     })
     .superRefine((hooks, ctx) => {
+      if (hooks.enabled === true && normalizeHooksBasePath(hooks.path) === "/") {
+        ctx.addIssue({ code: "custom", path: ["path"], message: ROOT_HOOKS_PATH_MESSAGE });
+      }
       const hasDefaultSessionKey = hooks.defaultSessionKey?.trim();
       for (const [index, mapping] of (hooks.mappings ?? []).entries()) {
         if (!mapping) {

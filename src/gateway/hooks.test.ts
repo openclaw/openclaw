@@ -67,6 +67,16 @@ describe("gateway hooks helpers", () => {
     });
   });
 
+  test.each(["/", "//", "///", "  //  "])("refuses a root-equivalent hooks path %j", (path) => {
+    expect(() => resolveHooksConfig(hookConfig({ path }))).toThrow(
+      "hooks.path may not resolve to '/'",
+    );
+  });
+
+  test.each([undefined, "/hooks/"])("resolves hooks path %j to /hooks", (path) => {
+    expect(resolveHooksConfig(hookConfig({ path }))?.basePath).toBe("/hooks");
+  });
+
   test("resolveHooksConfig refuses pending hook credentials from config resolution", () => {
     for (const token of [
       "${MISSING_HOOK_SECRET}",
@@ -129,12 +139,6 @@ describe("gateway hooks helpers", () => {
     } finally {
       publishHooksTokenEnvKey(null);
     }
-  });
-
-  test("resolveHooksConfig rejects root path", () => {
-    expect(() => resolveHooksConfig(hookConfig({ path: "/" }))).toThrow(
-      "hooks.path may not be '/'",
-    );
   });
 
   test("extractHookToken prefers bearer > header", () => {

@@ -91,6 +91,8 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   },
   // The message runner selects config preparation from the action's execution mode.
   { commandPath: ["message"], policy: { configGuard: "defer", loadPlugins: "never" } },
+  // Audit reports its own finding when the startup guard rejects a root hooks path.
+  { commandPath: ["security", "audit"], exact: true, policy: { configGuard: "defer" } },
   { commandPath: ["docs"], policy: { configGuard: "skip" } },
   { commandPath: ["tools", "usage"], policy: PASSIVE_STARTUP_POLICY },
   // Destructive maintenance owns a validity-aware, non-observing config read.

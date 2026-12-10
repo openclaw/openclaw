@@ -7,7 +7,11 @@ import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/c
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { HookMappingResolved } from "./hooks-mapping.js";
 import { createHooksConfig } from "./hooks-test-helpers.js";
-import type { HookAgentDispatchPayload, HooksConfigResolved } from "./hooks.js";
+import {
+  resolveHooksConfig,
+  type HookAgentDispatchPayload,
+  type HooksConfigResolved,
+} from "./hooks.js";
 import {
   createHookRequest,
   createHooksHandler,
@@ -61,10 +65,11 @@ function deliveryMapping(id: string, target: Partial<HookMappingResolved>): Hook
 function createDeliveryHandler(params?: {
   mappings?: HookMappingResolved[];
   agentPolicy?: Partial<HooksConfigResolved["agentPolicy"]>;
+  hooksConfig?: HooksConfigResolved;
 }) {
   const dispatchWakeHook = vi.fn(() => ({ eventOutcome: "queued" as const }));
   const dispatchAgentHook = createAgentDispatch();
-  const canonicalConfig = createHooksConfig();
+  const canonicalConfig = params?.hooksConfig ?? createHooksConfig();
   const hooksConfig = {
     ...canonicalConfig,
     mappings: params?.mappings ?? [],
@@ -111,6 +116,19 @@ describe("hook request delivery normalization", () => {
 
   afterEach(() => {
     setActivePluginRegistry(emptyRegistry);
+  });
+
+  test("does not claim /tools/invoke with a dedicated hooks base path", async () => {
+    const hooksConfig = resolveHooksConfig({
+      hooks: { enabled: true, path: "/hooks/", token: "test-hook-token" },
+    });
+    if (!hooksConfig) {
+      throw new Error("Expected resolved hooks config");
+    }
+    const { handler } = createDeliveryHandler({ hooksConfig });
+    const { res, end } = createResponse();
+    await expect(handler(createHookRequest({ url: "/tools/invoke" }), res)).resolves.toBe(false);
+    expect(end).not.toHaveBeenCalled();
   });
 
   test("binds direct delivery only to a concrete channel and recipient", async () => {
