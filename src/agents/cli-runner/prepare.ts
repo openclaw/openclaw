@@ -723,17 +723,23 @@ async function prepareCliRunContextWithinReadFence(
         ? { ...params.skillLibraryAuthoring, defaultTarget: "personal" }
         : params.skillLibraryAuthoring,
     );
+  const nativeWebSearchSelected =
+    backendResolved.projectNativeToolAuthority?.(managedNativeTools).includes("web_search") ===
+      true && resolveCliNativeWebSearchEnabled(params, backendResolved);
   const mcpContextBase =
     mcpLoopbackRuntime || shouldMaterializeRuntimePolicy || nodeWorkshopEnabled
-      ? buildCliMcpGrantContext({
-          run: { ...params, workspaceDir },
-          config: runConfig,
-          requireExplicitMessageTarget,
-          agentId: sessionAgentId,
-          runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
-          modelProvider,
-          modelId,
-        })
+      ? {
+          ...buildCliMcpGrantContext({
+            run: { ...params, workspaceDir },
+            config: runConfig,
+            requireExplicitMessageTarget,
+            agentId: sessionAgentId,
+            runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
+            modelProvider,
+            modelId,
+          }),
+          ...(nativeWebSearchSelected ? { webSearchDisabled: true as const } : {}),
+        }
       : undefined;
   const mcpToolAuthAgentDir = mcpContextBase
     ? resolveRuntimeAuthProfileAgentDir(agentDir)
@@ -799,7 +805,7 @@ async function prepareCliRunContextWithinReadFence(
       })
     : { params, tools: [], grantAudience: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
-    mcpProjection,
+    mcpProjection.params,
     managedNativeTools,
     backendResolved,
     resolveNativeMcpCapabilityProfile,

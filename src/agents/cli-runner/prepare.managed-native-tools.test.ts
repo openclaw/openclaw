@@ -82,7 +82,7 @@ it.each<[string, OpenClawConfig["tools"], string[], { apiKey: string }?]>([
   ["denied by group", { deny: ["group:web"] }, ["Agent"]],
   ["globally off", { web: { search: { enabled: false } } }, ["Agent"]],
   ["on a pinned provider", { web: { search: { provider: "brave" } } }, ["Agent"]],
-  ["without a configured OpenClaw provider", {}, ["Agent"], { apiKey: "test-key" }],
+  ["over an auto-detected provider", {}, ["Agent", "WebSearch"], { apiKey: "test-key" }],
 ])(
   "keeps managed native WebSearch only when %s, on both turn kinds",
   async (_name, tools, kept, braveWebSearch) => {
@@ -147,5 +147,40 @@ it.each<[string, Pick<OpenClawConfig, "plugins">, string[]]>([
     config: { session: { store: sessionTarget.storePath }, ...extra },
   });
   expect(context.params.cliToolAvailability?.native).toEqual(kept);
+  await context.preparedBackend.cleanup?.();
+});
+
+const googleModelKey = {
+  models: { providers: { google: { baseUrl: "", apiKey: "google-model-key", models: [] } } },
+} satisfies OpenClawConfig;
+
+it.each<[string, OpenClawConfig, string[], boolean]>([
+  ["a model-provider key keeps native search", googleModelKey, ["WebSearch"], false],
+  [
+    "a pinned provider wins",
+    { ...googleModelKey, tools: { web: { search: { provider: "gemini" } } } },
+    [],
+    true,
+  ],
+  [
+    "without native search the credential is auto-detected",
+    {
+      ...googleModelKey,
+      plugins: { entries: { anthropic: { config: { managedNativeTools: { default: [] } } } } },
+    },
+    [],
+    true,
+  ],
+])("unpinned search prefers the runtime's own: %s", async (_name, config, native, managed) => {
+  const { sessionTarget } = fixture.session;
+  const context = await fixture.prepare({
+    sessionKey: sessionTarget.sessionKey,
+    sessionId: sessionTarget.sessionId,
+    provider: "claude-cli",
+    model: "opus",
+    config: { session: { store: sessionTarget.storePath }, ...config },
+  });
+  expect(context.params.cliToolAvailability?.native).toEqual(native);
+  expect(context.params.cliToolAvailability?.openClaw.includes("web_search")).toBe(managed);
   await context.preparedBackend.cleanup?.();
 });
