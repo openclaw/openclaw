@@ -1,7 +1,10 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-runtime";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWhatsAppDurableInboundQueue } from "../../inbound/durable-receive.js";
 import {
   buildNotifyMessageUpsert,
@@ -15,6 +18,27 @@ import type { GroupHistoryEntry } from "./inbound-context.js";
 import { createWebOnMessageHandler } from "./on-message.js";
 
 installWebMonitorInboxUnitTestHooks();
+
+let prevStateDir: string | undefined;
+let tempStateDir: string | undefined;
+
+beforeEach(() => {
+  prevStateDir = process.env.OPENCLAW_STATE_DIR;
+  tempStateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-wa-restart-history-"));
+  process.env.OPENCLAW_STATE_DIR = tempStateDir;
+});
+
+afterEach(() => {
+  if (prevStateDir === undefined) {
+    delete process.env.OPENCLAW_STATE_DIR;
+  } else {
+    process.env.OPENCLAW_STATE_DIR = prevStateDir;
+  }
+  if (tempStateDir) {
+    fs.rmSync(tempStateDir, { recursive: true, force: true });
+    tempStateDir = undefined;
+  }
+});
 
 const GROUP_JID = "501@g.us";
 const SENDER_JID = "222@s.whatsapp.net";
@@ -413,5 +437,142 @@ describe("WhatsApp queued followup group context across restart", () => {
 
     expect(await queue.listPending({ limit: "all" })).toEqual([]);
     expect(await queue.listFailed?.({ limit: "all" })).toHaveLength(1);
+  });
+
+  it("restores saved group history for broadcast first-round dispatch after restart", async () => {
+    const singleRouteCfg = makeGroupConfig({ groupHistoryLimit: 10 });
+    mockLoadConfig.mockReturnValue(singleRouteCfg);
+    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+
+    // 1. Before restart, admit the Thursday note and defer the mentioned question so its
+    //    admittedGroupHistory is persisted in SQLite on the pending durable ingress claim.
+    const firstSeenHistory: Array<string[] | undefined> = [];
+    const firstOnMessage = createWebOnMessageHandler({
+      cfg: singleRouteCfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-broadcast-1" }),
+      verbose: false,
+      connectionId: "conn-bcast-1",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 10,
+      groupHistories: new Map(),
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ ctx, replyOptions }) => {
+        firstSeenHistory.push(ctx.InboundHistory?.map((entry) => entry.body));
+        const lifecycle = replyOptions?.turnAdoptionLifecycle;
+        lifecycle?.onDeferred();
+        lifecycle?.abortSignal?.addEventListener(
+          "abort",
+          () => {
+            void lifecycle.onAbandoned();
+          },
+          { once: true },
+        );
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const first = await startInboxMonitor(firstOnMessage, {
+      cfg: singleRouteCfg,
+      debounceMs: 0,
+      durableInboundQueue: queue,
+    });
+    try {
+      first.sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "msg-bcast-note-1",
+          remoteJid: GROUP_JID,
+          participant: SENDER_JID,
+          text: "Delivery note: Thursday",
+          timestamp: 1_700_000_030,
+        }),
+      );
+      await waitForInboundWorkDrained();
+
+      first.sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          makeMentionedQuestion("msg-bcast-q-1", "@123 When is the delivery?", 1_700_000_031),
+        ],
+      });
+      await vi.waitFor(() => expect(firstSeenHistory).toHaveLength(1), { timeout: 5_000 });
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+    } finally {
+      await first.listener.close();
+    }
+
+    const pending = await releasePendingForImmediateReplay(queue);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.metadata?.admittedGroupHistory).toEqual([
+      expect.objectContaining({ body: "Delivery note: Thursday" }),
+    ]);
+
+    // 2. After restart with a configured broadcast route and an empty in-memory groupHistories map,
+    //    round-1 broadcast dispatches must restore the saved Thursday note.
+    const broadcastCfg = {
+      ...singleRouteCfg,
+      agents: {
+        list: [
+          { id: "main", default: true, name: "Main" },
+          { id: "backup", name: "Backup" },
+        ],
+      },
+      broadcast: {
+        strategy: "sequential",
+        [GROUP_JID]: ["main", "backup"],
+      },
+    } as unknown as OpenClawConfig;
+    mockLoadConfig.mockReturnValue(broadcastCfg);
+
+    const recoveredDispatches: Array<{ sessionKey?: string; body?: string; history?: string[] }> =
+      [];
+    const secondOnMessage = createWebOnMessageHandler({
+      cfg: broadcastCfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-broadcast-2" }),
+      verbose: false,
+      connectionId: "conn-bcast-2",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 10,
+      groupHistories: new Map(),
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ ctx }) => {
+        recoveredDispatches.push({
+          sessionKey: ctx.SessionKey,
+          body: ctx.Body,
+          history: ctx.InboundHistory?.map((entry) => entry.body),
+        });
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const second = await startInboxMonitor(secondOnMessage, {
+      cfg: broadcastCfg,
+      debounceMs: 0,
+      durableInboundQueue: queue,
+    });
+    try {
+      await vi.waitFor(() => expect(recoveredDispatches).toHaveLength(2), { timeout: 5_000 });
+      await waitForInboundWorkDrained();
+
+      expect(recoveredDispatches.map((entry) => entry.history)).toEqual([
+        ["Delivery note: Thursday"],
+        ["Delivery note: Thursday"],
+      ]);
+      for (const entry of recoveredDispatches) {
+        expect(entry.body).toContain("Delivery note: Thursday");
+        expect(entry.body).toContain("@123 When is the delivery?");
+      }
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+    } finally {
+      await second.listener.close();
+    }
   });
 });

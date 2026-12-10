@@ -571,7 +571,12 @@ export function createWebOnMessageHandler(params: {
         `Broadcasting message to ${broadcastGroup.agents.length} agents (${broadcastGroup.strategy})`,
       );
       const isGroupConversation = admission.conversation.kind === "group";
-      using snapshot = isGroupConversation && !editHistory ? snapshotHistory() : undefined;
+      const hasRestoredGroupHistory =
+        isGroupConversation && !editHistory && Boolean(msg.admittedGroupHistory?.length);
+      using snapshot =
+        isGroupConversation && !editHistory && !hasRestoredGroupHistory
+          ? snapshotHistory()
+          : undefined;
 
       await runGroupThread({
         cfg,
@@ -613,7 +618,10 @@ export function createWebOnMessageHandler(params: {
             : baseAgentRoute;
 
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
-            groupHistory: turn.round === 1 ? (editHistory ?? snapshot ?? null) : null,
+            groupHistory:
+              turn.round === 1
+                ? (editHistory ?? snapshot ?? (hasRestoredGroupHistory ? undefined : null))
+                : null,
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),
             ...(ackReaction && conversationKind !== "group" && turn.round === 1
