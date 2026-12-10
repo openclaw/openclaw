@@ -1,22 +1,13 @@
 // Shared auth rotation uses the real config writer and managed publication owner.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { WebSocket } from "ws";
-import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
-import { PROTOCOL_VERSION, type HelloOk } from "../../packages/gateway-protocol/src/index.js";
-import {
-  acquireGatewayTestWebSocket,
-  closeGatewayTestWebSocket,
-  onceMessage,
-} from "../../test/helpers/gateway-websocket.js";
+import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
 import { withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { getRuntimeConfig } from "../config/io.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   loadOrCreateDeviceIdentity,
   publicKeyRawBase64UrlFromPem,
-  signDevicePayload,
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
@@ -50,7 +41,6 @@ describe("gateway shared auth rotation", () => {
   let server: Awaited<ReturnType<typeof startGatewayServerCore>> | undefined;
   let port: number;
   const clients: GatewayClient[] = [];
-  const sockets: WebSocket[] = [];
 
   beforeEach(async () => {
     state = await createOpenClawTestState({
@@ -76,7 +66,6 @@ describe("gateway shared auth rotation", () => {
     await runQaGatewayFixture(
       async () => {},
       ...clients.splice(0).map((client) => () => client.stopAndWait()),
-      ...sockets.splice(0).map((socket) => () => closeGatewayTestWebSocket(socket)),
       async () => {
         await server?.close();
         server = undefined;
@@ -308,143 +297,6 @@ describe("gateway shared auth rotation", () => {
       ).rejects.toThrow();
     },
   );
-
-  it("caps personal proxy replays without replacing their approved grant", async () => {
-    const user = "proxy-reader@example.test";
-    const origin = "https://gateway.example.test";
-    const auth: GatewayAuthConfig = {
-      mode: "trusted-proxy",
-      trustedProxy: { userHeader: "x-forwarded-user", allowLoopback: true },
-    };
-    await startGateway(OLD_TOKEN, false, {
-      auth,
-      trustedProxies: ["127.0.0.1"],
-      controlUi: { enabled: false, allowedOrigins: [origin] },
-    });
-    const profile = await ensureCanonicalUserProfileForEmail(user);
-    const identity = loadOrCreateDeviceIdentity({
-      path: state.path("device-identity", "proxy-reader", "client", "credentials.sqlite"),
-    });
-    const scopes = ["operator.admin"];
-    const pending = await requestDevicePairing({
-      deviceId: identity.deviceId,
-      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
-      clientId: "openclaw-control-ui",
-      clientMode: "webchat",
-      role: "operator",
-      scopes,
-    });
-    await approveDevicePairing(pending.request.requestId, { callerScopes: scopes });
-    const credential = await ensureDeviceToken({
-      deviceId: identity.deviceId,
-      role: "operator",
-      scopes,
-      person: {
-        profileId: profile.id,
-        deviceScopes: scopes,
-        authPolicy: captureGatewayCredentialAuthPolicy(
-          captureGatewayAuthPolicy(getRuntimeConfig(), {
-            role: "operator",
-            authMethod: "trusted-proxy",
-            verifiedIdentity: user,
-          }),
-        ),
-      },
-    });
-    if (!credential) {
-      throw new Error("expected personal device credential");
-    }
-    const deviceToken = deviceAuthTokenForWire(credential);
-    const client = {
-      id: "openclaw-control-ui",
-      mode: "webchat",
-      platform: "web",
-      version: "1.0.0",
-    };
-    const replay = async (declared?: string) => {
-      const socket = new WebSocket(`ws://127.0.0.1:${port}`, {
-        headers: {
-          origin,
-          "x-forwarded-user": user,
-          "x-forwarded-for": "100.64.0.1",
-          "x-forwarded-proto": "https",
-          "x-forwarded-host": "gateway.example.test",
-          ...(declared === undefined ? {} : { "x-openclaw-scopes": declared }),
-        },
-      });
-      sockets.push(socket);
-      const challenge = onceMessage(socket, (message) => message.event === "connect.challenge");
-      await acquireGatewayTestWebSocket(socket, 10_000);
-      const nonce = (await challenge).payload?.nonce;
-      if (typeof nonce !== "string") {
-        throw new Error("missing connect nonce");
-      }
-      const signedAtMs = Date.now();
-      const payload = buildDeviceAuthPayloadV3({
-        deviceId: identity.deviceId,
-        clientId: client.id,
-        clientMode: client.mode,
-        role: "operator",
-        scopes,
-        signedAtMs,
-        token: deviceToken,
-        nonce,
-        platform: client.platform,
-      });
-      const response = onceMessage(
-        socket,
-        (message) => message.type === "res" && message.id === "connect-proof",
-      );
-      socket.send(
-        JSON.stringify({
-          type: "req",
-          id: "connect-proof",
-          method: "connect",
-          params: {
-            minProtocol: PROTOCOL_VERSION,
-            maxProtocol: PROTOCOL_VERSION,
-            client,
-            role: "operator",
-            scopes,
-            auth: { deviceToken },
-            device: {
-              id: identity.deviceId,
-              publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
-              signature: signDevicePayload(identity.privateKeyPem, payload),
-              signedAt: signedAtMs,
-              nonce,
-            },
-          },
-        }),
-      );
-      const connected = await response;
-      expect(connected.ok, JSON.stringify(connected)).toBe(true);
-      const result = onceMessage(
-        socket,
-        (message) => message.type === "res" && message.id === "admin-proof",
-      );
-      socket.send(
-        JSON.stringify({
-          type: "req",
-          id: "admin-proof",
-          method: "exec.approvals.get",
-          params: {},
-        }),
-      );
-      return { hello: connected.payload as HelloOk, admin: await result };
-    };
-    const narrow = await replay("operator.read");
-    expect.soft(narrow.hello.auth?.scopes).toEqual(["operator.read"]);
-    expect.soft(narrow.hello.auth?.deviceToken).toBe(deviceToken);
-    expect.soft(narrow.admin.ok).toBe(false);
-    const broad = await replay();
-    expect(broad.hello.auth?.scopes).toContain("operator.admin");
-    expect(broad.hello.auth?.deviceToken).toBe(deviceToken);
-    expect(broad.admin.ok).toBe(true);
-    expect((await getPairedDevice(identity.deviceId))?.tokens?.operator?.scopes).toEqual(
-      credential.scopes,
-    );
-  });
 
   it("retires a personal replay when its original sign-in origin is removed", async ({
     signal,

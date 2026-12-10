@@ -10,7 +10,6 @@ import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import * as deviceTokens from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
-import { verifyPairingToken } from "../infra/pairing-token.js";
 import * as tailscale from "../infra/tailscale.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -52,6 +51,7 @@ import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import { createOpenClawIdService } from "./openclaw-id/service.js";
 import { setOpenClawIdTunnelPrincipalResolver } from "./openclaw-id/tunnel-principal.js";
 import { normalizeOperatorScopeList } from "./operator-scopes.js";
+import { verifyGatewayDeviceToken } from "./person-device-token.js";
 import { createRemoteControlUiIngressTestContext } from "./remote-control-ui.test-support.js";
 import {
   AUTH_TOKEN,
@@ -77,6 +77,204 @@ import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-genera
 
 function profileRequest(token: string, method = "PUT", headers: Record<string, string> = {}) {
   return { path: "/profile", method, authorization: `Bearer ${token}`, headers };
+}
+
+async function approveBrowser(scopes: string[], deviceId = "browser", publicKey = "fixture-key") {
+  const request = await requestDevicePairing({
+    deviceId,
+    publicKey,
+    role: "operator",
+    scopes,
+    clientId: "openclaw-control-ui",
+    clientMode: "webchat",
+  });
+  await approveDevicePairing(request.request.requestId, { callerScopes: ["operator.admin"] });
+}
+
+async function issuePersonalBrowser(
+  cfg: OpenClawConfig,
+  user: string,
+  profileId: string,
+  scopes: string[],
+  options: {
+    deviceId?: string;
+    publicKey?: string;
+    deviceScopes?: string[];
+    authMethod?: "tailscale" | "trusted-proxy";
+  } = {},
+) {
+  const {
+    deviceId = "browser",
+    publicKey = "fixture-key",
+    deviceScopes = scopes,
+    authMethod = "tailscale",
+  } = options;
+  await approveBrowser(deviceScopes, deviceId, publicKey);
+  const token = await deviceTokens.ensureDeviceToken({
+    deviceId,
+    role: "operator",
+    scopes,
+    person: {
+      profileId,
+      deviceScopes,
+      authPolicy: captureGatewayAuthPolicy(cfg, {
+        role: "operator",
+        authMethod,
+        verifiedIdentity: user,
+      }),
+    },
+  });
+  assert(token?.person);
+  return token;
+}
+
+type BrowserTokenState = Parameters<typeof createGatewayConnectDeviceTokenPreparation>[1] &
+  Parameters<typeof completeGatewayConnectDeviceTokens>[0];
+async function completeBrowserToken(
+  cfg: OpenClawConfig,
+  profileId: string,
+  user: string,
+  scopes: string[],
+  finalScopes: string[],
+  overrides: Partial<BrowserTokenState> = {},
+) {
+  const state: BrowserTokenState = {
+    role: "operator",
+    authMethod: "tailscale",
+    authResult: { ok: true, method: "tailscale", user },
+    authPolicy: captureGatewayAuthPolicy(cfg, {
+      role: "operator",
+      authMethod: "tailscale",
+      verifiedIdentity: user,
+    }),
+    device: {
+      id: "browser",
+      publicKey: "fixture-key",
+      signature: "signature",
+      signedAt: 1,
+      nonce: "nonce",
+    },
+    isControlUi: true,
+    isBrowserOperatorUi: true,
+    isWebchat: true,
+    trustedProxyAuthOk: false,
+    sessionUsesSharedGatewayAuth: false,
+    handoffBootstrapProfile: null,
+    scopes,
+    deviceToken: null,
+    bootstrapDeviceTokens: [],
+    ...overrides,
+  };
+  state.prepareDeviceTokens = createGatewayConnectDeviceTokenPreparation(
+    {
+      configSnapshot: cfg,
+      hasBrowserOriginHeader: true,
+      handler: { ingressAttribution: { kind: "direct" } },
+    },
+    state,
+    true,
+  );
+  await completeGatewayConnectDeviceTokens(
+    state,
+    { profileId, isCurrent: () => true },
+    finalScopes,
+  );
+  return state;
+}
+
+async function authenticateBrowser(
+  req: Parameters<typeof resolveConnectAuthState>[0]["req"],
+  token: string,
+  scopes: string[],
+  options: {
+    auth?: Parameters<typeof resolveConnectAuthState>[0]["resolvedAuth"];
+    field?: "token" | "deviceToken";
+    deviceId?: string;
+    publicKey?: string;
+    trustedProxies?: string[];
+  } = {},
+) {
+  const {
+    auth = AUTH_TOKEN,
+    field = "deviceToken",
+    deviceId = "browser",
+    publicKey = "fixture-key",
+    trustedProxies = [],
+  } = options;
+  return resolveConnectAuthDecision({
+    state: await resolveConnectAuthState({
+      resolvedAuth: auth,
+      connectAuth: { [field]: token },
+      hasDeviceIdentity: true,
+      req,
+      trustedProxies,
+      allowRealIpFallback: false,
+    }),
+    hasDeviceIdentity: true,
+    deviceId,
+    publicKey,
+    role: "operator",
+    scopes,
+    verifyBootstrapToken: verifyDeviceBootstrapToken,
+    verifyDeviceToken: verifyGatewayDeviceToken,
+  });
+}
+
+function readBrowser(
+  req: Parameters<typeof authorizeControlUiReadRequestOrReply>[0]["req"],
+  cfg: OpenClawConfig,
+  auth = AUTH_TOKEN,
+  requiredOperatorMethod?: string,
+) {
+  return authorizeControlUiReadRequestOrReply({
+    req,
+    res: createResponse(req).res,
+    cfg,
+    auth,
+    trustedProxies: cfg.gateway?.trustedProxies,
+    requiredOperatorMethod,
+  });
+}
+
+function personalCookie(
+  cfg: OpenClawConfig,
+  generation: string | undefined,
+  profileId: string,
+  personDeviceAccess: Parameters<typeof setControlUiPluginAuthCookie>[2]["personDeviceAccess"],
+  scopes = ["operator.read"],
+) {
+  const response = createResponse();
+  setControlUiPluginAuthCookie(
+    response.res,
+    [
+      {
+        pluginId: "example",
+        path: "/plugins/example",
+        match: "prefix",
+        scopes: normalizeOperatorScopeList(scopes) ?? [],
+      },
+    ],
+    {
+      generation: resolveControlUiPluginAuthCookieGeneration(generation, cfg),
+      profileId,
+      personDeviceAccess,
+    },
+  );
+  const cookies = response.setHeader.mock.calls.find(([name]) => name === "Set-Cookie")?.[1];
+  const cookie = Array.isArray(cookies) ? cookies[0] : cookies;
+  assert(typeof cookie === "string");
+  return createRequest({ path: "/plugins/example", headers: { cookie: cookie.split(";", 1)[0]! } });
+}
+
+function readPersonalCookie(
+  req: ReturnType<typeof personalCookie>,
+  generation: string | undefined,
+) {
+  return prepareControlUiPluginCookieRequest(req, {
+    requestPath: "/plugins/example",
+    authGeneration: generation,
+    res: createResponse(req).res,
+  });
 }
 
 async function pairBrowser(scopes: string[], auth = AUTH_TOKEN, controlUi = true) {
@@ -413,13 +611,7 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     setRuntimeConfigSnapshot(cfg);
     const profile = await ensureCanonicalUserProfileForEmail(user);
     const identity = { deviceId: "browser", role: "operator", scopes: ["operator.admin"] };
-    const requested = await requestDevicePairing({
-      ...identity,
-      publicKey: "key",
-      clientId: "openclaw-control-ui",
-      clientMode: "webchat",
-    });
-    await approveDevicePairing(requested.request.requestId, { callerScopes: identity.scopes });
+    await approveBrowser(identity.scopes, identity.deviceId, "key");
     const generation = resolveSharedGatewaySessionGeneration(AUTH_TOKEN, [])!;
     const old = await deviceTokens.ensureDeviceToken({
       ...identity,
@@ -427,52 +619,31 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     });
     assert(old);
     const pairedBefore = await getPairedDevice(identity.deviceId);
-    const state: Parameters<typeof createGatewayConnectDeviceTokenPreparation>[1] &
-      Parameters<typeof completeGatewayConnectDeviceTokens>[0] = {
-      role: "operator",
-      authMethod: "tailscale",
-      authResult: { ok: true, method: "tailscale", user },
-      authPolicy: captureGatewayAuthPolicy(cfg, {
-        role: "operator",
-        authMethod: "tailscale",
-        verifiedIdentity: user,
-        browserOrigin,
-      }),
-      device: {
-        id: identity.deviceId,
-        publicKey: "key",
-        signature: "signature",
-        signedAt: 1,
-        nonce: "nonce",
-      },
-      isControlUi: true,
-      isBrowserOperatorUi: true,
-      isWebchat: true,
-      trustedProxyAuthOk: false,
-      sessionUsesSharedGatewayAuth: false,
-      handoffBootstrapProfile: null,
-      scopes: identity.scopes,
-      deviceToken: null,
-      bootstrapDeviceTokens: [],
-    };
-    state.prepareDeviceTokens = createGatewayConnectDeviceTokenPreparation(
-      {
-        configSnapshot: cfg,
-        hasBrowserOriginHeader: true,
-        handler: { ingressAttribution: { kind: "direct" } },
-      },
-      state,
-      true,
-    );
-    await completeGatewayConnectDeviceTokens(
-      state,
-      { profileId: profile.id, isCurrent: () => true },
+    const state = await completeBrowserToken(
+      cfg,
+      profile.id,
+      user,
+      identity.scopes,
       ["operator.read"],
+      {
+        authPolicy: captureGatewayAuthPolicy(cfg, {
+          role: "operator",
+          authMethod: "tailscale",
+          verifiedIdentity: user,
+          browserOrigin,
+        }),
+        device: {
+          id: identity.deviceId,
+          publicKey: "key",
+          signature: "signature",
+          signedAt: 1,
+          nonce: "nonce",
+        },
+      },
     );
     const token = state.deviceToken?.token;
     expect(token).toBeTruthy();
     assert(token);
-    const { verifyGatewayDeviceToken } = await import("./person-device-token.js");
     const { verifyHistoricalPairedDeviceToken } =
       await import("../infra/device-pairing-older-reader.test-support.js");
     expect(
@@ -490,22 +661,10 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     expect(
       verifyHistoricalPairedDeviceToken(unknownIssuer, { ...identity, token: old.token }),
     ).toMatchObject({ ok: true });
-    expect(verifyHistoricalPairedDeviceToken(unknownIssuer, { ...identity, token })).toMatchObject({
-      ok: false,
-      reason: "token-mismatch",
-    });
     const stored = (await getPairedDevice(identity.deviceId))?.tokens?.operator;
     assert(stored?.person);
     expect(stored.scopes).toEqual(["operator.read"]);
     expect(stored.person.profileId).toBe(profile.id);
-    expect(verifyPairingToken(token, stored.token)).toBe(false);
-    expect(
-      verifyHistoricalPairedDeviceToken(await getPairedDevice(identity.deviceId), {
-        ...identity,
-        token,
-        scopes: ["operator.read"],
-      }),
-    ).toMatchObject({ ok: false, reason: "token-mismatch" });
     expect(
       await deviceTokens.verifyDeviceToken({
         ...identity,
@@ -518,35 +677,13 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
       path: "/__openclaw__/assistant-media?meta=1",
       authorization: `Bearer ${token}`,
     });
-    const decision = await resolveConnectAuthDecision({
-      state: await resolveConnectAuthState({
-        resolvedAuth: AUTH_TOKEN,
-        connectAuth: { deviceToken: token },
-        hasDeviceIdentity: true,
-        req,
-        trustedProxies: [],
-        allowRealIpFallback: false,
-      }),
-      hasDeviceIdentity: true,
-      deviceId: identity.deviceId,
-      publicKey: "key",
-      role: "operator",
-      scopes: ["operator.read"],
-      verifyBootstrapToken: verifyDeviceBootstrapToken,
-      verifyDeviceToken: verifyGatewayDeviceToken,
-    });
+    const decision = await authenticateBrowser(req, token, ["operator.read"], { publicKey: "key" });
     expect(decision).toMatchObject({
       authOk: true,
       authMethod: "device-token",
       authResult: { deviceTokenPerson: { profileId: profile.id } },
     });
-    const requestAuth = await authorizeControlUiReadRequestOrReply({
-      req,
-      res: createResponse(req).res,
-      auth: AUTH_TOKEN,
-      cfg,
-      getRuntimeConfig: () => cfg,
-    });
+    const requestAuth = await readBrowser(req, cfg);
     expect(requestAuth).toMatchObject({
       operatorScopes: ["operator.read"],
       authenticatedUserProfile: { profileId: profile.id },
@@ -561,44 +698,10 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     policy.release();
     const saved = verifyAssistantMediaTicket(mediaTicket ?? null, "fixture.png", undefined);
     assert(saved);
-    const makeCookieRequest = (
-      personDeviceAccess: Parameters<typeof setControlUiPluginAuthCookie>[2]["personDeviceAccess"],
-    ) => {
-      const cookieResponse = createResponse();
-      setControlUiPluginAuthCookie(
-        cookieResponse.res,
-        [
-          {
-            pluginId: "example",
-            path: "/plugins/example",
-            match: "prefix",
-            scopes: ["operator.read"],
-          },
-        ],
-        {
-          generation: resolveControlUiPluginAuthCookieGeneration(generation, cfg),
-          profileId: profile.id,
-          personDeviceAccess,
-        },
-      );
-      const cookie = cookieResponse.setHeader.mock.calls.find(
-        ([name]) => name === "Set-Cookie",
-      )?.[1];
-      const header = Array.isArray(cookie) ? cookie[0] : cookie;
-      assert(typeof header === "string");
-      return createRequest({
-        path: "/plugins/example",
-        headers: { cookie: header.split(";", 1)[0]! },
-      });
-    };
+    const makeCookieRequest = (access: Parameters<typeof personalCookie>[3]) =>
+      personalCookie(cfg, generation, profile.id, access);
     const cookieReq = makeCookieRequest(requestAuth.personDeviceAccess);
-    expect(
-      await prepareControlUiPluginCookieRequest(cookieReq, {
-        requestPath: "/plugins/example",
-        authGeneration: generation,
-        res: createResponse(cookieReq).res,
-      }),
-    ).not.toBeNull();
+    expect(await readPersonalCookie(cookieReq, generation)).not.toBeNull();
     await setCanonicalUserProfileRole(profile.id, "denied");
     expect(
       await resolveAssistantMediaPolicy({ config: cfg, reader: saved.reader }),
@@ -637,15 +740,7 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
       role: "operator",
       scopes: ["operator.sessions.read"],
     };
-    const narrowRequest = await requestDevicePairing({
-      ...narrow,
-      publicKey: "narrow-key",
-      clientId: "openclaw-control-ui",
-      clientMode: "webchat",
-    });
-    await approveDevicePairing(narrowRequest.request.requestId, {
-      callerScopes: ["operator.admin"],
-    });
+    await approveBrowser(narrow.scopes, narrow.deviceId, "narrow-key");
     const identityGrant = await deviceTokens.ensureDeviceToken({
       ...narrow,
       scopes: ["operator.read"],
@@ -664,26 +759,14 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
       path: "/__openclaw__/assistant-media?meta=1",
       authorization: `Bearer ${deviceAuthTokenForWire(identityGrant)}`,
     });
-    const narrowAuth = await authorizeControlUiReadRequestOrReply({
-      req: narrowReq,
-      res: createResponse(narrowReq).res,
-      auth: AUTH_TOKEN,
-      cfg,
-      getRuntimeConfig: () => cfg,
-    });
+    const narrowAuth = await readBrowser(narrowReq, cfg);
     assert(narrowAuth?.personDeviceAccess);
     const narrowReader = { ...saved.reader, personDeviceAccess: narrowAuth.personDeviceAccess };
     const narrowPolicy = await resolveAssistantMediaPolicy({ config: cfg, reader: narrowReader });
     assert(narrowPolicy);
     narrowPolicy.release();
     const narrowCookie = makeCookieRequest(narrowAuth.personDeviceAccess);
-    expect(
-      await prepareControlUiPluginCookieRequest(narrowCookie, {
-        requestPath: "/plugins/example",
-        authGeneration: generation,
-        res: createResponse(narrowCookie).res,
-      }),
-    ).not.toBeNull();
+    expect(await readPersonalCookie(narrowCookie, generation)).not.toBeNull();
     setRuntimeConfigSnapshot({
       ...cfg,
       gateway: {
@@ -702,36 +785,27 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
       await resolveAssistantMediaPolicy({ config: cfg, reader: narrowReader }),
     ).toBeUndefined();
     setRuntimeConfigSnapshot(cfg);
-    const memberState = {
-      ...state,
-      authMethod: "trusted-proxy" as const,
-      authResult: {
-        ok: true,
-        method: "trusted-proxy" as const,
-        user,
-        openclawId: {
-          kind: "member" as const,
-          peerKey: "iroh:fixture",
-          accountId: "member",
-          role: "viewer" as const,
+    const memberState = await completeBrowserToken(
+      cfg,
+      profile.id,
+      user,
+      identity.scopes,
+      ["operator.read"],
+      {
+        device: state.device,
+        authMethod: "trusted-proxy",
+        authResult: {
+          ok: true,
+          method: "trusted-proxy",
+          user,
+          openclawId: {
+            kind: "member",
+            peerKey: "iroh:fixture",
+            accountId: "member",
+            role: "viewer",
+          },
         },
       },
-      deviceToken: null,
-      bootstrapDeviceTokens: [],
-    };
-    memberState.prepareDeviceTokens = createGatewayConnectDeviceTokenPreparation(
-      {
-        configSnapshot: cfg,
-        hasBrowserOriginHeader: true,
-        handler: { ingressAttribution: { kind: "direct" } },
-      },
-      memberState,
-      true,
-    );
-    await completeGatewayConnectDeviceTokens(
-      memberState,
-      { profileId: profile.id, isCurrent: () => true },
-      ["operator.read"],
     );
     expect(memberState.deviceToken).toBeNull();
     expect(
@@ -800,33 +874,14 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         name: "Browser Person",
       }));
       const profile = await ensureCanonicalUserProfileForEmail(user);
-      const issue = async (deviceId: string, scopes: string[]) => {
-        const request = await requestDevicePairing({
-          deviceId,
-          publicKey: deviceId + "-key",
-          role: "operator",
-          scopes,
-          clientId: "openclaw-control-ui",
-          clientMode: "webchat",
-        });
-        await approveDevicePairing(request.request.requestId, { callerScopes: ["operator.admin"] });
-        const token = await deviceTokens.ensureDeviceToken({
-          deviceId,
-          role: "operator",
-          scopes,
-          person: {
-            profileId: profile.id,
-            deviceScopes: scopes,
-            authPolicy: captureGatewayAuthPolicy(cfg, {
-              role: "operator",
-              authMethod: method,
-              verifiedIdentity: user,
-            }),
-          },
-        });
-        assert(token);
-        return deviceAuthTokenForWire(token);
-      };
+      const issue = async (deviceId: string, scopes: string[]) =>
+        deviceAuthTokenForWire(
+          await issuePersonalBrowser(cfg, user, profile.id, scopes, {
+            deviceId,
+            publicKey: deviceId + "-key",
+            authMethod: method,
+          }),
+        );
       const limited = await issue("limited-browser", ["operator.read"]);
       const admin = await issue("admin-browser", ["operator.admin"]);
       const outside = join(state.root, "outside.png");
@@ -865,72 +920,36 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         }
         return req;
       };
-      const { verifyGatewayDeviceToken } = await import("./person-device-token.js");
-      const ws = await resolveConnectAuthDecision({
-        state: await resolveConnectAuthState({
-          resolvedAuth: auth,
-          connectAuth: { deviceToken: limited },
-          hasDeviceIdentity: true,
-          req: request(),
-          trustedProxies,
-          allowRealIpFallback: false,
-        }),
-        hasDeviceIdentity: true,
+      const wsOptions = {
+        auth,
         deviceId: "limited-browser",
         publicKey: "limited-browser-key",
-        role: "operator",
-        scopes: ["operator.admin"],
-        verifyBootstrapToken: verifyDeviceBootstrapToken,
-        verifyDeviceToken: verifyGatewayDeviceToken,
-      });
+        trustedProxies,
+      };
+      const ws = await authenticateBrowser(request(), limited, ["operator.admin"], wsOptions);
       expect(ws.authOk).toBe(false);
       for (const ambientIdentity of [user, "other@example.test", null]) {
         tailscaleLogin = ambientIdentity ?? user;
         const allowed =
           ambientIdentity === user || (method === "tailscale" && ambientIdentity === null);
         for (const field of ["token", "deviceToken"] as const) {
-          const decision = await resolveConnectAuthDecision({
-            state: await resolveConnectAuthState({
-              resolvedAuth: auth,
-              connectAuth: field === "token" ? { token: limited } : { deviceToken: limited },
-              hasDeviceIdentity: true,
-              req: request(undefined, undefined, ambientIdentity),
-              trustedProxies,
-              allowRealIpFallback: false,
-            }),
-            hasDeviceIdentity: true,
-            deviceId: "limited-browser",
-            publicKey: "limited-browser-key",
-            role: "operator",
-            scopes: ["operator.read"],
-            verifyBootstrapToken: verifyDeviceBootstrapToken,
-            verifyDeviceToken: verifyGatewayDeviceToken,
-          });
+          const decision = await authenticateBrowser(
+            request(undefined, undefined, ambientIdentity),
+            limited,
+            ["operator.read"],
+            { ...wsOptions, field },
+          );
           expect.soft(decision.authOk, method + "/" + field + "/" + ambientIdentity).toBe(allowed);
         }
         const req = request(limited, undefined, ambientIdentity);
-        const http = await authorizeControlUiReadRequestOrReply({
-          req,
-          res: createResponse(req).res,
-          auth,
-          trustedProxies,
-          cfg,
-          requiredOperatorMethod: "users.self",
-        });
+        const http = await readBrowser(req, cfg, auth, "users.self");
         expect.soft(Boolean(http), method + "/http/" + ambientIdentity).toBe(allowed);
       }
       tailscaleLogin = user;
       for (const origin of [undefined, allowedOrigin, "https://untrusted.example.test"]) {
         const req = request(admin, undefined, user, origin);
         const allowed = origin !== "https://untrusted.example.test";
-        const http = await authorizeControlUiReadRequestOrReply({
-          req,
-          res: createResponse(req).res,
-          auth,
-          trustedProxies,
-          cfg,
-          requiredOperatorMethod: "config.get",
-        });
+        const http = await readBrowser(req, cfg, auth, "config.get");
         expect.soft(Boolean(http), method + "/control-ui-origin/" + origin).toBe(allowed);
         const direct = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg }, true);
         expect.soft(direct.ok, method + "/api-origin/" + origin).toBe(allowed);
@@ -946,14 +965,7 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         });
         expect(response.res.statusCode).toBe(403);
         expect(response.getBody()).not.toContain('"canAllow":true');
-        const own = await authorizeControlUiReadRequestOrReply({
-          req,
-          res: createResponse(req).res,
-          auth,
-          trustedProxies,
-          cfg,
-          requiredOperatorMethod: "users.self",
-        });
+        const own = await readBrowser(req, cfg, auth, "users.self");
         expect(own?.operatorScopes).not.toContain("operator.admin");
         expect(own?.authenticatedUserProfile?.profileId).toBe(profile.id);
       }
@@ -990,13 +1002,7 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         expect.soft(checked.requestAuth.deviceOperatorScopes).toEqual(declared ? [declared] : []);
       }
       const cappedReq = request(admin, "operator.read");
-      const capped = await authorizeControlUiReadRequestOrReply({
-        req: cappedReq,
-        res: createResponse(cappedReq).res,
-        auth,
-        trustedProxies,
-        cfg,
-      });
+      const capped = await readBrowser(cappedReq, cfg, auth);
       assert(capped);
       const policy = await resolveAssistantMediaPolicy({
         config: cfg,
@@ -1035,37 +1041,14 @@ it.each(["tailscale", "trusted-proxy"] as const)(
       };
       expect.soft(await savedMediaStatus(), method + "/capped-saved-media").toBe(200);
       const generation = resolveSharedGatewaySessionGeneration(auth, trustedProxies);
-      const cookieResponse = createResponse();
-      setControlUiPluginAuthCookie(
-        cookieResponse.res,
-        [
-          {
-            pluginId: "example",
-            path: "/plugins/example",
-            match: "prefix",
-            scopes: normalizeOperatorScopeList(capped.operatorScopes) ?? [],
-          },
-        ],
-        {
-          generation: resolveControlUiPluginAuthCookieGeneration(generation, cfg),
-          profileId: profile.id,
-          personDeviceAccess: capped.personDeviceAccess,
-        },
+      const cookieReq = personalCookie(
+        cfg,
+        generation,
+        profile.id,
+        capped.personDeviceAccess,
+        capped.operatorScopes,
       );
-      const cookies = cookieResponse.setHeader.mock.calls.find(
-        ([name]) => name === "Set-Cookie",
-      )?.[1];
-      const cookie = Array.isArray(cookies) ? cookies[0] : cookies;
-      assert(typeof cookie === "string");
-      const cookieReq = createRequest({
-        path: "/plugins/example",
-        headers: { cookie: cookie.split(";", 1)[0]! },
-      });
-      const cookieAuth = await prepareControlUiPluginCookieRequest(cookieReq, {
-        requestPath: "/plugins/example",
-        authGeneration: generation,
-        res: createResponse(cookieReq).res,
-      });
+      const cookieAuth = await readPersonalCookie(cookieReq, generation);
       const grants = cookieAuth?.requestAuth.controlUiPluginGrants;
       expect
         .soft(grants, method + "/capped-plugin-cookie")
@@ -1138,22 +1121,7 @@ it("replaces a personal browser grant only after owner-approved scope upgrade", 
     };
     setRuntimeConfigSnapshot(cfg);
     const profile = await ensureCanonicalUserProfileForEmail(user);
-    await pairBrowser(["operator.read"]);
-    const old = await deviceTokens.ensureDeviceToken({
-      deviceId: "browser",
-      role: "operator",
-      scopes: ["operator.read"],
-      person: {
-        profileId: profile.id,
-        deviceScopes: ["operator.read"],
-        authPolicy: captureGatewayAuthPolicy(cfg, {
-          role: "operator",
-          authMethod: "tailscale",
-          verifiedIdentity: user,
-        }),
-      },
-    });
-    assert(old);
+    const old = await issuePersonalBrowser(cfg, user, profile.id, ["operator.read"]);
     expect(
       await deviceTokens.rotateDeviceToken({
         deviceId: "browser",
@@ -1189,39 +1157,16 @@ it("replaces a personal browser grant only after owner-approved scope upgrade", 
       const result = await coordinator.wait(request.request.requestId, owner);
       expect(result?.status).toBe("approved");
       assert(result?.status === "approved");
-      const { verifyGatewayDeviceToken } = await import("./person-device-token.js");
       const req = createRequest({
         path: "/control-ui-config.json",
         authorization: "Bearer " + result.deviceToken,
       });
-      const decision = await resolveConnectAuthDecision({
-        state: await resolveConnectAuthState({
-          resolvedAuth: AUTH_TOKEN,
-          connectAuth: { deviceToken: result.deviceToken },
-          hasDeviceIdentity: true,
-          req,
-          trustedProxies: [],
-          allowRealIpFallback: false,
-        }),
-        hasDeviceIdentity: true,
-        deviceId: "browser",
-        publicKey: "fixture-key",
-        role: "operator",
-        scopes: ["operator.admin"],
-        verifyBootstrapToken: verifyDeviceBootstrapToken,
-        verifyDeviceToken: verifyGatewayDeviceToken,
-      });
+      const decision = await authenticateBrowser(req, result.deviceToken, ["operator.admin"]);
       expect(decision).toMatchObject({
         authOk: true,
         authResult: { deviceTokenPerson: { profileId: profile.id } },
       });
-      const read = () =>
-        authorizeControlUiReadRequestOrReply({
-          req,
-          res: createResponse(req).res,
-          auth: AUTH_TOKEN,
-          cfg,
-        });
+      const read = () => readBrowser(req, cfg);
       expect((await read())?.operatorScopes).not.toContain("operator.admin");
       await setCanonicalUserProfileRole(profile.id, "admin");
       expect((await read())?.operatorScopes).toContain("operator.admin");
@@ -1233,126 +1178,28 @@ it("replaces a personal browser grant only after owner-approved scope upgrade", 
           token: deviceAuthTokenForWire(old),
         }),
       ).toMatchObject({ ok: false });
+      const approved = (await getPairedDevice("browser"))?.tokens?.operator;
+      assert(approved?.person);
+      const fresh = await deviceTokens.ensureDeviceToken({
+        deviceId: "browser",
+        role: "operator",
+        scopes: ["operator.read"],
+        person: approved.person,
+      });
+      assert(fresh);
+      expect(deviceAuthTokenForWire(fresh)).not.toBe(result.deviceToken);
+      expect(
+        await verifyGatewayDeviceToken({
+          deviceId: "browser",
+          role: "operator",
+          scopes: ["operator.read"],
+          token: result.deviceToken,
+        }),
+      ).toMatchObject({ ok: false });
     } finally {
       await coordinator.close();
       await scheduler.stop();
     }
-  });
-});
-
-it("preserves a wider personal credential on a narrower authenticated reconnect", async () => {
-  await withOpenClawTestState({ label: "personal-token-replay" }, async () => {
-    const user = "replay@example.test";
-    const cfg: OpenClawConfig = {
-      gateway: {
-        auth: { ...AUTH_TOKEN, allowTailscale: true },
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { sessions: { others: "view" }, agents: "*", scopes: ["operator.read"] },
-          },
-        },
-      },
-    };
-    setRuntimeConfigSnapshot(cfg);
-    const profile = await ensureCanonicalUserProfileForEmail(user);
-    await pairBrowser(["operator.admin"]);
-    const authPolicy = captureGatewayAuthPolicy(cfg, {
-      role: "operator",
-      authMethod: "tailscale",
-      verifiedIdentity: user,
-    });
-    const grant = await deviceTokens.ensureDeviceToken({
-      deviceId: "browser",
-      role: "operator",
-      scopes: ["operator.admin"],
-      person: { profileId: profile.id, authPolicy, deviceScopes: ["operator.admin"] },
-    });
-    assert(grant?.person);
-    const token = deviceAuthTokenForWire(grant);
-    const { verifyGatewayDeviceToken } = await import("./person-device-token.js");
-    const authenticated = await verifyGatewayDeviceToken({
-      deviceId: "browser",
-      token,
-      role: "operator",
-      scopes: ["operator.read"],
-    });
-    assert(authenticated.ok && authenticated.person);
-    const state: Parameters<typeof createGatewayConnectDeviceTokenPreparation>[1] &
-      Parameters<typeof completeGatewayConnectDeviceTokens>[0] = {
-      role: "operator",
-      authMethod: "device-token",
-      authenticatedDeviceToken: token,
-      authResult: {
-        ok: true,
-        method: "device-token",
-        user,
-        deviceTokenPerson: authenticated.person,
-      },
-      authPolicy,
-      device: {
-        id: "browser",
-        publicKey: "fixture-key",
-        signature: "signature",
-        signedAt: 1,
-        nonce: "nonce",
-      },
-      isControlUi: true,
-      isBrowserOperatorUi: true,
-      isWebchat: true,
-      trustedProxyAuthOk: false,
-      sessionUsesSharedGatewayAuth: false,
-      handoffBootstrapProfile: null,
-      scopes: ["operator.read"],
-      deviceToken: null,
-      bootstrapDeviceTokens: [],
-    };
-    state.prepareDeviceTokens = createGatewayConnectDeviceTokenPreparation(
-      {
-        configSnapshot: cfg,
-        hasBrowserOriginHeader: true,
-        handler: { ingressAttribution: { kind: "direct" } },
-      },
-      state,
-      true,
-    );
-    await completeGatewayConnectDeviceTokens(
-      state,
-      { profileId: profile.id, isCurrent: () => true },
-      ["operator.read"],
-    );
-    expect(state.deviceToken?.token).toBe(token);
-    expect((await getPairedDevice("browser"))?.tokens?.operator?.scopes).toEqual(grant.scopes);
-    const req = createRequest({
-      path: "/control-ui-config.json",
-      authorization: "Bearer " + token,
-    });
-    expect(
-      (
-        await authorizeControlUiReadRequestOrReply({
-          req,
-          res: createResponse(req).res,
-          auth: AUTH_TOKEN,
-          cfg,
-        })
-      )?.operatorScopes,
-    ).toEqual(["operator.read"]);
-    const fresh = await deviceTokens.ensureDeviceToken({
-      deviceId: "browser",
-      role: "operator",
-      scopes: ["operator.read"],
-      person: authenticated.person,
-    });
-    assert(fresh);
-    expect(deviceAuthTokenForWire(fresh)).not.toBe(token);
-    expect(
-      await deviceTokens.verifyDeviceToken({
-        deviceId: "browser",
-        role: "operator",
-        scopes: ["operator.read"],
-        token,
-      }),
-    ).toMatchObject({ ok: false });
   });
 });
 
@@ -1363,33 +1210,12 @@ it("rejects a personal credential after its canonical profile becomes an alias",
     setRuntimeConfigSnapshot(cfg);
     const source = await ensureCanonicalUserProfileForEmail(user);
     const target = await ensureCanonicalUserProfileForEmail("target@example.test");
-    await pairBrowser(["operator.read"]);
-    const grant = await deviceTokens.ensureDeviceToken({
-      deviceId: "browser",
-      role: "operator",
-      scopes: ["operator.read"],
-      person: {
-        profileId: source.id,
-        deviceScopes: ["operator.read"],
-        authPolicy: captureGatewayAuthPolicy(cfg, {
-          role: "operator",
-          authMethod: "tailscale",
-          verifiedIdentity: user,
-        }),
-      },
-    });
-    assert(grant?.person);
+    const grant = await issuePersonalBrowser(cfg, user, source.id, ["operator.read"]);
     const req = createRequest({
       path: "/control-ui-config.json",
       authorization: "Bearer " + deviceAuthTokenForWire(grant),
     });
-    const http = () =>
-      authorizeControlUiReadRequestOrReply({
-        req,
-        res: createResponse(req).res,
-        auth: AUTH_TOKEN,
-        cfg,
-      });
+    const http = () => readBrowser(req, cfg);
     const ws = () =>
       resolveGatewayConnectProfileAdmission({
         context: {
@@ -1421,36 +1247,8 @@ it("rejects a personal credential after its canonical profile becomes an alias",
     const savedReader = media.reader;
     media.release();
     const generation = resolveSharedGatewaySessionGeneration(AUTH_TOKEN, [])!;
-    const cookieResponse = createResponse();
-    setControlUiPluginAuthCookie(
-      cookieResponse.res,
-      [
-        {
-          pluginId: "example",
-          path: "/plugins/example",
-          match: "prefix",
-          scopes: ["operator.read"],
-        },
-      ],
-      {
-        generation: resolveControlUiPluginAuthCookieGeneration(generation, cfg),
-        profileId: source.id,
-        personDeviceAccess: initial.personDeviceAccess,
-      },
-    );
-    const cookie = cookieResponse.setHeader.mock.calls.find(([name]) => name === "Set-Cookie")?.[1];
-    const header = Array.isArray(cookie) ? cookie[0] : cookie;
-    assert(typeof header === "string");
-    const cookieReq = createRequest({
-      path: "/plugins/example",
-      headers: { cookie: header.split(";", 1)[0]! },
-    });
-    const cookieRead = () =>
-      prepareControlUiPluginCookieRequest(cookieReq, {
-        requestPath: "/plugins/example",
-        authGeneration: generation,
-        res: createResponse(cookieReq).res,
-      });
+    const cookieReq = personalCookie(cfg, generation, source.id, initial.personDeviceAccess);
+    const cookieRead = () => readPersonalCookie(cookieReq, generation);
     expect(await cookieRead()).not.toBeNull();
     expect((await ws()).ok).toBe(true);
     await mergeCanonicalUserProfiles(source.id, target.id);

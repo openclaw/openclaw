@@ -18,7 +18,8 @@ import {
   signDevicePayload,
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
-import { revokeDeviceToken } from "../infra/device-pairing-tokens.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
+import { ensureDeviceToken, revokeDeviceToken } from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
   listDevicePairing,
@@ -29,7 +30,9 @@ import {
 import { resetLogger, setLoggerOverride } from "../logging.js";
 import { loggingState } from "../logging/state.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
+import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { CONTROL_UI_OPERATOR_SCOPES } from "./control-ui-bootstrap-contract.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import {
@@ -45,6 +48,7 @@ import {
   installGatewayTestHooks,
   onceMessage,
   readConnectChallengeNonce,
+  rpcReq,
   testState,
   withGatewayServer,
 } from "./test-helpers.js";
@@ -617,6 +621,69 @@ describe("trusted-proxy operator device auto-approval", () => {
     expect(paired?.approvedScopes).toEqual(["operator.read"]);
     expect(paired?.approvedVia).not.toBe("trusted-proxy");
   });
+});
+
+test("caps personal proxy replays without replacing their approved grant", async () => {
+  await writeGatewayAuthConfig({ mode: "trusted-proxy" });
+  const port = await sharedProxyPort();
+  const user = "operator@example.com";
+  const profile = await ensureCanonicalUserProfileForEmail(user);
+  const identityPath = deviceIdentityPath("personal-replay");
+  const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+  const scopes = ["operator.admin"];
+  const pending = await requestDevicePairing({
+    deviceId: identity.deviceId,
+    publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+    clientId: CONTROL_UI_CLIENT.id,
+    clientMode: CONTROL_UI_CLIENT.mode,
+    role: "operator",
+    scopes,
+  });
+  await approveDevicePairing(pending.request.requestId, { callerScopes: scopes });
+  const credential = await ensureDeviceToken({
+    deviceId: identity.deviceId,
+    role: "operator",
+    scopes,
+    person: {
+      profileId: profile.id,
+      deviceScopes: scopes,
+      authPolicy: captureGatewayAuthPolicy(loadConfig(), {
+        role: "operator",
+        authMethod: "trusted-proxy",
+        verifiedIdentity: user,
+      }),
+    },
+  });
+  if (!credential) {
+    throw new Error("expected personal device credential");
+  }
+  const deviceToken = deviceAuthTokenForWire(credential);
+  const replay = (declared?: string) =>
+    withBrowserWs(port, trustedProxyHeaders(declared), async (ws) => {
+      const connected = await connectReq(ws, {
+        client: CONTROL_UI_CLIENT,
+        deviceIdentityPath: identityPath,
+        deviceToken,
+        scopes,
+        skipDefaultAuth: true,
+      });
+      expect(connected.ok, JSON.stringify(connected)).toBe(true);
+      return {
+        hello: connected.payload as { auth?: { scopes?: string[]; deviceToken?: string } },
+        admin: await rpcReq(ws, "exec.approvals.get", {}),
+      };
+    });
+  const narrow = await replay("operator.read");
+  expect(narrow.hello.auth?.scopes).toEqual(["operator.read"]);
+  expect(narrow.hello.auth?.deviceToken).toBe(deviceToken);
+  expect(narrow.admin.ok).toBe(false);
+  const broad = await replay();
+  expect(broad.hello.auth?.scopes).toContain("operator.admin");
+  expect(broad.hello.auth?.deviceToken).toBe(deviceToken);
+  expect(broad.admin.ok).toBe(true);
+  expect((await getPairedDevice(identity.deviceId))?.tokens?.operator?.scopes).toEqual(
+    credential.scopes,
+  );
 });
 
 describe("trusted-proxy narrowToDeviceGrant", () => {
