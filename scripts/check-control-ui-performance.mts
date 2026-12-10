@@ -142,8 +142,12 @@ const controlUiPerformanceBudgets = {
   // its stylesheet now counts here. Measured 351,912 B gzip / 1,799,387 B raw, plus 64 B each.
   // Settings → Updates history and debug report styles (2026-12-04): measured
   // 352,885 B gzip / 1,801,055 B raw (+909 B / +1,604 B over the prior ceiling), plus 64 B each.
-  totalCssGzipBytes: 352_949,
-  totalCssRawBytes: 1_801_119,
+  // Vyctor approved the Projects grouped list (2026-12-10):
+  // measured 353,239 B gzip / 1,801,735 B raw, plus 64 B each.
+  // Vyctor approved the Outputs file name row (2026-12-10):
+  // measured 353,313 B gzip on main d1f05be6e939 (+74 B), plus 64 B of headroom.
+  totalCssGzipBytes: 353_377,
+  totalCssRawBytes: 1_801_799,
 } satisfies Record<string, number>;
 // Keep the measured math allowance separate from upstream baseline updates.
 // Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.
