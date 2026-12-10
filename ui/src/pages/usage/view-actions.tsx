@@ -77,7 +77,7 @@ export function UsagePhoneActions(props: UsageProps) {
           trigger={
             <Icon
               name={props.data.manualRefreshPending ? "refresh" : "moreHorizontal"}
-              class={props.data.manualRefreshPending ? "usage-refresh-spinner" : undefined}
+              class={props.data.manualRefreshPending ? "usage-spin" : undefined}
             />
           }
           items={[
@@ -87,7 +87,7 @@ export function UsagePhoneActions(props: UsageProps) {
               icon: (
                 <Icon
                   name="refresh"
-                  class={props.data.manualRefreshPending ? "usage-refresh-spinner" : undefined}
+                  class={props.data.manualRefreshPending ? "usage-spin" : undefined}
                 />
               ),
               disabled: loading() || props.data.manualRefreshPending,

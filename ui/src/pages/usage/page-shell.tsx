@@ -75,6 +75,7 @@ export function UsageEmptyState(props: {
         {/* Keep keyboard focus on the retained action while its request is pending. */}
         <button
           class="btn primary"
+          style={{ position: "relative" }}
           aria-disabled={disabled() ? "true" : undefined}
           aria-busy={props.refreshing ? "true" : undefined}
           onClick={() => {
@@ -84,7 +85,18 @@ export function UsageEmptyState(props: {
           }}
         >
           {t("common.refresh")}
-          {props.refreshing ? <Icon name="refresh" class="usage-refresh-spinner" /> : undefined}
+          {props.refreshing ? (
+            <Icon
+              name="refresh"
+              class="usage-spin"
+              style={{
+                position: "absolute",
+                "inset-inline-start": "calc(100% + 6px)",
+                width: "14px",
+                height: "14px",
+              }}
+            />
+          ) : undefined}
         </button>
       </div>
     </section>
