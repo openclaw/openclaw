@@ -161,11 +161,7 @@ it.for([false, true])(
         );
         // The failed baseline already reaches the next model request with one successful tool.
         expect(tools[1]?.map((item) => item.call_id)).toEqual(["call_completed", "call_completed"]);
-        const output = JSON.parse(tools[1]?.[1]?.output ?? "null");
-        expect(output, JSON.stringify(output)).toMatchObject({
-          status: "completed",
-          value: 42,
-        });
+        expect(tools[1]?.[1]?.output).toMatch(/\n42$/);
         if (repeatRunaway) {
           expect(waited.status).toBe("error");
           expect(waited.error).toContain("The model returned only blank output");
@@ -202,6 +198,9 @@ it.for([false, true])(
               name: "exec",
               toolCallId: expect.stringContaining("call_completed"),
               isError: false,
+              result: expect.objectContaining({
+                details: expect.objectContaining({ status: "completed", value: 42 }),
+              }),
             }),
             expect.objectContaining({ name: "automations", isError: true }),
             expect.objectContaining({ name: "write", isError: false }),

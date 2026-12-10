@@ -311,27 +311,41 @@ or accepted request does not prove app publication. Extended-stable excludes app
 
 ### Browser relay authentication rollout
 
-Unstamped builds require relay authentication v3. Release tooling may admit v2
-only through the canonical release plan’s `browser_relay_auth` record. The
-release owner commits `scripts/lib/browser-relay-auth-rollout.json` with `phase`,
-`extensionTag`, `mcporterTag`, and a canonical absolute UTC `v2ExpiresAt`. The
-verified plan producer reads the exact candidate’s selection and the public
-GitHub predecessor releases in `openclaw/openclaw` and `openclaw/mcporter`. Both
-releases must publish a `browser-relay-auth-v3.json` compatibility receipt and
-the digest-matched downloadable client asset it identifies. The receipt schema
-is `openclaw.browser-relay-client.v1`, with `kind` (`extension` or `mcporter`),
-`version`, `authVersions`, `assetName`, and `digest`. Publication dates come from
-GitHub’s public release and asset metadata, not caller-provided dates.
+Unstamped builds require relay authentication v3. The release owner approves
+compatible client bytes and commits the single canonical
+`scripts/lib/browser-relay-auth-rollout.json` selection: `phase`,
+`extension: { version, crxSha256 }`,
+`mcporter: { version, integrity }`, and an absolute UTC `v2ExpiresAt`. SHA-256
+values use `sha256:<hex>`; npm integrity uses canonical `sha512-<base64>`.
+The verified plan producer carries this value in `ReleasePlan.browser_relay_auth`.
+Put its compact canonical plan lock, without its trailing LF, in
+`laneInputs.browser_relay_auth_plan_lock_json` of the existing authenticated
+qualification request.
 
-The deadline must be at least 30 days after both compatible clients became
-public. A grace artifact stops accepting v2 at that absolute deadline without
-an upgrade or restart. A strict artifact cannot be qualified before it. Put
-the compact canonical plan lock, without its trailing LF, in the authenticated
-FRV dispatch envelope’s `laneInputs.browser_relay_auth_plan_lock_json`. The
-package builder authenticates the existing qualification admission and publish
-intent, checks the exact candidate, and re-reads the predecessor receipts.
-Missing inputs stay strict; invented receipts or a diagnostic clock cannot
-qualify a publication. No rollout selection or public receipt is supplied here.
+The existing qualification-admission producer reads the fixed official Chrome
+Store item `kcdjddhmeafeomebliikmbpblkmkfoig`, checks the served CRX and manifest
+against the approved version/CRX digest, records the manifest digest, and uses the existing npm readback owner to
+check the exact public MCPorter version, tarball, and integrity. It records its
+own observation time in the immutable qualification receipt. This proves those
+bytes were publicly served when observed, not that every Chrome profile has
+already updated. Store publication remains browser-only through the existing
+OpenClaw Services account; this read creates no publisher, API/OIDC credential,
+or new public compatibility marker. A GitHub ZIP is not Store-delivery evidence.
+
+The first grace deadline must be at least 30 days after that conservative public
+client observation. Later grace builds and the strict build retain the original
+window by setting `availabilityAdmission` to the earlier grace admission’s exact
+`{ candidateSha, qualificationSha, workflowRef, descriptor }`. The existing
+artifact verifier authenticates that receipt; the approved clients and deadline
+must be unchanged. The admission artifact’s existing 90-day retention/recovery
+contract applies. Strict cannot be admitted before the deadline. At runtime the
+grace artifact rejects new v2 authentication and closes existing v2 connections
+at the absolute deadline without an upgrade or restart.
+
+The package builder authenticates the existing admission and exact publish
+intent, then consumes its retained availability evidence; it does not query the
+public stores again. Missing input remains strict, and no rollout selection,
+publication, or availability receipt is manufactured by this source change.
 
 For an unpublished controlled-clock proof, private runtime builds may set
 `OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` to a JSON object

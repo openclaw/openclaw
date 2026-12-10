@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { validateBrowserRelayAuthRecord } from "./lib/browser-relay-auth-record.mjs";
 import { canonicalAsciiJson, canonicalizeJsonValue, compareAscii } from "./lib/canonical-json.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
@@ -48,6 +47,65 @@ function sha(value, label) {
 function digest(value, label) {
   if (typeof value !== "string" || !DIGEST_PATTERN.test(value)) {
     fail(`${label} must be sha256:<64 lowercase hex characters>`);
+  }
+  return value;
+}
+
+export const BROWSER_RELAY_AUTH_ROLLOUT_PATH = "scripts/lib/browser-relay-auth-rollout.json";
+export function validateBrowserRelayAuthRecord(value) {
+  if (!isRecord(value)) {
+    fail("Invalid browser relay rollout record");
+  }
+  exactKeys(
+    value,
+    [
+      "phase",
+      "extension",
+      "mcporter",
+      "v2ExpiresAt",
+      ...(value.availabilityAdmission === undefined ? [] : ["availabilityAdmission"]),
+    ],
+    "browser relay rollout record",
+  );
+  if (
+    !["grace", "strict"].includes(value.phase) ||
+    !isRecord(value.extension) ||
+    !isRecord(value.mcporter)
+  ) {
+    fail("Invalid browser relay rollout clients");
+  }
+  exactKeys(value.extension, ["version", "crxSha256"], "approved Store client");
+  asciiString(value.extension.version, "Store version");
+  digest(value.extension.crxSha256, "approved CRX digest");
+  exactKeys(value.mcporter, ["version", "integrity"], "approved MCPorter client");
+  asciiString(value.mcporter.version, "MCPorter version");
+  if (!asciiString(value.mcporter.integrity, "MCPorter integrity").startsWith("sha512-")) {
+    fail("Invalid approved npm integrity");
+  }
+  const deadline = asciiString(value.v2ExpiresAt, "v2 deadline");
+  if (!Number.isFinite(Date.parse(deadline)) || new Date(deadline).toISOString() !== deadline) {
+    fail("Browser relay deadline must be canonical UTC");
+  }
+  if (value.availabilityAdmission !== undefined) {
+    const prior = value.availabilityAdmission;
+    if (!isRecord(prior)) {
+      fail("Invalid availability admission");
+    }
+    exactKeys(
+      prior,
+      ["candidateSha", "qualificationSha", "workflowRef", "descriptor"],
+      "availability admission",
+    );
+    sha(prior.candidateSha, "availability candidate");
+    sha(prior.qualificationSha, "availability tooling");
+    if (
+      !asciiString(prior.workflowRef, "availability workflow").startsWith(
+        "release-ci/" + prior.qualificationSha.slice(0, 12) + "-",
+      ) ||
+      !isRecord(prior.descriptor)
+    ) {
+      fail("Invalid availability admission identity");
+    }
   }
   return value;
 }

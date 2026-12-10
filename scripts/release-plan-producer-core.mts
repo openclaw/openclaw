@@ -2,11 +2,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  BROWSER_RELAY_AUTH_ROLLOUT_PATH,
-  produceBrowserRelayAuthRecord,
-  validateBrowserRelayAuthSelection,
-} from "./lib/browser-relay-auth-record.mjs";
 import { compareAscii } from "./lib/canonical-json.mjs";
 import { collectExtensionPackageJsonCandidates } from "./lib/plugin-publication-candidates.ts";
 import {
@@ -21,6 +16,8 @@ import {
 } from "./lib/release-plan-source.mts";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
 import {
+  BROWSER_RELAY_AUTH_ROLLOUT_PATH,
+  validateBrowserRelayAuthRecord,
   canonicalReleasePlanJson,
   canonicalReleasePlanLockJson,
   createReleasePlanLock,
@@ -682,11 +679,8 @@ function produceReleasePlan(params: ReleasePlanSource, runtime: ReleasePlanRunti
     inventory: candidate.inventory,
     ...(gitPathExists(repoRoot, candidateSha, BROWSER_RELAY_AUTH_ROLLOUT_PATH)
       ? {
-          browser_relay_auth: produceBrowserRelayAuthRecord(
-            validateBrowserRelayAuthSelection(
-              JSON.parse(readGitText(repoRoot, candidateSha, BROWSER_RELAY_AUTH_ROLLOUT_PATH)),
-            ),
-            runtime.runGh,
+          browser_relay_auth: validateBrowserRelayAuthRecord(
+            JSON.parse(readGitText(repoRoot, candidateSha, BROWSER_RELAY_AUTH_ROLLOUT_PATH)),
           ),
         }
       : {}),

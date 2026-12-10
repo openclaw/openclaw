@@ -1073,7 +1073,6 @@ if (invokedAsMain) {
       }
       const relayQualified = relayPlan
         ? publicationSourceJson({
-            planLockJson: relayPlan,
             descriptor: envelope.qualificationAdmission,
             inputs: JSON.parse(process.env.PUBLICATION_INPUTS_JSON),
             qualificationSha: process.env.GITHUB_SHA,
