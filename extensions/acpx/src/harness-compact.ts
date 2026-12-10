@@ -59,7 +59,7 @@ export async function sendAcpCompact(params: {
     onBeforePrompt: assertActive,
     onEvent: (event) => {
       if (event.type === "status" && event.tag === "usage_update" && Number.isFinite(event.used)) {
-        reported = event.used;
+        reported ??= event.used || undefined;
       }
     },
   });
