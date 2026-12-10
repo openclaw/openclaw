@@ -104,5 +104,5 @@ export function nativeAppearance(): NativeAppearance | null {
   if (typeof window === "undefined" || nativeEmbedHost()?.platform !== "ios") {
     return null;
   }
-  return window.__OPENCLAW_NATIVE_APPEARANCE__ ?? null;
+  return window["__OPENCLAW_NATIVE_APPEARANCE__"] ?? null;
 }
