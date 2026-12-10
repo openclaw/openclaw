@@ -225,6 +225,31 @@ struct ChatViewModelTranscriptCacheTests {
         #expect(transport.observedHistoryRequestCount() == (invalidated ? 1 : 0))
     }
 
+    @Test
+    @MainActor
+    func invalidationDuringOpeningPageWaitDoesNotReadRetiredHistory() async {
+        let cached = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "cached")], timestamp: 1)
+        let cache = TestTranscriptCache(transcripts: ["main": [cached]])
+        let transport = GatedHistoryChatTransport { _, _ in
+            historyPayload(sessionKey: "main", messages: [])
+        }
+        let vm = makeViewModel(transport: transport, cache: cache, load: false)
+        defer { vm.detachTransport() }
+
+        let request = vm.beginHistoryRequest()
+        vm.paintFromCacheIfNeeded(session: request.session)
+        await vm.transcriptCacheReadTask?.value
+        #expect(vm.isShowingCachedTranscript)
+
+        let result = await vm.refreshHistory(request: request, policy: .init(), openingPage: {
+            await vm.invalidateHistoryCursor()
+            return nil
+        })
+        #expect(!result.applied)
+        #expect(transport.observedHistoryRequestCount() == 0)
+    }
+
     @Test(arguments: ["agent:main:main", "agent:other:main"])
     @MainActor
     func `canonical alias retains display but not live authority while fresh history waits`(

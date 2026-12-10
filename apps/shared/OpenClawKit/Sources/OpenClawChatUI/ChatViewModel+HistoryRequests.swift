@@ -248,11 +248,20 @@ extension OpenClawChatViewModel {
             decodedMessages = nil
             let page = firstPage
             firstPage = nil
+            let openingSnapshot: OpenClawChatHistoryPayload?
+            if canonicalRead == nil, let page, request.deltaCursor == nil {
+                openingSnapshot = await page()
+                guard !Task.isCancelled, !self.isTransportDetached,
+                      self.canApplyHistory(request) else { return nil }
+                if request.deltaCursor != self.historyDeltaCursor { continue }
+            } else {
+                openingSnapshot = nil
+            }
             if let canonicalRead {
                 let canonical = try await self.readCanonicalHistory(request: request, canonicalRead: canonicalRead)
                 payload = canonical.payload
                 decodedMessages = canonical.messages
-            } else if let page, request.deltaCursor == nil, let snapshot = await page(),
+            } else if let snapshot = openingSnapshot,
                       request.historyMutationGeneration == self.historyMutationGeneration,
                       request.runOwnershipGeneration == self.runOwnershipGeneration,
                       request.progressCardGeneration == self.progressCardGeneration
