@@ -120,7 +120,7 @@ async function readAgyVersion(cli: string, env: NodeJS.ProcessEnv): Promise<stri
   const key = `${cli}\0${stat.mtimeMs}\0${stat.size}`;
   let version = versionChecks.get(key);
   if (!version) {
-    version = promisify(execFile)(cli, ["--version"], { timeout: 10_000 }).then(({ stdout }) =>
+    version = promisify(execFile)(cli, ["--version"], { env, timeout: 10_000 }).then(({ stdout }) =>
       stdout.trim(),
     );
     versionChecks.set(key, version);
@@ -159,7 +159,13 @@ export async function prepareAgyContainedLaunch(params: {
     );
   }
   const [cli = ""] = params.command;
-  const version = await readAgyVersion(cli);
+  const version = await readAgyVersion(
+    cli,
+    nativeCliEnvironment({
+      allow: params.agentProcessEnvAllow,
+      block: params.agentProcessEnvBlock,
+    }),
+  );
   if (!isAuditedVersion(version)) {
     throw containmentError(
       `Antigravity CLI ${version || "(unknown version)"} is older than ${AUDITED_AGY_VERSION.join(".")}. Update it with \`agy update\`, then retry.`,
