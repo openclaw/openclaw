@@ -1075,7 +1075,7 @@ describe("runPreparedReply media-only handling", () => {
         context.ThreadHistoryBody = "prior reply and unseen reply";
         context.ThreadStarterBody = "out-of-window root";
         context.ThreadHistoryBodyForReusedSession = {
-          sessionKey: params.sessionKey,
+          sessionKey: expectDefined(params.sessionKey),
           body: reduced,
         };
         context.ChannelContext = {
