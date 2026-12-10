@@ -30,7 +30,7 @@ it("requests an opaque comparison only for a registered email invitation", async
   const claw = await linkedClaw();
   const { service } = serviceFor(claw.authority, {
     enabled: true,
-    issuerUrl: "https://id.example.test/api/auth",
+    issuerUrl: "https://id.example.test:443/api/auth",
   });
   const invite = await ownerInvite(claw, { email: "bob@example.com" });
   const endpoint = "https://id.example.test/api/auth/invite-comparison";
@@ -38,7 +38,7 @@ it("requests an opaque comparison only for a registered email invitation", async
     .spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(
       Response.json({
-        issuer: "https://id.example.test/api/auth/",
+        issuer: "https://id.example.test:443/api/auth/",
         openclaw_invite_comparison_endpoint: endpoint,
       }),
     )
@@ -63,9 +63,7 @@ it("requests an opaque comparison only for a registered email invitation", async
       proofKey: invite.proofKey,
     });
     expect(result).toMatchObject({ ok: true, inviteToken: "opaque-fixture" });
-    expect(String(issuer.mock.calls[1]?.[0])).toBe(
-      "https://id.example.test/api/auth/invite-comparison",
-    );
+    expect(new URL(String(issuer.mock.calls[1]?.[0])).href).toBe(endpoint);
     expect(JSON.parse(String(issuer.mock.calls[1]?.[1]?.body))).toEqual({
       email: "bob@example.com",
       expiresAt: invite.cap.body.expires_at,

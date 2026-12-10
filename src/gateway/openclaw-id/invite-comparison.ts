@@ -18,7 +18,9 @@ export async function requestInviteComparison(
   expiresAt: number,
   lifecycle: AbortSignal,
 ): Promise<string | undefined> {
-  if (!issuer) return undefined;
+  if (!issuer) {
+    return undefined;
+  }
   try {
     const url = new URL(issuer);
     const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
@@ -28,9 +30,10 @@ export async function requestInviteComparison(
       url.password ||
       url.search ||
       url.hash
-    )
+    ) {
       return undefined;
-    const base = url.href.replace(/\/+$/, "");
+    }
+    const base = issuer.replace(/\/+$/, "");
     const endpoint = base + "/invite-comparison";
     const signal = AbortSignal.any([lifecycle, AbortSignal.timeout(5_000)]);
     const metadata = await issuerJson(base + "/.well-known/openid-configuration", {}, signal);
@@ -40,9 +43,11 @@ export async function requestInviteComparison(
       typeof metadata.issuer !== "string" ||
       metadata.issuer.replace(/\/+$/, "") !== base ||
       !("openclaw_invite_comparison_endpoint" in metadata) ||
-      metadata.openclaw_invite_comparison_endpoint !== endpoint
-    )
+      typeof metadata.openclaw_invite_comparison_endpoint !== "string" ||
+      new URL(metadata.openclaw_invite_comparison_endpoint).href !== new URL(endpoint).href
+    ) {
       return undefined;
+    }
     const result = await issuerJson(
       endpoint,
       {
