@@ -32,6 +32,8 @@ import type { OpenClawConfig } from "../../config/types.js";
 import * as memoryRuntime from "../../plugins/memory-runtime.js";
 import {
   capturePostgresBackup,
+  clonePostgresUpgrade,
+  preflightPostgresUpgrade,
   preparePostgresRestore,
   readBackupEngine,
 } from "../../snapshot/database-backup.js";
@@ -92,6 +94,7 @@ const jsonLines = (...records: unknown[]) =>
 describe.skipIf(!connection)("agent database port", () => {
   const client = new Client({ connectionString: connection });
   const namespaces = new Set<string>();
+  const roles = new Set<string>();
   const pg = (namespace: string): PortEndpoint => ({ engine: "postgres", db: client, namespace });
   const rows = async <T extends QueryResultRow = QueryResultRow>(sql: string, values?: unknown[]) =>
     (await client.query<T>(sql, values)).rows;
@@ -99,6 +102,10 @@ describe.skipIf(!connection)("agent database port", () => {
   afterAll(async () => {
     for (const namespace of namespaces) {
       await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
+    }
+    for (const role of roles) {
+      const identifier = `"${role.replaceAll('"', '""')}"`;
+      await client.query(`DROP OWNED BY ${identifier}; DROP ROLE ${identifier}`);
     }
     await client.end();
   });
@@ -1069,4 +1076,113 @@ describe.skipIf(!connection)("agent database port", () => {
     expectBytesEqual(fs.readFileSync(artifactPath), artifactBytes, "SQLite snapshot artifact");
     expectBytesEqual(fs.readFileSync(sourcePath), sourceBytes, "source after snapshot restore");
   });
+  it("keeps protected agent clone upgrades working when the source schema declares memory.vector", async (context) => {
+    const admin = (
+      await client.query<{ superuser: string }>(
+        "SELECT current_setting('is_superuser') AS superuser",
+      )
+    ).rows[0]!;
+    if (admin.superuser !== "on") {
+      context.skip("Agent vector fixture requires creating a reader role");
+      return;
+    }
+    const directory = tempDirs.make("postgres-upgrade-agent-");
+    const sourcePath = path.join(directory, "source.sqlite");
+    const shadowPath = path.join(directory, "shadow.sqlite");
+    const storeId = randomUUID();
+    const namespace = `upgrade_agent_${storeId.replaceAll("-", "")}`;
+    namespaces.add(namespace);
+    const reader = `upgrade_vector_reader_${storeId.replaceAll("-", "")}`;
+    await client.query(`CREATE ROLE "${reader}"`);
+    roles.add(reader);
+    const descriptor = await agentPortProvider.loadDescriptor();
+    {
+      using source = openNodeSqliteDatabase(path.join(directory, "data.sqlite"));
+      source.exec(descriptor.sqlite);
+      for (const fragment of descriptor.fragments ?? []) {
+        source.exec(fragment.sqlite);
+      }
+      source.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};
+          INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);`);
+      await materializeDatabasePort({
+        source: { engine: "sqlite", db: source },
+        destination: { engine: "postgres", db: client, namespace },
+        descriptor,
+        storeId,
+        assertCurrent() {},
+      });
+    }
+    const config = {
+      database: { engine: "postgres" as const, postgres: { connection: connection! } },
+    };
+    writePortAnchor(sourcePath, storeId, namespace);
+    await descriptor.admit!(sourcePath, { connection: connection!, schemaPrefix: "test" });
+    withDatabaseEngineSelection(
+      {
+        effectiveEngines: resolveDatabaseFamilyEngines(config),
+        postgres: { connection: connection!, schemaPrefix: "test" },
+      },
+      () =>
+        withEngineStoreAdmission(() => {
+          using anchor = openNodeSqliteDatabase(sourcePath);
+          const db = openAgentEngineStore(anchor, "main", sourcePath, true);
+          try {
+            if (!isPostgresSqlConnection(db)) {
+              throw new Error("Expected PostgreSQL");
+            }
+            admitStoreSearch(db, memoryVectorSearchSchema(3), { extension: "memory.vector" });
+            const vector = Buffer.alloc(24);
+            vector.writeDoubleLE(1, 0);
+            vector.writeDoubleLE(-1, 16);
+            db.runTransaction(() => {
+              db.prepare(`INSERT INTO memory_index_chunks
+              (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
+              VALUES ('retained-chunk', 'memory/retained.md', 'memory', 1, 1, 'hash', 'fixture', 'retained vector sentinel', ?, 1)`).run(
+                vector,
+              );
+            });
+          } finally {
+            db.close();
+          }
+        }),
+    );
+    expect(
+      (
+        await client.query(
+          `SELECT to_regclass('"${namespace}".memory_index_chunks_vec') IS NOT NULL AS present`,
+        )
+      ).rows,
+    ).toEqual([{ present: true }]);
+    await client.query(
+      `GRANT USAGE ON SCHEMA "${namespace}" TO "${reader}";
+         GRANT SELECT ON "${namespace}".memory_index_chunks TO "${reader}";
+         GRANT SELECT ON "${namespace}".memory_index_chunks_vec TO "${reader}"`,
+    );
+    await preflightPostgresUpgrade([sourcePath], config);
+    fs.copyFileSync(sourcePath, shadowPath);
+    const clone = await clonePostgresUpgrade(sourcePath, shadowPath, config);
+    namespaces.add(clone.namespace);
+    expect(
+      (
+        await client.query<{ id: string; path: string }>(
+          `SELECT id, path FROM "${clone.namespace}".memory_index_chunks`,
+        )
+      ).rows,
+    ).toEqual([{ id: "retained-chunk", path: "memory/retained.md" }]);
+    expect(
+      (
+        await client.query(
+          `SELECT to_regclass('"${clone.namespace}".memory_index_chunks_vec') IS NOT NULL AS present`,
+        )
+      ).rows,
+    ).toEqual([{ present: false }]);
+    expect(
+      (
+        await client.query(
+          `SELECT has_table_privilege($1, '"${clone.namespace}".memory_index_chunks', 'SELECT') AS reader_can_read`,
+          [reader],
+        )
+      ).rows,
+    ).toEqual([{ reader_can_read: true }]);
+  }, 120_000);
 });

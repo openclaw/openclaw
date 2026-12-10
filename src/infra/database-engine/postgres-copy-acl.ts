@@ -3,7 +3,12 @@ import { DatabasePortDataError } from "./postgres-store-metadata.js";
 
 // NULL ACLs mean built-in owner privileges, not an empty set. Column and
 // schema-local default ACLs instead start empty; global defaults stay in place.
-function objects(namespace: string) {
+function objects(namespace: string, present?: string) {
+  const inDestination = present
+    ? ` AND EXISTS (SELECT 1 FROM pg_class d JOIN pg_namespace dn ON dn.oid = d.relnamespace
+        WHERE dn.nspname = ${present} AND d.relname = c.relname
+          AND d.relkind IN ('r', 'p', 'v', 'm', 'f', 'S'))`
+    : "";
   return `
     SELECT 'SCHEMA' AS kind, '' AS name, '' AS column_name, n.nspowner AS owner,
       COALESCE(n.nspacl, acldefault('n', n.nspowner)) AS acl
@@ -13,7 +18,7 @@ function objects(namespace: string) {
       c.relname, '', c.relowner,
       COALESCE(c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 's' ELSE 'r' END::"char", c.relowner))
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = ${namespace} AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+    WHERE n.nspname = ${namespace} AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')${inDestination}
     UNION ALL
     SELECT 'COLUMN', c.relname, a.attname, c.relowner, a.attacl
     FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
@@ -21,7 +26,7 @@ function objects(namespace: string) {
     WHERE n.nspname = ${namespace} AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
       AND a.attnum > 0 AND NOT a.attisdropped
       -- Compare explicit column rights, not metadata shape; the port catalog owns shape.
-      AND a.attacl IS NOT NULL AND cardinality(a.attacl) > 0
+      AND a.attacl IS NOT NULL AND cardinality(a.attacl) > 0${inDestination}
     UNION ALL
     SELECT 'DEFAULT', CASE d.defaclobjtype
       WHEN 'r' THEN 'TABLES' WHEN 'S' THEN 'SEQUENCES'
@@ -31,8 +36,8 @@ function objects(namespace: string) {
     WHERE n.nspname = ${namespace} AND cardinality(d.defaclacl) > 0`;
 }
 
-function snapshot(namespace: string) {
-  return `WITH objects AS (${objects(namespace)})
+function snapshot(namespace: string, present?: string) {
+  return `WITH objects AS (${objects(namespace, present)})
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
       'kind', o.kind, 'name', o.name, 'column', o.column_name,
       'owner', pg_get_userbyid(o.owner), 'acl', (
@@ -98,7 +103,7 @@ export function postgresCopyAclSql(client: Client, source: string, destination: 
     role_name text;
     default_prefix text;
   BEGIN
-    source_acl := (${snapshot(sourceName)});
+    source_acl := (${snapshot(sourceName, destinationName)});
     FOR role_name IN
       SELECT DISTINCT value FROM (
         SELECT x->>'owner' AS value FROM jsonb_array_elements(source_acl) x
