@@ -10,22 +10,15 @@ import { resolveAgentConfig } from "../../agents/agent-scope.js";
 import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { CHAT_CHANNEL_ORDER } from "../../channels/registry.js";
 import type { AgentElevatedAllowFromConfig, OpenClawConfig } from "../../config/config.js";
+import {
+  parseExplicitElevatedAllowEntry,
+  type ExplicitElevatedAllowField,
+} from "../../config/elevated-allow-from.js";
 import { shouldUseFromAsSenderFallback } from "../sender-identity.js";
 import type { MsgContext } from "../templating.js";
 export { formatElevatedUnavailableMessage } from "./elevated-unavailable.js";
 
-/** Explicit allowFrom fields supported by elevated sender matching. */
-type ExplicitElevatedAllowField = "id" | "from" | "e164" | "name" | "username" | "tag";
 const INTERNAL_ALLOWLIST_CHANNEL = "webchat";
-
-const EXPLICIT_ELEVATED_ALLOW_FIELDS: readonly ExplicitElevatedAllowField[] = [
-  "id",
-  "from",
-  "e164",
-  "name",
-  "username",
-  "tag",
-];
 
 const SENDER_PREFIXES = [
   ...CHAT_CHANNEL_ORDER,
@@ -38,29 +31,6 @@ const SENDER_PREFIX_RE = new RegExp(`^(${SENDER_PREFIXES.join("|")}):`, "i");
 
 /** Channel-specific formatter for allowFrom identity values. */
 type AllowFromFormatter = (values: string[]) => string[];
-
-/** Parses explicit elevated allowlist entries such as `id:telegram:123`. */
-function parseExplicitElevatedAllowEntry(
-  entry: string,
-): { field: ExplicitElevatedAllowField; value: string } | null {
-  const separatorIndex = entry.indexOf(":");
-  if (separatorIndex <= 0) {
-    return null;
-  }
-  const fieldRaw = normalizeLowercaseStringOrEmpty(entry.slice(0, separatorIndex));
-  const field = EXPLICIT_ELEVATED_ALLOW_FIELDS.find((candidate) => candidate === fieldRaw);
-  if (!field) {
-    return null;
-  }
-  const value = entry.slice(separatorIndex + 1).trim();
-  if (!value) {
-    return null;
-  }
-  return {
-    field,
-    value,
-  };
-}
 
 function addTokenVariants(tokens: Set<string>, value: string): void {
   if (!value) {
@@ -207,9 +177,9 @@ function isApprovedElevatedSender(params: {
         tokens: senderIdentityTokens,
       });
     }
-    const { field, value } = explicitEntry;
+    const { field, value, mutable } = explicitEntry;
     const tokens = fieldTokens[field];
-    return field === "name" || field === "username" || field === "tag"
+    return mutable
       ? matchesMutableTokens(value, tokens)
       : matchesFormattedTokens({
           formatAllowFrom: params.formatAllowFrom,
