@@ -1,4 +1,7 @@
-import type { WorkboardSessionsBoardSpec } from "@openclaw/workboard-contract";
+import type {
+  WorkboardSessionFacts,
+  WorkboardSessionsBoardSpec,
+} from "@openclaw/workboard-contract";
 import type { OpenClawPluginApi } from "../api.js";
 
 export type SessionReferenceGateway = Pick<
@@ -6,6 +9,7 @@ export type SessionReferenceGateway = Pick<
   "withSessionFacts"
 >;
 type Board = { sessions?: WorkboardSessionsBoardSpec };
+export type SessionReferenceReader = (row: WorkboardSessionFacts) => boolean;
 
 export const SESSION_REFERENCE_FIELDS = ["includeSessionKeys", "hiddenSessionKeys"] as const;
 export type SessionReferenceEdits = {
@@ -20,6 +24,7 @@ export function sessionReferenceKeys(board: Board): string[] {
 async function readableSessionReferences(
   gateway: SessionReferenceGateway | undefined,
   keys: readonly string[],
+  canRead?: SessionReferenceReader,
 ): Promise<Set<string>> {
   if (!keys.length || !gateway) {
     return new Set();
@@ -34,7 +39,11 @@ async function readableSessionReferences(
         includeUnknown: true,
       },
       async ({ sessions }) =>
-        new Set(sessions.filter((row) => !row.unavailable).map(({ key }) => key)),
+        new Set(
+          sessions
+            .filter((row) => !row.unavailable && (!canRead || canRead(row)))
+            .map(({ key }) => key),
+        ),
     );
   } catch {
     // Boards are still usable without session facts, but raw references are not a fallback.
@@ -45,12 +54,13 @@ async function readableSessionReferences(
 export async function presentWorkboardBoards<T extends Board>(
   gateway: SessionReferenceGateway | undefined,
   boards: T[],
+  canRead?: SessionReferenceReader,
 ): Promise<T[]> {
   const keys = boards.flatMap(sessionReferenceKeys);
   if (!keys.length) {
     return boards;
   }
-  const readable = await readableSessionReferences(gateway, keys);
+  const readable = await readableSessionReferences(gateway, keys, canRead);
   return boards.map((board) => projectBoard(board, readable));
 }
 
@@ -93,7 +103,10 @@ function projectBoard<T extends Board>(board: T, readable: Set<string>): T {
 export async function presentWorkboardBoard<T extends Board>(
   gateway: SessionReferenceGateway | undefined,
   board: T,
+  canRead?: SessionReferenceReader,
 ): Promise<T> {
   const keys = sessionReferenceKeys(board);
-  return keys.length ? projectBoard(board, await readableSessionReferences(gateway, keys)) : board;
+  return keys.length
+    ? projectBoard(board, await readableSessionReferences(gateway, keys, canRead))
+    : board;
 }

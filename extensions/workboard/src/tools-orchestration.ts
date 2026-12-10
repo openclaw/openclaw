@@ -1,5 +1,5 @@
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/core";
-import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
+import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type } from "typebox";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
@@ -9,6 +9,7 @@ import {
   requireReadableSessionReferences,
   type SessionReferenceGateway,
 } from "./sessions-board-references.js";
+import { resolveSessionsBoardToolReader } from "./sessions-board-visibility.js";
 import type { WorkboardStore } from "./store.js";
 import {
   cardIdField,
@@ -192,8 +193,11 @@ export function createWorkboardOrchestrationTools(params: {
   ownerId: string;
   runId: string | undefined;
   gateway?: SessionReferenceGateway;
+  context?: OpenClawPluginToolContext;
 }): AnyAgentTool[] {
   const { store, ownerId, gateway } = params;
+  const sessionReader = () =>
+    params.context ? resolveSessionsBoardToolReader(params.context) : undefined;
   const { readScopedCardToolParams, scopedCardMutation, claimedCardMutation } =
     createWorkboardCardMutations(store, ownerId, params.runId);
   return [
@@ -204,7 +208,11 @@ export function createWorkboardOrchestrationTools(params: {
       parameters: toolSchemas.boards,
       execute: async () =>
         jsonResult({
-          boards: await presentWorkboardBoards(gateway, (await store.listBoards()).boards),
+          boards: await presentWorkboardBoards(
+            gateway,
+            (await store.listBoards()).boards,
+            await sessionReader(),
+          ),
         }),
     },
     {
@@ -220,6 +228,7 @@ export function createWorkboardOrchestrationTools(params: {
             await store.upsertBoard(asNonArrayRecord(rawParams), (keys) =>
               requireReadableSessionReferences(gateway, keys),
             ),
+            await sessionReader(),
           ),
         }),
     },
@@ -234,6 +243,7 @@ export function createWorkboardOrchestrationTools(params: {
           board: await presentWorkboardBoard(
             gateway,
             await store.archiveBoard(record.id, record.archived),
+            await sessionReader(),
           ),
         });
       },

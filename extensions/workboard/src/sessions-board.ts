@@ -633,7 +633,7 @@ export function createWorkboardSessionsBoardService(
     result: Result,
     caller?: CallerAuthority,
   ) => {
-    const board = await presentWorkboardBoard(params.gateway, result.board);
+    const board = await presentWorkboardBoard(params.gateway, result.board, caller?.canRead);
     caller?.assertCurrent();
     const revision = result.revision;
     if (board === result.board) {
@@ -673,6 +673,7 @@ export function createWorkboardSessionsBoardService(
       const board = await presentWorkboardBoard(
         params.gateway,
         await current().update(id, patch, caller),
+        caller?.canRead,
       );
       caller?.assertCurrent();
       return board;

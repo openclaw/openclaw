@@ -262,7 +262,9 @@ export default definePluginEntry({
                 const record = asNonArrayRecord(rawParams);
                 const boardId = await resolveBoardId(record);
                 const { boardId: _boardId, ...patch } = record;
-                return jsonResult({ board: await sessionsBoard.update(boardId, patch, caller) });
+                return jsonResult({
+                  board: await sessionsBoard.update(boardId, patch, await sessionReader()),
+                });
               },
             },
             {
