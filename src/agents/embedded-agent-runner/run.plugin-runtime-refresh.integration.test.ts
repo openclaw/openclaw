@@ -211,7 +211,9 @@ it.each([
     acquire.mockResolvedValueOnce(base);
     queueRefresh({ toolMetas: succeeded("write", "plugins") });
   } else if (shape === "configured-base-superseded") {
-    acquire.mockRejectedValueOnce(refusal);
+    acquire.mockRejectedValueOnce(
+      new SupersededError("prepared model runtime plugin generation was superseded"),
+    );
   }
   acquire.mockRejectedValueOnce(refusal);
   const onAttemptStart = vi.fn();

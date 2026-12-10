@@ -195,7 +195,8 @@ it.each(["inherited", "explicit", "replaced"] as const)(
         { gatewayLifecycle: true, catalogMode: "static", allowGatewaySubagentBinding: true },
       );
     }
-    preparation.mockImplementationOnce(async () => {
+    preparation.mockReset();
+    preparation.mockImplementation(async () => {
       const generation = expectDefined(
         getPreparedModelRuntimePluginGeneration(),
         "re-admitted plugin generation",
@@ -225,12 +226,12 @@ it.each(["inherited", "explicit", "replaced"] as const)(
         timeoutMs: 30000,
         runId: name,
       });
-    preparation.mockClear();
     await expect(
       parent.run(() => withPluginRuntimeGenerationScope(parent.snapshot, execute)),
     ).rejects.toThrow(
       pin === "inherited" ? "rooted preparation complete" : "plugin generation was superseded",
     );
     expect(preparation).toHaveBeenCalledTimes(pin === "inherited" ? 1 : 0);
+    preparation.mockReset();
   },
 );
