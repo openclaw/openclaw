@@ -494,6 +494,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Global tool profile name used to select a predefined tool policy baseline before applying allow/deny overrides. Use this for consistent environment posture across agents and keep profile names stable.",
   "tools.alsoAllow":
     "Extra tool allowlist entries merged on top of the selected tool profile and default policy. Keep this list small and explicit so audits can quickly identify intentional policy exceptions.",
+  "tools.defaultDeny":
+    "Require an explicit allow or alsoAllow in the selected provider/model tool policy. Use true for every tool, a list of tool names or wildcard patterns for matching tools only, or false to keep the normal policy (default). Explicit denies and other tool restrictions still apply.",
   "tools.byProvider":
     'Per-provider tool allow/deny overrides keyed by channel/provider ID to tailor capabilities by surface. Use this when one provider needs stricter controls than global tool policy. exec.mode sets a restrict-only host exec ceiling for turns on that provider or provider/model (it never drops mandatory approvals or loosens a stricter mode), so mode "auto" puts only that model\'s exec misses behind the exec reviewer.',
   "agents.entries.*.tools.profile":

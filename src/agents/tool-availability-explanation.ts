@@ -176,6 +176,15 @@ function describePolicyBlock(params: {
       fix: `Remove the entry matching ${tool} from ${path}.`,
     };
   }
+  const { grantRequired } = params.event.policy;
+  if (grantRequired && !createToolPolicyMatcher({ grantRequired })(params.toolName)) {
+    return {
+      stage: "provider-policy",
+      source: "tools.defaultDeny",
+      detail: `tools.defaultDeny requires an explicit provider or model grant for ${tool}.`,
+      fix: `Grant ${tool} in allow or alsoAllow for the active entry in tools.byProvider.`,
+    };
+  }
   if (source && (source === sources.profile || source === sources.providerProfile)) {
     const provider = source === sources.providerProfile;
     const path = source.path ?? (provider ? "tools.byProvider.profile" : "tools.profile");

@@ -56,6 +56,7 @@ export type SandboxToolPolicy = {
   [SANDBOX_DEFAULT_TOOL_ALLOW]?: readonly string[];
   allow?: string[];
   deny?: string[];
+  grantRequired?: { tools: string[]; grants: string[] };
 };
 
 export type SandboxToolPolicySource = {

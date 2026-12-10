@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeServerName, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW } from "./sandbox-tool-policy.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
 import {
   attachToolAllowlistIntersection,
@@ -24,9 +25,7 @@ export {
 } from "./tool-policy-shared.js";
 
 /** Tool allow/deny policy shape accepted by agent and sandbox config. */
-export type ToolPolicyLike = {
-  allow?: string[];
-  deny?: string[];
+export type ToolPolicyLike = SandboxToolPolicy & {
   [IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW]?: true;
 };
 
@@ -230,6 +229,12 @@ export function expandPolicyWithPluginGroups(
           )
         : allow,
     deny: expandPluginGroups(policy.deny, groups, "deny"),
+    ...(policy.grantRequired && {
+      grantRequired: {
+        tools: expandPluginGroups(policy.grantRequired.tools, groups, "deny") ?? [],
+        grants: expandPluginGroups(policy.grantRequired.grants, groups, "allow") ?? [],
+      },
+    }),
   };
 }
 

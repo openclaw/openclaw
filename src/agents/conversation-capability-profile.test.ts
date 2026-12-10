@@ -60,6 +60,96 @@ const direct = (overrides: ProfileParams = {}): ProfileParams => ({
 });
 
 describe("resolveConversationCapabilityProfile", () => {
+  it.each([
+    ["openai", "gpt-5.4", ["read", "docs__search"]],
+    ["openai", "new-model", ["read"]],
+    ["new-provider", "new-model", ["read"]],
+    [undefined, undefined, ["read"]],
+  ])("requires a grant for matching tools on %s/%s", (modelProvider, modelId, expected) => {
+    const profile = resolveProfile({
+      config: {
+        tools: {
+          defaultDeny: ["docs__*"],
+          byProvider: { "openai/gpt-5.4": { alsoAllow: ["docs__search"] } },
+        },
+      },
+      modelProvider,
+      modelId,
+    });
+    expect(project(profile, ["read", "docs__search", "docs__delete"])).toEqual(expected);
+    expect(allows(profile, "docs__search")).toBe(expected.includes("docs__search"));
+  });
+
+  it.each([true, ["*"]])("requires a grant for every tool with %j", (defaultDeny) => {
+    const profile = resolveProfile({ config: { tools: { defaultDeny } } });
+    expect(project(profile)).toEqual([]);
+  });
+
+  it.each(["global", "agent"])("keeps %s alsoAllow grants beside an empty allow list", (scope) => {
+    const byProvider = { openai: { allow: [], alsoAllow: ["read"] } };
+    const config: OpenClawConfig =
+      scope === "global"
+        ? { tools: { defaultDeny: true, byProvider } }
+        : {
+            tools: { defaultDeny: true },
+            agents: { entries: { main: { tools: { byProvider } } } },
+          };
+    expect(project(resolveProfile({ config, agentId: "main", modelProvider: "openai" }))).toEqual([
+      "read",
+    ]);
+  });
+
+  it("uses the legacy dispatcher name for default-deny scopes and grants", () => {
+    const config = {
+      tools: { defaultDeny: ["tool_*"], byProvider: { openai: { alsoAllow: ["tool_*"] } } },
+    };
+    expect(allows(resolveProfile({ config }), "dispatch_action")).toBe(false);
+    expect(allows(resolveProfile({ config, modelProvider: "openai" }), "dispatch_action")).toBe(
+      true,
+    );
+  });
+
+  it("preserves shipped read and write grant aliases in blanket mode", () => {
+    const profile = resolveProfile({
+      config: {
+        tools: { defaultDeny: true, byProvider: { openai: { allow: ["read", "write"] } } },
+      },
+      modelProvider: "openai",
+    });
+    expect(project(profile, ["skills_read", "apply_patch", "exec"])).toEqual([
+      "skills_read",
+      "apply_patch",
+    ]);
+  });
+
+  it("restricts native tools without an explicit grant", async () => {
+    const policies = await preparePluginHarnessToolPolicies(
+      {
+        config: { tools: { defaultDeny: true } },
+        provider: "openai",
+        modelId: "gpt-5.4",
+        preparedSessionEntry: null,
+      },
+      ["exec"],
+      ["exec"],
+    );
+    expect(policies.toolPolicyRestricted).toBe(true);
+  });
+
+  it("does not let an explicit provider grant override a deny", () => {
+    const profile = resolveProfile({
+      config: {
+        tools: {
+          defaultDeny: true,
+          deny: ["docs__*"],
+          byProvider: { openai: { allow: ["read", "docs__search"] } },
+        },
+      },
+      modelProvider: "openai",
+    });
+    expect(project(profile, ["read", "write", "docs__search"])).toEqual(["read"]);
+  });
+
   it.each(["fixture-reader", "group:plugins"])("requires registered ownership for %s", (allow) => {
     const profile = resolveProfile({ config: { tools: { allow: [allow, "read"] } } });
     expect(allows(profile, "read_public_item", { pluginId: "fixture-reader" })).toBe(true);

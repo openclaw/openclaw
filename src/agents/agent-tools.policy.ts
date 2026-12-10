@@ -335,6 +335,20 @@ export function resolveEffectiveToolPolicy(params: {
   });
   const providerPolicy = providerEntry?.policy;
   const agentProviderPolicy = agentProviderEntry?.policy;
+  const defaultDeny = globalTools?.defaultDeny === true ? ["*"] : globalTools?.defaultDeny;
+  const globalProviderPolicy = pickSandboxToolPolicy(providerPolicy);
+  const grantRequired =
+    defaultDeny && defaultDeny.length > 0
+      ? {
+          tools: defaultDeny,
+          grants: [
+            ...(providerPolicy?.allow ?? []),
+            ...(providerPolicy?.alsoAllow ?? []),
+            ...(agentProviderPolicy?.allow ?? []),
+            ...(agentProviderPolicy?.alsoAllow ?? []),
+          ],
+        }
+      : undefined;
   const agentSource = agentEntries.find(
     ({ entry }) => normalizeAgentId(entry.id) === agentId,
   )?.source;
@@ -411,7 +425,9 @@ export function resolveEffectiveToolPolicy(params: {
     sources,
     profiles,
     globalPolicy: pickSandboxToolPolicy(globalTools),
-    globalProviderPolicy: pickSandboxToolPolicy(providerPolicy),
+    globalProviderPolicy: grantRequired
+      ? { ...globalProviderPolicy, grantRequired }
+      : globalProviderPolicy,
     agentPolicy,
     agentProviderPolicy: pickSandboxToolPolicy(agentProviderPolicy),
     profile,
