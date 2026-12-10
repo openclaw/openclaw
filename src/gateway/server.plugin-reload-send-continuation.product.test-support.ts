@@ -491,6 +491,7 @@ it.for(["resume", "followup", "failed-reload"] as const)(
           // Adoption retires the old child's pause-notice input. Its
           // RPC cancellation is not a failure of the retained send or its wake.
           // Require that exact owner/cause; never accept an arbitrary failed run.
+          assert(typeof settlement.runId === "string");
           const pause = pauseInputs.get(settlement.runId);
           assert(pause, JSON.stringify(settlement));
           expect(pause.childRunId).toBe(child.runId);
