@@ -195,7 +195,16 @@ describe("chat composer steering queue", () => {
 
   it("keeps the original message queued when Steer is refused", async () => {
     const steer = vi.fn(async () => ({ status: "queued", reason: "incompatible" }));
-    const { queued, host, view } = pendingSteerFixture({ "chat.steerNow": steer });
+    const refused = {
+      ...input,
+      state: "queued" as const,
+      queued: true as const,
+      steerOutcome: { status: "queued" as const, reason: "incompatible" as const },
+    };
+    const { host, view } = pendingSteerFixture({
+      "chat.steerNow": steer,
+      "chat.history": { sessionId, pendingInputs: { items: [refused], total: 1, queuedCount: 1 } },
+    });
     const props = () => ({
       queue: [],
       canAbort: true,
@@ -207,7 +216,12 @@ describe("chat composer steering queue", () => {
     const button = find(container, "steer");
     expect(button, "original queued input offers Steer").not.toBeNull();
     button?.click();
-    await waitForSolid(() => expect(host.chatError).toContain("It will stay queued."));
+    await waitForSolid(() =>
+      expect(buildPendingInputQueueItems(view.queuedInputs)[0]?.sendError).toContain(
+        "It will stay queued.",
+      ),
+    );
+    expect(host.chatError).toBeNull();
     expect(steer).toHaveBeenCalledWith({
       sessionKey,
       agentId: "main",
@@ -216,7 +230,8 @@ describe("chat composer steering queue", () => {
       retryQueued: true,
     });
     renderQueue(props(), container);
-    expect(view.queuedInputs).toEqual([queued]);
+    expect(view.queuedInputs).toEqual([refused]);
+    expect(text(container, "error")).toContain("It will stay queued.");
     expect(find(container, "steer")!.hasAttribute("disabled")).toBe(false);
     expect(host.chatMessage).toBe("Unsent draft");
     expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);

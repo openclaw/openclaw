@@ -736,3 +736,19 @@ it.each<[string, Outcome, JoinCase?]>([
     });
   },
 );
+
+it("distinguishes changed execution settings from an ended steering target", async () => {
+  const entry = { sessionId: "settings-refusal", updatedAt: 1, elevatedLevel: "off" as const };
+  const delivery = prepareSteeringDelivery({ agentId: "main", entry, assertCurrent() {} });
+  delivery.bindAdmission({
+    matchesExecutionSettings: (current) => current?.elevatedLevel === "full",
+  });
+  try {
+    await expect(delivery.prepareCurrent()).rejects.toMatchObject({
+      name: "MessageInjectionPolicyMismatchError",
+      reason: "execution-settings-changed",
+    });
+  } finally {
+    delivery.release();
+  }
+});

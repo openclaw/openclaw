@@ -33,6 +33,7 @@ import {
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
 } from "./session-controller.state.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 type SessionControllerSteerParams = {
   input: SessionControllerInput;
@@ -209,6 +210,33 @@ async function beginSessionControllerInputSteer(
   return { ...attempt, acceptance, outcome };
 }
 
+function queuedSteerRejectionReason(
+  outcome: Extract<ReplyMessageInjectionOutcome, { status: "rejected" }>,
+): NonNullable<SessionControllerInput["steerOutcome"]>["reason"] {
+  if (
+    outcome.reason === "no_active_run" ||
+    outcome.reason === "not_running" ||
+    outcome.reason === "stale_run" ||
+    outcome.runtimeReason === "session_ended" ||
+    outcome.runtimeReason === "session_handoff" ||
+    outcome.runtimeReason === "steering_closed"
+  ) {
+    return "target_ended";
+  }
+  switch (outcome.reason) {
+    case "tool_authority_mismatch":
+    case "requester_origin_mismatch":
+    case "collaborative_steering_disabled":
+    case "input_visibility_mismatch":
+    case "source_reply_delivery_mode_mismatch":
+    case "reply_expectation_mismatch":
+    case "task_suggestion_delivery_mode_mismatch":
+      return "incompatible";
+    default:
+      return "unavailable";
+  }
+}
+
 export async function sendSessionControllerSteer(
   input: SessionControllerInput,
   assertCurrent: () => void,
@@ -217,48 +245,72 @@ export async function sendSessionControllerSteer(
   if (input.abortSignal.aborted || input.retirementRequested || input.claim) {
     return { status: "settled" };
   }
+  const queued = (
+    reason: NonNullable<SessionControllerInput["steerOutcome"]>["reason"],
+  ): ChatSteerResult => {
+    if (input.abortSignal.aborted || input.retirementRequested || input.claim) {
+      return { status: "settled" };
+    }
+    const result = { status: "queued" as const, reason };
+    if (
+      input.phase === "waiting" &&
+      input.custody.enqueued &&
+      !input.injection &&
+      input.steerOutcome?.reason !== reason
+    ) {
+      input.steerOutcome = result;
+      emitSessionLifecycleEvent({
+        sessionKey: input.mailbox.key,
+        agentId: input.mailbox.owner.target?.agentId,
+        reason: "agent.input.steering",
+        scope: "runtime",
+      });
+    }
+    return result;
+  };
   const steer = input.steer;
   if (steer?.result) {
     return steer.result;
   }
   if (input.injection) {
-    return input.steerNow ? { status: "accepted" } : { status: "queued", reason: "busy" };
+    return input.steerNow ? { status: "accepted" } : queued("busy");
   }
   if (input.phase !== "waiting" || !input.custody.enqueued || input.withdrawalHolds) {
-    return { status: "queued", reason: "busy" };
+    return queued("busy");
   }
   if (!steer) {
-    return { status: "queued", reason: "unavailable" };
+    return queued("unavailable");
   }
   const active = input.mailbox.owner.active;
   const target = captureReplyMessageInjectionTarget(active);
   if (!target) {
-    return { status: "queued", reason: active ? "unavailable" : "no_active_run" };
+    return queued(active ? "unavailable" : "no_active_run");
   }
+  input.steerOutcome = undefined;
   let settlement: ReplyMessageInjectionAttempt["outcome"] | undefined;
   steer.result = (async (): Promise<ChatSteerResult> => {
     const attempt = await steer.retry(target, assertCurrent);
-    settlement = attempt?.outcome;
     if (!attempt) {
-      return { status: "queued", reason: "incompatible" };
+      return queued("unavailable");
     }
+    if ("status" in attempt) {
+      return queued(attempt.reason);
+    }
+    settlement = attempt.outcome.then((outcome) => {
+      if (outcome.status === "rejected") {
+        queued(queuedSteerRejectionReason(outcome));
+      }
+      return outcome;
+    });
     if (await attempt.acceptance) {
       return { status: "accepted" };
     }
-    const outcome = await attempt.outcome;
+    const outcome = await settlement;
     if (outcome.status === "failed") {
       throw outcome.error;
     }
     return outcome.status === "rejected"
-      ? {
-          status: "queued",
-          reason:
-            outcome.reason === "no_active_run"
-              ? "no_active_run"
-              : outcome.reason === "injection_unavailable"
-                ? "unavailable"
-                : "incompatible",
-        }
+      ? queued(queuedSteerRejectionReason(outcome))
       : { status: "accepted" };
   })().finally(() => {
     const clearResult = () => {

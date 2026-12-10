@@ -8,7 +8,10 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { steerActiveSessionWithOptionalDeliveryWait } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
 import { hydratePromptMediaMessages } from "../../agents/embedded-agent-runner/run/images.js";
+import { runAgentHarnessGatewayQuestion } from "../../agents/harness/gateway-question.js";
+import { withQuestionGateway } from "../../agents/harness/gateway-question.test-support.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { resolveRequesterPrincipalKey } from "../../agents/requester-origin.js";
 import { createTestSession } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
@@ -290,12 +293,14 @@ describe("finalizeAcceptedChatSendMessageInjection", () => {
 
 describe("createChatSendMessageInjectionStarter admission fence", () => {
   it.each([
-    { mode: "gateway", legacy: false },
-    { mode: undefined, legacy: false },
-    { mode: "gateway", legacy: true },
+    { mode: "gateway", legacy: false, delivery: undefined },
+    { mode: undefined, legacy: false, delivery: undefined },
+    { mode: "gateway", legacy: true, delivery: undefined },
+    { mode: "gateway", legacy: false, delivery: "missing" },
+    { mode: "gateway", legacy: false, delivery: "unreadable" },
   ] as const)(
-    "retains the incumbent task surface ($mode, legacy=$legacy)",
-    async ({ mode, legacy }) => {
+    "retains the incumbent task surface ($mode, legacy=$legacy, delivery=$delivery)",
+    async ({ mode, legacy, delivery }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const entry = { sessionId: "session-1", updatedAt: 1 };
         const sessionKey = "agent:main:dashboard:task-surface";
@@ -399,6 +404,53 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
         expect(queueMessage).toHaveBeenCalledTimes(legacy ? 0 : 1);
         expect(operation.requesterPrincipalKey).toBe(requester);
         expect(operation.toolAuthorityFingerprint).toBe(fingerprint);
+        if (delivery) {
+          await expect(
+            vi.mocked(prepareReplyMessageContinuation).mock.results.at(-1)?.value,
+          ).resolves.toMatchObject({ kind: "prepared" });
+          const failedStore = state.statePath(
+            "delivery",
+            "agents/main/agent/openclaw-agent.sqlite",
+          );
+          if (delivery === "unreadable") {
+            await state.writeText(
+              "delivery/agents/main/agent/openclaw-agent.sqlite",
+              "unreadable session database",
+            );
+          }
+          const failedParams = {
+            ...params,
+            sourceRef: reserveTestSource(sessionKey, entry.sessionId, failedStore),
+            session: { ...params.session, storePath: failedStore },
+          };
+          bindSessionControllerSource(failedParams.sourceRef.input, run);
+          vi.mocked(resolveInboundReplyToolAuthorityOverlay).mockImplementation(
+            actualToolAuthority.resolveInboundReplyToolAuthorityOverlay,
+          );
+          const start = createChatSendMessageInjectionStarter(failedParams);
+          const ordinary = start();
+          if (delivery === "unreadable") {
+            await expect(ordinary).rejects.toThrow();
+          } else {
+            await expect(ordinary).resolves.toBeUndefined();
+            await expect(
+              vi.mocked(prepareReplyMessageContinuation).mock.results.at(-1)?.value,
+            ).resolves.toMatchObject({
+              kind: "deferred",
+              reason: "reply-owner-ended",
+              errorMessage: "Steering session source is unavailable",
+            });
+          }
+          const result = await expectDefined(failedParams.sourceRef.input.steer, "retained starter")
+            .retry(expectDefined(params.target, "captured target"), () => {})
+            .catch((error: unknown) => ({ error }));
+          expect(queueMessage).toHaveBeenCalledOnce();
+          expect(beginReplyMessageInjectionTarget).toHaveBeenCalledOnce();
+          expect(
+            result,
+            "real continuation delivery failure must retain a delivery refusal",
+          ).toMatchObject({ status: "rejected", reason: "delivery_unavailable" });
+        }
       });
     },
   );
@@ -744,6 +796,88 @@ describe("createChatSendMessageInjectionStarter", () => {
     expect(params.turn.ctx).toEqual(originalContext);
   }
 
+  it.for(["answer", "denied", "progress"] as const)(
+    "uses the queued target's question policy: %s",
+    async (policy, { signal }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const params = makeSteerStarterParams({ body: "Keep the direction." });
+        params.replaceQuestion = vi.fn();
+        if (policy === "progress") {
+          params.turn.ctx.InputProvenance = {
+            kind: "internal_system",
+            sourceTool: "progress_card_refresh",
+          };
+        }
+        vi.mocked(prepareReplyMessageContinuation).mockResolvedValueOnce({
+          kind: "prepared",
+          fingerprint: "selected-target",
+          continuationKind: undefined,
+          allowPendingUserInputAnswer: policy === "denied" ? false : undefined,
+          read: () => "selected-target",
+          prepareCurrent: async () => {},
+          release() {},
+        });
+        bindSessionControllerSource(
+          params.sourceRef.input,
+          createQueueTestRun({ prompt: "Keep the direction." }),
+        );
+        createChatSendMessageInjectionStarter(params);
+        await expectDefined(params.sourceRef.input.steer, "retained starter").retry(
+          { ...expectDefined(params.target, "original target"), runId: "later-target" },
+          () => {},
+        );
+        const [, text, options] = expectDefined(
+          vi.mocked(beginReplyMessageInjectionTarget).mock.calls[0],
+          "prepared retry",
+        );
+        const { session } = await createTestSession();
+        onTestFinished(() => session.dispose());
+        await withQuestionGateway(async (questions) => {
+          const abort = new AbortController();
+          const question = runAgentHarnessGatewayQuestion({
+            questionId: "selected-question",
+            sessionKey: params.session.sessionKey,
+            questions: [
+              {
+                id: "direction",
+                header: "Direction",
+                question: "Which direction?",
+                options: [],
+                isOther: true,
+              },
+            ],
+            timeoutMs: 60_000,
+            signal: abort.signal,
+            delivery: { onBlockReply: async () => undefined },
+          });
+          try {
+            await withinTest(questions.waitStarted, signal);
+            await steerActiveSessionWithOptionalDeliveryWait(
+              session,
+              text,
+              { ...options, waitForTranscriptCommit: undefined, onQueueSettled: undefined },
+              params.session.sessionKey,
+              () => true,
+            );
+            expect(questions.manager.get("selected-question")?.status).toBe(
+              policy === "answer" ? "answered" : "pending",
+            );
+            if (policy === "answer") {
+              await expect(question).resolves.toMatchObject({
+                status: "answered",
+                answers: { answers: { direction: ["Keep the direction."] } },
+              });
+            }
+            expect(params.replaceQuestion).not.toHaveBeenCalled();
+          } finally {
+            abort.abort();
+            await question.catch(() => undefined);
+          }
+        });
+      });
+    },
+  );
+
   it("retains the original queued image through native hydration", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const image = {
@@ -796,7 +930,10 @@ describe("createChatSendMessageInjectionStarter", () => {
         expectDefined(params.target, "injection target"),
         () => {},
       );
-      await expect(attempt?.outcome).resolves.toMatchObject({ status: "accepted" });
+      if (!attempt || "status" in attempt) {
+        throw new Error("The original queued image was not admitted");
+      }
+      await expect(attempt.outcome).resolves.toMatchObject({ status: "accepted" });
       const [, text, options] = expectDefined(
         vi.mocked(beginReplyMessageInjectionTarget).mock.calls[0],
         "injected input",
@@ -972,4 +1109,34 @@ it("retains failed-acknowledgment steering custody until its native outcome actu
   await expect(attempt!.outcome).rejects.toBe(failure);
   await receipt;
   expect(settled).toBe(true);
+});
+
+it("preserves unavailable delivery before queued admission", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const storePath = await state.writeText(
+      "agents/main/agent/unavailable-delivery.sqlite",
+      "unreadable session database",
+    );
+    const params = makeStarterParams({
+      entry: { sessionId: "session-1", updatedAt: 1 },
+      storePath,
+    });
+    bindSessionControllerSource(
+      params.sourceRef.input,
+      createQueueTestRun({ prompt: "Keep my input" }),
+    );
+    createChatSendMessageInjectionStarter(params);
+    const result = await expectDefined(params.sourceRef.input.steer, "retained starter").retry(
+      expectDefined(params.target, "original target"),
+      () => {},
+    );
+    expect(params.logGateway.warn, "delivery preparation failure setup").toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reason: "terminal-delivery-unavailable" }),
+    );
+    expect(result, "delivery failure is not a settings mismatch").toMatchObject({
+      status: "rejected",
+      reason: "delivery_unavailable",
+    });
+  });
 });

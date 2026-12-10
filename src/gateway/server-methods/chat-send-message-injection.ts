@@ -38,6 +38,7 @@ import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   finalizeReplyMessageInjectionAttempt,
@@ -145,11 +146,22 @@ export function createChatSendMessageInjectionStarter(params: {
   };
   return start;
 
+  function start(
+    assertRetryCurrent: () => void,
+    target: ReplyMessageInjectionTarget,
+    followup: InternalFollowupRun,
+  ): ReturnType<NonNullable<SessionControllerInput["steer"]>["retry"]>;
+  function start(
+    assertRetryCurrent?: () => void,
+    target?: ReplyMessageInjectionTarget,
+  ): Promise<ReplyMessageInjectionAttempt | undefined>;
   async function start(
     assertRetryCurrent?: () => void,
     target = params.target,
     followup?: InternalFollowupRun,
-  ): Promise<ReplyMessageInjectionAttempt | undefined> {
+  ): ReturnType<NonNullable<SessionControllerInput["steer"]>["retry"]> {
+    const rejected = (reason: NonNullable<SessionControllerInput["steerOutcome"]>["reason"]) =>
+      followup ? { status: "rejected" as const, reason } : undefined;
     const assertCurrent = () => {
       params.abortSignal.throwIfAborted();
       params.assertCurrent?.();
@@ -157,7 +169,7 @@ export function createChatSendMessageInjectionStarter(params: {
     };
     // Without a configured model, follow-up dispatch reports the missing model.
     if (!target || isInternalTextSlashCommandTurn || !resolvedSessionModel) {
-      return undefined;
+      return rejected(target ? "incompatible" : "target_ended");
     }
     using phase = params.diagnostics?.scope("detail.run_admission.steer_authority");
     assertCurrent();
@@ -167,6 +179,7 @@ export function createChatSendMessageInjectionStarter(params: {
       storePath,
       entry,
       assertCurrent,
+      ...(followup ? { retryQueued: true as const } : {}),
     });
     let handedOff = false;
     let join: Awaited<ReturnType<typeof prepareReplyMessageContinuation>> | undefined;
@@ -289,11 +302,17 @@ export function createChatSendMessageInjectionStarter(params: {
           activeRunId: target.runId,
           sessionKey,
         });
-        return undefined;
+        return rejected(
+          join.reason === "reply-owner-ended"
+            ? "target_ended"
+            : join.reason === "injection_unavailable"
+              ? "delivery_unavailable"
+              : "incompatible",
+        );
       }
       const preparedJoin = join.kind === "prepared" ? join : undefined;
       const replaceQuestion =
-        preparedJoin && preparedJoin.allowPendingUserInputAnswer !== false
+        !followup && preparedJoin && preparedJoin.allowPendingUserInputAnswer !== false
           ? params.replaceQuestion
           : undefined;
       phase?.mark("detail.run_admission.steer_delivery");
@@ -308,7 +327,7 @@ export function createChatSendMessageInjectionStarter(params: {
           sessionKey,
           error: String(error),
         });
-        return undefined;
+        return rejected("delivery_unavailable");
       }
       if (ctx.media?.some((fact) => fact.path) && !hasStagedMediaFacts(ctx.media)) {
         phase?.mark("detail.run_admission.steer_attachments");
@@ -440,11 +459,14 @@ export function createChatSendMessageInjectionStarter(params: {
             retryWithdrawnSteer: assertRetryCurrent !== undefined,
           });
       if (!attempt) {
-        return undefined;
+        return rejected("busy");
       }
       void attempt.outcome.then(release, release);
       handedOff = true;
-      return admissionRefused ? undefined : attempt;
+      if (admissionRefused && followup) {
+        await attempt.outcome;
+      }
+      return admissionRefused ? rejected("delivery_unavailable") : attempt;
     } finally {
       if (!handedOff) {
         release();

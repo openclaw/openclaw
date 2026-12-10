@@ -497,6 +497,7 @@ export {
   ChatPendingInputsDismissResultSchema,
   ChatSteerNowParamsSchema,
   ChatSteerNowResultSchema,
+  ChatSteerResultSchema,
   UpdateRunParamsSchema,
   UpdateRunRecordSchema,
   UpdateRunResultSchema,

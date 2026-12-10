@@ -309,6 +309,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
   }
   markSessionControllerInputRetiring(input);
   input.steer = undefined;
+  input.steerOutcome = undefined;
   input.steerNow = undefined;
   if (
     input.cancelling ||

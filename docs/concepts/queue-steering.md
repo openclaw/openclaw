@@ -84,8 +84,13 @@ Queued follow-ups show **Queued behind the current turn** in the Control UI,
 including messages whose steering attempt fell back to the queue. While a reply
 is active, **Steer** retries the original queued message into it, even in a later
 turn, without resending the message or aborting the reply. Refusal keeps its queue
-position and explains why. **Stop** ends the current turn; **Send now** keeps its
-original target. Slow-send logs distinguish admission waits with
+position and explains why on the queued message. Admission does not confirm
+delivery: if the reply ends before it consumes the message and the runtime can
+withdraw it, the same row returns with that explanation. An uncertain delivery
+is not replayed. A retry uses the selected reply's normal question policy, not
+a question callback retained from an earlier reply.
+**Stop** ends the current turn; **Send now** keeps its original target.
+Slow-send logs distinguish admission waits with
 `detail.reply.admission.active_run_wait`, `mailbox_wait`, `inputs_wait`,
 `followup_barrier_wait`, and `successor_barrier_wait` timings under the same prefix.
 

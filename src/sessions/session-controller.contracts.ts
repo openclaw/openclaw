@@ -588,11 +588,16 @@ export type SessionControllerInput = {
     settle(accepted: boolean): void;
     admitted?: boolean;
   };
+  steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
   steer?: {
     retry: (
       target: ReplyMessageInjectionTarget,
       assertCurrent: () => void,
-    ) => Promise<ReplyMessageInjectionAttempt | undefined>;
+    ) => Promise<
+      | ReplyMessageInjectionAttempt
+      | { status: "rejected"; reason: Extract<ChatSteerResult, { status: "queued" }>["reason"] }
+      | undefined
+    >;
     result?: Promise<ChatSteerResult>;
   };
   /** The accepted steer's captured run survives withdrawal into followup custody. */

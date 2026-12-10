@@ -82,6 +82,18 @@ export const ChatStartupParamsSchema = Type.Union([
   }),
 ]);
 
+const ChatQueuedSteerResultSchema = closedObject({
+  status: Type.Literal("queued"),
+  reason: Type.Enum([
+    "no_active_run",
+    "target_ended",
+    "delivery_unavailable",
+    "unavailable",
+    "incompatible",
+    "busy",
+  ]),
+});
+
 /** Accepted input awaiting a turn, separate from canonical model history. */
 export const ChatPendingInputsPageSchema = closedObject({
   items: Type.Array(
@@ -92,6 +104,7 @@ export const ChatPendingInputsPageSchema = closedObject({
       acceptedAt: Type.Number(),
       state: Type.String({ enum: ["queued", "cancelled", "interrupted"] }),
       queued: Type.Optional(Type.Literal(true)),
+      steerOutcome: Type.Optional(ChatQueuedSteerResultSchema),
       endCause: Type.Optional(
         Type.String({
           enum: [
@@ -313,9 +326,12 @@ export const ChatSteerNowResultSchema = closedObject({
   tools: Type.Array(NonEmptyString),
 });
 
-export type ChatSteerResult =
-  | { status: "accepted" | "settled" }
-  | { status: "queued"; reason: "no_active_run" | "unavailable" | "incompatible" | "busy" };
+export const ChatSteerResultSchema = Type.Union([
+  closedObject({ status: Type.Enum(["accepted", "settled"]) }),
+  ChatQueuedSteerResultSchema,
+]);
+
+export type ChatSteerResult = Static<typeof ChatSteerResultSchema>;
 export type ChatSteerNowParams = Static<typeof ChatSteerNowParamsSchema>;
 export type ChatSteerNowResult = Static<typeof ChatSteerNowResultSchema>;
 export type ChatPendingInputsDismissParams = Static<typeof ChatPendingInputsDismissParamsSchema>;

@@ -1,5 +1,6 @@
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import {
   captureAgent,
@@ -9,8 +10,11 @@ import {
   makeTool,
   user,
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
+import * as PublicSchemas from "../../../packages/gateway-protocol/src/public-schema.js";
+import { ProtocolSchemas } from "../../../packages/gateway-protocol/src/schema.js";
 import type { ChatPendingInputsPage } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { buildPendingInputQueueItems } from "../../../ui/src/pages/chat/chat-pending-input-presentation.ts";
 import {
   createPendingSteerToolControl,
   steerActiveSessionWithOptionalDeliveryWait,
@@ -36,6 +40,7 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import {
+  beginSessionControllerQueuedSteer,
   beginSessionControllerSteer,
   sendSessionControllerSteerNow,
 } from "../../sessions/session-controller.steer.js";
@@ -117,6 +122,7 @@ async function fixture(
   operation.setPhase("running");
   const cancel = vi.fn();
   const interruption = vi.spyOn(agent, "interruptTools");
+  const steeringClosed = new AbortController();
   const activeSession = {
     agent,
     steer: async (
@@ -151,7 +157,17 @@ async function fixture(
       isAvailable: () => true,
       queueMessage: async (text, options, assertCurrent) => {
         assertCurrent();
-        return steerActiveSessionWithOptionalDeliveryWait(activeSession, text, options);
+        return steerActiveSessionWithOptionalDeliveryWait(
+          activeSession,
+          text,
+          options,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { closedSignal: steeringClosed.signal, withdrawnYieldMail: [] },
+        );
       },
       steerNow: createPendingSteerToolControl(activeSession, () => !operation.result),
     },
@@ -239,6 +255,7 @@ async function fixture(
     agent,
     requests,
     toolSignal,
+    steeringClosed,
     interruption,
     cancel,
     operation,
@@ -446,5 +463,48 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
       },
     });
     expect(await f.send()).toEqual([true, { status: "settled", tools: [] }]);
+  });
+});
+
+it("reconciles proven queued retry withdrawal after its admission ACK", async ({ signal }) => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    await using f = await fixture(false, signal, true, true);
+    f.input.steer = {
+      retry: (target, assertCurrent) =>
+        beginSessionControllerQueuedSteer({
+          input: f.input,
+          target,
+          text: "Use the correction.",
+          options: { waitForTranscriptCommit: true, assertCurrent },
+        }),
+    };
+    const [ok, result] = await f.send(f.client, { retryQueued: true });
+    expect(ok).toBe(true);
+    expect(result).toEqual({ status: "accepted" });
+    const matching = Object.entries(ProtocolSchemas).filter(
+      ([name, schema]) => /^ChatSteer.*Result$/.test(name) && Value.Check(schema, result),
+    );
+    expect(matching.length).toBeGreaterThan(0);
+    for (const [name, schema] of matching) {
+      expect(Reflect.get(PublicSchemas, name + "Schema")).toBe(schema);
+    }
+    expect(Value.Check(ProtocolSchemas.ChatSteerNowResult, { status: "settled" })).toBe(false);
+    expect(Value.Check(ProtocolSchemas.ChatSteerNowResult, { status: "settled", tools: [] })).toBe(
+      true,
+    );
+    const pending = expectDefined(f.input.injection, "native input still pending").settled;
+    f.steeringClosed.abort();
+    expect(await withinTest(pending, signal)).toBe(false);
+    const page = await f.page();
+    expect(page.items[0]).toMatchObject({
+      queued: true,
+      state: "queued",
+      steerOutcome: { status: "queued", reason: "target_ended" },
+    });
+    const row = expectDefined(buildPendingInputQueueItems(page.items)[0], "original queue row");
+    expect(row.sendError).toMatch(/reply.*ended|reply.*finished/i);
+    expect(row.sendError).not.toMatch(/different settings/i);
+    expect(f.requests).toHaveLength(1);
+    expect(f.dispatch).not.toHaveBeenCalled();
   });
 });

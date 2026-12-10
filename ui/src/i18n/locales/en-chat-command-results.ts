@@ -4,13 +4,6 @@ import { en } from "./en.ts";
 const enChatCommandResults = {
   chat: {
     queue: {
-      steerRefused: {
-        no_active_run: "There’s no active reply to steer. This message will stay queued.",
-        unavailable: "This reply can’t accept the message yet. It will stay queued.",
-        incompatible:
-          "This message uses different settings from the current reply. It will stay queued.",
-        busy: "This message is already being handled. Its position will update shortly.",
-      },
       steerUnconfirmed:
         "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
     },
