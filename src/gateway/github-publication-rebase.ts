@@ -56,6 +56,7 @@ export async function requestGitHubBranchRebase(
     identity: PreparedGitHubPublicationIdentity;
     assertCurrent: () => void;
     requirePublicRepositories: boolean;
+    publishedHeadCommit?: string;
   },
   params: GitHubToolRebaseParams,
   session: PublicationSessionIdentity,
@@ -101,9 +102,11 @@ export async function requestGitHubBranchRebase(
     const binding = owner.loaded.entry.worktree?.githubPullRequest;
     if (binding) {
       assertBoundGitHubPullRequest(binding, pr);
-      if (binding.preparedHeadCommit !== expectedHeadCommit) {
-        throw new Error("Prepare the current PR head in this worktree before rebasing.");
-      }
+    }
+    if (
+      (binding ? binding.preparedHeadCommit : inspected.publishedHeadCommit) !== expectedHeadCommit
+    ) {
+      throw new Error("Prepare the current PR head in this worktree before rebasing.");
     }
     const target = await prepareGitHubPublicationTarget({
       worktree: owner.worktree,

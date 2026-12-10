@@ -407,6 +407,17 @@ describe("actions on the imported original PR", () => {
       f.state.head.sha = await git("--git-dir=" + remote, "rev-parse", ref);
       return result;
     });
+    f.state.head.sha = "d".repeat(40);
+    await expect(
+      f.invoke("guest", {
+        ...args,
+        expectedHeadCommit: f.state.head.sha,
+        expectedBaseCommit: base,
+        resolvedHeadCommit: resolved,
+      }),
+    ).rejects.toThrow(/prepare the current PR head/i);
+    expect(pushes).toBe(0);
+    f.state.head.sha = old;
     await expect(
       f.invoke("guest", { ...args, expectedBaseCommit: base, resolvedHeadCommit: resolved }),
     ).resolves.toMatchObject({
