@@ -5,7 +5,7 @@ the annotation tools, but cannot prove a product fix. Keep the raw screenshot or
 recording and the measured rectangles alongside the annotated output.
 
 For PRs, follow the shared [visual-proof workflow and comparison layout](../../openclaw-pr-maintainer/references/media.md#pr-visual-proof).
-The annotation renderer introduced in [#174805](https://github.com/openclaw/openclaw/pull/174805)
+The annotation renderer
 works on captured images; it does not choose a scenario or establish product proof.
 
 ## Choose marks that explain the fix

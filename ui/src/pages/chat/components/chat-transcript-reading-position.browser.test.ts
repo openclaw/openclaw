@@ -1,0 +1,239 @@
+import { Virtualizer } from "@tanstack/virtual-core";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
+import { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
+import { TranscriptReadingPosition } from "./chat-transcript-reading-position.ts";
+
+function readingPosition(offset: number, presented = () => true) {
+  const viewport = document.body.appendChild(document.createElement("div"));
+  viewport.style.cssText = "height:400px;width:400px;overflow:auto;overflow-anchor:none";
+  onTestFinished(() => viewport.remove());
+  const content = viewport.appendChild(document.createElement("div"));
+  const column = content.appendChild(document.createElement("div"));
+  const rows = Array.from({ length: 10 }, (_, index) => {
+    const row = column.appendChild(document.createElement("div"));
+    row.className = "chat-virtual-row";
+    row.style.height = "120px";
+    row.dataset.index = row.dataset.virtualRowKey = String(index);
+    return row;
+  });
+  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+    count: rows.length,
+    estimateSize: () => 120,
+    getItemKey: String,
+    getScrollElement: () => viewport,
+    initialRect: { width: 400, height: 400 },
+    initialOffset: offset,
+    scrollToFn: vi.fn(),
+    observeElementRect: vi.fn(),
+    observeElementOffset: vi.fn(),
+  });
+  virtualizer.scrollElement = viewport;
+  rows.forEach((row, index) => {
+    virtualizer.elementsCache.set(String(index), row);
+    virtualizer.itemSizeCache.set(String(index), 120);
+  });
+  viewport.scrollTop = offset;
+  const queued: (() => void)[] = [];
+  const elements = new Map<string, HTMLElement>();
+  const position = new TranscriptReadingPosition({
+    virtualizer,
+    layout: new TranscriptLayoutOwner(() => {}),
+    offsetState: new TranscriptOffsetState(),
+    renderer: {
+      columnElement: column,
+      queueAfterCommit: (effect) => presented() && queued.push(effect),
+    },
+    messageElements: { elements },
+    initialRange: {
+      pending: false,
+      rowIndexes: new Map(rows.map((_, index) => [String(index), index])),
+    },
+    searchReturn: { firstMessageKey: undefined },
+    headerHeight: 0,
+    scrollElement: viewport,
+    contentElement: content,
+    followsEnd: false,
+  });
+  position.capture();
+  const distanceFromEnd = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+  return { viewport, rows, position, queued, elements, distanceFromEnd };
+}
+
+it("queues reconciliation again after a hidden pane dropped the last request", () => {
+  let presented = false;
+  const { position, queued } = readingPosition(200, () => presented);
+  position.queueReconcile();
+  presented = true;
+  position.queueReconcile();
+  expect(queued).toHaveLength(1);
+});
+
+it("keeps native zero when content above the reader grows at the transcript start", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  rows[0]!.style.height = "165px";
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(0);
+});
+
+it("does not replay a correction native zero clamped on the reader's next scroll", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  rows[0]!.style.height = "70px";
+  position.reconcile();
+  viewport.scrollTop = 30;
+  position.onScroll();
+  expect(viewport.scrollTop).toBe(30);
+});
+
+it.each(["resize clamp", "native return"] as const)(
+  "keeps a near-end reader through a %s",
+  (movement) => {
+    const { viewport, rows, position, distanceFromEnd } = readingPosition(796);
+    const reader = rows[8]!;
+    const top = reader.getBoundingClientRect().top;
+    if (movement === "resize clamp") {
+      rows[0]!.style.height = "80px";
+      position.reconcile();
+      expect(distanceFromEnd()).toBe(4);
+      expect(reader.getBoundingClientRect().top).toBe(top);
+    } else {
+      viewport.scrollTop = 800;
+      position.reconcile();
+      expect(distanceFromEnd()).toBe(0);
+      expect(reader.getBoundingClientRect().top).toBe(top - 4);
+    }
+  },
+);
+
+it("restores a search return at its viewport point after the filtered viewport clamps", () => {
+  const { viewport, rows, position, elements } = readingPosition(200);
+  const bubble = rows[3]!.appendChild(document.createElement("div"));
+  bubble.dataset.messageId = "kept";
+  elements.set("kept", bubble);
+  bubble.style.height = "20px";
+  const edge = viewport.getBoundingClientRect().top;
+  position.pinMessage("kept", "3", bubble.getBoundingClientRect().top - edge);
+  viewport.scrollTop = 0;
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(200);
+  expect(bubble.getBoundingClientRect().top - edge).toBe(160);
+});
+
+it("keeps the reader when history lands above it during an overscroll bounce that drops writes", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  const reader = rows[0]!;
+  const top = reader.getBoundingClientRect().top;
+  const content = reader.parentElement!.parentElement!;
+  content.style.transform = "translateY(40px)";
+  Object.defineProperties(viewport, {
+    scrollTop: { configurable: true, get: () => -40, set: () => {} },
+    scrollTo: { configurable: true, value: () => {} },
+  });
+  position.onScroll();
+  reader.before(Object.assign(document.createElement("div"), { style: "height:100px" }));
+  position.reconcile();
+  expect(reader.getBoundingClientRect().top).toBe(top + 40);
+  content.style.transform = "";
+  Reflect.deleteProperty(viewport, "scrollTop");
+  Reflect.deleteProperty(viewport, "scrollTo");
+  position.onScroll();
+  expect(reader.getBoundingClientRect().top).toBe(top);
+});
+
+it("holds a shrink above the reader during a top bounce that drops writes", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  rows[0]!.style.height = "80px";
+  position.capture();
+  rows[0]!.parentElement!.parentElement!.style.transform = "translateY(40px)";
+  Object.defineProperties(viewport, {
+    scrollTop: { configurable: true, get: () => -40, set: () => {} },
+    scrollTo: { configurable: true, value: () => {} },
+  });
+  position.onScroll();
+  const reader = rows[1]!;
+  const top = reader.getBoundingClientRect().top;
+  rows[0]!.style.height = "25px";
+  position.reconcile();
+  expect(reader.getBoundingClientRect().top).toBe(top);
+  position.settle();
+  expect(reader.getBoundingClientRect().top).toBe(top);
+  position.reset();
+});
+
+it("retires a held correction after its row unmounts", () => {
+  const { rows, position } = readingPosition(200);
+  const { layout, offsetState, virtualizer } = position["host"];
+  offsetState.touching = true;
+  rows[0]!.parentElement!.style.paddingTop = "45px";
+  position.reconcile();
+  expect(layout.rowShift).toBe(45);
+  rows[2]!.remove();
+  offsetState.touching = false;
+  position.reset();
+  expect(layout.rowShift).toBe(0);
+  expect(virtualizer.options.scrollMargin).toBe(0);
+});
+
+it("keeps a reader scroll that lands between a correction and the next reconcile", async () => {
+  const { viewport, rows, position } = readingPosition(200);
+  rows[0]!.style.height = "160.375px";
+  position.reconcile();
+  const reader = rows[3]!;
+  viewport.scrollTop -= 24;
+  const scrolled = viewport.scrollTop;
+  const top = reader.getBoundingClientRect().top;
+  position.reconcile();
+  await new Promise(requestAnimationFrame);
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(scrolled);
+  expect(reader.getBoundingClientRect().top).toBe(top);
+});
+
+it.each([
+  ["touch", 40],
+  ["Home", 0],
+] as const)("settles a correction held at the start after %s", (input, settled) => {
+  const { viewport, rows, position } = readingPosition(200);
+  const column = rows[0]!.parentElement!;
+  const state = position["host"].offsetState;
+  state.touching = input === "touch";
+  state.nativeInputActive = input === "Home";
+  state.inputTargetsStart = input === "Home";
+  rows[0]!.style.height = "160px";
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(200);
+  expect(column.style.marginTop).toBe("-40px");
+  viewport.scrollTop = 0;
+  position.onScroll();
+  state.touching = state.nativeInputActive = false;
+  position.settle();
+  expect(viewport.scrollTop).toBe(settled);
+  expect(column.style.marginTop).toBe("");
+});
+
+it("folds a held shrink as soon as the reader scrolls into the start", () => {
+  const { viewport, rows, position } = readingPosition(200);
+  const column = rows[0]!.parentElement!;
+  position["host"].offsetState.nativeInputActive = true;
+  rows[0]!.style.height = "40px";
+  position.reconcile();
+  expect(column.style.marginTop).toBe("80px");
+  viewport.scrollTop = 40;
+  position.onScroll();
+  expect(viewport.scrollTop).toBe(0);
+  expect(column.style.marginTop).toBe("");
+});
+
+it("grows the scroll range before compensating growth above a reader at the end", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  const content = rows[0]!.parentElement!.parentElement!;
+  content.style.cssText = "height:1200px;contain:size layout";
+  viewport.scrollTop = 800;
+  position.capture();
+  const reader = rows[8]!;
+  const top = reader.getBoundingClientRect().top;
+  rows[0]!.style.height = "160px";
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(840);
+  expect(reader.getBoundingClientRect().top).toBe(top);
+});

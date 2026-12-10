@@ -3,6 +3,7 @@ import { serialize } from "node:v8";
 import { MessagePort } from "node:worker_threads";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { SqliteCoordinatorError } from "../infra/sqlite-lifecycle-errors.js";
+import type * as BrokerAdmissionModule from "../infra/sqlite-worker-broker-admission.js";
 import {
   failSqliteWorkerSlot,
   receiveSqliteWorkerReply,
@@ -56,7 +57,7 @@ const edge = vi.hoisted(() => {
     })),
     nativeClose: vi.fn(() => {
       database.db.isOpen = false;
-      return true;
+      return "closed" as const;
     }),
     releaseAgent: vi.fn(),
     releaseShared: vi.fn(),
@@ -119,7 +120,8 @@ vi.mock("../infra/sqlite-worker-operation-admission.js", async (importOriginal) 
     },
   };
 });
-vi.mock("../infra/sqlite-worker-broker-admission.js", () => ({
+vi.mock("../infra/sqlite-worker-broker-admission.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof BrokerAdmissionModule>()),
   prepareSqliteWorkerActorContext: edge.forbidden,
 }));
 vi.mock("./openclaw-agent-db.js", () => ({
@@ -146,7 +148,7 @@ vi.mock("./openclaw-agent-db-borrower.js", () => ({
 }));
 // mock-isolation: Retirement closes only the synthetic handle; native lifecycle work is forbidden.
 vi.mock("./openclaw-agent-db-lifecycle.js", () => ({
-  closeOpenClawAgentDatabaseByPath: edge.nativeClose,
+  closeAgentDatabaseByPathWithReceipt: edge.nativeClose,
 }));
 vi.mock("./openclaw-state-db.js", () => ({
   openOpenClawStateDatabase: () => ({ db: { isOpen: true, isTransaction: false } }),

@@ -1,4 +1,4 @@
-// Regression #93041: provider usage stays in the desktop composer's context popover.
+// Provider usage stays in the desktop composer's context popover.
 import path from "node:path";
 import type { Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";

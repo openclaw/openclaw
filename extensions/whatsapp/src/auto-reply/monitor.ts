@@ -192,9 +192,7 @@ export async function monitorWebChannel(
           },
           createListener: async ({ sock, connection: connectionLocal }) => {
             // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
-            const pluginChannelRuntime = tuning.channelRuntime as
-              | PluginRuntime["channel"]
-              | undefined;
+            const pluginChannelRuntime = tuning.channelRuntime as PluginRuntime["channel"];
             const onMessage = createWebOnMessageHandler({
               cfg,
               loadConfig: loadCurrentMonitorConfig,
@@ -207,9 +205,10 @@ export async function monitorWebChannel(
               backgroundTasks: connectionLocal.backgroundTasks,
               replyResolver: activeReplyResolver,
               replyLogger,
-              buildContext: pluginChannelRuntime?.inbound.buildContext,
+              buildContext: pluginChannelRuntime.inbound.buildContext,
               // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
               dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
+              onDirectDispatch: () => statusController.noteDirectDispatch(),
             });
             return (await (listenerFactory ?? attachWebInboxToSocket)({
               cfg,

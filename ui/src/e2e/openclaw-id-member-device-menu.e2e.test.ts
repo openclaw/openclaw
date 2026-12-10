@@ -16,8 +16,8 @@ const suite = createControlUiE2eSuite({ name: "OpenClaw ID member device menu" }
 suite.define(() => {
   it.each([
     { owner: false, action: "Approve a new device", view: "approve" },
-    { owner: false, action: "Your devices", view: "devices" },
-    { owner: true, action: "Your devices", view: null },
+    { owner: false, action: "Signed-in devices", view: "devices" },
+    { owner: true, action: "Signed-in devices", view: null },
   ])("opens $action for owner=$owner through the correct device surface", async (test) => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const status: OpenClawIdStatusResult = {
@@ -64,13 +64,13 @@ suite.define(() => {
       const originalUrl = page.url();
       await page.locator("openclaw-app-sidebar:visible .sidebar-identity-card").click();
       const menu = page.locator('.sidebar-identity-menu[data-phase="open"]');
-      await menu.getByRole("menuitem", { name: "Your devices", exact: true }).waitFor();
+      await menu.getByRole("menuitem", { name: "Signed-in devices", exact: true }).waitFor();
       expect(
         await menu.getByRole("menuitem", { name: "Approve a new device", exact: true }).count(),
       ).toBe(test.owner ? 0 : 1);
       await menu.getByRole("menuitem", { name: test.action, exact: true }).click();
       if (test.owner) {
-        await page.getByRole("dialog", { name: "Your devices", exact: true }).waitFor();
+        await page.getByRole("dialog", { name: "Signed-in devices", exact: true }).waitFor();
         await gateway.waitForRequest("openclawId.people");
         expect(page.url()).toBe(originalUrl);
       } else {

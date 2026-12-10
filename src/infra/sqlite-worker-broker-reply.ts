@@ -23,7 +23,6 @@ import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgre
 import {
   captureSqliteDatabaseAdmissions,
   createSqliteDatabaseAdmissionCursor,
-  getSqliteDatabaseAdmissionIdentityForPath,
   prepareSqliteDatabaseAdmissionAsync,
   retainPreparedSqliteDatabaseAdmissionLocation,
   resolveSqliteDatabaseFilePath,
@@ -32,8 +31,15 @@ import { retainSqliteWriteAdmissionService } from "./sqlite-transaction.js";
 import {
   prepareSqliteWorkerActorContext,
   captureSqliteWorkerCreationPaths,
+  publishSqliteWorkerWalCheckpoint,
 } from "./sqlite-worker-broker-admission.js";
-import type { Actor, Job, Slot } from "./sqlite-worker-broker.types.js";
+import type {
+  Actor,
+  CompletedSqliteWorkerOutcome,
+  Job,
+  Slot,
+  SqliteWorkerReplyOwner,
+} from "./sqlite-worker-broker.types.js";
 import {
   SQLITE_WORKER_MAX_MESSAGE_BYTES,
   retainSqliteWorkerErrorCode,
@@ -198,7 +204,15 @@ export async function dispatchSqliteWorkerJob(
           retained.admission.bindDatabaseAuthority({
             databasePath,
             databaseIdentity: job.request.databaseIdentity,
-            ...(coldOpenPath ? { coldOpenPath } : {}),
+            coldOpenPath,
+            created:
+              coldOpenPath && slot.carrierClass === "shared-state" && actor
+                ? (identity) => {
+                    if (identity.canonicalPath === actor.identity.canonicalPath) {
+                      actor.createdIdentity ??= identity;
+                    }
+                  }
+                : undefined,
             assertRequest: assertDispatchable,
             assertAccess,
             ...(job.request.type === "close" ? {} : creation),
@@ -219,18 +233,16 @@ export async function dispatchSqliteWorkerJob(
         ])) {
           const physicalLocation = resolveSqliteDatabaseFilePath(location);
           const expected = job.request.databaseIdentity;
-          const recorded = getSqliteDatabaseAdmissionIdentityForPath(physicalLocation);
-          const identity = expected?.databasePath === physicalLocation ? expected : recorded;
+          const identity = expected?.databasePath === physicalLocation ? expected : undefined;
           if (
-            identity &&
-            retainPreparedSqliteDatabaseAdmissionLocation(physicalLocation, identity)
+            retainPreparedSqliteDatabaseAdmissionLocation(physicalLocation, identity ?? "recorded")
           ) {
             continue;
           }
           await prepareSqliteDatabaseAdmissionAsync({
             location: physicalLocation,
             assertCurrent: assertDispatchable,
-            ...(expected?.databasePath === physicalLocation ? { expectedIdentity: expected } : {}),
+            expectedIdentity: identity,
           });
           assertDispatchable();
         }
@@ -265,8 +277,8 @@ export async function dispatchSqliteWorkerJob(
     const request = prepareSqliteWorkerRequest(job);
     assertDispatchable();
     const selection = request.stateContext?.databaseEngineSelection;
-    if (!slot.postgresPoolSent && selection) {
-      // A carrier can be created before boot selects its database engines.
+    if (!slot.postgresPoolSent && (request.type === "open" || selection)) {
+      // An existing process pool can outlive the selection that created it.
       request.postgresPool = createPostgresPoolEndpoints(selection);
     }
     assertStateAccess?.();
@@ -330,27 +342,9 @@ function decodeSqliteWorkerCleanupError(payload: OpenClawStateWorkerErrorPayload
   return hydrateOpenClawStateWorkerError(failure, { includeOrdinary: true });
 }
 
-export type CompletedSqliteWorkerOutcome = { value: unknown } | { error: unknown };
-
-export type SqliteWorkerReplyOwner = {
-  fail(
-    reason: unknown,
-    currentError?: Error,
-    openOutcome?: "refused-before-agent-open",
-    completed?: CompletedSqliteWorkerOutcome,
-  ): void;
-  finish(
-    job: Job,
-    error?: unknown,
-    value?: unknown,
-    settlement?: SqliteWorkerOperationSettlement,
-  ): void | Promise<void>;
-  dispatch(): void;
-};
-
 export function receiveSqliteWorkerReply(
   slot: Pick<Slot, "current" | "failed"> & {
-    actors: ReadonlySet<Pick<Actor, "id" | "closeReceipt" | "openDispatch">>;
+    actors: ReadonlySet<Pick<Actor, "id" | "identity" | "closeReceipt" | "openDispatch">>;
     worker: Pick<Slot["worker"], "postMessage">;
   },
   reply: SqliteWorkerReply,
@@ -387,6 +381,7 @@ export function receiveSqliteWorkerReply(
   if (job.observation.timing && reply.timing) {
     Object.assign(job.observation.timing, reply.timing, { replyReceived: performance.now() });
   }
+  publishSqliteWorkerWalCheckpoint(job, slot.actors, reply.walCheckpoint);
   if (!reply.ok) {
     const admission = job.operationAdmission?.admission;
     if (reply.cleanupFailure && job.custody.dispatched && !reply.retire) {

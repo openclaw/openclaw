@@ -12,6 +12,7 @@ export type OnExitRunOptions = {
 };
 
 export type ManualRunOptions = {
+  manualRun?: boolean;
   event?: CronEventAdmission;
   onEventTransferred?: (receipt: CronRunReceiptHandle) => void;
   onExit?: OnExitRunOptions;
@@ -22,7 +23,6 @@ export type ManualRunOptions = {
   payload?: CronPayload;
   delivery?: CronServiceRunOptions["delivery"];
   terminalTracker?: { emitted: boolean };
-  evaluateTrigger?: boolean;
   streamBatch?: string;
   streamScheduleKey?: string;
   streamSourceIdentity?: string;

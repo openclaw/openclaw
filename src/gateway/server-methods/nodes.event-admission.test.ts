@@ -83,7 +83,7 @@ it.each([
   {
     message: "read this",
     attachments: [
-      { type: "file", mimeType: "application/pdf", fileName: "a.pdf", content: "JVBERi0=" },
+      { type: "file", mimeType: "application/pdf", fileName: "a.pdf", content: "%%%%" },
     ],
     reason: "invalid_attachments",
     handled: false,

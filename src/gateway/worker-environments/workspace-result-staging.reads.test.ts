@@ -5,7 +5,7 @@ import * as os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { requireGit } from "../../agents/worktrees/git.js";
+import { requireGit, requireGitBuffer } from "../../agents/worktrees/git.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import * as commandRuntime from "../../process/exec.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -18,6 +18,7 @@ import {
   type WorkerWorkspaceManifestEntry,
 } from "./workspace-manifest.js";
 import { updateWorkspaceResultRefs } from "./workspace-result-git.js";
+import { materializeStagedWorkerWorkspace } from "./workspace-result-inventory.runtime.js";
 import {
   deleteWorkerWorkspaceResultCleanupRefs,
   hasWorkerWorkspaceResultRef,
@@ -90,6 +91,63 @@ function corruptBatch(
 
 const git = (root: string, args: string[]) =>
   requireGit(root, ["-c", "core.longpaths=true", ...args], { timeoutMs: 10_000 });
+
+it.skipIf(process.platform === "win32")(
+  "contains stored-result aliases across read batches",
+  async () => {
+    const root = tempDirs.make("workspace-staged-aliases-");
+    const repository = path.join(root, "repository");
+    const stagingRoot = path.join(root, "stage");
+    await fs.mkdir(repository);
+    await fs.mkdir(stagingRoot);
+    await git(repository, ["init", "--quiet", "--template="]);
+    const marker = "stored-result-proof\n";
+    const blob = async (content: string) =>
+      (
+        await requireGitBuffer(repository, ["hash-object", "-w", "--stdin"], {
+          input: Buffer.from(content),
+        })
+      )
+        .toString("utf8")
+        .trim();
+    const objectIds = new Map(
+      await Promise.all(
+        [".", "up0/..", "", "up1", marker].map(
+          async (content) => [content, await blob(content)] as const,
+        ),
+      ),
+    );
+    const changedEntries: WorkerWorkspaceManifestEntry[] = [
+      { path: "up0", type: "symlink", mode: 0o777, target: "." },
+      { path: "up1", type: "symlink", mode: 0o777, target: "up0/.." },
+      ...Array.from({ length: 253 }, (_, i) => workspaceFile(`v${String(i).padStart(3, "0")}`, "")),
+      { path: "zz\ud800", type: "symlink", mode: 0o777, target: "up1" },
+      workspaceFile("zz\ud801/proof.txt", marker),
+    ];
+    const objectsByPath = new Map(
+      changedEntries.map((entry) => [
+        entry.path,
+        {
+          mode: entry.type === "symlink" ? "120000" : "100644",
+          objectId: objectIds.get(
+            entry.type === "symlink" ? entry.target : entry.size ? marker : "",
+          )!,
+        },
+      ]),
+    );
+    // An already-admitted inventory can contain filesystem aliases. The final file
+    // lands in the next bounded Git read, after the aliased link's batch.
+    await expect(
+      materializeStagedWorkerWorkspace(repository, stagingRoot, {
+        changedEntries,
+        objectsByPath,
+      }),
+    ).rejects.toThrow();
+    await expect(fs.readFile(path.join(root, "proof.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+);
 
 async function stagedFixture(
   fileCount = 64,
@@ -332,6 +390,13 @@ it.each<[number, number, FixtureOptions]>([
       return await runBuffered(argv, options);
     });
     let stagingRoot = "";
+    const rm = fs.rm;
+    using _ = vi.spyOn(fs, "rm").mockImplementation((target, options) => {
+      if (String(target) === stagingRoot && options?.recursive) {
+        throw new Error("Bulk staged cleanup entered the Gateway libuv pool");
+      }
+      return rm(target, options);
+    });
     await fixture.read(async (snapshot) => {
       stagingRoot = snapshot.stagingRoot;
       expect((await fs.readdir(stagingRoot)).toSorted()).toEqual(

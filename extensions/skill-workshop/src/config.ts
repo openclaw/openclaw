@@ -1,4 +1,4 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 /** How background reviews may change Workshop skills. */
@@ -21,7 +21,9 @@ function isMode(value: unknown): value is SkillsWorkshopAutonomousMode {
  * Reads the bundled plugin's own settings (`plugins.entries.skill-workshop.config`); its manifest
  * schema validates them. Doctor moves the retired core `skills.workshop` key here.
  */
-export function resolveSkillWorkshopConfig(config?: OpenClawConfig): SkillWorkshopConfig {
+export function resolveSkillWorkshopConfig(
+  config?: ReturnType<PluginRuntime["config"]["current"]>,
+): SkillWorkshopConfig {
   const raw = config?.plugins?.entries?.["skill-workshop"]?.config;
   const autonomous = isRecord(raw?.autonomous) ? raw.autonomous : undefined;
   const maxSkillBytes = typeof raw?.maxSkillBytes === "number" ? raw.maxSkillBytes : 40_000;

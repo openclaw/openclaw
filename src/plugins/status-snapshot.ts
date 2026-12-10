@@ -1,8 +1,11 @@
 /** Builds plugin status reports from persisted metadata without importing full plugin runtimes. */
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { formatCliCommand } from "../cli/command-format.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isMissingPathError } from "../infra/errno.js";
 import { resolveUserPath } from "../utils.js";
 import {
   formatPluginCapabilityConsentRequired,
@@ -56,6 +59,15 @@ type PluginRegistrySnapshotReportParams = {
   env?: NodeJS.ProcessEnv;
   logger?: PluginLogger;
 };
+
+function isMissingInstallPath(installPath: string): boolean {
+  try {
+    pluginCacheStatSync(installPath, true);
+    return false;
+  } catch (error) {
+    return isMissingPathError(error);
+  }
+}
 
 /** Installation health takes precedence over consent on every inventory surface. */
 export function projectPluginInstallHealth<T extends PluginDependencyHealthRegistry>(
@@ -139,13 +151,32 @@ export function projectPluginInstallHealth<T extends PluginDependencyHealthRegis
     });
     const plugins = new Map(preparedPlugins.map((plugin) => [plugin.id, plugin]));
     const config = normalizePluginsConfig(params.config?.plugins);
-    for (const installOwner of Object.keys(index.installRecords)) {
+    for (const [installOwner, recorded] of Object.entries(index.installRecords)) {
       const installId =
-        index.installRecords[installOwner]?.source === "path"
-          ? null
-          : (installSelectors.get(installOwner) ?? installOwner);
+        recorded.source === "path" ? null : (installSelectors.get(installOwner) ?? installOwner);
       const resolved = ownership.resolveUpdate(installOwner);
       if (!resolved.ok || resolved.value.kind === "operator-managed") {
+        const rawPath = recorded.installPath?.trim() || recorded.sourcePath?.trim();
+        const selected = plugins.get(installOwner);
+        const origin = selected && (selected.origin ?? records.get(installOwner)?.origin);
+        if (recorded.source !== "path" || !rawPath || origin !== "bundled") {
+          continue;
+        }
+        const installPath = resolveUserPath(rawPath, params.env);
+        if (isMissingInstallPath(installPath)) {
+          const command = formatCliCommand(
+            `openclaw plugins install --bundled ${quoteCliArg(installOwner)}`,
+            params.env,
+          );
+          diagnostics.push({
+            level: "warn",
+            code: "plugin-install-path-missing",
+            pluginId: installOwner,
+            source: installPath,
+            message: `The saved install path for "${installOwner}" no longer exists (${installPath}).`,
+            fixHint: command,
+          });
+        }
         continue;
       }
       if (resolved.value.kind === "orphan") {

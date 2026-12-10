@@ -16,7 +16,7 @@ import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { createThemedChatOpener, themeConfigResponse } from "./theme-typography.test-support.ts";
 
-// Trailing spaces trigger the JetBrains Mono corruption from #137473.
+// Trailing spaces expose the JetBrains Mono rendering bug when this sequence is typed incrementally.
 const COMPOSER_LIGATURE_SEQUENCE = ">= ... -> => != <= :: ";
 
 const suite = createControlUiE2eSuite({
@@ -65,6 +65,12 @@ suite.define(() => {
           code: font("code"),
         };
       });
+    const pickerWidths = () =>
+      page
+        .locator("#settings-appearance-typography .picker-select__trigger")
+        .evaluateAll((pickers) => pickers.map((picker) => picker.getBoundingClientRect().width));
+    const widths = await pickerWidths();
+    expect(widths).toEqual([widths[0], widths[0], widths[0]]);
     const initial = await families();
     expect(initial).toEqual({
       ui: expect.stringContaining("DM Sans"),
@@ -80,6 +86,7 @@ suite.define(() => {
     await expect.poll(async () => (await families()).chat).toContain("Geist");
     await selectPickerValue(chat, "lora");
     await expect.poll(async () => (await families()).chat).toContain("Lora");
+    expect(await pickerWidths()).toEqual(widths);
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -116,7 +123,7 @@ suite.define(() => {
     expect(await smoothing(page.locator("body"))).toBe("antialiased");
   });
 
-  // #137473: compare incremental input pixels with a whole-value assignment.
+  // Compare incremental input pixels with a whole-value assignment.
   it.each(["crt", "phosphor"])(
     "paints typed operator sequences like their own value in the %s composer",
     async (theme) => {

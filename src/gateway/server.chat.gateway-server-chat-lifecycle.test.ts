@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { type RawData, WebSocket } from "ws";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
@@ -358,6 +359,74 @@ describe("gateway server chat lifecycle", () => {
       }
     });
   });
+
+  test.for([
+    { code: "cyber_policy", hideDiagnostic: true },
+    { code: "unrelated_fixture_code", hideDiagnostic: false },
+  ])(
+    "projects deferred finishing live and after reconnect ($code)",
+    async ({ code, hideDiagnostic }) => {
+      await withMainSessionStore(async () => {
+        const runId = `idem-deferred-finishing-${code}`;
+        const release = createDeferred();
+        const diagnostic = "Synthetic private provider diagnostic";
+        const expectedFacts = { provider: "openai", providerErrorCode: code };
+        const data = Object.freeze({
+          phase: "finishing",
+          endedAt: 2,
+          error: diagnostic,
+          errorObservation: Object.freeze({
+            ...expectedFacts,
+            providerErrorMessagePreview: diagnostic,
+          }),
+        });
+        const expected = hideDiagnostic
+          ? { phase: "finishing", endedAt: 2, errorObservation: expectedFacts }
+          : data;
+        const execution = runEmbeddedAgent.mockImplementation(async (params) => {
+          expect(params.deferTerminalLifecycle).toBe(true);
+          for (const eventData of [{ phase: "start", startedAt: 1 }, data]) {
+            await params.onAgentEvent?.({ stream: "lifecycle", data: eventData });
+            emitLifecycle(runId, eventData);
+          }
+          await release.promise;
+          return { payloads: [{ text: "Synthetic reply" }], meta: { durationMs: 1 } };
+        });
+        mockGetReplyFromConfigOnce((...args) => getReplyFromConfig(...args));
+        const liveFinishing = onceMessage(
+          ws,
+          (frame) =>
+            frame.type === "event" &&
+            frame.event === "agent" &&
+            frame.payload?.runId === runId &&
+            frame.payload?.stream === "lifecycle" &&
+            asOptionalRecord(frame.payload?.data)?.phase === "finishing",
+        );
+        void liveFinishing.catch(() => undefined);
+        try {
+          await sendChatAndExpectStarted(runId, "synthetic reply in progress");
+          expect.soft((await liveFinishing).payload?.data, "live agent event").toEqual(expected);
+
+          const reconnected = await openBrowser();
+          try {
+            const history = await rpcReq<{
+              inFlightRun?: { runId: string; events?: Array<{ stream: string; data: unknown }> };
+            }>(reconnected, "chat.history", { sessionKey: "main" });
+            expect(history).toMatchObject({ ok: true, payload: { inFlightRun: { runId } } });
+            const lifecycle = history.payload?.inFlightRun?.events?.filter(
+              (event) => event.stream === "lifecycle",
+            );
+            expect.soft(lifecycle?.at(-1)?.data, "reconnect chat.history").toEqual(expected);
+          } finally {
+            reconnected.close();
+          }
+          expect(execution).toHaveBeenCalledOnce();
+        } finally {
+          release.resolve();
+        }
+      });
+    },
+  );
 
   test("chat.send publishes one terminal for persisted native message-tool replies", async () => {
     await withMainSessionStore(async () => {

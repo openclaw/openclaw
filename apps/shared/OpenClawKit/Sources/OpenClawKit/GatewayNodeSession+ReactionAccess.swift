@@ -8,6 +8,8 @@ public struct GatewayReactionAccessFacts: Sendable {
     public let scopes: Set<String>?
     public let sessionCap: String?
     public let methods: Set<String>?
+    /// This socket's presence row, which the roster marks as you.
+    public let connectionID: String?
     public internal(set) var userID: String?
 
     init(hello: HelloOk) {
@@ -16,6 +18,7 @@ public struct GatewayReactionAccessFacts: Sendable {
         self.scopes = hello.advertisedOperatorScopes()
         self.sessionCap = hello.auth["sessionCap"]?.stringValue
         self.methods = hello.advertisedServerMethods()
+        self.connectionID = hello.server["connId"]?.stringValue
         if let connectionID = hello.server["connId"]?.stringValue,
            let presence = hello.snapshot.presence.first(where: {
                $0.connectionid == connectionID && $0.reason != "disconnect"

@@ -1,21 +1,32 @@
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe, withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS, DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
+import { withPageDocumentRead } from "./pw-document-policy.js";
+import {
+  filterBrowserObservations,
+  type BrowserObservationPolicy,
+} from "./pw-observation-policy.js";
 import type {
   BrowserConsoleMessage,
   BrowserNetworkRequest,
   BrowserPageError,
 } from "./pw-session.js";
 import { ensurePageState, getPageForTargetId } from "./pw-session.js";
+import { withSnapshotFrameGuard } from "./pw-snapshot-page.js";
 import { awaitActionWithAbort } from "./pw-tools-core.interactions.navigation.js";
 
 /** Returns visible page text without evaluating caller-provided JavaScript. */
-export async function getPageTextViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  selector?: string;
-  maxChars?: number;
-  signal?: AbortSignal;
-}): Promise<{ text: string; truncated: boolean }> {
+export async function getPageTextViaPlaywright(
+  opts: CurrentDocumentPolicy & {
+    cdpUrl: string;
+    cdpPolicy: SsrFPolicy;
+    targetId?: string;
+    selector?: string;
+    maxChars?: number;
+    signal?: AbortSignal;
+  },
+): Promise<{ text: string; truncated: boolean }> {
   const maxChars = Math.min(
     opts.maxChars ?? DEFAULT_AI_SNAPSHOT_MAX_CHARS,
     DEFAULT_AI_SNAPSHOT_MAX_CHARS,
@@ -29,21 +40,38 @@ export async function getPageTextViaPlaywright(opts: {
   const read = async () => {
     signal.throwIfAborted();
     const page = await getPageForTargetId(opts);
-    signal.throwIfAborted();
-    let locator = page.locator(opts.selector ?? "body").first();
-    if (!opts.selector) {
-      for (const selector of ["article", "main"]) {
-        const candidate = page.locator(selector).first();
-        const count = await candidate.count();
-        signal.throwIfAborted();
-        if (count) {
-          locator = candidate;
-          break;
-        }
-      }
-    }
-    // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
-    return await locator.innerText({ timeout: Math.max(1, deadline - performance.now()), signal });
+    // Locators re-resolve after a navigation, so text read across one belongs to another document.
+    return await withPageDocumentRead(
+      page,
+      { ...opts, signal },
+      async () =>
+        await withSnapshotFrameGuard({
+          page,
+          frame: page.mainFrame(),
+          signal,
+          run: async (assertCurrent) => {
+            let locator = page.locator(opts.selector ?? "body").first();
+            if (!opts.selector) {
+              for (const selector of ["article", "main"]) {
+                const candidate = page.locator(selector).first();
+                const count = await candidate.count();
+                signal.throwIfAborted();
+                if (count) {
+                  locator = candidate;
+                  break;
+                }
+              }
+            }
+            // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
+            const text = await locator.innerText({
+              timeout: Math.max(1, deadline - performance.now()),
+              signal,
+            });
+            assertCurrent();
+            return text;
+          },
+        }),
+    );
   };
   const text = await withTimeout(awaitActionWithAbort(read(), signal), timeout, {
     createError: () => {
@@ -55,26 +83,32 @@ export async function getPageTextViaPlaywright(opts: {
   return { text: truncateUtf16Safe(text, maxChars), truncated: text.length > maxChars };
 }
 
-export async function getPageErrorsViaPlaywright(opts: {
+type ActivityOptions = BrowserObservationPolicy & {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
-  clear?: boolean;
-}): Promise<{ errors: BrowserPageError[] }> {
+};
+
+export async function getPageErrorsViaPlaywright(
+  opts: ActivityOptions & {
+    clear?: boolean;
+  },
+): Promise<{ errors: BrowserPageError[] }> {
   const page = await getPageForTargetId(opts);
   const state = ensurePageState(page);
   const errors = [...state.errors];
   if (opts.clear) {
     state.errors = [];
   }
-  return { errors };
+  return { errors: await filterBrowserObservations(errors, opts) };
 }
 
-export async function getNetworkRequestsViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  filter?: string;
-  clear?: boolean;
-}): Promise<{ requests: BrowserNetworkRequest[] }> {
+export async function getNetworkRequestsViaPlaywright(
+  opts: ActivityOptions & {
+    filter?: string;
+    clear?: boolean;
+  },
+): Promise<{ requests: BrowserNetworkRequest[] }> {
   const page = await getPageForTargetId(opts);
   const state = ensurePageState(page);
   const raw = state.readNetworkRequests?.(opts.clear) ?? [];
@@ -82,7 +116,7 @@ export async function getNetworkRequestsViaPlaywright(opts: {
   const requests = filter
     ? raw.filter((r) => r.url.includes(filter) || r.resourceType?.includes(filter))
     : raw;
-  return { requests };
+  return { requests: await filterBrowserObservations(requests, opts) };
 }
 
 function consolePriority(level: string) {
@@ -95,16 +129,19 @@ function consolePriority(level: string) {
   return level === "debug" ? 0 : 1;
 }
 
-export async function getConsoleMessagesViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  level?: string;
-}): Promise<BrowserConsoleMessage[]> {
+export async function getConsoleMessagesViaPlaywright(
+  opts: ActivityOptions & {
+    level?: string;
+  },
+): Promise<BrowserConsoleMessage[]> {
   const page = await getPageForTargetId(opts);
   const state = ensurePageState(page);
   if (!opts.level) {
-    return [...state.console];
+    return await filterBrowserObservations(state.console, opts);
   }
   const min = consolePriority(opts.level);
-  return state.console.filter((msg) => consolePriority(msg.type) >= min);
+  return await filterBrowserObservations(
+    state.console.filter((msg) => consolePriority(msg.type) >= min),
+    opts,
+  );
 }

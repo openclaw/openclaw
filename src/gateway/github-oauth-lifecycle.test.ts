@@ -112,6 +112,7 @@ import {
   installActiveGitHubOAuthLifecycle,
   requestCurrentGitHubOAuthRefresh,
 } from "./github-oauth-lifecycle.js";
+import { registerGitHubOAuthMaintenanceRetentionTests } from "./github-oauth-lifecycle.retention.test-support.js";
 import { registerGitHubOAuthRetirementTests } from "./github-oauth-lifecycle.retirement.test-support.js";
 import {
   ACCOUNT,
@@ -888,21 +889,13 @@ describe("GitHub OAuth refresh and maintenance", () => {
     }
   });
 
-  it("refreshes overdue tokens after sleep and rebuilds their deadline after restart", async () => {
-    const { lifecycle } = await refreshFixture({ accessExpiresAtMs: NOW + 3_600_000 }, false);
-    lifecycle.start();
-    await time.wake();
-    expect(mocks.refreshToken).not.toHaveBeenCalled();
-    time.setTime(NOW + 3_600_000);
-    await time.wake();
-    expect(mocks.refreshToken).toHaveBeenCalledOnce();
-    await lifecycle.stop();
-    closeOpenClawStateDatabaseForTest();
-    time.setTime(NOW + 10 * 3_600_000);
-    const restarted = createLifecycle();
-    restarted.start();
-    await time.wake();
-    expect(mocks.refreshToken).toHaveBeenCalledTimes(2);
+  registerGitHubOAuthMaintenanceRetentionTests({
+    refreshFixture,
+    createLifecycle,
+    getContext: () => ({ currentConfig, time, refreshedTokens }),
+    selectedIdentity,
+    expectStoredOAuth,
+    mocks,
   });
 
   it("respects refresh skew and marks transient and terminal refresh failures", async () => {

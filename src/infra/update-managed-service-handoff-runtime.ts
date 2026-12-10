@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
-import { stageFreeBsdManagedHandoffNativeRuntime } from "./update-managed-service-handoff-native.js";
+import { stageManagedHandoffNativeRuntime } from "./update-managed-service-handoff-native.js";
 import {
   MANAGED_HANDOFF_RUNTIME_ENTRY,
   managedHandoffRuntimeEntrypoint,
@@ -41,5 +41,5 @@ export function stageManagedHandoffRuntime(directory: string): string[] {
     staged.push(helper);
   }
   // Survives update-to-triage exec, then shares the helper's sensitive-file cleanup.
-  return [...staged, ...stageFreeBsdManagedHandoffNativeRuntime(directory)];
+  return [...staged, ...stageManagedHandoffNativeRuntime(directory)];
 }

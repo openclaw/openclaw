@@ -1,7 +1,6 @@
 import type { PreparedAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-flush.types.js";
 import { createAssistantErrorTranscript } from "../../agents/assistant-error-transcript.js";
-import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { ensureSelectedAgentHarnessPlugin } from "../../agents/harness/runtime-plugin.js";
@@ -12,15 +11,16 @@ import type { InternalSessionEntry as SessionEntry } from "../../config/sessions
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
+import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import type { MemoryFlushPlan } from "../../plugins/registry-contribution-types.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 
-export function createSessionEntry(overrides: Partial<SessionEntry> = {}): SessionEntry {
+function createSessionEntry(overrides: Partial<SessionEntry> = {}): SessionEntry {
   return { sessionId: "session", updatedAt: Date.now(), ...overrides };
 }
 
-export function createFreshSessionEntry(overrides: Partial<SessionEntry>): SessionEntry {
+function createFreshSessionEntry(overrides: Partial<SessionEntry>): SessionEntry {
   return createSessionEntry({
     totalTokensFresh: true,
     totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
@@ -241,38 +241,6 @@ export type EmbeddedAgentParams = {
   }) => void;
 };
 
-export type CompactEmbeddedAgentSessionParams = {
-  agentId?: string;
-  agentHarnessId?: string;
-  authProfileId?: string;
-  authProfileIdSource?: "auto" | "user";
-  contextTokenBudget?: number;
-  sessionKey?: string;
-  sandboxSessionKey?: string;
-  currentTokenCount?: number;
-  cwd?: string;
-  force?: boolean;
-  forcePreflight?: boolean;
-  modelSelectionLocked?: boolean;
-  preflightRequired?: boolean;
-  preflightCompactionTrigger?: string;
-  sessionEntry?: SessionEntry;
-  sessionFile?: string;
-  sessionId?: string;
-  skillsSnapshot?: unknown;
-  trigger?: string;
-};
-
-export function registerClaudeCliBackend(ownsNativeCompaction = false): void {
-  cliBackendsTesting.setDepsForTest({
-    resolveRuntimeCliBackends: () => [
-      {
-        id: "claude-cli",
-        modelProvider: "anthropic",
-        pluginId: "anthropic",
-        config: { command: "claude" },
-        ownsNativeCompaction,
-      },
-    ],
-  });
+export function compactionConfig(compaction: AgentDefaultsConfig["compaction"]) {
+  return { agents: { defaults: { compaction } } };
 }

@@ -105,3 +105,20 @@ it("recreates the custom snooze picker when the menu opens at another anchor", a
   await expect.element(field).toHaveFocus();
   expect(menu.querySelector(".session-menu__snooze-picker")).not.toBe(previous);
 });
+
+it("keeps a bottom-edge context menu beside its requested point", async () => {
+  await page.viewport(1280, 940);
+  const menu = await mountMenu({ snoozeAllowed: true });
+  menu.anchor = { x: 180, y: 880 };
+  await settleSessionMenu(menu);
+  const panel = menu.querySelector<HTMLElement>(".session-menu__panel")!;
+  await expect
+    .poll(() => {
+      const rect = panel.getBoundingClientRect();
+      return Math.min(Math.abs(rect.top - 880), Math.abs(rect.bottom - 880));
+    })
+    .toBeLessThanOrEqual(14);
+  const rect = panel.getBoundingClientRect();
+  expect(rect.top).toBeGreaterThanOrEqual(0);
+  expect(rect.bottom).toBeLessThanOrEqual(940);
+});

@@ -244,16 +244,15 @@ and node-local exec approvals remain separate gates.
 
 Naming options:
 
-- `--display-name` on `openclaw node run` / `openclaw node install` (persists in the shared `nodeHost.config` SQLite machine-state value alongside the client instance ID and Gateway connection metadata).
+- Use `--display-name` with `openclaw node run` or `openclaw node install` to save the name on the node.
 - `openclaw nodes rename --node <id|name|ip> --name "Build Node"` (gateway override).
 
 ### Headless identity state
 
-The headless node keeps three separate state records in shared SQLite:
-
-- `~/.openclaw/state/openclaw.sqlite` (`config_machine_state`, key `nodeHost.config`): the client instance ID, display name, and Gateway connection metadata.
-- `~/.openclaw/state/openclaw.sqlite` (`device_identities`, key `primary`): the signed device keypair and derived cryptographic device ID.
-- `~/.openclaw/state/openclaw.sqlite` (`device_auth_tokens`): paired device auth tokens keyed by cryptographic device ID and role.
+The node saves its client instance ID, display name, and Gateway connection
+metadata under `nodeHost.config` in its configured shared-state store. The signed
+device keypair and paired role tokens stay in the node's local
+`client/credentials.sqlite` with either Gateway database engine.
 
 For a signed node, the Gateway uses the cryptographic device ID for pairing and
 node routing. The client instance ID is only connection metadata. Changing
@@ -263,7 +262,7 @@ supported revoke-and-re-pair flow and upgrade notes.
 
 Retired `identity/device.json` and `identity/device-auth.json` files are
 Doctor-owned migration inputs. Stop the node host and run
-`openclaw doctor --fix`; Doctor imports and verifies their rows in SQLite before
+`openclaw doctor --fix`; Doctor imports and verifies them in the local credential store before
 removing the old files.
 
 The headless node and macOS app worker check this state before preparing
@@ -313,8 +312,7 @@ Notes:
 
 - Device pairing and command-surface approval are still required; follow [Pair + name](/nodes/node-host#pair-+-name) through both stages.
 - Client instance metadata, signed device identity, and pairing auth use separate state records; see [Headless identity state](#headless-identity-state).
-- Exec approvals are enforced locally via
-  `~/.openclaw/state/openclaw.sqlite#exec_approvals_config` (see [Exec approvals](/tools/exec-approvals)).
+- The node enforces its local [exec approvals](/tools/exec-approvals) using policy from its configured shared-state store.
 - On macOS, the headless node host executes `system.run` locally by default. Set `OPENCLAW_NODE_EXEC_HOST=app` to require the companion app exec host, with no local fallback. `OPENCLAW_NODE_EXEC_FALLBACK` does not change current routing.
 - Add `--tls` / `--tls-fingerprint` when the Gateway WS uses TLS.
 

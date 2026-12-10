@@ -97,12 +97,6 @@
   font-weight: 400;
 }
 
-.chat-outputs__group {
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
-}
-
 .chat-outputs--mobile .chat-outputs__row {
   position: relative;
   gap: var(--mobile-list-gap, 12px);

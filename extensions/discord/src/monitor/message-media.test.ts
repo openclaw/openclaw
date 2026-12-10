@@ -50,12 +50,12 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async () => {
   };
 });
 
-let resolveForwardedMediaList: typeof import("./message-media.js").resolveForwardedMediaList;
+let resolveDiscordMessageBatchMedia: typeof import("./message-media.js").resolveDiscordMessageBatchMedia;
 let resolveMediaList: typeof import("./message-media.js").resolveMediaList;
 const DISCORD_API_URL_ENV = "DISCORD_API_URL";
 
 beforeAll(async () => {
-  ({ resolveForwardedMediaList, resolveMediaList } = await import("./message-media.js"));
+  ({ resolveDiscordMessageBatchMedia, resolveMediaList } = await import("./message-media.js"));
 });
 
 afterEach(() => {
@@ -186,15 +186,15 @@ function asReferencedForwardMessage(attachments: AttachmentFixture[]) {
   });
 }
 
-describe("resolveForwardedMediaList", () => {
+describe("resolveDiscordMessageBatchMedia forwarded media", () => {
   it("downloads forwarded attachments", async () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const attachment = attachmentFixture("att-1", "image.png");
     mockDownload("/tmp/image.png");
     const snapshot = { message: { attachments: [attachment] } };
 
-    const result = await resolveForwardedMediaList(
-      asMessage({ rawData: { message_snapshots: [snapshot] } }),
+    const result = await resolveDiscordMessageBatchMedia(
+      [asMessage({ rawData: { message_snapshots: [snapshot] } })],
       512,
       { fetchImpl, readIdleTimeoutMs: 60_000 },
     );
@@ -214,8 +214,8 @@ describe("resolveForwardedMediaList", () => {
     mockDownload("/tmp/sticker.png", { buffer: "sticker" });
     const snapshot = { message: { sticker_items: [sticker] } };
 
-    const result = await resolveForwardedMediaList(
-      asMessage({ rawData: { message_snapshots: [snapshot] } }),
+    const result = await resolveDiscordMessageBatchMedia(
+      [asMessage({ rawData: { message_snapshots: [snapshot] } })],
       512,
       { readIdleTimeoutMs: 60_000 },
     );
@@ -231,7 +231,7 @@ describe("resolveForwardedMediaList", () => {
   });
 
   it("returns empty when no snapshots are present", async () => {
-    const result = await resolveForwardedMediaList(asMessage({}), 512);
+    const result = await resolveDiscordMessageBatchMedia([asMessage({})], 512, {});
 
     expect(result).toStrictEqual([]);
     expect(readRemoteMediaBuffer).not.toHaveBeenCalled();
@@ -241,7 +241,11 @@ describe("resolveForwardedMediaList", () => {
     const attachment = attachmentFixture("att-ref-1", "ref-image.png");
     mockDownload("/tmp/ref-image.png");
 
-    const result = await resolveForwardedMediaList(asReferencedForwardMessage([attachment]), 512);
+    const result = await resolveDiscordMessageBatchMedia(
+      [asReferencedForwardMessage([attachment])],
+      512,
+      {},
+    );
 
     expectSinglePngDownload({
       result,
@@ -253,9 +257,10 @@ describe("resolveForwardedMediaList", () => {
 
   it("skips snapshots without attachments", async () => {
     const snapshot = { message: { content: "hello" } };
-    const result = await resolveForwardedMediaList(
-      asMessage({ rawData: { message_snapshots: [snapshot] } }),
+    const result = await resolveDiscordMessageBatchMedia(
+      [asMessage({ rawData: { message_snapshots: [snapshot] } })],
       512,
+      {},
     );
 
     expect(result).toStrictEqual([]);
@@ -373,6 +378,60 @@ describe("resolveMediaList", () => {
     },
   );
 
+  it.each(
+    [
+      { contentType: "video/mp4", fileName: "clip.mp4" },
+      { contentType: "video/quicktime", fileName: "clip.mov" },
+      { contentType: "image/png", fileName: "photo.png" },
+      { contentType: "image/webp", fileName: "photo.webp" },
+    ].flatMap(({ contentType, fileName }) =>
+      ["declared", "fetched", "blocked"].flatMap((source) =>
+        [undefined, 0, 11.262232780456543].flatMap((duration) =>
+          [false, true].map((waveform) => ({ contentType, fileName, source, duration, waveform })),
+        ),
+      ),
+    ),
+  )(
+    "resolves media facts: $contentType/$source/duration=$duration/waveform=$waveform",
+    async ({ contentType, fileName, source, duration, waveform }) => {
+      const attachment = attachmentFixture("visual", fileName, {
+        content_type: source === "fetched" ? "application/octet-stream" : contentType,
+        ...(duration === undefined ? {} : { duration_secs: duration }),
+        ...(waveform ? { waveform: "AAAA" } : {}),
+      });
+      const downloadPath = `/tmp/${fileName}`;
+      if (source === "blocked") {
+        readRemoteMediaBuffer.mockRejectedValueOnce(new Error("download failed"));
+      } else {
+        mockDownload(downloadPath, {
+          contentType: source === "declared" ? "application/octet-stream" : contentType,
+        });
+      }
+
+      const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
+
+      expect(result).toEqual([
+        {
+          ...(source === "blocked" ? {} : { path: downloadPath, fileName }),
+          ...(waveform ? { contentType: undefined, kind: "audio" } : { contentType }),
+        },
+      ]);
+    },
+  );
+
+  it.each([undefined, "application/octet-stream", "binary/octet-stream", "application/ogg"])(
+    "retains duration-only audio for non-definitive MIME %s",
+    async (contentType) => {
+      const result = await resolveBlockedAttachmentMedia(
+        attachmentFixture("generic-duration", "voice", {
+          content_type: contentType,
+          duration_secs: 0,
+        }),
+      );
+      expect(result).toEqual([{ contentType: undefined, kind: "audio" }]);
+    },
+  );
+
   it.each([
     [
       "classifies audio attachments by filename when content type is missing",
@@ -422,40 +481,6 @@ describe("resolveMediaList", () => {
       }),
       {
         contentType: "video/ogg",
-      },
-    ],
-    [
-      "does not infer audio from an .ogg filename with definitive MIME application/pdf",
-      attachmentFixture("att-definitive-application/pdf", "document.ogg", {
-        content_type: "application/pdf",
-      }),
-      { contentType: "application/pdf" },
-    ],
-    [
-      "does not infer audio from an .ogg filename with definitive MIME text/plain",
-      attachmentFixture("att-definitive-text/plain", "document.ogg", {
-        content_type: "text/plain",
-      }),
-      { contentType: "text/plain" },
-    ],
-    [
-      "does not classify a duration-bearing video attachment as audio",
-      attachmentFixture("att-video-duration", "PXL_2024.mp4", {
-        content_type: "video/mp4",
-        duration_secs: 11.262232780456543,
-      }),
-      {
-        contentType: "video/mp4",
-      },
-    ],
-    [
-      "keeps an image with a duration field as an image, not audio",
-      attachmentFixture("att-image-duration", "photo.png", {
-        content_type: "image/png",
-        duration_secs: 0.5,
-      }),
-      {
-        contentType: "image/png",
       },
     ],
   ] as const)("%s", async (_name, attachment, expected) => {
@@ -521,20 +546,6 @@ describe("resolveMediaList", () => {
         path: "/tmp/image.png",
         contentType: "image/png",
         fileName: "voice.ogg",
-      },
-    ],
-    [
-      "keeps a fetched video MIME over a declared duration-only attachment",
-      attachmentFixture("att-video-duration-fetched", "PXL_2024.mov", {
-        content_type: "video/quicktime",
-        duration_secs: 5.5,
-      }),
-      "/tmp/PXL_2024.mov",
-      { buffer: "video", contentType: "video/quicktime" },
-      {
-        path: "/tmp/PXL_2024.mov",
-        contentType: "video/quicktime",
-        fileName: "PXL_2024.mov",
       },
     ],
   ] as const)("%s", async (_name, attachment, downloadPath, downloadOptions, expected) => {

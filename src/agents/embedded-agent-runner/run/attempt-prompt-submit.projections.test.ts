@@ -6,10 +6,7 @@ import { buildOpenAIResponsesParams } from "../../../../packages/ai/src/transpor
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
-import {
-  loadTranscriptEventsSync,
-  upsertSessionEntryCore,
-} from "../../../config/sessions/session-accessor.js";
+import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { createSessionActorFactory } from "../../../config/sessions/session-actor-durable.js";
 import * as messageRewrite from "../../../config/sessions/session-message-rewrite-domain.js";
@@ -19,10 +16,8 @@ import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-ident
 import type { Context } from "../../../llm/types.js";
 import { finalizeRuntimePromptImages } from "../../../media/runtime-prompt-image-provenance.js";
 import { annotateInterSessionPromptText } from "../../../sessions/input-provenance.js";
-import {
-  createUserTurnTranscriptRecorder,
-  type UserTurnInput,
-} from "../../../sessions/user-turn-transcript.js";
+import type { UserTurnInput } from "../../../sessions/user-turn-input.types.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import {
   isUserMessage,
   readModelPromptProjection,
@@ -125,7 +120,7 @@ function promptImages(buffer: Buffer) {
 }
 
 describe("durable model prompt projection at provider dispatch", () => {
-  it("commits final listener text with its actor carrier without a separate rewrite request", async () => {
+  it.each([false, true])("keeps input and context on reopen (%s)", async (precommitted) => {
     await withOpenClawTestState({ label: "actor-prompt-projection" }, async (state) => {
       const target = {
         agentId: "main",
@@ -170,12 +165,15 @@ describe("durable model prompt projection at provider dispatch", () => {
             withTranscriptWrite: async (write) => write(),
           },
           async () => {
-            const manager = await SessionManager.openAsync(target, state.workspaceDir);
             const contexts = createUserTranscriptContextRegistry();
             const recorder = createUserTurnTranscriptRecorder({
               input: { text: "original", timestamp: 1, idempotencyKey: "actor-projection:user" },
               target: { ...target, sessionEntry: { sessionId, updatedAt: 1 } },
             });
+            if (precommitted) {
+              await recorder.persistApproved();
+            }
+            const manager = await SessionManager.openAsync(target, state.workspaceDir);
             const { session } = await createTestSession({
               sessionManager: manager,
               resourceLoader: await createResourceLoader((api) => {
@@ -226,7 +224,6 @@ describe("durable model prompt projection at provider dispatch", () => {
             });
             await submit(session, {
               attempt: { sessionId, userTurnTranscriptRecorder: recorder },
-              appendOnlyRuntimeContext: true,
               runtimeContextMessage: buildRuntimeContextCustomMessage("Synthetic runtime"),
               transcriptPrompt: "original",
               modelPrompt: "",
@@ -236,8 +233,14 @@ describe("durable model prompt projection at provider dispatch", () => {
             });
             expect(rewrite).not.toHaveBeenCalled();
             expect(session.getLastAssistantText()).toBe("done");
-            const expected = "before\n\nlistener after extension text\n\nafter";
+            const expected = precommitted
+              ? "before\n\noriginal\n\nafter"
+              : "before\n\nlistener after extension text\n\nafter";
             expect(requests).toHaveLength(1);
+            expect(requests[0]).toEqual([
+              expect.objectContaining({ runtimeContext: {} }),
+              expect.objectContaining({ role: "user", content: expect.stringContaining(expected) }),
+            ]);
             expect(JSON.stringify(requests[0])).toContain(expected.replaceAll("\n", "\\n"));
             expect(readModelPromptProjection(recorder.getPersistedMessage?.())).toBe(expected);
             const entries = manager.getEntries();
@@ -248,17 +251,36 @@ describe("durable model prompt projection at provider dispatch", () => {
               type: "message",
               message: { __openclaw: { modelPromptProjection: { version: 1, text: expected } } },
             });
+            const contextParent = expectDefined(
+              precommitted
+                ? entries.find(
+                    (entry) =>
+                      entry.type === "thinking_level_change" && entry.parentId === user?.id,
+                  )
+                : user,
+              "context append parent",
+            );
             expect(entries).toContainEqual(
               expect.objectContaining({
                 type: "custom_message",
                 customType: "openclaw.runtime-context",
-                parentId: user?.id,
+                parentId: contextParent.id,
                 content: "Synthetic runtime",
+                details: expect.objectContaining({
+                  beforeUserIdempotencyKey: "actor-projection:user",
+                }),
               }),
             );
             session.dispose();
             const reopened = await SessionManager.openAsync(target, state.workspaceDir);
             expect(reopened.getEntries()).toEqual(entries);
+            const replayed = await convert(
+              normalizeMessagesForLlmBoundary(reopened.buildSessionContext().messages, {
+                sessionVersion: reopened.getHeader()?.version,
+                timezone: "UTC",
+              }),
+            );
+            expect(replayed.slice(0, requests[0]?.length)).toEqual(requests[0]);
           },
         );
       } finally {
@@ -658,7 +680,7 @@ describe("durable model prompt projection at provider dispatch", () => {
     },
   );
 
-  it("does not transfer a compacted keyless user's projection to the retained turn", async () => {
+  it("freezes a compacted keyless turn before dispatch without transferring it to the retained turn", async () => {
     await withOpenClawTestState({ label: "compacted-model-prompt-projection" }, async (state) => {
       const target = {
         ...(await prepareTarget(state, "compacted-model-prompt-projection")),
@@ -705,9 +727,14 @@ describe("durable model prompt projection at provider dispatch", () => {
       expect(JSON.stringify(requests[0])).toContain("Earlier turn was summarized.");
       expect(JSON.stringify(requests[0])).not.toContain("enriched compacted turn");
       expect(JSON.stringify(requests[0])).not.toContain("unrelated hook");
-      expect(JSON.stringify(loadTranscriptEventsSync(target))).not.toContain(
-        "modelPromptProjection",
+      // The turn left the request, so it freezes as its own transcript text, never the hook text.
+      expect(readModelPromptProjection(recorder.getPersistedMessage!())).toBe(
+        "original compacted turn",
       );
+      const retainedRow = (await readTranscriptMessages(target)).find(
+        (message) => message.role === "user" && message.content === "retained turn",
+      );
+      expect(readModelPromptProjection(retainedRow)).toBeUndefined();
     });
   });
 
@@ -773,11 +800,6 @@ describe("durable model prompt projection at provider dispatch", () => {
           prependContext: undefined,
           appendContext: undefined,
           getUserTranscriptContexts: () => [],
-          withTranscriptWrite: (write) => write(),
-          promptActiveSession: async (_prompt, options) => {
-            options?.preflightResult?.(true);
-            await session.agent.continue();
-          },
         });
         session.agent.state.messages = [
           ...manager.buildSessionContext().messages,
@@ -793,7 +815,7 @@ describe("durable model prompt projection at provider dispatch", () => {
             ),
           );
         // The first send already carries the stored safety envelope, so replay keeps its bytes
-        // and the envelope stays visible once the transient carrier is gone.
+        // alongside the retained runtime carrier.
         expect(firstUser(requests[0]!)).toContain("sourceSession=agent:main:parent");
         expect(firstUser(requests[0]!)).toContain(task);
         expect(firstUser(requests[1]!)).toBe(firstUser(requests[0]!));
@@ -803,16 +825,54 @@ describe("durable model prompt projection at provider dispatch", () => {
           expect(
             JSON.stringify(requests[0]).split(RESTART_RECOVERY_INTERRUPTION_NOTE),
           ).toHaveLength(2);
-          expect(JSON.stringify(requests[1])).not.toContain(RESTART_RECOVERY_INTERRUPTION_NOTE);
-          expect(readModelPromptProjection(recorder.getPersistedMessage!())).toBe(annotated);
-        } else {
-          expect(JSON.stringify(loadTranscriptEventsSync(target))).not.toContain(
-            "modelPromptProjection",
-          );
+          expect(
+            JSON.stringify(requests[1]).split(RESTART_RECOVERY_INTERRUPTION_NOTE),
+          ).toHaveLength(2);
         }
+        // The embedded harness freezes the dispatched envelope, so no fallback can re-capture it.
+        expect(readModelPromptProjection(recorder.getPersistedMessage!())).toBe(annotated);
       });
     },
   );
+
+  // An external harness (its runtime builds the prompt) sent the turn without a projection,
+  // then failed; an embedded fallback keeps the transcript text instead of failing the turn.
+  it("sends the transcript text when an earlier candidate dispatched without a projection", async () => {
+    await withOpenClawTestState({ label: "dispatched-fallback-projection" }, async (state) => {
+      const target = {
+        ...(await prepareTarget(state, "dispatched-fallback-projection")),
+        sessionEntry: { sessionId, updatedAt: 1 },
+      };
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: "original request", timestamp: 1, idempotencyKey: "dispatched:user" },
+        target,
+      });
+      await recorder.persistApproved();
+      recorder.markSentToProvider?.();
+      const manager = await SessionManager.openAsync(target, state.workspaceDir);
+      const { session } = await createTestSession({ sessionManager: manager });
+      normalizeSession(session);
+      const requests = captureRequests();
+
+      await submit(session, {
+        attempt: { sessionId, userTurnTranscriptRecorder: recorder },
+        transcriptPrompt: "original request",
+        modelPrompt: undefined,
+        prependContext: "fallback hook context",
+        appendContext: undefined,
+        getUserTranscriptContexts: () => [],
+        withTranscriptWrite: (write) => write(),
+        promptActiveSession: async (_prompt, options) => {
+          options?.preflightResult?.(true);
+          await session.agent.continue();
+        },
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(JSON.stringify(requests[0])).toContain("original request");
+      expect(JSON.stringify(requests[0])).not.toContain("fallback hook context");
+    });
+  });
 });
 
 describe("tool-result projection persistence at dispatch", () => {

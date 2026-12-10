@@ -46,7 +46,11 @@ export function parseHostForAddressChecks(
     return null;
   }
   const normalizedHost = host.toLowerCase().trim();
-  const canonicalHost = normalizedHost.replace(/\.+$/, "");
+  let end = normalizedHost.length;
+  while (end > 0 && normalizedHost[end - 1] === ".") {
+    end -= 1;
+  }
+  const canonicalHost = normalizedHost.slice(0, end);
   if (canonicalHost === "localhost") {
     return { isLocalhost: true, unbracketedHost: canonicalHost };
   }

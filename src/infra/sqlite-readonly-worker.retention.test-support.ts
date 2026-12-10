@@ -8,10 +8,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { requireNodeSqlite } from "./node-sqlite.js";
 import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
+import { seedAuthProfileRows } from "./sqlite-readonly-worker.auth-fixture.test-support.js";
 import {
+  closeSqliteReadOnlyWorkersForBroker,
   createSqliteReadOnlyWorkerScope,
   runSqliteReadOnlyWorker,
 } from "./sqlite-readonly-worker.js";
@@ -23,26 +24,7 @@ assert.ok(transport === "native" || transport === "broker");
 const gc = globalThis.gc;
 assert.ok(gc, "The retention child requires --expose-gc");
 const source = path.join(root, "source.sqlite");
-const store = {
-  version: 1,
-  profiles: { "fixture:default": { type: "api_key", provider: "fixture", key: "synthetic" } },
-};
-const state = { lastGood: { fixture: "fixture:default" } };
-const database = new (requireNodeSqlite().DatabaseSync)(source);
-try {
-  database.exec(`
-    CREATE TABLE auth_profile_store (store_key TEXT PRIMARY KEY, store_json TEXT);
-    CREATE TABLE auth_profile_state (state_key TEXT PRIMARY KEY, state_json TEXT);
-  `);
-  database
-    .prepare("INSERT INTO auth_profile_store VALUES (?, ?)")
-    .run("primary", JSON.stringify(store));
-  database
-    .prepare("INSERT INTO auth_profile_state VALUES (?, ?)")
-    .run("primary", JSON.stringify(state));
-} finally {
-  database.close();
-}
+const { store, state } = seedAuthProfileRows(source);
 const expected = {
   store: { status: "readable", raw: store },
   state: { status: "readable", raw: state },
@@ -84,6 +66,24 @@ if (broker) {
   };
 }
 
+async function readWithRetiredBroker() {
+  const retired = createSpawnBrokerHost();
+  try {
+    await retired.ready();
+    assert.deepEqual(
+      await runWithSpawnBroker(retired, () => runSqliteReadOnlyWorker(source, readOptions)),
+      expected,
+    );
+  } finally {
+    try {
+      await closeSqliteReadOnlyWorkersForBroker(retired);
+    } finally {
+      await retired.close();
+    }
+  }
+  return new WeakRef(retired);
+}
+
 async function completedRead(label: string) {
   const caller = { label, prompt: Buffer.alloc(1024 * 1024, label) };
   const references = [
@@ -121,12 +121,15 @@ try {
   assert.ok(worker, "The first read must create the real scoped worker");
   const second = await completedRead("second");
   assert.equal(children.length, 1, "Unrelated requests must reuse the same worker");
+  const retiredBroker = broker ? await readWithRetiredBroker() : undefined;
   const control = new WeakRef({ unowned: true });
   for (let pass = 0; pass < 8; pass += 1) {
     await setImmediate();
     gc();
   }
   assert.equal(control.deref(), undefined, "Unowned control must collect");
+  const retiredBrokersCollected = Number(retiredBroker !== undefined && !retiredBroker.deref());
+  assert.equal(retiredBrokersCollected, broker ? 1 : 0, "Retired broker is still reachable");
   const retained = [...first, ...second]
     .filter(({ reference }) => reference.deref())
     .map(({ label }) => label);
@@ -172,7 +175,12 @@ try {
     await active;
   }
   process.stdout.write(
-    JSON.stringify({ transport, collected: first.length + second.length, reused: true }),
+    JSON.stringify({
+      transport,
+      collected: first.length + second.length,
+      retiredBrokersCollected,
+      reused: true,
+    }),
   );
 } finally {
   try {

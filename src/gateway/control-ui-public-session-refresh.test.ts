@@ -18,7 +18,7 @@ const messages = [
   },
   message("last"),
 ];
-function render(overrides: Partial<Parameters<typeof renderPublicSessionDocument>[0]> = {}) {
+function render(overrides: Partial<Parameters<typeof renderPublicSessionDocument>[0]>) {
   return renderPublicSessionDocument({
     messages,
     title: "Shared",

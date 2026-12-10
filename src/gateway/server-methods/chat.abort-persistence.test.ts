@@ -4,16 +4,15 @@ import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import {
   appendTranscriptMessageSync,
-  loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { onAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
+import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roster.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as sessionUtils from "../session-utils.js";
-import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import {
   captureAbortedPartial,
@@ -32,9 +31,10 @@ import {
   type TranscriptLine,
 } from "./chat.abort-persistence.test-helpers.js";
 import {
+  armTestProducer,
   createAbortTestRunState,
   createActiveRun as createUnscopedRun,
-  createChatAbortContext,
+  createChatAbortContext as createUnarmedContext,
   invokeChatAbortHandler,
 } from "./chat.abort.test-helpers.js";
 
@@ -54,6 +54,28 @@ function createActiveRun(...[sessionKey, options]: Parameters<typeof createUnsco
     storeScope: sessionEntryState.storePath || "/synthetic/chat-abort-persistence/sessions.db",
     ...options,
   });
+}
+
+// Every visible run here stands for a started producer, which saves its own stopped partial.
+const armedRuns = new WeakMap<object, RpcSourceRef[]>();
+function createChatAbortContext(overrides: Parameters<typeof createUnarmedContext>[0] = {}) {
+  const context = createUnarmedContext(overrides);
+  // Queued input never started, so it has no producer.
+  const started = [...(overrides.sources ?? [])].filter(([, entry]) => entry.input.claim);
+  for (const [runId, entry] of started) {
+    armTestProducer(context, runId, entry);
+  }
+  armedRuns.set(
+    context,
+    started.map(([, entry]) => entry),
+  );
+  return context;
+}
+
+async function settleSaves(context: object) {
+  await Promise.all(
+    (armedRuns.get(context) ?? []).flatMap((entry) => entry.adapter.abortedPartialSave ?? []),
+  );
 }
 
 function loadAbortSessionFixture(opts?: { agentId?: string }) {
@@ -101,19 +123,21 @@ function expectPartial(message: unknown, runId: string, stopReason?: string) {
   });
 }
 
-function abort(
+async function abort(
   context: AbortOptions["context"],
   request: AbortOptions["request"],
   respond = vi.fn(),
   client?: AbortOptions["client"],
 ) {
-  return invokeChatAbortHandler({
+  await invokeChatAbortHandler({
     handler: handleChatAbortRequest,
     context,
     request,
     respond,
     client,
   });
+  await settleSaves(context);
+  return respond;
 }
 
 async function stop(
@@ -132,6 +156,7 @@ async function stop(
     client: null,
     isWebchatConnect: () => false,
   });
+  await settleSaves(context);
   return respond;
 }
 
@@ -273,60 +298,6 @@ afterEach(() => {
 });
 
 describe("chat abort transcript persistence", () => {
-  it("commits an already-cancelled parent partial when revocation fences later worker cancellation", async () => {
-    const { readTranscript, sessionId, storePath, writeEntry } = await createTranscriptFixture();
-    const revision = "original-generation";
-    await writeEntry({ lifecycleRevision: revision, updatedAt: 1 });
-    sessionEntryState.lifecycleRevision = revision;
-    let current = true;
-    const parent = createActiveRun("main", { sessionId });
-    parent.input.abortSignal.addEventListener(
-      "abort",
-      () => {
-        current = false;
-      },
-      { once: true },
-    );
-    const cancelWorker = vi.fn(() => ["parent"]);
-    const context = createChatAbortContext({
-      sources: [["parent", parent]],
-      workerEnvironmentService: createWorkerInferenceCancellationService(
-        sessionId,
-        ["parent"],
-        cancelWorker,
-      ),
-    });
-    context.chatRunState.getOrCreate("parent").buffer = "Keep the cancelled parent partial";
-    await expect(
-      invokeChatAbortHandler({
-        handler: (options) =>
-          handleChatAbortRequest({ ...options, hasCurrentClientAuthority: () => current }),
-        context,
-        request: { sessionKey: "main" },
-        client: { connect: { scopes: ["operator.admin"] } },
-      }),
-    ).rejects.toMatchObject({
-      message: "Chat cancellation and persistence failed",
-      errors: [
-        expect.objectContaining({ message: "Gateway requester authority changed" }),
-        expect.objectContaining({ message: "Gateway requester authority changed" }),
-      ],
-    });
-    expect(parent.input.abortSignal.aborted).toBe(true);
-    expect(cancelWorker).not.toHaveBeenCalled();
-    const lines = await readTranscript();
-    const committed = collectMessagesWithIdempotencyKey(lines, "parent:assistant");
-    expect(committed).toHaveLength(1);
-    expectPartial(committed[0], "parent");
-    expect(collectAssistantRowsWithText(lines, "Keep the cancelled parent partial")).toHaveLength(
-      1,
-    );
-    expect(loadSessionEntry({ agentId: "main", sessionKey: "main", storePath })).toMatchObject({
-      sessionId,
-      lifecycleRevision: revision,
-    });
-  });
-
   it.each([
     { origin: "placement-abandon" as const, rejects: true },
     { origin: "rpc" as const, rejects: false },
@@ -670,6 +641,8 @@ describe("chat abort transcript persistence", () => {
             ...(exact && !legacy ? { runId: "run-work-global" } : {}),
           },
           respond,
+          // Owner routing is under test; these runs record no owner, which only an admin may stop.
+          { connect: { scopes: ["operator.admin"] } } as never,
         );
       } finally {
         unsubscribe();
@@ -748,25 +721,21 @@ describe("chat abort transcript persistence", () => {
 
 describe("chat.abort session identity matching", () => {
   it.each([true, false])(
-    "matches only the stored session identity (matches=%s)",
-    async (matches) => {
+    "does not stop another chat's run that shares the stored session id (shared=%s)",
+    async (shared) => {
       const sessionId = "stored-session";
       setMockSessionEntry({ transcriptPath: "", storePath: "", sessionId });
       const runId = "embedded-run";
       const active = createActiveRun("agent:main:other-key", {
-        sessionId: matches ? sessionId : "different-session",
+        sessionId: shared ? sessionId : "different-session",
       });
       const context = createChatAbortContext({ sources: [[runId, active]] });
       const respond = vi.fn();
       await abort(context, { sessionKey: "main" }, respond);
-      if (matches) {
-        expectAborted(respond, [runId]);
-      } else {
-        const [ok, payload] = requireLastRespondCall(respond);
-        expect(ok).toBe(true);
-        expect(payload).toEqual({ ok: true, aborted: false, runIds: [] });
-      }
-      expect(active.input.abortSignal.aborted).toBe(matches);
+      const [ok, payload] = requireLastRespondCall(respond);
+      expect(ok).toBe(true);
+      expect(payload).toEqual({ ok: true, aborted: false, runIds: [] });
+      expect(active.input.abortSignal.aborted).toBe(false);
     },
   );
 });

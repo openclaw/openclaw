@@ -22,8 +22,10 @@ export type ChatSendSubmitOptions = {
   attachmentsOverride?: readonly ChatAttachment[];
   mentionsOverride?: readonly HumanMention[];
   replyTargetOverride?: ChatHost["chatReplyTarget"];
+  /** Text came from an agent-authored widget prompt; commands are never interpreted. */
+  widgetPrompt?: true;
   /** Ordinary message admission transfers retry custody, including volatile sends. */
-  onOutboxAdmitted?: () => void;
+  onOutboxAdmitted?: (run: { sessionKey: string; runId: string }) => void;
   followUpMode?: ControlUiFollowUpMode;
   /** Only the inline queued-row submit may resume and replace an edited row. */
   resumeQueuedMessageEditId?: string;

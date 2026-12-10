@@ -44,7 +44,9 @@ export type OpenClawStateDatabaseReadAdmission = {
   /** Stable across first creation and aliases; coordinates work but grants no authority. */
   readonly coordinationKey: string;
   readonly identity: DatabasePathIdentity;
+  readonly createdIdentity?: DatabasePathIdentity;
   captureIntegrity?: () => OpenClawStateIntegrityAdmission;
+  isCurrent: () => boolean;
   assertCurrent: () => void;
 };
 export type OpenClawStateIntegrityAdmission = {
@@ -66,6 +68,7 @@ export type OpenClawStateDatabaseAsyncResource = {
 type IdentityRecord = {
   readonly coordinationKey: string;
   identity: DatabasePathIdentity;
+  createdIdentity?: DatabasePathIdentity;
   paths: Set<string>;
   generation: { integrity: OpenClawStateIntegrityAdmission };
   admissions: Map<string, OpenClawStateDatabaseReadAdmission>;
@@ -122,6 +125,7 @@ export function createOpenClawDatabaseMaintenanceScope(
     ownsSchemaMaintenance:
       options?.schemaMaintenance === true || parent?.ownsSchemaMaintenance === true,
     sqliteIntegrityCheck: options?.sqliteIntegrityCheck ?? parent?.sqliteIntegrityCheck,
+    assertAdmissionLifecycle,
     assertOwnerCurrent(access) {
       assertOpen();
       if (checkingOwner) {
@@ -506,11 +510,18 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
       return previous;
     }
     const generation = record.generation;
+    // Invalidation clears admissions when it replaces the generation.
+    const isRetained = () =>
+      records.get(record.identity.key) === record &&
+      record.admissions.get(databasePath) === admission;
     const admission: OpenClawStateDatabaseReadAdmission = Object.freeze({
       databasePath,
       coordinationKey: record.coordinationKey,
       get identity() {
         return record.identity;
+      },
+      get createdIdentity() {
+        return record.createdIdentity;
       },
       captureIntegrity() {
         admission.assertCurrent();
@@ -528,13 +539,10 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
         }
         return generation.integrity;
       },
+      isCurrent: () => !isSealed(record) && isRetained(),
       assertCurrent() {
         assertOpen(record);
-        if (
-          records.get(record.identity.key) !== record ||
-          record.generation !== generation ||
-          record.admissions.get(databasePath) !== admission
-        ) {
+        if (!isRetained()) {
           throw new StateDatabaseReadAdmissionInvalidatedError(
             "OpenClaw state database read admission changed",
           );
@@ -560,6 +568,7 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
     publish(
       pathname: string,
       preparedIdentity?: DatabasePathIdentity,
+      createdIdentity?: DatabasePathIdentity,
     ): {
       identity: DatabasePathIdentity;
       admission: OpenClawStateDatabaseReadAdmission;
@@ -583,6 +592,9 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
       }
       if (!record) {
         record = resolve(resolvedPath, identity);
+      }
+      if (createdIdentity) {
+        record.createdIdentity = createdIdentity;
       }
       bindPath(record, resolvedPath);
       // A retained actor's opening path cannot restore an alias retired by relocation.

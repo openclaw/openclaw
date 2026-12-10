@@ -7,6 +7,7 @@ import {
   Show,
   type Element,
 } from "solid-js";
+import { subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
 import {
   cancelStaleChunkRecovery,
   isStaleChunkImportError,
@@ -39,16 +40,26 @@ export function ChatImportBoundary(props: {
                 const recovered = createMemo(() => recovery());
                 let active = true;
                 let retryButton: HTMLButtonElement | undefined;
-                onSettled(() => () => {
-                  active = false;
-                  if (stale) {
-                    cancelStaleChunkRecovery();
-                  }
-                });
                 const retryImport = () => {
                   setAttempt((value) => value + 1);
                   reset();
                 };
+                const isCurrent = () =>
+                  active && source() === failedSource && (props.connected?.() ?? true);
+                const stopAuthRestored = stale
+                  ? subscribeBrowserAuthRestored(() => {
+                      if (isCurrent()) {
+                        retryImport();
+                      }
+                    })
+                  : undefined;
+                onSettled(() => () => {
+                  active = false;
+                  stopAuthRestored?.();
+                  if (stale) {
+                    cancelStaleChunkRecovery();
+                  }
+                });
                 const retry = () => {
                   if (!active || !(props.connected?.() ?? retryButton?.isConnected)) {
                     return;
@@ -57,8 +68,6 @@ export function ChatImportBoundary(props: {
                     retryImport();
                     return;
                   }
-                  const isCurrent = () =>
-                    active && source() === failedSource && (props.connected?.() ?? true);
                   void setRecovery(
                     retryStaleChunkReloadWhenReachable({ canReload: isCurrent }).then(
                       (reloading) => {

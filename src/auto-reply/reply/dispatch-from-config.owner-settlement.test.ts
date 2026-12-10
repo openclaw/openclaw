@@ -431,7 +431,7 @@ describe("dispatchReplyFromConfig owner settlement", () => {
                 ...work,
                 kind: "delete",
                 policy: "preempt",
-                preempt: { activeRun: "abort", waitingInputs: "cancel" },
+                preempt: { cause: "delete", activeRun: "abort", waitingInputs: "cancel" },
               })
             : runSessionMutation(work);
         });

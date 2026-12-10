@@ -140,13 +140,7 @@ async function projectChatHistoryDelta(
     ? await displayProjector.project(entryMessages)
     : entryMessages;
   subagentCoordination.assertCurrent?.();
-  const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
-    result.events.flatMap((row) =>
-      row.messageSeq === undefined
-        ? []
-        : [projectTranscriptEntryMessage(row.event, row.messageSeq, row.displayPosition)],
-    ),
-  );
+  const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(entryMessages);
   subagentCoordination.assertCurrent?.();
   let projectionState: SessionMessageProjectionState = {
     assistantErrorPending: false,

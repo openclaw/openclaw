@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { stepIdleTimeoutBreaker } from "./idle-timeout-breaker.js";
 
-// #76293: state must survive outer-loop attempts and profile rotation.
+// State must survive outer-loop attempts and profile rotation.
 describe("stepIdleTimeoutBreaker (#76293)", () => {
   const wedged = { idleTimedOut: true, completedModelProgress: false };
   const productive = { idleTimedOut: false, completedModelProgress: true };

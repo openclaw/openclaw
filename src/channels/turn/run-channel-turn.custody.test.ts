@@ -17,6 +17,7 @@ const getGlobalHookRunner = vi.hoisted(() => vi.fn());
 const settlePendingFinalDelivery = vi.hoisted(() =>
   vi.fn(async (_completion: unknown, state: string) => ({ state })),
 );
+const settleDurableDelivery = vi.hoisted(() => vi.fn(async () => ({ state: "suppressed" })));
 
 vi.mock("../../auto-reply/dispatch.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auto-reply/dispatch.js")>()),
@@ -35,6 +36,7 @@ vi.mock("../../config/sessions/transcript.js", () => ({
 vi.mock("../../infra/outbound/delivery-completion.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/outbound/delivery-completion.js")>()),
   settlePendingFinalDelivery,
+  settleDurableDelivery,
 }));
 
 function dispatchPayload(payload: ReplyPayload, prepared = false): DispatchReplyWithDispatcher {
@@ -155,12 +157,23 @@ it("retains custody across posts but rejects a replaced writer", async () => {
   custody.release();
 });
 
+it("settles a permanently rejected send through rejection evidence", async () => {
+  const error = new SendRejected("rejected", { cause: undefined, retryable: false });
+  dispatchCore.mockImplementationOnce(dispatchPayload(createPayload(false, true)));
+  await expect(
+    dispatch({
+      deliver: async () => {
+        throw error;
+      },
+    }),
+  ).rejects.toBe(error);
+  expect(settlePendingFinalDelivery.mock.calls).toEqual([
+    [identity, "unknown", ["prepared", "queued"]],
+  ]);
+  expect(settleDurableDelivery.mock.calls).toEqual([[identity, { rejectionError: "rejected" }]]);
+});
+
 it.each([
-  [
-    "suppressed",
-    new SendRejected("rejected", { cause: undefined, retryable: false }),
-    ["prepared", "queued", "unknown"],
-  ],
   ["unknown", new Error("adapter failed after entry"), ["queued", "unknown"]],
   ["prepared", new SendRejected("preflight", { cause: undefined }), ["queued", "unknown"]],
 ] as const)("settles failed-send custody as %s", async (state, error, expected) => {

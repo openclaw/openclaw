@@ -6,17 +6,12 @@ import {
 import { resolveSessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
-import {
-  getRpcSourceForGateway,
-  getRpcSourceIdentity,
-} from "../../sessions/session-controller.rpc-sources.js";
+import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
-import { chatRunBelongsToAgent } from "../chat-run-owner.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
-import { withReadySessionRows } from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
-import { captureRpcSourceScopeMatcher } from "../session-runtime-scope.js";
+import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
 import { readChatHistoryPage } from "./chat-history-pages.js";
 import { prepareChatHistorySessionRead } from "./chat-history-session-read.js";
 import { respondError } from "./response.js";
@@ -89,26 +84,24 @@ export const chatPredictionHandlers: GatewayRequestHandlers = {
     }
     const connId = client.connId;
     let selection: Awaited<ReturnType<typeof prepareChatHistorySessionRead>>;
-    let operator: Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>;
+    let operator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
     try {
       const target = sessionAccessAuthority.target;
-      const projectedTarget = getSessionRowProjection(context)?.sharingTarget({
-        agentId: target.agentId,
-        key: target.sessionKey,
-      });
+      const projection = getSessionRowProjection(context);
+      const chat = projection?.sharingTarget({ agentId: target.agentId, key: target.sessionKey });
       const resolveGatewayContext = context.resolveGatewayContext;
-      const pending = getRpcSourceForGateway(params.runId, resolveGatewayContext);
-      const pendingIdentity = pending && getRpcSourceIdentity(pending);
+      const pending =
+        chat &&
+        getRpcSourceForGateway(
+          params.runId,
+          resolveGatewayContext,
+          captureRuntimeSessionTarget(
+            { storePath: chat.storePath, physicalPaths: projection?.physicalPaths },
+            target,
+          ),
+        );
       if (
         pending &&
-        projectedTarget &&
-        captureRpcSourceScopeMatcher({
-          storePath: projectedTarget.storePath,
-          resolveGatewayContext,
-        })(pending) &&
-        pendingIdentity?.sessionId === target.sessionId &&
-        pendingIdentity.sessionKey === target.sessionKey &&
-        chatRunBelongsToAgent(pendingIdentity, target.agentId) &&
         (pending.adapter.projectSessionTerminalPending ||
           pending.adapter.projectSessionTerminalPersistence)
       ) {
@@ -129,7 +122,7 @@ export const chatPredictionHandlers: GatewayRequestHandlers = {
       if (!selection) {
         return;
       }
-      const { selectedSession, entry, rowProjection, queries, readCurrentSharing } = selection;
+      const { selectedSession, entry, rowProjection, readCurrentSharing } = selection;
       const { cfg, agentId, canonicalKey, storePath } = selectedSession;
       if (!entry) {
         respond(true, { text: null });
@@ -179,11 +172,7 @@ export const chatPredictionHandlers: GatewayRequestHandlers = {
         assertCompletedAnchor(row?.storedEntry ?? row?.entry);
       };
       assertCompletedAnchor(entry);
-      if (
-        !(await withReadySessionRows(rowProjection, queries, (read) =>
-          Boolean(readCurrentSharing(read)),
-        ))
-      ) {
+      if (!(await selection.readRows((read) => Boolean(readCurrentSharing(read))))) {
         return;
       }
       assertCurrent();
@@ -213,7 +202,7 @@ export const chatPredictionHandlers: GatewayRequestHandlers = {
         respond(true, { text: null });
         return;
       }
-      operator = await captureGatewayOperatorRunAuthority({
+      operator = await prepareGatewayOperatorRunAuthority({
         client,
         context,
         hasCurrentClientAuthority,

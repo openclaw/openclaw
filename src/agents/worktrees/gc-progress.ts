@@ -44,8 +44,16 @@ export class WorktreeGcProgress {
       this.attemptedIds.add(id);
     }
     this.result.issueCount += 1;
-    if (this.result.issues.length < MAX_WORKTREE_GC_ISSUES) {
-      this.result.issues.push({
+    const { issues } = this.result;
+    if (outcome === "failed" && issues.length === MAX_WORKTREE_GC_ISSUES) {
+      // Keep the first failures visible even if protected worktrees filled the report.
+      const lastNonFailure = issues.findLastIndex((issue) => issue.outcome !== "failed");
+      if (lastNonFailure >= 0) {
+        issues.splice(lastNonFailure, 1);
+      }
+    }
+    if (issues.length < MAX_WORKTREE_GC_ISSUES) {
+      issues.push({
         ...(id === undefined ? {} : { id }),
         stage,
         outcome,

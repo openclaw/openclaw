@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import type { GatewaySchedulerClock } from "../infra/gateway-scheduler.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
@@ -15,6 +16,7 @@ import { getFreePort } from "../test-utils/ports.js";
 import type { GatewayServer } from "./server-public.js";
 import * as retiredArtifacts from "./server-retained-plugin-cleanup.js";
 import * as fixture from "./server-startup-state.test-support.js";
+import * as installation from "./stale-install.js";
 
 const schedulerClock = vi.hoisted(() => ({
   current: undefined as GatewaySchedulerClock | undefined,
@@ -84,6 +86,8 @@ it.each(["settles", "closes", "repair-closes"] as const)(
       return { ...result, startupSettled };
     });
     try {
+      // Pressure deferral has its own coverage; this suite exercises admitted maintenance.
+      vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       const token = "gateway-post-ready-maintenance-token";
       await state.writeConfig({
         gateway: fixture.gatewayStartupTestConfig(port, token),
@@ -187,6 +191,10 @@ it.each(["settles", "closes", "repair-closes"] as const)(
           expect(cleanup).toHaveBeenCalledOnce();
           const orphan = await produceOrphan();
           expect(fs.readFileSync(orphan.file, "utf8")).toBe("synthetic orphan");
+          vi.spyOn(installation, "checkGatewayInstallationReplacement").mockResolvedValueOnce(true);
+          await clock.advanceBy(60 * 60_000);
+          await clock.advanceBy(30_000);
+          expect(fs.existsSync(orphan.file)).toBe(true);
           await clock.advanceBy(60 * 60_000);
           // Other due Gateway work can occupy the hourly wake; allow its idle retry.
           await clock.advanceBy(30_000);

@@ -17,7 +17,11 @@ List sandbox runtimes with status, backend, config match, age, idle time, and as
 
 For configured plugin-provided backends such as OpenShell, the CLI loads the
 owning backend plugin before checking live runtime status. Browser-only
-operations do not require backend plugin activation.
+operations do not require backend plugin activation. If the Docker command is missing,
+registered Docker runtimes and browsers are still listed with unknown status.
+Their recorded image is shown; `running` and `imageMatch` are `null` in JSON.
+Age and idle time show `unknown` when the registry has no corresponding timestamp.
+Listing does not remove entries awaiting cleanup.
 
 ```bash
 openclaw sandbox list

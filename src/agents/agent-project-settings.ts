@@ -80,7 +80,7 @@ export function createPreparedEmbeddedAgentSettingsManager(params: {
     agentId: params.agentId,
     contextTokenBudget: params.contextTokenBudget,
   });
-  // The embedded runner owns retries; session auto-retry could replay tool calls (#73781).
+  // The embedded runner owns retries; session auto-retry could replay tool calls.
   settingsManager.setRetryEnabled(false);
   return settingsManager;
 }

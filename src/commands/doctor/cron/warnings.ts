@@ -237,7 +237,7 @@ export async function collectLegacyWhatsAppCrontabHealthWarning(
   }
   const env = params.env ?? process.env;
   // Update Doctors must prove every child exited. Debian's crontab is setgid, so with
-  // /proc hidepid this user cannot inspect it and settlement fails (#199559). The live
+  // /proc hidepid this user cannot inspect it and settlement fails. The live
   // crontab is outside the update; plain `openclaw doctor` still reports this advisory.
   if (isUpdateDoctorLintPass(env) || resolveUpdateRehearsalRoot(env) !== undefined) {
     return null;

@@ -43,7 +43,7 @@ const localOptions = (stateDir: string) => ({
   ...localDefaults,
   workspace: path.join(stateDir, "openclaw"),
 });
-const setupLocal = (stateDir: string, opts: Partial<OnboardOptions> = {}, env = runtime) =>
+const setupLocal = (stateDir: string, opts: Partial<OnboardOptions>, env = runtime) =>
   runNonInteractiveSetup({ ...localOptions(stateDir), ...opts }, env);
 const makeAgents = () => ({ alpha: { model: "fixture/alpha" }, beta: { model: "fixture/beta" } });
 const routeBinding = (agentId: string, id: string) => ({

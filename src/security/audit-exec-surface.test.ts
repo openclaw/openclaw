@@ -96,6 +96,25 @@ describe("security audit exec surface findings", () => {
     );
   });
 
+  it.each([false, true])(
+    "audits path-only Git rules with strictInlineEval=%s",
+    async (strictInlineEval) => {
+      saveExecApprovals({
+        version: 1,
+        agents: { ops: { allowlist: [{ pattern: "/usr/bin/git" }] } },
+      });
+
+      expectPresence(
+        await collectSecurityAuditFindings({
+          agents: { entries: { ops: {} } },
+          tools: { exec: { strictInlineEval } },
+        }),
+        "tools.exec.allowlist_interpreter_without_strict_inline_eval",
+        !strictInlineEval,
+      );
+    },
+  );
+
   it.each([
     [{ discord: { groupPolicy: "open" } }, { mode: "allowlist", host: "gateway" }, "warn"],
     [{ slack: { dmPolicy: "open" } }, { mode: "full" }, "critical"],
@@ -107,7 +126,7 @@ describe("security audit exec surface findings", () => {
     }
   });
 
-  // #183541: the audit must judge host exec the way the runtime runs it. An
+  // The audit must judge host exec the way the runtime runs it. An
   // unsandboxed agent with unset security runs security=full, ask=off.
   const defaultFullAgents = (
     researcher?: { tools: { exec: { ask: "off" } } },

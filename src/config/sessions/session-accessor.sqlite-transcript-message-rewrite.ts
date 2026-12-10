@@ -68,14 +68,14 @@ export async function rewriteNativeTranscriptMessageAtAnchor<TMessage>(
           if (message === undefined) {
             return null;
           }
-          rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
-            {
-              event: { ...event, message },
-              expectedEventJson: row.event_json,
-              seq: anchor.rawSeq,
-            },
-          ]);
-          const generation = readTranscriptGenerationInTransaction(database, resolved.sessionId);
+          const generation =
+            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
+              {
+                event: { ...event, message },
+                expectedEventJson: row.event_json,
+                seq: anchor.rawSeq,
+              },
+            ]) ?? readTranscriptGenerationInTransaction(database, resolved.sessionId);
           return generation ? { generation, message } : null;
         },
         toDatabaseOptions(resolved),

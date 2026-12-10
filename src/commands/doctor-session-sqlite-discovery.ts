@@ -195,12 +195,15 @@ function readArchivedSessionOwnership(
         records.push(record);
       }
       if (
-        ownershipIssues.length ||
+        !ownershipIssues.every(isSessionSqliteMigrationWarning) ||
         !sameMigrationArtifact(readMigrationArtifactIdentity(move.archivePath), identity)
       ) {
         throw new Error(
           "Archived session registry changed during verification or contains invalid entries.",
         );
+      }
+      for (const issue of ownershipIssues) {
+        issues.push(issue);
       }
     } catch (error) {
       verified = false;

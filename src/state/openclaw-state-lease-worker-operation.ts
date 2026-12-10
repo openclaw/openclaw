@@ -4,18 +4,12 @@ import {
   withOpenClawStateLeasesWorkerAdmission,
   type OpenClawStateLeaseWorkerAuthority,
 } from "./openclaw-state-lease-worker-owner.js";
-import { prepareOpenClawStateLeaseStorageRuntime } from "./openclaw-state-lease-worker-storage.js";
+import { loadOpenClawStateLeaseWorkerStore } from "./openclaw-state-lease-worker-storage.js";
 import type { OpenClawStateLeaseIdentity } from "./openclaw-state-lease.types.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 import type { DomainScope } from "./openclaw-state-worker-store.types.js";
 
-/** Both importers must resolve their transport before package replacement. */
-export async function prepareOpenClawStateLeaseWorkerRuntime(): Promise<void> {
-  await Promise.all([
-    prepareOpenClawStateLeaseStorageRuntime(),
-    import("./openclaw-state-worker-store.js"),
-  ]);
-}
+export { prepareOpenClawStateLeaseStorageRuntime as prepareOpenClawStateLeaseWorkerRuntime } from "./openclaw-state-lease-worker-storage.js";
 
 /** Retain the actual lease until every admitted worker transaction has settled. */
 export function runWithOpenClawStateLeaseWorker<T>(
@@ -28,7 +22,7 @@ export function runWithOpenClawStateLeaseWorker<T>(
     lease,
     context.admission.databasePath,
     async (admission) => {
-      const { runOpenClawStateWorkerOperation } = await import("./openclaw-state-worker-store.js");
+      const { runOpenClawStateWorkerOperation } = await loadOpenClawStateLeaseWorkerStore();
       return runOpenClawStateWorkerOperation(
         context,
         (scope) => operation(scope, admission.identity),
@@ -54,7 +48,7 @@ export function runWithOpenClawStateLeasesWorker<T>(
     leases,
     context,
     async (admission) => {
-      const { runOpenClawStateWorkerOperation } = await import("./openclaw-state-worker-store.js");
+      const { runOpenClawStateWorkerOperation } = await loadOpenClawStateLeaseWorkerStore();
       admission.assertCurrent();
       return runOpenClawStateWorkerOperation(
         context,

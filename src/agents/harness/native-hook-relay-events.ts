@@ -18,7 +18,6 @@ import { runAgentHarnessAfterToolCallHook } from "./hook-helpers.js";
 import { runAgentHarnessBeforeAgentFinalizeHook } from "./lifecycle-hook-helpers.js";
 import {
   nativeHookRelayParamsWereRewritten,
-  normalizeNativeHookToolName,
   readCodexToolInput,
   readCodexToolResponse,
   readNativeHookRelayApprovalMode,
@@ -50,18 +49,6 @@ type NativeHookRelayPolicy = Pick<ActiveNativeHookRelayRegistration, "requirePre
   executionAdmissionToolNames?: readonly string[];
   postToolUseToolNames?: readonly string[];
 };
-
-/** Snapshot the same canonical native tool family for planning and receipt admission. */
-export function snapshotNativeHookRelayExecutionAdmission(
-  admission: NativeHookRelayExecutionAdmission | undefined,
-): NativeHookRelayExecutionAdmission | undefined {
-  return admission
-    ? {
-        toolNames: [...new Set(admission.toolNames.map(normalizeNativeHookToolName))],
-        admit: admission.admit,
-      }
-    : undefined;
-}
 
 export function nativeHookRelayEventHasLocalWork(
   registration: NativeHookRelayPolicy,
@@ -129,6 +116,8 @@ const nativeHookRelayHandlers = {
 export async function processNativeHookRelayInvocation(params: {
   registration: NativeHookRelayRegistration;
   invocation: NativeHookRelayInvocation;
+  /** OpenClaw tool id resolved through the relay owner's native tool table. */
+  toolName: string;
   executionAdmission?: NativeHookRelayExecutionAdmission;
   assertExecutionAdmissionCurrent: () => void;
 }): Promise<NativeHookRelayProcessResponse> {
@@ -138,8 +127,8 @@ export async function processNativeHookRelayInvocation(params: {
 async function runNativeHookRelayPreToolUse(
   params: Parameters<typeof processNativeHookRelayInvocation>[0],
 ): Promise<NativeHookRelayProcessResponse> {
-  const toolName = normalizeNativeHookToolName(params.invocation.toolName);
-  const toolInput = readCodexToolInput(params.invocation.rawPayload);
+  const toolName = params.toolName;
+  const toolInput = readCodexToolInput(params.invocation.rawPayload, toolName);
   const originalToolInputFingerprint = stableStringify(toolInput);
   const approvalMode = readNativeHookRelayApprovalMode(params.invocation.rawPayload);
   const policyRequest = {
@@ -266,10 +255,10 @@ async function runNativeHookRelayPreToolUse(
 async function runNativeHookRelayPostToolUse(
   params: Parameters<typeof processNativeHookRelayInvocation>[0],
 ): Promise<NativeHookRelayProcessResponse> {
-  const toolName = normalizeNativeHookToolName(params.invocation.toolName);
+  const toolName = params.toolName;
   const toolCallId =
     params.invocation.toolUseId ?? `${params.invocation.event}:${params.invocation.receivedAt}`;
-  const startArgs = readCodexToolInput(params.invocation.rawPayload);
+  const startArgs = readCodexToolInput(params.invocation.rawPayload, toolName);
   const rawResult = readCodexToolResponse(params.invocation.rawPayload);
   // Native results are observe-only for middleware: codex-rs PostToolUse hooks
   // cannot replace tool_response (PostToolUseOutcome has no result field), so a

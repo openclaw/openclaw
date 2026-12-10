@@ -243,7 +243,6 @@ async function mutatePreparedSessionAtMessage({
     canonicalKey: initial.canonicalKey,
     sessionId: initialSessionId,
     agentId: requestedAgentId,
-    defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
     signal: options.signal,
   });
   let blockedByActiveRun = false;
@@ -629,7 +628,7 @@ async function mutatePreparedSessionAtMessage({
         if (action !== "fork") {
           // The committed cut retires captured inputs while the mutation still fences claims.
           if (queuedWork) {
-            cancelCapturedSessionControllerSource(queuedWork);
+            cancelCapturedSessionControllerSource(queuedWork, { cause: "rewind" });
           }
         } else {
           await recordSessionCreated(cfg, {

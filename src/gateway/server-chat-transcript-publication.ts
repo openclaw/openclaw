@@ -206,6 +206,11 @@ export function createChatTranscriptPublication(params: {
           }
           if (run.assistantItems === items && run.display) {
             run.display.reset = true;
+            // An undelivered occurrence keeps its live fallback. That restored
+            // text cannot certify retirement to a client that observed a later delta.
+            if (!published && publicationIds.some((id) => items?.get(id)?.published === false)) {
+              run.liveTextEpoch = {};
+            }
           }
           pending.pending -= 1;
           if (pending.pending > 0 || pendingByRun.get(clientRunId) !== pending) {
@@ -238,7 +243,7 @@ export function createChatTranscriptPublication(params: {
       ) {
         return;
       }
-      run.liveTextEpoch = {};
+      run.liveTextEpoch = { transcriptHandoff: true };
       params.flush(
         sessionKey,
         link?.agentId ?? context?.agentId,

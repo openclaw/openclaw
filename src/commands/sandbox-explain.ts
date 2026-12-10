@@ -85,7 +85,7 @@ export async function sandboxExplainCommand(
   const storePath = resolveSessionStorePathCore(cfg.session?.store, {
     agentId: resolvedAgentId,
   });
-  // CLI reads must not join the Gateway's writable SQLite lifecycle (#101290).
+  // CLI reads must not join the Gateway's writable SQLite lifecycle.
   const sessionEntry = await readSessionEntryReadOnlyInWorker({
     agentId: resolvedAgentId,
     sessionKey,

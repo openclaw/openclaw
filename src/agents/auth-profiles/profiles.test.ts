@@ -13,7 +13,7 @@ import {
 } from "./mutation-lineage.js";
 import { withOAuthProfileLock } from "./oauth-profile-lock.js";
 import { resolveApiKeyForProfile } from "./oauth.js";
-import { reloadSharedAuthStoreOwnership } from "./path-resolve.js";
+import { reloadSharedAuthStoreOwnership } from "./path-resolve.async.js";
 import { loadPersistedAuthProfileStore as loadPersisted } from "./persisted.js";
 import {
   expectOAuthCredentialFields,
@@ -23,7 +23,6 @@ import {
 import {
   clearLastGoodProfileWithLock,
   markAuthProfileSuccess,
-  promoteAuthProfileInOrder,
   removeAuthProfilesAcrossOwnerStores,
   removeProviderAuthProfilesWithLock,
   setAuthProfileOrder,
@@ -136,7 +135,7 @@ afterEach(() => {
   clearRuntimeAuthProfileStoreSnapshots();
 });
 
-describe("promoteAuthProfileInOrder", () => {
+describe("auth profile store updates", () => {
   it("refreshes inherited main selection state without advancing credential ownership", () =>
     withProfileState(async ({ agentDirFor }) => {
       const customAgentDir = agentDirFor("custom");
@@ -600,50 +599,6 @@ describe("promoteAuthProfileInOrder", () => {
       });
     }));
 
-  it.each(["existing", "config-only", "implicit"] as const)(
-    "promotes relogin with %s provider ordering",
-    async (mode) => {
-      await withProfileState(async ({ agentDir }) => {
-        fs.mkdirSync(agentDir, { recursive: true });
-        const newId = mode === "existing" ? "openai:bunsthedev@gmail.com" : "openai:new-login";
-        const oldId = mode === "existing" ? "openai:val@viewdue.ai" : "openai:old-login";
-        const configId = "openai:aws-sdk";
-        const profiles = {
-          [newId]: oauth("new-access", "new-refresh", Date.now() + 60 * 60 * 1000),
-        };
-        if (mode !== "implicit") {
-          const prefix = mode === "existing" ? "stale" : "old";
-          profiles[oldId] = oauth(
-            `${prefix}-access`,
-            `${prefix}-refresh`,
-            Date.now() + 30 * 60 * 1000,
-          );
-        }
-        saveProfiles(profiles, agentDir, mode === "existing" ? { order: { openai: [oldId] } } : {});
-        const updated = await promoteAuthProfileInOrder({
-          agentDir,
-          provider: "openai",
-          profileId: newId,
-          ...(mode !== "implicit" ? { createIfMissing: true } : {}),
-          ...(mode === "config-only" ? { createFromOrder: [oldId, configId] } : {}),
-        });
-        const expected =
-          mode === "implicit"
-            ? undefined
-            : mode === "config-only"
-              ? [newId, oldId, configId]
-              : [newId, oldId];
-        expect(updated).toMatchObject({ ok: true });
-        expect(updated.ok && updated.value.order?.openai).toEqual(expected);
-        expect(loadRuntime(agentDir).order?.openai).toEqual(expected);
-        if (mode === "config-only") {
-          saveAuthProfileStore(loadRuntime(agentDir), agentDir);
-          expect(loadRuntime(agentDir).order?.openai).toEqual(expected);
-        }
-      });
-    },
-  );
-
   it.each([true, false])(
     "clears lastGood only for the failed profile (matching=%s)",
     async (matching) => {
@@ -975,13 +930,6 @@ describe("setAuthProfileOrder", () => {
       await setAuthProfileOrder({ agentDir, provider: "gmi-cloud", order: null });
       expect(loadPersisted(agentDir)?.order).toEqual({ openai: ["openai:other"] });
 
-      reset({ "gmi-cloud": [secondary, primary] });
-      await promoteAuthProfileInOrder({ agentDir, provider: "gmi-cloud", profileId: secondary });
-      expect(loadPersisted(agentDir)?.order).toEqual({
-        openai: ["openai:other"],
-        gmi: [secondary, primary],
-      });
-
       reset();
       await clearLastGoodProfileWithLock({ agentDir, provider: "gmi-cloud", profileId: secondary });
       expect(loadPersisted(agentDir)?.lastGood).toEqual({ openai: "openai:other" });
@@ -1021,7 +969,7 @@ describe("setAuthProfileOrder", () => {
         );
       saveAuthProfileStore(mainStore());
 
-      // Regression #119233: local saves must preserve inherited order references.
+      // Local saves must preserve inherited order references.
       const updated = await setAuthProfileOrder({
         agentDir: customAgentDir,
         provider: "openai",

@@ -1,7 +1,29 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import { readToolStreamCanvasPreview } from "../../lib/chat/tool-cards.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ToolStreamEntry, ToolStreamState } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
+
+export function closeWidgetInput(host: ToolStreamState, entry: ToolStreamEntry, failed: boolean) {
+  // Tool Search streams input under the dispatch call; the nested widget can finish first.
+  const parent =
+    entry.name === "show_widget" && entry.parentToolCallId
+      ? host.toolStreamById.get(buildToolStreamIdentity(entry.runId, entry.parentToolCallId))
+      : undefined;
+  if (parent?.name === "dispatch_action" && parent.widgetInputPreview) {
+    parent.widgetInputCompleted = !failed;
+    parent.widgetInputClosed = true;
+    parent.widgetInputPreview = undefined;
+    parent.messageDirty = true;
+    entry.widgetInputCompleted = !failed;
+  }
+  entry.widgetInputCompleted = Boolean(
+    !failed && (entry.widgetInputPreview || entry.widgetInputCompleted),
+  );
+  entry.widgetInputPreview = undefined;
+  entry.widgetInputClosed = true;
+}
 
 export function refreshToolStreamMessage(entry: ToolStreamEntry) {
   const itemEnded = entry.activity?.some(
@@ -10,28 +32,27 @@ export function refreshToolStreamMessage(entry: ToolStreamEntry) {
       item.phase === "end" &&
       !item.suppressChannelProgress,
   );
-  const content: Array<Record<string, unknown>> = [];
-  content.push({
-    type: "toolcall",
+  const common = {
     name: entry.name,
-    arguments: entry.args ?? {},
     ...(entry.parentToolCallId ? { parentToolCallId: entry.parentToolCallId } : {}),
     ...(entry.details !== undefined ? { details: entry.details } : {}),
-  });
+  };
+  const content: Array<Record<string, unknown>> = [
+    { type: "toolcall", ...common, arguments: entry.args ?? {} },
+  ];
   // Emit the result block whenever a result landed, even with empty output;
   // otherwise a completed no-stdout command keeps its running state in the UI.
   if (entry.output || entry.resultReceived) {
     content.push({
       type: "toolresult",
       timestamp: entry.resultTimestamp,
-      name: entry.name,
+      ...common,
       text: entry.output ?? "",
-      ...(entry.parentToolCallId ? { parentToolCallId: entry.parentToolCallId } : {}),
-      ...(entry.details !== undefined ? { details: entry.details } : {}),
       ...(entry.isError !== undefined ? { isError: entry.isError } : {}),
       ...(entry.exitCode !== undefined ? { exitCode: entry.exitCode } : {}),
     });
   }
+  const running = !entry.resultReceived && !itemEnded;
   entry.message = {
     role: "assistant",
     toolCallId: entry.toolCallId,
@@ -44,14 +65,19 @@ export function refreshToolStreamMessage(entry: ToolStreamEntry) {
     // or a status-less history placeholder. Transcript messages never carry these,
     // so historical output-less calls (aborted runs) stay inert.
     __openclawToolStreamLive: true,
+    ...(entry.widgetInputPreview
+      ? {
+          __openclawWidgetInputPreview: {
+            ...entry.widgetInputPreview,
+            identity: buildToolStreamIdentity(entry.runId, entry.toolCallId),
+          },
+        }
+      : {}),
+    ...(entry.widgetInputCompleted ? { __openclawWidgetInputCompleted: true } : {}),
     __openclawToolStreamResultReceived: entry.resultReceived === true,
     __openclawToolStreamItemEnded: itemEnded === true,
-    ...(entry.resultReceived !== true && !itemEnded && entry.liveOutput
-      ? { __openclawToolStreamLiveOutput: entry.liveOutput }
-      : {}),
-    ...(entry.resultReceived !== true && !itemEnded && entry.liveDiffStat
-      ? { __openclawToolStreamDiffStat: entry.liveDiffStat }
-      : {}),
+    ...(running && entry.liveOutput ? { __openclawToolStreamLiveOutput: entry.liveOutput } : {}),
+    ...(running && entry.liveDiffStat ? { __openclawToolStreamDiffStat: entry.liveDiffStat } : {}),
     __openclawToolStreamReceivedAt: entry.receivedAt,
     ...(entry.afterUserSendId ? { openclawToolStreamAfterSendId: entry.afterUserSendId } : {}),
   };
@@ -151,10 +177,25 @@ export function resetToolStream(
   // until snapshot reconciliation observes the approval leaving the queue.
 }
 
-export function resetToolStreamRun(host: ToolStreamState, runId: string) {
+export function resetToolStreamRun(
+  host: ToolStreamState,
+  runId: string,
+  options?: { preserveInlineViews?: boolean },
+) {
   cancelToolStreamSync(host);
   host.toolStreamOrder = host.toolStreamOrder.filter((identity) => {
-    if (host.toolStreamById.get(identity)?.runId !== runId) {
+    const entry = host.toolStreamById.get(identity);
+    if (entry?.runId !== runId) {
+      return true;
+    }
+    // A terminal reply settles execution, not delivery of its saved view. History
+    // reconciles this invocation in place once its tool result is in the transcript.
+    if (
+      options?.preserveInlineViews &&
+      entry.resultReceived &&
+      !entry.isError &&
+      readPluginInlineViewBlock(asOptionalRecord(entry.details)?.pluginView)
+    ) {
       return true;
     }
     host.toolStreamById.delete(identity);

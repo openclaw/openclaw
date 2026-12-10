@@ -88,9 +88,10 @@ export async function runNodeScript(
 export function runRetentionNodeScript(
   entrypoint: Parameters<typeof resolveRuntimeWorkerUrl>[0],
   { cwd, signal }: { cwd: string; signal: AbortSignal },
+  args: readonly string[] = [],
 ) {
   return runNodeScript(
-    (workerArgv) => ["--expose-gc", ...workerArgv(resolveRuntimeWorkerUrl(entrypoint))],
+    (workerArgv) => ["--expose-gc", ...workerArgv(resolveRuntimeWorkerUrl(entrypoint)), ...args],
     { ...process.env, NODE_OPTIONS: "", TSX_DISABLE_CACHE: "1" },
     15_000,
     {

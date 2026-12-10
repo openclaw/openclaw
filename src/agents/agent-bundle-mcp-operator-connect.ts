@@ -17,28 +17,31 @@ import { setMcpCodeModeGuestResultFromAgentResult } from "./mcp-content.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import { readMcpOAuthCredentialsStatuses } from "./mcp-oauth.js";
+import { withMcpSignInCards } from "./mcp-sign-in-elicitation.js";
+import type { AnyAgentTool } from "./tools/common.js";
 
 export type OperatorMcpConnectContext = {
   cfg: OpenClawConfig;
   metadata?: PluginMetadataSnapshot;
   senderIsOwner?: boolean;
   chatType?: string;
-  isTurnTainted?: () => boolean;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
 };
+
+/** Owner + direct chat, decided once when the run starts. */
+function canOfferOperatorMcpSignIn(
+  context: OperatorMcpConnectContext | undefined,
+): context is OperatorMcpConnectContext {
+  return context?.senderIsOwner === true && context.chatType === "direct";
+}
 
 /** Shared sign-in is turn-bound; never store its authority on the session runtime. */
 async function createOperatorMcpConnect(
   runtime: SessionMcpRuntime,
   context: OperatorMcpConnectContext | undefined,
 ): Promise<RequesterMcpConnect | undefined> {
-  if (
-    !context ||
-    context.senderIsOwner !== true ||
-    context.chatType !== "direct" ||
-    context.isTurnTainted?.() !== false
-  ) {
+  if (!canOfferOperatorMcpSignIn(context)) {
     return undefined;
   }
   const { loaded, fingerprint, safeServerNamesByServer } = loadSessionMcpConfig({
@@ -80,11 +83,6 @@ async function createOperatorMcpConnect(
       missing.has(serverName)
         ? async (_toolCallId, input, signal) => {
             signal?.throwIfAborted();
-            if (context.isTurnTainted?.() !== false) {
-              throw new Error(
-                "Shared MCP sign-in requires an untainted owner turn in a direct chat.",
-              );
-            }
             const callbackUrl = isRecord(input) ? input.callbackUrl : undefined;
             if (callbackUrl !== undefined) {
               if (typeof callbackUrl !== "string") {
@@ -148,5 +146,7 @@ export async function resolveMcpConnectSurface(
           }
         : undefined;
     },
+    withSignIn: (tools: AnyAgentTool[]) =>
+      withMcpSignInCards(tools, canOfferOperatorMcpSignIn(context)),
   };
 }

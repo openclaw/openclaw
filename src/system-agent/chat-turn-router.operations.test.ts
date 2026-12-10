@@ -148,6 +148,24 @@ describe("SystemAgentChatEngine operations", () => {
     expect(reply.text).toContain("wizard exploded");
   });
 
+  it("reports the host outcome of an approved operation instead of the model's claim", async () => {
+    mockApprovedOperation(async () => {
+      throw new Error("setup requires working inference");
+    });
+    const engine = createEngine({
+      runAgentTurn: async () => ({
+        text: "Done — the session goal is set.",
+        directive: { kind: "approved-operation" as const, operation: { kind: "setup" as const } },
+      }),
+    });
+
+    const reply = await engine.handle("yes");
+
+    expect(reply.applied).toBe(false);
+    expect(reply.text).toContain("That did not go through: setup requires working inference");
+    expect(reply.text).not.toContain("Done");
+  });
+
   it.each([false, true])(
     "revalidates OAuth at apply with stable identity: %s",
     async (stableIdentity) => {

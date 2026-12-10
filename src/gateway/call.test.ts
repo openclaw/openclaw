@@ -656,6 +656,10 @@ describe("callGateway url resolution", () => {
         });
       }
       if (failure === "different origin") {
+        await expect(request).rejects.toThrow(
+          /on the gateway host.*`openclaw devices approve --latest`.*preview.*review.*`openclaw devices approve <requestId>`.*approve.*retry/isu,
+        );
+        await expect(request).rejects.toThrow("Control UI (Settings -> Devices)");
         expect(loadOriginDeviceTokenMock).toHaveBeenCalledWith({
           gatewayScope: "wss://second.example/rpc",
           deviceId: deviceIdentityState.value.deviceId,
@@ -1147,7 +1151,7 @@ describe("callGateway error details", () => {
     },
   );
 
-  registerGatewayCallDeadlineTests(() => {
+  registerGatewayCallDeadlineTests(makeStubGatewayHello, () => {
     startMode = "silent";
     setLocalLoopbackGatewayConfig();
     return {
@@ -1160,7 +1164,7 @@ describe("callGateway error details", () => {
         gatewayClientStopAndWait = stop;
       },
       startCalls: () => startCalls,
-      hello: () => lastClientOptions?.onHelloOk?.(makeStubGatewayHello()),
+      client: () => lastClientOptions,
     };
   });
 
@@ -1597,4 +1601,3 @@ describe("callGateway password resolution", () => {
     expect(lastClientOptions).toMatchObject({ token, password });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -15,22 +15,13 @@ type PluginStateCommand = SqliteWorkerCommand<PluginStateWorkerOperations>;
 
 export function publicationScope(
   command: PluginStateCommand,
-): PluginStatePublicationScope | undefined {
+): PluginStatePublicationScope | readonly PluginStatePublicationScope[] | undefined {
   switch (command.type) {
     case "pluginState.register":
     case "pluginState.registerIfAbsent":
     case "pluginState.replaceEntry":
-    case "pluginState.compareUpdate": {
-      const { pluginId, namespace, key, overflowPolicy } = command.input;
-      // These policies cannot evict another live key; readers already filter expiry.
-      return {
-        pluginId,
-        namespace,
-        ...(overflowPolicy === "reject-new" || isRetainedPluginStateNamespace(namespace)
-          ? { key }
-          : {}),
-      };
-    }
+    case "pluginState.compareUpdate":
+      return registrationPublicationScope(command.input);
     case "pluginState.observe":
     case "pluginState.consume":
     case "pluginState.delete":
@@ -45,10 +36,36 @@ export function publicationScope(
       const { pluginId, namespace } = command.input;
       return { pluginId, namespace };
     }
+    case "pluginState.executeOperation": {
+      // The kernel refuses writes, including evictions, outside the declared write stores.
+      const { stores, writeStores } = command.input;
+      return writeStores.flatMap((index) => {
+        const store = stores[index];
+        return store ? [{ pluginId: store.pluginId, namespace: store.namespace }] : [];
+      });
+    }
     default:
       // Compound operations retain database-wide denial without an exact write scope.
       return undefined;
   }
+}
+
+/** Scope of a keyed registration, which may evict other keys only under an evicting policy. */
+export function registrationPublicationScope(input: {
+  pluginId: string;
+  namespace: string;
+  key: string;
+  overflowPolicy?: string;
+}): PluginStatePublicationScope {
+  const { pluginId, namespace, key, overflowPolicy } = input;
+  // These policies cannot evict another live key; readers already filter expiry.
+  return {
+    pluginId,
+    namespace,
+    ...(overflowPolicy === "reject-new" || isRetainedPluginStateNamespace(namespace)
+      ? { key }
+      : {}),
+  };
 }
 
 export function prepareCommandOrder(
@@ -67,30 +84,37 @@ export function prepareCommandOrder(
     case "pluginState.observe":
       return { ready: capturePluginStateMutationSettlement(coordinationKey, [command.input]) };
     case "pluginState.appendJournal":
-      return beginPluginStateMutation(coordinationKey, [
-        { pluginId: command.input.pluginId, namespace: command.input.cursorNamespace },
-        { pluginId: command.input.pluginId, namespace: command.input.journalNamespace },
-      ]);
+      return beginPluginStateMutation(
+        coordinationKey,
+        [
+          { pluginId: command.input.pluginId, namespace: command.input.cursorNamespace },
+          { pluginId: command.input.pluginId, namespace: command.input.journalNamespace },
+        ],
+        "command",
+      );
     case "pluginState.moveEntries":
-      return beginPluginStateMutation(coordinationKey, [
-        command.input,
-        { ...command.input, namespace: command.input.sourceNamespace },
-      ]);
+      return beginPluginStateMutation(
+        coordinationKey,
+        [command.input, { ...command.input, namespace: command.input.sourceNamespace }],
+        "command",
+      );
     default:
-      return beginPluginStateMutation(coordinationKey, [command.input]);
+      return beginPluginStateMutation(coordinationKey, [command.input], "command");
   }
 }
 
 export function publicationEffect(
   command: PluginStateCommand,
-  scope: PluginStatePublicationScope | undefined,
 ): PluginStatePublicationEffect | undefined {
   if (command.type === "pluginState.observe") {
     return Object.freeze({ kind: "unchanged" });
   }
   // Only exact-key CAS writes have a bounded set of possible values: the
   // committed row on conflict/rollback, or this immutable serialized postimage.
-  if (command.type === "pluginState.compareUpdate" && scope?.key !== undefined) {
+  if (
+    command.type === "pluginState.compareUpdate" &&
+    registrationPublicationScope(command.input).key !== undefined
+  ) {
     if (command.input.action === "keep") {
       return Object.freeze({ kind: "unchanged" });
     }

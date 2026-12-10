@@ -5,6 +5,7 @@ import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../infra/n
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { getOrLoadSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   invalidateSqliteSchemaFacts,
   runSqliteReadOperationSync,
@@ -12,7 +13,10 @@ import {
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { agentDatabaseBorrowers as cache } from "./openclaw-agent-db-borrower.js";
-import type { OpenClawAgentDatabaseOwnerInspection } from "./openclaw-agent-db-contract.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  type OpenClawAgentDatabaseOwnerInspection,
+} from "./openclaw-agent-db-contract.js";
 import { agentEngineInput, openAgentEngineStore } from "./openclaw-agent-db-engine.js";
 import { agentSchemaMetadataKey } from "./openclaw-agent-db-metadata.js";
 import {
@@ -20,6 +24,44 @@ import {
   readExistingAgentSchemaMeta,
 } from "./openclaw-agent-db-schema-read.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+
+/** Doctor needs the durable owner even if a previous runtime open admitted another ID. */
+export async function inspectFreshAgentDatabaseOwner(
+  pathname: string,
+): Promise<OpenClawAgentDatabaseOwnerInspection> {
+  if (!agentEngineInput()) {
+    return inspectOpenClawAgentDatabaseOwner(pathname, { revalidateSchema: true });
+  }
+  const { createAgentSchemaInspectionWorker } =
+    await import("./openclaw-agent-schema-inspection-worker.js");
+  await using reader = createAgentSchemaInspectionWorker();
+  try {
+    const inspection = await reader.inspect({
+      pathname,
+      supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+      inspectOwnership: true,
+    });
+    const meta = inspection?.agentSchemaMeta;
+    if (
+      !inspection ||
+      inspection.failure ||
+      inspection.reason !== undefined ||
+      // Auth rows use the runtime schema; a read-only repair must not migrate it.
+      inspection.version < OPENCLAW_AGENT_SCHEMA_VERSION ||
+      (inspection.minReader ?? inspection.version) > OPENCLAW_AGENT_SCHEMA_VERSION ||
+      meta?.role !== "agent" ||
+      !meta.agentId ||
+      meta.schemaVersion !== inspection.version
+    ) {
+      return { status: "unreadable" };
+    }
+    return { status: "owned", agentId: normalizeAgentId(meta.agentId) };
+  } catch {
+    resolveSqliteInspectionSignal()?.throwIfAborted();
+    return { status: "unreadable" };
+  }
+}
 
 /** Read a database's durable role and agent owner without mutating it. */
 export function inspectOpenClawAgentDatabaseOwner(
@@ -63,6 +105,10 @@ export function inspectOpenClawAgentDatabaseOwner(
       engine = openAgentEngineStore(db, undefined, pathname, true);
     } else if (options?.revalidateSchema) {
       invalidateSqliteSchemaFacts(db);
+      if (tableExists(db, "openclaw_engine_anchor")) {
+        // An anchor under a SQLite selection is not an ownerless legacy database.
+        return { status: "unreadable" };
+      }
     }
     assertSupportedAgentSchemaVersion(engine ?? db, pathname);
     const existing = readExistingAgentSchemaMeta(engine ?? db);

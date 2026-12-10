@@ -84,9 +84,7 @@ it.each<[changedPaths: string[], invalidates: boolean, reloadPlugins?: boolean]>
   [["agents.list"], true],
   [["agents.defaults"], true],
   [["agents.defaults.model"], true],
-  [["agents.defaults.compaction"], true],
-  [["agents.defaults.compaction.model"], true],
-  [["agents.defaults.compaction.provider"], true],
+  [["agents.defaults.compaction"], false],
   [["agents.defaults.compaction.memoryFlush"], false],
   [["agents.defaults.subagents"], true],
   [["agents.defaults.subagents.model.primary"], true],
@@ -97,6 +95,7 @@ it.each<[changedPaths: string[], invalidates: boolean, reloadPlugins?: boolean]>
   [["agents.entries.main.tools"], false],
   [["agents.defaults.subagents.thinking"], false],
   [["logging.level"], false],
+  [["browser.profiles.temporary"], false],
   [[], true, true],
   [["logging.level", "agents.defaults.workspace"], true],
 ])(

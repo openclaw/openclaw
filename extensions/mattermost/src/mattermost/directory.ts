@@ -85,7 +85,7 @@ export async function listMattermostDirectoryGroups(
           // only private `P` / group `G` map to `group`. Emitting a blanket
           // `group` here mislabels public channels, so a name-resolved public
           // channel would fork a phantom `group:<id>` session on outbound
-          // routing (#95646).
+          // routing.
           kind:
             resolveMattermostTrustedChatKind({ channelType: ch.type }) === "group"
               ? ("group" as const)

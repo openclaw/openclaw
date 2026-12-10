@@ -11,7 +11,7 @@ import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
 import { isModernModelRef } from "./test-helpers/live-model-dynamic-candidates.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
-const baseModel = (overrides: Partial<Model> = {}): Model =>
+const baseModel = (overrides: Partial<Model>): Model =>
   makeProviderModelFixture({
     id: "glm-4.7",
     api: "openai-completions",
@@ -70,17 +70,18 @@ describe("normalizeModelCompat", () => {
     expect(normalizeModelCompat(model).baseUrl).toBe("https://api.anthropic.com");
   });
   it.each([
-    ["azure-openai", "https://my-deployment.openai.azure.com/openai"],
-    ["custom-cpa", "://api.openai.com malformed"],
-  ])("defaults non-native capabilities off for %s (%s)", (provider, baseUrl) => {
+    ["azure-openai", "https://my-deployment.openai.azure.com/openai", true],
+    ["custom-cpa", "://api.openai.com malformed", false],
+  ])("defaults non-native capabilities off for %s (%s)", (provider, baseUrl, strict) => {
     const model = baseModel({ provider, baseUrl });
     const normalized = normalizeModelCompat(model);
     expect(normalized).not.toBe(model);
     expect(model.compat).toBeUndefined();
+    // Azure OpenAI declares strict tool support; an unknown endpoint does not.
     expect(normalized.compat).toMatchObject({
       supportsDeveloperRole: false,
       supportsUsageInStreaming: false,
-      supportsStrictMode: false,
+      supportsStrictMode: strict,
     });
   });
 

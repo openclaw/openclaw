@@ -86,7 +86,7 @@ export async function runWorkerPlacementHandoff<T>(
         // turn to revoke, and clearing its queues would discard the first message.
         return;
       }
-      clearSessionQueues(lifecycleIdentities, controllerTarget, queuedInputs);
+      clearSessionQueues(lifecycleIdentities, "placement-move", controllerTarget, queuedInputs);
       params.revokeSessionAuthority({ sessionId, sessionKeys: lifecycleIdentities });
       if (request.sourceDisposition === "abandon") {
         // Explicit abandonment cannot wait for an unreachable source's acknowledgement.

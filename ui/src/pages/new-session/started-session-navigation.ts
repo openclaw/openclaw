@@ -4,11 +4,11 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { navigateWithRouteTransition } from "../../app/route-transition.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
 import { prepareSessionNavigationHandoff } from "../../lib/sessions/navigation-handoff.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
-import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
+import { areUiSessionKeysEquivalent, normalizeAgentId } from "../../lib/sessions/session-key.ts";
+import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { buildLocalUserMessage } from "../chat/user-message-content.ts";
 
 type StartedSession = {
@@ -17,6 +17,7 @@ type StartedSession = {
   key: string;
   agentId: string;
   entry?: SessionCreateOutcome["entry"];
+  talkPlayback?: GatewaySpeechPlayback;
 };
 
 /** Capture display identity without retaining a draft or navigation callback. */
@@ -153,7 +154,7 @@ export class StartedSessionNavigation {
       face: "chat",
       sessionKey: started.key,
       agentId: started.agentId,
-      focusComposer: true,
+      focusComposer: !started.talkPlayback,
       navigationKey: started.key,
     }).options;
     await navigateWithRouteTransition({
@@ -178,10 +179,10 @@ export class StartedSessionNavigation {
         }
         context.chatSubmissions.acceptCreate({
           creation: { sessionKey: started.key, admitted: true },
-          displayName: resolveSessionDisplayName(started.key, {
-            displayName: normalizeOptionalString(started.entry?.displayName),
-            label: normalizeOptionalString(started.entry?.label),
-          }),
+          // An accepted key is not a title. Keep the placeholder until the named row arrives.
+          displayName:
+            normalizeOptionalString(started.entry?.label) ??
+            normalizeOptionalString(started.entry?.displayName),
           category: normalizeOptionalString(started.entry?.category),
           canDisplay: captureSessionDisplayOwner(context.gateway),
         });
@@ -193,6 +194,31 @@ export class StartedSessionNavigation {
     });
     if (this.current === current) {
       this.current = null;
+    }
+    // Committing Chat disposes the New Session draft. Only the committed
+    // destination and original Gateway connection can accept this gesture.
+    const route = context.router.getState();
+    const snapshot = context.gateway.snapshot;
+    if (
+      current.talkPlayback &&
+      !context.lifecycleAbortSignal?.aborted &&
+      snapshot.phase === "connected" &&
+      snapshot.client === current.client &&
+      snapshot.hello === current.hello &&
+      route.pendingMatches.length === 0 &&
+      route.matches[0]?.routeId === "chat"
+    ) {
+      const outlet = context.routeOutlet;
+      const page = outlet?.renderedElement?.("openclaw-chat-page");
+      outlet
+        ?.renderedElements?.("openclaw-chat-pane")
+        .find(
+          (pane) =>
+            pane.active &&
+            page?.contains(pane) &&
+            areUiSessionKeysEquivalent(pane.sessionKey, current.key),
+        )
+        ?.startRealtimeTalk(current.talkPlayback);
     }
   }
 }

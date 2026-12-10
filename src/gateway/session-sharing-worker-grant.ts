@@ -3,6 +3,7 @@ import {
   type SessionSourceTransactionGrant,
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
 import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import {
@@ -40,19 +41,30 @@ export async function prepareSessionSharingWorkerGrant(params: {
     profiles: PreparedSessionSharingProfiles,
   ) => void;
 }) {
-  const changed = (key = params.targets[0]?.sessionKey ?? "") =>
-    sessionMutationTargetChanged(params.request.method, key);
+  const reportChangedFacts = createAuthorizationFactReporter();
+  const changed = (key = params.targets[0]?.sessionKey ?? "", field = "workerGrantTarget") => {
+    reportChangedFacts("worker-grant", {
+      publicationState: "committed",
+      before: { [field]: true },
+      after: { [field]: false },
+    });
+    return sessionMutationTargetChanged(params.request.method, key);
+  };
   if (params.transactionSource && (!params.transactionFacts || params.targets.length !== 1)) {
     throw changed();
   }
-  const assertRouting = captureSessionMutationRouting(params.sourceConfig, changed, params.targets);
+  const assertRouting = captureSessionMutationRouting(
+    params.sourceConfig,
+    () => sessionMutationTargetChanged(params.request.method, params.targets[0]?.sessionKey ?? ""),
+    params.targets,
+  );
   let active = true;
   const targets = params.targets.map((target) => ({
     ...target,
     resolved: target.resolved && { ...target.resolved },
     memoryFacts: captureSessionSharingMemoryFacts(target, () => {
       if (!active) {
-        throw sessionMutationTargetChanged(params.request.method, target.sessionKey);
+        throw changed(target.sessionKey, "active");
       }
       assertRouting(params.request.context.getRuntimeConfig());
     }),
@@ -73,7 +85,7 @@ export async function prepareSessionSharingWorkerGrant(params: {
       if (expected.memoryFacts) {
         const target = expected.resolved;
         if (!target) {
-          throw changed(expected.sessionKey);
+          throw changed(expected.sessionKey, "memoryTarget");
         }
         const source = await prepareSessionSharingSource(
           target,
@@ -101,7 +113,7 @@ export async function prepareSessionSharingWorkerGrant(params: {
       }
       const durableRoute = expected.resolved ?? expected.absentTarget;
       if (!durableRoute) {
-        throw changed(expected.sessionKey);
+        throw changed(expected.sessionKey, "durableRoute");
       }
       const prepared = findPreparedSharingTarget(params.request, expected);
       const retained = prepared
@@ -111,6 +123,7 @@ export async function prepareSessionSharingWorkerGrant(params: {
             sessionKey: expected.sessionKey,
             agentId: durableRoute.agentId,
             allowMissing: true,
+            sessionAccessOnly: params.request.method === "sessions.dispatch",
           });
       if (retained) {
         releases.push(retained);
@@ -127,6 +140,7 @@ export async function prepareSessionSharingWorkerGrant(params: {
           storageTarget: retained!.storageTarget,
           members: [],
           isMember: (id) => facts.membership.has(id),
+          memberAccess: (id) => facts.memberAccess?.[id],
           assertCurrent: () => {
             retained!.readCurrent(params.request.context.getRuntimeConfig());
           },
@@ -143,7 +157,7 @@ export async function prepareSessionSharingWorkerGrant(params: {
             (provided.agentId !== durableRoute.agentId ||
               provided.sessionKey !== durableRoute.canonicalKey))
         ) {
-          throw changed(expected.sessionKey);
+          throw changed(expected.sessionKey, "transactionSource");
         }
         if (
           capturedSource &&
@@ -151,7 +165,20 @@ export async function prepareSessionSharingWorkerGrant(params: {
             source.databaseIdentity !== capturedSource.databaseIdentity ||
             source.databaseBirthtime !== capturedSource.databaseBirthtime)
         ) {
-          throw changed(expected.sessionKey);
+          reportChangedFacts("worker-grant-source", {
+            publicationState: "committed",
+            before: {
+              agentId: capturedSource.agentId,
+              databaseIdentity: capturedSource.databaseIdentity,
+              databaseBirthtime: capturedSource.databaseBirthtime,
+            },
+            after: {
+              agentId: source.agentId,
+              databaseIdentity: source.databaseIdentity,
+              databaseBirthtime: source.databaseBirthtime,
+            },
+          });
+          throw changed(expected.sessionKey, "databaseIdentity");
         }
         transaction = {
           source,
@@ -173,6 +200,8 @@ export async function prepareSessionSharingWorkerGrant(params: {
                 client: params.request.client,
                 profiles,
                 isMember: (_target, id) => facts.members.some((member) => member.identityId === id),
+                memberAccess: (_target, id) =>
+                  facts.members.find((member) => member.identityId === id)?.access,
               });
               const error = authorizeGatewaySessionCreation(
                 {
@@ -209,14 +238,19 @@ export async function prepareSessionSharingWorkerGrant(params: {
       (await prepareSessionSharingProfiles(params.request.client));
     const assertLifetimeCurrent = () => {
       if (!active) {
-        throw changed();
+        throw changed(undefined, "active");
       }
       assertRouting(params.request.context.getRuntimeConfig());
       if (
         params.transactionFacts &&
         params.request.context.getRuntimeConfig().talk?.agentId !== talkAgentId
       ) {
-        throw changed();
+        reportChangedFacts("worker-grant", {
+          publicationState: "committed",
+          before: { talkAgentId },
+          after: { talkAgentId: params.request.context.getRuntimeConfig().talk?.agentId },
+        });
+        throw changed(undefined, "talkAgentId");
       }
       profiles.readCurrent();
       for (const assertSource of sourceChecks) {

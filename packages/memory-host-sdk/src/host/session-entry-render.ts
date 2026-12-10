@@ -1,5 +1,6 @@
 import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { EXEC_TIMEOUT_RETRY_GUIDANCE } from "../../../../src/agents/bash-tools.exec-output.js";
 import { stripInternalRuntimeContext } from "../../../../src/agents/internal-runtime-context.js";
@@ -18,6 +19,7 @@ import {
   isCronRunSessionKey,
   isDreamingNarrativeSessionStoreKey,
 } from "../../../../src/sessions/session-key-utils.js";
+import { readAudioTranscriptPayload } from "../../../../src/shared/audio-transcript.js";
 import { prepareAssistantTranscriptText } from "../../../../src/shared/chat-message-content.js";
 import {
   collectRawSessionText,
@@ -62,6 +64,7 @@ type SessionEntrySource = SessionFileState &
 
 /** A rendered page; worker pages also carry the observed messages for host observers. */
 export type SessionEntryRenderedPage = SessionEntryPage & {
+  entryIds: Array<string | null>;
   messages?: { message: unknown; observedAt: number }[];
 };
 
@@ -181,7 +184,53 @@ function sanitizeSessionText(text: string, role: "user" | "assistant"): string |
   if (isExecCompletionEvent(withoutSystemEnvelope)) {
     return null;
   }
-  return normalized;
+  return strippedInternal;
+}
+
+function projectVoiceNoteLines(
+  text: string,
+  receiptLines: string[],
+  keepReceiptBoundaries: boolean,
+): string[] {
+  const source = normalizeSessionText(text);
+  // For ingestion, keep each decoded character on its original receipt line. A checkpoint
+  // can stop halfway through one long message, before either the label or an escape ends.
+  const aligned = keepReceiptBoundaries && receiptLines.length > 1 ? source.split("") : undefined;
+  let cursor = 0;
+  const speech = text.split("\n").map((line) => {
+    const normalizedLine = normalizeSessionText(line);
+    const start = source.indexOf(normalizedLine, cursor);
+    cursor = start + normalizedLine.length;
+    const payload = readAudioTranscriptPayload(normalizedLine);
+    const decoded = payload === undefined ? undefined : safeParseJson(payload);
+    if (payload === undefined || typeof decoded !== "string") {
+      return normalizedLine;
+    }
+    if (aligned) {
+      const quote = cursor - payload.length;
+      aligned.fill("", start, quote + 1);
+      aligned[cursor - 1] = "";
+      let removed = 0;
+      for (const escape of payload.matchAll(/\\(?:u[\da-fA-F]{4}|.)/g)) {
+        const at = quote + escape.index;
+        aligned.fill("", at, at + escape[0].length);
+        aligned[at] = decoded.charAt(escape.index - 1 - removed);
+        removed += escape[0].length - 1;
+      }
+    }
+    return decoded;
+  });
+  if (aligned) {
+    cursor = 0;
+    return receiptLines.map((line) => {
+      const segment = line.slice("User: ".length);
+      const start = source.indexOf(segment, cursor);
+      cursor = start + segment.length;
+      const spoken = normalizeSessionText(aligned.slice(start, cursor).join(""));
+      return spoken ? "User: " + spoken : "";
+    });
+  }
+  return renderSessionExportLines("User", normalizeSessionText(speech.join(" ")));
 }
 
 function resolveSessionEntryParseYieldLines(opts: BuildSessionEntryOptions): number {
@@ -298,6 +347,7 @@ export async function renderSessionEntry(
       startLine: nextLine,
       lines: [],
       lineMap: [],
+      entryIds: [],
       messageTimestampsMs: [],
       lineProvenance: [],
     });
@@ -384,7 +434,9 @@ export async function renderSessionEntry(
       nextLine = 0;
       if (page) {
         page.lines.length = 0;
+        delete page.corpusLines;
         page.lineMap.length = 0;
+        page.entryIds.length = 0;
         page.messageTimestampsMs.length = 0;
         page.lineProvenance.length = 0;
         page.startLine = 0;
@@ -451,7 +503,13 @@ export async function renderSessionEntry(
       continue;
     }
     const label = message.role === "user" ? "User" : "Assistant";
-    const renderedLines = renderSessionExportLines(label, text);
+    const receiptLines = renderSessionExportLines(label, normalizeSessionText(text));
+    const memoryLines =
+      message.role === "user" && text.includes("[Audio")
+        ? projectVoiceNoteLines(text, receiptLines, Boolean(opts.forIngestion))
+        : receiptLines;
+    // Ingestion checkpoints and both released receipt formats use the original wrapped lines.
+    const renderedLines = opts.forIngestion ? receiptLines : memoryLines;
     const facts = {
       sourceLine: jsonlIdx + 1,
       timestampMs,
@@ -465,10 +523,16 @@ export async function renderSessionEntry(
     if (renderedLines.length > 0) {
       originClasses.add(facts.provenance.originClass);
     }
-    for (const line of renderedLines) {
+    for (const [index, line] of renderedLines.entries()) {
       const current = openPage();
+      if (opts.forIngestion && memoryLines !== receiptLines) {
+        const projected = memoryLines[index] ?? "";
+        (current.corpusLines ??= {})[current.lines.length] = projected;
+        pageChars += projected.length;
+      }
       current.lines.push(line);
       current.lineMap.push(facts.sourceLine);
+      current.entryIds.push(typeof candidate.id === "string" && candidate.id ? candidate.id : null);
       current.messageTimestampsMs.push(timestampMs);
       current.lineProvenance.push(facts.provenance);
       nextLine++;

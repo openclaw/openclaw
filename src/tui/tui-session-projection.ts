@@ -9,6 +9,11 @@ import {
   type SessionProjectionState,
 } from "../../packages/gateway-client/src/session-projection.js";
 import { agentSessionKeysMatchByRequestKey } from "../routing/session-key.js";
+import {
+  readPrivateCommandDisplay,
+  removePrivateCommandDisplay,
+  retainPrivateCommandEntries,
+} from "../shared/private-command-display.js";
 import { extractTextFromMessage, isTuiAssistantAttachmentBlock } from "./tui-formatters.js";
 import type {
   ChatEvent,
@@ -95,9 +100,60 @@ export function reduceTuiSessionProjection(
   state: TuiStateAccess,
   event: SessionProjectionEvent,
 ): SessionProjectionState {
-  const projection = reduceSessionProjection(getTuiSessionProjection(state), event);
+  const previous = getTuiSessionProjection(state);
+  let projection = reduceSessionProjection(previous, event);
+  if (event.type !== "sessionReset" && projection.entries !== previous.entries) {
+    const entries = retainPrivateCommandEntries(previous.entries, projection.entries);
+    if (entries !== projection.entries) {
+      projection = { ...projection, entries, messages: entries.map((entry) => entry.message) };
+    }
+  }
   state.sessionProjection = projection;
   return projection;
+}
+
+/** Retire only presentations delivered to the socket that just disconnected. */
+export function retireTuiPrivateCommandDisplay(state: TuiStateAccess): Map<string, string> {
+  const projection = getTuiSessionProjection(state);
+  const displays = new Map<string, string>();
+  const retire = (message: unknown, runId?: string | null) => {
+    const display = readPrivateCommandDisplay(message);
+    if (display && runId) {
+      displays.set(runId, display.text);
+    }
+    return removePrivateCommandDisplay(message);
+  };
+  const entries = projection.entries.map((entry) => ({
+    ...entry,
+    message: retire(entry.message, entry.identity?.runId ?? entry.identity?.id),
+  }));
+  const runs = Object.fromEntries(
+    Object.entries(projection.runs).map(([runId, run]) => {
+      const terminal = run.inferredSnapshotTerminal;
+      return [
+        runId,
+        {
+          ...run,
+          message: retire(run.message, runId),
+          ...(terminal
+            ? {
+                inferredSnapshotTerminal: {
+                  ...terminal,
+                  entry: { ...terminal.entry, message: retire(terminal.entry.message, runId) },
+                },
+              }
+            : {}),
+        },
+      ];
+    }),
+  );
+  state.sessionProjection = {
+    ...projection,
+    entries,
+    messages: entries.map((entry) => entry.message),
+    runs,
+  };
+  return displays;
 }
 
 /** Promote a durable assistant row into the matching live run projection. */

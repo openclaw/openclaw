@@ -524,6 +524,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         authMethod: "token",
         sharedAuthOk: false,
         pendingSharedAuthFailure: false,
+        sharedSecretMatchesDeviceToken: false,
         ...(bootstrapToken ? { bootstrapTokenCandidate: bootstrapToken } : {}),
         ...(deviceToken
           ? {
@@ -1086,4 +1087,3 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

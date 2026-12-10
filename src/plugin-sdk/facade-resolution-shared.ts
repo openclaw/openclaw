@@ -44,32 +44,7 @@ export function resolveRuntimeFacadeModuleLocation(
   if (!records) {
     return undefined;
   }
-  let owner: PluginRecord | undefined;
-  for (const tier of RUNTIME_FACADE_MATCH_TIERS) {
-    for (const record of records) {
-      if (record.status !== "loaded" || !record.rootDir) {
-        continue;
-      }
-      const matches =
-        tier === "id"
-          ? record.id === params.dirName
-          : tier === "folder"
-            ? path.basename(record.rootDir) === params.dirName
-            : record.channelIds.includes(params.dirName);
-      if (!matches) {
-        continue;
-      }
-      if (owner) {
-        throw new Error(
-          `Plugin public surface ${params.dirName} has ambiguous runtime ownership; use its plugin id.`,
-        );
-      }
-      owner = record;
-    }
-    if (owner) {
-      break;
-    }
-  }
+  const owner = resolveRuntimeFacadeOwner(records, params.dirName);
   if (!owner) {
     return undefined;
   }
@@ -79,6 +54,40 @@ export function resolveRuntimeFacadeModuleLocation(
     artifactBasename: params.artifactBasename,
   });
   return location ? { ...location, pluginId: owner.id, origin: owner.origin } : null;
+}
+
+/** Select the same loaded owner for a cached facade and a fresh module lookup. */
+export function resolveRuntimeFacadeOwner(
+  records: readonly PluginRecord[],
+  dirName: string,
+): PluginRecord | undefined {
+  let owner: PluginRecord | undefined;
+  for (const tier of RUNTIME_FACADE_MATCH_TIERS) {
+    for (const record of records) {
+      if (record.status !== "loaded" || !record.rootDir) {
+        continue;
+      }
+      const matches =
+        tier === "id"
+          ? record.id === dirName
+          : tier === "folder"
+            ? path.basename(record.rootDir) === dirName
+            : record.channelIds.includes(dirName);
+      if (!matches) {
+        continue;
+      }
+      if (owner) {
+        throw new Error(
+          `Plugin public surface ${dirName} has ambiguous runtime ownership; use its plugin id.`,
+        );
+      }
+      owner = record;
+    }
+    if (owner) {
+      break;
+    }
+  }
+  return owner;
 }
 
 type FacadeRegistryRecordLike = {

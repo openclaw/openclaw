@@ -191,6 +191,55 @@ describe("lintMemoryWikiVault", () => {
     }
   });
 
+  it("keeps percent-escaped links distinct from literal percent-escape filenames", async () => {
+    const { config, page, read } = await createLintVault({
+      config: { vault: { renderMode: "obsidian" } },
+    });
+    let seed = 0x6a7941b9;
+    const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+    const topics = ["café", "旅程", "budget", "design"];
+    const kinds = ["notes", "résumé", "agenda", "review"];
+    const names = Array.from({ length: 8 }, (_, index) => {
+      const plain = `${index}-${topics[next() >>> 30]} ${kinds[next() >>> 30]}.md`;
+      return { plain, literal: encodeURIComponent(plain) };
+    });
+    const readers = [
+      { name: "plain", title: "Plain names" },
+      { name: "literal", title: "Literal escape names" },
+    ] as const;
+    for (const { name, title } of readers) {
+      const links = [];
+      for (const [index, pair] of names.entries()) {
+        const filename = pair[name];
+        await page(`entities/${filename}`, {
+          pageType: "entity",
+          id: `entity.${name}-${index}`,
+          title: `${title} ${index}`,
+        });
+        links.push(`[Notes](../entities/${encodeURIComponent(filename)})`);
+      }
+      await page(
+        `sources/${name}.md`,
+        { pageType: "source", id: `source.${name}`, title },
+        `# ${title}\n\n${links.join("\n")}\n`,
+      );
+    }
+
+    const result = await lintMemoryWikiVault(config);
+    // Lint can miss a wrong resolution when both spellings exist. Check the exact backlink as well.
+    expect.soft(result.issues.filter((issue) => issue.code === "broken-wikilink")).toEqual([]);
+    for (const pair of names) {
+      for (const { name, title } of readers) {
+        const filename = pair[name];
+        const raw = await read(`entities/${filename}`);
+        const related = raw.split(WIKI_RELATED_START_MARKER)[1]?.split(WIKI_RELATED_END_MARKER)[0];
+        expect(related?.trim(), `[Notes](../entities/${encodeURIComponent(filename)})`).toBe(
+          `### Referenced By\n\n- [[sources/${name}|${title}]]`,
+        );
+      }
+    }
+  });
+
   it("detects duplicate ids, provenance gaps, contradictions, and open questions", async () => {
     const { config, page, write } = await createLintVault({
       config: { vault: { renderMode: "obsidian" } },

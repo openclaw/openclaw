@@ -18,7 +18,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { readAgentAssistantSource } from "../../../infra/agent-events.js";
 import { hasMeaningfulAutomationResult } from "../../../infra/agent-run-registry.automation.js";
 import { hasReplyPayloadContent } from "../../../interactive/payload.js";
-import type { AssistantMessage } from "../../../llm/types.js";
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
 import { readAssistantTextBlocksForPhase } from "../../../shared/chat-message-content.js";
 import { sanitizeAssistantVisibleText } from "../../../shared/text/assistant-visible-text.js";
@@ -64,7 +64,7 @@ import { buildFailureWarning } from "./tool-error-warning.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 function renderNativeAssistantReply(
-  assistant: AssistantMessage,
+  assistant: AssistantHistoryMessage,
   rawText: string,
   preparedText: string,
 ): string | undefined {
@@ -114,14 +114,15 @@ function renderNativeAssistantReply(
  */
 export function buildEmbeddedRunPayloads(params: {
   assistantTexts: string[];
+  cleanYield?: boolean;
   preparedTerminalReply?: PreparedAgentRunTerminalReply;
   answerSegments?: EmbeddedAgentSubscribeState["answerSegments"];
   keptAnswer?: EmbeddedAgentSubscribeState["keptAnswer"];
   assistantMessageIndex?: number;
   assistantTranscriptOwned?: boolean;
   assistantTranscriptIdempotencyKey?: string;
-  lastAssistant: AssistantMessage | undefined;
-  currentAssistant?: AssistantMessage | null;
+  lastAssistant: AssistantHistoryMessage | undefined;
+  currentAssistant?: AssistantHistoryMessage | null;
   agentTerminal?: EmbeddedRunAttemptResult["agentTerminal"];
   lastToolError?: ToolErrorSummary;
   config?: OpenClawConfig;
@@ -131,7 +132,7 @@ export function buildEmbeddedRunPayloads(params: {
   provider?: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model?: string;
-  /** Credential auth mode for billing copy (#80877). */
+  /** Credential auth mode for billing copy. */
   authMode?: string;
   verboseLevel?: VerboseLevel;
   reasoningLevel?: ReasoningLevel;
@@ -307,6 +308,11 @@ export function buildEmbeddedRunPayloads(params: {
                 providerFailure: {
                   reason: classifyAssistantFailoverReason(assistantForPayload, errorContext),
                   rawError: rawErrorMessage,
+                  ...(typeof assistantForPayload.retryAfterMs === "number" &&
+                  Number.isFinite(assistantForPayload.retryAfterMs) &&
+                  assistantForPayload.retryAfterMs > 0
+                    ? { rateLimitResetAt: Date.now() + assistantForPayload.retryAfterMs }
+                    : {}),
                   rateLimitRetriesExhausted,
                 },
               }
@@ -428,9 +434,16 @@ export function buildEmbeddedRunPayloads(params: {
         ) {
           continue;
         }
+        const waitingCommentary =
+          params.cleanYield &&
+          !assistantForPayload &&
+          !mediaUrls?.length &&
+          !mediaFailures?.length &&
+          !delivery.audioAsVoice;
         const replyPayload = withAssistantReplySource(
           {
             text: cleanedText,
+            ...(waitingCommentary ? { isCommentary: true } : {}),
             ...(mediaUrls?.[0] ? { mediaUrl: mediaUrls[0] } : {}),
             ...(mediaUrls?.length ? { mediaUrls } : {}),
             ...(delivery.audioAsVoice ? { audioAsVoice: true } : {}),

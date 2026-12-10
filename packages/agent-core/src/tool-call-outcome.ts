@@ -14,6 +14,7 @@ import { ToolArgumentValidationError } from "./errors.js";
 import {
   copyInternalToolResultState,
   getInternalToolResultContentSource,
+  type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
 import { appendToolRepeatNote, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
@@ -23,7 +24,7 @@ import type {
   AgentTool,
   AgentToolCall,
   AgentToolResult,
-  ToolResultContentSource,
+  ToolPreExecutionErrorKind,
 } from "./types.js";
 
 type ToolOutcomeContext = {
@@ -59,9 +60,9 @@ export type FinalizedToolCallOutcome = {
   result: AgentToolResult<unknown>;
   isError: boolean;
   executionStarted: boolean;
-  errorKind?: "argument-validation";
+  errorKind?: ToolPreExecutionErrorKind;
   hideFromChannelProgress?: boolean;
-  resultContentSource?: ToolResultContentSource;
+  resultContentSource?: ObservedToolResultContentSource;
 };
 
 function applyToolResultUpdate(
@@ -203,18 +204,23 @@ export type ImmediateToolCallOutcome = {
   kind: "immediate";
   result: AgentToolResult<unknown>;
   isError: boolean;
-  errorKind?: "argument-validation";
+  errorKind?: ToolPreExecutionErrorKind;
 };
 
-export function immediateToolCallError(message: string): ImmediateToolCallOutcome {
-  return { kind: "immediate", result: createErrorToolResult(message), isError: true };
+export function immediateToolCallError(
+  message: string,
+  errorKind?: ToolPreExecutionErrorKind,
+): ImmediateToolCallOutcome {
+  return {
+    kind: "immediate",
+    result: createErrorToolResult(message),
+    isError: true,
+    ...(errorKind ? { errorKind } : {}),
+  };
 }
 
 export function immediateToolArgumentValidationError(error: unknown): ImmediateToolCallOutcome {
-  return {
-    ...immediateToolCallError(coerceErrorMessage(error)),
-    errorKind: "argument-validation",
-  };
+  return immediateToolCallError(coerceErrorMessage(error), "argument-validation");
 }
 
 /** Classify only preparation rejections, not generic or execution failures. */

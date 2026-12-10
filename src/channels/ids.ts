@@ -10,7 +10,6 @@ const BUNDLED_CHAT_CHANNEL_ENTRIES = GENERATED_BUNDLED_CHANNEL_IDS.filter(
   .map((entry) => ({
     id: normalizeOptionalLowercaseString(entry.channelId) ?? entry.channelId,
     aliases: entry.aliases ?? [],
-    label: entry.label?.trim() || undefined,
     order: entry.order ?? Number.MAX_SAFE_INTEGER,
   }))
   .toSorted(
@@ -43,8 +42,9 @@ export function findChatChannelLabel(raw?: string | null): string | undefined {
   if (!normalized) {
     return undefined;
   }
-  const resolved = CHAT_CHANNEL_ALIASES[normalized] ?? normalized;
-  return BUNDLED_CHAT_CHANNEL_ENTRIES.find((entry) => entry.id === resolved)?.label;
+  return GENERATED_BUNDLED_CHANNEL_IDS.find(
+    (entry) => entry.channelId === normalized || entry.aliases?.includes(normalized),
+  )?.label;
 }
 
 function normalizeRuntimeBundledChatChannelId(normalized: string): ChatChannelId | null {

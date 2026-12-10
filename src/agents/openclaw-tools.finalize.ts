@@ -7,9 +7,10 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "./agent-tools.before-tool-call.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
-import { filterToolsByClientCaps } from "./openclaw-tools.client-caps.js";
+import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
 import { guardScheduledOwnerOnlyTools } from "./scheduled-owner-tool-guard.js";
+import { listsFixedToolSet } from "./tool-search-config.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createGatewayToolCallerWrapper } from "./tools/gateway-caller-context.js";
 
@@ -22,13 +23,16 @@ export function finalizeOpenClawTools(params: {
   gatewayCallerAccountId: string | undefined;
 }): AnyAgentTool[] {
   const { options, config, hookAgentId, gatewayCallerAccountId } = params;
+  const sessionKey = options?.runSessionKey ?? options?.agentSessionKey;
   const allTools = guardScheduledOwnerOnlyTools(
     finalizeAgentToolAvailability(
       applyGatewayToolPolicy(
-        filterToolsByClientCaps(
+        gateToolsByClientCaps(
           params.tools,
-          options?.listingClientCaps ?? options?.clientCaps,
           options?.clientCaps,
+          listsFixedToolSet(sessionKey)
+            ? undefined
+            : (options?.listingClientCaps ?? options?.clientCaps ?? []),
         ),
         config,
       ),

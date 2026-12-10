@@ -238,7 +238,45 @@ it("reports restore conflicts without overwriting existing files", async () => {
   expectFiles('{"type":"event","id":"new"}\n', store.transcriptPath);
 });
 
-it.each(["empty", "distinct", "missing", "invalid"] as const)(
+it.each([
+  { order: [0, 1, 2] },
+  { order: [0, 2, 1] },
+  { order: [1, 0, 2] },
+  { order: [1, 2, 0] },
+  { order: [2, 0, 1] },
+  { order: [2, 1, 0] },
+] as const)("restores the original index across manifest order $order", async ({ order }) => {
+  const store = createLegacyStore();
+  const original = fs.readFileSync(store.storePath);
+  const first = await createRestoreFixture(store);
+  const fixtures = [first];
+  for (const emptyIndex of ["{}\n", "{ }\n"]) {
+    writePrivateFile(store.storePath, emptyIndex);
+    fixtures.push(await createRestoreFixture(store));
+  }
+  // Rename only discovery entries after import; recorded archives and their identities stay intact.
+  const manifestPaths = order.map((index, rank) => {
+    const destination = path.join(path.dirname(first.manifestPath), `${rank}-restore-order.json`);
+    fs.renameSync(fixtures[index]!.manifestPath, destination);
+    return destination;
+  });
+
+  const restore = await restoreAll(store);
+  const restored = expectDefined(
+    restore.targets.find((target) => target.restore)?.restore,
+    "aggregate restore report",
+  );
+
+  expect(restored.manifestPaths).toEqual(manifestPaths);
+  expect(restored.conflicts).toEqual([]);
+  expect(restore.totals.issues).toBe(0);
+  expect(fs.readFileSync(store.storePath)).toEqual(original);
+  expectFiles("{}\n", fixtures[1]!.indexArchive);
+  expectFiles("{ }\n", fixtures[2]!.indexArchive);
+  expectMissing(first.indexArchive);
+});
+
+it.each(["distinct", "missing", "invalid"] as const)(
   "selects an original index safely across later migrations (%s)",
   async (state) => {
     const store = createLegacyStore();
@@ -253,12 +291,8 @@ it.each(["empty", "distinct", "missing", "invalid"] as const)(
       state === "distinct"
         ? `${JSON.stringify({ "agent:main:later": { sessionId: "session-2", updatedAt: 4000 } })}\n`
         : "{}\n";
-    const laterArchives: string[] = [];
-    // Archive names have collision handling; selection must not depend on elapsed milliseconds.
-    for (let run = 0; run < (state === "empty" ? 2 : 1); run++) {
-      writePrivateFile(store.storePath, laterIndex);
-      laterArchives.push((await createRestoreFixture(store)).indexArchive);
-    }
+    writePrivateFile(store.storePath, laterIndex);
+    const laterArchives = [(await createRestoreFixture(store)).indexArchive];
     const restore = await restoreAll(store);
     const restored = expectDefined(
       restore.targets.find((target) => target.restore)?.restore,
@@ -266,12 +300,6 @@ it.each(["empty", "distinct", "missing", "invalid"] as const)(
     );
     for (const archive of laterArchives) {
       expectFiles(laterIndex, archive);
-    }
-    if (state === "empty") {
-      expectFiles(original, store.storePath);
-      expect(restored.conflicts).toEqual([]);
-      expect(restore.totals.issues).toBe(0);
-      return;
     }
     expectMissing(store.storePath);
     const conflicts = restored.conflicts.filter((conflict) =>

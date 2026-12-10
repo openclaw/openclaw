@@ -1,4 +1,7 @@
-import type { SessionCatalog } from "../../../packages/gateway-protocol/src/index.ts";
+import type {
+  SessionCatalog,
+  SessionCatalogProfileRelation,
+} from "../../../packages/gateway-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { isSessionRouteId } from "../app-route-paths.ts";
@@ -8,7 +11,10 @@ import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { projectPresencePayload } from "../lib/presence-users.ts";
 import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.ts";
-import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
@@ -16,6 +22,7 @@ import {
   applySidebarChildSessionSnapshot,
   finishSidebarChildSessionLoad,
   type SidebarChildSessionQuery,
+  type SidebarChildSessionScope,
   retireStaleChildSessionRows,
   retrySidebarChildSessions,
   scheduleSidebarChildSessions,
@@ -27,6 +34,7 @@ import {
 import type { SidebarSessionMutationScope } from "./app-sidebar-session-types.ts";
 import { createPanelRefreshStatus, type PanelRefreshStatus } from "./panel-refresh-status-state.ts";
 import {
+  selectSessionCatalogProfileRelation,
   applySessionCatalogContinuation,
   archiveSessionCatalog as archiveSessionCatalogData,
   importSessionCatalog as importSessionCatalogData,
@@ -92,6 +100,14 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private presentationScope: readonly unknown[];
   readonly sessionCatalogLive = new SessionCatalogLiveState();
   sessionScopeGeneration = 0;
+  private catalogRelationKey: string | undefined;
+  get sessionCatalogProfileRelation(): SessionCatalogProfileRelation | undefined {
+    return selectSessionCatalogProfileRelation(
+      this.sessionCatalogs,
+      this.inputs.sidebarSessionOwnerFilter(),
+      this.context.gateway.snapshot.selfUser?.id,
+    );
+  }
   sessionCatalogAgentId: string | null = null;
   sessionCatalogRevision = 0;
   readonly sessionCatalogPageDepths = new Map<string, number>();
@@ -102,7 +118,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private observedCanonicalListError: string | null | undefined;
   private filteredSessionScope: string | null = null;
   private unsubscribeFilteredSessions: (() => void) | null = null;
-  childSessionScope = {};
+  childSessionScope: SidebarChildSessionScope = { pendingParents: new Set() };
   private childSessionCanonicalListRevision: number | null = null;
   private readonly childSessionQueries = new Map<string, SidebarChildSessionQuery>();
   private gatewaySource: ApplicationContext["gateway"] | null = null;
@@ -368,7 +384,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const nextCatalogAgentId =
       resolveSessionCatalogAgentId(this) ??
       (context.gateway.snapshot.phase !== "connected" ? this.sessionCatalogAgentId : null);
+    const relationKey = JSON.stringify(this.sessionCatalogProfileRelation);
+    const relationChanged = relationKey !== this.catalogRelationKey;
     if (
+      !relationChanged &&
       nextAgentId === this.sessionScopeAgentId &&
       nextCatalogAgentId === this.sessionCatalogAgentId
     ) {
@@ -389,15 +408,21 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       normalizeAgentId(this.sessionsAgentId) === nextAgentId &&
       this.sessionsResult === context.sessions.presentation.result;
 
+    this.catalogRelationKey = relationKey;
     this.sessionScopeAgentId = nextAgentId;
     this.sessionCatalogAgentId = nextCatalogAgentId;
     retireSessionCatalogData(this);
     this.sessionCatalogRevision += 1;
     this.sessionCatalogRefreshStatus = createPanelRefreshStatus();
 
-    if (agentChanged || catalogAgentChanged) {
+    if (agentChanged || catalogAgentChanged || relationChanged) {
       // Catalog cursors and rows belong to the selected agent, not just its host.
-      this.sessionCatalogs = [];
+      this.sessionCatalogs =
+        relationChanged && !agentChanged && !catalogAgentChanged
+          ? this.sessionCatalogs.map((catalog) =>
+              catalog.capabilities.profileRelation ? { ...catalog, hosts: [] } : catalog,
+            )
+          : [];
       this.sessionCatalogPageDepths.clear();
     }
     if (agentChanged && !ownsCurrentCanonicalList) {
@@ -437,7 +462,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       query.observation?.dispose();
     }
     this.childSessionQueries.clear();
-    this.childSessionScope = {};
+    this.childSessionScope.cancelQueued?.();
+    this.childSessionScope = { pendingParents: new Set() };
     this.loadedChildSessionKeys = new Set();
     this.loadingChildSessionKeys = new Set();
     this.childSessionErrorsByParent = new Map();
@@ -612,6 +638,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     return refreshSidebarSessionList(this, { affectedAgentId });
   }
 
+  /** Gateway time crossed a saved pin's wake outside the sidebar window. */
+  wakeSidebarSessions = (): void =>
+    this.inputs.sidebarAgentsMode === "roster"
+      ? rosterActivityStore(this.context).wake()
+      : this.context.sessions.wakeList(this.sessionListQuery(this.inputs.expandedAgentId()));
+
   scheduleSidebarSessions(): Promise<void> {
     this.bindFilteredSessions();
     return scheduleFilteredSidebarSessions(this, () => this.unsubscribeFilteredSessions);
@@ -653,7 +685,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       await existing.hydration;
       return;
     }
-    const scope = { ...childSessionListQuery(parentKey), source: "sidebar" as const };
+    const scope = {
+      ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      source: "sidebar" as const,
+    };
     const query: SidebarChildSessionQuery = {};
     this.childSessionQueries.set(parentKey, query);
     const isCurrent = () =>
@@ -678,8 +713,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       query.observation.dispose();
       return;
     }
-    query.refresh = query.observation
-      .refresh()
+    query.refresh = sessions
+      .refreshList(scope)
       .catch(() => undefined)
       .finally(() => {
         query.refresh = undefined;

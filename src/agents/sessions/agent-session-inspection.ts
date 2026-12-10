@@ -3,7 +3,6 @@ import {
   getSupportedThinkingLevels,
   modelsAreEqual,
 } from "@openclaw/ai/internal/runtime";
-import { isCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { SessionMetadataCommit } from "../../config/sessions/transcript-write-context-store.js";
 import {
@@ -11,7 +10,7 @@ import {
   withSessionMetadataPublication,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
-import type { Model, AssistantMessage } from "../../llm/types.js";
+import type { Model, AssistantHistoryMessage } from "../../llm/types.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
 import {
   type ThinkingLevel,
@@ -320,17 +319,7 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
     // If no such assistant exists, context token count is unknown until the next LLM response.
     const branchEntries = this.sessionManager[sessionManagerReadTranscriptBranch]();
     const latestCompaction = getLatestCompactionEntry(branchEntries);
-    const providerCheckpointIndex = branchEntries.findLastIndex(
-      (entry) =>
-        entry.type === "message" &&
-        entry.message.role === "assistant" &&
-        isCompactionReplayCheckpoint(entry.message.providerReplay),
-    );
-    const clientCompactionIndex = latestCompaction
-      ? branchEntries.lastIndexOf(latestCompaction)
-      : -1;
-    const compactionIndex = Math.max(clientCompactionIndex, providerCheckpointIndex);
-    const providerCheckpoint = providerCheckpointIndex > clientCompactionIndex;
+    const compactionIndex = latestCompaction ? branchEntries.lastIndexOf(latestCompaction) : -1;
     let usageSource: "unknown" | "content" | "provider" = "unknown";
 
     if (compactionIndex >= 0) {
@@ -340,11 +329,6 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
         if (entry.type === "message" && entry.message.role === "assistant") {
           const assistant = entry.message;
           if (assistant.stopReason !== "aborted" && assistant.stopReason !== "error") {
-            // Inspection has no prepared auth identity to select replay content.
-            // Stay unknown until a later provider measurement owns that window.
-            if (providerCheckpoint && assistant.usage.contextUsage?.state !== "available") {
-              continue;
-            }
             if (assistant.usage.contextUsage?.state === "unavailable") {
               usageSource = "content";
               continue;
@@ -358,7 +342,7 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
         }
       }
 
-      if (usageSource !== "provider" && (providerCheckpoint || usageSource !== "content")) {
+      if (usageSource === "unknown") {
         return { tokens: null, contextWindow, percent: null };
       }
     }
@@ -378,7 +362,7 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
 
   getLastAssistantText(): string | undefined {
     const message = this.messages.findLast(
-      (entry): entry is AssistantMessage =>
+      (entry): entry is AssistantHistoryMessage =>
         entry.role === "assistant" &&
         (entry.stopReason !== "aborted" || hasPersistedAssistantContent(entry.content)),
     );

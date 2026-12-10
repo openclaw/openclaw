@@ -16,7 +16,7 @@ import { createGatewayMethodsVitestConfig } from "./vitest/vitest.gateway-method
 import { createGatewayServerIsolatedVitestConfig } from "./vitest/vitest.gateway-server-isolated.config.ts";
 import { gatewayDatabaseWorkerTestFiles } from "./vitest/vitest.gateway-server-paths.mjs";
 import { createGatewayServerVitestConfig } from "./vitest/vitest.gateway-server.config.ts";
-import { createGatewayVitestConfig } from "./vitest/vitest.gateway.config.ts";
+import { createGatewayProjectShardVitestConfig } from "./vitest/vitest.gateway.config.ts";
 import { createInfraVitestConfig } from "./vitest/vitest.infra.config.ts";
 import { filterUnitConfigTestFiles } from "./vitest/vitest.unit-paths.mjs";
 
@@ -145,9 +145,10 @@ it.each(["src/gateway/config-reload.telegram-policy.test.ts", "src/gateway"])(
     );
     expect(selected["gateway-core"]).toContain("src/gateway/config-reload.telegram-policy.test.ts");
     const workerFiles: string[] = [];
+    const isolatedFiles: string[] = [];
     if (plans[0]?.databaseWorkerWatchTests) {
       const config = createDatabaseWorkerWatchVitestConfig(
-        createGatewayVitestConfig(env),
+        createGatewayProjectShardVitestConfig(env),
         plans[0].databaseWorkerWatchTests,
         env,
       );
@@ -158,9 +159,19 @@ it.each(["src/gateway/config-reload.telegram-policy.test.ts", "src/gateway"])(
       assert(worker);
       expect(worker.pool).toBe(diagnosticForksPool.name);
       workerFiles.push(...discover({ root: worker.root, test: worker }));
+      const isolated = resolved.test.resolvedProjects.find(
+        ({ projectConfig }) => projectConfig.name === "gateway-unit-fast-isolated",
+      )?.projectConfig;
+      assert(isolated);
+      expect(isolated.isolate).toBe(true);
+      expect(isolated.setupFiles.map((file) => path.relative(process.cwd(), file))).toEqual([
+        "test/setup.env.ts",
+      ]);
+      isolatedFiles.push(...discover({ root: isolated.root, test: isolated }));
+      expect(isolatedFiles).toEqual(["src/gateway/client-callsites.guard.test.ts"]);
     }
     expect(workerFiles.toSorted()).toEqual(select(databaseWorkerCoreTestFiles, filters).toSorted());
-    const files = [...Object.values(selected).flat(), ...workerFiles];
+    const files = [...Object.values(selected).flat(), ...workerFiles, ...isolatedFiles];
     expect(new Set(files).size).toBe(files.length);
     if (isFile) {
       expect(files.toSorted()).toEqual(filters.toSorted());

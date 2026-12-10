@@ -514,6 +514,9 @@ type WorkerManagedExecFixture<Gateway extends WorkerManagedExecGateway> = {
     backgroundYieldMs?: number;
   }) => Promise<{ gateway: Gateway; launch: WorkerLaunchDescriptor; workspaceDir: string }>;
   managedCommand: () => {
+    observe: ReturnType<
+      typeof import("./worker-managed-command.test-support.js").createManagedWorkerCommandForTest
+    >["observe"];
     send(this: void, launch: WorkerLaunchDescriptor): string;
     cancel(this: void, turnId: string): void;
     waitResults(this: void, count: number): Promise<void>;
@@ -657,6 +660,83 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
       expect(workerSessions()).toHaveLength(0);
     },
   );
+  it("stops only a completed turn's retained requester processes in one worker", async ({
+    signal,
+  }) => {
+    const { gateway, launch, workspaceDir } = await setup({
+      inferencePlans: [
+        "background-tool",
+        "text",
+        "background-tool",
+        "text",
+        "background-tool",
+        "text",
+      ],
+      backgroundCommand: `${JSON.stringify(process.execPath)} requester-effect.cjs`,
+    });
+    await writeFile(
+      path.join(workspaceDir, "requester-effect.cjs"),
+      `const fs=require('node:fs');const label=fs.readFileSync('current-requester','utf8');fs.writeFileSync(label+'.started','1');const timer=setInterval(()=>{if(fs.existsSync('release-requesters')){clearInterval(timer);fs.writeFileSync(label+'.effect','1')}},10);`,
+    );
+    const managed = managedCommand();
+    try {
+      const runs = new Map<string, string>();
+      for (const [index, label] of ["selected", "retained", "unrelated"].entries()) {
+        await writeFile(path.join(workspaceDir, "current-requester"), label);
+        const turn = index === 0 ? structuredClone(launch) : nextTurn(launch, gateway, index + 1);
+        turn.assignment.requester = {
+          profileId: label === "unrelated" ? label : "selected",
+          sessionWrite: { scopes: ["operator.write"], admittedSend: true },
+        };
+        runs.set(label, turn.assignment.runId);
+        managed.send(turn);
+        await managed.waitResults(index + 1);
+        await waitForFast(async () =>
+          expect(await readFile(path.join(workspaceDir, label + ".started"), "utf8")).toBe("1"),
+        );
+      }
+      const sources = await managed.observe(launch, {
+        action: "list-requesters",
+        requester: { profileId: "selected" },
+      });
+      expect(sources).toMatchObject({
+        result: {
+          requesters: expect.arrayContaining([
+            {
+              runId: runs.get("selected"),
+              requester: expect.objectContaining({ profileId: "selected" }),
+            },
+            {
+              runId: runs.get("retained"),
+              requester: expect.objectContaining({ profileId: "selected" }),
+            },
+          ]),
+        },
+      });
+      const stopped = await withinTest(
+        managed.observe(launch, {
+          action: "stop-requester",
+          requester: { profileId: "selected" },
+          runId: runs.get("selected"),
+        }),
+        signal,
+      );
+      expect(stopped).toMatchObject({ result: { requested: true } });
+      await writeFile(path.join(workspaceDir, "release-requesters"), "1");
+      await waitForFast(async () =>
+        expect(await readFile(path.join(workspaceDir, "unrelated.effect"), "utf8")).toBe("1"),
+      );
+      await waitForFast(async () =>
+        expect(await readFile(path.join(workspaceDir, "retained.effect"), "utf8")).toBe("1"),
+      );
+      await expect(stat(path.join(workspaceDir, "selected.effect"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      await writeFile(path.join(workspaceDir, "release-requesters"), "1");
+      await managed.close();
+    }
+  });
 }
 
 export function registerWorkerExecEnvironmentFinalizationTests({

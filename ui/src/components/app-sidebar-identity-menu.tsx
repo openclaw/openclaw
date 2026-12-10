@@ -20,7 +20,7 @@ import {
   selectSidebarHelpLink,
 } from "./sidebar-identity-menu-links.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { Kbd, KeyboardShortcut } from "./solid/kbd.tsx";
+import { KeyboardShortcut } from "./solid/kbd.tsx";
 import { MenuHeading } from "./solid/menu-heading.tsx";
 import "./solid/viewer-facepile.tsx";
 import "./tooltip.ts";
@@ -82,7 +82,6 @@ export type SidebarIdentityMenuParams = {
   position: { x: number; bottom: number; width: number; placement?: "right-end" };
   anchor?: HTMLElement;
   nativeGatewaySnapshot: NativeGatewaysSnapshot | null;
-  canPairDevice: boolean;
   basePath: string;
   gatewayVersion: string | null;
   updateAvailable: boolean;
@@ -93,7 +92,6 @@ export type SidebarIdentityMenuParams = {
   triggerWidth: number;
   onClose: (restoreFocus?: boolean) => void;
   onNavigate: (routeId: NavigationRouteId, options?: ApplicationNavigationOptions) => void;
-  onPairMobile: () => void;
   onRetryConnect?: () => void;
   /** Optional feature-owned extension; the ordinary menu has no feature runtime. */
   extension?: {
@@ -134,7 +132,7 @@ function renderIdentityGateways(
   }
   const current = snapshot?.gateways.find((gateway) => gateway.id === snapshot.currentId);
   const gateways: MenuEntry[] = [
-    ...(snapshot?.gateways ?? []).map((gateway, index): MenuItem => {
+    ...(snapshot?.gateways ?? []).map((gateway): MenuItem => {
       const selected = gateway.id === snapshot?.currentId;
       const openWindow = (event: MouseEvent) => {
         if (capability.openWindow && (event.metaKey || event.ctrlKey)) {
@@ -157,9 +155,6 @@ function renderIdentityGateways(
           <span class="sidebar-gateway-details">
             {gateway.isPrimary ? (
               <span class="sidebar-gateway-primary">{t("nav.gateway.primaryTag")}</span>
-            ) : undefined}
-            {capability.openWindow && !selected && index < 9 ? (
-              <Kbd class="session-menu__shortcut" ariaHidden keys={["⌘", String(index + 1)]} />
             ) : undefined}
             {selected ? (
               <span class="sidebar-gateway-check" aria-hidden="true">
@@ -343,11 +338,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
       },
       ...(params.extension?.entries ?? []),
       ...(gateways ? [gatewayTitle, gateways, gatewaySeparator] : []),
-      renderSidebarMenuAction("command:pair-mobile", t("devices.pairing.button"), "smartphone", {
-        className: "sidebar-pair-mobile",
-        disabled: !params.canPairDevice,
-        title: params.canPairDevice ? undefined : t("devices.pairing.adminRequired"),
-      }),
       ...(!document.documentElement.classList.contains("openclaw-native-macos")
         ? [renderSidebarMenuAction("command:apps", t("agentChip.getApps"), "layoutGrid")]
         : []),
@@ -497,9 +487,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
             break;
           case `${COMMAND_VALUE_PREFIX}usage`:
             params.onNavigate("usage");
-            break;
-          case `${COMMAND_VALUE_PREFIX}pair-mobile`:
-            params.onPairMobile();
             break;
           case `${COMMAND_VALUE_PREFIX}apps`:
             params.onNavigate("apps");

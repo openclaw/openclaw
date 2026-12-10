@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ConfigUiHints } from "../shared/config-ui-hints-types.js";
 import { REDACTED_SENTINEL, redactConfigObject, restoreRedactedValues } from "./redact-snapshot.js";
 
-// #183562: a plugin's secret path has no schema hint when the plugin does not
+// A plugin's secret path has no schema hint when the plugin does not
 // declare it (or is not loaded while hints are built). Heuristic redaction then
 // masked source and provider as well as the id, and the restore side treated
 // the masked identity as a backend change and refused every Control UI save.

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -157,4 +158,70 @@ it("reuses audience signatures across senders while encrypting each message inde
     await prepareWebPushNotificationSender(stateDir)
   )({ subscriptions: [subscription], payload });
   expect(sign).toHaveBeenCalledTimes(5);
+});
+
+async function prepareRealSender() {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "push-web-endpoint-"));
+  cleanup.push(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const identity = webPush.generateVAPIDKeys();
+  vi.stubEnv("OPENCLAW_VAPID_PUBLIC_KEY", identity.publicKey);
+  vi.stubEnv("OPENCLAW_VAPID_PRIVATE_KEY", identity.privateKey);
+  vi.stubEnv("OPENCLAW_VAPID_SUBJECT", "mailto:synthetic@example.com");
+  const receiver = crypto.createECDH("prime256v1");
+  receiver.generateKeys();
+  const send = await prepareWebPushNotificationSender(stateDir);
+  return async (endpoint: string) => {
+    const [result] = await send({
+      subscriptions: [
+        {
+          subscriptionId: "synthetic",
+          endpoint,
+          keys: {
+            p256dh: receiver.getPublicKey().toString("base64url"),
+            auth: crypto.randomBytes(16).toString("base64url"),
+          },
+          createdAtMs: 0,
+          updatedAtMs: 0,
+        },
+      ],
+      payload: { title: "Synthetic" },
+      deliveryOptions: { timeout: 5_000 },
+    });
+    return result;
+  };
+}
+
+it.each([
+  ["https://127.0.0.1/push", "private/internal/special-use"],
+  // The legacy url.parse() in web-push ends this host at "{" and would dial 127.0.0.1.
+  ["https://127.0.0.1{.example.com/push", "Invalid push endpoint host"],
+])("refuses the stored endpoint %s before connecting", async (endpoint, reason) => {
+  const send = await prepareRealSender();
+  await expect(send(endpoint)).resolves.toMatchObject({
+    ok: false,
+    error: expect.stringContaining(reason),
+  });
+});
+
+it("names the push host when its DNS lookup fails", async () => {
+  vi.spyOn(dns, "lookup").mockRejectedValue(
+    Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }),
+  );
+  const send = await prepareRealSender();
+  await expect(send("https://push.missing.example/push")).resolves.toMatchObject({
+    ok: false,
+    error: "getaddrinfo ENOTFOUND push.missing.example",
+  });
+});
+
+it("refuses a push host whose DNS answer is private when the socket connects", async () => {
+  const lookup = vi
+    .spyOn(dns, "lookup")
+    .mockResolvedValue([{ address: "10.0.0.5", family: 4 }] as never);
+  const send = await prepareRealSender();
+  await expect(send("https://push.rebound.example/push")).resolves.toMatchObject({
+    ok: false,
+    error: "Blocked: resolves to private/internal/special-use IP address",
+  });
+  expect(lookup).toHaveBeenCalledWith("push.rebound.example", { all: true });
 });

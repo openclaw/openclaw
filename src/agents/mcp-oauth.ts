@@ -11,7 +11,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { buildMcpOAuthAuthorizationFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
 import {
-  mcpOAuthSignInHint,
+  McpOAuthDiagnosticError,
   requesterMcpOAuthStoreKeyPrefix,
   type McpOAuthIdentity,
 } from "./mcp-oauth-identity.js";
@@ -23,6 +23,7 @@ import {
 } from "./mcp-oauth-provider.js";
 import { createMcpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import {
+  isStoredMcpOAuthAccessTokenUsable,
   projectMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "./mcp-oauth-status.js";
@@ -51,7 +52,6 @@ type McpOAuthAuthorizationStartResult =
   | { status: "redirect"; authorizationUrl: string; redirectUrl: string; state: string };
 
 const LOCALHOST_REDIRECT_URL = "http://localhost:8989/oauth/callback";
-const TOKEN_EXPIRY_SKEW_MS = 30_000;
 const MCP_OAUTH_LEASE_MS = 60_000;
 const MCP_OAUTH_LEASE_WAIT_MS = 30_000;
 
@@ -92,23 +92,6 @@ type ResolveMcpOAuthAccessTokenParams = {
   interactiveAuthorizationRequired?: boolean;
   signal?: AbortSignal;
 };
-
-function isStoredMcpOAuthAccessTokenUsable(
-  store: McpOAuthStore,
-  params: ResolveMcpOAuthAccessTokenParams,
-): boolean {
-  const tokens = store.tokens;
-  if (!tokens?.access_token || params.rejectedAccessToken === tokens.access_token) {
-    return false;
-  }
-  const tokenIsFresh =
-    store.tokenExpiresAt !== undefined && store.tokenExpiresAt > Date.now() + TOKEN_EXPIRY_SKEW_MS;
-  return (
-    tokenIsFresh ||
-    (store.tokenExpiresAt === undefined &&
-      (params.acceptUnknownExpiry === true || !tokens.refresh_token))
-  );
-}
 
 /** Returns a current MCP-native OAuth token; refreshes run under one cross-process flow lease. */
 export function resolveMcpOAuthAccessToken(
@@ -173,13 +156,17 @@ export async function resolveMcpOAuthAccessToken(
         params.interactiveAuthorizationRequired === true &&
         challengeAppliesToCurrentState
       ) {
-        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, true);
+        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
       }
       if (store.pendingAuthorizationChallenge?.requiresAuthorization === true) {
-        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, true);
+        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
       }
       if (store.refreshClaim) {
-        throw new Error("MCP OAuth refresh outcome is uncertain; sign in again.");
+        throw mcpOAuthAuthorizationRequiredError(
+          params.identity,
+          context.admission,
+          "uncertainRefresh",
+        );
       }
       if (!tokens?.access_token) {
         if (params.allowMissingToken === true) {
@@ -192,9 +179,7 @@ export async function resolveMcpOAuthAccessToken(
         return tokens.access_token;
       }
       if (!tokens.refresh_token) {
-        throw new Error(
-          `MCP server "${params.identity.serverName}" has expired OAuth credentials. ${mcpOAuthSignInHint(params.identity)}`,
-        );
+        throw new McpOAuthDiagnosticError(params.identity, "has expired OAuth credentials.");
       }
 
       const { auth } = await import("@modelcontextprotocol/client");
@@ -232,9 +217,7 @@ export async function resolveMcpOAuthAccessToken(
       await lease.assertOwned();
       const refreshedTokens = await provider.tokens();
       if (result !== "AUTHORIZED" || !refreshedTokens?.access_token) {
-        throw new Error(
-          `MCP server "${params.identity.serverName}" could not refresh OAuth credentials. ${mcpOAuthSignInHint(params.identity)}`,
-        );
+        throw new McpOAuthDiagnosticError(params.identity, "could not refresh OAuth credentials.");
       }
       return refreshedTokens.access_token;
     },
@@ -423,14 +406,13 @@ export async function startMcpOAuthAuthorization(
       opts.login?.assertCurrent();
       await lease.assertOwned();
       opts.login?.assertCurrent();
+      const tokenUsable = isStoredMcpOAuthAccessTokenUsable(store, { acceptUnknownExpiry: true });
       // A fenced refresh claim blocks every token use, so only a new sign-in can clear it.
       if (
         opts.login &&
-        store.tokens?.access_token &&
         !store.refreshClaim &&
         store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
-        (store.tokenExpiresAt === undefined ||
-          store.tokenExpiresAt > Date.now() + TOKEN_EXPIRY_SKEW_MS)
+        tokenUsable
       ) {
         return { status: "authorized" };
       }
@@ -451,7 +433,11 @@ export async function startMcpOAuthAuthorization(
           ? new URL(pendingChallenge.resourceMetadataUrl)
           : undefined,
         scope: normalizeOptionalString(pendingChallenge?.scope),
-        suppressStoredTokens: pendingChallenge?.requiresAuthorization === true,
+        // The SDK may save an unstamped token with its issuer before redirecting. Do not
+        // let that metadata write restart an unusable, nonrenewable token's expiry.
+        suppressStoredTokens:
+          pendingChallenge?.requiresAuthorization === true ||
+          (store.tokens !== undefined && !store.tokens.refresh_token && !tokenUsable),
         login: opts.login,
       };
       let result: "authorized" | "redirect";

@@ -195,7 +195,7 @@ export function createDiscordGatewayPlugin(params: {
 
     private async registerClientInternal(client: DiscordGatewayClient) {
       // Publish the client reference before the metadata fetch can yield, so an external
-      // connect()->identify() cannot silently drop IDENTIFY (#52372).
+      // connect()->identify() cannot silently drop IDENTIFY.
       this.client = client;
 
       if (!this.gatewayInfo || this.gatewayInfoUsedFallback) {

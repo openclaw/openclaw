@@ -18,7 +18,7 @@ vi.mock("./auth-profile-success.js", () => ({
 const PSEUDO_TOOL_CALL_TEXT =
   'exec\n<invoke name="read">\n<parameter name="path">~/skills/example/SKILL.md</parameter>\n</invoke>';
 
-// #138929: thinking plus a textual invocation stopped without a structured call.
+// Thinking plus a textual invocation stopped without a structured call.
 function toolUseStopWithoutCall(
   assistant = buildEmbeddedRunnerAssistant({
     api: "anthropic-messages",

@@ -14,7 +14,7 @@ type DiscoveryOptions = {
   canOpen: () => boolean;
   getOwner: () => DiscoveryOwner;
   onClose: () => void;
-  onError: (error: unknown) => void;
+  onError: (error: unknown, phase: "loading" | "setup") => void;
 };
 
 export function createModelProviderDiscovery(options: DiscoveryOptions) {
@@ -87,8 +87,9 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
               fallback={(error) => {
                 onSettled(() => {
                   if (owner === target) {
+                    const phase = loading ? "loading" : "setup";
                     reset();
-                    options.onError(error());
+                    options.onError(error(), phase);
                   }
                 });
                 return undefined;
@@ -121,7 +122,6 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
               >
                 <ModelSetup
                   routeData={{ firstRun: false }}
-                  embedded
                   credentialChoices={getData().credentialChoices}
                   agentLabel={getData().agentLabel}
                   onClose={() => close(true)}

@@ -12,7 +12,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
+import {
+  loadSessionEntryReadOnly,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import * as sqliteQueries from "../infra/kysely-sync.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
@@ -83,6 +87,35 @@ installGitHubPublicationTestHarness({
   creatorEmail: "publication-guest@example.test",
   sandbox: "required",
   realWorktree: true,
+});
+
+it("recovers an unfinished publication under cap pressure and releases its settled session", async () => {
+  const f = await fixture("local");
+  await upsertSessionEntryCore({ agentId: "main", sessionKey: "agent:main:main" }, {});
+  const cfg = getRuntimeConfig();
+  setRuntimeConfigSnapshot({
+    ...cfg,
+    session: { ...cfg.session, maintenance: { mode: "warn", maxEntries: 1, maxDiskBytes: false } },
+  });
+  const { runSessionsCleanup } = await import("../config/sessions/cleanup-service.js");
+  const cleanup = () =>
+    runSessionsCleanup({ cfg: getRuntimeConfig(), opts: { enforce: true, agent: "main" } });
+  const update = mocks.updateIndex.getMockImplementation()!;
+  mocks.updateIndex.mockImplementationOnce(async (...args) => {
+    await update(...args);
+    throw new GitHubPublicationRecoveryPendingError("Interrupted before the first push");
+  });
+  await expect(
+    f.coordinator.requestForSessionV2(f.request("cap-recovery", f.guest)),
+  ).rejects.toThrow("Interrupted before the first push");
+  expect(f.local?.effects).toEqual([]);
+  await cleanup();
+  await f.restart().resumeSessionRequests();
+  expect(f.local?.effects).toEqual(["push", "pull_request"]);
+  await cleanup();
+  expect(
+    loadSessionEntryReadOnly({ agentId: "main", sessionKey: f.session.sessionKey })?.archiveReason,
+  ).toBe("active-session-cap");
 });
 
 it("recovers independent worktrees while preserving each worktree's publication order", async ({
@@ -358,6 +391,16 @@ it.each([
       recoveryLookup = false,
       unavailableLookups = 0;
     let acceptedWrites: string[] = [];
+    const recover = async (requestId: string, restarted = f.restart()) => {
+      readbackAvailable = true;
+      await restarted.resumeSessionRequests();
+      expect(f.externalWrites).toEqual(acceptedWrites);
+      expect(await restarted.readAsync(requestId)).toMatchObject(
+        published(first.url, pullRequest.headSha),
+      );
+      expect(await restarted.readAsync(first.requestId)).toEqual(first);
+      return restarted;
+    };
     const hostScans = vi.spyOn(sqliteQueries, "iterateSqliteQuerySync");
     let recoveryScanStart = 0;
     mocks.runCommand.mockImplementation(async (argv: string[], options?: { input?: string }) => {
@@ -465,7 +508,6 @@ it.each([
         head_commit: pullRequest.headSha,
       });
       expect(pullRequest.body).not.toContain(`<!-- openclaw-publication:${requestId} -->`);
-      expect(await f.coordinator.readAsync(first.requestId)).toEqual(first);
       acceptedWrites = [...f.externalWrites];
       // Closing the known PR cannot undo an accepted update.
       if (backend === "local") {
@@ -476,14 +518,7 @@ it.each([
       }
       if (authorized && mode !== "interrupted-authorized-open") {
         if (!f.local) {
-          readbackAvailable = true;
-          const restarted = f.restart();
-          await restarted.resumeSessionRequests();
-          expect(f.externalWrites).toEqual(acceptedWrites);
-          expect(await restarted.readAsync(requestId)).toMatchObject(
-            published(first.url, pullRequest.headSha),
-          );
-          expect(await restarted.readAsync(first.requestId)).toEqual(first);
+          await recover(requestId);
           return;
         }
         const { cwd, git } = f.local;
@@ -519,15 +554,8 @@ it.each([
             fs.readFile(path.join(cwd, "untracked.txt")),
           ]);
         const saved = await snapshot();
-        readbackAvailable = true;
-        const restarted = f.restart();
-        await restarted.resumeSessionRequests();
-        expect(f.externalWrites).toEqual(acceptedWrites);
-        expect(await restarted.readAsync(requestId)).toMatchObject(
-          published(first.url, pullRequest.headSha),
-        );
+        const restarted = await recover(requestId);
         expect(await snapshot()).toEqual(saved);
-        expect(await restarted.readAsync(first.requestId)).toEqual(first);
         const next = await restarted.requestForSessionV2(f.request("explicit-new-pr", f.guest));
         expect(next).toMatchObject(
           published(first.url.replace(/\d+$/u, "125201"), await git("rev-parse", "HEAD")),
@@ -543,9 +571,6 @@ it.each([
       }
       if (!authorized) {
         await f.revoke();
-        expect(f.guest.assertCurrent).toThrow();
-      } else {
-        f.guest.assertCurrent();
       }
       readbackAvailable = true;
       const restarted = f.restart();
@@ -574,10 +599,7 @@ it.each([
           unavailableRead.mockRestore();
         }
       }
-      await restarted.resumeSessionRequests();
-      expect(await restarted.readAsync(requestId)).toMatchObject(
-        published(first.url, pullRequest.headSha),
-      );
+      await recover(requestId, restarted);
       if (backend === "local") {
         expect(f.readReceipt(requestId)?.base_branch).toBe("review/continuation");
       }
@@ -592,7 +614,7 @@ it.each([
 );
 
 it.each([false, true])(
-  "recovers a new PR after closure without selecting the old PR (publisher changed: %s)",
+  "recovers a new PR after closure through the next publish (publisher changed: %s)",
   async (publisherChanged) => {
     const { f, first, pullRequest, transport } = await prepareExistingPullRequest("local");
     pullRequest.state = "closed";
@@ -663,10 +685,18 @@ it.each([false, true])(
     })!;
     expect(nextPullRequest?.body).toContain(`<!-- openclaw-publication:${request.request_id} -->`);
     const acceptedWrites = [...f.externalWrites];
+    const restarted = f.restart();
+    const retry = () => restarted.requestForSessionV2(f.request("after-restart", f.maintainer));
+    await expect(retry()).rejects.toThrow(
+      `github_publish({"action":"readiness","requestId":"${request.request_id}"})`,
+    );
+    expect(f.externalWrites).toEqual(acceptedWrites);
     await f.revoke();
     readbackAvailable = true;
-    const restarted = f.restart();
-    await restarted.resumeSessionRequests();
+    expect(await retry()).toMatchObject({
+      requestId: request.request_id,
+      ...published(nextUrl, acceptedHead),
+    });
     expect(await restarted.readAsync(request.request_id)).toMatchObject(
       published(nextUrl, acceptedHead),
     );

@@ -3,6 +3,7 @@ import type {
   TuiChatSubmitAdmission,
   TuiChatSubmitBlock,
   TuiChatSubmitSnapshot,
+  TuiEditorSubmit,
 } from "./tui-submit-state.js";
 
 export type TuiSubmitAction = "local shell" | "command" | "message";
@@ -46,7 +47,7 @@ export function createEditorSubmitHandler(params: {
     setText: (value: string) => void;
     addToHistory: (value: string) => void;
   };
-  handleCommand: (value: string, onBlockedChat?: () => void) => Promise<void> | void;
+  handleCommand: (value: string, input: TuiEditorSubmit) => Promise<void> | void;
   sendMessage: (value: string) => Promise<void> | void;
   handleBangLine: (value: string) => Promise<void> | void;
   onSubmitError: (action: TuiSubmitAction, error: unknown) => void;
@@ -89,7 +90,10 @@ export function createEditorSubmitHandler(params: {
         () =>
           action === "local shell"
             ? params.handleBangLine(command)
-            : params.handleCommand(command, () => restoreBlockedEditor(command)),
+            : params.handleCommand(command, {
+                snapshot,
+                restoreDraft: () => restoreBlockedEditor(command),
+              }),
         params.onSubmitError,
       );
       return;
@@ -210,5 +214,5 @@ export function createSubmitBurstCoalescer(params: {
     clearFlushTimer();
   };
 
-  return Object.assign(submitBurst, { dispose });
+  return Object.assign(submitBurst, { dispose, flush: flushPending });
 }

@@ -1,5 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+// by cron-stream-source-authority.test.ts and the full Gateway restart proof.
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../cron/agent-id.js";
 import type { CronJob } from "../cron/types.js";
@@ -12,10 +20,12 @@ import type {
   SpawnInput,
 } from "../process/supervisor/types.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveStreamStopReason } from "./cron-stream-watchers.js";
 import {
   createCronStreamWatcherFixture,
@@ -92,6 +102,44 @@ describe("cron stream watchers", () => {
     } finally {
       await watchers.stopAll("shutdown");
     }
+  });
+
+  it("withholds a stream source until its human owner is reassigned", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const missing = { ...job(), ownerProfileId: "removed-profile" };
+      const owner = ensureProfileForEmail("stream-owner@example.test");
+      const assigned = { ...missing, ownerProfileId: owner.id };
+      let current = assigned;
+      const { fake, updateState, watchers } = createCronStreamWatcherFixture({
+        getJob: () => current,
+      });
+      const spawn = fake.spawn.getMockImplementation()!;
+      fake.spawn.mockImplementationOnce((input) => {
+        current = missing;
+        return spawn(input);
+      });
+      try {
+        await watchers.start(assigned);
+        expect(fake.runs).toHaveLength(0);
+        expect(updateState).toHaveBeenLastCalledWith(
+          missing.id,
+          expect.objectContaining({
+            streamStatus: "error",
+            streamError: expect.stringContaining("human owner no longer exists"),
+          }),
+          expect.any(String),
+          expect.any(String),
+        );
+
+        current = assigned;
+        await watchers.start(current);
+        expect(watchers.inspect(missing.id)?.processAlive).toBe(true);
+        current = missing;
+        fake.inputs.at(-1)?.assertCurrent?.();
+      } finally {
+        await watchers.stopAll("shutdown");
+      }
+    });
   });
 
   it("marks a source stable once after a late scheduler wake", async () => {
@@ -486,6 +534,32 @@ describe("cron stream watchers", () => {
       await watchers.stopAll("shutdown");
     });
 
+    it("retains one start when reconciliation repeats during admission", async () => {
+      const { promise: launching, resolve: releaseStarting } = createDeferred();
+      const { promise: starting, resolve: markStarting } = createDeferred();
+      const { fake, watchers } = createCronStreamWatcherFixture();
+      const spawn = fake.spawn.getMockImplementation()!;
+      fake.spawn.mockImplementationOnce(async (input) => {
+        markStarting();
+        await launching;
+        return spawn(input);
+      });
+      const start = watchers.start(job());
+      await starting;
+      const reconcile = watchers.start(job());
+      releaseStarting();
+      try {
+        await Promise.all([start, reconcile]);
+        expect(fake.spawn).toHaveBeenCalledOnce();
+        expect(watchers.inspect("stream-job")).toMatchObject({
+          state: "running",
+          processAlive: true,
+        });
+      } finally {
+        await watchers.stopAll("shutdown");
+      }
+    });
+
     it("rechecks the stop fence after a slow starting-state write and persists stopped", async () => {
       const { promise: startingWrite, resolve: releaseStarting } = createDeferred();
       const { promise: starting, resolve: markStarting } = createDeferred();
@@ -792,31 +866,26 @@ describe("cron stream watchers", () => {
 });
 
 describe("resolveStreamStopReason", () => {
-  const base = {
-    triggersEnabled: true,
-    cronEnabled: true,
-    restartExhausted: false,
-    isStream: true,
-  };
-
   it("selects trust-disabled when triggers are off, even if cron is also off", () => {
-    expect(resolveStreamStopReason({ ...base, triggersEnabled: false, cronEnabled: false })).toBe(
-      "trust-disabled",
-    );
+    expect(resolveStreamStopReason(job(), false, false)).toBe("trust-disabled");
   });
 
   it("selects the remediable cron-disabled when only global cron is off", () => {
     // Direct-mutation regression: cron off + triggers on must not fall through to
     // the generic stopped reason, matching reconcile's cron-disabled remediation.
-    expect(resolveStreamStopReason({ ...base, cronEnabled: false })).toBe("cron-disabled");
+    expect(resolveStreamStopReason(job(), false, true)).toBe("cron-disabled");
   });
 
-  it("prefers restart-exhausted over the generic disabled reason", () => {
-    expect(resolveStreamStopReason({ ...base, restartExhausted: true })).toBe("restart-exhausted");
+  it("reports restart exhaustion for an enabled watcher", () => {
+    expect(resolveStreamStopReason(job({ state: { streamRestartExhausted: true } }))).toBe(
+      "restart-exhausted",
+    );
   });
 
-  it("uses disabled for a live stream job and schedule-update otherwise", () => {
-    expect(resolveStreamStopReason(base)).toBe("disabled");
-    expect(resolveStreamStopReason({ ...base, isStream: false })).toBe("schedule-update");
+  it("uses disabled for a paused stream job and schedule-update for a non-stream job", () => {
+    expect(resolveStreamStopReason(job({ enabled: false }))).toBe("disabled");
+    expect(resolveStreamStopReason(job({ schedule: { kind: "every", everyMs: 1000 } }))).toBe(
+      "schedule-update",
+    );
   });
 });

@@ -23,7 +23,13 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
     candidates: ["trigger", "project"],
     projectFilter: false,
   });
-  const result = await provider.search({ query: "Orchid" });
+  // The shared memory client omits the keyword mode, so an extra word must not hide the page.
+  const literal = await provider.search({ query: "Orchid" });
+  const result = await provider.search({ query: "Orchid fertilizer" });
+  expect(literal.warning).not.toContain("retried");
+  expect(result.warning).toBe(
+    `${literal.warning} No record matched every search word; retried with any non-stopword.`,
+  );
   expect(result.hits.length).toBe(1);
   const hit = result.hits[0];
   expect(hit.reference).toStrictEqual({
@@ -134,6 +140,7 @@ async function stubProvider(
     incarnation: 0,
     assertLive(_epoch: number) {},
     async ensure() {},
+    prepareStorageCode() {},
     async open(principal: any, _options: { provision: boolean }): Promise<unknown> {
       const access = { ...principal(), assertCurrent: () => principal() };
       return { kind: "ready", runtime, access };

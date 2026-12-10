@@ -199,29 +199,84 @@ it.each(["work", "dashboard:incognito-work"])(
   },
 );
 
-it.each(["agent:main:assist:01M21F31SCNCCQQ3N4X43AY420", "agent:main:signal:group:AbCdEf123"])(
-  "reuses the persisted session for explicit key %s",
-  async (sessionKey) => {
-    await withOpenClawTestState({ label: "command-uppercase-tail-session" }, async (state) => {
-      const storePath = state.statePath("sessions.sqlite");
-      const cfg = {
-        agents: { defaults: {} },
-        session: { store: storePath, reset: { mode: "idle", idleMinutes: 60 } },
-      } satisfies OpenClawConfig;
+it.each([
+  ["agent:main:assist:01M21F31SCNCCQQ3N4X43AY420", "agent:main:assist:01m21f31scnccqq3n4x43ay420"],
+  ["agent:main:slack:channel:C0123ABCDEF", "agent:main:slack:channel:c0123abcdef"],
+  ["agent:main:dm:Dana-Okafor", "agent:main:dm:dana-okafor"],
+  ["agent:main:signal:group:AbCdEf123", "agent:main:signal:group:AbCdEf123"],
+  ["agent:Main:Signal:group:AbCdEf123", "agent:main:signal:group:AbCdEf123"],
+  ["agent:main:matrix:channel:!Room:Example.org", "agent:main:matrix:channel:!Room:Example.org"],
+])("resolves explicit key %s to its persisted locator %s", async (sessionKey, canonicalKey) => {
+  await withOpenClawTestState({ label: "command-uppercase-tail-session" }, async (state) => {
+    const storePath = state.statePath("sessions.sqlite");
+    const cfg = {
+      agents: { defaults: {} },
+      session: { store: storePath, reset: { mode: "idle", idleMinutes: 60 } },
+    } satisfies OpenClawConfig;
 
-      const first = await resolveSession({ cfg, sessionKey });
-      expect(first.sessionEntry).toBeUndefined();
-      expect(first.isNewSession).toBe(true);
+    const first = await resolveSession({ cfg, sessionKey });
+    // The nested embedded run claims the session under the persisted locator.
+    // Returning the request spelling would give the controller a second alias
+    // and leave the run waiting on its own turn.
+    expect(first.sessionKey).toBe(canonicalKey);
+    expect(first.sessionEntry).toBeUndefined();
+    expect(first.isNewSession).toBe(true);
+    await sessionAccessor.replaceSessionEntry(
+      { sessionKey, storePath },
+      { sessionId: first.sessionId, updatedAt: Date.now(), sessionStartedAt: Date.now() },
+    );
+
+    for (const spelling of [sessionKey, canonicalKey]) {
+      const next = await resolveSession({ cfg, sessionKey: spelling });
+      expect(next.sessionKey).toBe(canonicalKey);
+      expect(next.sessionId).toBe(first.sessionId);
+      expect(next.isNewSession).toBe(false);
+      expect(next.sessionEntry?.sessionId).toBe(first.sessionId);
+    }
+  });
+});
+
+it.each([
+  ["agent:main:signal:group:AbC123", "agent:main:signal:group:abc123"],
+  [
+    "agent:main:matrix:channel:!AbC123:example.org",
+    "agent:main:matrix:channel:!abc123:example.org",
+  ],
+])("keeps case-sensitive peers %s and %s in separate sessions", async (upper, lower) => {
+  await withOpenClawTestState({ label: "command-case-sensitive-peers" }, async (state) => {
+    const storePath = state.statePath("sessions.sqlite");
+    const cfg = {
+      agents: { defaults: {} },
+      session: { store: storePath, reset: { mode: "idle", idleMinutes: 60 } },
+    } satisfies OpenClawConfig;
+
+    for (const sessionKey of [upper, lower]) {
+      const created = await resolveSession({ cfg, sessionKey });
       await sessionAccessor.replaceSessionEntry(
         { sessionKey, storePath },
-        { sessionId: first.sessionId, updatedAt: Date.now(), sessionStartedAt: Date.now() },
+        { sessionId: created.sessionId, updatedAt: Date.now(), sessionStartedAt: Date.now() },
       );
+    }
+    const a = await resolveSession({ cfg, sessionKey: upper });
+    const b = await resolveSession({ cfg, sessionKey: lower });
 
-      const second = await resolveSession({ cfg, sessionKey });
-      expect(second.sessionKey).toBe(sessionKey);
-      expect(second.sessionId).toBe(first.sessionId);
-      expect(second.isNewSession).toBe(false);
-      expect(second.sessionEntry?.sessionId).toBe(first.sessionId);
+    expect([a.sessionKey, b.sessionKey]).toEqual([upper, lower]);
+    expect(a.sessionEntry?.sessionId).toBe(a.sessionId);
+    expect(b.sessionEntry?.sessionId).toBe(b.sessionId);
+    expect(a.sessionId).not.toBe(b.sessionId);
+  });
+});
+
+it.each(["agent:main:MAIN", "agent:main:Main"])(
+  "routes the mixed-case main alias %s to the configured main session",
+  async (sessionKey) => {
+    await withOpenClawTestState({ label: "command-main-alias-case" }, async (state) => {
+      const cfg = {
+        agents: { defaults: {} },
+        session: { store: state.statePath("sessions.sqlite"), mainKey: "work" },
+      } satisfies OpenClawConfig;
+
+      expect((await resolveSession({ cfg, sessionKey })).sessionKey).toBe("agent:main:work");
     });
   },
 );

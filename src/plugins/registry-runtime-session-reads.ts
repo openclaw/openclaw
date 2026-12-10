@@ -1,5 +1,7 @@
 import { resolveDefaultAgentId } from "../agents/agent-scope.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { captureMemoryExactSessionReader } from "../config/sessions/session-accessor.memory-exact-read.js";
+import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
@@ -24,15 +26,22 @@ export function createPluginSessionOwnershipReads({
     assertRuntimeOwnerCurrent();
     return entry;
   };
-  const listOwnershipEntries = async (params: { agentId?: string; storePath?: string }) => {
+  const listOwnershipEntries = async (params: {
+    agentId?: string;
+    storePath?: string;
+    sessionId?: string;
+  }) => {
     const memory = captureMemoryExactSessionReader(params, assertRuntimeOwnerCurrent);
     if (memory) {
       return memory.entries("list");
     }
     const selectedAgentId = params.agentId ?? resolveDefaultAgentId(currentSessionConfig());
-    const entries = await runtime.agent.session.listSessionEntriesAsync({
+    const entries = await readSessionEntrySummariesInWorker({
       ...params,
       agentId: selectedAgentId,
+      storePath:
+        params.storePath ?? resolveSessionStorePathCore(undefined, { agentId: selectedAgentId }),
+      fields: ["modelSelectionLocked", "pluginOwnerId", "agentHarnessId"],
     });
     assertRuntimeOwnerCurrent();
     return entries;

@@ -16,10 +16,9 @@ import type {
   ChannelStreamingCommandTextMode,
   ChannelStreamingProgressConfig,
   StreamingMode,
-  TextChunkMode,
 } from "../config/types.base.js";
 import { isAgentPlanProgressToolName } from "../session-cards/progress-card-input.js";
-import { selectProgressLabel } from "../shared/progress-labels.js";
+import { fnv1aUtf16 } from "../shared/fnv1a.js";
 import { compactProgressText } from "../shared/text-truncate.js";
 import { escapeMarkdownText } from "../shared/text/escape-markdown.js";
 import { asBoolean } from "../utils/boolean.js";
@@ -83,6 +82,7 @@ function asCommandTextMode(value: unknown): ChannelStreamingCommandTextMode | un
   return value === "raw" || value === "status" ? value : undefined;
 }
 
+const DEFAULT_PROGRESS_DRAFT_LABELS = ["Working"] as const;
 const DEFAULT_PROGRESS_DRAFT_MAX_LINE_CHARS = 120;
 // Narration is a short paragraph, not a compact tool line; it gets its own
 // budget so the utility-model text is not mid-word truncated at line width.
@@ -583,13 +583,6 @@ export function buildChannelProgressDraftLine(
   return undefined;
 }
 
-export function resolveChannelStreamingChunkMode(
-  entry: StreamingCompatEntry | null | undefined,
-): TextChunkMode | undefined {
-  const mode = getChannelStreamingConfigObject(entry)?.chunkMode;
-  return mode === "length" || mode === "newline" ? mode : undefined;
-}
-
 export function resolveChannelStreamingBlockEnabled(
   entry: StreamingCompatEntry | null | undefined,
 ): boolean | undefined;
@@ -768,12 +761,18 @@ export function resolveChannelProgressDraftLabel(params: {
     return progress.label.trim();
   }
   const labels = normalizeTrimmedStringList(progress.labels);
-  const label = selectProgressLabel({
+  // The callback sees selection inputs, not the outer channel arguments.
+  const selection = {
     labels: labels.length > 0 ? labels : undefined,
     seed: params.seed,
     random: params.random,
-  });
-  return label;
+  };
+  const candidates = selection.labels ?? DEFAULT_PROGRESS_DRAFT_LABELS;
+  const index =
+    selection.seed && selection.seed.length > 0
+      ? fnv1aUtf16(selection.seed) % candidates.length
+      : Math.floor(Math.max(0, Math.min(0.999999, selection.random?.() ?? 0)) * candidates.length);
+  return candidates[index] ?? candidates[0];
 }
 
 export function resolveChannelProgressDraftMaxLines(
@@ -1218,4 +1217,3 @@ function formatProgressDraftText(
   params.onPreparedBlocks?.(blocks);
   return [labelBlock, statusHeadline, rollingBlock].filter(Boolean).join("\n\n");
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

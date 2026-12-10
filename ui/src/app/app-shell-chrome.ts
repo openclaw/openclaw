@@ -9,6 +9,7 @@ import {
   shellNavDrawerTriggerFromEvent,
   type CommandPaletteTargetDetail,
 } from "../components/command-palette-contract.ts";
+import type { ExecApprovalFocusOrigin } from "../components/exec-approval-solid.tsx";
 import { tabbableElements } from "../components/focus-navigation.ts";
 import { registryFor } from "../components/overlay-registry.ts";
 import {
@@ -61,7 +62,7 @@ import {
   SHELL_APPROVALS_OPEN_EVENT,
   type LazyShellEvent,
 } from "./lazy-shell-action.ts";
-import { isMobileNavLayout } from "./mobile-nav-layout.ts";
+import { observeNavigationLayout, isMobileNavLayout } from "./mobile-nav-layout.ts";
 import {
   NATIVE_HISTORY_STATE_EVENT,
   readNativeHistoryState,
@@ -84,6 +85,8 @@ import { retryStaleChunkReloadWhenReachable } from "./stale-chunk-reload.ts";
 
 let nativeCommandsOwner: (() => void)[] | undefined;
 
+type PendingLazyShellAction = LazyShellEvent & { approvalFocusOrigin?: ExecApprovalFocusOrigin };
+
 export interface ShellChromeHost
   extends ShellNewSessionHost, ShellPanelHost, ShellNavigationElements, ShellNavigationSurfaces {
   readonly shellNavigation: ShellNavigationCapability;
@@ -101,13 +104,14 @@ export interface ShellChromeHost
   setNativeHistoryState(state: NativeHistoryState): void;
   commandPaletteTarget: CommandPaletteTargetDetail | undefined;
   invalidate(): void;
+  invalidateViewport(sessionOnly: boolean): void;
   closeNavDrawer(options?: NavDrawerCloseOptions): void;
 }
 
 export class ShellChromeOwner {
   readonly panels: ShellPanelOwner;
   private readonly palette: ShellCommandPaletteOwner;
-  private pendingLazyAction = readLazyShellAction();
+  private pendingLazyAction: PendingLazyShellAction | null = readLazyShellAction();
   private readonly requestedComponents = new Set<ShellComponent>();
   private listeners: (() => void)[] | undefined;
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
@@ -136,6 +140,7 @@ export class ShellChromeOwner {
       listen(document, "keydown", this.handleDocumentKeydownBubble),
       listen(window, "dragover", this.handleUnhandledFileDrag),
       listen(window, "drop", this.handleUnhandledFileDrag),
+      observeNavigationLayout(this.handleWindowResize),
     ];
     for (const type of [CHAT_HISTORY_RECOVERY_CHANGED_EVENT, CHAT_PANE_LIFECYCLE_CHANGED_EVENT]) {
       this.listeners.push(listen(host.element, type, () => host.invalidate()));
@@ -146,7 +151,6 @@ export class ShellChromeOwner {
       [SHELL_NAV_DRAWER_TOGGLE_EVENT, this.handleShellNavDrawerToggle],
       [DEBUG_OVERLAY_REQUEST_EVENT, this.handleDebugOverlayRequest],
       [KEYBOARD_SHORTCUTS_REQUEST_EVENT, this.handleKeyboardShortcutsRequest],
-      ["resize", this.handleWindowResize],
       [NATIVE_HISTORY_STATE_EVENT, this.handleNativeHistoryState],
       ["openclaw:native-toggle-sidebar", () => this.toggleNavigationSurface()],
       ["openclaw:native-open-search", this.openPalette],
@@ -349,9 +353,8 @@ export class ShellChromeOwner {
     this.host.setNativeHistoryState(detail);
   };
 
-  readonly handleWindowResize = (): void => {
+  private readonly handleWindowResize = (mobileNavLayout: boolean): void => {
     const host = this.host;
-    const mobileNavLayout = isMobileNavLayout();
     // Dismiss the old surface before moving the shared sidebar between breakpoints.
     const dismissedSidebarMenus =
       mobileNavLayout && !host.navDrawerOpen && this.dismissSidebarTransientMenus();
@@ -363,7 +366,7 @@ export class ShellChromeOwner {
       // Preserve the tab-local state while keeping the responsive handoff expanded.
       host.desktopNavigationExpanded = host.context?.navigation.snapshot.navCollapsed ?? false;
     }
-    host.invalidate();
+    host.invalidateViewport(isSessionRouteId(host.routeState.routeId) && !host.onboardingMode);
     void host.updateComplete.then(() => {
       if (isMobileNavLayout() && !host.navDrawerOpen && dismissedSidebarMenus) {
         requestAnimationFrame(() => this.restoreFocusTo(visibleNavDrawerToggle(host)));
@@ -632,16 +635,25 @@ export class ShellChromeOwner {
   };
 
   private readonly handleApprovalsOpen = (event: Event): void => {
-    const host = this.host;
-    const descriptor = lazyShellEvent(SHELL_APPROVALS_OPEN_EVENT, event);
-    const overlay = host.elements.approvalOverlay;
+    const opener: unknown = event instanceof CustomEvent ? event.detail : null;
+    this.openApprovals({
+      eventType: SHELL_APPROVALS_OPEN_EVENT,
+      approvalFocusOrigin:
+        opener instanceof HTMLElement
+          ? { opener, pane: opener.closest("openclaw-chat-pane") }
+          : undefined,
+    });
+  };
+
+  private openApprovals(action: PendingLazyShellAction): void {
+    const overlay = this.host.elements.approvalOverlay;
     if (overlay?.isConnected) {
-      overlay.show();
-      this.clearPendingLazyAction(descriptor);
+      overlay.show(action.approvalFocusOrigin);
+      this.clearPendingLazyAction(action);
       return;
     }
-    this.requestShellComponent("approvals", descriptor);
-  };
+    this.requestShellComponent("approvals", action);
+  }
 
   readonly restorePendingLazyAction = (): void => {
     const event = this.pendingLazyAction;
@@ -667,6 +679,10 @@ export class ShellChromeOwner {
       return;
     }
     const { eventType, detail } = event;
+    if (eventType === SHELL_APPROVALS_OPEN_EVENT) {
+      this.openApprovals(event);
+      return;
+    }
     window.dispatchEvent(new CustomEvent(eventType, { cancelable: true, detail }));
     // The palette clears its own intent when composition hands off the live input.
     if (component !== "palette") {
@@ -700,7 +716,7 @@ export class ShellChromeOwner {
     }
   };
 
-  requestShellComponent(component: ShellComponent, event?: LazyShellEvent): void {
+  requestShellComponent(component: ShellComponent, event?: PendingLazyShellAction): void {
     const added = !this.requestedComponents.has(component);
     this.requestedComponents.add(component);
     if (event) {
@@ -728,7 +744,11 @@ export class ShellChromeOwner {
   }
 
   private clearPendingLazyAction(event: LazyShellEvent): void {
-    if (JSON.stringify(this.pendingLazyAction) !== JSON.stringify(event)) {
+    const pending = this.pendingLazyAction;
+    if (
+      pending?.eventType !== event.eventType ||
+      JSON.stringify(pending.detail) !== JSON.stringify(event.detail)
+    ) {
       return;
     }
     clearLazyShellAction();

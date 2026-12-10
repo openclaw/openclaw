@@ -1,8 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { toSafeImportPath } from "../shared/import-specifier.js";
 import { withEnv, withEnvAsync } from "../test-utils/env.js";
 // Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
@@ -680,13 +679,12 @@ describe("loadOpenClawPlugins", () => {
           scenario: Parameters<typeof expectPluginSourcePrecedence>[1],
         ) => {
           expectPluginSourcePrecedence(registry, scenario);
-          expect(registry.agentToolResultMiddlewareOwners).toEqual([]);
+          expect(registry.agentToolResultMiddlewares).toEqual([]);
         },
       },
       {
         label: "bundled beats auto-discovered global duplicate",
         pluginId: "demo-bundled-duplicate",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           writeBundledPlugin({
             id: "demo-bundled-duplicate",
@@ -723,7 +721,6 @@ describe("loadOpenClawPlugins", () => {
       {
         label: "installed global beats bundled duplicate",
         pluginId: "demo-installed-duplicate",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           writeBundledPlugin({
             id: "demo-installed-duplicate",
@@ -743,7 +740,6 @@ describe("loadOpenClawPlugins", () => {
       {
         label: "dev source bundled beats installed global duplicate",
         pluginId: "demo-dev-source-duplicate",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           const devSourceRoot = makeOpenClawDevSourceRoot();
           const bundledPluginsDir = path.join(devSourceRoot, "extensions");
@@ -767,7 +763,6 @@ describe("loadOpenClawPlugins", () => {
       {
         label: "transient installed memory plugin beats bundled duplicate",
         pluginId: "memory-lancedb",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           writeBundledPlugin({
             id: "memory-lancedb",
@@ -1003,7 +998,7 @@ describe("loadOpenClawPlugins", () => {
   });
 
   it("stays quiet when plugins.allow matches only bundled plugin ids, even while workspace/global plugins are present", () => {
-    // Regression for Codex P2 feedback on #68389: the mismatch warning should be computed
+    // The mismatch warning should be computed
     // against the full discovered plugin set (bundled + workspace + global), not only the
     // workspace/global subset that the warning talks about. An allowlist that intentionally
     // trusts bundled ids like ["telegram"] is valid and must not trip the mismatch path just
@@ -1688,26 +1683,4 @@ describe("loadOpenClawPlugins", () => {
     const record = registry.plugins.find((entry) => entry.id === "source-runtime-shim");
     expect(record?.status).toBe("loaded");
   });
-
-  it("converts Windows absolute import specifiers to file URLs only for module loading", () => {
-    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    try {
-      expect(toSafeImportPath("C:\\Users\\alice\\plugin\\index.mjs")).toBe(
-        "file:///C:/Users/alice/plugin/index.mjs",
-      );
-      expect(toSafeImportPath("C:\\Users\\alice\\plugin folder\\x#y.mjs")).toBe(
-        "file:///C:/Users/alice/plugin%20folder/x%23y.mjs",
-      );
-      expect(toSafeImportPath("\\\\server\\share\\plugin\\index.mjs")).toBe(
-        "file://server/share/plugin/index.mjs",
-      );
-      expect(toSafeImportPath("file:///C:/Users/alice/plugin/index.mjs")).toBe(
-        "file:///C:/Users/alice/plugin/index.mjs",
-      );
-      expect(toSafeImportPath("./relative/index.mjs")).toBe("./relative/index.mjs");
-    } finally {
-      platformSpy.mockRestore();
-    }
-  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

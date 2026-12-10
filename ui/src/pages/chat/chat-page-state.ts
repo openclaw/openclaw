@@ -121,8 +121,8 @@ export function createChatPageState(
   });
   const retention = projectOwner(retainedSessions, (owner) => owner);
   const sessionDrop = createChatPageDropIndicator(host, {
+    basePath: () => context().basePath,
     sessionSplitAvailable,
-    narrow: () => state.narrow,
     applySessionDrop,
   });
   // Prefetch lives with the page and reads replacement contexts through the accessor.
@@ -268,11 +268,11 @@ export function createChatPageState(
   }
 
   const handleViewportChange = () => {
-    state.narrow = mediaQuery.matches;
-    state.webNavigation = mobileNavMediaQuery.matches && !nativeConversation;
-    if (mediaQuery.matches) {
+    if (!state.narrow && mediaQuery.matches) {
       sessionDrop.clear();
     }
+    state.narrow = mediaQuery.matches;
+    state.webNavigation = mobileNavMediaQuery.matches && !nativeConversation;
   };
 
   const handleUiCommand = (event: Event) => {
@@ -423,12 +423,8 @@ export function createChatPageState(
   }
 
   function applySessionDrop(sessionKey: string, paneId: string, zone: SplitDropZone): void {
-    const trimmed = sessionKey.trim();
-    if (!trimmed) {
-      return;
-    }
-    if (!state.splitLayout && zone.kind === "center") {
-      updateRoute(trimmed);
+    if (!state.splitLayout && zone === "center") {
+      updateRoute(sessionKey);
       return;
     }
     // A classic edge drop starts a split; both modes then use the same layout operation.
@@ -439,15 +435,15 @@ export function createChatPageState(
     if (!pane || (!state.splitLayout && !pane.sessionKey)) {
       return;
     }
-    if (zone.kind === "center" && pane.sessionKey === trimmed) {
+    if (zone === "center" && pane.sessionKey === sessionKey) {
       return;
     }
     persistLayout(
-      zone.kind === "center"
-        ? setPaneSession(setActivePane(layout, targetPaneId), targetPaneId, trimmed)
-        : insertPane(layout, targetPaneId, trimmed, zone.edge),
+      zone === "center"
+        ? setPaneSession(setActivePane(layout, targetPaneId), targetPaneId, sessionKey)
+        : insertPane(layout, targetPaneId, sessionKey, zone),
     );
-    updateRoute(trimmed, true);
+    updateRoute(sessionKey, true);
   }
 
   const handleFocusPane = (paneId: string, intent?: "review-edit") => {
@@ -681,11 +677,11 @@ export function createChatPageState(
   onSettled(() => {
     state.mounted = host.isConnected;
     const stopViewport = listen(mediaQuery, "change", handleViewportChange);
-    const stopMobileNavigation = listen(mobileNavMediaQuery, "change", handleViewportChange);
+    const stopNavigation = listen(mobileNavMediaQuery, "change", handleViewportChange);
     handleViewportChange();
     return () => {
       stopViewport();
-      stopMobileNavigation();
+      stopNavigation();
     };
   });
   // Compare against the last committed presentation, including superseded queued frames.

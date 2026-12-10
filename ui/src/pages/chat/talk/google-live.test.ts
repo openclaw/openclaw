@@ -28,6 +28,9 @@ import {
 } from "./shared.ts";
 import type { RealtimeTalkTransportContext } from "./shared.ts";
 
+const LIVE4_URL =
+  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
+
 function consultCall(id: string, args: unknown) {
   return { id, name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME, args };
 }
@@ -47,13 +50,11 @@ function consultClient(
   reply: (method: string, params: Record<string, unknown>) => unknown = () => consultRunResult(),
 ) {
   const { listeners, addEventListener } = createListeners();
-  const client = {
-    addEventListener,
-    request: vi.fn(async (method: string, params: Record<string, unknown>) =>
-      reply(method, params),
-    ),
-  } as unknown as RealtimeTalkTransportContext["client"];
-  return { client, listeners };
+  const request = vi.fn(async (method: string, params: Record<string, unknown>) =>
+    reply(method, params),
+  );
+  const client = { addEventListener, request } as unknown as RealtimeTalkTransportContext["client"];
+  return { client, listeners, request };
 }
 
 function finishConsult(
@@ -98,10 +99,11 @@ function expectMediaClosed() {
 async function sessionTransport(
   session: ConstructorParameters<typeof GoogleLiveRealtimeTalkTransport>[0],
   client = createClient(),
+  callbacks: RealtimeTalkTransportContext["callbacks"] = {},
 ) {
   return new GoogleLiveRealtimeTalkTransport(session, {
     input: await prepareRealtimeTalkTestInput(),
-    callbacks: {},
+    callbacks,
     client,
     sessionKey: "main",
   });
@@ -369,14 +371,36 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     expect(onStatus).not.toHaveBeenCalled();
   });
 
-  it("does not revive Talk status after stop while a tool consult settles", async () => {
+  it("reports an accepted consult run even when Google Live closes before the acknowledgment", async () => {
+    const acknowledgment = createDeferred<ReturnType<typeof consultRunResult>>();
+    const onConsultRun = vi.fn();
+    const { client, request } = consultClient(() => acknowledgment.promise);
+    const { transport, ws } = await startFixture({ onConsultRun }, client);
+
+    ws.emitCalls(consultCall("call-1", { question: "check the session" }));
+    await waitForFast(() =>
+      expect(request).toHaveBeenCalledWith(
+        "talk.client.toolCall",
+        expect.objectContaining({ callId: "call-1" }),
+      ),
+    );
+    expect(onConsultRun).not.toHaveBeenCalled();
+
+    transport.stop();
+    acknowledgment.resolve(consultRunResult());
+
+    await waitForFast(() =>
+      expect(onConsultRun).toHaveBeenCalledExactlyOnceWith({
+        runId: "run-1",
+        sessionKey: "main",
+      }),
+    );
+  });
+
+  it("does not revive Talk status or abort an accepted consult after stop", async () => {
     const onStatus = vi.fn();
     const runId = "run-1";
     const { listeners, client } = consultClient((method, params) => {
-      if (method === "chat.abort") {
-        expect(params).toEqual(abortTarget(runId));
-        return { ok: true, aborted: true };
-      }
       expect(method).toBe("talk.client.toolCall");
       expect(params.callId).toBe("call-1");
       expect(params.name).toBe(REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME);
@@ -390,12 +414,100 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     await waitForFast(() => expect(listeners.size).toBe(1));
 
     transport.stop();
+    await waitForFast(() => expect(listeners.size).toBe(0));
     finishConsult(listeners, runId);
+    await flushMicrotasks();
 
-    await waitForFast(() => {
-      expect(client["request"]).toHaveBeenCalledWith("chat.abort", abortTarget(runId));
-    });
+    expect(client["request"]).not.toHaveBeenCalledWith("chat.abort", expect.anything());
     expect(onStatus).not.toHaveBeenCalledWith("listening");
+  });
+
+  it("streams only microphone audio to Live Translate, even for command-like speech and unexpected tool calls", async () => {
+    const model = "models/gemini-4-live-translate";
+    const initialMessage = { setup: { model } };
+    const client = createClient();
+    const request = vi.spyOn(client, "request");
+    const onTranscript = vi.fn();
+    const transport = await sessionTransport(
+      { ...createSession(LIVE4_URL), model, initialMessage },
+      client,
+      { onTranscript },
+    );
+    const ws = await startTransport(transport);
+    expect(transport.setVideoEnabled).toBeUndefined();
+    expect(transport.switchCamera).toBeUndefined();
+    ws.emitCalls(consultCall("consult", { question: "Status?" }), {
+      id: "control",
+      name: REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
+      args: { text: "cancel that" },
+    });
+    ws.emitContent({
+      inputTranscription: { text: "Cancel that.", finished: true },
+      outputTranscription: { text: "Annulez ça.", finished: true },
+      ...audioParts(),
+    });
+    pumpMicrophone(new Float32Array([0, -1]));
+    await flushMicrotasks();
+    expect(request).not.toHaveBeenCalled();
+    expect(googleLiveTestFixture.getUserMedia).toHaveBeenCalledOnce();
+    expect(createdSources).toHaveLength(1);
+    expect(onTranscript).toHaveBeenCalledWith({ role: "user", text: "Cancel that.", final: true });
+    expect(onTranscript).toHaveBeenCalledWith({
+      role: "assistant",
+      text: "Annulez ça.",
+      final: true,
+    });
+    expect(ws.messages).toEqual([
+      initialMessage,
+      { realtimeInput: { audio: { data: "AAAAgA==", mimeType: "audio/pcm;rate=16000" } } },
+    ]);
+    transport.stop();
+  });
+
+  it.each([
+    { level: undefined, scheduled: true },
+    { level: "MINIMAL", scheduled: true },
+    { level: "LOW", scheduled: false },
+    { level: "MEDIUM", scheduled: false },
+    { level: "HIGH", scheduled: false },
+  ])("uses the Live 4 $level tool and interaction contract", async ({ level, scheduled }) => {
+    const { listeners, client } = consultClient();
+    const onStatus = vi.fn();
+    const setup = {
+      model: "models/gemini-4-live",
+      ...(level ? { generationConfig: { thinkingConfig: { thinkingLevel: level } } } : {}),
+    };
+    const transport = await sessionTransport(
+      { ...createSession(LIVE4_URL), model: "gemini-4-live", initialMessage: { setup } },
+      client,
+      { onStatus },
+    );
+    const ws = await startTransport(transport);
+    expect(ws.messages).toEqual([{ setup }]);
+    onStatus.mockClear();
+    if (!scheduled) {
+      ws.emitContent({ turnComplete: true, interactionStatus: "IN_PROGRESS" });
+      expect(onStatus).toHaveBeenLastCalledWith("thinking");
+    }
+    ws.emitCalls(consultCall("call-1", { question: "Status?" }));
+    await waitForFast(() => expect(listeners.size).toBe(1));
+    finishConsult(listeners);
+    await waitForFast(() =>
+      expectToolResponse(
+        ws,
+        "call-1",
+        REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        { result: "done" },
+        scheduled ? { scheduling: "WHEN_IDLE" } : {},
+      ),
+    );
+    if (!scheduled) {
+      ws.emitContent({ turnComplete: true });
+      expect(onStatus.mock.calls.map(([status]) => status)).not.toContain("listening");
+      ws.emitContent({ turnComplete: true, interactionStatus: "IDLE" });
+      expect(onStatus).toHaveBeenLastCalledWith("listening");
+    }
+    transport.stop();
   });
 
   it.each([

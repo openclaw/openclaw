@@ -18,6 +18,8 @@ const unknown = "ui/src/e2e/new-unmapped-flow.e2e.test.ts";
 const staleBuild = "ui/src/e2e/control-ui-stale-build-reload.e2e.test.ts";
 const smoke = "ui/src/e2e/control-ui-route-readiness.e2e.test.ts";
 const route = "ui/src/pages/cron/route.ts";
+const searchDestination = "ui/src/lib/sessions/message-search-destination.ts";
+const paletteAvatars = "ui/src/e2e/command-palette-avatars.e2e.test.ts";
 const { mocked, real } = CI_MANIFEST_FIXTURE_TARGETS;
 
 function runManifest(options: Omit<Parameters<typeof runCiManifestFixture>[0], "bundledPlanner">) {
@@ -39,6 +41,8 @@ function selectedFiles(result: ReturnType<typeof runCiManifestFixture>) {
 
 const cwd = temporary.make("ui-e2e-selection-");
 const fixtureFiles: Record<string, string> = {
+  [searchDestination]: "export {};",
+  [paletteAvatars]: "export {};",
   [cron]: "export {};",
   [appearance]: "export {};",
   [unknown]: "export {};",
@@ -64,6 +68,7 @@ it.each([
   [["ui/src/app/bootstrap.ts"], false, "full", fullInventory],
   [[cron], true, "full", fullInventory],
   [["ui/src/unmapped-runtime.ts"], false, "owners", [smoke]],
+  [[searchDestination], false, "owners", [paletteAvatars, smoke]],
   [["ui/src/lib/cron/labels.ts"], false, "owners", [smoke]],
 ] as const)("selects %j / force=%s as %s", (changed, forceFull, mode, files) => {
   const selected = select(changed, forceFull);
@@ -81,7 +86,7 @@ it.each([
     changedPaths: edited ? [staleBuild] : ["ui/src/app/stale-chunk-reload.ts"],
     selectedTestTargets: [staleBuild, cron],
     targetFiles: [staleBuild, cron],
-    uiTestGroupsSource: `export { createUiTestShardGroups } from ${JSON.stringify(pathToFileURL(path.resolve("scripts/lib/ci-node-test-plan.mts")).href)};`,
+    uiTestGroupsSource: `export { createUiTestShardGroups } from ${JSON.stringify(pathToFileURL(path.resolve("scripts/lib/ci-ui-test-plan.mts")).href)};`,
     uiE2eSelectorSource: `
         export const resolveUiE2ePrTestSelection = () => ({
           mode: 'owners', files: ${JSON.stringify([staleBuild, cron])},

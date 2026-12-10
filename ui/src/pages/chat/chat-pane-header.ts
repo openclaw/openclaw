@@ -4,6 +4,7 @@ import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import type { UiSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { BoardWidgetPageMenu } from "../../components/board/board-widget-cell-options.ts";
 import { COMMAND_PALETTE_OPEN_EVENT } from "../../components/command-palette-contract.ts";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
@@ -31,8 +32,8 @@ import { ChatPaneHeaderMemo } from "./chat-pane-header-memo.ts";
 import { ChatPaneHeaderPeople } from "./chat-pane-header-people.ts";
 import { resolveChatPanePlacement } from "./chat-pane-placement.ts";
 import type { createChatPaneRails } from "./chat-pane-rails.ts";
-import { isChatRunWorking } from "./chat-run-working.ts";
 import "./components/chat-header-session-menu.ts";
+import { isChatRunWorking } from "./chat-run-working.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { countRunningSubagents } from "./chat-subagent-wait.ts";
 import type { ChatDetails, ChatDetailsViewProps } from "./components/chat-details.tsx";
@@ -373,6 +374,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       this.headerPeople.read({
         host: this.state,
         session: row,
+        sharing: row
+          ? this.collaboration.sharingStates.get(this.sessionSharingCacheKey(row.key))?.result
+          : undefined,
         ownerCount: this.state?.sessionsResult?.owners?.length ?? 0,
         presence: this.presence.snapshot,
         selfUser: sharingSnapshot.selfUser,
@@ -385,12 +389,19 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const sharing = this.prepareSessionSharing(row, {
       personActivity,
       ownerViewing,
-      showOwner: showOwnerChip && !this.mergedChrome && !detailsControl,
+      showOwner: showOwnerChip && !this.viewport?.mergedChrome && !detailsControl,
     });
+    const {
+      narrow = false,
+      mergedChrome = false,
+      navDrawerOpen = false,
+      gatewayStatus,
+      onOpenSplitView,
+    } = this.viewport ?? {};
     const sharingControl =
       sharing &&
       (canManageChatSessionSharing(sharing.session)
-        ? !this.narrow && !sharing.openDisabledReason
+        ? !narrow && !sharing.openDisabledReason
         : sharing.session.visibility === "draft")
         ? sharing
         : undefined;
@@ -405,7 +416,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         Boolean(this.state?.chatRunId),
       ).branchSwitch;
       if (!access.allowed) {
-        this.publishHeaderError(access.reason);
+        this.publishHeaderError(access.reason, undefined, true);
         return;
       }
       void this.switchToBranch(leafEntryId);
@@ -433,7 +444,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
                 return undefined;
               }
               try {
-                const { requestPlaceCatalog } = await import("../new-session/cloud-target.ts");
+                const { requestPlaceCatalog } = await retryControlUiImport(
+                  () => import("../new-session/cloud-target.ts"),
+                );
                 const placeCatalog = await requestPlaceCatalog(scope.client, row?.agentRuntime?.id);
                 if (!this.ownsHeaderOutcomeScope(scope)) {
                   return undefined;
@@ -469,13 +482,13 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       onHeaderRef: this.registerHeaderElement,
       paneId: this.paneId,
       presented: { owner: this.element, isPresented: () => this.presented },
-      narrow: this.narrow,
-      mergedChrome: this.mergedChrome,
-      navDrawerOpen: this.navDrawerOpen,
+      narrow,
+      mergedChrome,
+      navDrawerOpen,
       // Mobile owns notice placement, including suppression while its drawer is open.
-      gatewayStatus: this.mergedChrome
-        ? this.gatewayStatus
-        : (this.gatewayStatus ?? {
+      gatewayStatus: mergedChrome
+        ? (gatewayStatus ?? null)
+        : (gatewayStatus ?? {
             kind: resolveGatewayStatus(sharingSnapshot),
             lastError: sharingSnapshot.lastError,
             onRetry: this.context.gateway.connect,
@@ -574,7 +587,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       mobilePeople,
       mobileSharing: sharing,
       onOpenDashboard:
-        this.mergedChrome && this.resolveBoardView().hasBoard && this.isBoardPanelAvailable()
+        mergedChrome && this.resolveBoardView().hasBoard && this.isBoardPanelAvailable()
           ? () => {
               this.showDashboard(false);
               this.navigateMobileHost({ area: "panels", slot: "dashboard" });
@@ -583,7 +596,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       presence: viewers?.length ? { staticUsers: viewers, totalCount, personActivity } : undefined,
       sharingControl,
       sharingPlaceholder: this.headerSharingPlaceholder(row, sharingControl),
-      publicAccessIndicator: this.narrow ? (sharing ?? undefined) : undefined,
+      publicAccessIndicator: narrow ? (sharing ?? undefined) : undefined,
       readMachineName,
       onMobilePlacementStop: row
         ? (name) => this.changeHeaderPlacement(row, "reclaim", undefined, name)
@@ -613,15 +626,15 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
               preferencesBrowserOnly:
                 this.context.runtimeConfig?.state.connected &&
                 this.context.runtimeConfig.canPatch === false,
-              compact: this.narrow,
-              mobile: this.mergedChrome,
+              compact: narrow,
+              mobile: mergedChrome,
               copyMarkdownAllowed: false,
               splitAllowed: false,
               settings: this.state.settings,
               bubbleModeEnabled: this.context.config.current.chatBubblesEnabled === true,
               mainKey: "main",
               boardWidgetMenu:
-                this.sessionPresentation === "desktop" && !this.compact && !this.onBackToSubagents
+                this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
                   ? undefined
                   : boardWidgetMenu,
               sessionActions: [],
@@ -665,7 +678,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           pathname: pathForAgentPanel(agentId, null, this.context.basePath),
         }),
       onBranchSelect,
-      onOpenSplitView: this.onOpenSplitView,
+      onOpenSplitView,
       onSplitDown: this.onSplitDown,
       onSplitRight: this.onSplitRight,
       onClosePane: this.onClosePane,

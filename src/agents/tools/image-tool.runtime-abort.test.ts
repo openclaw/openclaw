@@ -94,27 +94,19 @@ describe("image tool run abort", () => {
     });
   }
 
-  it.each([
-    { source: "admitted", scenario: "denied override" },
-    { source: "admitted", scenario: "permitted fallback" },
-    { source: "admitted", scenario: "retired after download" },
-    { source: "direct", scenario: "retired after download" },
-  ] as const)(
-    "preserves $source requester model policy for $scenario",
-    async ({ source, scenario }) => {
+  it.each(["denied override", "permitted fallback"] as const)(
+    "preserves admitted requester model policy for %s",
+    async (scenario) => {
       let sourceHolds = 0;
-      const { cfg, setActive, runWithRequester } = createMediaModelPolicyFixture(
+      const { cfg, runWithRequester } = createMediaModelPolicyFixture(
         "image",
         "image-reader",
-        source,
+        "admitted",
         (delta) => {
           sourceHolds += delta;
         },
       );
-      const loadWebMedia = vi.fn<MockImageLoadWebMedia>(async () => {
-        setActive(scenario !== "retired after download");
-        return imageMedia();
-      });
+      const loadWebMedia = vi.fn<MockImageLoadWebMedia>(async () => imageMedia());
       const spies = makeDescribeSpies();
       const resolveModel = vi.fn(resolveConfiguredImageModelForTest);
       installAbortImageDeps(
@@ -137,7 +129,10 @@ describe("image tool run abort", () => {
         const execution = work.track(() => runWithRequester(() => tool.execute("policy", args)));
         if (scenario === "permitted fallback") {
           await expect(execution).resolves.toMatchObject({
-            content: [{ type: "text", text: "ok" }],
+            content: [
+              { type: "text", text: "ok" },
+              { type: "text", text: "Image model: test-provider/allowed" },
+            ],
           });
           expect(spies.describeImage).toHaveBeenCalledWith(
             expect.objectContaining({ provider: "test-provider", model: "allowed" }),

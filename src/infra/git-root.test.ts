@@ -276,6 +276,35 @@ it("matches native Git storage across normal, bare, and relocated linked layouts
   expect(readGitMetadataDirectories(nested)).toBeUndefined();
 });
 
+it.skipIf(!fsSync.constants.O_NOFOLLOW)(
+  "reads regular linked Git control files without probing their canonical paths again",
+  async () => {
+    const repo = at("repo");
+    const checkout = at("checkout");
+    await git(root, "init", "--template=", "-b", "main", repo);
+    await initialCommit(repo, "git@example.invalid");
+    await git(repo, "worktree", "add", "--detach", checkout, "HEAD");
+    const physicalRoot = await fs.realpath(checkout);
+    const gitDir = await fs.realpath(await git(checkout, "rev-parse", "--absolute-git-dir"));
+    const commonDir = await fs.realpath(path.join(repo, ".git"));
+    const markers = [path.join(physicalRoot, ".git"), path.join(gitDir, "commondir")];
+    const realpath = vi.spyOn(fsSync.realpathSync, "native");
+    try {
+      expect(readGitMetadataDirectories(checkout)).toEqual({
+        physicalRoot,
+        gitDir,
+        commonDir,
+        paths: expect.arrayContaining(markers),
+      });
+      expect(realpath.mock.calls.filter(([lookup]) => markers.includes(String(lookup)))).toEqual(
+        [],
+      );
+    } finally {
+      realpath.mockRestore();
+    }
+  },
+);
+
 it.each([
   ["malformed gitfile", "checkout/.git", "not-a-gitfile\ngitdir: ../admin\n"],
   ["oversized gitfile", "checkout/.git", `gitdir: ../admin\n${"\n".repeat(1024 * 1024)}`],

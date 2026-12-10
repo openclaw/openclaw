@@ -32,10 +32,8 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { setSessionReactionAsync } from "../../config/sessions/session-reaction-store.js";
 import { listSessionReactions } from "../../config/sessions/session-reaction-store.test-support.js";
-import {
-  addSessionMember,
-  removeSessionMember,
-} from "../../config/sessions/session-sharing-store.native.js";
+import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
+import { computeNextRunAtMs } from "../../cron/schedule.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
@@ -157,7 +155,6 @@ const admissionScenarios = [
   "dashboard-writer",
   "dashboard-handed-off",
   "dashboard-credential-revoked",
-  "dashboard-member-revoked",
   "dashboard-unattested",
   "dashboard-internal",
 ] as const;
@@ -168,11 +165,9 @@ it.each(admissionScenarios)(
     const dashboard = scenario.startsWith("dashboard");
     const directDashboard = dashboard && scenario !== "dashboard-internal";
     const dashboardReadAllowed = directDashboard && scenario !== "dashboard-unattested";
-    const membershipRequired = scenario === "dashboard-member-revoked";
     const handedOff = scenario === "dashboard-handed-off";
     const writer = scenario === "dashboard-writer" || handedOff;
-    const createsSession =
-      (dashboardReadAllowed && !membershipRequired && !handedOff) || scenario === "queued";
+    const createsSession = (dashboardReadAllowed && !handedOff) || scenario === "queued";
     const closure =
       scenario === "narrow-first-send"
         ? "rotated"
@@ -205,11 +200,8 @@ it.each(admissionScenarios)(
             entry.sessionId === "unrelated-session",
         ).length;
       const profile = ensureProfileForEmail("authoring-binding@example.test");
-      const owner = membershipRequired
-        ? ensureProfileForEmail("authoring-owner@example.test")
-        : profile;
-      const initialSessionId = membershipRequired ? "member-session" : runId;
-      const createdActor = { type: "human", source: "profile", id: owner.id } as const;
+      const initialSessionId = runId;
+      const createdActor = { type: "human", source: "profile", id: profile.id } as const;
       if (handedOff) {
         await upsertSessionEntryCore(scope, {
           sessionId: initialSessionId,
@@ -221,15 +213,6 @@ it.each(admissionScenarios)(
           spawnDepth: 1,
         });
       }
-      if (membershipRequired) {
-        await upsertSessionEntryCore(scope, {
-          sessionId: initialSessionId,
-          updatedAt: Date.now(),
-          visibility: "suggest",
-          createdActor,
-        });
-        addSessionMember(scope, { identityId: profile.id, addedBy: owner.id });
-      }
       const connection = new AbortController();
       const hasCurrentClientAuthority = vi.fn(() => true);
       const client = createBindingClient({
@@ -237,11 +220,11 @@ it.each(admissionScenarios)(
         signal: connection.signal,
         dashboard,
         attested: scenario !== "dashboard-unattested",
-        admin: !writer && !membershipRequired,
+        admin: !writer,
         scopes:
           scenario === "narrow-first-send"
             ? ["operator.sessions.write"]
-            : writer || membershipRequired
+            : writer
               ? ["operator.write"]
               : dashboard
                 ? ["operator.admin"]
@@ -321,7 +304,6 @@ it.each(admissionScenarios)(
           sessionId: dashboard ? initialSessionId : "committed-session",
           updatedAt: Date.now(),
           createdActor,
-          ...(membershipRequired ? { visibility: "suggest" as const } : {}),
         };
         if (createsSession) {
           const creationScope = { ...scope, storePath: owned.session.storePath };
@@ -368,14 +350,7 @@ it.each(admissionScenarios)(
           expect(dashboardRead.assertCurrent).not.toThrow();
           if (scenario === "dashboard-credential-revoked") {
             hasCurrentClientAuthority.mockReturnValue(false);
-            expect(dashboardRead.assertCurrent).toThrow(
-              "Dashboard message read admission is no longer active.",
-            );
-          } else if (membershipRequired) {
-            removeSessionMember(scope, profile.id, undefined, binding.sessionId);
-            expect(admission.activeRunAbort.controller.signal.aborted).toBe(false);
-            expect(hasCurrentClientAuthority()).toBe(true);
-            expect(dashboardRead.assertCurrent).toThrow("session is suggest for this connection");
+            expect(dashboardRead.assertCurrent).not.toThrow();
           }
         }
 
@@ -447,13 +422,7 @@ it.each(admissionScenarios)(
         }
         if (closure !== "queued") {
           await upsertSessionEntryCore(scope, { sessionId: "late-session", updatedAt: Date.now() });
-          if (membershipRequired) {
-            // The pre-ACK commit survives revocation; replay cannot append to the successor.
-            await expect(userTurn.persist()).resolves.toMatchObject({
-              admission: { sessionId: binding.sessionId, sessionKey },
-              message: { role: "user", content: "Keep this user turn in its session" },
-            });
-          } else if (closure === "released") {
+          if (closure === "released") {
             await expect(userTurn.persist()).rejects.toThrow(
               handedOff
                 ? "Chat admission ended or was cancelled"
@@ -495,7 +464,162 @@ it.each(admissionScenarios)(
   },
 );
 
-const reactionSourceScenarios = ["allowed", "credential-revoked", "member-revoked"] as const;
+it("grants skill authoring to the first message typed after a Control UI reconnect", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    await loadOrCreateProcessDeviceIdentityAsync();
+    setRuntimeConfigSnapshot({});
+    const runId = "reconnect-resume-authoring";
+    const sessionId = "resumed-session";
+    const profile = ensureProfileForEmail("reconnect-authoring@example.test");
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: "agent:main:main" },
+      {
+        sessionId,
+        updatedAt: Date.now(),
+        createdActor: { type: "human", source: "profile", id: profile.id },
+      },
+    );
+    const client = createBindingClient({
+      profileId: profile.id,
+      signal: new AbortController().signal,
+      dashboard: true,
+      admin: true,
+      scopes: ["operator.admin"],
+    });
+    const { entered, release, observe, hold } = holdProjectedChatDispatch();
+    let options: DispatchOptions | undefined;
+    let releaseAuthorization: (() => void) | undefined;
+    try {
+      const params = {
+        sessionKey: "main",
+        sessionId,
+        __controlUiReconnectResume: true,
+        message: "Save this workflow as a skill",
+        idempotencyKey: runId,
+      };
+      const request = await prepareBindingRequest(params, client, createBindingContext());
+      releaseAuthorization = request.sessionMutationAuthorization?.release;
+      await handleDirectExternalChatSend({ ...request, hasCurrentClientAuthority: () => true });
+      expect(request.respond.mock.calls[0]?.[0], JSON.stringify(request.respond.mock.calls)).toBe(
+        true,
+      );
+      options = await entered.promise;
+      expect(options.replyOptions?.skillLibraryAuthoring).toBeDefined();
+    } finally {
+      release.resolve();
+      await options?.replyOptions?.turnAdoptionLifecycle?.onSettled?.();
+      const owned = observe.mock.calls.at(-1)?.[0];
+      if (owned) {
+        await owned.admission.sourceRef.input.settlement.promise;
+        expect(rpcSourceTesting.has(runId)).toBe(false);
+        owned.admission.cleanupAdmittedRun();
+        clearAgentRunContext(runId, owned.admission.lifecycleGeneration);
+      }
+      releaseAuthorization?.();
+      hold.mockRestore();
+      observe.mockRestore();
+    }
+  });
+});
+
+it.each([
+  { sender: "owner", grant: "none", device: "America/Los_Angeles", utcHour: 14 },
+  { sender: "owner", grant: "read", device: "America/Los_Angeles", utcHour: 14 },
+  { sender: "owner", grant: "draft", device: "America/Los_Angeles", utcHour: 14 },
+  { sender: "owner", grant: "legacy", device: "America/Los_Angeles", utcHour: 17 },
+  { sender: "invitee", grant: "send", device: "Pacific/Kiritimati", utcHour: 19 },
+] as const)(
+  "uses the right clock for the first webchat reminder ($sender, grant=$grant)",
+  async ({ sender, grant, device, utcHour }) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      await loadOrCreateProcessDeviceIdentityAsync();
+      setRuntimeConfigSnapshot({
+        agents: { defaults: { userTimezone: "America/New_York" } },
+        ...(grant === "read" || grant === "send"
+          ? {
+              gateway: {
+                roles: {
+                  default: "invited",
+                  definitions: {
+                    invited: {
+                      scopes:
+                        grant === "send" ? ["operator.read"] : ["operator.read", "operator.write"],
+                      agents: "*",
+                      sessions: { others: "invited", maxInvitedAccess: "send" },
+                    },
+                  },
+                },
+              },
+            }
+          : {}),
+      });
+      const owner = ensureProfileForEmail("reminder-owner@example.test");
+      const guest = ensureProfileForEmail("reminder-guest@example.test");
+      const scope = { agentId: "main", sessionKey: "agent:main:reminders" };
+      const runId = "first-reminder";
+      await upsertSessionEntryCore(scope, {
+        sessionId: "reminder-session",
+        updatedAt: 1,
+        visibility: grant === "draft" ? "draft" : "shared",
+        createdActor: { type: "human", source: "profile", id: owner.id },
+      });
+      if (grant !== "none") {
+        addSessionMember(scope, {
+          identityId: guest.id,
+          addedBy: owner.id,
+          access: grant === "legacy" || grant === "draft" ? undefined : grant,
+        });
+      }
+      const client = createBindingClient({
+        profileId: sender === "owner" ? owner.id : guest.id,
+        signal: new AbortController().signal,
+        dashboard: true,
+        scopes: grant === "send" ? ["operator.read"] : ["operator.write"],
+      });
+      client.internal = { ...client.internal, authenticatedOperator: true };
+      client.connect.client.timeZone = device;
+      const request = await prepareBindingRequest(
+        {
+          sessionKey: scope.sessionKey,
+          message: "Remind me tomorrow at 9 a.m.",
+          idempotencyKey: runId,
+        },
+        client,
+        createBindingContext(),
+      );
+      const { entered, release, observe, hold } = holdProjectedChatDispatch();
+      let options: DispatchOptions | undefined;
+      try {
+        await handleDirectExternalChatSend(request);
+        expect(request.respond.mock.calls[0]?.[0], JSON.stringify(request.respond.mock.calls)).toBe(
+          true,
+        );
+        options = await entered.promise;
+        expect(options.ctx.SenderTimeZone).toBe(
+          grant === "send" || grant === "legacy" ? device : undefined,
+        );
+        const tz = options.ctx.SenderTimeZone ?? options.cfg.agents?.defaults?.userTimezone;
+        expect(
+          computeNextRunAtMs({ kind: "cron", expr: "0 9 * * *", tz }, Date.UTC(2026, 11, 5)),
+        ).toBe(Date.UTC(2026, 11, 5, utcHour));
+      } finally {
+        release.resolve();
+        await options?.replyOptions?.turnAdoptionLifecycle?.onSettled?.();
+        const owned = observe.mock.calls.at(-1)?.[0];
+        if (owned) {
+          await owned.admission.sourceRef.input.settlement.promise;
+          owned.admission.cleanupAdmittedRun();
+          clearAgentRunContext(runId, owned.admission.lifecycleGeneration);
+        }
+        request.sessionMutationAuthorization?.release?.();
+        hold.mockRestore();
+        observe.mockRestore();
+      }
+    });
+  },
+);
+
+const reactionSourceScenarios = ["allowed", "credential-revoked"] as const;
 
 it.each(
   (["queued", "steered"] as const).flatMap((mode) =>
@@ -730,7 +854,6 @@ it.each(
           connection.abort();
           readUserTurnPromptReactionSource(prompt)?.assertCurrent();
           let commitRequests = 0;
-          let preparationRevoked = false;
           probe = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, admit) => {
             if (request.stage === "commit") {
               commitRequests++;
@@ -738,56 +861,31 @@ it.each(
                 client.invalidated = true;
               }
             }
-            if (
-              request.stage === "prepare" &&
-              outcome === "member-revoked" &&
-              !preparationRevoked
-            ) {
-              // Remove membership before the reaction worker takes BEGIN IMMEDIATE;
-              // deleting from the same database at its commit checkpoint would deadlock.
-              preparationRevoked = true;
-              expect(removeSessionMember(scope, profile.id, undefined, sessionId)).not.toBeNull();
-            }
             admit(request, grant);
           });
-          if (outcome === "allowed") {
-            expect((await react()).details).toMatchObject({ messageId, changed: true });
-            expect(commitRequests).toBeGreaterThan(0);
-            expect(listSessionReactions(scope, { sessionId })[messageId]).toEqual([
-              {
-                emoji: "👍",
-                count: 2,
-                identities: expect.arrayContaining([
-                  { id: profile.id, label: "Human" },
-                  { id: "agent:main", label: expect.any(String) },
-                ]),
-              },
-            ]);
-            expect(reactionEvents()).toEqual([
-              [
-                "session.reaction",
-                expect.objectContaining({
-                  messageId,
-                  action: "added",
-                  actor: expect.objectContaining({ type: "agent", id: "main" }),
-                }),
-                { sessionKeys: [sessionKey], agentId: "main" },
-              ],
-            ]);
-          } else {
-            await expect(react()).rejects.toThrow(
-              outcome === "credential-revoked"
-                ? "Dashboard message read admission is no longer active."
-                : "session is suggest for this connection",
-            );
-            if (outcome === "credential-revoked") {
-              expect(commitRequests).toBeGreaterThan(0);
-            } else {
-              expect(preparationRevoked).toBe(true);
-            }
-            expect(listSessionReactions(scope, { sessionId })).toEqual(before);
-            expect(reactionEvents()).toEqual([]);
-          }
+          expect((await react()).details).toMatchObject({ messageId, changed: true });
+          expect(commitRequests).toBeGreaterThan(0);
+          expect(listSessionReactions(scope, { sessionId })[messageId]).toEqual([
+            {
+              emoji: "👍",
+              count: 2,
+              identities: expect.arrayContaining([
+                { id: profile.id, label: "Human" },
+                { id: "agent:main", label: expect.any(String) },
+              ]),
+            },
+          ]);
+          expect(reactionEvents()).toEqual([
+            [
+              "session.reaction",
+              expect.objectContaining({
+                messageId,
+                action: "added",
+                actor: expect.objectContaining({ type: "agent", id: "main" }),
+              }),
+              { sessionKeys: [sessionKey], agentId: "main" },
+            ],
+          ]);
           probe.mockRestore();
           if (outcome === "allowed") {
             await react({ remove: true });

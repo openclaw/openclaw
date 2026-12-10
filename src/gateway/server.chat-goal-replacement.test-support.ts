@@ -115,10 +115,11 @@ export function registerGoalReplacementCases(
       let originalRun = "";
       let oldSettled = false;
       const mutate = goals.mutateSessionGoal;
+      // The stopped run's producer reports its failed partial save to goal replacement.
       const persistence =
         mode === "abort-warning"
           ? vi
-              .spyOn(partials, "persistAbortedPartials")
+              .spyOn(partials, "persistAbortedPartial")
               .mockResolvedValue(ABORTED_PARTIAL_PERSISTENCE_WARNING)
           : undefined;
       let failStage =
@@ -199,6 +200,8 @@ export function registerGoalReplacementCases(
             "main",
             params.replyOperation,
           );
+          // The real runner reports its start here; chat.send arms its producer then.
+          await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
           started.resolve();
           try {
             await physicalRelease.promise;

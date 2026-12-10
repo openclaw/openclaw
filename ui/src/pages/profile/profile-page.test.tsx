@@ -156,6 +156,9 @@ it("renders identity before Usage statistics and opens the usage page", async ()
         "users.self",
         "users.listModelAccounts",
         "users.prefs.get",
+        // The Discord row and the Channel accounts list each read their status.
+        "users.channelIdentity",
+        "users.channelIdentity",
         "users.channelIdentity",
         "users.channelIdentity",
       ].toSorted(),
@@ -175,13 +178,21 @@ it("renders identity before Usage statistics and opens the usage page", async ()
   expect(docsLink?.href).toBe("https://docs.openclaw.ai/concepts/user-model");
   expect(page.querySelector(".profile-stats")).toBeNull();
   expect(page.querySelector(".profile-heatmap")).toBeNull();
-  const usageRow = page.querySelector<HTMLButtonElement>("button.settings-row--nav");
+  const usageRow = page.querySelector<HTMLAnchorElement>("a.settings-row--nav");
+  expect(usageRow?.getAttribute("href")).toBe("/usage");
   expect(usageRow?.textContent).toContain("Usage statistics");
   expect(page.querySelector("#settings-profile-identity")?.compareDocumentPosition(usageRow!)).toBe(
     Node.DOCUMENT_POSITION_FOLLOWING,
   );
 
-  usageRow?.click();
+  for (const modifiers of [{ ctrlKey: true }, { metaKey: true }, { button: 1 }]) {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true, ...modifiers });
+    usageRow!.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(harness.context.navigate).not.toHaveBeenCalled();
+  }
+
+  usageRow!.click();
   expect(harness.context.navigate).toHaveBeenCalledWith("usage");
 });
 
@@ -460,9 +471,15 @@ it.each([
     expect(stage === "preprocessing" ? decode.mock.calls.length : avatarRequests).toBe(1),
   );
 
+  const preview = () =>
+    page.querySelector<HTMLImageElement>('.identity-avatar-control img[src^="data:"]');
+  expect(preview()?.getAttribute("src") ?? null).toBe(
+    stage === "mutation" ? "data:image/png;base64,AQID" : null,
+  );
   harness.emitConnected(false);
   harness.emitConnected(true);
   await waitForFast(() => expect(nameInput()?.disabled).toBe(false));
+  expect(preview()).toBeNull();
   nameInput()!.value = "Current draft";
   nameInput()!.dispatchEvent(new Event("input", { bubbles: true }));
   selectProfileAvatar(page);
@@ -486,6 +503,7 @@ it.each([
   flush();
 
   expect(avatarRequests).toBe(expectedAvatarRequests);
+  expect(preview()?.getAttribute("src")).toBe("data:image/png;base64,AQID");
   expect(nameInput()?.disabled).toBe(true);
   expect(nameInput()?.value).toBe("Current draft");
   expect(page.querySelector('[role="alert"]')).toBeNull();
@@ -496,6 +514,7 @@ it.each([
   currentMutation.resolve({ profile, avatarRevision: "current" });
   await waitForFast(() => expect(nameInput()?.disabled).toBe(false));
   expect(nameInput()?.value).toBe("Current draft");
+  expect(preview()).toBeNull();
   expect(harness.context.gateway.snapshot.selfUser?.avatarUrl).toContain("?v=current");
   expect(rpcCalls(request, "users.self")).toHaveLength(3);
 });

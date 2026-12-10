@@ -20,7 +20,7 @@ function repairContext(params: Omit<Parameters<typeof createResolver>[0], "warni
   return { warnings, resolve, repair: () => repairConfig(params.cfg, resolve, warnings) };
 }
 
-// #156155: validate successors against the selected route before rewriting config.
+// Validate successors against the selected route before rewriting config.
 it.each(["available", "cooldown", "authoritative-cooldown"] as const)(
   "migrates a supported successor absent from catalogs (%s)",
   async (availability) => {

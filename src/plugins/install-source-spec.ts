@@ -47,6 +47,11 @@ export function parseNpmPackPrefixPath(raw: string): string | null {
   return trimmed.slice("npm-pack:".length).trim();
 }
 
+/** Explicit source selectors cannot be replaced by same-named working-directory entries. */
+export function hasExplicitInstallSourcePrefix(raw: string): boolean {
+  return /^(?:npm|npm-pack|git|clawhub):/i.test(raw.trim());
+}
+
 export type BundledLookup = (params: {
   kind: "pluginId" | "npmSpec";
   value: string;

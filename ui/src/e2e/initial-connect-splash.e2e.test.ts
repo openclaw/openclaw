@@ -254,12 +254,13 @@ suite.define(() => {
       await writeFile(path.join(artifactDir, `${phase}.png`), png);
       // The live composer remains part of the frame without placeholder decoration.
       const geometry = await skeleton.evaluate((element) =>
-        [element, ...element.querySelectorAll(".skeleton, .loading-skeleton__composer")].map(
-          (node) => {
+        [element, ...element.querySelectorAll(".skeleton, .loading-skeleton__composer")]
+          // The document retains hidden message markup; compare only painted geometry.
+          .filter((node) => node.getClientRects().length > 0)
+          .map((node) => {
             const { x, y, width, height } = node.getBoundingClientRect();
             return { x, y, width, height };
-          },
-        ),
+          }),
       );
       return { png: decodeProofPng(png), geometry };
     };
@@ -351,131 +352,100 @@ suite.define(() => {
     }
   });
 
-  it("redirects before setup detection without loading the discarded workspace", async () => {
-    const page = await createPage();
-    await page.emulateMedia({ colorScheme: "dark" });
-    const workspaceModules = new Set([
-      "/src/components/browser/browser-panel.ts",
-      "/src/components/assistant-panel-content-solid.tsx",
-      "/src/pages/debug/debug-overlay-content.ts",
-      "/src/components/desktop/desktop-panel-solid.tsx",
-      "/src/components/terminal/terminal-panel-registration.tsx",
-      "/src/pages/chat/chat-page.tsx",
-    ]);
-    const requestedWorkspaceModules = new Set<string>();
-    page.on("request", (request) => {
-      const pathname = new URL(request.url()).pathname;
-      if (workspaceModules.has(pathname)) {
-        requestedWorkspaceModules.add(pathname);
-      }
-    });
-    const gateway = await installMockGateway(page, {
-      agentModel: null,
-      deferredMethods: ["openclaw.setup.detect"],
-      featureMethods: [
-        "browser.request",
-        "desktop.observe",
-        "openclaw.chat",
-        "openclaw.setup.detect",
-        "openclaw.setup.prepare.start",
-        "terminal.open",
-      ],
-      terminalEnabled: true,
-    });
-
-    await page.goto(suite.server.baseUrl);
-    await page.waitForURL("**/settings/model-setup?firstRun=1");
-    expect(new URL(page.url()).pathname).toBe("/settings/model-setup");
-    await gateway.waitForRequest("openclaw.setup.detect");
-    expect(await gateway.getRequests("openclaw.setup.detect")).toHaveLength(1);
-    const loading = page.getByText("Loading models…", {
-      exact: true,
-    });
-    await loading.waitFor();
-    const loadingSections = page.locator('.model-setup__loading[role="status"][aria-busy="true"]');
-    await loadingSections.locator(".model-setup__loading-sections").waitFor();
-    expect(await loadingSections.locator(".settings-section").count()).toBe(5);
-    expect(await loadingSections.locator(".model-setup__loading-row").count()).toBe(5);
-    expect(await loadingSections.locator("button, input, wa-dropdown").count()).toBe(0);
-    await page.evaluate(() => document.fonts.ready);
-    // Compare section layouts at rest, not the shell's translated entrance frame.
-    await waitForControlUiProofSurface(page.locator(".shell"), [loadingSections]);
-    const sectionTitles = [
-      "Use an installed agent",
-      "Available models",
-      "Run a model locally",
-      "Set up and verify a model",
-      "Connect with an API key or token",
-    ];
-    const loadingGeometry = await page.evaluate(() => {
-      const root = document.querySelector<HTMLElement>(
-        '.model-setup__loading[role="status"][aria-busy="true"]',
-      );
-      if (!root?.checkVisibility()) {
-        throw new Error("Expected the model-setup loading sections to remain visible.");
-      }
-      return Array.from(root.querySelectorAll(".model-setup__loading-sections h2"), (heading) => {
-        const { top, height } = heading.getBoundingClientRect();
-        return { title: heading.textContent, top, height };
+  it.each([viewport, { height: 844, width: 390 }])(
+    "redirects before setup detection without loading the discarded workspace at $width px",
+    async (size) => {
+      const page = await createPage({ locale: "en-US", viewport: size });
+      await page.emulateMedia({ colorScheme: "dark" });
+      const workspaceModules = new Set([
+        "/src/components/browser/browser-panel.ts",
+        "/src/components/assistant-panel-content-solid.tsx",
+        "/src/pages/debug/debug-overlay-content.ts",
+        "/src/components/desktop/desktop-panel-solid.tsx",
+        "/src/components/terminal/terminal-panel-registration.tsx",
+        "/src/pages/chat/chat-page.tsx",
+      ]);
+      const requestedWorkspaceModules = new Set<string>();
+      page.on("request", (request) => {
+        const pathname = new URL(request.url()).pathname;
+        if (workspaceModules.has(pathname)) {
+          requestedWorkspaceModules.add(pathname);
+        }
       });
-    });
-    expect(loadingGeometry.map((heading) => heading.title)).toEqual(sectionTitles);
-    expect(loadingGeometry.every((heading) => heading.height > 0)).toBe(true);
-    const loadingSectionTops = loadingGeometry.map((heading) => heading.top);
-    expect(await page.locator(".connect-splash").count()).toBe(0);
-    expect([...requestedWorkspaceModules]).toEqual([]);
-    await page.setViewportSize({ height: 844, width: 390 });
-    await expectNoHorizontalOverflow(page);
-    await page.setViewportSize(viewport);
+      const gateway = await installMockGateway(page, {
+        agentModel: null,
+        deferredMethods: ["openclaw.setup.detect"],
+        featureMethods: [
+          "browser.request",
+          "desktop.observe",
+          "openclaw.chat",
+          "openclaw.setup.detect",
+          "openclaw.setup.prepare.start",
+          "terminal.open",
+        ],
+        terminalEnabled: true,
+      });
 
-    await gateway.resolveDeferred("openclaw.setup.detect", {
-      candidates: [
-        {
-          kind: "claude-cli",
-          brandId: "claude",
-          label: "Claude Code",
-          detail: "Installed, not signed in",
-          modelRef: "claude-cli/claude-opus-5",
-          recommended: false,
-          credentials: false,
-        },
-      ],
-      manualProviders: [{ id: "openai", brandId: "openai", label: "OpenAI" }],
-      authOptions: [
-        {
-          id: "openai-oauth",
-          brandId: "openai",
-          label: "OpenAI",
-          kind: "oauth",
-          featured: true,
-        },
-      ],
-      prepareOptions: [
-        { id: "ollama", brandId: "ollama", label: "Ollama" },
-        { id: "lmstudio", brandId: "lmstudio", label: "LM Studio" },
-      ],
-      setupComplete: false,
-      workspace: "/tmp/openclaw-e2e",
-    });
-    await loading.waitFor({ state: "detached" });
-    await page.getByRole("heading", { name: "Set up a model" }).waitFor();
-    // Restoring desktop starts a grid-row transition after the responsive update.
-    await page.locator(".shell:not(.shell--mobile-nav)").waitFor();
-    await waitForControlUiProofSurface(page.locator(".shell"), [
-      page.getByRole("heading", { name: "Set up a model" }),
-    ]);
-    const readySectionTops = await Promise.all(
-      sectionTitles.map(
-        async (name) => (await page.getByRole("heading", { name }).boundingBox())!.y,
-      ),
-    );
-    expect(
-      Math.max(...readySectionTops.map((top, index) => Math.abs(top - loadingSectionTops[index]!))),
-    ).toBeLessThanOrEqual(13);
-    expect([...requestedWorkspaceModules]).toEqual([]);
-    await page.setViewportSize({ height: 844, width: 390 });
-    await expectNoHorizontalOverflow(page);
-  });
+      await page.goto(suite.server.baseUrl);
+      await page.waitForURL("**/settings/model-providers?firstRun=1");
+      expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
+      await gateway.waitForRequest("openclaw.setup.detect");
+      expect(await gateway.getRequests("openclaw.setup.detect")).toHaveLength(1);
+      await page.getByRole("heading", { name: "Models", exact: true }).waitFor();
+      // Slow discovery never holds the provider catalog.
+      const catalog = page.locator("[data-models-catalog]");
+      await catalog.getByRole("heading", { name: "Connect a provider", exact: true }).waitFor();
+      expect(await page.locator(".model-setup-discovery").count()).toBe(0);
+      expect(await page.locator(".connect-splash").count()).toBe(0);
+      expect([...requestedWorkspaceModules]).toEqual([]);
+      await expectNoHorizontalOverflow(page);
+
+      const catalogTop = await catalog.evaluate((section) => section.getBoundingClientRect().top);
+      await gateway.resolveDeferred("openclaw.setup.detect", {
+        candidates: [
+          {
+            kind: "claude-cli",
+            brandId: "claude",
+            label: "Claude Code",
+            detail: "Installed, not signed in",
+            modelRef: "claude-cli/claude-opus-5",
+            recommended: false,
+            credentials: false,
+          },
+        ],
+        manualProviders: [{ id: "openai", brandId: "openai", label: "OpenAI" }],
+        authOptions: [
+          {
+            id: "openai-oauth",
+            brandId: "openai",
+            label: "OpenAI",
+            kind: "oauth",
+            featured: true,
+          },
+        ],
+        prepareOptions: [
+          { id: "ollama", brandId: "ollama", label: "Ollama" },
+          { id: "lmstudio", brandId: "lmstudio", label: "LM Studio" },
+        ],
+        setupComplete: false,
+        workspace: "/tmp/openclaw-e2e",
+      });
+      const candidates = page.locator('[data-candidate-kind="claude-cli"]');
+      await candidates.waitFor();
+      expect(await candidates.textContent()).toContain("Claude Code");
+      // Discovery finished after the catalog painted: its results render below, nothing moves.
+      expect(await catalog.evaluate((section) => section.getBoundingClientRect().top)).toBe(
+        catalogTop,
+      );
+      const catalogBottom = await catalog.evaluate(
+        (section) => section.getBoundingClientRect().bottom,
+      );
+      const candidateTop = await candidates.evaluate((row) => row.getBoundingClientRect().top);
+      expect(candidateTop).toBeGreaterThanOrEqual(catalogBottom);
+      expect([...requestedWorkspaceModules]).toEqual([]);
+      await expectNoHorizontalOverflow(page);
+    },
+  );
 
   it.each(["entrance", "ancestor entrance", "lazy content"] as const)(
     "captures recovery pixels after %s readiness despite perpetual descendant animation",

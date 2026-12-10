@@ -14,6 +14,7 @@ type CronJobMutationOptions = Pick<
   | "streamSandbox"
   | "streamOperatorSource"
   | "enabledExplicit"
+  | "keepDeclarationFor"
   | "systemOwned"
   | "createdActor"
   | "inferenceBinding"
@@ -26,6 +27,12 @@ type CronJobMutationOptions = Pick<
 > & {
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
+  watchedCommandExited?: true;
+  offerOwnerProfileId?: string | null;
+  expectedOfferedOwner?: string;
+  requireOwnerReauthorization?: true;
+  operatorSourceCaptured?: true;
+  adoptPersonalOwner?: CronStoredJob["owner"];
   captured: boolean;
   runtimeAuthority?: CronRuntimeAuthority;
 };

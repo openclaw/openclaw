@@ -79,7 +79,7 @@ describe("chat pane lazy sidebar failures", () => {
     "keeps a saved hidden %s cold and publishes its first visible load",
     async (slot) => {
       const { pane, state } = createMountedPanes([]);
-      getPaneTestRuntime(pane).mergedChrome = false;
+      getPaneTestRuntime(pane).viewport = { mergedChrome: false };
       const hidden = openSlot(openSlot({ columns: [] }, slot), "detail");
       state.sidebarLayout = hidden;
       const definition = pane
@@ -219,7 +219,7 @@ describe("chat pane lazy sidebar failures", () => {
   });
   it("retries failed Files content without replacing neighboring controls", async () => {
     const { pane, state } = createMountedPanes([]);
-    getPaneTestRuntime(pane).mergedChrome = false;
+    getPaneTestRuntime(pane).viewport = { mergedChrome: false };
     state.sidebarLayout = openSlot({ columns: [] }, "workspace");
     const definition = pane
       .render()

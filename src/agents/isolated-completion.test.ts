@@ -192,7 +192,7 @@ it.each([false, true])(
     });
 
     if (!auth) {
-      // Without the borrowed owner, the same credentialless request reproduces #138789.
+      // Without the borrowed CLI owner, this request fails because it has no Anthropic API key.
       await expect(
         runIsolatedCompletion({ ...request, agentHarnessRuntimeOverride: undefined }),
       ).rejects.toThrow('No API key found for provider "anthropic"');

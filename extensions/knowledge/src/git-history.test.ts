@@ -134,6 +134,44 @@ it("missing Git is nonfatal and later availability catches up every version in o
   expect(git(f.root, "show", `HEAD^:private/${first.path}`)).toMatch(/First bytes/);
   expect(git(f.root, "show", `HEAD:private/${first.path}`)).toMatch(/Second bytes/);
   expect(f.service.history(f.access, {}).git.pending).toBe(0);
+
+  const excerpt = "The workshop minutes were approved.";
+  const requestId = randomUUID();
+  const saved = await unavailable.remember(
+    { requestId, attribution: "Minutes", excerpt, items: [{ kind: "fact", text: "Approved." }] },
+    f.access,
+    "agent",
+  );
+  expect(saved.receipt?.git?.state).toBe("unavailable");
+  const source = `private/artifacts/${requestId}/excerpt.txt`;
+  await rename(path.join(f.root, source), path.join(f.base, "moved-excerpt.txt"));
+  expect(f.service.resume(f.access, requestId).git?.state).toBe("committed");
+  expect(git(f.root, "show", "HEAD:" + source)).toBe(excerpt);
+});
+
+it("returns the published receipt when pending Git checkpoint data is unreadable", async () => {
+  const f = await fixture();
+  const input = draft();
+  const interrupted = new KnowledgeStorage(
+    f.config,
+    f.store,
+    undefined,
+    new GitHistory(f.root, path.join(f.base, "missing-git")),
+  );
+  const saved = await interrupted.save(input, f.access, "agent");
+  expect(saved.git?.state).toBe("unavailable");
+  f.store.withDatabase((db) =>
+    db.prepare("UPDATE git_jobs SET batch=? WHERE state!='committed'").run("{"),
+  );
+  const resumed = f.service.resume(f.access, input.requestId);
+  expect(resumed).toMatchObject({
+    id: saved.id,
+    requestId: input.requestId,
+    state: "published",
+    git: { state: "pending" },
+  });
+  expect((await f.read(saved.id))?.id).toBe(saved.id);
+  expect(f.service.history(f.access, {}).git.pending).toBe(1);
 });
 
 it("existing repo staging, unrelated dirty files, and same-path staged bytes survive", async () => {

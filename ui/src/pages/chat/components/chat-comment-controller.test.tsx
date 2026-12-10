@@ -12,8 +12,9 @@ import {
 import { createComposerContainer } from "../chat-composer.test-support.ts";
 import { createChatProps, renderChatPropsInto } from "../chat-view.test-helpers.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
-import { ChatCommentController } from "./chat-comment-controller.ts";
-import { ChatSelectionAnnotations, type ChatCommentAction } from "./chat-selection-annotations.tsx";
+import type { ChatCommentAction } from "./chat-comment-action.ts";
+import { ChatCommentController } from "./chat-comment-actions.runtime.ts";
+import { ChatSelectionAnnotations } from "./chat-selection-annotations.tsx";
 import { createChatSelectionAttachment } from "./chat-selection-attachment.ts";
 import { removeChatSelectionPopup } from "./chat-selection-popup.tsx";
 
@@ -42,10 +43,7 @@ const dispatchAction = (root: HTMLElement, detail: ChatCommentAction) =>
     new CustomEvent("openclaw-comment-action", { bubbles: true, composed: true, detail }),
   );
 
-function mountChat(
-  attachments: ChatAttachment[],
-  extra: Parameters<typeof createChatProps>[0] = {},
-) {
+function mountChat(attachments: ChatAttachment[], extra: Parameters<typeof createChatProps>[0]) {
   const container = createComposerContainer();
   document.body.append(container);
   const props = createChatProps({ attachments, ...extra });
@@ -203,7 +201,11 @@ describe("comment actions outside the transcript", () => {
   it("keeps an editor across draft renders and retires it when composition is disabled", async () => {
     const attachment = comment("rendered-comment", annotation("In-progress edit", "main"));
     const { container, render } = mountChat([attachment], { loading: true });
-    const controller = container.querySelector<HTMLElement>("openclaw-chat-comment-controller")!;
+    const controller = await waitForSolid(() => {
+      const host = container.querySelector<HTMLElement>("openclaw-chat-comment-controller");
+      expect(host).not.toBeNull();
+      return host!;
+    });
     dispatchAction(controller, { action: "edit", id: attachment.id });
     const editor = await waitForSolid(() => {
       expect(input()).not.toBeNull();

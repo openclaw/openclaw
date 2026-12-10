@@ -260,6 +260,7 @@ export function registerCommandCliAdmissionTests({
     runCli: (params: {
       onExecutionStarted?: () => void;
       onAgentEvent?: RunAgentAttemptParams["onAgentEvent"];
+      emitLifecycleStart?: () => void;
     }) => ReturnType<typeof runAgentAttempt>;
   }>;
   firstRunCliAgentArg: () => Record<string, unknown>;
@@ -298,15 +299,22 @@ export function registerCommandCliAdmissionTests({
       "agent:main:direct:cli-execution-started",
       makeSessionEntry("session-cli-execution-started"),
     );
-    const onExecutionStarted = vi.fn();
+    const order: string[] = [];
+    const onExecutionStarted = vi.fn(() => order.push("admitted"));
+    const emitLifecycleStart = vi.fn(() => order.push("start"));
     const onRuntimeTurnStarted = vi.fn();
     const callbacks = createAgentAttemptLifecycleCallbacks(
       { lifecycleFinishing: false, lifecycleEnded: false },
       onRuntimeTurnStarted,
     );
-    runCliAgentMock.mockResolvedValueOnce(makeCliResult("started"));
-    await runCli({ onExecutionStarted, onAgentEvent: callbacks.onAgentEvent });
-    expect(firstRunCliAgentArg().onExecutionStarted).toBe(onExecutionStarted);
+    runCliAgentMock.mockImplementationOnce(async (run) => {
+      await run.onExecutionStarted?.();
+      order.push("executing");
+      return makeCliResult("started");
+    });
+    await runCli({ onExecutionStarted, onAgentEvent: callbacks.onAgentEvent, emitLifecycleStart });
+    // Gateway clients (`openclaw agent` following a yielded turn) wait for this start.
+    expect(order).toEqual(["admitted", "start", "executing"]);
     const observePhase = firstRunCliAgentArg().onExecutionPhase;
     if (typeof observePhase !== "function") {
       throw new Error("CLI execution phase observer is missing");

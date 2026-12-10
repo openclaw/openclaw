@@ -22,20 +22,18 @@ import {
 const configRuntime = await import("../config/config.js");
 
 const {
-  registeredRuntimeLogs: logs,
-  registeredRuntimeErrors: errors,
+  logs,
+  errors,
   runRegisteredConfigCommand: invoke,
   withConfigFileHarness: withFile,
+  run,
+  set,
+  reject,
+  withConfig,
 } = useConfigCliIntegrationHarness();
 
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const readJson = (file: string) => JSON.parse(read(file));
-const run = (...args: string[]) => invoke(["config", ...args]);
-const set = (...args: string[]) => invoke(["config", "set", ...args]);
-const reject = (result: Promise<unknown>) =>
-  expect(result).rejects.toMatchObject({ name: "ExitError", code: 1 });
-const withConfig = (raw: string, visit: Parameters<typeof withFile>[2]) =>
-  withFile("config-cli-", raw, visit);
 
 describe("config CLI explicit reference values", () => {
   it("does not retain config env ownership from a rejected read", async () => {

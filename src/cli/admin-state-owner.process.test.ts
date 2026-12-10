@@ -36,7 +36,7 @@ import {
 } from "../infra/gateway-lock.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
-import { readRemoteModelCatalog } from "../model-catalog/remote-store.js";
+import { readRemoteModelCatalog } from "../model-catalog/remote-store.test-support.js";
 import {
   readChannelPairingStateSnapshot,
   writeChannelPairingStateSnapshot,

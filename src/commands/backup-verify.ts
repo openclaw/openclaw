@@ -522,11 +522,11 @@ async function verifyResolvedBackupArchive(
       `Archive contains a portable path collision: ${portablePathCollision.first} and ${portablePathCollision.second}`,
     );
   }
-  if (!listing.manifestContent) {
+  if (listing.manifestContent === undefined) {
     throw new Error("Backup archive manifest entry could not be resolved.");
   }
 
-  const manifestRaw = await listing.manifestContent;
+  const manifestRaw = listing.manifestContent;
   if (manifestRaw instanceof Error) {
     throw manifestRaw;
   }

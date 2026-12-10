@@ -9,6 +9,7 @@ function collectConfigDiffPaths(
   prefix: string,
   refinementPrefixes: readonly string[],
   paths: string[],
+  emptyParents?: string[],
 ): void {
   if (prev === next) {
     return;
@@ -25,6 +26,11 @@ function collectConfigDiffPaths(
     const prevRecord = prevIsPlainObject ? prev : {};
     const nextRecord = nextIsPlainObject ? next : {};
     const keys = new Set([...Object.keys(prevRecord), ...Object.keys(nextRecord)]);
+    // Refining an added or removed empty parent yields no reload action, but it
+    // still changes the snapshot that config readers observe.
+    if (keys.size === 0 && prevIsPlainObject !== nextIsPlainObject) {
+      emptyParents?.push(prefix || "<root>");
+    }
     for (const key of keys) {
       const prevValue = prevRecord[key];
       const nextValue = nextRecord[key];
@@ -32,7 +38,14 @@ function collectConfigDiffPaths(
         continue;
       }
       const childPrefix = prefix ? `${prefix}.${key}` : key;
-      collectConfigDiffPaths(prevValue, nextValue, childPrefix, refinementPrefixes, paths);
+      collectConfigDiffPaths(
+        prevValue,
+        nextValue,
+        childPrefix,
+        refinementPrefixes,
+        paths,
+        emptyParents,
+      );
     }
     return;
   }
@@ -73,6 +86,14 @@ export function diffGatewayReloadPaths(
   nextConfig: OpenClawConfig,
   reloadPrefixes: Iterable<string>,
 ): string[] {
+  return diffGatewayConfigPaths(prevConfig, nextConfig, reloadPrefixes).reloadPaths;
+}
+
+export function diffGatewayConfigPaths(
+  prevConfig: OpenClawConfig,
+  nextConfig: OpenClawConfig,
+  reloadPrefixes: Iterable<string>,
+) {
   const refinementPrefixes = new Set(reloadPrefixes);
   // Preserve individual plugin owners when the entries dictionary is added or removed.
   for (const config of [prevConfig, nextConfig]) {
@@ -99,15 +120,30 @@ export function diffGatewayReloadPaths(
       }
     }
   }
-  const changedPaths = diffConfigPaths(prevConfig, nextConfig, "", [...refinementPrefixes]);
+  const changedPaths: string[] = [];
+  const emptyParents: string[] = [];
+  collectConfigDiffPaths(
+    prevConfig,
+    nextConfig,
+    "",
+    [...refinementPrefixes],
+    changedPaths,
+    emptyParents,
+  );
   const boundaryPaths = diffConfigPaths(
     projectGatewayReloadBoundaries(prevConfig),
     projectGatewayReloadBoundaries(nextConfig),
   );
   // Effective Talk owners can change without an authored provider key changing.
   // Ordinary ownership boundaries are already preserved by the reload prefixes.
-  return [
+  const reloadPaths = [
     ...changedPaths,
     ...[...rosterPaths, ...boundaryPaths].filter((path) => !changedPaths.includes(path)),
   ];
+  return {
+    reloadPaths,
+    changedPaths: emptyParents.length
+      ? [...new Set([...reloadPaths, ...emptyParents])]
+      : reloadPaths,
+  };
 }

@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/overflow.js";
+import { extractLeadingHttpStatus } from "../../shared/assistant-error-format.js";
 import { isProviderRequestSizeCeilingError, isRateLimitErrorMessage } from "./message-patterns.js";
 
 const PROVIDER_CONTEXT_OVERFLOW_SIGNAL_RE =
@@ -32,8 +33,21 @@ export function hasRateLimitTpmHint(raw: string): boolean {
   return matchesContextOverflowMessage(raw, "tpm-rate-limit-hint");
 }
 
+function isOmlxPrefillMemoryPressureError(errorMessage: string): boolean {
+  const providerIndex = errorMessage.search(/\bomlx\b/i);
+  if (providerIndex < 0) {
+    return false;
+  }
+  const providerMessage = errorMessage.slice(providerIndex, providerIndex + 180);
+  return (
+    /\bprefill\b/i.test(providerMessage) &&
+    /\bmemory\s+guard\b/i.test(providerMessage) &&
+    /\b(?:aborted|exceeded|rejected)\b/i.test(providerMessage)
+  );
+}
+
 /** Detect explicit context-window overflow without confusing TPM rate limits. */
-export function isContextOverflowErrorFromTables(errorMessage?: string): boolean {
+export function isContextOverflowErrorFromTables(errorMessage?: string, status?: number): boolean {
   if (!errorMessage) {
     return false;
   }
@@ -44,6 +58,13 @@ export function isContextOverflowErrorFromTables(errorMessage?: string): boolean
     isReasoningConstraintErrorMessage(errorMessage)
   ) {
     return false;
+  }
+
+  if (isOmlxPrefillMemoryPressureError(errorMessage)) {
+    const httpStatus = status ?? extractLeadingHttpStatus(errorMessage.trim())?.code;
+    if (httpStatus === undefined || httpStatus === 200 || httpStatus === 400) {
+      return true;
+    }
   }
 
   return (

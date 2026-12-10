@@ -46,7 +46,7 @@ export async function readDescendantSubagentFallbackReply(params: {
 
 /**
  * Settles a spawn-only handoff on its descendants' own results. Nothing resumes a cron
- * parent that only handed off (#135318), so there is no parent synthesis to wait for.
+ * parent that only handed off, so there is no parent synthesis to wait for.
  * Undefined when descendants did not settle in time; explicit child silence is
  * returned as a disposition, never encoded in reply text.
  */

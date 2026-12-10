@@ -30,6 +30,12 @@ export function packageNameMatchesId(packageName: string, id: string): boolean {
   return trimmedId === trimmedPackageName || trimmedId === unscopedPackageName(trimmedPackageName);
 }
 
+/**
+ * Names every stage, rollback and backup tree the package installer creates beside
+ * installed packages. A killed install can leave one behind; it is never an installed package.
+ */
+export const INSTALL_TRANSACTION_DIR_PREFIX = ".openclaw-install-";
+
 export const INSTALL_BASE_CHANGED_ERROR_MESSAGE = "install base directory changed during install";
 
 export async function assertInstallBaseStable(params: {

@@ -1,6 +1,7 @@
 /**
  * Combines global and agent fs/tool policy into workspace-only and root-expansion decisions.
  */
+import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentConfig } from "./agent-scope.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
@@ -15,12 +16,21 @@ export { resolveSessionPermissionExecMode } from "./session-permission-exec-mode
 /** Capture the recorded boundary, or its resolved workspace when no root was pinned. */
 export function resolveStoredSessionPermissionPolicy(
   entry:
-    | { permissionMode?: PreparedSessionPermissionPolicy["mode"]; sessionRoot?: string }
+    | {
+        permissionMode?: PreparedSessionPermissionPolicy["mode"];
+        sessionRoot?: string;
+        sessionId?: string;
+        fullAccessConsentSessionId?: string;
+      }
     | undefined,
   resolvedWorkspace: string,
 ): PreparedSessionPermissionPolicy | undefined {
   return entry?.permissionMode
-    ? Object.freeze({ mode: entry.permissionMode, root: entry.sessionRoot ?? resolvedWorkspace })
+    ? Object.freeze({
+        mode: entry.permissionMode,
+        root: entry.sessionRoot ?? resolvedWorkspace,
+        fullAccessConsentSessionId: resolveSessionFullAccessConsent(entry),
+      })
     : undefined;
 }
 
@@ -86,7 +96,7 @@ export function resolveEffectiveToolFsRootExpansionAllowed(params: {
   const globalTools = cfg.tools;
   const profile = agentTools?.profile ?? globalTools?.profile;
   const profileAlsoAllow = new Set(agentTools?.alsoAllow ?? globalTools?.alsoAllow ?? []);
-  // tools.fs presence does not grant access; require profile or alsoAllow (#47487).
+  // tools.fs presence does not grant access; require profile or alsoAllow.
   const profilePolicy = mergeAlsoAllowPolicy(
     resolveToolProfilePolicy(profile),
     profileAlsoAllow.size > 0 ? Array.from(profileAlsoAllow) : undefined,

@@ -1,5 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SidebarAttentionItem } from "../../components/sidebar-attention-entries.ts";
 
 /** Owner Inbox actions load only after activation; preserve the captured presentation lifetime. */
@@ -18,7 +19,9 @@ export async function openOwnerInboxAction(
     await openBrowserRequestApproval(context.gateway.snapshot.client, action.remote, current);
     return;
   }
-  const { openSidebarKeyRecovery } = await import("../../components/openclaw-id/key-attention.ts");
+  const { openSidebarKeyRecovery } = await retryControlUiImport(
+    () => import("../../components/openclaw-id/key-attention.ts"),
+  );
   if (current()) {
     await openSidebarKeyRecovery(context);
   }
@@ -38,8 +41,8 @@ async function openBrowserRequestApproval(
     return;
   }
   const [{ showOwnerApprovalDialog }, { showOwnerDevicesDialog }] = await Promise.all([
-    import("../../components/openclaw-id/owner-approval-dialog.tsx"),
-    import("../../components/openclaw-id/owner-devices-dialog.tsx"),
+    retryControlUiImport(() => import("../../components/openclaw-id/owner-approval-dialog.tsx")),
+    retryControlUiImport(() => import("../../components/openclaw-id/owner-devices-dialog.tsx")),
   ]);
   if (client && current()) {
     await showOwnerApprovalDialog({

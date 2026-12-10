@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command } from "commander";
 import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/schema/wizard.js";
@@ -13,10 +14,14 @@ import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   startOAuthLoopbackCallbackServer,
+  waitForOAuthRedirect,
   type OAuthLoopbackCallbackServer,
 } from "../infra/oauth-loopback-callback.js";
+import { parseOAuthAuthorizationInput } from "../plugin-sdk/provider-oauth-runtime.js";
 import { defaultRuntime } from "../runtime.js";
+import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { formatCliCommand } from "./command-format.js";
+import { shouldShowDebugDetails } from "./failure-output.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 
 const MCP_OAUTH_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
@@ -157,7 +162,20 @@ async function loginMcpServer(
   const manualCommand = formatCliCommand(`openclaw mcp login ${name} --code <code>`);
   try {
     owner.assertCurrent();
-    const session = await startMcpOAuthAuthorization(identity, resolved, {});
+    const session = await startMcpOAuthAuthorization(identity, resolved, {}).catch(
+      async (error: unknown) => {
+        const { OAuthErrorCode, RegistrationRejectedError } =
+          await import("@modelcontextprotocol/client");
+        if (!(error instanceof RegistrationRejectedError) || shouldShowDebugDetails()) {
+          throw error;
+        }
+        const providerCode = safeParseJsonRecord(error.body)?.error;
+        const oauthCode = Object.values(OAuthErrorCode).find((value) => value === providerCode);
+        return fail(
+          `OAuth server rejected dynamic client registration for "${name}" (HTTP ${error.status})${oauthCode ? `: ${oauthCode}` : ""}. Check the provider's client registration settings before retrying.`,
+        );
+      },
+    );
     owner.assertCurrent();
     if (session.status === "authorized") {
       defaultRuntime.log(`MCP OAuth credentials saved for "${name}".`);
@@ -179,24 +197,51 @@ async function loginMcpServer(
     }
     defaultRuntime.log(`Open this URL to authorize "${name}":`);
     defaultRuntime.log(session.authorizationUrl);
-    if (callbackServer) {
-      defaultRuntime.log("Waiting for the browser to return to OpenClaw...");
+    // A terminal can take the address the browser ended on, racing the local callback; a
+    // script without one completes with a second command.
+    const interactive = process.stdin.isTTY;
+    if (!interactive) {
+      if (callbackServer) {
+        defaultRuntime.log("Waiting for the browser to return to OpenClaw...");
+        defaultRuntime.log(
+          `If the callback cannot reach this terminal, cancel this attempt, then run ${manualCommand}.`,
+        );
+      } else {
+        defaultRuntime.log(`After approval, run ${manualCommand}.`);
+      }
       defaultRuntime.log(
-        `If the callback cannot reach this terminal, cancel this attempt, then run ${manualCommand}.`,
+        "If the callback URL includes iss, pass its exact value with --issuer <iss> when completing login manually.",
       );
-    } else {
-      defaultRuntime.log(`After approval, run ${manualCommand}.`);
-    }
-    defaultRuntime.log(
-      "If the callback URL includes iss, pass its exact value with --issuer <iss> when completing login manually.",
-    );
-    if (!callbackServer) {
-      return;
+      if (!callbackServer) {
+        return;
+      }
     }
 
     let callback;
     try {
-      callback = await callbackServer.waitForCallback();
+      callback = await waitForOAuthRedirect({
+        server: callbackServer,
+        paste: interactive
+          ? (signal) =>
+              createClackPrompter().text({
+                message: "Paste the address the browser ended on, or wait for it to return here",
+                signal,
+                validate: (value) => {
+                  try {
+                    parseOAuthAuthorizationInput(value, {
+                      state: session.state,
+                      signInUrl: session.authorizationUrl,
+                    });
+                    return undefined;
+                  } catch (error) {
+                    return formatErrorMessage(error);
+                  }
+                },
+              })
+          : undefined,
+        expectedState: session.state,
+        signal: owner.signal,
+      });
     } catch (error) {
       return fail(`${formatErrorMessage(error)}. Complete login manually with ${manualCommand}.`);
     }

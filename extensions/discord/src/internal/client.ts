@@ -380,7 +380,7 @@ export class Client {
     }
   }
 
-  // Shared stores must not let one application's hash suppress another's deploy (#77359).
+  // Shared stores must not let one application's hash suppress another's deploy.
   private get commandDeployCacheKey(): string {
     return `app:${this.options.clientId}:global:reconcile`;
   }

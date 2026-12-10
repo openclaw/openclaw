@@ -25,10 +25,11 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { useUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
+import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { progressCardStore } from "../progress-card-store.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
@@ -136,7 +137,7 @@ async function refreshBurst(f: Fixture, intents: string[]) {
   const responses = await Promise.all(intents.map((intent) => refreshCard(f, intent)));
   return Promise.all(
     responses.map(async (response, index) => {
-      if (response.mock.calls[0]?.[0]) {
+      if (response.mock.calls[0]?.[2]?.retryable !== true) {
         return response;
       }
       expect(response.mock.calls[0]).toMatchObject({
@@ -215,6 +216,7 @@ describe("registered progress refresh admission", () => {
         );
         expect(receipt).toBeDefined();
         const readCard = progressCardStore.get.bind(progressCardStore);
+        let dispatchSettled = false;
         const get = vi
           .spyOn(progressCardStore, "get")
           .mockImplementationOnce(async (...args) => {
@@ -223,9 +225,9 @@ describe("registered progress refresh admission", () => {
             await releaseRead.promise;
             return card;
           })
-          .mockImplementationOnce(async (...args) => {
+          .mockImplementation(async (...args) => {
             const card = await readCard(...args);
-            readingTerminalCard = revoke;
+            readingTerminalCard = revoke && dispatchSettled;
             return card;
           });
         const retry = vi.fn<RespondFn>();
@@ -234,6 +236,7 @@ describe("registered progress refresh admission", () => {
           await cardRead.promise;
           await putCard(f, "Fresh status");
           await f.finishDispatch();
+          dispatchSettled = true;
           releaseRead.resolve();
           await pending;
           if (revoke) {
@@ -258,6 +261,30 @@ describe("registered progress refresh admission", () => {
       } finally {
         await f.cleanup();
       }
+    },
+  );
+  it.each(["unchanged", "cleared", "replaced"] as const)(
+    "settles the refresh from the saved revision when the model returns prose (%s)",
+    async (result) => {
+      await using f = await createFixture({ active: false, preserveContent: true });
+      await putCard(f, "Previous status");
+      const accepted = await refreshCard(f, "prose-click");
+      const runId = acceptedRunId(accepted);
+      await (await f.dispatchedRecorder).persistApproved();
+      if (result !== "unchanged") {
+        await putCard(f, "Fresh status");
+      }
+      if (result === "cleared") {
+        await progressCardStore.put(f.scope.sessionKey, {}, f.scope.agentId);
+      }
+      const { dispatcher } = dispatchInboundMessageMock.mock.calls[0]![0] as Dispatch;
+      dispatcher.sendFinalReply({ text: "The progress card has been refreshed." });
+      await f.finishDispatch();
+      const status = result === "replaced" ? "ok" : "error";
+      expect(await waitForAgentJob({ runId, source: "chat", timeoutMs: 0 })).toMatchObject({
+        status,
+      });
+      expectNoChat(f);
     },
   );
   it("deduplicates concurrent refresh bursts with distinct intents through completion", async () => {
@@ -300,7 +327,10 @@ describe("registered progress refresh admission", () => {
       expect(response).toHaveBeenCalledExactlyOnceWith(...terminalResponse());
     }
     await putCard(f, "Current status");
-    expectAccepted(await burst());
+    // A later write cannot retroactively complete either failed intent.
+    for (const response of await burst()) {
+      expect(response).toHaveBeenCalledExactlyOnceWith(...terminalResponse());
+    }
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(intentCount);
     const messages = transcriptMessages(loadTranscriptEventsSync(f.scope));
     expect(messages.filter((message) => message.display === false)).toHaveLength(intentCount);
@@ -379,7 +409,7 @@ describe("registered progress refresh admission", () => {
         hasAvatar: false,
         updatedAt: profile.updatedAt,
       };
-      const captured = await captureGatewayOperatorRunAuthority({
+      const captured = await prepareGatewayOperatorRunAuthority({
         client: { ...f.client, connId: "original-owner-connection" },
         context: f.context,
       });

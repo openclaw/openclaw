@@ -11,17 +11,40 @@ import {
 import { captureReplyMessageInjectionTarget } from "../../../sessions/session-controller.message-injection.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { beginSessionControllerSteer } from "../../../sessions/session-controller.steer.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import { createTestUserTurnTranscriptTarget } from "../../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
   createTestSession,
   streamMocks,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { handleEmbeddedAttemptPromptError } from "./attempt-prompt-submit.js";
+import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
 import { prepareCatalogExecutor } from "./attempt-stream-prepare.test-support.js";
 
 /** Uses the owning stream suite's registration and session lifecycle. */
 export function registerPreparationSteeringTests() {
+  it("does not inject an owner's message into a participating turn", async () => {
+    const prepared = prepareCatalogExecutor({
+      attempt: {
+        admittedRunContext: await prepareParticipationTestRun({
+          kind: "send",
+          profileId: "guest",
+          sessionKey: "agent:main:participant",
+        }).preparedRunAdmission.admit("embedded"),
+      },
+    });
+    try {
+      expect(prepared.queueHandle.messageInjectionV2?.isAvailable()).toBe(false);
+      await expect(prepared.queueHandle.queueMessage("owner input")).rejects.toThrow();
+    } finally {
+      prepared.subscription.unsubscribe();
+    }
+  });
+
   it("steers at the next model boundary past a source committed to a separate turn", async () => {
     const sessionKey = "agent:main:queued-native-predecessor";
     const fingerprint = "synthetic-compatible-steering-tools";
@@ -109,6 +132,44 @@ export function registerPreparationSteeringTests() {
       prepared.subscription.unsubscribe();
     }
   });
+
+  it.each([true, false])(
+    "saves pending peer mail only for a yielding receiver (yield: %s)",
+    async (yielded) => {
+      const { session } = await createTestSession();
+      const run = new AbortController();
+      const stream = prepareCatalogExecutor({ activeSession: session, runAbortController: run });
+      const text = "Report for the active task";
+      try {
+        await stream.queueHandle.queueMessage(text, {
+          waitForTranscriptCommit: false,
+          userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+            input: { text, provenance: { kind: "inter_session", sourceTool: "sessions_send" } },
+            target: createTestUserTurnTranscriptTarget(),
+          }),
+        });
+        run.abort(yielded ? SESSIONS_YIELD_ABORT_REASON : "user_abort");
+        await handleEmbeddedAttemptPromptError({
+          activeSession: session,
+          attempt: { runId: "receiver", sessionId: session.sessionId },
+          error: new Error("aborted", { cause: run.signal.reason }),
+          markYieldAborted() {},
+          withOwnedTranscriptWrite: async (write) => write(),
+          yieldAbortSettled: null,
+          yieldDetected: yielded,
+          yieldMessage: null,
+          withdrawnYieldMail: stream.withdrawnYieldMail,
+        });
+        const saved = session.sessionManager
+          .buildSessionContext()
+          .messages.filter((message) => JSON.stringify(message).includes(text));
+        expect(saved).toHaveLength(yielded ? 1 : 0);
+        expect(session.getSteeringMessages()).toEqual([]);
+      } finally {
+        stream.subscription.unsubscribe();
+      }
+    },
+  );
 
   it.each([true, false])(
     "withdraws preparation-time steering on closure (wait for commit: %s)",

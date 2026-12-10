@@ -8,6 +8,7 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helper
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import { createInboundWorkDrain } from "./inbound-work.test-support.js";
 import {
   loadConfigMock,
   resetPairingSecurityMocks,
@@ -263,51 +264,10 @@ export async function settleInboundWork() {
   });
 }
 
-type InboundWorkTracker = { pending: number };
-const inboundWorkTrackers = new Set<InboundWorkTracker>();
-let inboundIdle: { promise: Promise<void>; release: () => void } | undefined;
+const inboundWork = createInboundWorkDrain();
 
-function hasPendingInboundWork(): boolean {
-  for (const tracker of inboundWorkTrackers) {
-    if (tracker.pending > 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function publishInboundPendingWork(tracker: InboundWorkTracker, pending: number) {
-  tracker.pending = pending;
-  if (inboundIdle && !hasPendingInboundWork()) {
-    inboundIdle.release();
-    inboundIdle = undefined;
-  }
-}
-
-// Event-driven drain: resolves when every harness-started listener reports zero
-// pending inbound work. Unlike a vi.waitFor deadline, this cannot fail spuriously
-// when a saturated no-isolate worker stalls mid-flow (sync module fetches against
-// the shared transform queue starve waitFor's interval timers). Do not call it
-// while a handler or debounced batch is intentionally held open — it would wait
-// for that work too; use settleInboundWork/waitForMessageCalls there.
 export async function waitForInboundWorkDrained() {
-  if (inboundWorkTrackers.size === 0) {
-    throw new Error("waitForInboundWorkDrained requires a listener started via startInboxMonitor");
-  }
-  if (hasPendingInboundWork()) {
-    if (!inboundIdle) {
-      let release!: () => void;
-      const promise = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      inboundIdle = { promise, release };
-    }
-    await inboundIdle.promise;
-  }
-  // One extra tick lets drained-callback continuations (delivery bookkeeping) run.
-  await new Promise((resolve) => {
-    setImmediate(resolve);
-  });
+  await inboundWork.waitForDrained();
 }
 
 export function resetWebInboundDedupeForTests() {
@@ -342,13 +302,12 @@ export async function startInboxMonitor(
     authDir: getAuthDir(),
     ...extraOptions,
   };
-  const tracker: InboundWorkTracker = { pending: 0 };
-  inboundWorkTrackers.add(tracker);
+  const publishPendingWork = inboundWork.trackListener();
   const callerOnPendingWorkChanged = merged.onPendingWorkChanged;
   const listener = await monitorWebInbox({
     ...merged,
     onPendingWorkChanged: (pendingWorkCount: number, at?: number) => {
-      publishInboundPendingWork(tracker, pendingWorkCount);
+      publishPendingWork(pendingWorkCount);
       callerOnPendingWorkChanged?.(pendingWorkCount, at);
     },
   });
@@ -411,8 +370,7 @@ export function installWebMonitorInboxUnitTestHooks() {
   beforeEach(async () => {
     vi.useRealTimers();
     vi.clearAllMocks();
-    inboundWorkTrackers.clear();
-    inboundIdle = undefined;
+    inboundWork.reset();
     channelActivityMocks.recordChannelActivity.mockClear();
     pluginRuntimeMocks.reset();
     setWhatsAppRuntime({

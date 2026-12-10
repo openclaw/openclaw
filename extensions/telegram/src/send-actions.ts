@@ -4,7 +4,6 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { buildTypingThreadParams } from "./bot/helpers.js";
 import { isRecoverableTelegramNetworkError } from "./network-errors.js";
-import { resolveTelegramSendThreadSpec } from "./reply-parameters.js";
 import {
   isTelegramMessageAlreadyDeletedError,
   isTelegramMessageDeleteNoopError,
@@ -22,6 +21,7 @@ import {
   resolveTelegramReactionEmoji,
 } from "./status-reaction-variants.js";
 import { parseTelegramTarget } from "./targets.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
 type TelegramReactionOpts = Omit<TelegramMessageActionOpts, "notify"> & {
   remove?: boolean;

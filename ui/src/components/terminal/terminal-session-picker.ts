@@ -9,6 +9,7 @@ export function createTerminalSessionPicker(deps: {
   hosted: () => boolean;
   connected: () => boolean;
   initialOpen: () => boolean;
+  soleChatShellId: () => string | undefined;
   standalone: () => boolean;
   presented: () => boolean;
   tabCount: () => number;
@@ -17,7 +18,7 @@ export function createTerminalSessionPicker(deps: {
   showError: (error: unknown) => void;
   attach: (sessionId: string, agentOwned: boolean) => Promise<void>;
 }) {
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSignal<false | "initial" | "explicit">(false);
   let acceptedSessions: TerminalSessionInfo[] = [];
   const [request, setRequest] = createSignal<{
     key: number;
@@ -26,7 +27,8 @@ export function createTerminalSessionPicker(deps: {
   const sessions = createMemo<TerminalSessionInfo[]>(() => request().value);
   const loading = () => isPending(sessions);
   let generation = 0;
-  let discoveredTabCount: number | undefined;
+  let reading = false;
+  let discoveredSessionCount: number | undefined;
   let inlineTrigger: HTMLButtonElement | undefined;
   let hostedTrigger: HTMLButtonElement | undefined;
   const trigger = () => (deps.hosted() ? hostedTrigger : inlineTrigger);
@@ -37,16 +39,31 @@ export function createTerminalSessionPicker(deps: {
     const key = ++generation;
     const client = deps.client();
     if (!client || !deps.available()) {
+      reading = false;
       setRequest({ key, value: acceptedSessions });
       return;
     }
     const isCurrent = () => key === generation && client === deps.client() && deps.available();
+    reading = true;
+    const initialShell = open() === "initial" ? deps.soleChatShellId() : undefined;
     let restoreFocus = false;
     const value = (async () => {
       try {
         const result = await deps.list(options);
         if (isCurrent() && result !== null) {
           acceptedSessions = result;
+          if (initialShell && open() === "initial") {
+            // Only the first list for the attached chat shell can skip the picker.
+            const [only] = result;
+            setOpen(
+              result.length === 1 &&
+                only?.attached &&
+                only.sessionId === initialShell &&
+                deps.soleChatShellId() === initialShell
+                ? false
+                : "explicit",
+            );
+          }
           reconcileVisibility(result);
         }
       } catch (error) {
@@ -62,8 +79,15 @@ export function createTerminalSessionPicker(deps: {
       // The panel owner routes failures; null and retired reads preserve the accepted list.
       return acceptedSessions;
     })();
-    setRequest({ key, value });
+    // Only a read without rows to show should suspend the picker.
+    if (acceptedSessions.length === 0) {
+      setRequest({ key, value });
+    }
     await value;
+    if (key === generation) {
+      reading = false;
+      setRequest({ key, value: acceptedSessions });
+    }
     if (restoreFocus && isCurrent()) {
       // Focus-triggered discovery must see the completed read, not its pending frame.
       onSettled(() => trigger()?.focus());
@@ -101,7 +125,7 @@ export function createTerminalSessionPicker(deps: {
 
   onSettled(() => {
     // Lazy bridge inputs bind after the component body has created this picker.
-    setOpen(deps.initialOpen());
+    setOpen(deps.initialOpen() ? "initial" : false);
     const stop = listen(
       document,
       "pointerdown",
@@ -132,7 +156,7 @@ export function createTerminalSessionPicker(deps: {
     get currentSessionIds() {
       return deps.currentSessionIds();
     },
-    open,
+    open: () => Boolean(open()),
     sessions,
     requestKey: () => request().key,
     hidden: () => {
@@ -141,9 +165,10 @@ export function createTerminalSessionPicker(deps: {
       return hiddenFor(acceptedSessions);
     },
     syncPresentation() {
-      const count = deps.presented() && deps.standalone() ? deps.tabCount() : 0;
-      const changed = count !== discoveredTabCount;
-      discoveredTabCount = count;
+      const count =
+        deps.presented() && (deps.standalone() || open()) ? deps.currentSessionIds().size : 0;
+      const changed = count !== discoveredSessionCount;
+      discoveredSessionCount = count;
       if (changed && count > 0) {
         void load({ preserveError: true });
       }
@@ -165,7 +190,7 @@ export function createTerminalSessionPicker(deps: {
       if (open()) {
         return dismiss(true);
       }
-      setOpen(true);
+      setOpen("explicit");
       void load();
       onSettled(() => {
         if (open()) {
@@ -187,11 +212,15 @@ export function createTerminalSessionPicker(deps: {
         }
       });
     },
-    onRefresh: (options?: TerminalSessionListOptions) => void load(options),
+    refresh: load,
+    onRefresh() {
+      setOpen("explicit");
+      void load();
+    },
     onDiscover() {
       // Activation can arrive through both pointer and focus. An open menu
       // already exposes Refresh; background discovery must not interrupt it.
-      if (!loading() && !open()) {
+      if (!reading && !open()) {
         void load({ preserveError: true });
       }
     },
@@ -201,7 +230,8 @@ export function createTerminalSessionPicker(deps: {
     },
     reset() {
       generation += 1;
-      discoveredTabCount = undefined;
+      reading = false;
+      discoveredSessionCount = undefined;
       setOpen(false);
       acceptedSessions = [];
       setRequest({ key: generation, value: acceptedSessions });

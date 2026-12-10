@@ -3,9 +3,9 @@ import {
   formatErrorMessage,
   projectAgentHarnessTranscriptMessageForDisplay,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { applyCodexTranscriptTaint } from "./transcript-mirror-attestation.js";
 import { codexTranscriptMirrorRuntime } from "./transcript-mirror.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
@@ -25,7 +25,7 @@ export class CodexTranscriptCheckpoint {
   private state: "open" | "closed" | "abandoned" = "open";
 
   constructor(
-    private readonly params: EmbeddedRunAttemptParamsV2,
+    private readonly params: CodexRunAttemptParams,
     private readonly threadId: string,
     private readonly turnId: string,
   ) {}

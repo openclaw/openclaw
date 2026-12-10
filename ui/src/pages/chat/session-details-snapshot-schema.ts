@@ -1,10 +1,6 @@
 import { isSessionParticipantIdentity } from "../../../../packages/gateway-protocol/src/compiled/sender-identity.js";
 import * as json from "../../lib/snapshot-json.ts";
 
-const nonnegative = json.refine(json.number, (value) => value >= 0);
-const optionalNonnegative = json.optional(nonnegative);
-const optionalText = json.optional(json.text);
-const sessionKeySchema = json.refine(json.text, (value) => value.length > 0);
 const subagentStatus = json.enumeration([
   "queued",
   "running",
@@ -17,26 +13,28 @@ const subagentStatus = json.enumeration([
 export const detailsSnapshotSchema = json.optional(
   json.object({
     locale: json.text,
+    // The roster and transcript omit unprompted invitees; retain the settled display result.
+    selfOnlyPeople: json.optionalTrue,
     docking: json.optional(json.object({ layout: json.text, wide: json.boolean })),
     session: json.optional(
       json.object({
         createdActor: json.optional(
           json.object({
             type: json.enumeration(["human", "agent", "system"]),
-            id: optionalText,
-            label: optionalText,
-            avatarUrl: optionalText,
+            id: json.optionalText,
+            label: json.optionalText,
+            avatarUrl: json.optionalText,
             identity: json.optional(json.checked(isSessionParticipantIdentity)),
           }),
         ),
-        participantCount: optionalNonnegative,
+        participantCount: json.optionalNonnegative,
       }),
     ),
-    environment: json.optional(json.object({ branch: optionalText, worktree: json.boolean })),
+    environment: json.optional(json.object({ branch: json.optionalText, worktree: json.boolean })),
     progress: json.optional(
       json.object({
-        revision: nonnegative,
-        updatedAt: nonnegative,
+        revision: json.nonnegative,
+        updatedAt: json.nonnegative,
         sessionStatus: json.optional(
           json.enumeration([
             "queued",
@@ -48,22 +46,23 @@ export const detailsSnapshotSchema = json.optional(
             "timeout",
           ]),
         ),
-        startedAt: optionalNonnegative,
-        endedAt: optionalNonnegative,
-        hasActiveRun: json.optional(json.boolean),
+        startedAt: json.optionalNonnegative,
+        endedAt: json.optionalNonnegative,
+        hasActiveRun: json.optionalBoolean,
         runtime: json.object({
-          known: json.optional(json.boolean),
-          connected: json.optional(json.boolean),
-          hasActiveSubagentRun: json.optional(json.boolean),
-          lastRunError: optionalText,
-          childError: optionalText,
+          known: json.optionalBoolean,
+          connected: json.optionalBoolean,
+          hasActiveSubagentRun: json.optionalBoolean,
+          lastRunError: json.optionalText,
+          childError: json.optionalText,
+          waitingOn: json.optionalText,
           children: json.optional(
             json.object({
-              running: nonnegative,
-              queued: nonnegative,
-              waiting: nonnegative,
-              failed: nonnegative,
-              stopped: optionalNonnegative,
+              running: json.nonnegative,
+              queued: json.nonnegative,
+              waiting: json.nonnegative,
+              failed: json.nonnegative,
+              stopped: json.optionalNonnegative,
             }),
           ),
         }),
@@ -71,19 +70,21 @@ export const detailsSnapshotSchema = json.optional(
     ),
     subagents: json.optional(
       json.object({
-        total: nonnegative,
+        total: json.nonnegative,
         rows: json.array(
           json.object({
-            key: sessionKeySchema,
+            key: json.nonemptyText,
             label: json.text,
             status: subagentStatus,
-            listed: json.optional(json.boolean),
-            activity: optionalText,
-            progress: json.optional(json.object({ completed: nonnegative, total: nonnegative })),
+            listed: json.optionalBoolean,
+            activity: json.optionalText,
+            progress: json.optional(
+              json.object({ completed: json.nonnegative, total: json.nonnegative }),
+            ),
             session: json.optional(
               json.object({
-                startedAt: optionalNonnegative,
-                endedAt: optionalNonnegative,
+                startedAt: json.optionalNonnegative,
+                endedAt: json.optionalNonnegative,
               }),
             ),
           }),
@@ -92,8 +93,8 @@ export const detailsSnapshotSchema = json.optional(
         counts: json.array(
           json.object({
             status: subagentStatus,
-            count: nonnegative,
-            listed: json.optional(json.boolean),
+            count: json.nonnegative,
+            listed: json.optionalBoolean,
           }),
           8,
         ),
@@ -103,27 +104,27 @@ export const detailsSnapshotSchema = json.optional(
       json.object({
         rows: json.array(
           json.object({
-            id: sessionKeySchema,
+            id: json.nonemptyText,
             name: json.text,
-            disabled: json.optional(json.boolean),
-            autoDisabled: json.optional(json.boolean),
-            running: json.optional(json.boolean),
+            disabled: json.optionalBoolean,
+            autoDisabled: json.optionalBoolean,
+            running: json.optionalBoolean,
             state: json.text,
-            nextRunAtMs: json.optional(json.nullable(nonnegative)),
+            nextRunAtMs: json.optional(json.nullable(json.nonnegative)),
           }),
           10,
         ),
         more: json.boolean,
       }),
     ),
-    outputs: optionalNonnegative,
+    outputs: json.optionalNonnegative,
     processes: json.optional(
       json.object({
-        total: nonnegative,
+        total: json.nonnegative,
         rows: json.array(
           json.object({
-            processId: sessionKeySchema,
-            instanceId: sessionKeySchema,
+            processId: json.nonemptyText,
+            instanceId: json.nonemptyText,
             name: json.text,
           }),
           3,

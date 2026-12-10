@@ -241,6 +241,15 @@ describe("web_fetch extraction fallbacks", () => {
     expect(spilledText).not.toContain(String.fromCharCode(0xd83d));
   });
 
+  it("returns the rest of a cached page after the download limit is raised", async () => {
+    installResponse("x".repeat(40_000));
+    const options = { cacheTtlMinutes: 1, maxChars: 50_000, maxCharsCap: 50_000 };
+    const fetchWithLimit = (maxResponseBytes: number) =>
+      fetchPage("cached-byte-cap", { ...options, maxResponseBytes });
+    expect((await fetchWithLimit(32_000)).details).toMatchObject({ rawLength: 32_000 });
+    expect((await fetchWithLimit(64_000)).details).toMatchObject({ rawLength: 40_000 });
+  });
+
   it("bounds endless response streams and marks their spills as partial", async () => {
     const fullText = "z".repeat(40_000);
     const chunk = new TextEncoder().encode(fullText);

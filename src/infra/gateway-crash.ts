@@ -49,7 +49,10 @@ export function formatGatewayCrash(crash: GatewayCrashRecord): string {
     ? `signal ${crash.signal}`
     : crash.exitCode !== undefined
       ? `exit ${crash.exitCode}`
-      : (crash.reason ?? "cause unknown");
+      : (crash.reason ??
+        (crash.systemdInvocationId
+          ? `cause unknown (systemd invocation ${crash.systemdInvocationId})`
+          : "cause unknown"));
   const uptime = formatDurationCompact(crash.uptimeMs);
   const heartbeatAge =
     crash.lastHeartbeatAtMs === undefined

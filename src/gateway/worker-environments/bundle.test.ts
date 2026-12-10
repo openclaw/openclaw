@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import {
   planStandaloneRuntime,
@@ -34,9 +34,11 @@ type WorkerBundleArtifact = Extract<WorkerInstallationArtifact, { install: "bund
 const ARTIFACTS = {
   "client-credential.worker.mjs": "export const clientCredentials = true;\n",
   "code-mode-node.worker.mjs": "export const codeModeNode = true;\n",
+  "code-mode-quickjs.worker.mjs": "export const codeModeQuickJs = true;\n",
   "file-log.worker.mjs": "export const fileLog = true;\n",
   "file-tool-planning.worker.mjs": "export const fileToolPlanning = true;\n",
   "file-tool-read.worker.mjs": "export const fileToolRead = true;\n",
+  "fs-safe-copy.worker.mjs": "export const fsSafeCopy = true;\n",
   "fs-safe-darwin-arm64.node": "arm64-native-fixture",
   "fs-safe-darwin-x64.node": "x64-native-fixture",
   "gateway-state-owner-heartbeat.worker.mjs": "export const heartbeat = true;\n",
@@ -45,6 +47,7 @@ const ARTIFACTS = {
   "openclaw-state-read.worker.mjs": "export const stateRead = true;\n",
   "service-child-group-anchor.mjs": "export const anchor = true;\n",
   "service-child-relay.mjs": "export const relay = true;\n",
+  "session-transcript.worker.mjs": "export const transcript = true;\n",
   "sqlite-source-revision.worker.mjs": "export const sqliteSourceRevision = true;\n",
   "sqlite-store.worker.mjs": "export const sqliteStore = true;\n",
   "windows-security-helper.exe": "MZ\0worker-permission-helper",

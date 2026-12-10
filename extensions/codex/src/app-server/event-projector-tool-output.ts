@@ -3,11 +3,9 @@ import {
   TOOL_TRANSCRIPT_OUTPUT_MAX_CHARS,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isJsonObject, type CodexThreadItem, type JsonObject } from "./protocol.js";
+import { isJsonObject, type JsonObject } from "./protocol.js";
 
-export function collectDynamicToolContentText(
-  contentItems: CodexThreadItem["contentItems"],
-): string {
+export function collectDynamicToolContentText(contentItems: unknown): string {
   if (!Array.isArray(contentItems)) {
     return "";
   }

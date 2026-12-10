@@ -24,7 +24,7 @@ function lineSpoolQueueAccess(
   return access;
 }
 
-/** Doctor-owned upgrade migration for pre-drain (#109655) webhook spool rows. */
+/** Doctor-owned upgrade migration for pre-drain webhook spool rows. */
 export const stateMigrations: PluginDoctorStateMigration[] = [
   {
     id: "line-pre-drain-spool-rows",

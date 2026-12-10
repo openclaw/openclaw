@@ -20,7 +20,7 @@ import { isPathInside } from "../infra/path-guards.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import type { InstallPolicySource } from "../security/install-policy.js";
 import { resolveUserPath } from "../utils.js";
-import { isImmutableGitCommitRef } from "./git-install.js";
+import { isImmutableGitCommitRef } from "./git-source-spec.js";
 import type { InstallSafetyOverrides } from "./install-security-scan.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
 import type {
@@ -952,6 +952,7 @@ export async function installPluginFromMarketplace(
       plugin: string;
       extensionsDir?: string;
       expectedPluginId?: string;
+      onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
       onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
       beforePersistentApply?: () => void;
     },
@@ -1011,6 +1012,7 @@ export async function installPluginFromMarketplace(
         workTimeoutMs: params.workTimeoutMs,
         dryRun: params.dryRun,
         expectedPluginId: params.expectedPluginId,
+        onPluginArtifactAccept: params.onPluginArtifactAccept,
         onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
         beforePersistentApply: params.beforePersistentApply,
         installPolicyRequest: marketplaceInstallPolicyRequest({
@@ -1036,4 +1038,3 @@ export async function installPluginFromMarketplace(
     await loaded.marketplace.cleanup?.();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

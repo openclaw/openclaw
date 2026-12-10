@@ -142,7 +142,7 @@ it("returns secrets for operator.admin scope", async () => {
 });
 
 it("redacts SecretRef apiKey after strict provider resolver accepts it", async () => {
-  // #72496: provider resolvers must receive materialized secrets; read scope still gets redaction.
+  // Provider resolvers must receive materialized secrets; read scope still gets redaction.
   await writeTalkConfig({ apiKey: secretRef, voiceId: "voice-secretref" });
   await withSecretRefProvider(async () => {
     const payload = await readConfig();

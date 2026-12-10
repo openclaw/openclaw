@@ -51,6 +51,7 @@ const { loadDeliveryQueueEntry, seedDeliveryQueueEntry } =
   await import("../delivery-queue-sqlite.test-support.js");
 const {
   createDeliveryQueueMediaRetention,
+  loadDeliveryQueueMediaRetentionSnapshot,
   DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME,
   LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME,
   OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
@@ -151,6 +152,26 @@ it("reclaims expired custody off-thread and preserves pending media across reope
     loadDeliveryQueueEntry(OUTBOUND_DELIVERY_QUEUE_NAME, "expired-receipt", stateDir, "all"),
   ).toBeNull();
   expectArtifacts([retained, staged, fresh], [orphan]);
+});
+
+it("returns only media references from a large delivery backlog", async () => {
+  const retained = await seedArtifact(ARTIFACT_A);
+  for (let index = 0; index < 8; index += 1) {
+    await enqueue([
+      {
+        text: "synthetic-media-gc-" + index + "-" + "x".repeat(128 * 1024),
+        ...(index === 0 ? { mediaUrl: retained } : {}),
+      },
+    ]);
+  }
+
+  const snapshot = await loadDeliveryQueueMediaRetentionSnapshot({
+    expireBeforeMs: Date.now() - DAY_MS,
+    stateDir,
+  });
+
+  expect(Reflect.get(snapshot, "mediaSources")).toEqual([retained]);
+  expect(snapshot).not.toHaveProperty("payloads");
 });
 
 it("retains media from generation-bound and migration namespaces in one inventory", async () => {

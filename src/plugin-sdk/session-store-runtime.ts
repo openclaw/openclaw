@@ -1,6 +1,5 @@
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
-import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   readAmbientTranscriptWatermarkFromEntry,
   resolveAmbientTranscriptWatermarkKey,
@@ -36,6 +35,7 @@ import {
   updateSessionLastRoute,
   updateSessionLastRouteInScope,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
+import type { SessionEntryKeySelection } from "../config/sessions/session-entry-key-selection.js";
 import {
   assertSessionEntryPatchAuthority,
   type SessionEntryPatchAuthority,
@@ -44,7 +44,6 @@ import { preserveGenerationPrivateFields } from "../config/sessions/session-entr
 import {
   readSessionEntrySummariesInWorker,
   readSessionUpdatedAtInWorker,
-  withSessionEntriesFromStoresInWorker,
 } from "../config/sessions/session-entry-read-runtime.js";
 import {
   captureExternalSessionCommitGuard,
@@ -56,11 +55,9 @@ import { readTranscriptStatsAsync as readAccessorTranscriptStatsAsync } from "..
 import { normalizeResolvedMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
 import type { ResolvedSessionMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
 import type { AmbientTranscriptWatermark, SessionEntry } from "../config/sessions/types.js";
-import { filterSessionEntriesByProfile } from "../gateway/session-identity-projection.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
-import { prepareCurrentUserProfileIdentity } from "../state/user-profile-reads.js";
 import {
   copyMutableSessionEntry,
   getSessionEntryAsync,
@@ -246,14 +243,31 @@ export function listSessionEntries(
   }));
 }
 
-/** Lists public session metadata without hydrating saved prompts or opening a writable database. */
-export async function listSessionEntriesAsync(params: {
+type SessionEntryListParams = {
   agentId: string;
   env?: NodeJS.ProcessEnv;
   storePath?: string;
   /** External readers cannot reuse the Gateway process's writer receipts. */
   readConsistency?: "latest";
-}): Promise<SessionStoreEntrySummary[]> {
+};
+
+/** Lists public session metadata without hydrating saved prompts or opening a writable database. */
+export function listSessionEntriesAsync(
+  params: SessionEntryListParams,
+): Promise<SessionStoreEntrySummary[]> {
+  return readPublicSessionEntrySummaries(params);
+}
+
+/** Lists public session metadata for keys selected by the store owner. */
+export function listSessionEntriesByKeyAsync(
+  params: SessionEntryListParams & { keySelection: SessionEntryKeySelection },
+): Promise<SessionStoreEntrySummary[]> {
+  return readPublicSessionEntrySummaries(params);
+}
+
+async function readPublicSessionEntrySummaries(
+  params: SessionEntryListParams & { keySelection?: SessionEntryKeySelection },
+): Promise<SessionStoreEntrySummary[]> {
   const entries = await readSessionEntrySummariesInWorker({
     ...params,
     storePath: params.storePath ?? resolveSessionStorePathCore(undefined, params),
@@ -264,80 +278,11 @@ export async function listSessionEntriesAsync(params: {
   }));
 }
 
-export type SessionStoreSelectedEntries = {
-  agentId: string;
-  storePath: string;
-  sessionKeys: readonly string[];
-};
-
-export type SessionStoreSelectedEntry = SessionStoreEntrySummary & {
-  agentId: string;
-  storePath: string;
-};
-
-/**
- * Prepare selected stores and a fresh profile snapshot off-thread, then consume synchronously.
- * Final native session guards observe cross-process commits; stores are not one atomic snapshot.
- * Profile matching uses current canonical owners/direct participants, never display references.
- * Returned data carries no authority after the callback; caller policy must be checked inside it.
- */
-export async function withSessionEntriesAsync<T>(
-  params: {
-    stores: readonly SessionStoreSelectedEntries[];
-    env?: NodeJS.ProcessEnv;
-    involvingProfileId?: string;
-  },
-  consume: (entries: SessionStoreSelectedEntry[]) => T,
-): Promise<T> {
-  const env = cloneEnvWithPlatformSemantics(params.env ?? process.env);
-  const profileId = params.involvingProfileId;
-  const stores = params.stores.map((store) => ({
-    ...store,
-    sessionKeys: [...store.sessionKeys],
-  }));
-  let identity: Awaited<ReturnType<typeof prepareCurrentUserProfileIdentity>> | undefined;
-  return await withSessionEntriesFromStoresInWorker(
-    stores.map((store) => ({ ...store, env, projection: "list" as const })),
-    (reads) => {
-      identity?.assertCurrent();
-      // Writer queues cover this process only. Keep the selected-key native guard
-      // after all awaits so a separate Gateway's committed revocation is visible.
-      const entries = stores.flatMap((store) =>
-        listAccessorSessionEntriesReadOnly({
-          ...store,
-          env,
-          projection: "list",
-          includeParticipants: profileId !== undefined,
-        }).map(({ sessionKey, entry }) => ({
-          agentId: store.agentId,
-          storePath: store.storePath,
-          sessionKey,
-          entry: projectPluginSessionEntry(entry),
-        })),
-      );
-      const selected =
-        profileId !== undefined
-          ? filterSessionEntriesByProfile({
-              entries,
-              profile: identity?.profile,
-            })
-          : entries;
-      reads.forEach((read) => read.assertCurrent());
-      identity?.assertCurrent();
-      return consume(selected);
-    },
-    {
-      ordered: true,
-      ...(profileId !== undefined
-        ? {
-            prepareConsume: async () => {
-              identity = await prepareCurrentUserProfileIdentity(profileId, { env });
-            },
-          }
-        : {}),
-    },
-  );
-}
+export {
+  withSessionEntriesAsync,
+  type SessionStoreSelectedEntries,
+  type SessionStoreSelectedEntry,
+} from "./session-store-selection.js";
 
 type SessionStoreTranscriptReadParams = {
   agentId?: string;

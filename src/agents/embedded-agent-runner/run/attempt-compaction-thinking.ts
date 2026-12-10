@@ -10,7 +10,7 @@ export function createAttemptCompactionThinkingResolver(
   attempt: Pick<EmbeddedRunAttemptParams, "config" | "sessionKey" | "sandboxSessionKey">,
   agentId: string,
 ): NonNullable<AgentSessionConfig["resolveCompactionThinkingLevel"]> {
-  return (model, inheritedLevel) => {
+  return (model) => {
     const compat = projectModelThinkingCompat(model.compat);
     const catalog = [
       {
@@ -29,7 +29,6 @@ export function createAttemptCompactionThinkingResolver(
       ...route,
       config: attempt.config,
       modelId: model.id,
-      inheritedLevel,
       compactionThinkingDefault: model.compactionThinkingDefault,
       agentId,
       sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,

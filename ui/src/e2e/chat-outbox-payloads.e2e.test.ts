@@ -137,6 +137,10 @@ suite.define(() => {
       const isQueueAsset = (text: string) =>
         queueModule.test(text) || text.includes(`/assets/${queueStyles[0]}`);
       await page.addInitScript(() => {
+        Object.defineProperty(navigator, "connection", {
+          configurable: true,
+          value: Object.assign(new EventTarget(), { saveData: true, effectiveType: "4g" }),
+        });
         window.addEventListener("vite:preloadError", (event) => {
           console.debug(
             "outbox-preload-error: " + String((event as Event & { payload?: unknown }).payload),

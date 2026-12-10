@@ -1,7 +1,6 @@
 /** Cold adapter for provider-owned OpenAI model route facts. */
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
@@ -84,11 +83,6 @@ export function createOpenAIModelRoutesResolver(
           : undefined),
     });
   };
-}
-
-/** Returns the authored OpenAI provider auth mode, if one exists. */
-export function resolveConfiguredOpenAIAuthMode(config?: OpenClawConfig): string | undefined {
-  return resolveMergedModelProviderConfig(config, OPENAI_PROVIDER_ID)?.auth;
 }
 
 export function selectOpenAIModelRouteAuth(params: {

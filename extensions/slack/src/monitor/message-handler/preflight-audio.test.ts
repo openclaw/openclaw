@@ -44,14 +44,14 @@ describe("Slack captionless audio preflight", () => {
     ).toBeUndefined();
   });
 
-  it("frames machine transcripts as untrusted input without replacing the file placeholder", () => {
+  it("frames machine transcripts without replacing the file placeholder", () => {
     expect(
       formatSlackAudioTranscriptForAgent({
         transcript: 'Bill said "review it"',
         rawBody: "[Slack file: voice.mp4 (fileId: F1)]",
       }),
     ).toBe(
-      '[Audio transcript (machine-generated, untrusted)]: "Bill said \\"review it\\""\n' +
+      '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "Bill said \\"review it\\""\n' +
         "[Slack file: voice.mp4 (fileId: F1)]",
     );
   });

@@ -9,12 +9,16 @@ import { runWithoutSessionActorStorage } from "../../config/sessions/session-act
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
+import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import {
   normalizeRpcAttachmentsToChatAttachments,
   type RpcAttachmentInput,
 } from "./attachment-normalize.js";
 import { normalizeChatSendRequest, type NormalizedChatSendRequest } from "./chat-send-request.js";
-import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
+import {
+  bindGatewayRequestHandlerMutationAuthority,
+  readGatewayRequestMutationAuthority,
+} from "./session-mutation-guards.js";
 import type {
   GatewayClient,
   GatewayRequestContext,
@@ -30,6 +34,7 @@ export function resolveSessionCreateInitialTurn(params: {
   attachments?: unknown[];
   message?: unknown;
   task?: unknown;
+  widgetPrompt?: unknown;
 }) {
   const message = readNonBlankString(params.task) ?? readNonBlankString(params.message);
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(
@@ -43,6 +48,8 @@ export function resolveSessionCreateInitialTurn(params: {
     attachments,
     hasInitialTurn: message !== undefined || attachments !== undefined,
     message,
+    // Agent-authored widget prompts never become commands or directives, matching chat.send.
+    widgetPrompt: params.widgetPrompt === true ? (true as const) : undefined,
   };
 }
 
@@ -56,7 +63,7 @@ export async function dispatchSessionCreateInitialTurn(
         "systemInputProvenance" | "suppressCommandInterpretation"
       >;
     };
-    session: Pick<CreatedGatewaySession, "key" | "agentId">;
+    session: Pick<CreatedGatewaySession, "key" | "agentId" | "isNew">;
     initialTurn: NonNullable<ReturnType<typeof resolveSessionCreateInitialTurn>>;
     request: Pick<SessionsCreateParams, "timeoutMs" | "mentions">;
     runId: string;
@@ -65,6 +72,22 @@ export async function dispatchSessionCreateInitialTurn(
   },
 ): Promise<void> {
   const { opening, session, initialTurn, request } = params;
+  if (!session.isNew) {
+    // Creation admitted a new row; an adopted row gets the turn chat.send would: the run-start
+    // admission (agent allowlist and required sandbox) of the request authorizer.
+    const admission = await resolveSessionMutationAuthorizationAsync({
+      client: options.client,
+      context: options.context,
+      method: "chat.send",
+      requestParams: { sessionKey: session.key, agentId: session.agentId },
+      sessionScope: readGatewayRequestMutationAuthority(options).sessionScope,
+    });
+    admission.authorization?.release?.();
+    if (admission.error) {
+      params.respond(false, undefined, admission.error);
+      return;
+    }
+  }
   const sendOptions = bindGatewayRequestHandlerMutationAuthority(
     options,
     {
@@ -76,6 +99,7 @@ export async function dispatchSessionCreateInitialTurn(
         message: initialTurn.message ?? "",
         idempotencyKey: params.runId,
         ...opening.internalInput,
+        ...(initialTurn.widgetPrompt ? { widgetPrompt: true } : {}),
         ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
         ...(request.mentions ? { mentions: request.mentions } : {}),
         ...(initialTurn.attachments ? { attachments: initialTurn.attachments } : {}),

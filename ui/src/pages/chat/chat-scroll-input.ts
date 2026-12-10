@@ -67,7 +67,6 @@ export function forwardChatWheelToTranscript(
   transcript.scrollBy({ top: event.deltaY * unit, behavior: "instant" });
 }
 
-/** Native wheel intent belongs to the transcript only after nested scrollports yield. */
 export function isTranscriptScrollWheel(event: WheelEvent, transcript: HTMLElement): boolean {
   if (
     event.defaultPrevented ||
@@ -80,6 +79,11 @@ export function isTranscriptScrollWheel(event: WheelEvent, transcript: HTMLEleme
   ) {
     return false;
   }
+  return scrollReachesTranscript(event, transcript, event.deltaY);
+}
+
+/** Native scroll intent belongs to the transcript only after nested scrollports yield. */
+function scrollReachesTranscript(event: Event, transcript: HTMLElement, deltaY: number): boolean {
   for (const target of event.composedPath()) {
     if (target === transcript) {
       break;
@@ -90,7 +94,7 @@ export function isTranscriptScrollWheel(event: WheelEvent, transcript: HTMLEleme
     const style = getComputedStyle(target);
     if (
       /^(auto|scroll)$/.test(style.overflowY) &&
-      ((event.deltaY < 0
+      ((deltaY < 0
         ? target.scrollTop > 0
         : target.scrollTop < target.scrollHeight - target.clientHeight) ||
         style.overscrollBehaviorY === "contain" ||
@@ -100,6 +104,15 @@ export function isTranscriptScrollWheel(event: WheelEvent, transcript: HTMLEleme
     }
   }
   return true;
+}
+
+function isUpwardScrollKey(event: KeyboardEvent): boolean {
+  return (
+    event.key === "ArrowUp" ||
+    event.key === "PageUp" ||
+    event.key === "Home" ||
+    (event.key === " " && event.shiftKey)
+  );
 }
 
 export function isTranscriptScrollKey(event: KeyboardEvent, transcript: HTMLElement): boolean {
@@ -112,11 +125,7 @@ export function isTranscriptScrollKey(event: KeyboardEvent, transcript: HTMLElem
   // macOS forwards plain paging to scrolling; native caret/selection bindings
   // must not interrupt restoration. Single-line PageUp/Down also bubble elsewhere.
   const nativePaging = pagingKey && !event.ctrlKey && applePlatform;
-  const upward =
-    event.key === "ArrowUp" ||
-    event.key === "PageUp" ||
-    event.key === "Home" ||
-    (event.key === " " && event.shiftKey);
+  const upward = isUpwardScrollKey(event);
   let editabilityResolved = false;
   // Inspect the composed path so native controls inside shadow roots keep
   // their navigation keys without cancelling transcript restoration or follow.
@@ -188,38 +197,44 @@ export function isTranscriptScrollKey(event: KeyboardEvent, transcript: HTMLElem
 }
 
 const HISTORY_TOUCH_INTENT_PX = 8;
-const HISTORY_UPWARD_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 
 export class TranscriptHistoryInput {
-  private touchY: number | null = null;
+  private touchOrigin: { x: number; y: number } | null = null;
 
   reset(): void {
-    this.touchY = null;
+    this.touchOrigin = null;
   }
 
-  isUpward(event: Event, transcript: HTMLElement | null): boolean {
+  isUpward(event: Event, transcript: HTMLElement): boolean {
     let upward =
-      (event instanceof WheelEvent && event.deltaY < 0) ||
+      (event instanceof WheelEvent &&
+        event.deltaY < 0 &&
+        isTranscriptScrollWheel(event, transcript)) ||
       (event instanceof KeyboardEvent &&
-        transcript !== null &&
-        HISTORY_UPWARD_KEYS.has(event.key) &&
+        isUpwardScrollKey(event) &&
         isTranscriptScrollKey(event, transcript));
     if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {
-      const touchY = event.touches[0]?.clientY ?? null;
+      const touch = event.touches[0];
       if (event.type === "touchstart") {
-        this.touchY = touchY;
+        this.touchOrigin = touch ? { x: touch.clientX, y: touch.clientY } : null;
         return false;
       }
       if (event.type === "touchend" || event.type === "touchcancel") {
-        this.touchY = null;
+        this.reset();
         return false;
       }
-      const previousTouchY = this.touchY;
-      if (touchY !== null && previousTouchY !== null) {
-        upward = touchY - previousTouchY >= HISTORY_TOUCH_INTENT_PX;
-        if (upward || touchY < previousTouchY) {
-          this.touchY = touchY;
+      const origin = this.touchOrigin;
+      if (touch && origin) {
+        const dy = touch.clientY - origin.y;
+        if (Math.abs(touch.clientX - origin.x) > Math.abs(dy)) {
+          return false;
         }
+        upward = dy >= HISTORY_TOUCH_INTENT_PX;
+        if (upward || dy < 0) {
+          origin.x = touch.clientX;
+          origin.y = touch.clientY;
+        }
+        return upward && scrollReachesTranscript(event, transcript, -dy);
       }
     }
     return upward;

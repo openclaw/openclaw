@@ -19,6 +19,11 @@ export type DiagnosticToolAwaiting =
       deadlineSource: "default" | "explicit" | "none";
     }>;
 
+export type TrackedWatchdogTool = SessionWatchdogSnapshot["tools"][number] & {
+  touch(): void;
+  awaiting?: readonly DiagnosticToolAwaiting[];
+};
+
 export type SessionWatchdogWait = {
   close: () => void;
   updateDeadline(deadlineAtMs: number): void;

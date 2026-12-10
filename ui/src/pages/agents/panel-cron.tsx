@@ -26,6 +26,8 @@ import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import type { AgentContext } from "../../lib/agents/display.ts";
 import type { AgentsPanel } from "../../lib/agents/index.ts";
+import { getCronFeedback } from "../../lib/cron/index.ts";
+import { createCronSessionTargetLabel } from "../../lib/cron/session-target-label.ts";
 import type { CronState } from "../../lib/cron/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
@@ -117,6 +119,7 @@ export function AgentCron(
     onSelectPanel: (panel: AgentsPanel) => void;
   },
 ) {
+  const targetLabel = createCronSessionTargetLabel();
   const [running, setRunning] = createOptimistic<CronState | null>(null);
   const run = action(function* (receipt: AgentCronRead) {
     setRunning(receipt.scope);
@@ -143,7 +146,7 @@ export function AgentCron(
           message ? <InlineAlert tone="danger">{message}</InlineAlert> : undefined
         }
       </CronReadBoundary>
-      <Show when={params.read().command && params.readState().cronNotice}>
+      <Show when={params.read().command && getCronFeedback(params.readState(), "cronNotice")}>
         {(notice) => (
           <div class="callout" role="status">
             {notice()}
@@ -200,6 +203,7 @@ export function AgentCron(
         >
           {([title, read, ready, value]) => (
             <SettingsRow
+              info
               title={title}
               control={<CronValue read={read} ready={ready} value={value} />}
             />
@@ -230,7 +234,7 @@ export function AgentCron(
                   [
                     job().description,
                     formatCronSchedule(job()),
-                    job().sessionTarget,
+                    targetLabel(job().sessionTarget),
                     formatCronState(job()),
                     formatCronPayload(job()),
                   ]
@@ -239,6 +243,7 @@ export function AgentCron(
                 );
                 return (
                   <SettingsRow
+                    info
                     title={job().name}
                     description={description()}
                     control={
@@ -249,7 +254,7 @@ export function AgentCron(
                         />
                         <a
                           class="btn btn--sm"
-                          href={`${pathForRoute("cron", params.basePath)}?job=${encodeURIComponent(job().id)}`}
+                          href={`${pathForRoute("cron", params.basePath)}?job=${encodeURIComponent(job().id)}&tab=settings`}
                           aria-label={t("agents.cronPanel.editJob", { name: job().name })}
                         >
                           {t("agents.cronPanel.edit")}

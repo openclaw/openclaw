@@ -80,7 +80,7 @@ export async function annotateSourceDelivery(
     cfg: ctx.cfg,
     accountId: ctx.accountId,
     currentAccountId: authorization.requesterAccountId ?? ctx.input.defaultAccountId,
-    sessionKey: ctx.input.sessionKey,
+    sessionKey: ctx.input.sourceReplySessionKey,
     sessionId: ctx.input.sessionId,
     agentId: ctx.agentId,
     toolContext: authorization.toolContext,

@@ -25,7 +25,7 @@ const PERSIST_DEBOUNCE_MS = 250;
 
 export type MatrixSyncIngressHandler = (
   sync: ISyncResponse,
-  context: { hasSavedSync: boolean },
+  context: { hasSavedSync: boolean; cached: boolean },
 ) => Promise<void>;
 
 function syncDataToSyncResponse(syncData: ISyncData): ISyncResponse {
@@ -117,7 +117,7 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
     try {
       if (this.savedSync) {
         const cachedSync = syncDataToSyncResponse(this.savedSync);
-        await this.runSyncIngress(() => handler(cachedSync, { hasSavedSync: true }));
+        await this.runSyncIngress(() => handler(cachedSync, { hasSavedSync: true, cached: true }));
       }
     } catch (error) {
       dispose();
@@ -149,7 +149,7 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
     const handler = this.syncIngressHandler;
     if (handler) {
       await this.runSyncIngress(async () => {
-        await handler(syncData, { hasSavedSync: this.hadSavedSyncOnLoad });
+        await handler(syncData, { hasSavedSync: this.hadSavedSyncOnLoad, cached: false });
         if (!this.frozen) {
           super.setSyncToken(syncData.next_batch);
           this.acceptSyncData(syncData);

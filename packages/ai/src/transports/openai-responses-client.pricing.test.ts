@@ -98,6 +98,44 @@ describe("managed Responses transport service-tier pricing", () => {
   });
 
   it.each([
+    { route: "managed", tier: "flex", expected: 6 },
+    { route: "simple", tier: "flex", expected: 6 },
+    { route: "managed", tier: undefined, expected: 12 },
+    { route: "simple", tier: undefined, expected: 12 },
+  ] as const)(
+    "prices $route from dispatched tier $tier when the response omits it",
+    async ({ route, tier, expected }) => {
+      sseState.outcomes.push(completedResponse(undefined));
+      const streamFn =
+        route === "managed"
+          ? createOpenAIResponsesTransportStreamFn()
+          : streamSimpleOpenAIResponses;
+      const stream = await streamFn(
+        model,
+        { messages: [], tools: [] },
+        {
+          apiKey: "test-key",
+          transport: "sse",
+          serviceTier: "priority",
+          onPayload: (payload: unknown) => {
+            const request = { ...(payload as Record<string, unknown>) };
+            if (tier === undefined) {
+              delete request.service_tier;
+            } else {
+              request.service_tier = tier;
+            }
+            return request;
+          },
+        },
+      );
+      const result = await stream.result();
+      expect(sseState.requests[0]?.service_tier).toBe(tier);
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.cost.total).toBeCloseTo(expected, 6);
+    },
+  );
+
+  it.each([
     { route: "managed", ttl: "30m", expectedWrite: 2.5 },
     { route: "managed", ttl: "12h", expectedWrite: 5 },
     { route: "simple", ttl: "30m", expectedWrite: 2.5 },

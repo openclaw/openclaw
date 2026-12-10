@@ -3,9 +3,9 @@ import type { Command } from "commander";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { collectOption } from "../program/helpers.js";
-import type { CapabilityEnvelope } from "./metadata.js";
 import { formatEnvelopeForText, providerSummaryText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
+import type { CapabilityEnvelope } from "./result-types.js";
 
 export function registerEmbeddingCapabilityCommands(capability: Command): void {
   const embeddingCommand = capability
@@ -38,7 +38,7 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
         const { createEmbeddingProvider } =
           await import("../../plugin-sdk/memory-core-bundled-runtime.js");
         const modelRef = requireProviderModelOverride(opts.model as string | undefined);
-        const { cfg, agentDir } = await resolveLocalCapabilityAgent({
+        const { cfg, agentId, agentDir } = await resolveLocalCapabilityAgent({
           commandName: "infer embedding create",
           targetIds: getMemoryEmbeddingCommandSecretTargetIds(),
           agent,
@@ -53,13 +53,20 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
             `Embedding --provider "${flagProvider}" must match the provider "${modelRef.provider}" in --model. Model ids that contain a slash need the provider prefix, for example --model ${flagProvider}/<model id>.`,
           );
         }
-        const requestedProvider = flagProvider || modelRef?.provider || "auto";
+        const explicitProvider = flagProvider ?? modelRef?.provider;
+        const memory = explicitProvider
+          ? undefined
+          : (await import("../../agents/memory-search.js")).resolveMemorySearchConfig(cfg, agentId);
+        const configuredMemory = memory?.provider === "none" ? undefined : memory;
         const result = await createEmbeddingProvider({
           config: cfg,
           agentDir,
-          provider: requestedProvider,
+          provider: explicitProvider ?? configuredMemory?.provider ?? "auto",
           fallback: "none",
-          model: modelRef?.model ?? "",
+          model: modelRef?.model ?? configuredMemory?.model ?? "",
+          ...(configuredMemory
+            ? { remote: configuredMemory.remote, local: configuredMemory.local }
+            : {}),
         });
         if (!result.provider) {
           throw new Error(result.providerUnavailableReason ?? "No embedding provider available.");

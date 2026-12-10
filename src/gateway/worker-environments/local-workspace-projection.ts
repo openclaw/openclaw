@@ -182,7 +182,7 @@ export async function withSettledLocalWorkspace<T>(
     env?: NodeJS.ProcessEnv;
     assertCurrent?: () => void;
     workerAuthority?: WorktreeWorkerAuthority;
-    retireRuntime?: boolean;
+    retireRuntime?: true | "archive";
     restoreSnapshot?: boolean;
     finishRestore?: boolean;
     sessionOwner?: Pick<
@@ -190,13 +190,6 @@ export async function withSettledLocalWorkspace<T>(
       "agentId" | "sessionKey" | "sessionId" | "lifecycleRevision"
     >;
   },
-  operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
-): Promise<T> {
-  return await settleLocalWorkspace(params, operation);
-}
-
-async function settleLocalWorkspace<T>(
-  params: Parameters<typeof withSettledLocalWorkspace>[0],
   operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
 ): Promise<T> {
   const context = captureWorktreeRunEndContext(params.env ?? process.env);
@@ -235,21 +228,24 @@ async function settleLocalWorkspace<T>(
       const { readRegistry } = await import("../../agents/sandbox/registry.js");
       const { prepareSandboxPersistentExecRetirement } =
         await import("../../agents/sandbox/persistent-exec-retirement.js");
-      for (const runtime of (await readRegistry({ path: context.admission.databasePath, env }))
-        .entries) {
-        if (runtime.workspaceDir === reply.row.projection_path) {
-          persistentRetirements.push(
-            await prepareSandboxPersistentExecRetirement({
-              containerName: runtime.containerName,
-              env,
-              assertCurrent: () => {
-                context.admission.assertCurrent();
-                params.assertCurrent?.();
-                params.workerAuthority?.assertCurrent?.();
-              },
-            }),
-          );
-        }
+      for (const runtime of (
+        await readRegistry({
+          path: context.admission.databasePath,
+          env,
+          workspaceDir: reply.row.projection_path,
+        })
+      ).entries) {
+        persistentRetirements.push(
+          await prepareSandboxPersistentExecRetirement({
+            containerName: runtime.containerName,
+            env,
+            assertCurrent: () => {
+              context.admission.assertCurrent();
+              params.assertCurrent?.();
+              params.workerAuthority?.assertCurrent?.();
+            },
+          }),
+        );
       }
     }
   }
@@ -329,7 +325,9 @@ async function settleLocalWorkspace<T>(
                   worktreeId: worktree.id,
                   projectionPath: current.projection_path,
                   projectionRevision: current.revision,
-                  prepareArchive: state.prepareArchive,
+                  ...(params.retireRuntime === "archive" && {
+                    archiveSnapshot: state.archiveSnapshot,
+                  }),
                   canonicalPaths: state.canonicalPaths,
                   resume: quiescence?.resume,
                   synchronizeProjection: () => state.synchronize("projection"),
@@ -347,6 +345,7 @@ async function settleLocalWorkspace<T>(
           );
         },
         {
+          archive: params.retireRuntime === "archive",
           reason: params.retireRuntime
             ? "retirement"
             : params.restoreSnapshot || params.finishRestore
@@ -516,6 +515,9 @@ export async function resolveLocalWorkspaceOwner(params: {
   assertCurrent?: () => void;
   stateOwnerPath?: SandboxStateOwnerPath;
 }): Promise<(LocalWorkspaceOwner & Disposable) | undefined> {
+  using phases = observeDiagnosticsTimelinePhases(
+    "attempt.setup.sandbox.workspace_selection.owner.session",
+  );
   const context = captureWorktreeRunEndContext(params.env ?? process.env);
   const env = { ...(params.env ?? process.env), ...context.environment };
   const scope = {
@@ -540,7 +542,7 @@ export async function resolveLocalWorkspaceOwner(params: {
   const assertActive = () => {
     params.assertCurrent?.();
     if (lifetime.disposed) {
-      throw new Error("Local sandbox workspace authority changed");
+      throw new Error("Local sandbox workspace was released. Start a new turn.");
     }
   };
   const metadata = captureSessionEntryMetadataRead(scope, assertActive);
@@ -585,6 +587,7 @@ export async function resolveLocalWorkspaceOwner(params: {
       release();
       return undefined;
     }
+    phases.mark("attempt.setup.sandbox.workspace_selection.owner.registry");
     const selection = { id: entry.worktree.id, ownerKind: "session" } as const;
     const accept = captureWorktreeRegistryReadGuard(context, "lifecycle", selection);
     const worktree = await readRegistryWorktree(context, entry.worktree.id);
@@ -604,7 +607,7 @@ export async function resolveLocalWorkspaceOwner(params: {
       if (!metadata) {
         assertActive();
         if (!retained?.isCurrent()) {
-          throw new Error("Local sandbox workspace authority changed");
+          throw new Error("Local sandbox workspace changed. Start a new turn.");
         }
         return;
       }
@@ -615,7 +618,7 @@ export async function resolveLocalWorkspaceOwner(params: {
         now?.archivedAt !== undefined ||
         now?.worktree?.id !== worktree.id
       ) {
-        throw new Error("Local sandbox workspace authority changed");
+        throw new Error("Local sandbox workspace changed. Start a new turn.");
       }
     };
     const assertCurrent = () => {
@@ -639,6 +642,7 @@ export async function resolveLocalWorkspaceOwner(params: {
       [Symbol.dispose]: release,
     };
     if (entry.localWorkspaceHandoff) {
+      phases.mark("attempt.setup.sandbox.workspace_selection.owner.handoff");
       const handoff = entry.localWorkspaceHandoff;
       await finishLocalWorkspaceHandoff(owner, handoff);
       await patchSessionEntryCore(scope, (current) => {

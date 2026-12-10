@@ -8,6 +8,11 @@ import {
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { isAgentPlanProgressToolName } from "../session-cards/progress-card-input.js";
+import {
+  isAssistantTextContentBlockType,
+  normalizeAssistantPhase,
+  parseAssistantTextSignature,
+} from "../shared/chat-message-content.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.js";
 import { sanitizeForConsole } from "./console-sanitize.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
@@ -15,10 +20,12 @@ import type {
   ToolCallSummary,
   ToolHandlerContext,
 } from "./embedded-agent-subscribe.handlers.types.js";
+import { type AssistantTextSource, extractAssistantVisibleText } from "./embedded-agent-utils.js";
 import type { AgentEvent } from "./runtime/index.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 import {
   cancelAskUserPromptDelivery,
   normalizeAskUserParams,
@@ -52,22 +59,6 @@ function reserveQuestionPromptDelivery(
     // Argument validation owns malformed calls; do not deliver an unusable prompt first.
     return undefined;
   }
-}
-
-type ToolStartRecord = {
-  startTime: number;
-  toolUsageId?: string;
-  args: unknown;
-  hideFromChannelProgress?: boolean;
-  parentToolCallId?: string;
-  hasRepliedRef?: { value: boolean };
-};
-
-/** Track tool execution start data for after_tool_call hook. */
-export const toolStartData = new Map<string, ToolStartRecord>();
-
-export function buildToolStartKey(runId: string, toolCallId: string): string {
-  return `${runId}:${toolCallId}`;
 }
 
 function* iterateRunToolStarts(runId: string) {
@@ -196,6 +187,47 @@ function extendExecMeta(toolName: string, args: unknown, meta?: string): string 
   return meta ? `${meta} · ${suffix}` : suffix;
 }
 
+/** Unphased text the issuing message wrote before its first tool call. Phased text has its own lane. */
+function readPreToolCommentary(message: AssistantTextSource | undefined): string {
+  if (!message || !Array.isArray(message.content) || normalizeAssistantPhase(message.phase)) {
+    return "";
+  }
+  const blocks: Array<{ type?: unknown; textSignature?: unknown } | null> = message.content;
+  const toolIndex = blocks.findIndex((block) => block?.type === "toolCall");
+  const content = toolIndex < 0 ? blocks : blocks.slice(0, toolIndex);
+  const phased = content.some(
+    (block) =>
+      block &&
+      isAssistantTextContentBlockType(block.type) &&
+      parseAssistantTextSignature(block)?.phase,
+  );
+  return phased ? "" : extractAssistantVisibleText({ ...message, content });
+}
+
+function emitPreToolCommentary(ctx: ToolHandlerContext): void {
+  const onCommentaryText = ctx.params.onCommentaryText;
+  const messageIndex = ctx.state.assistantMessageStartIndex;
+  if (
+    !onCommentaryText ||
+    ctx.params.silentExpected ||
+    ctx.state.commentaryMessageStartIndex === messageIndex
+  ) {
+    return;
+  }
+  // One announcement per message: a batch of calls shares the text that introduced it.
+  ctx.state.commentaryMessageStartIndex = messageIndex;
+  const text = readPreToolCommentary(ctx.state.lastAssistant);
+  if (!text) {
+    return;
+  }
+  runBestEffortCallback({
+    label: "pre-tool commentary",
+    log: ctx.log,
+    callback: () =>
+      onCommentaryText({ itemId: `commentary-${ctx.params.runId}-${messageIndex}`, text }),
+  });
+}
+
 export function handleToolExecutionStart(
   ctx: ToolHandlerContext,
   evt: AgentEvent & {
@@ -289,6 +321,7 @@ export function handleToolExecutionStart(
       args,
       hideFromChannelProgress: evt.hideFromChannelProgress,
       parentToolCallId: evt.parentToolCallId,
+      issuingAssistant: ctx.state.lastAssistant,
       ...(ctx.params.hasRepliedRef
         ? { hasRepliedRef: { value: ctx.params.hasRepliedRef.value } }
         : {}),
@@ -376,6 +409,10 @@ export function handleToolExecutionStart(
       }),
       startedAt,
     };
+    // Commentary precedes the tool line it introduces.
+    if (!hideFromChannelProgress && evt.lifecycleProvenance !== "nested") {
+      emitPreToolCommentary(ctx);
+    }
     emitTrackedItemEvent(ctx, itemData);
     const createStartEvent = () => ({
       stream: "tool" as const,

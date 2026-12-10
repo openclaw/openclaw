@@ -26,8 +26,7 @@ import {
 } from "../runtime-api.js";
 import { resolveDefaultMSTeamsAccountId, resolveMSTeamsAccountConfig } from "./accounts.js";
 import { msteamsOutboundConfig, resolveMSTeamsEffectiveTextChunkLimit } from "./outbound-config.js";
-import { createMSTeamsPollStoreState } from "./polls.js";
-import { buildMSTeamsPresentationCard } from "./presentation.js";
+import { buildMSTeamsPresentationCard, hasOnlyFallbackMSTeamsCharts } from "./presentation.js";
 import { sendAdaptiveCardMSTeams, sendMessageMSTeams, sendPollMSTeams } from "./send.js";
 
 type MSTeamsSendConfig = Parameters<typeof sendMessageMSTeams>[0]["cfg"];
@@ -165,8 +164,13 @@ async function sendMSTeamsOutbound(
 
 export const msteamsOutbound: ChannelOutboundAdapter = {
   ...msteamsOutboundConfig,
-  renderPresentation: ({ payload, presentation }) => {
-    if (payload.mediaUrl || payload.mediaUrls?.length) {
+  renderPresentation: ({ payload, presentation, sourcePresentation }) => {
+    if (
+      payload.mediaUrl ||
+      payload.mediaUrls?.length ||
+      (payload.presentationTextMode === "fallback" &&
+        hasOnlyFallbackMSTeamsCharts(sourcePresentation ?? presentation))
+    ) {
       return null;
     }
     const card = buildMSTeamsPresentationCard({
@@ -293,7 +297,7 @@ export const msteamsOutbound: ChannelOutboundAdapter = {
         accountId ?? resolveDefaultMSTeamsAccountId(cfg),
       );
       const maxSelections = poll.maxSelections ?? 1;
-      const result = await sendPollMSTeams({
+      return await sendPollMSTeams({
         cfg,
         accountId: effectiveAccountId,
         to: resolveMSTeamsThreadTarget(to, threadId),
@@ -303,17 +307,6 @@ export const msteamsOutbound: ChannelOutboundAdapter = {
         assertDirectAdapterHandoff,
         onPlatformSendDispatch,
       });
-      const pollStore = createMSTeamsPollStoreState({ accountId: effectiveAccountId });
-      await pollStore.createPoll({
-        id: result.pollId,
-        question: poll.question,
-        options: poll.options,
-        maxSelections,
-        createdAt: new Date().toISOString(),
-        conversationId: result.conversationId,
-        messageId: result.messageId,
-      });
-      return result;
     },
   }),
 };

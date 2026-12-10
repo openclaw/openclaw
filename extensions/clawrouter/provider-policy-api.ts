@@ -42,6 +42,7 @@ export function resolveNativeWebSearch(ctx: ProviderNativeWebSearchPolicyContext
 // Catalog tier facts belong to the exact selected route, never a model-name guess.
 export function resolveClawRouterServiceTiers(
   model: Pick<ProviderRuntimeModel, "api" | "baseUrl" | "params">,
+  scope: "permitted" | "direct" = "permitted",
 ): string[] | undefined {
   const route = asOptionalRecord(model.params?.[CLAWROUTER_ROUTE_METADATA_KEY]);
   if (
@@ -52,6 +53,11 @@ export function resolveClawRouterServiceTiers(
     return undefined;
   }
   const tiers = normalizeTrimmedStringList(route.serviceTiers);
+  if (Array.isArray(route.permittedServiceTiers)) {
+    const permitted = normalizeTrimmedStringList(route.permittedServiceTiers);
+    // Direct requests keep their explicit speed; only the service can reject a priced tier.
+    return scope === "direct" ? [...new Set([...tiers, ...permitted])] : permitted;
+  }
   return tiers.length > 0 ? tiers : undefined;
 }
 

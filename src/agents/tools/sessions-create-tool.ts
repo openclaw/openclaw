@@ -73,7 +73,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         sessionId: created.sessionId,
         runStarted: created.runStarted,
         ...(created.runId ? { runId: created.runId } : {}),
-        ...(message !== undefined && !created.runStarted ? { runError: created.runError } : {}),
+        ...(created.runError ? { runError: created.runError } : {}),
       });
     },
   };

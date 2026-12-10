@@ -80,7 +80,7 @@ running Gateway, using the approved request's account.
 
 ### Owner bootstrap
 
-If `commands.ownerAllowFrom` is empty when you approve a pairing code, the CLI also records the approved sender as the command owner. It writes a channel-scoped entry such as `telegram:123456789`. This only bootstraps the first owner - later pairing approvals never replace or expand `commands.ownerAllowFrom`. The Control UI presents this elevation as a separate `operator.admin`-protected checkbox instead of applying it automatically.
+If `commands.ownerAllowFrom` is empty when you approve a pairing code, the CLI also records the approved sender as the command owner. It writes an account-qualified entry such as `account:telegram:work:123456789` for the selected channel account. Existing global entries such as `telegram:123456789` remain supported. This only bootstraps the first owner - later pairing approvals never replace or expand `commands.ownerAllowFrom`. The Control UI presents this elevation as a separate `operator.admin`-protected checkbox instead of applying it automatically.
 
 The CLI performs this config bootstrap and optional `--notify` only after an
 acknowledged approval. They retain their existing local config/reload and channel

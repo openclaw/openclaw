@@ -316,7 +316,7 @@ describe("runReplyAgent media path normalization", () => {
   it.each([true, false])(
     "keeps the prepared global owner in executeAgentTurn (provided context: %s)",
     async (providedContext) => {
-      // Regression: #68056, block and final replies must share the caller's media cache.
+      // Block and final replies must share the caller's media cache.
       runEmbeddedAgentMock.mockResolvedValue({
         payloads: [],
         meta: { agentMeta: { sessionId: "session", provider: "anthropic", model: "claude" } },

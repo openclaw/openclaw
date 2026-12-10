@@ -534,7 +534,6 @@ it("settles a client-close route after the host trajectory capability closes (fi
   const operatorSource = {
     profileId: "staff-fixture",
     scopes: ["operator.write"],
-    assertCurrent: () => {},
   };
 
   const harness = createStartedThreadHarness();
@@ -620,7 +619,7 @@ it("does not treat a user prompt containing the interrupted marker as terminal",
 });
 
 it("releases completion when a projector callback throws during turn/completed", async () => {
-  // Regression for openclaw/openclaw#67996: a throw inside the projector's
+  // A throw inside the projector's
   // turn/completed handler must not strand resolveCompletion, otherwise the
   // gateway session lane stays locked and every follow-up message queues
   // behind a run that will never resolve.

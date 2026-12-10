@@ -13,10 +13,12 @@ import type { ChatTranscript } from "../components/chat-transcript-controller.ts
 import type { TranscriptRow } from "../components/chat-transcript-layout.ts";
 import { TranscriptSearch } from "../components/chat-transcript-search.tsx";
 import type { ChatTranscriptSession } from "../components/chat-transcript-session.ts";
+import { ChatSessionVirtualizerHost } from "../components/chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
   type TestContentRow,
 } from "../components/chat-transcript.test-support.ts";
+import { yieldChatTask } from "../yield-chat-task.ts";
 import { settleChatMount } from "./chat-mount-frames.ts";
 
 class NativeFixture {
@@ -36,7 +38,14 @@ function Content(props: { value: NativeContent }) {
   return (
     <>
       <Show when={fixture()?.search && fixture()}>
-        {(value) => <TranscriptSearch search={getTranscriptState(value().paneId).search} />}
+        {(value) => (
+          <TranscriptSearch
+            search={getTranscriptState(value().paneId).search}
+            chat={{
+              transcript: value().thread?.transcript ?? createTestTranscript(value().paneId),
+            }}
+          />
+        )}
       </Show>
       <Show when={fixture()?.thread}>
         {(value) => <ChatThread props={value().props} transcript={value().transcript} />}
@@ -189,8 +198,7 @@ export async function mountTestTranscript(
   });
   transcript.start();
   renderRows(initialRows);
-  await flushDeferredRowPrune();
-  return {
+  const mounted = {
     container,
     renderRows,
     transcript,
@@ -198,6 +206,18 @@ export async function mountTestTranscript(
       return currentSession;
     },
   };
+  // Fake-timer callers advance this zero-delay task right after starting the mount.
+  const pruned = flushDeferredRowPrune();
+  const { session } = mounted;
+  // Without rows, placement starts with the first rendered row instead.
+  if (initialRows.length && session instanceof ChatSessionVirtualizerHost) {
+    // A cold tail fills the viewport one posted task at a time; timers do not order with them.
+    while (session.initialRange.pending) {
+      await yieldChatTask();
+    }
+  }
+  await pruned;
+  return mounted;
 }
 
 export function numberedContentRows(
@@ -211,15 +231,15 @@ export function numberedContentRows(
   }));
 }
 
-export const contact = (identifier: number, target: EventTarget): Touch => ({
+export const contact = (identifier: number, target: EventTarget, x = 0, y = 100): Touch => ({
   identifier,
   target,
-  clientX: 0,
-  clientY: 100,
-  pageX: 0,
-  pageY: 100,
-  screenX: 0,
-  screenY: 100,
+  clientX: x,
+  clientY: y,
+  pageX: x,
+  pageY: y,
+  screenX: x,
+  screenY: y,
   radiusX: 1,
   radiusY: 1,
   rotationAngle: 0,

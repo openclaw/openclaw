@@ -38,7 +38,7 @@ it("reuses host and continuation schemas across interleaved sessions", () => {
             host: { enum: sessionSandbox ? ["auto", "sandbox"] : ["auto", "gateway", "node"] },
           },
         });
-        for (const field of ["background", "yieldMs", "durable"]) {
+        for (const field of ["background", "yieldMs"]) {
           const assertion = expect(tool.parameters);
           (hasProcess ? assertion : assertion.not).toHaveProperty(`properties.${field}`);
         }
@@ -97,7 +97,6 @@ describe.each(["agent:main:main", "agent:main:subagent:child"])(
           const runtime = new ToolSearchRuntime(ctx, resolveToolSearchConfig(ctx.config));
           const described = await runtime.describe("exec");
           expect(described.parameters).toMatchObject(expectedSchema);
-          expect(described.input).toContain(signature);
         }
       },
     );

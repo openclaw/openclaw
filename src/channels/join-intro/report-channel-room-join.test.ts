@@ -4,13 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { buildCronCommandBody } from "../../cron/run-prompt.js";
 import {
   getPluginStateCapacity,
   resetPluginStateStoreForTests,
 } from "../../plugin-state/plugin-state-store.js";
-import * as pluginStateSqlite from "../../plugin-state/plugin-state-store.sqlite.js";
-import { buildSafeExternalPrompt } from "../../security/external-content.js";
-import { buildChannelJoinIntroPrompt } from "./join-intro-prompt.js";
+import * as pluginStateWorker from "../../plugin-state/plugin-state-worker-client.js";
 import { reportChannelRoomJoin } from "./report-channel-room-join.js";
 
 const { runCronIsolatedAgentTurn } = vi.hoisted(() => ({
@@ -96,13 +95,14 @@ describe("reportChannelRoomJoin", () => {
   it("never repeats a delivered introduction when its durable commit fails", async () => {
     const params = createJoinParams("commit-failed");
     const commitFailure = vi
-      .spyOn(pluginStateSqlite, "pluginStateUpdate")
+      .spyOn(pluginStateWorker, "comparePluginStateUpdateInWorker")
       .mockImplementationOnce(() => {
         throw new Error("durable commit failed");
       });
 
     try {
       await expectJoin(params);
+      expect(commitFailure).toHaveBeenCalledOnce();
       await expectJoin(params, { kind: "skipped", reason: "already-introduced" });
       expect(runCronIsolatedAgentTurn).toHaveBeenCalledOnce();
       expect(params.resolveRoomContext).toHaveBeenCalledOnce();
@@ -147,9 +147,14 @@ describe("reportChannelRoomJoin", () => {
     });
     await expectJoin(params);
     const input = runCronIsolatedAgentTurn.mock.calls[0]?.[0];
-    const safePrompt = buildSafeExternalPrompt({
-      content: input.message,
-      source: input.job.payload.externalContentSource,
+    const { commandBody: safePrompt } = buildCronCommandBody({
+      job: input.job,
+      cfg: {},
+      message: input.message,
+      baseSessionKey: input.sessionKey,
+      hookExternalContentSource: input.job.payload.externalContentSource,
+      formattedTime: "2026-12-03T00:00:00Z",
+      timeLine: "Current time: 2026-12-03T00:00:00Z",
     });
     const startMarker = safePrompt.match(/<<<EXTERNAL_UNTRUSTED_CONTENT id="([^"]+)">>>/);
     assert(startMarker, "Expected the room snapshot to have an untrusted-content boundary");
@@ -167,13 +172,13 @@ describe("reportChannelRoomJoin", () => {
 
   it("runs one bounded isolated turn with explicit delivery and the requested conversation route", async () => {
     const params = createJoinParams("isolated", { accountId: "work", threadId: "1717" });
-    const message = buildChannelJoinIntroPrompt({ context: roomContext });
     await expectJoin(params);
     expect(runCronIsolatedAgentTurn).toHaveBeenCalledOnce();
     const input = runCronIsolatedAgentTurn.mock.calls[0]?.[0];
     expect(input.cfg).toEqual(params.cfg);
+    expect(input.message).toContain(roomContext.title);
+    expect(input.message).toContain(roomContext.purpose);
     expect(input).toMatchObject({
-      message,
       sessionKey: params.route.sessionKey,
       agentId: "main",
       trigger: "event",
@@ -182,7 +187,7 @@ describe("reportChannelRoomJoin", () => {
         wakeMode: "now",
         payload: {
           kind: "agentTurn",
-          message,
+          message: input.message,
           timeoutSeconds: 60,
           externalContentSource: "webhook",
           toolsAllow: [],

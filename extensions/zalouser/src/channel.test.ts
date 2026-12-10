@@ -151,6 +151,54 @@ describe("zalouser channel policies", () => {
   });
 
   it.each([
+    ["alone", {}],
+    ["before a wildcard", { "*": { requireMention: true, tools: { allow: ["exec"] } } }],
+  ])("resolves the stable group alias %s", (_name, wildcard) => {
+    const params = {
+      cfg: config({
+        groups: {
+          ...wildcard,
+          "group:123": { requireMention: false, tools: { deny: ["group:runtime"] } },
+        },
+      }),
+      accountId: "default",
+      groupId: "123",
+      groupChannel: "Team",
+    };
+
+    expect(required(groups.resolveToolPolicy)(params)).toEqual({ deny: ["group:runtime"] });
+    expect(required(groups.resolveRequireMention)(params)).toBe(false);
+  });
+
+  it("keeps bare IDs ahead of aliases and name matching opt-in", () => {
+    const params = {
+      cfg: config({
+        groups: {
+          "123": { requireMention: false, tools: { allow: ["session_status"] } },
+          "group:123": { requireMention: true, tools: { deny: ["session_status"] } },
+          Team: { tools: { allow: ["exec"] } },
+        },
+      }),
+      accountId: "default",
+      groupId: "123",
+      groupChannel: "Team",
+    };
+    expect(required(groups.resolveToolPolicy)(params)).toEqual({ allow: ["session_status"] });
+    expect(required(groups.resolveRequireMention)(params)).toBe(false);
+    expect(required(groups.resolveToolPolicy)({ ...params, groupId: "missing" })).toBeUndefined();
+    expect(
+      required(groups.resolveToolPolicy)({
+        ...params,
+        groupId: "missing",
+        cfg: config({
+          ...params.cfg.channels?.zalouser,
+          dangerouslyAllowNameMatching: true,
+        }),
+      }),
+    ).toEqual({ allow: ["exec"] });
+  });
+
+  it.each([
     ["explicit thread id", { threadId: "123456" }, "123456", false],
     ["prefixed direct target", { chatId: "zlu:user:user-456" }, "user-456", false],
     [

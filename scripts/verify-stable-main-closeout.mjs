@@ -12,6 +12,7 @@ import {
   verifyStableMainCloseout,
 } from "./lib/stable-release-closeout.mjs";
 import { inspectLinuxUpdaterManifest } from "./linux-updater-manifest.mjs";
+import { loadPublicationReleaseNotes } from "./render-github-release-notes.mts";
 
 function parseArgs(argv) {
   const values = new Map();
@@ -122,6 +123,7 @@ function main() {
     : {};
   const repository = process.env.GITHUB_REPOSITORY ?? "openclaw/openclaw";
   const mainSha = gitSha(mainDir);
+  const tagSha = gitSha(tagDir);
   const linuxUpdaterObservation = requiresLinuxUpdaterObservation({ release, existingManifest })
     ? inspectLinuxUpdaterManifest({ repository, carrierTag: args.tag })
     : undefined;
@@ -152,7 +154,16 @@ function main() {
     mainPackageJson: readJson(resolve(mainDir, "package.json")),
     tagPackageJson,
     mainRelease: loadReleaseChangelog({ rootDir: mainDir, version }),
-    tagRelease: loadReleaseChangelog({ rootDir: tagDir, version }),
+    tagRelease:
+      args["publication-tooling-root"] && args.tag === `v${version}`
+        ? loadPublicationReleaseNotes({
+            rootDir: tagDir,
+            toolingRoot: args["publication-tooling-root"],
+            targetSha: tagSha,
+            tag: args.tag,
+            version,
+          })
+        : loadReleaseChangelog({ rootDir: tagDir, version }),
     mainAppcast: readFileSync(resolve(mainDir, "appcast.xml"), "utf8"),
     publishedAppcast: args["published-appcast"]
       ? readFileSync(resolve(args["published-appcast"]), "utf8")
@@ -160,7 +171,7 @@ function main() {
     ...thinMacAppcasts,
     release,
     linuxUpdaterObservation,
-    releaseTagSha: gitSha(tagDir),
+    releaseTagSha: tagSha,
     mainSha,
     fullReleaseValidationRunId: args["full-release-validation-run-id"],
     fullReleaseValidationRunAttempt: args["full-release-validation-run-attempt"],

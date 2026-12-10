@@ -1,5 +1,3 @@
-import { mkdtempSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
@@ -43,6 +41,7 @@ import { embeddedRunMock, writeSessionStore } from "./test-helpers.js";
 import {
   directSessionReq,
   expectNoSessionQueueCleanup,
+  getSessionsHandlers,
   sessionStoreEntry,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
@@ -223,8 +222,9 @@ function expectArchiveUnavailable(
   result: Awaited<ReturnType<typeof archiveSession>>,
   storePath: string,
   sessionKey: string,
+  retryable = false,
 ) {
-  expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: true } });
+  expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable } });
   expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toBeUndefined();
 }
 
@@ -320,6 +320,99 @@ archiveTest(
     expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toEqual(expect.any(Number));
     expect(await replacement).toBeInstanceOf(Error);
   },
+);
+
+test.for(["disconnect", "Stop", "profile change", "invalidation", "grant revocation"] as const)(
+  "receipt Archive settles only its admitted drain after %s",
+  (change, { signal }) =>
+    withArchiveCleanup(signal, async (cleanup) => {
+      const session = await activeArchive("receipt-drain", cleanup);
+      const { active, persistence, storePath, sessionKey, sessionId } = session;
+      const queuedKey = "agent:main:receipt-queued";
+      await upsertSessionEntryCore(
+        { storePath, sessionKey: queuedKey },
+        { sessionId: "queued", updatedAt: 1 },
+      );
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      cleanup.releaseOnAbort(() => release.resolve());
+      const predecessor = cleanup.track(
+        runSessionMutation({
+          scope: storePath,
+          identities: [queuedKey, "queued"],
+          run: () => {
+            entered.resolve();
+            return release.promise;
+          },
+        }),
+      );
+      await waitForArchivePhase(entered.promise, predecessor, signal);
+
+      const client = identifiedClient("receipt-owner");
+      const connection = new AbortController();
+      const stop = new AbortController();
+      let grantCurrent = true;
+      client.connect.caps = ["personal-session-pins"];
+      client.connectionSignal = connection.signal;
+      const starts: string[] = [];
+      const context = await archiveLifecycleRequestContext({
+        ...active.context,
+        workerEnvironmentService: createWorkerInferenceDrainService((id) => {
+          starts.push(id);
+          return { drained: Promise.resolve(), hasWork: () => false, release() {} };
+        }),
+      });
+      context.isConnectionActive = (id, expected) =>
+        id === client.connId && expected === client && !connection.signal.aborted;
+      const respond = vi.fn();
+      const params = {
+        patch: { archived: true, requestArchiveUndo: true },
+        targets: [archiveTarget(sessionKey, sessionId), archiveTarget(queuedKey, "queued")],
+      };
+      const method = "sessions.patchMany";
+      const handlers = await getSessionsHandlers();
+      const archive = cleanup.track(
+        Promise.resolve(
+          handlers[method]!({
+            req: { type: "req", id: "receipt-drain", method, params },
+            params,
+            respond,
+            client,
+            context,
+            signal: stop.signal,
+            hasCurrentClientAuthority: () => grantCurrent,
+            isWebchatConnect: () => false,
+          }),
+        ).catch((error: unknown) => error),
+      );
+      await waitForArchivePhase(active.terminalStarted, archive, signal);
+      expect(active.controller.signal.aborted).toBe(true);
+      expect(session.read()?.archivedAt).toBeUndefined();
+      if (change === "disconnect") {
+        connection.abort();
+      } else if (change === "grant revocation") {
+        grantCurrent = false;
+      } else if (change === "Stop") {
+        stop.abort();
+      } else if (change === "profile change") {
+        client.authenticatedUserProfile!.profileId = "other";
+      } else if (change === "invalidation") {
+        client.invalidated = true;
+      }
+      release.resolve();
+      persistence.resolve();
+      expect(await archive).toMatchObject(
+        change === "Stop" ? { name: "AbortError" } : { error: { code: "FORBIDDEN" } },
+      );
+      expect(starts).toEqual([sessionId]);
+      expect(respond).not.toHaveBeenCalled();
+      const queued = loadSessionEntry({ storePath, sessionKey: queuedKey });
+      expect(queued?.sessionId).toBe("queued");
+      expect(queued?.archivedAt).toBeUndefined();
+      expect(session.read()?.archivedAt).toEqual(
+        change === "Stop" ? undefined : expect.any(Number),
+      );
+    }),
 );
 
 archiveTest(
@@ -583,7 +676,7 @@ test.each(["active work", "unavailable drain", "runtime drain rejection"] as con
     const archived = await archiveSession(sessionKey, sessionId, {
       context: { workerEnvironmentService },
     });
-    expectArchiveUnavailable(archived, storePath, sessionKey);
+    expectArchiveUnavailable(archived, storePath, sessionKey, failure === "active work");
     if (failure === "active work") {
       expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject(retained);
       expect(release).toHaveBeenCalledOnce();
@@ -719,7 +812,7 @@ test("sessions.patchMany isolates a failed archive drain and continues later tar
     {
       key: stuckKey,
       ok: false,
-      error: expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+      error: expect.objectContaining({ code: "UNAVAILABLE", retryable: false }),
     },
     { key: idleKey, ok: true },
   ]);
@@ -783,7 +876,7 @@ test.each([true, false])(
           allowBackground: true,
           notifyOnExit: false,
           scopeKey: sessionKey,
-          cwd: mkdtempSync(path.join(os.tmpdir(), "archive-exec-")),
+          cwd: path.dirname(storePath),
         });
         const service = await exec.execute("service", {
           command: `echo PID=$$; exec ${sleeper}`,

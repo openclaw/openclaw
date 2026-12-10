@@ -367,6 +367,9 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     await runTurn({
       authProfileId: "openai:p1",
       authProfileStateMode: "read-only",
+      sessionPersistence: "detached",
+      disableTools: true,
+      modelRun: true,
       runId: "run:read-only-auth-profile-state",
     });
 
@@ -667,7 +670,7 @@ describe("runEmbeddedAgent auth profile rotation", () => {
       }),
       { reason: "billing", provider: "openai", model: "mock-rotated" },
     );
-    expect(errorRecord.message).toContain("openai (mock-rotated) returned a billing error");
+    expect(errorRecord.message).toContain("OpenAI (mock-rotated) returned a billing error");
     expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(2);
   });
 

@@ -456,6 +456,13 @@ describe("Codex paired-device exec-server relay", () => {
       expect.objectContaining({ environmentId: second?.environmentId }),
       expect.any(Object),
     );
+    const unavailableLease = new URL(execServerUrlFromClient(firstClient));
+    for (const search of ["", "?lease=missing"]) {
+      unavailableLease.search = search;
+      await expect(openSocket(unavailableLease.href)).rejects.toThrow(
+        "Unexpected server response: 401",
+      );
+    }
     const firstSocket = await openSocket(execServerUrlFromClient(firstClient));
     const secondSocket = await openSocket(execServerUrlFromClient(secondClient));
     firstSocket.send('{"id":1,"method":"environment/info"}');
@@ -465,8 +472,9 @@ describe("Codex paired-device exec-server relay", () => {
       expect(channels[1]!.channel.send).toHaveBeenCalledTimes(1);
     });
 
-    const replay = await openSocket(execServerUrlFromClient(firstClient));
-    await expect(waitForSocketClose(replay)).resolves.toEqual({ code: 1008 });
+    await expect(openSocket(execServerUrlFromClient(firstClient))).rejects.toThrow(
+      "Unexpected server response: 401",
+    );
     const firstSocketClosed = waitForSocketClose(firstSocket);
     await releaseCodexSandboxExecServerEnvironment(sandbox, first);
     expect(channels[0]!.channel.close).toHaveBeenCalledTimes(1);

@@ -142,6 +142,8 @@ export function buildOpenAIRealtimeTranscriptionProvider(
       let appendedAudioBytes = 0;
       let committedAudioBytes = 0;
       let lastVadBoundary: { itemId: string; audioEndBytes: number } | undefined;
+      let closing = false;
+      let finalCommit: { earlyTranscriptItemId?: string } | undefined;
 
       const resetTranscriptionState = () => {
         pendingTranscripts.clear();
@@ -154,16 +156,26 @@ export function buildOpenAIRealtimeTranscriptionProvider(
         appendedAudioBytes = 0;
         committedAudioBytes = 0;
         lastVadBoundary = undefined;
+        closing = false;
+        finalCommit = undefined;
+      };
+
+      const closeIfDrained = (transport: RealtimeTranscriptionWebSocketTransport) => {
+        // All committed items are tracked until settlement, as are partial-only items.
+        if (closing && !finalCommit && !lastVadBoundary && trackedItemIds.size === 0) {
+          transport.closeNow();
+        }
       };
 
       const failTerminal = (error: Error, transport: RealtimeTranscriptionWebSocketTransport) => {
         resetTranscriptionState();
-        transport.closeNow();
         try {
           config.onError?.(error);
         } catch {
           // The provider terminal owns this outcome; observer failures must not
           // re-enter shared error dispatch or duplicate the terminal callback.
+        } finally {
+          transport.closeNow();
         }
       };
 
@@ -325,6 +337,10 @@ export function buildOpenAIRealtimeTranscriptionProvider(
             if (!settleItem(itemId, transport)) {
               return false;
             }
+            // Deliver the transcript now, but accept its first commit acknowledgment on stop.
+            if (finalCommit && itemId !== lastVadBoundary?.itemId) {
+              finalCommit.earlyTranscriptItemId = itemId;
+            }
           } else {
             trackedItemIds.delete(key);
           }
@@ -393,6 +409,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
           }
         },
         onClose: (transport) => {
+          closing = true;
           // Server VAD owns stopped audio before its ack; shorter manual commits are rejected.
           const ownedAudioBytes = Math.max(
             committedAudioBytes,
@@ -413,7 +430,9 @@ export function buildOpenAIRealtimeTranscriptionProvider(
               return;
             }
             committedAudioBytes = appendedAudioBytes;
+            finalCommit = {};
           }
+          closeIfDrained(transport);
         },
         onOpen: (transport: RealtimeTranscriptionWebSocketTransport) => {
           // A reconnect starts a new provider session. Retaining outstanding item
@@ -435,6 +454,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
               if (
                 event.item_id &&
                 (committedItems.has(event.item_id) || settledItemIds.has(event.item_id)) &&
+                finalCommit?.earlyTranscriptItemId !== event.item_id &&
                 lastVadBoundary?.itemId !== event.item_id
               ) {
                 return;
@@ -446,11 +466,14 @@ export function buildOpenAIRealtimeTranscriptionProvider(
                       Math.min(appendedAudioBytes, lastVadBoundary.audioEndBytes),
                     )
                   : appendedAudioBytes;
-              if (event.item_id === lastVadBoundary?.itemId) {
-                lastVadBoundary = undefined;
-              }
               if (event.item_id) {
+                if (event.item_id === lastVadBoundary?.itemId) {
+                  lastVadBoundary = undefined;
+                } else {
+                  finalCommit = undefined;
+                }
                 commitItem(event.item_id, event.previous_item_id, transport);
+                closeIfDrained(transport);
               }
               return;
 
@@ -500,12 +523,15 @@ export function buildOpenAIRealtimeTranscriptionProvider(
               return;
 
             case "conversation.item.input_audio_transcription.completed":
-              completeItem(event.item_id, event.transcript, transport);
+              if (completeItem(event.item_id, event.transcript, transport)) {
+                closeIfDrained(transport);
+              }
               return;
 
             case "conversation.item.input_audio_transcription.failed":
               if (completeItem(event.item_id, undefined, transport)) {
                 config.onError?.(new Error(readRealtimeErrorDetail(event.error)));
+                closeIfDrained(transport);
               }
               return;
 

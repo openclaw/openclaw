@@ -49,13 +49,16 @@ export function* copyPluginRecoveryFiles(
             const relative = path.isAbsolute(target)
               ? relativePluginPathInsideRootSync(boundaryRoot, target)
               : undefined;
-            if (relative !== undefined) {
+            const directoryLink = fs.statSync(from, { throwIfNoEntry: false })?.isDirectory();
+            if (relative !== undefined || directoryLink) {
               // Windows junctions must stop pointing at the seed before it is retired.
               fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
               fs.symlinkSync(
-                path.relative(path.dirname(to), path.join(directory, relative)),
+                relative === undefined
+                  ? target
+                  : path.relative(path.dirname(to), path.join(directory, relative)),
                 to,
-                fs.statSync(from).isDirectory() ? "junction" : "file",
+                directoryLink ? "junction" : "file",
               );
               return false;
             }

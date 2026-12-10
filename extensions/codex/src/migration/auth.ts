@@ -311,7 +311,7 @@ function applyCredentialConfig(
     credential.kind === "oauth"
       ? (mergeMigrationConfigValue(config, credential.configPatch) as OpenClawConfig)
       : config,
-    { ...authProfileConfigForCredential(credential, profileId), preferProfileFirst: false },
+    authProfileConfigForCredential(credential, profileId),
   );
   return credential.kind === "oauth" ? applyDefaultModelIfMissing(next) : next;
 }

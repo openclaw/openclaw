@@ -1,110 +1,223 @@
-type UrlCursorRange = { start: number; end: number };
+// The one URL-pattern matcher of the browser tool: `wait --url` on every
+// driver and `responsebody`. The URL is matched by a left-to-right sweep over
+// reachable cursor positions instead of a backtracking RegExp: the page
+// chooses its own URL, and each pattern token costs one pass over it.
 
-function mergeCursorRanges(ranges: readonly UrlCursorRange[]): UrlCursorRange[] {
-  const sorted = ranges.toSorted((left, right) => left.start - right.start || left.end - right.end);
-  const merged: UrlCursorRange[] = [];
-  for (const range of sorted) {
-    const last = merged.at(-1);
-    if (last !== undefined && range.start <= last.end + 1) {
-      if (range.end > last.end) {
-        last.end = range.end;
+type GlobToken =
+  | { kind: "literal"; text: string }
+  // `*`: any run of characters without `/`.
+  | { kind: "star" }
+  // `**`: any run of characters.
+  | { kind: "globstar" }
+  // `/**/` (Playwright only): zero or more whole path segments, `((.+/)|)`.
+  | { kind: "segments" }
+  // `{a,b}`: one of the alternatives.
+  | { kind: "group"; alternatives: GlobToken[][] };
+
+function pushLiteral(tokens: GlobToken[], text: string): void {
+  const last = tokens.at(-1);
+  if (last?.kind === "literal") {
+    last.text += text;
+  } else {
+    tokens.push({ kind: "literal", text });
+  }
+}
+
+// Mirrors Playwright's globToRegexPattern. `{a,b}` groups, `\` escapes and
+// zero-segment `/**/` are Playwright syntax only; other callers have always
+// read braces and `\` literally and required both slashes around `**`.
+// Malformed groups, which Playwright refuses, return undefined so the caller
+// can read braces literally.
+function tokenizeGlob(glob: string, playwright: boolean): GlobToken[] | undefined {
+  const tokens: GlobToken[] = [];
+  let group: GlobToken[][] | undefined;
+  let current = tokens;
+  for (let i = 0; i < glob.length; i += 1) {
+    const char = glob.charAt(i);
+    if (playwright && char === "\\" && i + 1 < glob.length) {
+      i += 1;
+      pushLiteral(current, glob.charAt(i));
+      continue;
+    }
+    if (char === "*") {
+      const charBefore = glob[i - 1];
+      let stars = 1;
+      while (glob[i + 1] === "*") {
+        stars += 1;
+        i += 1;
+      }
+      if (stars === 1) {
+        current.push({ kind: "star" });
+      } else if (glob[i + 1] !== "/") {
+        current.push({ kind: "globstar" });
+      } else {
+        i += 1;
+        if (playwright && charBefore === "/") {
+          current.push({ kind: "segments" });
+        } else {
+          current.push({ kind: "globstar" });
+          pushLiteral(current, "/");
+        }
       }
       continue;
     }
-    merged.push({ start: range.start, end: range.end });
+    if (playwright && char === "{") {
+      if (group) {
+        return undefined;
+      }
+      current = [];
+      group = [current];
+      continue;
+    }
+    if (playwright && char === "}") {
+      if (!group) {
+        return undefined;
+      }
+      tokens.push({ kind: "group", alternatives: group });
+      group = undefined;
+      current = tokens;
+      continue;
+    }
+    if (group && char === ",") {
+      current = [];
+      group.push(current);
+      continue;
+    }
+    pushLiteral(current, char);
   }
-  return merged;
+  return group ? undefined : tokens;
 }
 
-function literalCursorRanges(
-  url: string,
-  literal: string,
-  ranges: readonly UrlCursorRange[],
-): UrlCursorRange[] {
-  const next: UrlCursorRange[] = [];
-  const width = literal.length;
-  for (const range of ranges) {
-    let run: UrlCursorRange | undefined;
-    const last = Math.min(range.end, url.length - width);
-    for (let pos = range.start; pos <= last; pos += 1) {
-      if (!url.startsWith(literal, pos)) {
-        continue;
+// Mirrors Playwright's resolveGlobBase without a baseURL: a pattern that is an
+// absolute URL is normalized like the page URL (lower-case scheme and host,
+// default port dropped, `/` path for a bare origin), with glob segments kept.
+function normalizeGlobBase(pattern: string): string {
+  if (pattern.startsWith("*")) {
+    return pattern;
+  }
+  const value = pattern.replaceAll(/\\\\\?/g, "?");
+  if (/^(?:about|data|chrome|edge|file):/.test(value)) {
+    return value;
+  }
+  const placeholders = new Map<string, string>();
+  const placeholder = (original: string, replacement: string) => {
+    if (!original) {
+      return "";
+    }
+    placeholders.set(replacement, original);
+    return replacement;
+  };
+  const relative = value
+    .split("/")
+    .map((segment, index) => {
+      if (segment === "." || segment === ".." || segment === "") {
+        return segment;
       }
-      const at = pos + width;
-      if (run && at <= run.end + 1) {
-        run.end = at;
-      } else {
-        run = { start: at, end: at };
-        next.push(run);
+      if (index === 0 && segment.endsWith(":")) {
+        return /[*{]/.test(segment) ? placeholder(segment, "http:") : segment;
+      }
+      if (!/[*?{}\\]/.test(segment)) {
+        return segment;
+      }
+      const query = segment.indexOf("?");
+      if (query === -1) {
+        return placeholder(segment, `$_${index}_$`);
+      }
+      return (
+        placeholder(segment.slice(0, query), `$_${index}_$`) +
+        placeholder(segment.slice(query), `?$_${index}_$`)
+      );
+    })
+    .join("/");
+  let parsed: URL;
+  try {
+    parsed = new URL(relative);
+  } catch {
+    return value;
+  }
+  let resolved = parsed.toString();
+  for (const [token, original] of placeholders) {
+    const replacement = parsed.origin.includes(token) ? original.toLowerCase() : original;
+    resolved = resolved.replace(token, () => replacement);
+  }
+  return resolved;
+}
+
+// Each step maps the set of reachable cursor positions in `url` to the set
+// after the token, in one or a few passes over the URL.
+function stepToken(token: GlobToken, url: string, reach: Uint8Array): Uint8Array {
+  const next = new Uint8Array(url.length + 1);
+  if (token.kind === "group") {
+    for (const alternative of token.alternatives) {
+      const reached = stepTokens(alternative, url, reach);
+      for (let pos = 0; pos <= url.length; pos += 1) {
+        if (reached[pos] === 1) {
+          next[pos] = 1;
+        }
       }
     }
+    return next;
   }
-  return mergeCursorRanges(next);
-}
-
-// `*` stays inside one path segment. The first cursor in a segment already
-// reaches that segment's end, so later cursors in the same segment are not
-// scanned again.
-function starCursorRanges(url: string, ranges: readonly UrlCursorRange[]): UrlCursorRange[] {
-  const next: UrlCursorRange[] = [];
-  let coveredThrough = -1;
-  for (const range of mergeCursorRanges(ranges)) {
-    let cursor = range.start;
-    if (cursor <= coveredThrough) {
-      cursor = coveredThrough + 1;
-    }
-    while (cursor <= range.end) {
-      let far = cursor;
-      while (far < url.length && url[far] !== "/") {
-        far += 1;
+  if (token.kind === "literal") {
+    const width = token.text.length;
+    for (let pos = url.indexOf(token.text); pos !== -1; pos = url.indexOf(token.text, pos + 1)) {
+      if (reach[pos]) {
+        next[pos + width] = 1;
       }
-      next.push({ start: cursor, end: far });
-      coveredThrough = far;
-      if (far >= range.end) {
-        break;
-      }
-      cursor = far + 1;
     }
+    return next;
   }
-  return mergeCursorRanges(next);
-}
-
-// `**` may cross slashes. Every cursor at or after the earliest reachable
-// position is reachable, so the sorted ranges collapse to one range.
-function globCursorRanges(url: string, ranges: readonly UrlCursorRange[]): UrlCursorRange[] {
-  const first = ranges[0];
-  return first ? [{ start: first.start, end: url.length }] : [];
-}
-
-function matchBrowserUrlWildcard(pattern: string, url: string): boolean {
-  // Tokenize only; URL matching below stays range-based to avoid backtracking.
-  const tokens = pattern.match(/\*\*|\*|[^*]+/g) ?? [];
-  let ranges: UrlCursorRange[] = [{ start: 0, end: 0 }];
-  for (const token of tokens) {
-    if (token === "*") {
-      ranges = starCursorRanges(url, ranges);
-    } else if (token === "**") {
-      ranges = globCursorRanges(url, ranges);
+  let seen = false;
+  for (let pos = 0; pos <= url.length; pos += 1) {
+    if (token.kind === "segments") {
+      // At least one character, then `/`, after a reachable cursor.
+      seen ||= pos >= 2 && reach[pos - 2] === 1;
+      next[pos] = reach[pos] === 1 || (seen && url[pos - 1] === "/") ? 1 : 0;
     } else {
-      ranges = literalCursorRanges(url, token, ranges);
-    }
-    if (ranges.length === 0) {
-      return false;
+      const carried =
+        pos > 0 && next[pos - 1] === 1 && (token.kind === "globstar" || url[pos - 1] !== "/");
+      next[pos] = reach[pos] === 1 || carried ? 1 : 0;
     }
   }
-  return ranges.some((range) => range.start <= url.length && url.length <= range.end);
+  return next;
 }
 
-export function matchBrowserUrlPattern(pattern: string, url: string): boolean {
+function stepTokens(tokens: readonly GlobToken[], url: string, reach: Uint8Array): Uint8Array {
+  let current = reach;
+  for (const token of tokens) {
+    current = stepToken(token, url, current);
+  }
+  return current;
+}
+
+// `playwright` keeps the rules of Playwright's string patterns for managed
+// waits: `{a,b}` groups, `\` escapes, zero-segment `/**/`, URL normalization
+// of the pattern, and a pattern without glob syntax that must equal the whole
+// URL, so a wait for `https://host/` does not return at once on
+// `https://host/login`. Existing-session waits and responsebody keep their own
+// rules: `*` and `**` only, a pattern without `*` matches as a substring, and
+// `*` alone matches any URL.
+export function matchBrowserUrlPattern(
+  pattern: string,
+  url: string,
+  options: { playwright?: boolean } = {},
+): boolean {
+  const playwright = options.playwright === true;
   const trimmedPattern = pattern.trim();
   if (!trimmedPattern) {
     return false;
   }
-  if (trimmedPattern === url || trimmedPattern === "*") {
-    return true;
+  if (!playwright) {
+    if (trimmedPattern === "*") {
+      return true;
+    }
+    if (!trimmedPattern.includes("*")) {
+      return url.includes(trimmedPattern);
+    }
   }
-  if (trimmedPattern.includes("*")) {
-    return matchBrowserUrlWildcard(trimmedPattern, url);
-  }
-  return url.includes(trimmedPattern);
+  const glob = playwright ? normalizeGlobBase(trimmedPattern) : trimmedPattern;
+  const tokens = tokenizeGlob(glob, playwright) ?? tokenizeGlob(glob, false) ?? [];
+  const start = new Uint8Array(url.length + 1);
+  start[0] = 1;
+  return stepTokens(tokens, url, start)[url.length] === 1;
 }

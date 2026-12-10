@@ -3,7 +3,6 @@ import { isHostScopedAgentToolActive } from "openclaw/plugin-sdk/agent-harness-r
 import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
-import { deniesCodexNativeDelegation } from "../../native-tool-policy.js";
 import type { CodexAppServerClient } from "./client.js";
 import {
   buildCodexDefaultCollaborationPolicy,
@@ -20,7 +19,6 @@ import { joinPresentSections } from "./developer-instruction-sections.js";
 import {
   isMessageOnlyCodexSourceReply,
   isSystemAgentOnlyCodexDynamicToolAllowlist,
-  shouldDisableCodexToolSearchForModel,
 } from "./dynamic-tool-profile.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
 import { buildCodexProjectDocThreadConfig } from "./project-doc-thread-config.js";
@@ -65,6 +63,11 @@ const CODEX_CODE_MODE_THREAD_CONFIG: JsonObject = {
   "features.shell_tool": true,
   "features.apply_patch_streaming_events": true,
   suppress_unstable_features_warning: true,
+};
+
+/** Preserve native shell and hook settings while requesting direct tool schemas. */
+export const CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG: JsonObject = {
+  "features.code_mode": { enabled: false },
 };
 
 const CODEX_NO_PROJECT_DOCS_CONFIG: JsonObject = {
@@ -164,7 +167,20 @@ export function buildCodexThreadConfiguration(
   params: CodexThreadConfigurationContext,
   options: CodexThreadConfigurationOptions,
 ) {
-  const runtimeConfig = buildCodexRuntimeThreadConfigForRun(params, options.config, {
+  const verbosity =
+    options.preparedRuntimePrompt?.modelProfile?.resolved.common?.behavior?.chat?.defaults
+      ?.generation?.verbosity;
+  // config/read materializes an unset verbosity as null. Authored native settings
+  // and own request values still win; Codex owns model support and its fallback.
+  const defaultVerbosity =
+    verbosity !== undefined &&
+    !Object.hasOwn(options.config ?? {}, "model_verbosity") &&
+    !Object.hasOwn(options.nativeConfig?.origins ?? {}, "model_verbosity") &&
+    options.nativeConfig?.config.model_verbosity == null;
+  const requestConfig = defaultVerbosity
+    ? { ...options.config, model_verbosity: verbosity }
+    : options.config;
+  const runtimeConfig = buildCodexRuntimeThreadConfigForRun(params, requestConfig, {
     ...options,
     directOnlyToolNamespaces: resolveDirectOnlyToolNamespaces(options.dynamicTools),
   });
@@ -216,7 +232,11 @@ export function buildCodexThreadGenericInstructions(
 
 export async function buildThreadStartParams(
   params: AgentHarnessSessionRuntimeParamsV1,
-  options: CodexThreadConfigurationOptions & { cwd: string; dynamicTools: CodexDynamicToolSpec[] },
+  options: CodexThreadConfigurationOptions & {
+    cwd: string;
+    dynamicTools: CodexDynamicToolSpec[];
+    ephemeral?: true;
+  },
 ): Promise<CodexThreadStartParams & { developerInstructions: string }> {
   const resolvedModelProvider = await resolveCodexAppServerModelProvider({
     ...params,
@@ -249,7 +269,7 @@ export async function buildThreadStartParams(
     // Codex `ephemeral` skips rollout/state DB writes while loaded threads remain reusable
     // (`codex-rs/app-server-protocol/src/protocol/v2/thread.rs:108`;
     // `codex-rs/core/src/session/session.rs:599-683`, `thread_manager.rs:1157-1163`).
-    ...(isIncognitoSessionKey(params.sessionKey) ? { ephemeral: true } : {}),
+    ...(options.ephemeral || isIncognitoSessionKey(params.sessionKey) ? { ephemeral: true } : {}),
   };
 }
 
@@ -402,9 +422,11 @@ function resolveDirectOnlyToolNamespaces(
     .map((tool) => tool.name);
 }
 
+/** Native delegation stays at Codex's own default unless the run is restricted or bounded. */
 export function isCodexNativeDelegationDisabledForRun(
   params: CodexThreadConfigurationContext,
   hostSystemAgentActive = isHostScopedAgentToolActive("openclaw"),
+  nativeExecutionPolicy?: CodexThreadConfigurationOptions["nativeExecutionPolicy"],
 ): boolean {
   // Disabling only multi_agent still permits Codex's model-selected or explicit V2 tools.
   return (
@@ -413,7 +435,7 @@ export function isCodexNativeDelegationDisabledForRun(
     params.delegationCapability === "host_only" ||
     params.requireWorkspaceOnly === true ||
     params.pluginHarnessToolPolicyRestricted === true ||
-    deniesCodexNativeDelegation(params.pluginHarnessToolPolicySafeDeniedTools) ||
+    nativeExecutionPolicy?.subagentControlScope === "none" ||
     isMessageOnlyCodexSourceReply(params) ||
     (hostSystemAgentActive && isSystemAgentOnlyCodexDynamicToolAllowlist(params.toolsAllow))
   );
@@ -424,6 +446,7 @@ export function buildCodexRuntimeThreadConfigForRun(
   config: JsonObject | undefined,
   options: {
     nativeCodeModeEnabled?: boolean;
+    nativeExecutionPolicy?: CodexThreadConfigurationOptions["nativeExecutionPolicy"];
     nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
     nativeCodeModeOnlyEnabled?: boolean;
     directOnlyToolNamespaces?: readonly string[];
@@ -481,7 +504,11 @@ export function buildCodexRuntimeThreadConfigForRun(
       options.askUserAvailable && !hasNativeQuestionOptIn(baseConfig, options.nativeConfig)
         ? { "tools.experimental_request_user_input.enabled": false }
         : undefined,
-      isCodexNativeDelegationDisabledForRun(params, options.hostSystemAgentActive)
+      isCodexNativeDelegationDisabledForRun(
+        params,
+        options.hostSystemAgentActive,
+        options.nativeExecutionPolicy,
+      )
         ? CODEX_DELEGATION_DISABLED_THREAD_CONFIG
         : undefined,
       isCodexResponsesOAuthRun(params)
@@ -498,9 +525,6 @@ export function buildCodexRuntimeThreadConfigForRun(
         : undefined,
       params.pluginHarnessToolPolicySafeDeniedTools?.includes("image_generate")
         ? { "features.image_generation": false }
-        : undefined,
-      shouldDisableCodexToolSearchForModel(params.modelId)
-        ? { "features.multi_agent": false }
         : undefined,
       messageOnlySourceReply ||
         params.pluginHarnessToolPolicyRestricted === true ||

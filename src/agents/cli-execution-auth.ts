@@ -136,8 +136,8 @@ export function selectCliExecutionAuthProfile(params: {
   return undefined;
 }
 
-export async function resolveCliExecutionAuthSelection(
-  params: Omit<Parameters<typeof selectCliExecutionAuthProfile>[0], "store" | "readinessMode"> & {
+export async function readCliExecutionAuthSelection(
+  params: Omit<Parameters<typeof selectCliExecutionAuthProfile>[0], "store"> & {
     agentDir: string;
     loadAuthProfileStoreForRuntimeAsync?: typeof loadAuthProfileStoreForRuntimeAsync;
   },
@@ -155,7 +155,13 @@ export async function resolveCliExecutionAuthSelection(
         ? selected
         : (params.sessionBinding?.authProfileId?.trim() ?? selected),
   });
-  return selectCliExecutionAuthProfile({ ...params, store });
+  return { selection: selectCliExecutionAuthProfile({ ...params, store }), store };
+}
+
+export async function resolveCliExecutionAuthSelection(
+  params: Parameters<typeof readCliExecutionAuthSelection>[0],
+) {
+  return (await readCliExecutionAuthSelection(params)).selection;
 }
 
 export async function resolveCliExecutionAuthProfileId(

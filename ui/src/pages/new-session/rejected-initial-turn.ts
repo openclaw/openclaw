@@ -17,9 +17,12 @@ export function retainRejectedInitialTurn(options: {
   mentions?: readonly HumanMention[];
   sessionKey: string;
   sessionId?: string;
+  /** The turn came from an agent-authored widget prompt; retries keep command suppression. */
+  widgetPrompt?: true;
   retryAfter?: Promise<boolean>;
 }): boolean {
   const gateway = options.context.gateway.snapshot;
+  const widgetPrompt: true | undefined = options.widgetPrompt === true ? true : undefined;
   const rejectedItem = {
     id: generateUUID(),
     text: options.message,
@@ -33,6 +36,7 @@ export function retainRejectedInitialTurn(options: {
     sendState: "failed" as const,
     sessionKey: options.sessionKey,
     sessionId: options.sessionId,
+    ...(widgetPrompt ? { widgetPrompt } : {}),
     agentId: normalizeAgentId(options.agentId),
   };
   // The rejected turn already has a server-created destination; never resolve

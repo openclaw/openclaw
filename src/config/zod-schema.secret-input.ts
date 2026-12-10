@@ -53,5 +53,8 @@ export const SecretRefSchema = z.discriminatedUnion("source", [
   ),
 ]);
 
+// Reuse the concrete union in declarations for every config field that accepts a secret.
+export type ConfigSecretInputSchema = z.ZodUnion<readonly [z.ZodString, typeof SecretRefSchema]>;
+
 /** Accepts either legacy inline secret strings or structured secret references. */
-export const SecretInputSchema = z.union([z.string(), SecretRefSchema]);
+export const SecretInputSchema: ConfigSecretInputSchema = z.union([z.string(), SecretRefSchema]);

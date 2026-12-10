@@ -267,7 +267,7 @@ export class SessionColdSourceReboundError extends Error {
 export async function restoreSessionColdTranscript(
   scope: SessionTranscriptReadScope,
   assertCurrent?: () => void,
-  preparation?: SessionColdReadPreparation,
+  preparation?: SessionColdReadPreparation | Pick<SessionColdReadPreparation, "target">,
   guard?: SessionColdRestorationGuard,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -286,7 +286,7 @@ export async function restoreSessionColdTranscript(
     return;
   }
   assertCurrent?.();
-  if (!preparation) {
+  if (!preparation || !("readMetadata" in preparation)) {
     const captured = {
       ...scope,
       ...(scope.storePath ? { storePath: path.resolve(scope.storePath) } : {}),
@@ -299,7 +299,9 @@ export async function restoreSessionColdTranscript(
       context.admission.assertCurrent();
       assertCurrent?.();
     };
-    const target = await prepareSqliteTranscriptReadScope(captured, signal);
+    const target = preparation
+      ? { ...preparation.target }
+      : await prepareSqliteTranscriptReadScope(captured, signal);
     assertPreparedCurrent();
     const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(target));
     target.path = databasePath;

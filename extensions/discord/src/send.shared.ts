@@ -148,7 +148,7 @@ async function buildDiscordSendError(
   if (code === DISCORD_CANNOT_DM) {
     return new DiscordSendError(
       `discord dm failed: user blocks dms or privacy settings disallow it (code=${code})`,
-      { status: err.status },
+      { status: err.status, discordCode: code },
     );
   }
   if (code !== DISCORD_MISSING_PERMISSIONS) {
@@ -195,7 +195,9 @@ async function resolveChannelId(
   if (recipient.kind === "channel") {
     return { channelId: recipient.id };
   }
-  const dmChannel = await request(() => createUserDmChannel(rest, recipient.id), "dm-channel");
+  const dmChannel = await request(() => createUserDmChannel(rest, recipient.id), "dm-channel", {
+    allowDmOpenThrottleRetry: true,
+  });
   if (!dmChannel?.id) {
     throw new Error("Failed to create Discord DM channel");
   }

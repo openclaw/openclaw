@@ -1,5 +1,21 @@
+import { withDeferredDebugProxyCapture } from "../proxy-capture/runtime-deferral.js";
+import { resolveCliArgvInvocation } from "./argv-invocation.js";
+import { rewriteUpdateFlagArgv } from "./argv.js";
+import { isGatewayRunInvocationArgv } from "./gateway-run-argv.js";
 import { isDebugProxyCaptureEnvEnabled } from "./run-main-policy.js";
 import type { createGatewayDispatchStartupTrace } from "./startup-trace.js";
+
+export function withCliCaptureDeferral<T>(
+  argv: string[],
+  invoke: (resumeCapture?: () => void) => Promise<T>,
+): Promise<T> {
+  const invocation = resolveCliArgvInvocation(rewriteUpdateFlagArgv(argv));
+  return !invocation.hasHelpOrVersion &&
+    (isGatewayRunInvocationArgv(argv) ||
+      ["update", "doctor", "proxy"].includes(invocation.primary ?? ""))
+    ? withDeferredDebugProxyCapture(invoke)
+    : invoke();
+}
 
 export async function ensureCliEnvProxyDispatcher(): Promise<void> {
   try {
@@ -15,9 +31,8 @@ export async function ensureCliEnvProxyDispatcher(): Promise<void> {
   }
 }
 
-export async function bootstrapCliProxyCaptureAndDispatcher(
+export async function initializeCliProxyCapture(
   startupTrace: ReturnType<typeof createGatewayDispatchStartupTrace>,
-  ensureDispatcher: boolean,
 ): Promise<void> {
   // Capture init and coverage warnings no-op unless the
   // debug-proxy env requests capture; importing their sqlite-store graph anyway
@@ -32,6 +47,16 @@ export async function bootstrapCliProxyCaptureAndDispatcher(
       );
     await initializeDebugProxyCaptureAsync("cli");
     maybeWarnAboutDebugProxyCoverage(undefined, (message) => console.warn(message));
+  }
+}
+
+export async function bootstrapCliProxyBeforeDispatch(
+  startupTrace: ReturnType<typeof createGatewayDispatchStartupTrace>,
+  gatewayRun: boolean,
+  ensureDispatcher: boolean,
+): Promise<void> {
+  if (!gatewayRun) {
+    await initializeCliProxyCapture(startupTrace);
   }
   if (ensureDispatcher) {
     await startupTrace.measure("proxy-dispatcher", () => ensureCliEnvProxyDispatcher());

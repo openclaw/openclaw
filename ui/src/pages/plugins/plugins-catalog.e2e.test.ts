@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import {
+  calendarDiscoveryPlugin,
   calendarPlugin,
+  matrixDiscoveryPlugin,
+  mobileViewport,
   captureScreenshot,
   describeControlUiE2e,
   inventory,
@@ -78,6 +81,45 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
     },
   );
 
+  it("returns to the same mobile catalog results after inspecting a plugin", async () => {
+    const items = Array.from({ length: 16 }, (_, i) => ({
+      ...matrixDiscoveryPlugin,
+      id: `ch_connector_${i}`,
+      catalog: { ...matrixDiscoveryPlugin.catalog, name: `Connector ${i + 1}` },
+    }));
+    const { page } = await setupPluginPage(
+      {
+        "plugins.catalog.browse": {
+          items: [
+            ...items,
+            matrixDiscoveryPlugin,
+            {
+              ...calendarDiscoveryPlugin,
+              catalog: { ...calendarDiscoveryPlugin.catalog, official: true },
+            },
+          ],
+        },
+      },
+      {},
+      mobileViewport,
+    );
+    await page.goto(server.baseUrl + "plugins");
+    await page.getByRole("searchbox", { name: "Search plugins" }).fill("connect");
+    const results = page.locator(".plugin-catalog-grid--results");
+    const first = results.getByRole("link", { name: "Matrix", exact: true });
+    const next = results.getByRole("link", { name: "Calendar Plus", exact: true });
+    await first.scrollIntoViewIfNeeded();
+    await first.click({ position: { x: 12, y: 12 } });
+    await page.getByRole("heading", { level: 1, name: "Matrix" }).waitFor();
+    await page.locator(".plugins-settings-breadcrumb__parent").click();
+    await next.waitFor();
+    await expect
+      .poll(async () => (await next.boundingBox())!.y)
+      .toBeLessThan(mobileViewport.height - 60);
+    await next.click({ position: { x: 12, y: 12 } });
+    await page.getByRole("heading", { level: 1, name: "Calendar Plus" }).waitFor();
+  });
+
   it.each(["@openclaw/workboard", "CAFÉ"])("opens installed %s by keyboard", async (query) => {
     const { page } = await setupPluginPage({
       "plugins.list": inventory([
@@ -135,8 +177,9 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
       "plugins.list": inventory([calendarPlugin]),
     });
     await page.goto(`${server.baseUrl}settings/plugins/calendar-plus#lifecycle`);
-    const toggle = page.getByRole("button", {
-      name: "Disable Calendar Plus",
+    const toggle = page.getByRole("switch", {
+      name: "Calendar Plus",
+      checked: true,
       exact: true,
     });
     await toggle.waitFor();

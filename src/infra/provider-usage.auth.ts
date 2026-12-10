@@ -1,3 +1,5 @@
+import { collectConfiguredModelRefValues } from "@openclaw/model-catalog-core/configured-model-refs";
+import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   dedupeProfileIds,
@@ -9,6 +11,8 @@ import {
   resolveAuthProfileOrder,
   type AuthProfileStore,
 } from "../agents/auth-profiles.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "../agents/auth-profiles/order.js";
+import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { resolveUsableCustomProviderApiKey } from "../agents/model-auth.js";
@@ -50,6 +54,7 @@ function projectUsageAuthToken(auth: ProviderUsageAuthToken): ProviderUsageAuthT
 
 type UsageAuthState = {
   signal?: AbortSignal;
+  requiredAuthProfileId?: string;
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   agentDir?: string;
@@ -100,6 +105,22 @@ type ProviderApiKeyCandidatesParams = {
   envDirect?: Array<string | undefined>;
 };
 
+function resolveUsageProfileIds(
+  state: UsageAuthState,
+  store: AuthStore,
+  provider: string,
+): string[] {
+  const profileId = state.requiredAuthProfileId;
+  if (!profileId) {
+    return resolveAuthProfileOrder({ cfg: state.cfg, store, provider });
+  }
+  const credential = store.profiles[profileId];
+  return credential &&
+    isStoredCredentialCompatibleWithAuthProvider({ cfg: state.cfg, provider, credential })
+    ? [profileId]
+    : [];
+}
+
 function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams) {
   const configKey = resolveProviderApiKeyFromConfig(params);
   const candidates = configKey ? [configKey] : [];
@@ -111,7 +132,7 @@ function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams)
     return { candidates };
   }
   const profileIds = normalizeProviderIds(params.providerIds).flatMap((provider) =>
-    resolveAuthProfileOrder({ cfg: params.state.cfg, store, provider }),
+    resolveUsageProfileIds(params.state, store, provider),
   );
   return { candidates, store, profileIds };
 }
@@ -216,6 +237,19 @@ function isUsageProviderManifestEligible(params: {
   });
 }
 
+/** Runtime and model-ref provider ids that config routes agent turns through. */
+function collectConfiguredCliRuntimeIds(cfg: OpenClawConfig): ReadonlySet<string> {
+  const ids = new Set(normalizeProviderIds(collectConfiguredAgentHarnessRuntimes(cfg)));
+  // Legacy `<backend>/<model>` refs select the backend by provider prefix.
+  for (const ref of collectConfiguredModelRefValues(cfg)) {
+    const parsed = parseModelCatalogRef(ref);
+    if (parsed) {
+      ids.add(normalizeProviderId(parsed.provider));
+    }
+  }
+  return ids;
+}
+
 async function resolveOAuthToken(params: {
   state: UsageAuthState;
   provider: string;
@@ -226,15 +260,10 @@ async function resolveOAuthToken(params: {
     return null;
   }
   const store = await resolveUsageAuthStore(params.state);
-  const order = resolveAuthProfileOrder({
-    cfg: params.state.cfg,
-    store,
-    provider: params.provider,
-  });
-  const deduped = dedupeProfileIds(order);
+  const profileIds = resolveUsageProfileIds(params.state, store, params.provider);
   const excludedProfileIds = new Set(params.excludeProfileIds ?? []);
 
-  for (const profileId of deduped) {
+  for (const profileId of profileIds) {
     if (excludedProfileIds.has(profileId)) {
       continue;
     }
@@ -250,9 +279,13 @@ async function resolveOAuthToken(params: {
         store,
         profileId,
         agentDir: params.state.agentDir,
+        allowProfileFallback: !params.state.requiredAuthProfileId,
       });
       params.state.signal?.throwIfAborted();
-      if (!resolved) {
+      if (
+        !resolved ||
+        (params.state.requiredAuthProfileId && resolved.provider !== cred.provider)
+      ) {
         continue;
       }
       const credential = resolved.credential ?? cred;
@@ -287,6 +320,7 @@ async function resolveOAuthToken(params: {
 
 export async function resolveProviderAuths(params: {
   signal?: AbortSignal;
+  requiredAuthProfileId?: string;
   providers: UsageProviderId[];
   getStore?: () => AuthStore | Promise<AuthStore>;
   store?: AuthStore;
@@ -299,6 +333,7 @@ export async function resolveProviderAuths(params: {
 
   const stateBase = {
     signal: params.signal,
+    requiredAuthProfileId: params.requiredAuthProfileId,
     cfg: params.config ?? getRuntimeConfig(),
     env: params.env ?? process.env,
     agentDir: params.agentDir,
@@ -309,7 +344,7 @@ export async function resolveProviderAuths(params: {
     getStore: params.getStore,
     store: params.store,
   };
-  // Credential-source gate (#69479): resolving plugin usage auth imports the
+  // Credential-source gate: resolving plugin usage auth imports the
   // provider plugin's runtime, so a provider with no config/env/profile-store
   // credential source must be skipped before that import — otherwise every
   // usage read cold-loads plugin runtime just to learn there is nothing to auth.
@@ -319,6 +354,7 @@ export async function resolveProviderAuths(params: {
     params.getStore !== undefined ||
     (await hasAnyAuthProfileStoreSourceAsync(params.agentDir));
   const auths: ProviderAuth[] = [];
+  let configuredCliRuntimeIds: ReadonlySet<string> | undefined;
 
   for (const provider of params.providers) {
     params.signal?.throwIfAborted();
@@ -326,6 +362,9 @@ export async function resolveProviderAuths(params: {
       const directCredentialState = { ...stateBase, allowAuthProfileStore: false };
       const providerIds = new Set(normalizeProviderIds([provider]));
       const providerIdSet = new Set(providerIds);
+      // A configured CLI backend owns its login outside OpenClaw, so it is a
+      // credential source for its plugin's usage hook even with no env or profile.
+      const configuredCliBackends: string[] = [];
       try {
         const snapshot = loadManifestMetadataSnapshot({
           config: directCredentialState.cfg,
@@ -341,6 +380,13 @@ export async function resolveProviderAuths(params: {
           }
           for (const providerId of pluginProviderIds) {
             providerIds.add(providerId);
+          }
+          const cliBackendIds = normalizeProviderIds(plugin.cliBackends ?? []);
+          if (cliBackendIds.length > 0) {
+            const configured = (configuredCliRuntimeIds ??= collectConfiguredCliRuntimeIds(
+              directCredentialState.cfg,
+            ));
+            configuredCliBackends.push(...cliBackendIds.filter((id) => configured.has(id)));
           }
         }
       } catch {
@@ -406,13 +452,13 @@ export async function resolveProviderAuths(params: {
               allowKeychainPrompt: false,
             })));
         for (const credentialProvider of credentialProviderIds) {
-          const order = resolveAuthProfileOrder({
-            cfg: authProfileSourceState.cfg,
+          const profileIds = resolveUsageProfileIds(
+            authProfileSourceState,
             store,
-            provider: credentialProvider,
-          });
+            credentialProvider,
+          );
           if (
-            dedupeProfileIds(order).some((profileId) => {
+            profileIds.some((profileId) => {
               const cred = store.profiles[profileId];
               return (
                 cred?.type === "oauth" ||
@@ -432,7 +478,7 @@ export async function resolveProviderAuths(params: {
         ...authProfileSourceState,
         allowAuthProfileStore,
       };
-      if (allowAuthProfileStore) {
+      if (allowAuthProfileStore || configuredCliBackends.length > 0) {
         // Legacy callbacks are synchronous, so capture the caller-owned store before invocation.
         if (state.getStore) {
           await resolveUsageAuthStore(state);
@@ -447,6 +493,8 @@ export async function resolveProviderAuths(params: {
             agentDir: state.agentDir,
             env: state.env,
             provider,
+            configuredCliBackends,
+            requiredAuthProfileId: state.requiredAuthProfileId,
             // Provider-owned hooks may route API keys to a different billing endpoint
             // even when generic fallback for this usage provider remains OAuth-only.
             resolveApiKeyFromConfigAndStore: (options) =>

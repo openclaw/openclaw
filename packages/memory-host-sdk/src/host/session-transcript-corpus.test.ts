@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../../../../src/config/sessions/session-accessor.js";
+import * as transcriptStats from "../../../../src/config/sessions/session-accessor.sqlite-transcript-stats-read.js";
 import { markCanonicalSessionValidationPending } from "../../../../src/config/sessions/session-canonical-key.js";
 import { seedCanonicalSessionValidation } from "../../../../src/config/sessions/session-canonical-validation.js";
 import * as transcriptResources from "../../../../src/config/sessions/session-transcript-worker-resources.js";
@@ -31,6 +32,7 @@ import {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { listSessionTranscriptCorpusEntriesForAgent as listCorpus } from "./session-files.js";
+import { readSessionTranscriptCorpusInventory } from "./session-transcript-corpus.worker.js";
 
 async function withCorpusState(run: (state: OpenClawTestState) => Promise<void>) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -303,6 +305,52 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       });
     },
   );
+
+  it("reads revisions only for the selected agent and preserves archive ownership for shared windows", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = state.statePath("shared.sqlite");
+      await configureStore(state, storePath);
+      for (const [agentId, sessionId] of [
+        ["alpha", "local-last"],
+        ["main", "local-last"],
+        ["main", "other-last"],
+        ["zulu", "other-last"],
+      ] as const) {
+        await upsertSessionEntryCore(
+          { sessionKey: `agent:${agentId}:${sessionId}`, storePath },
+          { sessionId, updatedAt: 1 },
+        );
+      }
+
+      using revisions = vi.spyOn(transcriptStats, "readTranscriptStatsBatchReadOnlySync");
+      const entries = readSessionTranscriptCorpusInventory(
+        {
+          cfg: { session: { store: storePath } },
+          env: state.env,
+          normalizedAgentId: "main",
+          storePath,
+          isSharedFixedStore: true,
+          artifactDirs: [],
+        },
+        {},
+        ["local-last", "other-last"].map((id) => ({
+          path: path.join(state.sessionsDir(), `${id}.jsonl.deleted.2026-02-16T22-27-33.000Z`),
+        })),
+        storePath,
+      );
+
+      const contentRevision = expect.stringMatching(/^sqlite:/);
+      expect(entries).toMatchObject([
+        { artifactKind: "active-session", sessionKey: "agent:main:local-last", contentRevision },
+        { artifactKind: "active-session", sessionKey: "agent:main:other-last", contentRevision },
+        { artifactKind: "archive-artifact", sessionId: "local-last" },
+      ]);
+      const revisionOwners = revisions.mock.calls.flatMap(([scopes]) =>
+        scopes.map((scope) => scope.agentId),
+      );
+      expect(new Set(revisionOwners)).toEqual(new Set(["main"]));
+    });
+  });
 
   it("reads worker content revisions without claiming an agent database lease", async () => {
     await withCorpusState(async (state) => {

@@ -5,8 +5,8 @@ import {
   decodeClaudeCliProjectEntry,
   parseClaudeCliHistoryEntry,
   resolveClaudeCliPromptTextCandidates,
-  type ClaudeCliProjectEntry,
 } from "./cli-session-history.claude.js";
+import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.types.js";
 
 export type ClaudeCliHistoryLineClassification = {
   humanTurn: boolean;

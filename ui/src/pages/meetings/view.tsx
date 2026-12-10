@@ -11,6 +11,7 @@ import {
   latest,
   onSettled,
 } from "solid-js";
+import { orderTranscriptSpeech } from "../../../../src/shared/transcript-speech-order.js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
@@ -30,6 +31,7 @@ import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../config/settings-targets.ts";
 import { MeetingSummary } from "./meeting-summary.tsx";
 import {
+  isTranscriptQueryTooLong,
   transcriptRouteSearch,
   transcriptListParams,
   TRANSCRIPT_QUERY_LIMIT,
@@ -147,6 +149,8 @@ function ReadBoundary(props: {
 }
 
 function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSummary }) {
+  let row!: HTMLAnchorElement;
+  onSettled(() => props.onLibraryRow?.(props.entry.selector, row));
   const selection = () => ({ selector: props.entry.selector, find: null, tab: null });
   const participants = () => props.entry.participants.slice(0, 3).join(", ");
   const duration = () =>
@@ -158,6 +162,7 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
   return (
     <li>
       <a
+        ref={(element) => (row = element)}
         class={[
           "transcripts-list__entry",
           "meetings-row",
@@ -172,7 +177,9 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
           pathForRoute("meetings", props.basePath) +
           transcriptRouteSearch(props.search, selection())
         }
-        onClick={(event) => handleNavigationClick(event, () => props.onNavigate(selection()))}
+        onClick={(event) =>
+          handleNavigationClick(event, () => props.onNavigate(selection(), event.currentTarget))
+        }
       >
         <span class="meetings-row__title">
           {props.entry.title || props.entry.providerName || props.entry.providerId}
@@ -218,20 +225,15 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
 
 function Library(props: TranscriptsViewProps) {
   const sessions = createProjection(() => props.list?.sessions ?? [], [], { key: "selector" });
-  const days = createMemo(() => {
-    const result = new Map<string, TranscriptSessionSummary[]>();
-    for (const entry of sessions) {
-      const day = new Date(entry.startedAt).toLocaleDateString(undefined, {
+  const days = createMemo(() =>
+    Map.groupBy(sessions, (entry) =>
+      new Date(entry.startedAt).toLocaleDateString(undefined, {
         year: "numeric",
         month: "long",
         day: "numeric",
-      });
-      const entries = result.get(day) ?? [];
-      entries.push(entry);
-      result.set(day, entries);
-    }
-    return [...result].map(([day, entries]) => ({ day, entries }));
-  });
+      }),
+    ),
+  );
   return (
     <>
       {props.listError ? (
@@ -247,15 +249,15 @@ function Library(props: TranscriptsViewProps) {
             <LoadingIndicator label={t("meetings.loadingMeetings")} />
           ) : (
             <>
-              {days().length ? (
+              {days().size ? (
                 <section class="meetings-timeline" aria-label={t("meetings.listLabel")}>
                   <p class="transcripts-caption">{t("meetings.newestFirst")}</p>
-                  <For each={days()} keyed={(day) => day.day}>
+                  <For each={[...days().keys()]}>
                     {(day) => (
                       <section class="meetings-day">
-                        <h2>{day().day}</h2>
+                        <h2>{day}</h2>
                         <ol class="transcripts-list">
-                          <For each={day().entries} keyed={(entry) => entry.selector}>
+                          <For each={days().get(day)} keyed={(entry) => entry.selector}>
                             {(entry) => <MeetingRow {...props} entry={entry()} />}
                           </For>
                         </ol>
@@ -440,20 +442,11 @@ function Reader(props: TranscriptsViewProps) {
                   )}
                 </For>
               </div>
-              <Loading
-                on={props.exportCompletion}
-                fallback={<p role="status">{t("transcripts.exporting")}</p>}
-              >
-                <Errored
-                  fallback={(error) => (
-                    <p role="alert">
-                      {t("transcripts.exportError")} {formatUiError(error())}
-                    </p>
-                  )}
-                >
-                  {props.exportRead() && <p role="status">{t("transcripts.downloadStarted")}</p>}
-                </Errored>
-              </Loading>
+              {props.exporting ? (
+                <p role="status">{t("transcripts.exporting")}</p>
+              ) : props.downloadStarted ? (
+                <p role="status">{t("transcripts.downloadStarted")}</p>
+              ) : null}
             </header>
             <HubTabs<TranscriptsViewProps["readerTab"]>
               id="transcript-reader"
@@ -475,13 +468,7 @@ function Reader(props: TranscriptsViewProps) {
               {props.readerTab === "summary" ? (
                 <Show when={props.reader.summary}>
                   {(summaryPage) => (
-                    <MeetingSummary
-                      page={summaryPage()}
-                      generating={props.summaryGenerating}
-                      completion={props.summaryCompletion}
-                      read={props.summaryRead}
-                      onRetry={props.onSummaryRetry}
-                    />
+                    <MeetingSummary page={summaryPage()} generating={props.summaryGenerating} />
                   )}
                 </Show>
               ) : (
@@ -531,16 +518,20 @@ function Reader(props: TranscriptsViewProps) {
                   ) : null}
                   <ol class="transcripts-utterances">
                     <For
-                      each={props.reader.pages.flatMap((result) => result.utterances ?? [])}
+                      each={orderTranscriptSpeech(
+                        props.reader.pages.flatMap((result) => result.utterances ?? []),
+                      )}
                       keyed={(utterance) => utterance.sequence}
                     >
                       {(utterance) => (
                         <li>
                           <div class="transcripts-utterance__byline">
-                            <strong>
-                              {utterance().speakerLabel ??
-                                utterance().speakerId ??
-                                t("transcripts.unknownSpeaker")}
+                            <strong title={utterance().speakerLabel ?? utterance().speakerId}>
+                              <bdi>
+                                {utterance().speakerLabel ??
+                                  utterance().speakerId ??
+                                  t("transcripts.unknownSpeaker")}
+                              </bdi>
                             </strong>
                             <SourceTime value={utterance().startedAt ?? utterance().endedAt} />
                           </div>
@@ -579,10 +570,11 @@ function Reader(props: TranscriptsViewProps) {
 
 export function TranscriptsView(props: TranscriptsViewProps) {
   const captureTarget = SETTINGS_SEARCH_TARGETS.meetingCapture;
+  const queryTooLong = createMemo(() => isTranscriptQueryTooLong(props.drafts.query ?? ""));
   const phone = createPhoneLayout();
   const captureHref = () =>
     pathForRoute(captureTarget.routeId, props.basePath) + captureTarget.search + captureTarget.hash;
-  const refreshDisabled = () => !props.connected || !props.allowed || props.listLoading;
+  const canRefresh = () => props.connection === "connected" && props.allowed;
   const pageMenu = () => (
     <Menu
       id="meetings-page-menu"
@@ -606,7 +598,7 @@ export function TranscriptsView(props: TranscriptsViewProps) {
           id: "refresh",
           label: t("common.refresh"),
           icon: <Icon name="refresh" />,
-          disabled: refreshDisabled(),
+          disabled: !canRefresh() || props.listLoading,
         },
       ]}
       onSelect={(item) => {
@@ -639,14 +631,16 @@ export function TranscriptsView(props: TranscriptsViewProps) {
               <RefreshButton
                 label={t("common.refresh")}
                 busy={props.listLoading}
-                disabled={!props.connected || !props.allowed}
+                disabled={!canRefresh()}
                 onClick={() => props.onRefresh()}
               />
             </div>
           )
         }
       />
-      {!props.connected ? (
+      {props.connection === "connecting" ? (
+        <LoadingIndicator label={t("meetings.loadingMeetings")} />
+      ) : props.connection === "unavailable" ? (
         <div class="transcripts-notice" role="status">
           {t("transcripts.disconnected")}
         </div>
@@ -671,8 +665,17 @@ export function TranscriptsView(props: TranscriptsViewProps) {
             aria-label={t("transcripts.library")}
             aria-busy={props.listLoading ? "true" : "false"}
           >
-            <Filters {...props} phone={phone()} />
-            <Library {...props} />
+            <Filters {...props} phone={phone()} queryTooLong={queryTooLong()} />
+            <Show
+              when={!queryTooLong()}
+              fallback={
+                <p id="transcript-query-length-error" role="alert">
+                  {t("transcripts.queryTooLong", { limit: String(TRANSCRIPT_QUERY_LIMIT) })}
+                </p>
+              }
+            >
+              <Library {...props} />
+            </Show>
           </section>
           {new URLSearchParams(props.search).get("selector") ? <Reader {...props} /> : null}
         </div>

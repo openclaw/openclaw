@@ -35,7 +35,7 @@ suite.define(() => {
             presenceUsers: [{ self: true, id: "profile-ada", name: "Ada" }],
             operatorScopes: ["operator.read", "operator.write"],
             featureMethods: ["chat.startup", "sessions.assignOwner", "users.list"],
-            deferredMethods: ["users.list"],
+            heldMethods: ["users.list"],
             methodResponses: {
               "users.list": {
                 profiles: ["Ada", "Bob", "Carol"].map((displayName) => ({

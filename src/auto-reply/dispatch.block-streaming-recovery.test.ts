@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
@@ -28,6 +28,9 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { dispatchInboundMessageWithBufferedDispatcher } from "./dispatch.js";
 
 const finalText = "```ts\n" + "const answer = 42;\n".repeat(20) + "```";
+const testTimeoutMs = 60_000;
+// Keep normal delivery on real timers; only the held block should reach its deadline.
+const blockReplyTimeoutMs = testTimeoutMs + 1;
 const finalMediaUrl = "https://example.test/final.png";
 const mediaCaption = "Here is the generated image.";
 const fallbackText = "The backup produced a second answer.";
@@ -114,7 +117,7 @@ it.for([
   "fallback-direct-rejected",
 ] as const)(
   "dispatchInboundMessageWithBufferedDispatcher settles %s streamed blocks before final suppression",
-  { timeout: 60000 },
+  { timeout: testTimeoutMs },
   async (scenario, { signal }) => {
     const timesOut = scenario === "timeout-media";
     const fallback = scenario.startsWith("fallback-");
@@ -301,10 +304,11 @@ it.for([
         },
         cfg,
       };
+      using timers = timesOut ? vi.spyOn(globalThis, "setTimeout") : undefined;
       const dispatch = dispatchInboundMessageWithBufferedDispatcher({
         ...dispatchParams,
         replyOptions: {
-          blockReplyTimeoutMs: timesOut ? 50 : undefined,
+          blockReplyTimeoutMs: timesOut ? blockReplyTimeoutMs : undefined,
           onAgentRunTerminalOutcome: () => {
             if (timesOut) {
               releaseBlock.resolve();
@@ -348,7 +352,14 @@ it.for([
               }
               if (uncertainMedia ? payload.mediaUrls?.includes(finalMediaUrl) : blocks === 2) {
                 if (timesOut) {
-                  await releaseBlock.promise;
+                  const deadline = timers?.mock.calls.findLast(
+                    ([, ms]) => ms === blockReplyTimeoutMs,
+                  );
+                  if (!deadline) {
+                    throw new Error("Second block delivery deadline was not armed");
+                  }
+                  deadline[0]();
+                  await withinTest(releaseBlock.promise, signal);
                   delivered.push(call);
                   return { visibleReplySent: true };
                 }

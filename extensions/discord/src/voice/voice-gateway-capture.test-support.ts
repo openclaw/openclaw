@@ -179,7 +179,7 @@ export function createDiscordGatewayCaptureFixture(params: {
     const createdManager = new DiscordVoiceManager({
       scheduler: params.scheduler,
       client,
-      cfg,
+      readConfig: () => cfg,
       discordConfig: cfg.channels!.discord!.accounts![captureTarget.accountId]!,
       accountId: captureTarget.accountId,
       botUserId: "810000000000000004",
@@ -224,7 +224,9 @@ export function createDiscordGatewayCaptureFixture(params: {
       )
       .toBe(true);
     await Promise.all(
-      [...entries].flatMap((ownedEntry) => [ownedEntry.processingQueue, ownedEntry.playbackQueue]),
+      [...entries].flatMap(({ processingQueue, playbackQueue }) =>
+        playbackQueue ? [processingQueue, playbackQueue] : [processingQueue],
+      ),
     );
     // Retired capture queues can release before their WAV owner finishes disposal.
     await Promise.all(wavCleanups);

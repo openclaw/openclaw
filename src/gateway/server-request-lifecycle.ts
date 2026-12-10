@@ -10,6 +10,7 @@ import {
   GATEWAY_SUSPEND_UNAVAILABLE_REASON,
 } from "../../packages/gateway-protocol/src/restart-unavailable.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { isGatewaySuspendDrainActive } from "../infra/gateway-suspend-coordinator.js";
 import {
   getGatewayRestartDrainSignal,
   getGatewaySuspendAdmissionPhase,
@@ -47,15 +48,12 @@ export function runGatewayPendingWorkContinuation<T>(params: {
   if (!isRecord(params.requestParams)) {
     return null;
   }
+  const suspendDrainActive = isGatewaySuspendDrainActive();
+  if (params.admission !== "continuation" && !suspendDrainActive && !isGatewayRestartDraining()) {
+    return null;
+  }
   const request = params.requestParams;
   if (params.client?.connect.role === "node") {
-    if (
-      params.admission !== "continuation" &&
-      getGatewaySuspendAdmissionPhase() !== "draining" &&
-      !isGatewayRestartDraining()
-    ) {
-      return null;
-    }
     const invokeId =
       params.method === "node.invoke.progress"
         ? request.invokeId
@@ -74,7 +72,6 @@ export function runGatewayPendingWorkContinuation<T>(params: {
   }
   if (
     params.admission === "continuation" ||
-    (getGatewaySuspendAdmissionPhase() !== "draining" && !isGatewayRestartDraining()) ||
     params.client?.connect.role !== "operator" ||
     typeof request.id !== "string"
   ) {
@@ -85,6 +82,15 @@ export function runGatewayPendingWorkContinuation<T>(params: {
     return questionManager && canSelectQuestion(questionManager, request.id, params.client)
       ? questionManager.runPendingContinuation(request.id, params.run)
       : null;
+  }
+  if (params.method === "approval.get" && suspendDrainActive) {
+    // The CLI looks up the approval to learn its kind before sending the decision.
+    return (
+      params.context.execApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      params.context.pluginApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      params.context.systemAgentApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      null
+    );
   }
   const manager =
     params.method === "exec.approval.resolve"

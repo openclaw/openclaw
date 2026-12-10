@@ -1,4 +1,5 @@
 import {
+  DevicePairErrorDetailCodes,
   ErrorCodes,
   errorShape,
   validateDevicePairSetupCodeParams,
@@ -15,9 +16,10 @@ import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { resolveUpdateInstallKind } from "../../infra/update-check.js";
 import { renderQrPngDataUrl } from "../../media/qr-image.js";
+import { resolveDevicePairingJoinBaseUrl } from "../../pairing/join-url.js";
 import {
-  decodePairingSetupCode,
   encodePairingSetupCode,
+  PAIRING_GATEWAY_LOOPBACK_ERROR,
   resolvePairingSetupFromConfig,
 } from "../../pairing/setup-code.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
@@ -28,7 +30,6 @@ import {
 } from "../../shared/device-bootstrap-profile.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { VERSION } from "../../version.js";
-import { isLoopbackHost } from "../net.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -39,23 +40,6 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 // that case we omit the QR (the client can still render one from setupCode)
 // rather than return a response that violates the protocol schema.
 const MAX_QR_DATA_URL_LENGTH = 16_384;
-type PairingSetupPayload = ReturnType<typeof decodePairingSetupCode>;
-
-function resolveDevicePairingJoinBaseUrl(payload: PairingSetupPayload): URL {
-  for (const candidate of payload.urls ?? [payload.url]) {
-    const parsed = new URL(candidate);
-    if (
-      parsed.protocol === "wss:" ||
-      (parsed.protocol === "ws:" && isLoopbackHost(parsed.hostname))
-    ) {
-      parsed.protocol = parsed.protocol === "wss:" ? "https:" : "http:";
-      return parsed;
-    }
-  }
-  throw new Error(
-    "Join URLs require a TLS gateway endpoint, except for loopback. Use the setup code directly for plaintext LAN pairing.",
-  );
-}
 
 async function resolveJoinPackage(): Promise<{ packageSpec: string; versionNote?: string }> {
   const status = currentUpdateCheckLifecycle().installStatus?.status ?? {
@@ -140,7 +124,18 @@ export const devicePairSetupHandlers: GatewayRequestHandlers = {
         });
         assertJoinCurrent?.();
         if (!resolved.ok) {
-          respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, resolved.error));
+          respond(
+            false,
+            undefined,
+            errorShape(
+              ErrorCodes.INVALID_REQUEST,
+              resolved.error,
+              // Lets the dashboard offer secure access setup instead of the raw config hint.
+              resolved.error === PAIRING_GATEWAY_LOOPBACK_ERROR
+                ? { details: { code: DevicePairErrorDetailCodes.GATEWAY_LOOPBACK_ONLY } }
+                : undefined,
+            ),
+          );
           return;
         }
         const setupCode = encodePairingSetupCode(resolved.payload);

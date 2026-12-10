@@ -9,6 +9,7 @@ import { lstatIfExists } from "../infra/path-existence.js";
 import { encodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveUserPath } from "../utils.js";
+import { toRelativeSandboxPath, toRelativeWorkspacePath } from "./path-policy.js";
 import { assertSandboxStateOwnerPathCurrent } from "./sandbox/state-owner-path.js";
 import {
   DEFAULT_BOOTSTRAP_FILENAME,
@@ -32,6 +33,7 @@ import {
 } from "./workspace-legacy-state.js";
 import { assertWorkspaceFilesystemEvidence } from "./workspace-state-guard.js";
 import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";
+import { resolveHostWorkspaceRoot } from "./workspace-write-scope.js";
 
 const log = createSubsystemLogger("sandbox-workspace");
 
@@ -173,6 +175,54 @@ export async function executeWorkspaceFilesystemOperation(
       }
     };
     switch (operation.kind) {
+      case "tool-file": {
+        const root = await fsRoot(dir);
+        const absolutePath = path.resolve(root.rootReal, operation.relativePath);
+        const relative = `./${operation.relativePath}`;
+        const effect = operation.effect;
+        const assertScope = () => {
+          const workspace = resolveHostWorkspaceRoot(
+            operation.workspace,
+            operation.filePath,
+            operation.strictWorkspaceRoot,
+          );
+          const toRelative =
+            operation.boundary === "workspace" ? toRelativeWorkspacePath : toRelativeSandboxPath;
+          toRelative(workspace, operation.filePath);
+        };
+        const assertBeforeMutation = () => {
+          grant();
+          assertWorkspaceFilesystemEvidence(original);
+          if (effect.type !== "mkdir") {
+            assertScope();
+          }
+        };
+        if (operation.boundary === "sandbox") {
+          assertScope();
+        }
+        switch (effect.type) {
+          case "write":
+            await root.write(absolutePath, effect.content, {
+              mkdir: operation.boundary === "workspace" ? true : undefined,
+              mutationSymlinks: "follow-parents-within-root",
+              assertBeforeMutation,
+            });
+            break;
+          case "create":
+            await root.create(absolutePath, effect.content, {
+              mutationSymlinks: "reject",
+              assertBeforeMutation,
+            });
+            break;
+          case "remove":
+            await root.remove(relative, { assertBeforeMutation });
+            break;
+          case "mkdir":
+            await root.mkdir(relative, { assertBeforeMutation });
+            break;
+        }
+        break;
+      }
       case "mkdir":
         assertCurrent();
         await fs.mkdir(dir, { recursive: true });

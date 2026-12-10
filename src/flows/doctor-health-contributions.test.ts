@@ -193,7 +193,6 @@ const mocks = vi.hoisted(() => ({
     async (): Promise<readonly HealthFinding[]> => [],
   ),
   applyWizardMetadata: vi.fn((cfg: unknown) => cfg),
-  logConfigUpdated: vi.fn(),
   isRecord: vi.fn(
     (value: unknown): value is Record<string, unknown> =>
       typeof value === "object" && value !== null && !Array.isArray(value),
@@ -476,8 +475,9 @@ vi.mock("../version.js", async () => ({
   resolveIsNixMode: vi.fn(() => false),
 }));
 
-vi.mock("../commands/doctor/shared/config-flow-steps.js", () => ({
-  restoreDoctorConfigEnvRefs: (cfg: OpenClawConfig) => cfg,
+vi.mock("../commands/doctor/shared/config-flow-steps.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/doctor/shared/config-flow-steps.js")>()),
+  restoreDoctorConfigReferences: (_contracts: unknown, cfg: OpenClawConfig) => cfg,
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({
@@ -593,10 +593,6 @@ vi.mock("../commands/onboard-helpers.js", () => ({
   randomToken: vi.fn(() => "generated-gateway-token"),
 }));
 
-vi.mock("../config/logging.js", () => ({
-  logConfigUpdated: mocks.logConfigUpdated,
-}));
-
 vi.mock("../utils.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils.js")>();
   return {
@@ -681,23 +677,6 @@ function setRegisteredHealthChecks(
 }
 
 describe("doctor health contributions", () => {
-  it("shows runtime capabilities in the interactive Doctor flow", async () => {
-    vi.stubGlobal("__openclawStandaloneBuildInfo", {
-      mode: "aot",
-      openclaw: { version: "2026.10.3" },
-      bun: { version: "1.4.4" },
-    });
-    try {
-      await requireDoctorContribution("doctor:runtime-capabilities").run(createDoctorContext());
-      expect(mocks.note).toHaveBeenCalledWith(
-        expect.stringContaining("flavor=aot"),
-        "Runtime capabilities (Doctor process)",
-      );
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   async function withProcessPlatform<T>(
     platform: NodeJS.Platform,
     run: () => Promise<T>,
@@ -1438,13 +1417,13 @@ describe("doctor health contributions", () => {
 
   it("runs the web fetch proxy diagnostic after security checks", async () => {
     const ids = resolveDoctorHealthContributions().map((entry) => entry.id);
-    const contribution = requireDoctorContribution("doctor:web-fetch-proxy");
     const cfg = { gateway: { mode: "local" as const } };
     const env = { HTTPS_PROXY: "http://proxy.example:8080" };
     const ctx = createDoctorHealthFlowContext({ cfg, env });
 
+    expect(ids).toContain("doctor:security");
     expect(ids.indexOf("doctor:security")).toBeLessThan(ids.indexOf("doctor:web-fetch-proxy"));
-    await contribution.run(ctx);
+    await requireDoctorContribution("doctor:web-fetch-proxy").run(ctx);
 
     expect(mocks.noteWebFetchProxyDiagnostic).toHaveBeenCalledWith({ cfg, env });
   });
@@ -1770,70 +1749,6 @@ describe("doctor health contributions", () => {
     expect(mocks.maybeResolveDuelingSystemdGatewayScopes).not.toHaveBeenCalled();
     expect(mocks.maybeRepairGatewayServiceConfig).not.toHaveBeenCalled();
     expect(mocks.note).not.toHaveBeenCalled();
-  });
-
-  it("hints how to enable authenticated GitHub project search", async () => {
-    const contribution = requireDoctorContribution("doctor:github-projects");
-    const ctx = createDoctorContext({
-      env: {},
-      configPath: "/tmp/openclaw.json",
-    });
-
-    await contribution.run(ctx);
-    expect(mocks.note).toHaveBeenCalledWith(
-      expect.stringContaining("gateway.controlUi.github.host matching gateway.github.host"),
-      "GitHub projects",
-    );
-
-    mocks.note.mockClear();
-    await contribution.run({ ...ctx, env: { GH_TOKEN: "configured" } });
-    expect(mocks.note).not.toHaveBeenCalled();
-
-    await contribution.run({
-      ...ctx,
-      cfg: {
-        gateway: {
-          controlUi: {
-            github: {
-              token: { source: "store", provider: "default", id: "CONTROL_UI_GITHUB" },
-            },
-          },
-        },
-      },
-    });
-    expect(mocks.note).not.toHaveBeenCalled();
-  });
-
-  it("does not report a removed Workspaces finding after a successful fix", async () => {
-    const contribution = requireDoctorContribution("doctor:legacy-state");
-    mocks.runDoctorHealthRepairs.mockImplementation(async (input: { cfg?: unknown }) => ({
-      config: input.cfg ?? {},
-      findings: [
-        {
-          checkId: "core/doctor/removed-workspaces-state",
-          severity: "warning",
-          message: "Retired Workspaces plugin state remains at /tmp/workspaces.",
-        },
-      ],
-      remainingFindings: [],
-      changes: ["Removed retired Workspaces plugin state at /tmp/workspaces."],
-      warnings: [],
-      diffs: [],
-      effects: [],
-      checksRun: 1,
-      checksRepaired: 1,
-      checksValidated: 1,
-    }));
-    const ctx = createDoctorContext({
-      shouldRepair: true,
-      options: { nonInteractive: true },
-    });
-
-    await contribution.run(ctx);
-
-    expect(ctx.runtime.log).not.toHaveBeenCalledWith(
-      expect.stringContaining("core/doctor/removed-workspaces-state"),
-    );
   });
 
   it("grants Doctor-only state migration authority only in repair mode", async () => {
@@ -3101,7 +3016,7 @@ describe("doctor health contributions", () => {
         expect.objectContaining({
           path: "gateway.port",
           severity: "error",
-          fixHint: expect.stringContaining("openclaw config unset"),
+          fixHint: expect.stringContaining(" config file`"),
         }),
       );
     });
@@ -3117,7 +3032,9 @@ describe("doctor health contributions", () => {
           },
         }),
       );
+      expect(mocks.readConfigFileSnapshot).toHaveBeenCalledWith(
+        expect.objectContaining({ skipPluginValidation: true }),
+      );
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

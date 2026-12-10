@@ -40,7 +40,7 @@ it("shares a native carrier across tool settlement, delivery, and liveness", asy
         ctx,
         entry,
         execute: () =>
-          runWithToolResultDelivery(true, () =>
+          runWithToolResultDelivery("value", () =>
             invocation.run(async () => {
               await Promise.resolve();
               expect(ambient.getStore()).toBe("caller");

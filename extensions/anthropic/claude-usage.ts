@@ -172,6 +172,7 @@ export async function fetchClaudeUsage(
   token: string,
   timeoutMs: number,
   fetchFn: typeof fetch,
+  allowWebSessionFallback = true,
 ): Promise<ProviderUsageSnapshot> {
   const res = await fetchJson(
     "https://api.anthropic.com/api/oauth/usage",
@@ -203,7 +204,11 @@ export async function fetchClaudeUsage(
     // Claude Code CLI setup-token yields tokens that can be used for inference, but may not
     // include user:profile scope required by the OAuth usage endpoint. When a claude.ai
     // browser sessionKey is available, fall back to the web API.
-    if (res.status === 403 && message?.includes("scope requirement user:profile")) {
+    if (
+      allowWebSessionFallback &&
+      res.status === 403 &&
+      message?.includes("scope requirement user:profile")
+    ) {
       const sessionKey = resolveClaudeWebSessionKey();
       if (sessionKey) {
         const web = await fetchClaudeWebUsage(sessionKey, timeoutMs, fetchFn);

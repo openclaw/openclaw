@@ -1,17 +1,18 @@
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import {
-  prepareCompactionPlan,
-  renderPreparedCompactionRows,
-} from "../../agents/embedded-agent-runner/prepared-compaction-plan.js";
-import { prepareCompactionReplay } from "../../agents/embedded-agent-runner/prepared-compaction-replay.js";
-import { SessionManagerNavigation } from "../../agents/sessions/session-manager-navigation.js";
-import type { SessionEntry } from "../../agents/sessions/session-manager-types.js";
-import type { WorkerTaskChannel } from "../../infra/worker-task-server.js";
-import { bindCacheTtlProjectionPrefixes } from "./session-cache-ttl-prefix.js";
+  collectCompactionPreparationEntryFact,
+  prepareCompactionEntryFacts,
+  type CompactionPreparationEntryFact,
+} from "../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
+import type { SessionHeader } from "../../agents/sessions/session-manager-types.js";
+import { assertOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import { readSessionTranscriptCompactionPlanInTransaction } from "./session-accessor.sqlite-active-context-read.js";
+import { toDatabaseOptions } from "./session-accessor.sqlite-scope-helpers.js";
+import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import type {
   SessionPreparedCompactionInput,
   SessionPreparedCompactionWireValue,
-  SessionPreparedCompactionBody,
 } from "./session-compaction-prepared.types.js";
 import {
   assertCurrentSessionTranscriptHeader,
@@ -19,129 +20,106 @@ import {
   isIndexedSessionEntry,
 } from "./session-entry-codec.js";
 import {
-  readCompactionRowsForRendering,
-  readCompactionTranscriptForPreparation,
-} from "./session-transcript-hydration-read.worker.js";
-import { createSessionTranscriptHydrationStream } from "./session-transcript-hydration-stream.js";
-import type { SessionTranscriptHydrationWorkerInput } from "./session-transcript-hydration.types.js";
+  readSessionEntryBranch,
+  resolveSessionCanonicalParentId,
+} from "./session-entry-navigation.js";
+import { readSessionCompactionPreparation } from "./session-transcript-hydration.worker.js";
+import { SessionTranscriptStorageUnavailableError } from "./session-transcript-projection-error.js";
 
-/** Short read tasks; no model, credential, writer, or retained worker across inference. */
+type PreflightEntryFact = CompactionPreparationEntryFact & { parentId: string | null };
+
+/** One extraction pass over the active branch; no model, credential or writer. */
 export async function readPreparedSessionCompaction(
   request: SessionPreparedCompactionInput,
   control: WorkerTaskControl,
-  channel?: WorkerTaskChannel,
 ): Promise<SessionPreparedCompactionWireValue> {
-  const body = await readPreparedSessionCompactionBody(request, control);
-  if (body.status !== "prepared") {
-    return { kind: "compaction-preparation", ...body };
-  }
-  if (!channel) {
-    throw new Error("Prepared retained context requires its hydration channel");
-  }
-  const { retained, ...plan } = body.plan;
-  const stream = createSessionTranscriptHydrationStream(
-    "utf-8",
-    async (chunk, transfers) => {
-      const response = await channel.request(chunk, transfers);
-      response.consumed();
-    },
-    control,
-  );
-  for (const entry of retained) {
-    await stream.writeJsonEvent(entry);
-  }
-  const retainedEventCount = await stream.finish();
-  return { ...body, kind: "compaction-preparation", plan, retainedEventCount };
-}
-
-async function readPreparedSessionCompactionBody(
-  request: SessionPreparedCompactionInput,
-  control: WorkerTaskControl,
-): Promise<SessionPreparedCompactionBody> {
-  control.throwIfCancelled();
-  const { operation, ...source } = request;
-  const hydration: SessionTranscriptHydrationWorkerInput = {
-    ...source,
-    kind: "transcript-hydration",
-    caller: "compaction",
-  };
-  if (operation.kind === "render") {
-    const rows = await readCompactionRowsForRendering(
-      hydration,
-      operation.sequences,
-      operation.version,
-      control,
+  return await control.runNativeSection(() => {
+    control.throwIfCancelled();
+    const reads = { extractedRows: 0, extractedBytes: 0, selectedRows: 0, selectedBytes: 0 };
+    const result = withOpenClawAgentDatabaseReadOnly(
+      (database) => {
+        if (request.expectedIdentity) {
+          assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
+        }
+        assertSessionTranscriptHot(database.db, request.resolvedScope.sessionId);
+        const facts = new Map<number, PreflightEntryFact>();
+        let selected: number[] = [];
+        let header: SessionHeader | undefined;
+        const snapshot = readSessionTranscriptCompactionPlanInTransaction(
+          database,
+          request.resolvedScope,
+          {
+            compaction: true,
+            onEntry: (event, row) => {
+              control.throwIfCancelled();
+              reads.extractedRows += 1;
+              reads.extractedBytes += row.serializedBytes;
+              if (isIndexedSessionEntry(event)) {
+                facts.set(row.rawSeq, {
+                  ...collectCompactionPreparationEntryFact(event, row.rawSeq),
+                  parentId: event.parentId,
+                });
+              } else {
+                header ??= findSessionTranscriptHeader([event]);
+              }
+            },
+            onRead: (_projection, rows) => {
+              selected = rows.map((row) => row.rawSeq);
+            },
+          },
+        );
+        if (header) {
+          assertCurrentSessionTranscriptHeader(header);
+        }
+        const byId = new Map(
+          selected.flatMap((seq) => {
+            const entry = facts.get(seq);
+            return entry ? [[entry.id, entry] as const] : [];
+          }),
+        );
+        const entries = readSessionEntryBranch(snapshot.activeLeafEntryId, (id) => {
+          const entry = byId.get(id);
+          if (!entry) {
+            return { parentId: snapshot.opaqueParents.get(id) ?? null };
+          }
+          const parent = snapshot.parents.has(id) ? snapshot.parents.get(id)! : entry.parentId;
+          const canonical = resolveSessionCanonicalParentId(parent, byId, snapshot.opaqueParents);
+          const parentId = canonical === id ? null : canonical;
+          return { entry: { ...entry, parentId }, parentId };
+        });
+        return {
+          entries,
+          eventCount: snapshot.totalEvents,
+          preparation: readSessionCompactionPreparation(database, request),
+        };
+      },
+      toDatabaseOptions(request.resolvedScope),
+      { snapshot: true },
     );
     control.throwIfCancelled();
-    const entries: SessionEntry[] = [];
-    for (const row of rows) {
-      if (!isIndexedSessionEntry(row)) {
-        throw new Error("Prepared summary source no longer contains its message row");
-      }
-      entries.push(row);
+    if (!result.found) {
+      throw new SessionTranscriptStorageUnavailableError(result.reason);
     }
-    const conversation = renderPreparedCompactionRows(entries, operation.maxChars);
-    control.throwIfCancelled();
-    return { status: "rendered", conversation };
-  }
-  const { prepared, sequences } = await readCompactionTranscriptForPreparation(hydration, control);
-  control.throwIfCancelled();
-  const snapshot = prepared.snapshot;
-  const header = findSessionTranscriptHeader(snapshot.events);
-  assertCurrentSessionTranscriptHeader(header);
-  if (!header) {
-    return { status: "unsupported", reason: "empty transcript has no preparation source" };
-  }
-  // Adopt the native reader's exclusive graph without a public clone or a writer.
-  // The same codec, opaque ancestry, bounded indexes and migrations own this view.
-  const branch = new SessionManagerNavigation({
-    events: snapshot.events,
-    bounded: snapshot,
-  }).getBranch();
-  if (snapshot.activeLeafEntryId !== branch.at(-1)?.id) {
-    return { status: "unsupported", reason: "prepared compaction requires its indexed leaf" };
-  }
-  const sourceSequences = new Map<string, number>();
-  for (let index = 0; index < snapshot.events.length; index += 1) {
-    const entry = snapshot.events[index];
-    if (isIndexedSessionEntry(entry)) {
-      sourceSequences.set(entry.id, sequences[index]!);
-    }
-  }
-  const replay = await prepareCompactionReplay(branch, operation.replay);
-  control.throwIfCancelled();
-  if (replay.status === "unsupported") {
-    return replay;
-  }
-  if (!replay.hasRealConversation) {
+    const { entries, eventCount, preparation } = result.value;
+    const prepared = prepareCompactionEntryFacts(entries, {
+      enabled: true,
+      reserveTokens: 0,
+      keepRecentTokens: 0,
+    });
+    // Malformed preparation still reaches the normal execution error owner.
+    const reason =
+      prepared.ok && !prepared.value
+        ? entries.at(-1)?.type === "compaction"
+          ? ("Already compacted" as const)
+          : ("Nothing to compact (session too small)" as const)
+        : undefined;
     return {
-      status: "skipped",
-      reason: "no real conversation messages",
-      beforeHookMetrics: replay.beforeHookMetrics,
+      kind: "compaction-preparation",
+      status: "preflight",
+      ...preparation,
+      eventCount,
+      reason,
+      reads,
     };
-  }
-  const result = prepareCompactionPlan(branch, sourceSequences, operation.options);
-  control.throwIfCancelled();
-  if (result.status !== "prepared") {
-    return result.status === "skipped"
-      ? { ...result, beforeHookMetrics: replay.beforeHookMetrics }
-      : result;
-  }
-  const retained = new Map(result.plan.retained.map((entry) => [entry.id, entry]));
-  const cacheTtlProjectionPrefixes = bindCacheTtlProjectionPrefixes(snapshot, {
-    getBranch: () => result.plan.retained,
-    getEntry: (id) => retained.get(id),
   });
-  return {
-    ...result,
-    cacheTtlProjectionPrefixes,
-    header,
-    version: snapshot.version,
-    leafEntryId: snapshot.activeLeafEntryId,
-    boundaryCount: snapshot.boundaryCount,
-    persistedSuffixStartSeq: snapshot.persistedSuffixStartSeq,
-    transcriptMutationAt: snapshot.transcriptMutationAt,
-    beforeHookMetrics: replay.beforeHookMetrics,
-    hasRealConversation: replay.hasRealConversation,
-  };
 }

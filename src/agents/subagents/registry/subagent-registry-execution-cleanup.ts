@@ -11,6 +11,7 @@ import {
   type RpcSourceRef,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
+import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
@@ -27,6 +28,7 @@ import {
 } from "./subagent-registry-memory.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isYieldedSubagentRun } from "./subagent-run-liveness.js";
 
@@ -155,6 +157,9 @@ function hasRetainedControllerExecution(entry: SubagentRunRecord): boolean {
 
 /** A hidden subagent chat whose task ended: its scope keys and when it ended; undefined while it can still take a turn. */
 function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
+  if (isDashboardSessionKey(childSessionKey)) {
+    return undefined;
+  }
   const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
   if (
     runs.length === 0 ||
@@ -163,7 +168,6 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
         !hasSubagentRunEnded(run) ||
         isYieldedSubagentRun(run) ||
         run.suppressAnnounceReason === "steer-restart" ||
-        // A visible spawned session is a chat: reset, delete and archive end it.
         run.spawnMode === "session",
     )
   ) {
@@ -236,7 +240,7 @@ export function captureSubagentRetainedWork() {
     return (
       entry.execution.status !== "terminal" ||
       !entry.execution.endedAt ||
-      entry.pauseReason === "sessions_yield" ||
+      isSubagentPausedByYield(entry) ||
       Boolean(entry.requesterSettleWake) ||
       captureSubagentEmbeddedExecution(entry) !== undefined ||
       hasRetainedControllerExecution(entry) ||

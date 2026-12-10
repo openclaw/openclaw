@@ -66,7 +66,7 @@ it.each(["runtime", "doctor-maintenance"] as const)("handles %s writers", (kind)
     expect(error.message).toContain(`OpenClaw ${VERSION} (aaaaaaa) installed at `);
     expect(error.message).toContain("supports schema 12 or newer");
     expect(error.message).toMatch(/restore your pre-update backup.*openclaw backup create/);
-    // Two builds sharing one release version can support different schemas (#115008).
+    // Two builds sharing one release version can support different schemas.
     expect(error.message).not.toMatch(/Do not downgrade|Upgrade OpenClaw/);
     expect(error.message.includes("newer than this Gateway")).toBe(newer);
     expect(error.message.includes("doctor --fix")).toBe(kind === "runtime" && writer === VERSION);

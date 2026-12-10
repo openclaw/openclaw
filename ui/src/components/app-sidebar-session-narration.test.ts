@@ -5,10 +5,8 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../api/gateway.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { browserVisibility, runningRow } from "../test-helpers/app-sidebar-session-narration.ts";
-import {
-  createSidebarNarration,
-  type SidebarNarrationSyncInput,
-} from "./app-sidebar-session-narration.ts";
+import type { SidebarNarrationSyncInput } from "./app-sidebar-narration-subscriptions.ts";
+import { createStandaloneSidebarNarration } from "./app-sidebar-session-narration.ts";
 import "../test-helpers/app-sidebar-tool-activity-cases.ts";
 
 // Assert the protocol throttle through timers without a production-only export.
@@ -90,7 +88,7 @@ function startNarration(
     agentId: "main",
     ...fields,
   };
-  const narration = createSidebarNarration();
+  const narration = createStandaloneSidebarNarration();
   narration.sync(input);
   return {
     narration,

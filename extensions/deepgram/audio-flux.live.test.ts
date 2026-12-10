@@ -1,34 +1,35 @@
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { runFfmpeg } from "openclaw/plugin-sdk/media-runtime";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { resolvePreferredOpenClawTmpDir, tempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import plugin from "./index.js";
 
 // Exercises index.ts registration -> transcribeAudio -> real ffmpeg -> provider socket.
 // Requires ffmpeg; the endpoint is local and no provider credential is used.
-it("transcribes audio beyond twenty minutes while another transcription completes", async () => {
+it("transcribes a trailing-index M4A beyond twenty minutes while another transcription completes", async () => {
   const { api, mediaUnderstandingProviders: providers } = createCapturedPluginRegistration();
   plugin.register(api);
   const transcribeAudio = expectDefined(providers[0]?.transcribeAudio, "registered transcription");
   const pcm = Buffer.alloc(1500 * 16_000 * 2);
   const marker = Buffer.alloc(16_000 * 2, 23);
   marker.copy(pcm, 1260 * 16_000 * 2);
-  const header = Buffer.alloc(44);
-  header.write("RIFF", 0);
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write("WAVEfmt ", 8);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(16_000, 24);
-  header.writeUInt32LE(32_000, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write("data", 36);
-  header.writeUInt32LE(pcm.length, 40);
+  await using workspace = await tempWorkspace({
+    rootDir: resolvePreferredOpenClawTmpDir(),
+    prefix: "flux-test-",
+  });
+  const m4a = workspace.path("long.m4a");
+  await runFfmpeg(
+    ["-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "pipe:0", "-c:a", "alac", m4a],
+    {
+      input: pcm,
+    },
+  );
 
   const firstFrame = createDeferred<void>();
   const releaseTranscript = createDeferred<void>();
@@ -80,8 +81,8 @@ it("transcribes audio beyond twenty minutes while another transcription complete
   const request = {
     apiKey: "fixture-key",
     baseUrl: `http://127.0.0.1:${port}/v1`,
-    fileName: "long.wav",
-    buffer: Buffer.concat([header, pcm]),
+    fileName: "long.m4a",
+    buffer: await readFile(m4a),
     request: { allowPrivateNetwork: true },
     timeoutMs: 20_000,
   };

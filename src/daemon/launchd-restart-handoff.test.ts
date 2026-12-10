@@ -55,6 +55,7 @@ async function executeHandoff(
   mode: "park" | "reload" | "start-after-exit",
   launchctlStub: string,
   systemOwnership: "absent" | "loaded" | "interrupted extraction" = "absent",
+  stalledParent = false,
 ) {
   const stubDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "launchd-stub-")));
   try {
@@ -123,13 +124,26 @@ exec /usr/bin/plutil "$@"
         systemOwnership === "interrupted extraction" ? parser : "/usr/bin/plutil",
       );
 
+    const handoffArgs = [
+      "-c",
+      stalledParent ? `sleep() { :; }\n${script}` : script,
+      "handoff-test",
+      "gui/501/test.label",
+      "gui/501",
+      file("test.plist"),
+    ];
+    // Hold only a disposable parent. Its fd 3 keeps the observer until the handoff finishes.
+    const runArgs = stalledParent
+      ? [
+          "-c",
+          `/bin/sh -c 'exec 3>&1; /bin/sh "$@" "$$" </dev/null & exec /bin/sleep 3' parent "$@"; [ "$?" = 137 ]`,
+          "observer",
+          ...handoffArgs,
+        ]
+      : [...handoffArgs, "0"];
     let exitCode = 0;
     try {
-      await execFileAsync(
-        "/bin/sh",
-        ["-c", script, "handoff-test", "gui/501/test.label", "gui/501", file("test.plist"), "0"],
-        { env: options.env },
-      );
+      await execFileAsync("/bin/sh", runArgs, { env: options.env });
     } catch (error) {
       const code = (error as { code?: unknown }).code;
       if (typeof code !== "number") {
@@ -184,6 +198,12 @@ it("kickstarts after exit without replacing a running KeepAlive process", async 
   expect(result.log).toContain("restart done");
 });
 
+it("starts the service when its outgoing parent stalls during exit", async () => {
+  const result = await executeHandoff("start-after-exit", startStub, "absent", true);
+  expect(result.exitCode).toBe(0);
+  expect(result.calls.at(-1)).toBe("kickstart gui/501/test.label");
+});
+
 it.for(["loaded", "interrupted extraction"] as const)(
   "refuses detached activation for %s ownership",
   async (scenario, context) => {
@@ -216,7 +236,8 @@ it("executes the generated reload handoff through a delayed launchd stop", async
   );
 
   expectReload(result, { print: 21, bootstrap: 1 });
-  // #110137: the executed handoff must outwait teardown and reload in order.
+  expect(result.calls.at(-1)).toBe("kickstart gui/501/test.label");
+  // The executed handoff must outwait teardown and reload in order.
   expect(spawnCall()[1][1]).toContain('bootout_wait_count="345"');
   expect(result.log).toContain("mode=reload");
   expect(result.calls.slice(0, 2)).toEqual([
@@ -231,11 +252,11 @@ it("retries bootstrap when the label disappears between print and kickstart", as
     stubCommands({
       print: countedCommand("print", '[ "$count" -eq 2 ] && exit 0\nexit 113'),
       bootstrap: countedCommand("bootstrap", '[ "$count" -eq 1 ] && exit 5\nexit 0'),
-      kickstart: "exit 113",
+      kickstart: '[ "$2" = "-k" ] && exit 113\nexit 0',
     }),
   );
 
-  expectReload(result, { bootstrap: 2, kickstart: 1 });
+  expectReload(result, { bootstrap: 2, kickstart: 2 });
 });
 
 it("reload retry exhaustion exits nonzero instead of reporting a successful restart", async () => {

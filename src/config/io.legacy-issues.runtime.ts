@@ -23,8 +23,7 @@ export async function collectInvalidConfigLegacyIssues(
   }
   const { findDoctorLegacyConfigIssues } = await (doctorIssuesModule ??=
     import("../commands/doctor/shared/legacy-config-issues.js"));
-  const { withPreparedPluginSetupRead } = await import("../plugins/plugin-setup-module.js");
   const activatePluginState = await options.preparePluginDiagnostics?.();
   activatePluginState?.();
-  return withPreparedPluginSetupRead(() => findDoctorLegacyConfigIssues(raw, sourceRaw));
+  return findDoctorLegacyConfigIssues(raw, sourceRaw);
 }

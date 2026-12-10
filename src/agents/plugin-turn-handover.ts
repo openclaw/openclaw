@@ -1,4 +1,4 @@
-// Hands running turns to a reloaded plugin at their next step boundary (#182024).
+// Hands running turns to a reloaded plugin at their next step boundary.
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { collectRegistryInvocationInstances } from "../plugins/plugin-invocation-scope.js";

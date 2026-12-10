@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import * as providerModelRoutes from "../plugins/provider-model-routes.js";
 import { createEmptyPluginSetupRegistry } from "../plugins/setup-registry.test-support.js";
+import { createOAuthRefreshCredential } from "./auth-profiles/credential-fixtures.test-support.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./auth-profiles/path-resolve.native.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
@@ -17,7 +19,7 @@ const authStore = { version: 1 as const, profiles: {} };
 const metadataSnapshot = createPluginMetadataSnapshotFixture();
 const route = {
   modelId: "model-99",
-  api: "anthropic-messages",
+  api: "anthropic-messages" as const,
   baseUrl: "https://api.anthropic.com",
 };
 
@@ -145,4 +147,56 @@ it("keeps missing selected profiles terminal despite prepared native CLI authent
     routeResolution: null,
     runtimeAuth: { id: "claude-cli", source: "native" },
   });
+});
+
+it.each([
+  { enabled: false, reason: "rejects a disabled CLI plugin" },
+  { enabled: true, reason: "defers to the forwarded CLI account" },
+])("$reason even when a provider route is ready", ({ enabled }) => {
+  const createRoutesResolver = providerModelRoutes.createProviderModelRoutesResolver;
+  // Supply an HTTP route artifact as an independent input to the CLI readiness decision.
+  vi.spyOn(providerModelRoutes, "createProviderModelRoutesResolver").mockImplementation((params) =>
+    params.provider === "anthropic"
+      ? () => ({
+          kind: "routes",
+          routes: [
+            {
+              api: route.api,
+              baseUrl: route.baseUrl,
+              authRequirement: "api-key",
+              requestTransportOverrides: "none",
+            },
+          ],
+        })
+      : createRoutesResolver(params),
+  );
+  const resolver = createModelAuthAvailabilityResolver({
+    cfg: {
+      plugins: { entries: { anthropic: { enabled } } },
+      auth: { order: { anthropic: ["anthropic:api"], "claude-cli": ["claude-cli:work"] } },
+    },
+    authStore: {
+      version: 1,
+      profiles: {
+        "anthropic:api": { type: "api_key", provider: "anthropic", key: "synthetic-api-key" },
+        "claude-cli:work": createOAuthRefreshCredential({ provider: "claude-cli" }),
+      },
+    },
+    metadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "anthropic", cliBackends: ["claude-cli"] }],
+    }),
+    env: {},
+  });
+  const cliRoute = { ...route, runtimeId: "claude-cli" };
+
+  expect(resolver.evaluateModelAuth("anthropic", cliRoute)).toMatchObject({
+    availability: true,
+    selectedProfileId: "anthropic:api",
+    routeResolution: { kind: "routes" },
+  });
+  expect(resolver.evaluateRuntimeModelAuth("anthropic", cliRoute)).toMatchObject(
+    enabled
+      ? { availability: undefined, selectedProfileId: "claude-cli:work" }
+      : { availability: false, unavailableReason: "missing-auth" },
+  );
 });

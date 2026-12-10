@@ -1,12 +1,9 @@
-import { homedir } from "node:os";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentEntries, tryResolveSoleAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { configIncludeOwnsAgentRoster } from "../config/agent-roster-provenance.js";
-import { readRecentConfigAuditRecords } from "../config/io.audit.js";
-import { hashConfigRaw } from "../config/io.read-helpers.js";
 import {
   retainLegacyDefaultAgentId,
   tryGetLegacyDefaultAgentId,
@@ -20,9 +17,7 @@ import { withDoctorProgress } from "../flows/doctor-health-startup.js";
 import { formatDoctorProgressPhase } from "../infra/doctor-progress.js";
 import type { PreparedAgentDatabaseMigrationDiscovery } from "../infra/state-migrations.media-persistence-targets.js";
 import type { LegacyStateMigrationStepReceipt } from "../infra/state-migrations.types.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
-import { resolvePluginDoctorProviderRenames } from "../plugins/doctor-contract-registry.js";
-import { withPreparedPluginSetupRead } from "../plugins/plugin-setup-module.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
 import type { AutomaticHeartbeatRepairAdmission } from "./doctor-automatic-heartbeat-repair.js";
@@ -38,6 +33,7 @@ import { doctorConfigRevision, finalizeDoctorConfigFlow } from "./doctor/finaliz
 import {
   applyLegacyCompatibilityStep,
   applyRetiredConfigStep,
+  collectAdditionalPluginIssueLines,
   prepareDoctorConfigReferenceSource,
 } from "./doctor/shared/config-flow-steps.js";
 import {
@@ -164,14 +160,12 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     });
   };
   const finalizeMigrationResult = prepareDoctorConfigMigrationResult(preflight, snapshot);
-  await runWithCurrentPluginMetadata(state.candidate, () =>
-    preparePluginDoctorContractModules({ config: state.candidate, surfaces: ["configRepair"] }),
+  const contracts = await runWithCurrentPluginMetadata(state.candidate, () =>
+    readPluginDoctorContracts({ config: state.candidate, surface: "configRepair" }),
   );
-  const plannedProviderRenames = runWithCurrentPluginMetadata(state.candidate, () =>
-    planProviderRenames(
-      snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-      resolvePluginDoctorProviderRenames({ config: state.candidate }),
-    ),
+  const plannedProviderRenames = planProviderRenames(
+    snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+    contracts.providerRenames,
   );
 
   const sourceRosterConfig = snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
@@ -181,6 +175,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     (baseCfg.agents?.ownership === undefined && listAgentEntries(baseCfg).length > 1);
   const legacyStep = runWithCurrentPluginMetadata(state.candidate, () =>
     applyLegacyCompatibilityStep({
+      contracts,
       snapshot,
       state,
       shouldRepair,
@@ -210,6 +205,21 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     if (state.candidate.agents?.ownership === "explicit") {
       explicitSetPaths.push(["agents", "ownership"]);
     }
+  }
+  if (snapshot.valid && state.candidate.models?.providers) {
+    const { offerOllamaCloudOutputCapRepair } = await import("./doctor-ollama-output-caps.js");
+    applyConfigMutation(
+      await offerOllamaCloudOutputCapRepair({
+        config: state.candidate,
+        authored: snapshot.authoredConfig ?? snapshot.sourceConfig,
+        cloudCatalog:
+          preflight.pluginMetadataSnapshot?.byPluginId.get("ollama")?.modelCatalog?.providers?.[
+            "ollama-cloud"
+          ],
+        prompter: params.prompter,
+      }),
+      `Run "${doctorFixCommand}" interactively to review the saved Ollama Cloud output cap.`,
+    );
   }
   const { prepareSessionStoreOwnerRecovery } = await import("./doctor-session-store-owner.js");
   const sessionStoreOwnerRecovery = await prepareSessionStoreOwnerRecovery({
@@ -246,31 +256,12 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       (target) => !blockedTargets.has(cronCodexRuntimePolicyTargetKey(target)),
     );
   }
-  const pluginLegacyIssues = await (async () => {
-    if (snapshot.parsed === snapshot.sourceConfig) {
-      return [];
-    }
-    const { findDoctorLegacyConfigIssues } =
-      await import("./doctor/shared/legacy-config-issues.js");
-    return runWithCurrentPluginMetadata(state.candidate, () =>
-      withPreparedPluginSetupRead(() =>
-        findDoctorLegacyConfigIssues(snapshot.parsed, snapshot.parsed),
-      ),
-    );
-  })();
-  const seenLegacyIssues = new Set(
-    snapshot.legacyIssues.map((issue) => `${issue.path}:${issue.message}`),
-  );
-  const pluginIssueLines = pluginLegacyIssues
-    .filter((issue) => {
-      const key = `${issue.path}:${issue.message}`;
-      if (seenLegacyIssues.has(key)) {
-        return false;
-      }
-      seenLegacyIssues.add(key);
-      return true;
-    })
-    .map((issue) => `- ${issue.path}: ${issue.message}`);
+  const pluginIssueLines =
+    snapshot.parsed === snapshot.sourceConfig
+      ? []
+      : await runWithCurrentPluginMetadata(state.candidate, () =>
+          collectAdditionalPluginIssueLines(snapshot),
+        );
   const legacyIssueLines = [...legacyStep.issueLines, ...pluginIssueLines];
   if (
     pluginIssueLines.length > 0 &&
@@ -284,17 +275,10 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   }
   changesPanelSink.emit(legacyStep.changeLines);
 
-  const { repairGeneratedModelMetadataCorruption } =
+  const { repairSnapshotModelMetadata } =
     await import("./doctor/shared/model-metadata-corruption-repair.js");
   const modelMetadataRepair = runWithCurrentPluginMetadata(state.candidate, () =>
-    repairGeneratedModelMetadataCorruption({
-      config: state.candidate,
-      authoredRoot: snapshot.parsed,
-      configPath: snapshot.path,
-      currentHash: hashConfigRaw(snapshot.raw),
-      loadAuditRecords: () =>
-        readRecentConfigAuditRecords({ env: process.env, homedir, limit: 2048 }),
-    }),
+    repairSnapshotModelMetadata(state.candidate, snapshot),
   );
   applyConfigMutation(
     modelMetadataRepair,
@@ -637,9 +621,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       referenceSource?.installedPluginIdRecovery,
     );
 
-  await runWithCurrentPluginMetadata(cfg, () =>
-    preparePluginDoctorContractModules({ config: cfg, surfaces: ["configRepair"] }),
-  );
   await noteConfigAdvisories(cfg, runWithCurrentPluginMetadata);
 
   const migrationResult = await finalizeMigrationResult({

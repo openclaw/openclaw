@@ -13,10 +13,12 @@ import {
   shouldResolveConfiguredLocalOriginManagedProxyBypass,
   type ConfiguredLocalOriginManagedProxyBypass,
 } from "./configured-local-origin-bypass.js";
+import { createPolicyDispatcherWithoutPinnedDns } from "./fetch-policy-dispatcher.js";
 import { captureGuardedFetchRequestAuthority } from "./fetch-request-authority.js";
 import { responseWithAbortSignal } from "./guarded-body-stream.js";
+import { withOutboundHttpFamily, type OutboundHttpFamily } from "./outbound-http-body-metrics.js";
 import { PinnedDispatcherPool, type PinnedDispatcherLease } from "./pinned-dispatcher-pool.js";
-import { shouldUseEnvHttpProxyForUrl } from "./proxy-env.js";
+import { resolveEnvHttpProxyUrl, shouldUseEnvHttpProxyForUrl } from "./proxy-env.js";
 import {
   dropBodyHeaders,
   restoreRedirectAuthorization,
@@ -42,11 +44,7 @@ import {
 } from "./ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "./undici-dispatcher-options.js";
 import { resolveUndiciAutoSelectFamilyConnectOptions } from "./undici-family-policy.js";
-import {
-  createHttp1Agent,
-  createHttp1EnvHttpProxyAgent,
-  createHttp1ProxyAgent,
-} from "./undici-runtime.js";
+import { createHttp1EnvHttpProxyAgent } from "./undici-runtime.js";
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -60,6 +58,8 @@ export type GuardedFetchMode = (typeof GUARDED_FETCH_MODE)[keyof typeof GUARDED_
 
 export type GuardedFetchOptions = {
   url: string;
+  /** Bounded transport attribution supplied by the caller's network owner. */
+  outboundHttpFamily?: OutboundHttpFamily;
   fetchImpl?: FetchLike;
   /** Final synchronous check after transport preparation and before each request or redirect. */
   beforeRequest?: () => void | undefined;
@@ -90,6 +90,8 @@ export type GuardedFetchOptions = {
   policy?: SsrFPolicy;
   lookupFn?: LookupFn;
   dispatcherPolicy?: PinnedDispatcherPolicy;
+  /** Internal source for ordinary env-proxy routing; does not change managed proxy policy. */
+  proxyEnv?: NodeJS.ProcessEnv;
   /** Resolve a synchronous per-hop override so redirects can change proxy or direct routing. */
   resolveDispatcherPolicy?: (url: URL) => PinnedDispatcherPolicy | undefined;
   retainAuthorizationRedirectHostnameAllowlist?: string[];
@@ -204,39 +206,6 @@ function assertExplicitProxySupportsPinnedDns(
       "Explicit proxy SSRF pinning requires HTTPS targets; plain HTTP targets are not supported",
     );
   }
-}
-
-function createPolicyDispatcherWithoutPinnedDns(
-  dispatcherPolicy?: PinnedDispatcherPolicy,
-  timeoutMs?: number,
-  streamTimeoutMs?: number,
-): Dispatcher | null {
-  if (!dispatcherPolicy && streamTimeoutMs === undefined) {
-    return null;
-  }
-  const streamTimeouts = { bodyTimeout: streamTimeoutMs, headersTimeout: streamTimeoutMs };
-
-  if (!dispatcherPolicy || dispatcherPolicy.mode === "direct") {
-    return createHttp1Agent({ ...streamTimeouts, connect: dispatcherPolicy?.connect }, timeoutMs);
-  }
-
-  if (dispatcherPolicy.mode === "env-proxy") {
-    return createHttp1EnvHttpProxyAgent(
-      {
-        ...streamTimeouts,
-        ...(dispatcherPolicy.connect ? { connect: { ...dispatcherPolicy.connect } } : {}),
-        ...(dispatcherPolicy.proxyTls ? { proxyTls: { ...dispatcherPolicy.proxyTls } } : {}),
-      },
-      timeoutMs,
-    );
-  }
-
-  const proxyUrl = dispatcherPolicy.proxyUrl.trim();
-  const requestTls = dispatcherPolicy.proxyTls;
-  return createHttp1ProxyAgent(
-    { ...streamTimeouts, uri: proxyUrl, ...(requestTls ? { requestTls: { ...requestTls } } : {}) },
-    timeoutMs,
-  );
 }
 
 async function assertExplicitProxyAllowed(
@@ -401,6 +370,12 @@ async function fetchWithSsrFGuardInternal(
   params: GuardedFetchInternalOptions,
 ): Promise<GuardedFetchResult> {
   const assertCurrent = captureGuardedFetchRequestAuthority();
+  const envProxyOptions = params.proxyEnv && {
+    // Empty options prevent the agent from falling back to the wrapper's process env.
+    httpProxy: resolveEnvHttpProxyUrl("http", params.proxyEnv) ?? "",
+    httpsProxy: resolveEnvHttpProxyUrl("https", params.proxyEnv) ?? "",
+    noProxy: params.proxyEnv.no_proxy ?? params.proxyEnv.NO_PROXY ?? "",
+  };
   const effect = captureEffectAuthority();
   if (
     params.allowCrossOriginUnsafeRedirectReplay === true &&
@@ -526,7 +501,7 @@ async function fetchWithSsrFGuardInternal(
         (mode === GUARDED_FETCH_MODE.TRUSTED_ENV_PROXY ||
           (params.useEnvProxyForEligibleUrls === true && !canUseManagedProxy)) &&
         !dispatcherPolicy &&
-        shouldUseEnvHttpProxyForUrl(parsedUrl.toString());
+        shouldUseEnvHttpProxyForUrl(parsedUrl.toString(), params.proxyEnv);
       const canUseMockedFetchWithoutDns =
         isUsingMockedFetch &&
         params.lookupFn === undefined &&
@@ -545,7 +520,10 @@ async function fetchWithSsrFGuardInternal(
       }
 
       if (canUseTrustedEnvProxy) {
-        dispatcher = createHttp1EnvHttpProxyAgent(streamTimeouts, timeoutMs);
+        dispatcher = createHttp1EnvHttpProxyAgent(
+          { ...streamTimeouts, ...envProxyOptions },
+          timeoutMs,
+        );
       } else if (canUseManagedProxy) {
         if (shouldCheckManagedProxyBypass) {
           const pinned = await resolvePinnedHostname();
@@ -596,6 +574,7 @@ async function fetchWithSsrFGuardInternal(
           dispatcherPolicy,
           timeoutMs,
           streamTimeoutMs,
+          envProxyOptions,
         );
       } else {
         const pinned = await resolvePinnedHostname();
@@ -637,6 +616,7 @@ async function fetchWithSsrFGuardInternal(
             policyForUrl,
             timeoutMs,
             streamTimeoutMs,
+            envProxyOptions,
           );
         }
       }
@@ -678,7 +658,8 @@ async function fetchWithSsrFGuardInternal(
         url: parsedUrl.toString(),
         method: currentInit?.method ?? "GET",
         signal: process.versions.bun ? (init.signal ?? undefined) : undefined,
-        requestHeaders: currentInit?.headers as Headers | Record<string, string> | undefined,
+        requestHeaders:
+          captureAdmission.capture && init.headers ? new Headers(init.headers) : undefined,
         requestBody: captureBody,
         transport: "http" as const,
         flowId: params.capture === false ? undefined : params.capture?.flowId,
@@ -702,9 +683,11 @@ async function fetchWithSsrFGuardInternal(
           }
           assertCurrent?.();
           initiated = true;
-          return shouldUseRuntimeFetch
-            ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
-            : captureAdmission.fetchImpl(parsedUrl.toString(), init);
+          return withOutboundHttpFamily(params.outboundHttpFamily, () =>
+            shouldUseRuntimeFetch
+              ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
+              : captureAdmission.fetchImpl(parsedUrl.toString(), init),
+          );
         });
       } catch (error) {
         if (initiated) {
@@ -732,6 +715,10 @@ async function fetchWithSsrFGuardInternal(
           hostnameAllowlist: params.retainAuthorizationRedirectHostnameAllowlist,
         });
         const crossOrigin = nextParsedUrl.origin !== parsedUrl.origin;
+        // The guard follows redirects manually, so enforce the caller's request mode before the next hop.
+        if (crossOrigin && currentInit?.mode === "same-origin") {
+          throw new Error("Cross-origin redirect refused for same-origin request");
+        }
         if (crossOrigin && hasTrustedHostPodmanGatewayLinkLocalExemption(policyForUrl)) {
           throw new SsrFBlockedError(
             "Blocked cross-origin redirect from configured Podman host gateway",

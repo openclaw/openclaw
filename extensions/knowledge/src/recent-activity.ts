@@ -103,7 +103,7 @@ function syncRecentProjection(db: DatabaseSync, scope: string) {
         }
       }
       const kysely = getNodeSqliteKysely<StorageTables>(db);
-      for (const row of db.prepare(`SELECT m.request, m.plan, m.receipt ${fresh}`).all(scope)) {
+      for (const row of db.prepare(`SELECT m.request, m.plan, m.receipt ${fresh}`).iterate(scope)) {
         const projected = projectRequest(
           scope,
           String(row.request),

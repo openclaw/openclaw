@@ -66,6 +66,22 @@ async function resolveRepositoryPathsFromRealPath(requested: string, requestedLa
   return { sourceRoot, ...(await resolveGitRepositoryPaths(sourceRoot)) };
 }
 
+async function readRepositoryIdentity(
+  sourceRoot: string,
+  { canonicalRoot, commonDir }: Awaited<ReturnType<typeof resolveGitRepositoryPaths>>,
+): Promise<ResolvedRepository> {
+  const origin = await runGit(canonicalRoot, ["config", "--get", "remote.origin.url"]);
+  if (origin.termination !== "exit" || (origin.code !== 0 && origin.code !== 1)) {
+    throw commandError("git config --get remote.origin.url", origin);
+  }
+  const originUrl = origin.code === 0 ? origin.stdout.trim() : "";
+  const fingerprint = createHash("sha256")
+    .update(`${commonDir}\n${originUrl}`)
+    .digest("hex")
+    .slice(0, 16);
+  return { repoRoot: canonicalRoot, sourceRoot, commonDir, originUrl, fingerprint };
+}
+
 export async function resolveRepositoryFromRealPath(
   requested: string,
   requestedLabel: string,
@@ -73,20 +89,11 @@ export async function resolveRepositoryFromRealPath(
   return withGitProcessOperation(
     "repository.identities",
     async () => {
-      const { sourceRoot, canonicalRoot, commonDir } = await resolveRepositoryPathsFromRealPath(
+      const { sourceRoot, ...paths } = await resolveRepositoryPathsFromRealPath(
         requested,
         requestedLabel,
       );
-      const origin = await runGit(canonicalRoot, ["config", "--get", "remote.origin.url"]);
-      if (origin.termination !== "exit" || (origin.code !== 0 && origin.code !== 1)) {
-        throw commandError("git config --get remote.origin.url", origin);
-      }
-      const originUrl = origin.code === 0 ? origin.stdout.trim() : "";
-      const fingerprint = createHash("sha256")
-        .update(`${commonDir}\n${originUrl}`)
-        .digest("hex")
-        .slice(0, 16);
-      return { repoRoot: canonicalRoot, sourceRoot, commonDir, originUrl, fingerprint };
+      return readRepositoryIdentity(sourceRoot, paths);
     },
     "default",
   );
@@ -106,6 +113,23 @@ async function withRepositoryRealPath<T>(
 
 export function resolveRepository(repoRoot: string): Promise<ResolvedRepository> {
   return withRepositoryRealPath(repoRoot, resolveRepositoryFromRealPath);
+}
+
+/** A linked checkout can record a bare primary repository as its canonical root. */
+export function resolveRegisteredRepository(repoRoot: string): Promise<ResolvedRepository> {
+  return withGitProcessOperation(
+    "repository.identities",
+    () =>
+      withRepositoryRealPath(repoRoot, async (requested, label) => {
+        const paths = await resolveGitRepositoryPaths(requested);
+        const sourceRoot =
+          paths.commonDir === requested && paths.canonicalRoot === requested
+            ? requested
+            : (await resolveCheckoutRootFromRealPath(requested, label)).root;
+        return readRepositoryIdentity(sourceRoot, paths);
+      }),
+    "default",
+  );
 }
 
 export function resolveRepositoryPaths(repoRoot: string) {

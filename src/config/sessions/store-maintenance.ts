@@ -209,7 +209,7 @@ export function shouldRunModelRunPrune(params: {
   // Model-run cleanup is pressure-gated, and must align with whichever cap step runs alongside it.
   // Forced maintenance caps immediately down to `maxEntries`, so prune stale probes first whenever
   // that cap would actually evict; otherwise stale probes would survive while real sessions get
-  // capped (the inverse of #88632). Batched runtime writes instead use the high-water trigger.
+  // capped. Batched runtime writes instead use the high-water trigger.
   if (params.force) {
     return params.entryCount > params.maintenance.maxEntries;
   }

@@ -14,6 +14,7 @@ import {
 } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
+import { canonicalTelegramGeneralTopicAddress } from "./telegram-general-topic-identity.js";
 import type { SessionEntry } from "./types.js";
 
 export type ConversationKind = ChatType;
@@ -93,14 +94,14 @@ export function buildConversationIdentity(params: {
   if (!channel || !rawPeerId) {
     return null;
   }
-  const peerId = normalizeConversationPeerId(channel, rawPeerId);
-  if (!peerId) {
+  const routedPeerId = normalizeConversationPeerId(channel, rawPeerId);
+  if (!routedPeerId) {
     return null;
   }
   // A normalized peer id identifies a conversation but is not necessarily a
   // routable transport address. Exact-address tools require authoritative egress facts.
-  const deliveryTarget = normalizeText(params.deliveryTarget);
-  if (!deliveryTarget) {
+  const routedTarget = normalizeText(params.deliveryTarget);
+  if (!routedTarget) {
     return null;
   }
   const accountId = normalizeOptionalAccountId(params.accountId) ?? "default";
@@ -116,6 +117,16 @@ export function buildConversationIdentity(params: {
         })
     : undefined;
   const threadId = normalizeThreadId(params.threadId);
+  const general = canonicalTelegramGeneralTopicAddress({
+    channel,
+    kind: params.kind,
+    peerId: routedPeerId,
+    deliveryTarget: routedTarget,
+    threadId,
+    parentConversationRef,
+  });
+  const peerId = general?.peerId ?? routedPeerId;
+  const deliveryTarget = general?.deliveryTarget ?? routedTarget;
   const nativeChannelId = normalizeText(params.nativeChannelId);
   const nativeDirectUserId = normalizeText(params.nativeDirectUserId);
   const label = normalizeText(params.label);

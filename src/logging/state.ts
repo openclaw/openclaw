@@ -40,3 +40,8 @@ const globalStore = globalThis as Record<PropertyKey, unknown>;
 export const loggingState =
   (globalStore[LOGGING_STATE_KEY] as LoggingState | undefined) ?? createLoggingState();
 globalStore[LOGGING_STATE_KEY] = loggingState;
+
+// RPC workers and JSON commands reserve stdout for results, even before console capture starts.
+export function routeLogsToStderr(): void {
+  loggingState.forceConsoleToStderr = true;
+}

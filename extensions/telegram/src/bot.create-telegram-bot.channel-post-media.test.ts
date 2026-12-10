@@ -1,4 +1,5 @@
 import type { File as TelegramFile } from "grammy/types";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as keyedAsyncQueue from "openclaw/plugin-sdk/keyed-async-queue";
 import type { SavedRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
@@ -45,6 +46,7 @@ const { MediaFetchError } = await import("openclaw/plugin-sdk/media-runtime");
 
 function createTelegramBot(opts: Partial<import("./bot.types.js").TelegramBotOptions> = {}) {
   return createTelegramBotBase({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     botInfo: telegramBotInfoForTest,
     telegramTransport: {
@@ -377,7 +379,10 @@ describe("createTelegramBot channel_post media", () => {
         mediaFile(fileId, "photos/ingested-album.jpg"),
       );
       try {
-        await createTelegramBot({ testTimings: TELEGRAM_TEST_TIMINGS });
+        await createTelegramBot({
+          buildContext: buildChannelInboundEventContext,
+          testTimings: TELEGRAM_TEST_TIMINGS,
+        });
         // Admit both messages inside one window, including their awaited state writes.
         for (const [index, messageId] of messageIds.entries()) {
           const commandCaption = unauthorizedCommand && index === 1;
@@ -490,6 +495,7 @@ describe("createTelegramBot channel_post media", () => {
 
     await withHeldAlbum(async (flush) => {
       await createTelegramBot({
+        buildContext: buildChannelInboundEventContext,
         testTimings: TELEGRAM_TEST_TIMINGS,
         fetchAbortSignal: shutdown.signal,
       });
@@ -541,6 +547,7 @@ describe("createTelegramBot channel_post media", () => {
     const runtimeError = vi.fn();
     await withHeldAlbum(async (flush) => {
       await createTelegramBot({
+        buildContext: buildChannelInboundEventContext,
         testTimings: TELEGRAM_TEST_TIMINGS,
         runtime: { error: runtimeError } as unknown as RuntimeEnv,
       });

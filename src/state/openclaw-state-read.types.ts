@@ -42,10 +42,15 @@ import type {
   RepositoryGitHubPublicationReceiptTarget,
 } from "./github-publication-read.types.js";
 import type { OpenClawAgentDatabaseRegistryReadResult } from "./openclaw-agent-db-contract.js";
+import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db-contract.js";
 import type {
   RegisteredStateReadCommand,
   RegisteredStateReadResult,
 } from "./openclaw-state-read-operation-registry.js";
+import type {
+  prepareOpenClawStateReadSnapshotSource,
+  StateReadSnapshotSource,
+} from "./openclaw-state-read-snapshot-source.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 import type { OpenClawStateWorkerErrorPayload } from "./openclaw-state-worker-error.js";
 import type { RepositoryWorkspaceOwner } from "./session-repository-workspaces.types.js";
@@ -55,6 +60,27 @@ import type {
   UserChannelIdentitySelector,
   CachedGitHubIdentityBinding,
 } from "./user-profiles.types.js";
+
+export type OpenClawStateReadSnapshotScope = RetainedReadScope & {
+  readSource(): StateReadSnapshotSource | undefined;
+  prepareSource?: () => Promise<void>;
+  forkSource: Awaited<ReturnType<typeof prepareOpenClawStateReadSnapshotSource>>["forkSource"];
+  recoverRollbackJournal: () => void;
+  env: NodeJS.ProcessEnv;
+  callerSignal?: AbortSignal;
+};
+
+export type StateReadScopeOptions = OpenClawStateDatabaseOptions & {
+  admissionTimeoutMs?: number;
+  /** Only startup may inspect a hot journal privately before guarded canonical recovery. */
+  allowStartupRollbackRecovery?: true;
+  /** Selected reports acquire shared bytes only when a reader actually needs them. */
+  lazy?: boolean;
+  /** Read-only reports can use the canonical source when it has a verified live SQLite owner. */
+  preferLiveOwner?: true;
+  /** Command owners may cancel preparation before the callback acquires its read scope. */
+  signal?: AbortSignal;
+};
 
 export type OpenClawStateReadLocation = {
   context: OpenClawStateWorkerContext;
@@ -81,6 +107,15 @@ export type OpenClawStateReadCommand =
   | { type: "capture.readOnlyEvents"; sessionId: string; limit?: number }
   | { type: "capture.readOnlyBlob"; blobId: string }
   | { type: "deliveryQueue.outbound"; id?: string; mode: "pending" | "unfinished" }
+  | {
+      type: "deliveryQueue.pendingSessionIds";
+      sessionGeneration: { agentId: string; sessionKey: string };
+    }
+  | {
+      type: "deliveryQueue.pendingSessionEntries";
+      sessionGeneration: { agentId: string; sessionKey: string };
+      ids: readonly string[];
+    }
   | { type: "config.snapshot.read" }
   | { type: "templates.inventory" }
   | { type: "gatewayOwnerLease.read"; schemaMaintenance: boolean }
@@ -191,8 +226,6 @@ export type OpenClawStateReadCommand =
   | UpdateRunAdmissionReadCommand
   | { type: "updateRuns.status" }
   | { type: "updateRuns.historyStatus" }
-  | { type: "updateRuns.pluginCohortRecoveries" }
-  | { type: "updateRuns.pluginSnapshotCollection" }
   | { type: "worktrees.cleanupState" }
   | { type: "workerPlacements.changeSnapshot"; profileIds?: string[] }
   | { type: "nodeHost.config" }
@@ -210,6 +243,7 @@ export type OpenClawStateReadCommand =
       type: "sessionRows.sharedFacts";
       entries: readonly {
         acp?: AcpSessionReadInput;
+        worktreeId?: string;
         repositoryWorkspace?: RepositoryWorkspaceOwner & { workspaceId: string };
       }[];
     }
@@ -238,6 +272,7 @@ export type OpenClawStateReadRequest = {
 type ReadResult<Reply> = Reply extends { ok: true } ? Omit<Reply, "ok" | "sourceAdmitted"> : Reply;
 
 export type OpenClawStateReadResult =
+  | ReturnType<typeof import("../infra/update-run-status-snapshot.js").readUpdateRunStatusSnapshot>
   | ReadResult<
       ReturnType<
         Awaited<

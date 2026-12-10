@@ -79,6 +79,8 @@ export async function sendMessageTelegram(
         directMessagesTopicId: opts.directMessagesTopicId,
         replyToMessageId: opts.replyToMessageId,
         replyQuoteText: opts.quoteText,
+        replyQuotePosition: opts.quotePosition,
+        replyQuoteEntities: opts.quoteEntities,
         useReplyIdAsQuoteSource: true,
       },
     });

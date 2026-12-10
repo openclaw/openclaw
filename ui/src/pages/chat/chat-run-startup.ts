@@ -19,7 +19,12 @@ export type ChatRunStartupState =
       waitReason?: "response" | "slot";
       seq?: number;
     }
-  | { state: "status"; runId: string; phase: "answer" | "finishing"; seq?: number }
+  | {
+      state: "status";
+      runId: string;
+      phase: "answer" | "finishing";
+      seq?: number;
+    }
   | {
       state: "status";
       runId: string;
@@ -45,45 +50,39 @@ export function reconcileChatRunStartup(
   }
   const current = host.chatRunStartup;
   if (current?.runId === next.runId) {
+    const nextIsStatus = next.state === "status";
+    const currentIsStatus = current.state === "status";
     const isModelWaitTransition =
-      next.state === "status" &&
+      nextIsStatus &&
       (next.phase === "waiting_for_model" ||
         (next.phase === "starting_model" &&
-          current.state === "status" &&
+          currentIsStatus &&
           current.phase === "waiting_for_model"));
-    // Finishing settles one attempt, not the run. Only newer agent activity can resume it.
+    // Keep unsequenced startup updates from reopening settled output.
     if (
-      current.state === "status" &&
-      current.phase === "finishing" &&
-      (next.seq === undefined || (current.seq !== undefined && next.seq <= current.seq))
-    ) {
-      return;
-    }
-    if (
-      current.state === "status" &&
-      current.phase === "answer" &&
+      currentIsStatus &&
       next.seq === undefined &&
-      !(next.state === "status" && next.phase === "finishing")
+      (current.phase === "finishing" ||
+        (current.phase === "answer" && (!nextIsStatus || next.phase !== "finishing")))
     ) {
       return;
     }
     if (
-      (next.state === "status" &&
+      (nextIsStatus &&
         next.phase !== "finishing" &&
         next.phase !== "answer" &&
         !isModelWaitTransition &&
         !isChatRunRecoveryStatus(next) &&
-        (current.state === "activity" ||
-          (current.state === "status" && current.phase === "answer"))) ||
-      (current.state === "status" &&
+        (!currentIsStatus || current.phase === "answer")) ||
+      (currentIsStatus &&
         current.phase === "starting_model" &&
-        next.state === "status" &&
+        nextIsStatus &&
         isChatRunStartupPhase(next.phase) &&
         next.phase !== "starting_model" &&
         next.phase !== "waiting_for_model") ||
       (current.seq !== undefined &&
         (next.seq === undefined
-          ? next.state === "status" && next.phase !== "answer" && next.phase !== "finishing"
+          ? nextIsStatus && next.phase !== "answer" && next.phase !== "finishing"
           : next.seq <= current.seq))
     ) {
       return;
@@ -129,6 +128,9 @@ export function chatStartupStatusLabel(
   ) {
     if (startStatus.phase === "saving") {
       return t("chat.startupStatus.savingSnapshot");
+    }
+    if (startStatus.startupPhase) {
+      return t(`chat.startupStatus.${startStatus.startupPhase}`);
     }
     if (startStatus.mode === "snapshot") {
       return t("chat.startupStatus.startingFromSnapshot");

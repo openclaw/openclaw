@@ -516,6 +516,8 @@ describe("X account monitor", () => {
       RawBody: "@roboclawbot please help",
       To: "x:501",
     });
+    // resolve_exec_env receives ChannelContext; even a protected post must not become hook data.
+    expect(turn.ctxPayload.ChannelContext).toEqual({ chat: { botUsername: "roboclawbot" } });
     expect(turn.ctxPayload.BodyForAgent).toContain("Original thread");
     expect(turn.ctxPayload.BodyForAgent).toContain("[triggering mention]");
     expect(test.resolveStable).toHaveBeenCalledWith(

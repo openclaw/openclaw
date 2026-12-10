@@ -265,6 +265,9 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
         listSessionEntriesAsync: vi
           .fn<PluginRuntime["agent"]["session"]["listSessionEntriesAsync"]>()
           .mockResolvedValue([]),
+        listSessionEntriesByKeyAsync: vi
+          .fn<PluginRuntime["agent"]["session"]["listSessionEntriesByKeyAsync"]>()
+          .mockResolvedValue([]),
         withSessionEntriesAsync: vi.fn(async (_params, consume) =>
           consume([]),
         ) as PluginRuntime["agent"]["session"]["withSessionEntriesAsync"],

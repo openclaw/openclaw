@@ -10,6 +10,7 @@ import {
   forkSessionEntryFromParentTargetWithPatch,
   prepareSessionForkTranscript,
 } from "../../config/sessions/session-accessor.sqlite-parent-session.js";
+import type { SessionEntryWithForkRequesterInput } from "../../config/sessions/session-entry-lineage.js";
 import type { ParentForkEntryPatch } from "../../config/sessions/session-parent-fork.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -29,11 +30,11 @@ type ParentForkDecisionParams = {
 };
 
 type ForkSessionFromParentParams = ParentForkDecisionParams & {
-  maxTokens?: number;
   parentSessionKey: string;
   agentId: string;
   commitGuard?: () => void;
   sessionKey: string;
+  targetSessionId?: string;
   forkFrom?: "last-completed";
 
   /** Cross-agent forks land the child transcript in the target agent's store. */
@@ -42,7 +43,9 @@ type ForkSessionFromParentParams = ParentForkDecisionParams & {
 
 type ForkSessionEntryFromParentParams = Omit<ForkSessionFromParentParams, "parentEntry"> &
   Pick<ForkSessionEntryFromParentTargetParams, "fallbackEntry"> & {
-    entryPatch?: ParentForkEntryPatch;
+    entryPatch?: ParentForkEntryPatch & {
+      forked?: Pick<SessionEntryWithForkRequesterInput, "forkRequesterUserEntryId">;
+    };
     parentStoreKeys?: readonly string[];
     sessionStoreKeys?: readonly string[];
   };
@@ -76,6 +79,7 @@ function resolveParentForkParams(params: ForkSessionFromParentParams) {
     parentEntry: params.parentEntry,
     parentSessionKey: params.parentSessionKey,
     sessionKey: params.sessionKey,
+    targetSessionId: params.targetSessionId,
     storePath: resolveParentForkStorePath(params),
     ...(params.forkFrom ? { forkFrom: params.forkFrom } : {}),
     ...(params.targetStorePath ? { targetStorePath: params.targetStorePath } : {}),
@@ -89,11 +93,17 @@ export async function forkSessionFromParent(
   return fork.status === "created" ? fork.transcript : null;
 }
 
-export async function prepareSessionForkFromParent(params: ForkSessionFromParentParams) {
+export type SessionForkAdmission =
+  | { enforceTokenLimit: false }
+  | { enforceTokenLimit: true; maxTokens?: number };
+
+export async function prepareSessionForkFromParent(
+  params: ForkSessionFromParentParams & SessionForkAdmission,
+) {
   return await prepareSessionForkTranscript({
     ...resolveParentForkParams(params),
-    enforceTokenLimit: true,
-    ...(params.maxTokens ? { maxTokens: params.maxTokens } : {}),
+    enforceTokenLimit: params.enforceTokenLimit,
+    ...(params.enforceTokenLimit ? { maxTokens: params.maxTokens } : {}),
   });
 }
 

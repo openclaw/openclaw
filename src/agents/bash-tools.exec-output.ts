@@ -2,6 +2,7 @@
  * Keeps no-output placeholders and warning placement consistent across exec
  * progress, polling, and completion surfaces.
  */
+import { isTimeoutReason } from "../process/supervisor/cancellation-policy.js";
 import type { RunExit, TerminationReason } from "../process/supervisor/types.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
@@ -136,6 +137,7 @@ export type ExecDroppedOutputFacts = {
   totalOutputChars: number;
   output: { length: number };
   outputFile?: PrivateTempFileStream;
+  logPath?: string;
 };
 
 /** Leads model-visible output when the in-memory window lost earlier output. */
@@ -143,9 +145,10 @@ export function renderExecDroppedOutputNote(session: ExecDroppedOutputFacts): st
   if (session.totalOutputChars <= session.output.length) {
     return "";
   }
-  return session.outputFile
-    ? `[earlier output omitted here; ${renderExecOutputFile(session.outputFile)}]\n\n`
-    : EXEC_RETENTION_CAP_NOTE;
+  const file = session.outputFile
+    ? renderExecOutputFile(session.outputFile)
+    : session.logPath && formatFullOutputFooter(session.logPath);
+  return file ? `[earlier output omitted here; ${file}]\n\n` : EXEC_RETENTION_CAP_NOTE;
 }
 
 /** Render command output with a stable placeholder for empty output. */
@@ -276,6 +279,20 @@ export function buildExecExitOutcome(params: {
     oomScoreWrapperSelected: params.exit.oomScoreWrapperSelected,
     message: reason,
     reason: joinExecFailureOutput(params.aggregated, reason),
+  };
+}
+
+/** A run the supervisor stopped whose exit was never observed, e.g. its cleanup expired. */
+export function buildStoppedRunExit(reason: TerminationReason, durationMs: number): RunExit {
+  return {
+    reason,
+    exitCode: null,
+    exitSignal: null,
+    durationMs,
+    stdout: "",
+    stderr: "",
+    timedOut: isTimeoutReason(reason),
+    noOutputTimedOut: reason === "no-output-timeout",
   };
 }
 

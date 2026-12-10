@@ -1,4 +1,3 @@
-import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import {
   type AgentMessage,
   type assembleHarnessContextEngine,
@@ -8,6 +7,7 @@ import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import {
   CodexContextAttachmentError,
   formatCodexContextSenderSuffix,
+  measureCodexContextImageChars,
   neutralizeCodexExplicitMentionSigils,
   projectContextEngineAssemblyForCodex,
   renderMessageBody,
@@ -115,7 +115,9 @@ export async function buildCodexSelectedHistoryItems(params: {
     const body = renderMessageBody(message, {
       maxTextPartChars: Infinity,
       toolPayloadMode: "preserve",
-      mediaPrepared: message.role === "user" && params.prepareFileContext !== undefined,
+      mediaPrepared:
+        (message.role === "user" || message.role === "assistant") &&
+        params.prepareFileContext !== undefined,
     });
     const separator = hasMessage ? "\n\n" : "";
     const remaining = maxChars - used - separator.length - label.length - body.length;
@@ -123,7 +125,7 @@ export async function buildCodexSelectedHistoryItems(params: {
       throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
     }
     const files =
-      message.role === "user"
+      message.role === "user" || message.role === "assistant"
         ? await params.prepareFileContext?.(message, Math.max(0, remaining - (body ? 2 : 0)) + 1)
         : undefined;
     const text = [body, files?.text].filter(Boolean).join("\n\n");
@@ -131,7 +133,7 @@ export async function buildCodexSelectedHistoryItems(params: {
       continue;
     }
     const quoted = neutralizeCodexExplicitMentionSigils(separator + label + text);
-    used += quoted.length + (files?.images.length ?? 0) * IMAGE_BLOCK_TOKENS * 4;
+    used += quoted.length + measureCodexContextImageChars(files?.images ?? []);
     if (used > maxChars) {
       throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
     }

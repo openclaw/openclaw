@@ -28,7 +28,10 @@ import type { BackupTask, Capture, Restore } from "./database-backup.operations.
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
 export { captureDatabaseArtifact, assertDatabaseArtifact } from "./database-backup-core.worker.js";
-export { verifyMatchedPostgresBackup } from "./database-backup.operations.js";
+export {
+  inspectPostgresUpgrade,
+  verifyMatchedPostgresBackup,
+} from "./database-backup.operations.js";
 export { readBackupEngine, readBackupEngineImage };
 export type { BackupEngine };
 
@@ -50,7 +53,7 @@ export async function runOfflineDatabaseBackup<T>(
         /** Replaces only the captured `database.postgres.connection` with this env var for this run. */
         postgresConnectionEnv?: string;
       },
-  /** Archive capture reads a running owner's stores through per-store snapshots. */
+  /** User backup capture reads a running owner's stores through per-store snapshots. */
   options?: { online?: true },
 ): Promise<T> {
   const existing = offlineBackup.getStore();
@@ -222,6 +225,12 @@ export async function captureGitPostgresBackup(params: {
   if ((params.physicalEngine ?? readBackupEngine(params.snapshotPath).engine) !== "postgres") {
     return undefined;
   }
+  const { captureRuntimeConfigAsyncReader } = await import("../config/config.js");
+  const capturedConfig = await captureRuntimeConfigAsyncReader({
+    observe: false,
+    skipPluginValidation: true,
+  })();
+  const selection = await resolveDatabaseEngineSelection(capturedConfig);
   await fs.mkdir(params.outputPath, { mode: 0o700 });
   const exported = await runOfflineDatabaseBackup(
     params.snapshotPath,
@@ -234,6 +243,8 @@ export async function captureGitPostgresBackup(params: {
         assertCurrent,
         ...(params.excludeSecrets ? { gitIdentity: params.identity } : {}),
       }),
+    { config: capturedConfig, selection },
+    { online: true },
   );
   const { gitBackupRedaction } = await import("./git-backup-sanitizer.js");
   const redaction = gitBackupRedaction(
@@ -312,6 +323,37 @@ export function fingerprintPostgresBackup(
 ) {
   return runBackupTask<string>(
     { operation: "fingerprint", params: { sourcePath, config, pluginOwners } },
+    () => {},
+  );
+}
+
+/** Call for the complete store inventory before allocating any protected copy. */
+export function preflightPostgresUpgrade(sourcePaths: string[], config: OpenClawConfig) {
+  return runBackupTask<void>(
+    { operation: "preflight-upgrade", params: { sourcePaths, config } },
+    () => {},
+  );
+}
+
+export function clonePostgresUpgrade(
+  sourcePath: string,
+  anchorPath: string,
+  config: OpenClawConfig,
+) {
+  return runBackupTask<{ namespace: string }>(
+    { operation: "clone-upgrade", params: { sourcePath, anchorPath, config } },
+    () => {},
+  );
+}
+
+/** Keep the preserved anchor when this operation refuses or server cleanup fails. */
+export function retirePostgresUpgrade(
+  anchorPath: string,
+  config: OpenClawConfig,
+  activeAnchors: string[],
+) {
+  return runBackupTask<void>(
+    { operation: "retire-upgrade", params: { anchorPath, config, activeAnchors } },
     () => {},
   );
 }

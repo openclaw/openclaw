@@ -7,6 +7,7 @@ import {
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
 import { createCodexNativeHookRelay } from "./native-hook-relay.js";
+import { buildCodexNativeToolNames } from "./native-model-input-tools.js";
 import {
   createClient,
   createRuntime,
@@ -417,6 +418,7 @@ describe("CodexNativeSubagentMonitor", () => {
       signal: new AbortController().signal,
       hostCapabilities: host.hostCapabilities,
       onPreToolUseFailure: () => {},
+      nativeToolNames: buildCodexNativeToolNames(),
     });
     if (!relay) {
       throw new Error("native hook relay missing");
@@ -443,6 +445,7 @@ describe("CodexNativeSubagentMonitor", () => {
       turnId: "parent-turn",
       result: "first result",
     });
+    await client.finishTurn("initial-turn", agentMessage("initial-final", "first result"));
     await client.startTurn("followup-turn");
     onDirectChildAccepted.mockClear();
     await client.item(collabItem("sendInput", ["child-thread"], { id: "followup" }));
@@ -473,7 +476,7 @@ describe("CodexNativeSubagentMonitor", () => {
       "followup-turn",
       agentMessage("followup-final", "second result", "final_answer"),
     );
-    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ childSessionId: "child-thread", result: "second result" }),
     );
     await monitor.dispose();

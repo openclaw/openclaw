@@ -20,7 +20,7 @@ const CHAT_CERTS_URL =
 // cold-start and every 10-minute cache refresh.
 const GOOGLECHAT_CERT_FETCH_TIMEOUT_MS = 30_000;
 
-// Size-capped to prevent unbounded growth in long-running deployments (#4948)
+// Size-capped to prevent unbounded growth in long-running deployments
 const MAX_AUTH_CACHE_SIZE = 32;
 type GoogleAuthRuntime = Awaited<ReturnType<typeof loadGoogleAuthRuntime>>;
 type GoogleAuthInstance = InstanceType<GoogleAuthRuntime["GoogleAuth"]>;

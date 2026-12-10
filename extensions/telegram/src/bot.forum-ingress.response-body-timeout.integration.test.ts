@@ -2,6 +2,7 @@
 import { createServer, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { Bot } from "grammy";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -102,7 +103,11 @@ describe("Telegram supergroup ingress with a stalled Bot API response body", () 
       bot,
       cfg: { messages: { inbound: { debounceMs: 0 } } },
       mediaMaxBytes: 1,
-      opts: { token: "123456:integration-token", botInfo },
+      opts: {
+        token: "123456:integration-token",
+        botInfo,
+        buildContext: buildChannelInboundEventContext,
+      },
       runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
       telegramCfg: {},
       logger: getChildLogger({ module: "telegram/forum-ingress-test" }),

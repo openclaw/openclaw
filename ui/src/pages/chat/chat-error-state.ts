@@ -1,3 +1,5 @@
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+
 export type ChatErrorState = ReturnType<typeof createChatErrorState>;
 
 export function createChatErrorState() {
@@ -37,7 +39,13 @@ export function createChatErrorState() {
       publish();
     },
     setRecoverableChatError(message: string, detail?: unknown): () => void {
-      const error = { message, detail };
+      const error = {
+        message,
+        detail:
+          detail instanceof GatewayRequestError && detail.gatewayCode === "FORBIDDEN"
+            ? undefined
+            : detail,
+      };
       lastError = chatError = error;
       publish();
       return () => {

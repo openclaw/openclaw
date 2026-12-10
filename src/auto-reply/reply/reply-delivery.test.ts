@@ -50,7 +50,7 @@ function buildFinalPayloads(
   });
 }
 
-function deliveryFixture(overrides: Partial<HandlerOptions> = {}) {
+function deliveryFixture(overrides: Partial<HandlerOptions>) {
   const sent: ReplyPayload[] = [];
   const directBlockDeliveries: DirectBlockDelivery[] = [];
   const handler = createHandler({
@@ -64,7 +64,7 @@ function deliveryFixture(overrides: Partial<HandlerOptions> = {}) {
     payloads: ReplyPayload[],
     options: Partial<Parameters<typeof buildFinalPayloads>[0]> = {},
   ) => buildFinalPayloads({ payloads, directBlockDeliveries, ...options });
-  return { sent, directBlockDeliveries, handler, final };
+  return { sent, handler, final };
 }
 
 function pipelineFixture(

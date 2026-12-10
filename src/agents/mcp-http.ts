@@ -2,9 +2,8 @@
  * HTTP MCP launch config normalization.
  *
  * MCP server setup uses this to validate SSE/streamable HTTP server records,
- * sanitize headers, and redact sensitive URLs in diagnostics.
+ * sanitize headers, and report invalid endpoints without quoting them.
  */
-import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { toMcpStringRecord } from "./mcp-config-shared.js";
 
@@ -38,16 +37,13 @@ export function resolveHttpMcpServerLaunchConfig(
   }
   const url = raw.url.trim();
   const parsed = URL.parse(url);
-  if (!parsed) {
-    return {
-      ok: false,
-      reason: `its url is not a valid URL: ${redactSensitiveUrlLikeString(url)}`,
-    };
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+    return { ok: false, reason: "its url must be a valid HTTP or HTTPS URL" };
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+  if (parsed.username || parsed.password) {
     return {
       ok: false,
-      reason: `only http and https URLs are supported, got ${parsed.protocol}`,
+      reason: "its url contains a username or password; use an authorization header instead",
     };
   }
 

@@ -38,6 +38,7 @@ import {
   publishPreparedModelRuntimeOwnerBatch,
   publishModelRuntimeSnapshot,
   resolveConfiguredOwner,
+  resolvePublishedOwner,
   isPreparedModelRuntimeGatewayLifecycleActive,
   setPreparedModelRuntimeGatewayLifecycleActive,
   readPublishedModelRuntimeSnapshot,
@@ -257,9 +258,20 @@ export function getPreparedInboundPluginRegistry(input: PreparedModelRuntimeInpu
     : undefined;
 }
 
-/** Reads the owner-held publication barrier without starting catalog acquisition. */
-export function getPendingPreparedModelRuntimeReplacement(): Promise<void> | undefined {
-  return getBlockingReplacement()?.promise;
+/** Reads replacement or selected-owner publication without starting catalog acquisition. */
+export function getPendingPreparedModelRuntimeReplacement(
+  rawInput?: PreparedModelRuntimeInput,
+): Promise<void> | undefined {
+  const replacement = getBlockingReplacement(rawInput)?.promise;
+  if (replacement || !rawInput) {
+    return replacement;
+  }
+  return resolvePublishedOwner(owners, normalizePreparedModelRuntimeInput(rawInput), {
+    allowConfiguredWorkspaceFallback:
+      rawInput.workspaceDir === undefined ||
+      rawInput.agentId === undefined ||
+      rawInput.runtimePluginSelections === undefined,
+  })?.pending?.then(() => undefined);
 }
 
 /** Fence new execution while plugin work drains, without withdrawing the active catalog. */
@@ -365,6 +377,8 @@ const preparedModelRuntimeLeaseContext = {
   getBuildTimeoutMs: () => modelRuntimeBuildTimeoutMs,
   getGatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive,
   getPendingReplacement: getAdmissionReplacement,
+  ensureReady: (params: { agentId: string; abortSignal?: AbortSignal }) =>
+    ensureGatewayPreparedModelRuntimeReady(params),
 };
 const publishedModelRuntime = createPublishedModelRuntimeAccess(
   preparedModelRuntimeLeaseContext,

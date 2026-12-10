@@ -43,7 +43,7 @@ describe("dispatchInteraction", () => {
   it("reports a visible failure when a deferred command handler throws", async () => {
     // Regression: a throwing handler used to leave the deferred interaction
     // pending forever, so Discord showed a spinner that never resolved and the
-    // only trace was a Gateway log line. See openclaw#77716.
+    // only trace was a Gateway log line.
     const run = vi.fn(async () => {
       throw new Error("prepared model catalog owner config was replaced during the read");
     });

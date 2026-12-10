@@ -1469,4 +1469,3 @@ describe("runCliAgent spawn path", () => {
     expect(input.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("100000");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

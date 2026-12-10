@@ -44,6 +44,22 @@ export function resolveUpdateParentGatewayActivation(env: NodeJS.ProcessEnv): bo
   return policy === undefined ? undefined : isTruthyEnvValue(policy);
 }
 
+export async function hasOperatorDisabledGateway(env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (process.platform === "win32") {
+    const [{ resolveTaskName }, { probeScheduledTaskState }] = await Promise.all([
+      import("../daemon/schtasks-layout.js"),
+      import("../daemon/schtasks-state-probe.js"),
+    ]);
+    const task = probeScheduledTaskState(resolveTaskName(env));
+    return task.status === "found" && task.enabled === false;
+  }
+  if (process.platform !== "darwin") {
+    return false;
+  }
+  const { isLaunchAgentOperatorDisabled } = await import("../daemon/launchd-operator-disable.js");
+  return isLaunchAgentOperatorDisabled(env);
+}
+
 export async function shouldManageGatewayService(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
@@ -75,12 +91,15 @@ export async function shouldManageGatewayService(
 export function resolveServiceRepairPolicy(
   env: NodeJS.ProcessEnv = process.env,
 ): ServiceRepairPolicy {
-  // Published updater parents already set this marker. Finalization owns the
-  // backed-up installer rewrite; Doctor must not publish an earlier definition.
-  if (env[SERVICE_REPAIR_POLICY_ENV]?.trim().toLowerCase() === "external") {
+  // Published updaters also inject "external" to reserve Gateway refresh.
+  // Their update marker distinguishes that deferral from external supervision.
+  if (isGatewayExternallySupervised(env)) {
     return "external";
   }
-  return isTruthyEnvValue(env[UPDATE_IN_PROGRESS_ENV]) ? "update" : "auto";
+  if (isTruthyEnvValue(env[UPDATE_IN_PROGRESS_ENV])) {
+    return "update";
+  }
+  return env[SERVICE_REPAIR_POLICY_ENV]?.trim().toLowerCase() === "external" ? "external" : "auto";
 }
 
 export function isServiceRepairExternallyManaged(
@@ -88,7 +107,8 @@ export function isServiceRepairExternallyManaged(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return (
-    (policy ?? resolveServiceRepairPolicy(env)) === "external" || isGatewayExternallySupervised(env)
+    (policy ?? env[SERVICE_REPAIR_POLICY_ENV]?.trim().toLowerCase()) === "external" ||
+    isGatewayExternallySupervised(env)
   );
 }
 

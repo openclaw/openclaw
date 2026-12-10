@@ -14,10 +14,12 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 
 /** Keep discovery bound to current sharing facts while consuming selected display metadata. */
 export async function withSessionDiscoveryAccess(
-  params: Pick<
-    GatewayRequestHandlerOptions,
-    "client" | "context" | "respond" | "signal" | "hasCurrentClientAuthority"
-  > & { sessionKey?: string; agentId: string; changedError: ErrorShape },
+  params: Pick<GatewayRequestHandlerOptions, "client" | "context" | "respond" | "signal"> & {
+    sessionKey?: string;
+    agentId: string;
+    changedError: ErrorShape;
+    beforeCreation?: "agent-catalog";
+  },
   discover: (entry?: SessionEntry) => Promise<unknown>,
 ): Promise<void> {
   if (!params.sessionKey) {
@@ -29,14 +31,19 @@ export async function withSessionDiscoveryAccess(
     using access = await prepareSessionSharingAccess(
       { ...params, sessionKey: params.sessionKey },
       () => {
-        throw new Error("Session discovery authority changed.");
+        throw new Error("Session discovery ended. Start a new request to retry.");
       },
     );
     if (!access) {
       return;
     }
     const { query, projection } = access;
-    const sourcePath = access.readCurrent().sourcePath;
+    const initial = access.readCurrent();
+    if (!initial.target && params.beforeCreation === "agent-catalog") {
+      respond(true, await discover(), undefined);
+      return;
+    }
+    const sourcePath = initial.sourcePath;
     const readCurrent = (selected?: SessionSharingTarget) => {
       const { target, sharing } = access.readCurrent();
       if (selected && !isSameSessionSharingTarget(target, selected)) {

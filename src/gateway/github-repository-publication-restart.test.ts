@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -242,6 +243,60 @@ it.each(["error", "api"] as const)(
     expect(f.runtime.effects).toEqual(["push", "pull_request"]);
   },
 );
+
+it("returns the reopened receipt while recovery is publishing its checkpoint", async () => {
+  const f = await createRepositoryPublicationFixture(checkpoint);
+  const transport = mocks.runCommand.getMockImplementation()!;
+  const uploading = createDeferredCore();
+  const finishUpload = createDeferredCore();
+  let recovery: Promise<void> | undefined;
+  let offline = true;
+  mocks.runCommand.mockImplementation(async (args: string[], options) => {
+    if (args.some((arg) => arg.endsWith("/git/blobs"))) {
+      if (offline) {
+        throw new Error("Temporary fixture outage");
+      }
+      if (recovery) {
+        uploading.resolve();
+        await finishUpload.promise;
+      }
+    }
+    return transport(args, options);
+  });
+  const first = await f.publish("retry-with-recovery");
+  expect(first).toMatchObject({ status: "failed", code: "unavailable" });
+  offline = false;
+  // Run a normal recovery pass after the retry reopens the durable receipt but
+  // before the foreground placement read returns. Only the mock network waits.
+  const readPlacement = f.placements.getAsync.bind(f.placements);
+  const placement = vi.spyOn(f.placements, "getAsync").mockImplementation(async (id) => {
+    const value = await readPlacement(id);
+    if (!recovery && readRepositoryGitHubPublication(first.requestId)?.status === "requested") {
+      recovery = f.coordinator.resumeSessionRequests();
+      await Promise.race([uploading.promise, recovery]);
+    }
+    return value;
+  });
+  try {
+    const replay = await f.publish("retry-with-recovery");
+    expect(replay.requestId).toBe(first.requestId);
+    expect(["requested", "publishing"]).toContain(replay.status);
+    expect(recovery).toBeDefined();
+    await expect(f.publish("retry-with-recovery", { title: "Different input" })).rejects.toThrow(
+      "idempotency key was reused",
+    );
+  } finally {
+    finishUpload.resolve();
+    placement.mockRestore();
+    await recovery;
+  }
+  expect(readRepositoryGitHubPublication(first.requestId)).toMatchObject({
+    status: "published",
+    checkpoint_ref: f.first.ref,
+    pull_request_url: url,
+  });
+  expect(f.runtime.effects).toEqual(["push", "pull_request"]);
+});
 
 it("reconciles an integrated managed head without replacing the original checkpoint or PR", async () => {
   const f = await createRepositoryPublicationFixture(checkpoint);

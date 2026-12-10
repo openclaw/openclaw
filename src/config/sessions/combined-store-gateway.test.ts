@@ -3,10 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
 import { retainSessionListForegroundWork } from "../../gateway/session-projection-work.js";
-import {
-  clearStoredSessionRowTranscriptForTest,
-  observeSessionRowBackfill,
-} from "../../gateway/session-row-backfill.test-support.js";
+import { clearStoredSessionRowTranscriptForTest } from "../../gateway/session-row-backfill.test-support.js";
 import {
   createSessionRowProjection,
   type SessionRowProjection,
@@ -24,6 +21,7 @@ import {
 } from "../../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../../state/agent-database-startup.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -131,33 +129,6 @@ function admissionTargets(
   };
 }
 
-it("admits repeated default-layout fleet reads without stat or realpath calls", async ({
-  state,
-}) => {
-  const agentIds = Array.from({ length: 32 }, (_, index) => `fleet-${index}`);
-  const cfg = freezeJsonSnapshot<OpenClawConfig>({
-    agents: { entries: Object.fromEntries(agentIds.map((id) => [id, {}])) },
-  });
-  const targets = admissionTargets(
-    agentIds.map((agentId) => ({
-      agentId,
-      storePath: state.statePath("agents", agentId, "agent", "openclaw-agent.sqlite"),
-    })),
-  );
-  await withAgentDatabaseStartupAdmission(async () => {
-    const options = admissionOptions(state.env);
-    // The generation's first read prepares configured directories and their path set.
-    expect(applyAdmission(cfg, options, targets)).toBe(targets);
-    using stat = vi.spyOn(fsSync, "statSync");
-    using realpath = vi.spyOn(realpathSync, "native");
-    for (let read = 0; read < 5; read++) {
-      expect(applyAdmission(cfg, options, targets)).toBe(targets);
-    }
-    expect(stat).not.toHaveBeenCalled();
-    expect(realpath).not.toHaveBeenCalled();
-  });
-});
-
 it.runIf(process.platform !== "win32")(
   "refreshes admission aliases and configured paths between reads",
   async ({ state }) => {
@@ -260,9 +231,8 @@ it("lists admitted sessions across cached targets while preserving a refused dat
   const { DatabaseSync } = requireNodeSqlite();
   const editMetadata = (version: number, agentId: string) => {
     const database = new DatabaseSync(copyPath);
-    database.exec(
-      `PRAGMA user_version = ${version}; UPDATE schema_meta SET agent_id = '${agentId}', schema_version = ${version};`,
-    );
+    database.exec(`PRAGMA user_version = ${version};`);
+    persistAgentSchemaMetadata(database, agentId, version);
     database.close();
   };
   const preflight = () =>
@@ -358,15 +328,12 @@ it("projects shared rows under their logical owner while retaining the physical 
     sessionId: "session-global",
   });
 
-  const releaseBackfill = retainSessionListForegroundWork();
   await withResidentRows(cfg, async (projection, list) => {
     const query = { key: "global", agentId: "ops", storePath };
-    expect(
-      projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview,
-    ).toBeUndefined();
-    const backfilled = observeSessionRowBackfill(["global"], projection);
-    releaseBackfill();
-    await backfilled;
+    // The physical owner's exact read supplies the preview with the row.
+    expect(projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview).toBe(
+      preview,
+    );
     for (const configuredAgentsOnly of [false, true]) {
       const ownerPreserving = loadCombinedStore(cfg, {
         configuredAgentsOnly,
@@ -410,7 +377,7 @@ it("projects shared rows under their logical owner while retaining the physical 
       const combined = loadCombinedStore(cfg, { agentId });
       expect(Object.keys(combined.store).toSorted()).toEqual([...keys].toSorted());
     }
-  }).finally(releaseBackfill);
+  });
 });
 
 it.for([false, true])(

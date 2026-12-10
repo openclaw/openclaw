@@ -5,6 +5,7 @@ import { resolveCanvasIframeUrl } from "../../../lib/chat/canvas-embed-policy.ts
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import {
   extractToolCardsCached as extractToolCards,
+  isRoutineWidgetReceipt,
   readLiveToolStreamOutput,
   resolveToolCardOutcome,
 } from "../../../lib/chat/tool-cards.ts";
@@ -12,7 +13,7 @@ import {
 const assistantCards = (content: unknown[], metadata: Record<string, unknown> = {}) =>
   extractToolCards({ role: "assistant", content, ...metadata });
 
-const browserCard = (browserTab: unknown, fields: Record<string, unknown> = {}) =>
+const browserCard = (browserTab: unknown, fields: Record<string, unknown>) =>
   extractToolCards({
     role: "toolResult",
     toolName: "browser",
@@ -20,10 +21,33 @@ const browserCard = (browserTab: unknown, fields: Record<string, unknown> = {}) 
     ...fields,
   })[0];
 
+it.each(["assistant_message", "node_panel"])(
+  "only suppresses the inline widget receipt (%s)",
+  (target) => {
+    const [card] = extractToolCards({
+      role: "toolResult",
+      toolName: "show_widget",
+      toolCallId: "widget",
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            kind: "canvas",
+            presentation: { target },
+            view: { id: "cv_test", url: "/__openclaw__/canvas/documents/cv_test/index.html" },
+          }),
+        },
+      ],
+    });
+    expect(card).toBeDefined();
+    expect(isRoutineWidgetReceipt(card!)).toBe(target === "assistant_message");
+  },
+);
+
 const browserTarget = { profile: "managed", target: "host", targetId: "tab-origin" };
 const browserDetails = { browserTab: { ...browserTarget, url: "https://example.com" } };
 const browserOutput = "Tool output";
-const browserResult = (fields: Record<string, unknown> = {}) => ({
+const browserResult = (fields: Record<string, unknown>) => ({
   type: "tool_result",
   text: browserOutput,
   details: browserDetails,

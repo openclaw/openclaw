@@ -73,7 +73,7 @@ const OPENAI_KEY = process.env.OPENAI_API_KEY ?? "";
         maxTokens: 256,
         toolChoice: "required" as const,
         onPayload(payload: unknown) {
-          // Managed reasoning tool turns on api.openai.com reroute to Responses (#166182).
+          // Managed reasoning tool turns on api.openai.com reroute to Responses.
           const body = payload as { reasoning_effort?: unknown; reasoning?: { effort?: unknown } };
           sentEffort = transport === "direct" ? body.reasoning_effort : body.reasoning?.effort;
         },

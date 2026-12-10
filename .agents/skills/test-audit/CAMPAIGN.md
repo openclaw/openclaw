@@ -65,8 +65,8 @@ assertions to carry into keepers, and the test-only production seams unlocked.
 Edit lane by lane. Serialize changes to shared harnesses and support files
 through one owner. With each lane, remove the test-only production seams it
 unlocks: injection parameters, getters, reset exports, and indirection layers.
-Register moved suites in CI routing and test inventories. Update shrink-only
-line-cap baselines. Put durable test-ownership rules in the subsystem's
+Register moved suites in CI routing and test inventories. Put durable
+test-ownership rules in the subsystem's
 `AGENTS.md`, drawn from mistakes this campaign actually found.
 
 Done when every lane plan is applied and each lane's keepers pass.

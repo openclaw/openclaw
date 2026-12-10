@@ -42,11 +42,17 @@ export const WebPushNotificationCategorySchema = Type.String({
     "agent-question",
     "human-mentioned",
     "scheduled-task-failed",
+    "account-security",
   ],
 });
 
 export const WebPushDetailLevelSchema = Type.String({
   enum: ["private", "identified", "detailed"],
+});
+
+/** Which sessions' agent-finished and question notifications reach a person. */
+export const NotificationSessionScopeSchema = Type.String({
+  enum: ["involving-me", "all"],
 });
 
 const WebPushCategoryPreferencesSchema = closedObject({
@@ -55,6 +61,7 @@ const WebPushCategoryPreferencesSchema = closedObject({
   agentQuestion: Type.Boolean(),
   humanMentioned: Type.Optional(Type.Boolean()),
   scheduledTaskFailed: Type.Boolean(),
+  accountSecurity: Type.Optional(Type.Boolean()),
 });
 
 const WebPushQuietHoursSchema = closedObject({
@@ -67,6 +74,7 @@ const WebPushQuietHoursSchema = closedObject({
 export const WebPushNotificationPreferencesSchema = closedObject({
   categories: WebPushCategoryPreferencesSchema,
   detailLevel: WebPushDetailLevelSchema,
+  sessionScope: Type.Optional(NotificationSessionScopeSchema),
   quietHours: WebPushQuietHoursSchema,
   agentIds: Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { maxItems: 128 }),
 });
@@ -81,9 +89,11 @@ export const WebPushDevicePreferencesSchema = closedObject({
       agentQuestion: Type.Optional(Type.Boolean()),
       humanMentioned: Type.Optional(Type.Boolean()),
       scheduledTaskFailed: Type.Optional(Type.Boolean()),
+      accountSecurity: Type.Optional(Type.Boolean()),
     }),
   ),
   detailLevel: Type.Optional(WebPushDetailLevelSchema),
+  sessionScope: Type.Optional(NotificationSessionScopeSchema),
   quietHours: Type.Optional(WebPushQuietHoursSchema),
   agentIds: Type.Optional(
     Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { maxItems: 128 }),
@@ -138,6 +148,7 @@ export type WebPushTestParams = SchemaContract<Static<typeof WebPushTestParamsSc
 export type WebPushNotificationCategory = Static<typeof WebPushNotificationCategorySchema>;
 export type WebPushDetailLevel = Static<typeof WebPushDetailLevelSchema>;
 export type WebPushNotificationPreferences = Static<typeof WebPushNotificationPreferencesSchema>;
+export type NotificationSessionScope = Static<typeof NotificationSessionScopeSchema>;
 export type WebPushDevicePreferences = Static<typeof WebPushDevicePreferencesSchema>;
 export type WebPushPreferencesGetParams = Static<typeof WebPushPreferencesGetParamsSchema>;
 export type WebPushPreferencesSetParams = Static<typeof WebPushPreferencesSetParamsSchema>;

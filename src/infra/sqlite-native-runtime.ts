@@ -99,6 +99,12 @@ export function captureSqliteNativeRuntimeAdmission(): SqliteNativeRuntimeAdmiss
   return safeSqliteNativeRuntimeAdmission(getEnvironmentData(SQLITE_NATIVE_RUNTIME_ADMISSION_KEY));
 }
 
+/** SQLite 3.47 can reuse a matching subquery order without sorting the outer result again. */
+export function supportsSqliteSubqueryOrderReuse(): boolean {
+  const version = captureSqliteNativeRuntimeAdmission()?.version;
+  return version !== undefined && (compareValidSemver(version, "3.47.0") ?? -1) >= 0;
+}
+
 /** Publish to later sibling workers; database authority remains with its existing owners. */
 export function installSqliteNativeRuntimeAdmission(value: unknown): void {
   const admission = safeSqliteNativeRuntimeAdmission(value);

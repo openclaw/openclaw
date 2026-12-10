@@ -138,7 +138,10 @@ export function createMentionsCapability(
       try {
         while (isCurrent(owner) && owner.retryTimer === undefined && owner.refreshRequested) {
           owner.refreshRequested = false;
-          publish({ phase: "loading", error: null });
+          // A ready snapshot, even an empty one, still describes this owner during refresh.
+          if (snapshot.phase !== "ready") {
+            publish({ phase: "loading", error: null });
+          }
           await requestSnapshot(owner, "mentions.list", {});
           // Events during a read request one follow-up snapshot.
         }

@@ -29,13 +29,7 @@ export async function buildGatewayRuntimeHints(
   }
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const fileLog = await (async () => {
-    try {
-      return (await getResolvedLoggerSettings()).file;
-    } catch {
-      return null;
-    }
-  })();
+  const fileLog = (await getResolvedLoggerSettings()).file;
   const fileLogHints = fileLog ? [`File logs: ${fileLog}`] : [];
   const systemdDetail = runtime.inspectionFailure?.detail ?? runtime.detail;
   if (platform === "linux" && isSystemdUnavailableDetail(systemdDetail)) {

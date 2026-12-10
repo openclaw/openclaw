@@ -1,3 +1,4 @@
+import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -7,6 +8,7 @@ import {
   sortUniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import type { ChannelOutboundTargetRef as RouteNoticeTarget } from "../channels/plugins/outbound.types.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { formatHumanList } from "../shared/human-list.js";
 import type {
   ChannelApprovalNativeDeliveryPlan,
@@ -18,6 +20,8 @@ import type {
   ApprovalRequestChannelRouteClass,
   ChannelApprovalKind,
 } from "./approval-types.js";
+
+const log = createSubsystemLogger("gateway/approval-route");
 
 type GatewayRequestFn = <T = unknown>(
   method: string,
@@ -46,6 +50,7 @@ type ApprovalRouteReport = {
   accountId?: string | null;
   deliveryPlan: ChannelApprovalNativeDeliveryPlan;
   deliveredTargets: readonly ChannelApprovalNativePlannedTarget[];
+  uncertainTargets?: readonly ChannelApprovalNativePlannedTarget[];
   requestGateway: GatewayRequestFn;
   skipReason?: ApprovalRouteSkipReason;
 };
@@ -244,7 +249,10 @@ function resolveFallbackRouteNoticeTarget(report: ApprovalRouteReport): RouteNot
   };
 }
 
-function didReportDeliverToOrigin(report: ApprovalRouteReport, originAccountId?: string): boolean {
+function didReportPossiblyDeliverToOrigin(
+  report: ApprovalRouteReport,
+  originAccountId?: string,
+): boolean {
   const originTarget = report.deliveryPlan.originTarget;
   if (!originTarget) {
     return false;
@@ -258,7 +266,7 @@ function didReportDeliverToOrigin(report: ApprovalRouteReport, originAccountId?:
     return false;
   }
   const originKey = buildChannelApprovalNativeTargetKey(originTarget);
-  return report.deliveredTargets.some(
+  return [...report.deliveredTargets, ...(report.uncertainTargets ?? [])].some(
     (plannedTarget) => buildChannelApprovalNativeTargetKey(plannedTarget.target) === originKey,
   );
 }
@@ -314,6 +322,11 @@ function resolveApprovalRouteNotice(params: {
   };
   const originAccountId = normalizeOptionalString(target.accountId);
   const deliveredAnyTarget = params.reports.some((report) => report.deliveredTargets.length > 0);
+  // Missing confirmation is not proof of non-delivery. Do not replay the prompt
+  // as a manual fallback, or claim an uncertain origin send went elsewhere.
+  if (!deliveredAnyTarget && params.reports.some((report) => report.uncertainTargets?.length)) {
+    return null;
+  }
   const ambiguousOwner = params.reports.some((report) => report.skipReason === "ambiguous-owner");
   const requiresManualFallback =
     ambiguousOwner || params.reports.some((report) => report.skipReason === "owner-unavailable");
@@ -352,7 +365,7 @@ function resolveApprovalRouteNotice(params: {
     if (originChannel && normalizeLowercaseStringOrEmpty(report.channel) !== originChannel) {
       return false;
     }
-    return didReportDeliverToOrigin(report, originAccountId);
+    return didReportPossiblyDeliverToOrigin(report, originAccountId);
   });
   if (originDelivered) {
     return null;
@@ -480,8 +493,12 @@ async function maybeFinalizeApprovalRouteNotice(
       message: notice.text,
       idempotencyKey: `approval-route-notice:${approvalId}`,
     });
-  } catch {
-    // The approval delivery already succeeded; the follow-up notice is best-effort.
+  } catch (error) {
+    // Best effort, but recorded: when native delivery reached no one, this notice
+    // carried the only /approve instructions.
+    log.warn(
+      `Approval route notice not delivered (approval ${approvalId}, channel ${notice.target.channel}): ${formatErrorMessage(error)}`,
+    );
   }
 }
 
@@ -504,6 +521,7 @@ function createApprovalNativeRouteReporterForState(
     request: ApprovalRequest;
     deliveryPlan: ChannelApprovalNativeDeliveryPlan;
     deliveredTargets: readonly ChannelApprovalNativePlannedTarget[];
+    uncertainTargets?: readonly ChannelApprovalNativePlannedTarget[];
     skipReason?: ApprovalRouteSkipReason;
   }): Promise<void> => {
     if (state.closed || !registered || !params.handledKinds.has(payload.approvalKind)) {
@@ -526,6 +544,7 @@ function createApprovalNativeRouteReporterForState(
       accountId: params.accountId,
       deliveryPlan: payload.deliveryPlan,
       deliveredTargets: payload.deliveredTargets,
+      uncertainTargets: payload.uncertainTargets,
       requestGateway: params.requestGateway,
       skipReason: payload.skipReason,
     });
@@ -594,6 +613,7 @@ function createApprovalNativeRouteReporterForState(
       request: ApprovalRequest;
       deliveryPlan: ChannelApprovalNativeDeliveryPlan;
       deliveredTargets: readonly ChannelApprovalNativePlannedTarget[];
+      uncertainTargets?: readonly ChannelApprovalNativePlannedTarget[];
     }): Promise<void> {
       await report(paramsLocal);
     },

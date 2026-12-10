@@ -158,6 +158,11 @@ async function installTransport(callerDeviceId?: string) {
         client: {
           isDeviceTokenAuth: Boolean(callerDeviceId),
           connect: { scopes, device: callerDeviceId ? { id: callerDeviceId } : undefined },
+          ...(callerDeviceId
+            ? {
+                internal: { operatorDeviceTokenIdentity: { deviceId: callerDeviceId, key: "key" } },
+              }
+            : {}),
         },
         context: { logGateway: { info: vi.fn(), warn }, broadcast: vi.fn() },
       } as unknown as GatewayRequestHandlerOptions);

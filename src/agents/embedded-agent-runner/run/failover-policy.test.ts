@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mergeRetryFailoverReason, resolveRunFailoverDecision } from "./failover-policy.js";
 
 function resolveAssistantDecision(
-  params: Partial<Omit<Parameters<typeof resolveRunFailoverDecision>[0], "stage">> = {},
+  params: Partial<Omit<Parameters<typeof resolveRunFailoverDecision>[0], "stage">>,
 ) {
   return resolveRunFailoverDecision({
     stage: "assistant",
@@ -56,7 +56,7 @@ describe("resolveRunFailoverDecision", () => {
       { failoverCode: "cli_turn_stopped", failoverReason: "unknown", profileRotated: false },
       surface("unknown"),
     ],
-    // Run-budget exhaustion stays terminal even when replay would otherwise be safe (#60388).
+    // Run-budget exhaustion stays terminal even when replay would otherwise be safe.
     [{ timedOutByRunBudget: true, promptTimeoutFallbackSafe: true }, surface("timeout")],
     [{ externalAbort: true, profileRotated: false }, surface("timeout")],
     [{ harnessOwnsTransport: true }, surface("timeout")],
@@ -100,7 +100,7 @@ describe("resolveRunFailoverDecision", () => {
       { failoverFailure: true, failoverReason: "route_unavailable", fallbackConfigured: false },
       surface("route_unavailable"),
     ],
-    // Tool execution must not trigger model/profile rotation (#52147).
+    // Tool execution must not trigger model/profile rotation.
     [{ terminal: timeout("tool_execution", "runtime") }, normal],
     [{ failoverFailure: true, failoverReason: "timeout", harnessOwnsTransport: true }, normal],
     [
@@ -125,6 +125,20 @@ describe("resolveRunFailoverDecision", () => {
     [{ terminal: timeout("prompt", "run_budget") }, fallback("timeout")],
   ] as const)("assistant: %j", (params, expected) => {
     expect(resolveAssistantDecision(params)).toEqual(expected);
+  });
+
+  it("checks a retired model id behind a long id-like run in linear time", () => {
+    const decide = (errorMessage: string) =>
+      resolveAssistantDecision({
+        failoverFailure: true,
+        failoverReason: "model_not_found",
+        errorMessage,
+      });
+    const run = "-a".repeat(32_000);
+    const started = performance.now();
+    expect(decide(`${run} was retired at 2026-09-25`)).toEqual(fallback("model_not_found"));
+    expect(decide(run)).not.toEqual(fallback("model_not_found"));
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });
 

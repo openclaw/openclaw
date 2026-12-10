@@ -16,7 +16,10 @@ export type MetadataPolicyReaders = Pick<
   Pick<typeof import("../secrets/provider-env-vars.js"), "listKnownProviderAuthEnvVarNamesCore">;
 
 type SnapshotReaderSlot = Partial<
-  CurrentSnapshotModule & SnapshotLoaderModule & MetadataPolicyReaders
+  CurrentSnapshotModule &
+    SnapshotLoaderModule &
+    MetadataPolicyReaders &
+    Pick<typeof import("../agents/model-catalog-manifest.js"), "findSnapshotModelDisplayName">
 >;
 
 const readerLifetime = resolveGlobalSingleton(
@@ -26,6 +29,7 @@ const readerLifetime = resolveGlobalSingleton(
 const readerKeys = [
   "adoptCurrentPluginMetadataSnapshotIfAbsent",
   "getCurrentPluginMetadataSnapshot",
+  "findSnapshotModelDisplayName",
   "resolvePluginMetadataSnapshot",
   "loadPluginMetadataSnapshot",
   "listOpenClawPluginManifestMetadata",

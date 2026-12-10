@@ -312,7 +312,7 @@ function parsePidsFromLsofOutput(
   // Deduplicate: dual-stack listeners (IPv4 + IPv6) cause lsof to emit the
   // same PID twice. Return each PID at most once to avoid double-killing.
   // Exclude self and ancestors — terminating any ancestor cascade-kills the
-  // caller via the supervisor, recreating the #68451 restart loop.
+  // caller via the supervisor and can start another restart cycle.
   const excluded = getExcludedGatewayPidsSync(spawnTimeoutMs, protectedPid);
   const pids: number[] = [];
   for (const line of stdout.split(/\r?\n/)) {

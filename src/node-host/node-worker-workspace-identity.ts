@@ -4,8 +4,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { resolveRuntimeScriptPosition } from "../daemon/runtime-binary.js";
+import { normalizeExecutableToken } from "../infra/exec-wrapper-tokens.js";
 import { hasNodeErrorCode, isPathInside } from "../infra/path-guards.js";
 import { tightenPrivateDirRootSync } from "../infra/private-dir-mode.js";
+import {
+  POSIX_INLINE_COMMAND_FLAGS,
+  resolveInlineCommandMatch,
+} from "../infra/shell-inline-command.js";
+import { POSIX_SHELLS_WITH_PLUS_OPTIONS } from "../infra/shell-wrapper-resolution.js";
 import type { OpenClawPluginNodeWorkspaceLease } from "../plugins/types.node-host.js";
 import type { NodeWorkerWorkspaceRetainInput } from "../worker/node-workspace-retain-protocol.js";
 import type { NodeWorkerPreparedWorkspaceRow } from "./node-worker-prepared-workspace-store.js";
@@ -135,6 +141,20 @@ export function nodeWorkerWorkspaceLaunchGenerationKey(
   });
 }
 
+export function nodeWorkerManagedWorkspacePath(
+  root: string,
+  placement: NodeWorkerWorkspaceLaunchReference,
+): string {
+  return path.join(
+    root,
+    placement.gatewayNamespace,
+    "workspaces",
+    hashNodeWorkerWorkspaceComponent(placement.environmentId, 16),
+    hashNodeWorkerWorkspaceComponent(placement.sessionId, 32),
+    String(placement.ownerEpoch),
+  );
+}
+
 export function nodeWorkerWorkspaceSessionKey(
   environmentHash: string,
   sessionHash: string,
@@ -192,16 +212,8 @@ export function resolveNodeManagedWorkspaceIdentity(
   if (!gatewayNamespace || !GATEWAY_NAMESPACE_PATTERN.test(gatewayNamespace)) {
     return fail();
   }
-  const environmentHash = hashNodeWorkerWorkspaceComponent(request.environmentId, 16);
-  const sessionHash = hashNodeWorkerWorkspaceComponent(request.sessionId, 32);
-  const expected = path.join(
-    root,
-    gatewayNamespace,
-    "workspaces",
-    environmentHash,
-    sessionHash,
-    String(request.ownerEpoch),
-  );
+  const placement = { ...request, gatewayNamespace };
+  const expected = nodeWorkerManagedWorkspacePath(root, placement);
   if (
     !stats.isDirectory() ||
     !isPathInside(root, workspaceDir) ||
@@ -217,12 +229,7 @@ export function resolveNodeManagedWorkspaceIdentity(
     // Workspace commands already use the session root as their retained HOME.
     homeDir: path.dirname(workspaceDir),
     gatewayNamespace,
-    generationKey: nodeWorkerWorkspaceGenerationKey({
-      gatewayNamespace,
-      environmentHash,
-      sessionHash,
-      generation: request.ownerEpoch,
-    }),
+    generationKey: nodeWorkerWorkspaceLaunchGenerationKey(placement),
   };
 }
 
@@ -269,9 +276,15 @@ function resolveArgumentPath(workspaceDir: string, arg: string): string | undefi
 export function assertWorkspaceArgv(workspaceDir: string, argv: readonly string[]): void {
   // This private transport owns cwd and direct path operands, separate from system.run policy.
   const { sourceIndices } = resolveRuntimeScriptPosition(argv);
+  const shellSourceIndex = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(
+    normalizeExecutableToken(argv[0] ?? ""),
+  )
+    ? resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, { allowCombinedC: true })
+        .valueTokenIndex
+    : null;
   for (const [index, arg] of argv.entries()) {
-    // Runtime eval source can contain slashes without representing a host path.
-    if (sourceIndices.includes(index)) {
+    // Inline source can contain slashes without representing a host path.
+    if (sourceIndices.includes(index) || index === shellSourceIndex) {
       continue;
     }
     const candidate = resolveArgumentPath(workspaceDir, arg);

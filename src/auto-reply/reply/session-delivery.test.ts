@@ -32,7 +32,7 @@ describe("inter-session lastRoute preservation (fixes #54441)", () => {
     expect(
       resolveSessionDeliveryRoute({
         originatingChannelRaw: "discord",
-        persistedLastChannel: "discord",
+        persistedLastChannel: "telegram",
         sessionKey: "agent:main:discord:channel:123",
         isInterSession: false,
       }).channel,

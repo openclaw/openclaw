@@ -1,5 +1,7 @@
-import { expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { acquireGatewayLock } from "../../infra/gateway-lock.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
 import {
@@ -19,6 +21,12 @@ import type { SessionMutationAuthorization } from "./types.js";
 const mocks = getDispatchTestMocks();
 
 it("rejects queued placement mutations after session participation is revoked", async () => {
+  // Placement reads shared state under the running Gateway's ownership.
+  const gatewayLock = expectDefined(
+    await acquireGatewayLock({ allowInTests: true }),
+    "Gateway lock",
+  );
+  onTestFinished(gatewayLock.release);
   vi.clearAllMocks();
   mocks.resolveTarget.mockReturnValue(
     makeSessionTarget({
@@ -93,14 +101,15 @@ it("rejects queued placement mutations after session participation is revoked", 
         : scenario.method === "move"
           ? invokeSessionMove(context, { expected, target: scenario.target }, authorization)
           : invokeSessionReclaim(context, authorization);
-    await operationStarted.promise;
+    const name = JSON.stringify(scenario);
+    const rejected = expect(operation, name).rejects.toBe(authorizationError);
+    await Promise.race([operationStarted.promise, rejected]);
     vi.mocked(authorization.assertCurrent).mockImplementation(() => {
       throw authorizationError;
     });
     releaseOperation.resolve();
 
-    const name = JSON.stringify(scenario);
-    await expect(operation, name).rejects.toBe(authorizationError);
+    await rejected;
     expect(durableTransition, name).not.toHaveBeenCalled();
   }
 });

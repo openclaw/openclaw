@@ -6,6 +6,7 @@ import { readGlobalSingleton } from "../shared/global-singleton.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   createSessionCatalogRequestEntrySnapshot,
+  selectSessionCatalogEntryKeys,
   type SessionCatalogInstances,
 } from "./server-methods/session-catalog-entry-snapshot.js";
 import {
@@ -89,7 +90,7 @@ it("releases old catalog planning rosters while published adoption identities re
       cfg,
       fallbackAgentId: "main",
       projection,
-      sessionKeys: [key],
+      selection: selectSessionCatalogEntryKeys(cfg, "main", [key]),
     });
     expect(delivery.projectHostSessions(host, instances).sessions[0]?.sessionKey).toBeUndefined();
   });

@@ -22,7 +22,7 @@ import {
 import { readQaJsonResponse } from "./ignored-response-body.js";
 import { safeParseQaJson } from "./json.js";
 import * as parity from "./parity-shared.js";
-import type { RuntimeId } from "./runtime-id.js";
+import type { QaRuntimeSelection, RuntimeId } from "./runtime-id.js";
 import { buildRuntimeParityCacheDiagnostics } from "./runtime-parity-cache-diagnostics.js";
 import type { RuntimeParityUsage } from "./runtime-parity-usage.js";
 import type {
@@ -116,6 +116,7 @@ type QaSuiteScenarioLike = Pick<QaSuiteScenarioResult, "runtimeParitySessionKeys
 
 type RuntimeParityCaptureParams = {
   runtime: RuntimeId;
+  runtimeSelection?: QaRuntimeSelection;
   gateway: QaGatewayLike;
   scenarioResult: QaSuiteScenarioLike;
   wallClockMs: number;
@@ -714,7 +715,8 @@ function extractFinalAssistantText(records: RuntimeParityTranscriptRecord[]) {
   return parity.normalizeTextForParity(lastAssistantText);
 }
 
-function aggregateUsage(records: RuntimeParityTranscriptRecord[]): RuntimeParityUsage {
+function aggregateUsage(records: RuntimeParityTranscriptRecord[]) {
+  const usageRuntimes = new Set<RuntimeId>();
   const totals: RuntimeParityUsage = {
     inputTokens: 0,
     outputTokens: 0,
@@ -725,6 +727,10 @@ function aggregateUsage(records: RuntimeParityTranscriptRecord[]): RuntimeParity
       continue;
     }
     const usage = readAssistantUsage(record.message);
+    if (usage.totalTokens > 0) {
+      const metadata = asOptionalRecord(record.message["__openclaw"]);
+      usageRuntimes.add(metadata?.mirrorOrigin === "codex-app-server" ? "codex" : "openclaw");
+    }
     totals.inputTokens += usage.inputTokens;
     totals.outputTokens += usage.outputTokens;
     totals.totalTokens += usage.totalTokens;
@@ -735,7 +741,37 @@ function aggregateUsage(records: RuntimeParityTranscriptRecord[]): RuntimeParity
       totals.cacheWrite = (totals.cacheWrite ?? 0) + usage.cacheWrite;
     }
   }
-  return totals;
+  return { usage: totals, usageRuntimes: [...usageRuntimes] };
+}
+
+export function hasCompleteCodexYieldUsage(cell: RuntimeParityCell): boolean {
+  const yieldCount = cell.toolCalls.filter((call) => call.tool === "sessions_yield").length;
+  if (!yieldCount) {
+    return true;
+  }
+  const billedTurns = new Set<string>();
+  const yieldedTurns: string[] = [];
+  for (const message of readQaTranscriptMessages(cell.transcriptBytes ?? "")) {
+    const metadata = asOptionalRecord(message["__openclaw"]);
+    if (message.role !== "assistant" || metadata?.mirrorOrigin !== "codex-app-server") {
+      continue;
+    }
+    // Tool mirrors and the billed assistant share a native turn prefix. A resumed
+    // turn's receipt cannot account for the model work that requested the yield.
+    const turnId = readNonEmptyString(metadata.mirrorIdentity)?.split(":", 1)[0];
+    if (!turnId) {
+      continue;
+    }
+    if (readAssistantUsage(message).totalTokens > 0) {
+      billedTurns.add(turnId);
+    }
+    for (const call of readQaMessageToolCalls(message)) {
+      if (call.tool === "sessions_yield") {
+        yieldedTurns.push(turnId);
+      }
+    }
+  }
+  return yieldedTurns.length === yieldCount && yieldedTurns.every((id) => billedTurns.has(id));
 }
 
 function isHardFailureRuntimeError(errorClass: string | undefined) {
@@ -1102,10 +1138,7 @@ export async function captureRuntimeParityCell(
     agentId,
     poll: params.pendingToolResultPoll,
     preferredSessionKeys,
-    waitMs:
-      params.runtime === "codex" && params.scenarioResult.status === "pass"
-        ? (params.pendingToolResultWaitMs ?? 0)
-        : 0,
+    waitMs: params.scenarioResult.status === "pass" ? (params.pendingToolResultWaitMs ?? 0) : 0,
   });
   const transcriptRecords = buildTranscriptRecords(transcriptBytes);
   // Runtime-tool fixtures split happy and failure paths across root sessions.
@@ -1150,7 +1183,8 @@ export async function captureRuntimeParityCell(
     }),
     ...(mockToolCalls ? { providerPlanToolCalls: mockToolCalls } : {}),
     finalText: extractFinalAssistantText(transcriptRecords),
-    usage: aggregateUsage(transcriptRecords),
+    runtimeSelection: params.runtimeSelection ?? "forced",
+    ...aggregateUsage(transcriptRecords),
     cacheDiagnostics: buildRuntimeParityCacheDiagnostics(
       transcriptRecords
         .filter((record) => record.role === "assistant")
@@ -1214,5 +1248,3 @@ export async function runRuntimeParityScenario(params: {
     ...(drift.driftDetails ? { driftDetails: drift.driftDetails } : {}),
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

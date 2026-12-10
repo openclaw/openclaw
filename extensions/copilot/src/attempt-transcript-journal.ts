@@ -5,6 +5,12 @@ import {
   restorePreparedUserTurnOperationalMetaForRuntime,
   runAgentHarnessBeforeMessageWriteHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  copyInternalToolResultState,
+  isActiveTurnTainted,
+  messageTaintsTurn,
+  withAssistantTurnTaint,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
@@ -58,31 +64,6 @@ function readTurnTaintMetadata(message: AgentMessage): TurnTaintMetadata | undef
     : undefined;
 }
 
-function isActiveTurnTainted(messages: readonly AgentMessage[]): boolean {
-  for (const message of messages.toReversed()) {
-    if (message.role === "user") {
-      return false;
-    }
-    const metadata = readTurnTaintMetadata(message);
-    if (metadata?.turnTainted === true || metadata?.resultContentSource === "network") {
-      return true;
-    }
-  }
-  return false;
-}
-
-function withAssistantTurnTaint(
-  message: Extract<AgentMessage, { role: "assistant" }>,
-  tainted: boolean,
-) {
-  return tainted
-    ? ({
-        ...message,
-        __openclaw: { ...readTurnTaintMetadata(message), turnTainted: true },
-      } as typeof message)
-    : message;
-}
-
 export type AttemptTranscriptJournal = ReturnType<typeof createAttemptTranscriptJournal>;
 
 export function createAttemptTranscriptJournal(params: {
@@ -100,7 +81,6 @@ export function createAttemptTranscriptJournal(params: {
       message,
     });
   const messagesSnapshot = [...params.messages];
-  let turnTainted = isActiveTurnTainted(messagesSnapshot);
   const snapshotIdempotencyKeys = new Set(
     messagesSnapshot.flatMap((message) => {
       const key = readIdempotencyKey(message);
@@ -132,6 +112,8 @@ export function createAttemptTranscriptJournal(params: {
   if (currentUser) {
     replaceTailUser(currentUser, projectDisplay(currentUser));
   }
+  let turnTainted =
+    params.attempt.isTurnTainted?.() === true || isActiveTurnTainted(messagesSnapshot);
   const manager = params.attempt.sessionManager;
   // Ephemeral callers own their transcript. A durable manager is not a substitute
   // for the exact runtime target required by ordinary persistent attempts.
@@ -627,7 +609,7 @@ export function createAttemptTranscriptJournal(params: {
       if (!claim(input.eventId)) {
         return;
       }
-      turnTainted ||= readTurnTaintMetadata(input.message)?.resultContentSource === "network";
+      turnTainted ||= messageTaintsTurn(input.message);
       schedule(async () => {
         const group = pendingTools;
         if (!group || !group.order.includes(input.message.toolCallId)) {
@@ -635,10 +617,10 @@ export function createAttemptTranscriptJournal(params: {
         }
         group.results.set(input.message.toolCallId, {
           eventId: input.eventId,
-          message: {
+          message: copyInternalToolResultState(input.message, {
             ...input.message,
             idempotencyKey: `copilot-sdk:${params.sdkSessionId}:${input.eventId}`,
-          } as TranscriptMessage,
+          }),
         });
         replayInvalid ||= input.replayIncomplete === true;
         if (!group.order.every((toolCallId) => group.results.has(toolCallId))) {
@@ -651,6 +633,12 @@ export function createAttemptTranscriptJournal(params: {
           ownAssistant(group.assistantKey, false);
         } else {
           for (const result of results) {
+            if (result.message.role === "toolResult" && result.appended) {
+              copyInternalToolResultState(
+                group.results.get(result.message.toolCallId)!.message,
+                result.message,
+              );
+            }
             appended = accept(result as AppendResult) || appended;
           }
           ownAssistant(group.assistantKey, true, results.at(-1)?.anchor);

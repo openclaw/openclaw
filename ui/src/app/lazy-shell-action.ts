@@ -72,7 +72,8 @@ export function persistLazyShellAction(event: LazyShellEvent): boolean {
     if (!storage) {
       return false;
     }
-    storage.setItem(STORAGE_KEY, JSON.stringify(event));
+    const { eventType, detail } = event;
+    storage.setItem(STORAGE_KEY, JSON.stringify({ eventType, detail }));
     return true;
   } catch {
     // Persistence is optional; clear the superseded action below and report failure.

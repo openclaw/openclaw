@@ -67,7 +67,7 @@ export function setPlatform(platform: string) {
   });
 }
 
-const LOOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGUSR2"] as const;
+const LOOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP", "SIGUSR2"] as const;
 type LoopSignal = (typeof LOOP_SIGNALS)[number];
 
 export async function withIsolatedSignals(
@@ -231,31 +231,30 @@ export function createUpdateRespawnChild(pid = 7777) {
 
 export function registerUpdateRespawnProgressTests(f: UpdateRespawnFixtures) {
   it.each([
-    { waitOutcome: "healthy", elapsedMs: 20_000, closeMs: 0, sentinelStatus: "ok" },
-    { waitOutcome: "still-starting", elapsedMs: 300_000, closeMs: 40_000, sentinelStatus: "ok" },
-    { waitOutcome: "still-starting", elapsedMs: 300_000, closeMs: 0, sentinelStatus: "error" },
+    { ready: true, elapsedMs: 20_000, closeMs: 0 },
+    { ready: false, elapsedMs: 45_000, closeMs: 40_000 },
   ] as const)(
-    "leaves a $waitOutcome replacement running after $elapsedMs ms",
-    async ({ waitOutcome, elapsedMs, closeMs, sentinelStatus }) => {
+    "leaves a live launcher running after its HTTP observation (ready=$ready)",
+    async ({ ready, elapsedMs, closeMs }) => {
       vi.clearAllMocks();
       f.peekGatewayRestartReason.mockReturnValue("update.run");
-      f.consumeGatewayRestartIntent.mockReturnValueOnce({ reason: "update.run", force: true });
-      const child = createUpdateRespawnChild(process.pid);
-      f.readRestartSentinelReadOnly.mockResolvedValueOnce({
-        version: 1,
-        revision: 1,
-        payload: { kind: "update", status: sentinelStatus, ts: 1, stats: {} },
+      const updateRunId = "8d0c1f3e-4f5a-4b7c-9e2d-1a6b3c5d7e9f";
+      f.consumeGatewayRestartIntent.mockReturnValueOnce({
+        reason: "update.run",
+        force: true,
+        updateRunId,
       });
+      const child = createUpdateRespawnChild(process.pid);
       f.respawnGatewayProcessForUpdate.mockReturnValueOnce({
         mode: "spawned",
         pid: process.pid,
         child,
       });
-      f.waitForGatewayHealthyRestart.mockImplementationOnce(async () => {
+      f.waitForGatewayHttpReadiness.mockImplementationOnce(async () => {
         await new Promise<void>((resolve) => {
           setTimeout(resolve, elapsedMs);
         });
-        return f.respawnHealth({ healthy: waitOutcome === "healthy", waitOutcome, elapsedMs });
+        return { healthz: 200, readyz: ready ? 200 : 503 };
       });
 
       await withIsolatedSignals(async ({ captureSignal }) => {
@@ -275,23 +274,11 @@ export function registerUpdateRespawnProgressTests(f: UpdateRespawnFixtures) {
         await advanceWithoutCalls(10_000, runtime.exit, child.kill);
         await vi.advanceTimersByTimeAsync(closeMs + elapsedMs - 10_000);
 
+        expect(close).toHaveBeenCalledWith(expect.objectContaining({ updateRunId }));
         expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(0);
         await expect(exited).resolves.toBe(0);
         expectCallCount(0, child.kill, f.markUpdateRestartSentinelFailure);
         expectCallCount(1, f.respawnGatewayProcessForUpdate, start);
-        if (waitOutcome === "still-starting" && sentinelStatus !== "error") {
-          expect(f.writeRestartSentinelIfUnchanged).toHaveBeenCalledWith(
-            expect.objectContaining({
-              expectedRevision: 1,
-              payload: expect.objectContaining({
-                status: "skipped",
-                stats: { reason: "still-starting" },
-              }),
-            }),
-          );
-        } else {
-          expect(f.writeRestartSentinelIfUnchanged).not.toHaveBeenCalled();
-        }
         expect(f.writeGatewayRestartHandoff).not.toHaveBeenCalled();
       });
     },

@@ -188,7 +188,7 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
       assert(!("kind" in value), "Actor read returned a mutation outcome");
       return value;
     },
-    mutate(command: Mutation): Outcome {
+    mutate(command: Mutation, preparedAppendMessage?: object): Outcome {
       commitFacts = undefined;
       admissionReference = undefined;
       transferredOutcome = undefined;
@@ -217,6 +217,7 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
         committed = restoreSessionActorCommittedOutcome(
           structuredClone(committed),
           admissionReference,
+          preparedAppendMessage,
         );
       }
       return value.failure ? { ...committed, failure: value.failure } : committed;

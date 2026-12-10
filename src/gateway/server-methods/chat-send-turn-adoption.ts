@@ -46,6 +46,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
   >;
   hasCronCreatorAuthority: boolean;
   suppressReplies?: boolean;
+  readCompletionError?: () => Promise<string | undefined>;
   releaseSourceWorkAdmission: () => void;
   retainWorkAdmission: () => () => void;
   armOperatorRunCancellation?: () => void;
@@ -126,6 +127,16 @@ export function createChatSendTurnAdoptionLifecycle(params: {
       }
     }
   };
+  const recordResult = async (completion: Completion, publish = false) => {
+    if (completion.kind === "completed" && params.readCompletionError) {
+      const error = await params.readCompletionError();
+      if (error !== undefined) {
+        recordQueuedTerminal({ kind: "failed", error }, publish);
+        return;
+      }
+    }
+    recordQueuedTerminal(completion, publish);
+  };
   const recordQueuedAbort = (publish: boolean) =>
     recordQueuedTerminal(
       {
@@ -150,7 +161,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
     runId: params.runId,
     originatingChannel: params.originatingChannel,
     logGateway: params.context.logGateway,
-    onTerminalDrop: (completion) => recordQueuedTerminal(completion, true),
+    onTerminalDrop: (completion) => recordResult(completion, true),
     deliver: async (batch) => {
       if (
         batch.clientRunId === params.runId &&
@@ -179,7 +190,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
               notice: batch.completion.notice,
             });
           }
-          recordQueuedTerminal(batch.completion);
+          await recordResult(batch.completion);
         }
         return result;
       } catch (error) {

@@ -27,9 +27,9 @@ function commit(root: string, message: string, files: Record<string, string>): s
   return git(root, ["rev-parse", "HEAD"]);
 }
 
-function audit(root: string, bounds: Record<string, string> = {}, separator = false) {
+function audit(root: string, bounds: Record<string, string> = {}, ...flags: string[]) {
   const args = Object.entries(bounds).flatMap(([name, value]) => [`--${name}`, value]);
-  return spawnSync(process.execPath, [script, ...(separator ? ["--"] : []), ...args, "--json"], {
+  return spawnSync(process.execPath, [script, ...flags, ...args, "--json"], {
     cwd: root,
     encoding: "utf8",
   });
@@ -82,7 +82,7 @@ describe("release-backport-companions", () => {
         "scan-end": repo.prMentionFollowup,
         selected: repo.selected,
       },
-      true,
+      "--",
     );
     expect(result.status, result.stderr).toBe(0);
     const report = JSON.parse(result.stdout);
@@ -141,6 +141,39 @@ describe("release-backport-companions", () => {
         .toSorted()
         .map((sha) => expect.objectContaining({ sha })),
     });
+  });
+
+  it("reports SHA and PR references without enforcing legacy companion decisions", () => {
+    const repo = fixture();
+    const file = "scripts/prometheus-ipc-producer.mjs";
+    git(repo.root, ["switch", "-qc", "line", repo.baseline]);
+    git(repo.root, ["cherry-pick", "-x", repo.selected]);
+    git(repo.root, ["switch", "-q", "main"]);
+    const reference = commit(
+      repo.root,
+      `refactor: simplify output\n\nThis does not revert ${repo.selected}.`,
+      {
+        [file]: "refactored\n",
+      },
+    );
+    const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
+      [file]: "corrected\n",
+    });
+    git(repo.root, ["switch", "-q", "line"]);
+    commit(
+      repo.root,
+      `audit\n\nBackport-companion: ${repo.selected} ${correction} missing old decision`,
+      {
+        [file]: "changed after review\n",
+      },
+    );
+    const result = audit(repo.root, { candidate: "line", "scan-end": "main" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).followUps).toEqual(
+      expect.arrayContaining(
+        [reference, correction].map((sha) => expect.objectContaining({ sha })),
+      ),
+    );
   });
 
   it("rejects a selected commit already included in the pinned baseline", () => {

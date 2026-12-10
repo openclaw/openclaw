@@ -1,0 +1,47 @@
+name: New Plugin Notifications
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "extensions/*/openclaw.plugin.json"
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.repository == 'openclaw/openclaw'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: /extensions/*/openclaw.plugin.json
+          sparse-checkout-cone-mode: false
+
+      # Tideclaw posts one message per push listing each newly added plugin manifest.
+      # Edits and renames stay silent. A batch too large for one Discord message fails visibly.
+      - name: Announce new plugins
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          TOKEN: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
+          CHANNEL_ID: ${{ vars.DISCORD_MAINTAINERS_CHANNEL_ID }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 --filter=blob:none origin "$BEFORE_SHA"
+          mapfile -t added < <(git diff --name-only --diff-filter=A "$BEFORE_SHA" "$GITHUB_SHA" -- 'extensions/*/openclaw.plugin.json')
+          if [ "${#added[@]}" -eq 0 ]; then echo "No new plugins."; exit 0; fi
+          : "${TOKEN:?Set the TIDECLAW_DISCORD_BOT_TOKEN secret}" "${CHANNEL_ID:?Set the DISCORD_MAINTAINERS_CHANNEL_ID variable}"
+          content=$(jq -rs --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+            ["🧩 New plugin alert! [commit](<https://github.com/\($repo)/commit/\($sha)>):"]
+            + map("* **\(.name // .id)** (`\(.id)`)" + (if .description then " — " + .description[:200] else "" end)) | join("\n")' "${added[@]}")
+          jq -n --arg content "$content" --arg nonce "plugin-${GITHUB_SHA:0:18}" \
+            '{content: $content, flags: 4, allowed_mentions: {parse: []}, nonce: $nonce, enforce_nonce: true}' |
+            curl -fsS --retry 3 -o /dev/null -X POST --data @- \
+              -H "Authorization: Bot $TOKEN" -H "Content-Type: application/json" \
+              "https://discord.com/api/v10/channels/$CHANNEL_ID/messages"
+          echo "Announced ${#added[@]} new plugin(s)."

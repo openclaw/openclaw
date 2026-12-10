@@ -19,7 +19,6 @@ import {
   createService,
   setupWorkerEnvironmentServiceSuite,
   testState,
-  waitForFast,
 } from "./service.test-support.js";
 
 const bootstrapFailure = {
@@ -42,23 +41,22 @@ describe("worker environment service", () => {
       });
     }
     const pending = createDeferred();
-    let bootstrapSignal: AbortSignal | undefined;
+    const started = createDeferred<AbortSignal>();
     testState.bootstrapWorker = vi.fn(async ({ signal }) => {
-      bootstrapSignal = signal;
+      started.resolve(signal);
       await pending.promise;
       return BOOTSTRAP_RECEIPT;
     });
     const creation = create(providerService(), "request-bootstrap");
-    await waitForFast(() => {
+    try {
+      const signal = await beforeSettlement(started.promise, creation, "Bootstrap did not start");
       expect(testState.store.list()[0]).toMatchObject({
         state: "bootstrapping",
         bootstrapReceipt: null,
       });
       expect(testState.bootstrapWorker).toHaveBeenCalledOnce();
-    });
-    try {
       await vi.advanceTimersByTimeAsync(advanceMs);
-      expect(bootstrapSignal?.aborted).toBe(false);
+      expect(signal.aborted).toBe(false);
     } finally {
       pending.resolve();
       await creation;
@@ -67,7 +65,10 @@ describe("worker environment service", () => {
       state: "ready",
       bootstrapReceipt: BOOTSTRAP_RECEIPT,
     });
-    expect(testState.store.list()[0]).toMatchObject({ state: "ready" });
+    expect(testState.store.list()[0]).toMatchObject({
+      state: "ready",
+      bootstrapReceipt: BOOTSTRAP_RECEIPT,
+    });
   });
 
   it("records installation preparation failure before allocating a lease", async () => {

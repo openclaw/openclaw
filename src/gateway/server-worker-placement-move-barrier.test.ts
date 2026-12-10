@@ -284,10 +284,10 @@ describe("worker placement move destination", () => {
           );
         } finally {
           if (mainQueue) {
-            clearFollowupQueue(sessionKey, mainQueue);
+            clearFollowupQueue(sessionKey, "reset", mainQueue);
           }
           if (researchQueue) {
-            clearFollowupQueue(sessionKey, researchQueue);
+            clearFollowupQueue(sessionKey, "reset", researchQueue);
           }
           admission?.release();
           mainAdmission.release();

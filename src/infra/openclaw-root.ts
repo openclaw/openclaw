@@ -203,7 +203,8 @@ export async function resolveOpenClawPackageRoot(
 // launcher via realpath first, then cwd). Callers that need a specific file under the root must
 // pick the first root that actually contains it: an installed package root can resolve first but
 // omit files the npm allowlist drops (e.g. scripts/), so stopping at root[0] would skip a valid
-// source-checkout cwd that still has them.
+// source-checkout cwd that still has them. This inventories name-matching roots, not trusted
+// executable sources. Execution callers should select their owning package root first.
 export function resolveOpenClawPackageRootsSync(opts: PackageRootOptions): string[] {
   const candidates = buildCandidates(opts);
   const cacheKey = candidates.join("\0");

@@ -72,7 +72,7 @@ vi.mock("../agents/model-selection.js", async (importOriginal) => {
     normalizeStoredOverrideModel,
     resolvePersistedSelectedModelRef,
   } = await importOriginal<typeof import("../agents/model-selection.js")>();
-  const { normalizeModelRef } = await import("../agents/model-ref-shared.js");
+  const { normalizeModelRef } = await import("../agents/model-selection-normalize.js");
   const { parseModelRef: parseModelRefImpl } =
     await import("../agents/model-selection-normalize.js");
   type ConfigWithModels = {
@@ -209,10 +209,6 @@ vi.mock("../skills/loading/workspace-skill-loader.js", () => {
 
 vi.mock("../skills/runtime/remote.js", () => ({
   getRemoteSkillEligibility: vi.fn(() => undefined),
-}));
-
-vi.mock("../skills/discovery/agent-filter.js", () => ({
-  resolveEffectiveAgentSkillFilter: vi.fn(() => undefined),
 }));
 
 vi.mock("../skills/runtime/session-snapshot.js", async (importOriginal) => ({

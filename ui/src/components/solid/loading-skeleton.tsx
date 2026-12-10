@@ -65,7 +65,7 @@ export function LoadingSkeleton(
       >
         {props.renderContent ? (
           props.renderContent()
-        ) : (
+        ) : props.composer ? null : (
           <>
             <div class="loading-skeleton__message loading-skeleton__message--user">
               <div class="skeleton skeleton-line" />
@@ -109,6 +109,8 @@ export function ConnectingSplash(props: {
           : /^\/chat(?:\/|$)/.test(pathname) && !new URLSearchParams(location.search).has("catalog")
             ? "chat"
             : "other";
+  // The recovery document owns this static artwork and remains in the DOM across mounts.
+  const sidebar = document.getElementById("openclaw-status-sidebar");
   return (
     <main
       class="connect-splash connect-splash--skeleton"
@@ -119,15 +121,8 @@ export function ConnectingSplash(props: {
       aria-label={props.status ?? t("common.loading")}
     >
       <div class="connect-splash__layout" onMouseDown={beginNativeWindowDrag}>
-        <aside class="connect-splash__sidebar" aria-hidden="true">
-          <div class="skeleton loading-skeleton__avatar" />
-          <div class="skeleton connect-splash__new-session" />
-          <div class="skeleton skeleton-line" />
-          <div class="skeleton skeleton-line" />
-          <div class="skeleton skeleton-line" />
-          <div class="skeleton skeleton-line" />
-          <div class="skeleton skeleton-line" />
-          <div class="skeleton skeleton-line" />
+        <aside class="connect-splash__sidebar status-sidebar" aria-hidden="true">
+          {sidebar && Array.from(sidebar.children, (node) => node.cloneNode(true))}
         </aside>
         <div class="connect-splash__main">
           <LoadingSkeleton composer={route === "chat"} renderContent={props.renderContent} />

@@ -47,6 +47,8 @@ on the same node as the MCP client, it can call an admitted tool through the
 node host even if the server is remote. The Gateway routes calls through
 `mcp.tools.call.v1` for other placements, older workers, and tools that require
 Gateway-side call policy or hooks.
+An MCP node-invoke policy may explicitly admit individual tools to same-node
+execution; tools it does not admit continue through the Gateway.
 
 For a remote server protected by OAuth, supply an externally obtained bearer
 token through the `Authorization` header, as in `internalApi`. The node host
@@ -73,6 +75,11 @@ The node publishes model-visible tools. A server can reserve a tool for its app
 by setting `_meta.ui.visibility` to `["app"]`. Server `toolFilter` entries use
 the same [raw names, probe aliases, and wildcard rules](/cli/mcp/registry) as
 Gateway-hosted servers.
+
+Node tool publication has no separate fixed tool-count cutoff. MCP publication
+still enforces a 1 MiB serialized descriptor budget and a 10 MiB aggregate
+descriptor budget, alongside the MCP listing limits and Gateway frame limit.
+Tools outside these byte budgets are not published or callable.
 
 Server-advertised tool-list changes apply live and replace the published node
 catalog. If an MCP transport closes or an SSE or stateful Streamable HTTP session

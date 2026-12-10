@@ -20,7 +20,7 @@ export type GitWorktreeOperations = {
     };
   };
   "worktree.eviction-repositories": {
-    input: { repoRoots: string[] };
+    input: { repoRoots: string[]; includeHeads?: boolean };
     output: Array<{
       repoRoot: string;
       commonDir?: string;

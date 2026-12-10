@@ -33,6 +33,8 @@ function catalog(model = MODEL, edit = false) {
   const operations = edit ? ["generations", "edits"] : ["generations"];
   return {
     version: "clawrouter.client-catalog.v1",
+    observedAt: new Date().toISOString(),
+    scope: { authType: "proxy_key", credentialId: "synthetic-router-id" },
     providers: [
       {
         id: "openai",
@@ -333,7 +335,7 @@ describe("registered ClawRouter image generation over HTTP", () => {
   it("uses a newly resolved key without retaining old grants", async () => {
     await generate();
     calls.length = 0;
-    inventory = { version: "clawrouter.client-catalog.v1", providers: [] };
+    inventory = { ...catalog(), providers: [] };
     const changed = {
       version: 1,
       profiles: {
@@ -399,11 +401,11 @@ describe("registered ClawRouter image generation over HTTP", () => {
     },
   );
 
-  it("rejects unsupported models before network dispatch", async () => {
+  it("lets the key's live catalog answer for a model outside it", async () => {
     await expect(generate({ modelOverride: "clawrouter/openai/gpt-image-2" })).rejects.toThrow(
-      /Unsupported ClawRouter image model/,
+      /catalog/,
     );
-    expect(calls).toHaveLength(0);
+    expect(calls.map((call) => call.url)).toEqual(["/v1/catalog"]);
   });
 
   it("requires an edit offer and rejects streaming before purchase", async () => {
@@ -570,7 +572,7 @@ describe("registered ClawRouter image generation over HTTP", () => {
         }),
       ]);
     }
-    inventory = { version: "clawrouter.client-catalog.v1", providers: [] };
+    inventory = { ...catalog(), providers: [] };
     await expect(selected!.liveCatalog!(context)).resolves.toEqual([]);
     expect(
       calls.every((call) => call.headers.authorization === "Bearer synthetic-router-key"),

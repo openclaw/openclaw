@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/index.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -25,7 +25,10 @@ import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { READ_SCOPE, SESSION_WRITE_SCOPE } from "../operator-scopes.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
-import { createModelsListTestContext } from "./models-list-result.openai-routes.test-support.js";
+import {
+  createModelsListTestContext,
+  modelAuthStore,
+} from "./models-list-result.openai-routes.test-support.js";
 import {
   identifiedClient,
   initializeSessionReadContext,
@@ -92,6 +95,7 @@ function createFixture(
     cfg,
     catalog,
     catalogComplete: true,
+    preparedAuthStore: modelAuthStore({}),
     metadataSnapshot,
     catalogDiagnostics,
   });
@@ -407,7 +411,7 @@ describe("operator model discovery at registered reads", () => {
     });
   });
 
-  it("does not publish held metadata after a role policy change", async () => {
+  it("filters held chat metadata against the newly committed model policy", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const f = createFixture();
       await state.writeConfig(f.cfg);
@@ -419,24 +423,25 @@ describe("operator model discovery at registered reads", () => {
         await release.promise;
         return { models: catalog, swarmEnabled: false };
       });
-      const pending = f.request("chat.metadata", { agentId: "main" });
+      const scope = { agentId: "main" };
+      const pending = f.request("chat.metadata", scope);
       const settled = Promise.allSettled([pending]);
       try {
-        await Promise.race([entered.promise, pending]);
-        f.context.getRuntimeConfig = () => ({
-          ...f.cfg,
-          gateway: {
-            roles: {
-              default: "visitor",
-              definitions: { visitor: { ...f.role, modelPolicy: { allow: [] } } },
-            },
-          },
-        });
+        await awaitGateBeforeSettlement(entered.promise, pending, "Metadata read settled early");
+        const committedConfig = structuredClone(f.cfg);
+        expectDefined(
+          committedConfig.gateway?.roles?.definitions.visitor,
+          "committed role",
+        ).modelPolicy = { allow: ["example/primary"] };
+        f.context.getRuntimeConfig = () => committedConfig;
+        f.context.getCommittedRuntimeConfig = () => committedConfig;
       } finally {
         release.resolve();
         await settled;
       }
-      await expect(pending).rejects.toThrow("access changed");
+      const visibleModels = [expect.objectContaining({ id: "primary" })];
+      expect(response(await pending).models).toEqual(visibleModels);
+      expect(response(await f.request("chat.metadata", scope)).models).toEqual(visibleModels);
     });
   });
 

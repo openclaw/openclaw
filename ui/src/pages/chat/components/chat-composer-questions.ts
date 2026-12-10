@@ -40,7 +40,11 @@ type QuestionDisclosure = {
 };
 
 /** One disclosure lifetime belongs to the pane, above replaceable composer renderers. */
-export function createComposerQuestions(paneId: string, readProps: () => QuestionInput | null) {
+export function createComposerQuestions(
+  paneId: string,
+  readProps: () => QuestionInput | null,
+  readVisibility = () => readProps()?.transcriptVisible,
+) {
   const state = getChatComposerState(paneId);
   const transcript = getTranscriptState(paneId);
   const revision = projectSource(transcript, {
@@ -48,7 +52,7 @@ export function createComposerQuestions(paneId: string, readProps: () => Questio
     subscribe: subscribeAsyncQuestionState,
     equality: "revision",
   });
-  const visibility = createMemo(() => projectPresentation(readProps()?.transcriptVisible ?? true));
+  const visibility = createMemo(() => projectPresentation(readVisibility() ?? true));
   const visibleRevision = createParkedProjection(
     () => revision.read(),
     () => visibility().read(),

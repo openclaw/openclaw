@@ -221,7 +221,7 @@ export async function inspectSystemLaunchDaemonOwnership(
     try {
       const contents = await fs.readFile(plistPath).catch((error: unknown) => {
         // Unreadable plists are foreign: the initial query catches loaded same-label daemons;
-        // an unloaded unreadable same-label plist is an accepted edge (#120481).
+        // an unloaded unreadable same-label plist is an accepted edge.
         if (
           isMissingPathError(error) ||
           hasErrnoCode(error, "EACCES") ||

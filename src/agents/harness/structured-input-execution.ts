@@ -167,6 +167,7 @@ function ask(
   batch: number,
   intro: string | undefined,
 ): Promise<QuestionWaitAnswerResult> {
+  const plan = params.input.kind === "ready" ? params.input.plan : undefined;
   return runAgentHarnessGatewayQuestion({
     questions,
     sessionKey: params.sessionKey,
@@ -178,6 +179,7 @@ function ask(
     promptOptions: {
       ...params.promptOptions,
       ...(intro ? { intro } : {}),
+      ...(plan?.kind === "form" && plan.message ? { message: plan.message } : {}),
     },
     signal: params.signal,
     questionId: params.questionId?.(batch),

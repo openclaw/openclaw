@@ -286,7 +286,9 @@ it.each([
           } else {
             expect.soft(result).toMatchObject({
               isError: true,
-              text: expect.stringContaining("confirmation was lost"),
+              text: expect.stringContaining(
+                "It was not sent again; check the conversation before retrying.",
+              ),
             });
             expect
               .soft(state.admission)
@@ -310,7 +312,7 @@ it.each([
           await adoption.catch(() => undefined);
           vi.useRealTimers();
           claim.dispose();
-          clearSessionQueues([key]);
+          clearSessionQueues([key], "reset");
           if (hidden) {
             clearAgentRunContext("accepted-backing-work");
           }

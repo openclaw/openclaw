@@ -1,3 +1,4 @@
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { i18n } from "../../i18n/index.ts";
 import type { ChatDetailsSnapshot } from "./session-details-snapshot-schema.ts";
 import {
@@ -63,6 +64,22 @@ export function projectDetailsSubagents(rows: readonly DetailsSubagent[], mobile
       return order.indexOf(a.status) - order.indexOf(b.status);
     }),
   };
+}
+
+export function resolveDetailsSession(details?: {
+  selectedSession?: GatewaySessionRow;
+  sessionFactsReady?: boolean;
+  cachedDetails?: ChatDetailsSnapshot;
+}) {
+  const selected = details?.selectedSession;
+  const cached = !details?.sessionFactsReady && details?.cachedDetails?.session;
+  return selected && cached
+    ? {
+        ...selected,
+        createdActor: selected.createdActor ?? cached.createdActor,
+        participantCount: selected.participantCount ?? cached.participantCount,
+      }
+    : selected;
 }
 
 /** Display receipts share the transcript's scope and incarnation, never live read authority. */

@@ -21,18 +21,18 @@ import {
 import type { CodexServerNotification, CodexDynamicToolCallParams } from "./protocol.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { createCodexUserInputBridge } from "./user-input-bridge.js";
+import type { createWorkspaceSandboxWarning } from "./workspace-sandbox-warning.js";
 
 const CODEX_NATIVE_HOOK_RELAY_RENEW_INTERVAL_MS = 60_000;
 
 class CodexAttemptState {
+  workspaceSandboxWarning?: ReturnType<typeof createWorkspaceSandboxWarning>;
   latestStartupErrorNotification?: CodexServerNotification;
   rateLimitsRevisionBeforeLastTurnStart?: number;
   completed = false;
   abortCleanup = Promise.resolve();
   nativeCancellationConfirmed = false;
   pluginRuntimeRefreshStop?: Promise<void>;
-  // Only completed native cleanup can advance this state to confirmed.
-  permissionChangeRestart?: "requested" | "confirmed";
   localCompletionRequested = false;
   terminalTurnNotificationQueued = false;
   // App-server collapses user interrupts and replacements to "interrupted";

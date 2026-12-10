@@ -2,6 +2,7 @@ import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coer
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createDeferred } from "@solidjs/signals";
 import { action, createMemo, createOptimistic, createStore, onSettled } from "solid-js";
+import { pluginTabLocation } from "../../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGateway } from "../../../app/context.ts";
 import { hasOperatorReadAccess } from "../../../app/operator-access.ts";
 import {
@@ -12,7 +13,6 @@ import { t } from "../../../i18n/index.ts";
 import { registerDreamingEnglish } from "../../../i18n/locales/en-dreaming.ts";
 import { currentConfigObject } from "../../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { formatTimeMs } from "../../../lib/format.ts";
 import { GatewayPageBinding, type GatewayPageChange } from "../../../lib/gateway-page-binding.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
 import { isPluginEnabledInConfigSnapshot } from "../../../lib/plugin-activation.ts";
@@ -27,6 +27,7 @@ import {
   DREAM_PHRASE_KEYS,
   loadDreamingResource,
   resolveConfiguredDreaming,
+  resolveDreamingNextCycle,
   runDreamDiaryAction,
   updateDreamingEnabled,
   type DreamDiaryActionMethod,
@@ -49,15 +50,6 @@ type DreamingTaskScope = {
   epoch: number;
   state: DreamingState;
 };
-
-function resolveDreamingNextCycle(status: DreamingState["dreamingStatus"]): string | null {
-  const nextRunAtMs = Object.values(status?.phases ?? {})
-    .flatMap((phase) =>
-      phase.enabled && typeof phase.nextRunAtMs === "number" ? [phase.nextRunAtMs] : [],
-    )
-    .toSorted((a, b) => a - b)[0];
-  return formatTimeMs(nextRunAtMs, { hour: "numeric", minute: "2-digit" }, "") || null;
-}
 
 export type AgentMemoryState = ReturnType<typeof createAgentMemory>;
 
@@ -398,14 +390,21 @@ export function createAgentMemory(
       isTaskScopeCurrent(scope) &&
       context.runtimeConfig === runtimeConfig &&
       canCallDreamingMethod(scope.state, "config.patch", "operator.admin");
-    const updated = await runDreamingTask(
+    const outcome = await runDreamingTask(
       (dreamingState) => updateDreamingEnabled(dreamingState, runtimeConfig, enabled, canDispatch),
       scope,
     );
     if (!isTaskScopeCurrent(scope) || context.runtimeConfig !== runtimeConfig) {
       return;
     }
-    if (!updated) {
+    if (outcome === "validation-rejected") {
+      showToast({
+        severity: "error",
+        message: t("dreaming.toggleConfirmation.validationRejected"),
+      });
+      return;
+    }
+    if (outcome !== "updated") {
       throw new Error(dreaming.dreamingStatusError ?? t("dreaming.toggleConfirmation.failed"));
     }
     await runtimeConfig.refresh();
@@ -459,6 +458,7 @@ export function createAgentMemory(
     const configState = context.runtimeConfig.state;
     const configObject = currentConfigObject(configState);
     const configuredDreaming = resolveConfiguredDreaming(configObject);
+    const agentId = dreaming.selectedAgentId;
     // The status RPC can complete after config switches the engine Off. Keep the
     // cached payload for a future refresh, but never present it as current runtime state.
     const dreamingStatus = configuredDreaming.engineOff ? null : dreaming.dreamingStatus;
@@ -505,6 +505,25 @@ export function createAgentMemory(
           "memory-wiki",
           { enabledByDefault: false },
         ),
+        onOpenKnowledge:
+          configuredDreaming.pluginId === "knowledge" && agentId
+            ? (query?: string) => {
+                const tab = pluginTabLocation(
+                  { pluginId: "knowledge", id: "overview" },
+                  context.basePath,
+                );
+                const search = new URLSearchParams(tab.search);
+                search.set("p.agent", agentId);
+                search.set("p.view", query ? "search" : "browse");
+                if (query) {
+                  search.set("p.q", query);
+                }
+                context.navigate("plugin", {
+                  pathname: tab.pathname,
+                  search: "?" + search.toString(),
+                });
+              }
+            : undefined,
         wikiImportInsightsLoading: dreaming.resourceReads.wikiImportInsights?.pending ?? false,
         wikiImportInsights: dreaming.wikiImportInsights,
         wikiOverviewLoading: dreaming.resourceReads.wikiOverview?.pending ?? false,
@@ -529,7 +548,26 @@ export function createAgentMemory(
             }
           : null,
         onBackfillDiary: () => void runDiaryAction("doctor.memory.backfillDreamDiary"),
-        onCopyDreamingArchivePath: () => void runDreamingTask(copyDreamingArchivePath),
+        onCopyDreamingArchivePath: () => {
+          const scope = captureTaskScope();
+          if (!scope) {
+            return;
+          }
+          void runDreamingTask(
+            (current) =>
+              copyDreamingArchivePath(
+                current,
+                () => isTaskScopeCurrent(scope),
+                () => {
+                  showToast({
+                    severity: "error",
+                    message: t("dreaming.actions.archivePathCopyFailed"),
+                  });
+                },
+              ),
+            scope,
+          );
+        },
         onDedupeDreamDiary: () =>
           void confirmDreamingTask("doctor.memory.dedupeDreamDiary", {
             title: t("dreaming.scene.dedupeDiary"),

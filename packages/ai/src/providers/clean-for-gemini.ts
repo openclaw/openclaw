@@ -45,6 +45,54 @@ export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   "not",
 ]);
 
+const GEMINI_NATIVE_UNSUPPORTED_SCHEMA_KEYWORDS = new Set(
+  [...GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS].filter((keyword) => keyword !== "additionalProperties"),
+);
+
+export type GeminiToolSchemaPolicy = "native" | "strict";
+
+export function resolveGeminiUnsupportedSchemaKeywords(
+  policy?: GeminiToolSchemaPolicy,
+): ReadonlySet<string> {
+  return policy === "native"
+    ? GEMINI_NATIVE_UNSUPPORTED_SCHEMA_KEYWORDS
+    : GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS;
+}
+
+const JSON_VALUE_TYPES = ["array", "boolean", "null", "number", "object", "string"];
+
+function projectGeminiRecord(
+  obj: Record<string, unknown>,
+  visit: (value: unknown) => unknown,
+): unknown {
+  let rule = Object.hasOwn(obj, "additionalProperties") ? obj.additionalProperties : undefined;
+  const patterns = obj.patternProperties;
+  if (
+    obj.type === "object" &&
+    isRecord(patterns) &&
+    (obj.properties === undefined ||
+      (isRecord(obj.properties) && Object.keys(obj.properties).length === 0))
+  ) {
+    const keys = Object.keys(patterns);
+    if (keys.length === 1 && (keys[0] === "^.*$" || keys[0] === ".*")) {
+      const value = patterns[keys[0]];
+      if (isRecord(value) || typeof value === "boolean") {
+        rule = value;
+      }
+    }
+  }
+  if (!isRecord(rule)) {
+    return typeof rule === "boolean" ? rule : undefined;
+  }
+  let valueSchema = rule;
+  const types = rule.type;
+  if (isStringArray(types) && JSON_VALUE_TYPES.every((type) => types.includes(type))) {
+    valueSchema = { ...rule };
+    delete valueSchema.type;
+  }
+  return Object.keys(valueSchema).length === 0 ? true : visit(valueSchema);
+}
+
 const SCHEMA_META_KEYS = ["description", "title", "default"] as const;
 
 function copySchemaMeta(
@@ -157,6 +205,7 @@ function cleanSchemaForGeminiWithDefs(
   defs: SchemaDefs | undefined,
   refStack: Set<string> | undefined,
   budget: { truncated: boolean },
+  policy: GeminiToolSchemaPolicy | undefined,
   depth = 0,
 ): unknown {
   if (depth > MAX_TOOL_SCHEMA_DEPTH) {
@@ -166,7 +215,7 @@ function cleanSchemaForGeminiWithDefs(
   return walkSchemaValue(schema, (obj) => {
     const nextDefs = extendSchemaDefs(defs, obj);
     const visit = (value: unknown) =>
-      cleanSchemaForGeminiWithDefs(value, nextDefs, refStack, budget, depth + 1);
+      cleanSchemaForGeminiWithDefs(value, nextDefs, refStack, budget, policy, depth + 1);
 
     const refValue = typeof obj.$ref === "string" ? obj.$ref : undefined;
     if (refValue) {
@@ -184,6 +233,7 @@ function cleanSchemaForGeminiWithDefs(
           nextDefs,
           nextRefStack,
           budget,
+          policy,
           depth + 1,
         );
         if (!cleaned || typeof cleaned !== "object" || Array.isArray(cleaned)) {
@@ -221,6 +271,12 @@ function cleanSchemaForGeminiWithDefs(
     }
 
     const cleaned: Record<string, unknown> = {};
+    if (policy === "native" && ("additionalProperties" in obj || "patternProperties" in obj)) {
+      const rule = projectGeminiRecord(obj, visit);
+      if (rule !== undefined) {
+        cleaned.additionalProperties = rule;
+      }
+    }
 
     for (const [key, value] of Object.entries(obj)) {
       if (GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS.has(key)) {
@@ -326,7 +382,11 @@ function flattenUnionFallback(
   return copySchemaMeta(obj, merged);
 }
 
-export function cleanSchemaForGemini(schema: unknown, toolName?: string): TSchema {
+export function cleanSchemaForGemini(
+  schema: unknown,
+  toolName?: string,
+  policy?: GeminiToolSchemaPolicy,
+): TSchema {
   const budget = { truncated: false };
   const boundedSchema = truncateToolSchemaDepth(schema, toolName);
   const normalized = cleanSchemaForGeminiWithDefs(
@@ -334,6 +394,7 @@ export function cleanSchemaForGemini(schema: unknown, toolName?: string): TSchem
     undefined,
     undefined,
     budget,
+    policy,
   ) as TSchema;
   if (budget.truncated) {
     reportToolSchemaTruncation(schema, toolName);

@@ -1,0 +1,102 @@
+import { expect, it } from "vitest";
+import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
+import type { Context } from "../../../llm/types.js";
+import { readSessionTranscriptReplayGroups } from "../../../plugin-sdk/context-engine-transcript-runtime.js";
+import type { AgentMessage } from "../../runtime/index.js";
+import {
+  holdAssistantResponse,
+  registerAgentSessionLoopTestLifecycle,
+  streamMocks,
+} from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { SessionManager } from "../../sessions/session-manager.js";
+import { withInterruptedTurn, withReplaySession } from "./attempt-session-replay.test-support.js";
+
+registerAgentSessionLoopTestLifecycle();
+
+it("resends a turn a context engine imported during mid-turn compaction without re-admitting it", async () => {
+  await withInterruptedTurn(
+    true,
+    async (fixture) => {
+      // Mid-turn compact_only recovery retries by resending the admitted turn in place.
+      fixture.attempt.replayCurrentTranscript = true;
+      const admission = fixture.attempt.userTurnTranscriptRecorder!.getAdmissionReceipt();
+      if (!admission) {
+        throw new Error("Expected an admitted current turn");
+      }
+      await withReplaySession(
+        fixture,
+        async (session, submit) => {
+          const live = session.messages;
+          const userIndex = live.findIndex((message) => message.role === "user");
+          const user = live[userIndex] as Extract<AgentMessage, { role: "user" }>;
+          // The engine's compaction imported the current turn as raw content, without host
+          // metadata. Assembly restores that metadata through the canonical replay read,
+          // which runs under the current turn's admission fence.
+          const imported = {
+            role: "user" as const,
+            content: user.content,
+            timestamp: user.timestamp,
+          };
+          const [group] = await runWithSessionTranscriptReadFence(admission, () =>
+            readSessionTranscriptReplayGroups({ ...fixture.target, entryIds: [admission.entryId] }),
+          );
+          const restored: AgentMessage[] =
+            group?.message.role === "user"
+              ? [
+                  { ...imported, ...group.message, content: imported.content },
+                  ...group.carriers.filter((carrier) => carrier.role === "custom"),
+                ]
+              : [imported];
+          session.agent.state.messages = [
+            ...restored,
+            ...live
+              .slice(userIndex + 1)
+              .filter(
+                (message) =>
+                  message.role !== "custom" || message.customType !== "openclaw.runtime-context",
+              ),
+          ];
+
+          const requests: Context["messages"][] = [];
+          streamMocks.streamSimple.mockImplementation((_model, context) => {
+            requests.push(structuredClone(context.messages));
+            const answer = holdAssistantResponse("Resumed after compaction.");
+            answer.release();
+            return answer.response;
+          });
+
+          await submit();
+
+          expect(session.messages).not.toContainEqual(
+            expect.objectContaining({
+              stopReason: "error",
+              errorMessage: expect.stringContaining("conflicts with the admitted message"),
+            }),
+          );
+          expect(session.getLastAssistantText()).toBe("Resumed after compaction.");
+          expect(requests).toHaveLength(1);
+          expect(JSON.stringify(requests[0]).split(fixture.attempt.prompt)).toHaveLength(2);
+          const persisted = await SessionManager.openAsync(fixture.target);
+          const keyedUsers = persisted
+            .getBranch()
+            .filter(
+              (entry) =>
+                entry.type === "message" &&
+                entry.message.role === "user" &&
+                "idempotencyKey" in entry.message &&
+                entry.message.idempotencyKey === `${fixture.attempt.runId}:user`,
+            );
+          expect(keyedUsers).toHaveLength(1);
+        },
+        { withoutPendingInput: true },
+      );
+    },
+    {
+      interruptedTurn: false,
+      toolProgress: true,
+      admittedReceipt: true,
+      // A scheduled run's admitted row carries host provenance the engine copy lacks.
+      provenance: { kind: "internal_system", sourceTool: "cron" },
+    },
+  );
+});

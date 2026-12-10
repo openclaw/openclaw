@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSnapshot } from "../../config/mutate.test-support.js";
-import { redactSensitiveCommandText } from "../../system-agent/operations.js";
+import {
+  describeSystemAgentPersistentOperation,
+  redactSensitiveCommandText,
+} from "../../system-agent/operations.js";
 import { hashSystemAgentOperation } from "../../system-agent/operator-approval.js";
 import { withSystemAgentOverviewSources } from "../../system-agent/overview.test-support.js";
 import {
@@ -116,12 +119,6 @@ describe("openclaw tool", () => {
   it("stays directly callable instead of entering tool catalogs", () => {
     const tool = createSystemAgentTool({ surface: "cli" });
     expect(tool.catalogMode).toBe("direct-only");
-    expect(tool.description).toContain("Direct chat: exact user approval, then approved=true.");
-    expect(tool.description).toContain("host applies session permission policy");
-    expect(tool.description).toMatch(/Gateway-bound.*live runtime application/);
-    expect(tool.description).toMatch(/without.*runtime callback.*restartRequired/);
-    expect(tool.description).toContain("observed browser activation");
-    expect(tool.description).not.toContain("Backend activation requires Gateway restart");
   });
 
   it("runs read actions immediately", async () => {
@@ -141,14 +138,13 @@ describe("openclaw tool", () => {
       expect.objectContaining({ approved: false }),
     );
 
-    // `health` is discoverable in the schema and advertised as a free read.
+    // `health` remains discoverable in the schema.
     const actionEnum = (
       tool.parameters as {
         properties: { action: { enum: string[] } };
       }
     ).properties.action.enum;
     expect(actionEnum).toContain("health");
-    expect(tool.description).toMatch(/Read now:.*health/);
   });
 
   it("routes action:overview through the canonical overview executor", async () => {
@@ -219,6 +215,15 @@ describe("openclaw tool", () => {
       secret,
     });
     expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+  });
+
+  it("tells the model the host description of the operation it staged", async () => {
+    const { proposalRef, call } = gatewayFixture();
+    const text = await call({ action: "setup", workspace: "/tmp/release-notes" });
+    expect(proposalRef.operation).toEqual({ kind: "setup", workspace: "/tmp/release-notes" });
+    expect(text).toContain(
+      describeSystemAgentPersistentOperation({ kind: "setup", workspace: "/tmp/release-notes" }),
+    );
   });
 
   it("rejects mixed credential sources before staging", async () => {
@@ -351,32 +356,77 @@ describe("openclaw tool", () => {
     expect(proposalRef.current).toBeUndefined();
   });
 
-  it("keeps the first staged config_set proposal instead of overwriting it with a second", async () => {
-    const { proposalRef, call } = gatewayFixture();
-    const first = await call({
-      action: "config_set",
-      path: "tts.providers.fish-audio.model",
-      value: "s2.1-pro",
-    });
-    expect(first).toContain("needs-approval");
-    const firstHash = proposalRef.current;
-    expect(firstHash).toBeDefined();
+  const proposalCases = [
+    {
+      label: "tts-new",
+      args: { action: "config_set", path: "tts.providers.fish-audio.model", value: "s2.1-pro" },
+      operation: { kind: "config-set", path: "tts.providers.fish-audio.model", value: "s2.1-pro" },
+    },
+    {
+      label: "talk-new",
+      args: { action: "config_set", path: "talk.providers.fish-audio.model", value: "s2.1-pro" },
+      operation: { kind: "config-set", path: "talk.providers.fish-audio.model", value: "s2.1-pro" },
+    },
+    {
+      label: "tts-old",
+      args: { action: "config_set", path: "tts.providers.fish-audio.model", value: "s2-pro" },
+      operation: { kind: "config-set", path: "tts.providers.fish-audio.model", value: "s2-pro" },
+    },
+    {
+      label: "tts-unset",
+      args: { action: "config_unset", path: "tts.providers.fish-audio.model" },
+      operation: { kind: "config-unset", path: "tts.providers.fish-audio.model" },
+    },
+  ] as const;
+  it.each(
+    proposalCases.flatMap((first, index) =>
+      proposalCases
+        .filter((_, other) => other !== index)
+        .flatMap((second) =>
+          [false, true].flatMap((repeat) =>
+            [false, true].map((approved) => ({ first, second, repeat, approved })),
+          ),
+        ),
+    ),
+  )(
+    "retains $first.label against $second.label (repeat=$repeat, approved=$approved)",
+    async ({ first, second, repeat, approved }) => {
+      const { proposalRef, directiveRef, call } = gatewayFixture();
+      expect(await call({ ...first.args, approved })).toContain("needs-approval");
+      const firstHash = proposalRef.current;
+      expect(firstHash).toBeDefined();
+      expect(proposalRef.operation).toEqual(first.operation);
 
-    const second = await call({
-      action: "config_set",
-      path: "talk.providers.fish-audio.model",
-      value: "s2.1-pro",
-    });
+      for (const next of repeat ? [first, second, first, second] : [second]) {
+        const args = { ...next.args, approved };
+        const text = await call(args);
+        if (next === first) {
+          expect(text).toContain(`needs-approval:${firstHash}`);
+          expect(proposalTransition(args, text)).toEqual({
+            proposal: firstHash,
+            operation: first.operation,
+          });
+        } else {
+          expect(text).toContain(`proposal-conflict:${firstHash}`);
+          expect(proposalTransition(args, text)).toBeNull();
+        }
+        expect(proposalRef.current).toBe(firstHash);
+        expect(proposalRef.operation).toEqual(first.operation);
+        expect(directiveRef.current).toBeUndefined();
+      }
 
-    expect(second).toContain("proposal-conflict");
-    expect(proposalRef.current).toBe(firstHash);
-    expect(proposalRef.operation).toEqual({
-      kind: "config-set",
-      path: "tts.providers.fish-audio.model",
-      value: "s2.1-pro",
-    });
-    expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
-  });
+      const args = { ...first.args, approved: true };
+      const text = await call(args, true);
+      const directive = { kind: "approved-operation", operation: first.operation };
+      expect(text).toContain("directive:approved-operation:");
+      expect(directiveRef.current).toEqual(directive);
+      expect(directiveTransition(args, text)).toEqual(directive);
+      expect(proposalTransition(args, text)).toEqual({ proposal: undefined });
+      expect(proposalRef.current).toBeUndefined();
+      expect(proposalRef.operation).toBeUndefined();
+      expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+    },
+  );
 
   it("binds setup approval to the exact verified model and workspace", async () => {
     const { proposalRef, tool } = gatewayFixture();

@@ -27,7 +27,12 @@ export function createTranscriptStreamSource(
       const threadMediaMessages = projectThreadMediaMessages(
         searchFiltering
           ? buildCachedChatItems(
-              { ...currentInput, searchOpen: false, searchQuery: "", messageRecovery: undefined },
+              {
+                ...currentInput,
+                searchOpen: false,
+                searchQuery: undefined,
+                messageRecovery: undefined,
+              },
               "unfiltered",
             )
           : items,
@@ -61,5 +66,8 @@ export function createTranscriptStreamSource(
     const current = live().part;
     return current?.key === part.key ? current : part;
   };
-  return { snapshot, live, resolveLiveStream };
+  const liveReplyMissesSearch = () =>
+    live().part !== undefined &&
+    !input.searchQuery?.matchesStreams?.(source().items, prepareChatStreamRender);
+  return { snapshot, live, resolveLiveStream, liveReplyMissesSearch };
 }

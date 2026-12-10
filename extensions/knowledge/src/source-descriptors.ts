@@ -24,7 +24,7 @@ export const SourceCitation = Type.Object(
 export type SourceCitation = Static<typeof SourceCitation>;
 export const SOURCE_DESCRIPTOR_MAX_BYTES = 8192;
 const hash = (raw: string) => createHash("sha256").update(raw).digest("hex");
-const canonical = (value: SourceDescriptor) =>
+export const canonicalEvidenceJson = (value: SourceDescriptor | Evidence) =>
   JSON.stringify(
     Object.fromEntries(Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
   ) + "\n";
@@ -54,7 +54,7 @@ export function describeSource(evidence: Evidence) {
   assertRange(evidence);
   const { source: _source, start_line: _start, end_line: _end, quote: _quote, ...file } = evidence;
   const descriptor: SourceDescriptor = { format: "knowledge-source-v1", ...file };
-  const raw = canonical(descriptor),
+  const raw = canonicalEvidenceJson(descriptor),
     id = hash(raw);
   if (Buffer.byteLength(raw) > SOURCE_DESCRIPTOR_MAX_BYTES) {
     throw new Error("Source descriptor exceeds its bounded format.");
@@ -119,7 +119,7 @@ export function expandEvidence(value: unknown, read: (path: string) => string): 
     throw new Error("Source descriptor is changed or exceeds limits.");
   }
   const source: unknown = JSON.parse(raw);
-  if (!Check(SourceDescriptor, source) || canonical(source) !== raw) {
+  if (!Check(SourceDescriptor, source) || canonicalEvidenceJson(source) !== raw) {
     throw new Error("Invalid or noncanonical source descriptor.");
   }
   const { format: _format, ...file } = source;

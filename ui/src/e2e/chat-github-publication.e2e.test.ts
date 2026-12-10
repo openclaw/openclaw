@@ -360,6 +360,7 @@ suite.define(() => {
     await openChatPublication(activePane);
     const retry = publicationAction(activePane, "Retry publication");
     await retry.waitFor();
+    await page.keyboard.press("Escape");
     const originalPane = await activePane.elementHandle();
     expect(originalPane).not.toBeNull();
 

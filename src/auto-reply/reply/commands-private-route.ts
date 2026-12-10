@@ -10,6 +10,10 @@ import {
   resolveChannelApprovalAdapter,
 } from "../../channels/plugins/index.js";
 import type { ChannelOutboundTargetRef } from "../../channels/plugins/outbound.types.js";
+import {
+  parseAccountQualifiedCommandOwner,
+  resolveCommandOwnerEntryForAccount,
+} from "../../config/command-owner-selectors.js";
 import type { ExecApprovalRequest } from "../../infra/exec-approvals.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import type { OriginatingChannelType } from "../templating.js";
@@ -58,26 +62,51 @@ export async function resolvePrivateCommandRouteTargets(params: {
     if (!native?.resolveApproverDmTargets) {
       continue;
     }
-    const accountId =
-      candidate.channel === originChannel ? params.commandParams.ctx.AccountId : undefined;
-    const approvalContext = () => ({
-      cfg: params.commandParams.cfg,
-      accountId,
-      approvalKind: "exec" as const,
-      request,
-    });
-    const capabilities = await native.describeDeliveryCapabilities(approvalContext());
-    if (!capabilities.enabled || !capabilities.supportsApproverDmSurface) {
-      continue;
+    const accountIds = new Set<string | undefined>([
+      candidate.channel === originChannel ? params.commandParams.ctx.AccountId : undefined,
+    ]);
+    for (const owner of commandParams.cfg.commands?.ownerAllowFrom ?? []) {
+      const selector = parseAccountQualifiedCommandOwner(String(owner));
+      if (selector?.channelId === candidate.channel) {
+        accountIds.add(selector.accountId);
+      }
     }
-    const resolvedTargets = await native.resolveApproverDmTargets(approvalContext());
-    for (const target of resolvedTargets) {
-      targets.push({
-        channel: candidate.channel,
-        to: target.to,
+    for (const accountId of accountIds) {
+      const approvalContext = () => ({
+        cfg: params.commandParams.cfg,
         accountId,
-        threadId: target.threadId,
+        approvalKind: "exec" as const,
+        request,
       });
+      const capabilities = await native.describeDeliveryCapabilities(approvalContext());
+      if (!capabilities.enabled || !capabilities.supportsApproverDmSurface) {
+        continue;
+      }
+      const resolvedTargets = [...(await native.resolveApproverDmTargets(approvalContext()))];
+      // A command owner's explicit destination is independent of whether this account
+      // may receive the originating approval. Preserve that approval's source binding.
+      for (const owner of commandParams.cfg.commands?.ownerAllowFrom ?? []) {
+        const selector = parseAccountQualifiedCommandOwner(String(owner));
+        if (selector?.channelId !== candidate.channel || selector.accountId !== accountId) {
+          continue;
+        }
+        const direct = candidate.plugin.messaging?.resolveDirectTarget?.({
+          cfg: commandParams.cfg,
+          accountId,
+          senderId: selector.senderId,
+        });
+        if (direct?.kind === "direct") {
+          resolvedTargets.push({ to: direct.to });
+        }
+      }
+      for (const target of resolvedTargets) {
+        targets.push({
+          channel: candidate.channel,
+          to: target.to,
+          accountId,
+          threadId: target.threadId,
+        });
+      }
     }
   }
   const owners = commandParams.cfg.commands?.ownerAllowFrom;
@@ -94,9 +123,13 @@ export async function resolvePrivateCommandRouteTargets(params: {
   )
     .map((target) => {
       const keys = buildPrivateCommandRouteOwnerKeys(target);
-      const ownerPreference = owners.findIndex((owner) =>
-        keys.has(normalizeLowercaseStringOrEmpty(String(owner))),
-      );
+      const ownerPreference = owners.findIndex((owner) => {
+        const entry = resolveCommandOwnerEntryForAccount(owner, {
+          channelId: target.channel,
+          accountId: target.accountId,
+        });
+        return entry !== undefined && keys.has(normalizeLowercaseStringOrEmpty(entry));
+      });
       return {
         target,
         ownerPreference,
@@ -214,16 +247,21 @@ function buildPrivateCommandRouteOwnerKeys(target: PrivateCommandRouteTarget): S
   const channel = normalizeLowercaseStringOrEmpty(target.channel);
   const to = normalizeLowercaseStringOrEmpty(target.to);
   const keys = new Set<string>();
-  if (to) {
-    keys.add(to);
-    keys.add(`user:${to}`);
-  }
-  if (channel && to) {
-    keys.add(`${channel}:${to}`);
+  // Direct-message targets carry a `user:` kind; owner entries usually name the bare id.
+  for (const id of to.startsWith("user:") ? [to, to.slice("user:".length)] : [to]) {
+    if (!id) {
+      continue;
+    }
+    keys.add(id);
+    keys.add(`user:${id}`);
+    if (!channel) {
+      continue;
+    }
+    keys.add(`${channel}:${id}`);
     for (const prefix of getLoadedChannelPlugin(channel)?.messaging?.targetPrefixes ?? []) {
       const normalizedPrefix = normalizeLowercaseStringOrEmpty(prefix);
       if (normalizedPrefix) {
-        keys.add(`${normalizedPrefix}:${to}`);
+        keys.add(`${normalizedPrefix}:${id}`);
       }
     }
   }

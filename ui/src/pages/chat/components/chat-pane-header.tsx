@@ -12,12 +12,15 @@ import { renderSessionOwnerChip } from "../../../components/solid/session-presen
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import "../../../components/tooltip.ts";
+import { sessionParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import { redactLoginFailureError } from "../../../lib/connection-hints.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../../lib/keyboard-shortcut-contract.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { HoverMarquee } from "../../../lib/solid/hover-marquee.tsx";
+import { projectSessionPeople } from "../chat-mobile-people.ts";
 import { PaneHeaderPresence, PaneSubagentStop } from "../chat-pane-header-view.tsx";
+import { hasOfflineChatDevice } from "../chat-pane-placement.ts";
 import { ChatDetails } from "./chat-details.tsx";
 import {
   ChatPanelHeaderActions,
@@ -25,8 +28,9 @@ import {
   ChatPaneLayoutMenu,
 } from "./chat-header-panel-actions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-import { AgentCrumb, IdentityCrumbs, ProjectCrumb } from "./chat-pane-header-identity.tsx";
+import { AgentCrumb, IdentityCrumbs } from "./chat-pane-header-identity.tsx";
 import type { ChatPaneHeaderPresentation, ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
+import type { MobileHeaderSlots } from "./chat-pane-mobile-chrome.runtime.tsx";
 import { ChatPaneMobileComposition } from "./chat-pane-mobile-composition.tsx";
 import { ChatPanePlacement } from "./chat-pane-placement.tsx";
 import { ChatSessionPublicIndicator } from "./chat-session-sharing-shared.tsx";
@@ -83,7 +87,7 @@ export function ChatPaneHeader(props: ChatPaneHeaderProps) {
     return () => props.setDashboardControls?.(undefined);
   });
   const Details = (detailsProps: {
-    placement: Parameters<typeof ChatPanePlacement>[0];
+    placement?: Parameters<typeof ChatPanePlacement>[0];
     onOpenMachine: () => void;
   }) => {
     const chat = createMemo(() => {
@@ -125,100 +129,153 @@ export function ChatPaneHeader(props: ChatPaneHeaderProps) {
     <ChatPaneMobileComposition
       header={props}
       details={Details}
-      fallback={(sessionMenu, machineName, mountedDetails) => (
+      renderHeader={(sessionMenu, machineName, mountedDetails, mobileChrome) => (
         <ChatPaneHeaderChrome
           {...props}
+          mobileChrome={mobileChrome}
           details={mountedDetails}
           sessionMenu={sessionMenu}
           machineName={machineName()}
         />
       )}
-      project={!props.catalog && props.workspaceLabel ? <ProjectCrumb {...props} /> : undefined}
     />
   );
 }
 
 function ChatPaneHeaderChrome(
   props: ChatPaneHeaderProps & {
+    mobileChrome: MobileHeaderSlots;
     details: Element;
     sessionMenu: Element;
     machineName?: string;
   },
 ) {
+  const mobile = () => props.mobileChrome.active;
   let deviceStatus: HTMLSpanElement | undefined;
-  const deviceOffline = () =>
-    props.session?.placement?.state === "active" &&
-    props.session.placement.runner?.kind === "device" &&
-    props.session.placement.runner.status === "offline";
+  const headerPeople = () =>
+    projectSessionPeople(
+      props.session,
+      (props.mobileSharing ?? props.sharingControl)?.state?.result,
+    ).filter(
+      (person) =>
+        !props.session?.owner?.actor.identity ||
+        sessionParticipantIdentityKey(person.identity) !==
+          sessionParticipantIdentityKey(props.session.owner.actor.identity),
+    );
   const hasSharingControl = () =>
     props.sharingControl !== undefined || (!props.narrow && props.sharingPlaceholder !== undefined);
   const incognito = () =>
     (props.incognito ?? props.session?.incognito) || isIncognitoSessionKey(props.session?.key);
 
+  const incognitoControl = (
+    <Show when={incognito()}>
+      <openclaw-tooltip
+        prop:content={t("sessionsView.incognitoDescriptionTooltip")}
+        placement="bottom"
+        prop:openOnClick={true}
+      >
+        <IconButton
+          class={
+            mobile() ? "mobile-header__control mobile-header__incognito" : "chat-pane__incognito"
+          }
+          icon="incognito"
+          label={t("sessionsView.incognitoLabel")}
+          tooltip={false}
+        />
+      </openclaw-tooltip>
+    </Show>
+  );
   return (
     <div
-      ref={[elementRef(props.onHeaderRef)]}
+      ref={[elementRef(props.onHeaderRef), (element) => props.mobileChrome.register(element)]}
       class={[
-        "chat-pane__header",
+        "chat-pane__responsive-header",
         {
-          "chat-pane__header--mobile": props.mergedChrome,
-          "chat-pane__header--agent": Boolean(props.agent) && props.mergedChrome,
+          "chat-pane__header": !mobile(),
+          "agent-chat__header--mobile": mobile(),
+          "mobile-header--incognito": mobile() && incognito(),
+          "chat-pane__header--mobile": !mobile() && props.mergedChrome,
+          "chat-pane__header--agent": !mobile() && Boolean(props.agent) && props.mergedChrome,
           "chat-pane__header--closable": props.onClosePane !== undefined,
           "chat-pane__header--stacked-status":
+            !mobile() &&
             props.narrow &&
             (props.mergedChrome || !props.detailsControl) &&
             (props.runningSubagentCount ?? 0) > 0,
         },
       ]}
       role="group"
-      aria-label={props.agent?.name ?? props.title}
+      inert={mobile() && !props.mobileChrome.presented}
+      aria-label={(mobile() ? undefined : props.agent?.name) ?? props.title}
       tabindex={-1}
-      onMouseDown={beginNativeWindowDrag}
+      onMouseDown={(event) => {
+        if (!mobile()) {
+          beginNativeWindowDrag(event);
+        }
+      }}
     >
-      <div class="chat-pane__header-leading">
-        <Show when={props.mergedChrome}>
+      <div class={mobile() ? "mobile-header__leading" : "chat-pane__header-leading"}>
+        <span
+          class={props.mergedChrome && !mobile() ? "chat-pane__menu-slot" : "chat-pane__phone-slot"}
+        >
           <openclaw-tooltip>
-            <span slot="content">
-              <ShortcutHint
-                label={props.navDrawerOpen ? t("nav.collapse") : t("nav.expand")}
-                combo={KEYBOARD_SHORTCUT_COMBOS.toggleSidebar}
-              />
-            </span>
-            <MobileNavToggle
-              class="chat-pane__nav-toggle"
-              open={props.navDrawerOpen ?? false}
-              status={props.gatewayStatus?.kind}
-            />
-          </openclaw-tooltip>
-        </Show>
-        <Show when={!props.agent || !props.mergedChrome || props.editing}>
-          <IdentityCrumbs {...props} />
-        </Show>
-        <Show when={!props.mergedChrome}>
-          <div class="chat-pane__identity-actions">
-            {props.sessionMenu}
-            <Show when={!props.gatewayStatus?.kind && deviceOffline() && props.machineName}>
-              <span
-                ref={(element) => {
-                  deviceStatus = element;
-                }}
-                class="chat-pane__device-offline"
-                role="status"
-                aria-live="polite"
-              >
-                <Icon name="monitor" />
-                <HoverMarquee
-                  class="chat-pane__device-name"
-                  content={props.machineName}
-                  options={{ loop: true, host: () => deviceStatus }}
+            <Show when={props.mergedChrome && !mobile()}>
+              <span slot="content">
+                <ShortcutHint
+                  label={props.navDrawerOpen ? t("nav.collapse") : t("nav.expand")}
+                  combo={KEYBOARD_SHORTCUT_COMBOS.toggleSidebar}
                 />
-                <span aria-hidden="true">·</span>
-                <span>{t("sessionsView.machineOffline")}</span>
               </span>
             </Show>
-          </div>
+            <MobileNavToggle
+              class={
+                props.mergedChrome && !mobile()
+                  ? "chat-pane__nav-toggle"
+                  : "mobile-header__navigation"
+              }
+              open={props.navDrawerOpen ?? false}
+              status={props.mergedChrome && !mobile() ? props.gatewayStatus?.kind : undefined}
+            />
+          </openclaw-tooltip>
+        </span>
+        {mobile() && incognitoControl}
+        <Show when={mobile() || !props.agent || !props.mergedChrome || props.editing}>
+          <IdentityCrumbs {...props} mobileHost={mobile()} />
         </Show>
-        <Show when={props.publicAccessIndicator}>
+        <span class="chat-pane__phone-slot">{props.mobileChrome.people}</span>
+        <div class={mobile() ? "mobile-header__capsule" : "chat-pane__identity-actions"}>
+          <span class="chat-pane__phone-slot">{props.mobileChrome.panelControls}</span>
+          <span class={mobile() ? "mobile-header__actions" : "chat-pane__menu-slot"}>
+            {props.sessionMenu}
+          </span>
+          <Show
+            when={
+              !props.mergedChrome &&
+              !props.gatewayStatus?.kind &&
+              hasOfflineChatDevice(props.session) &&
+              props.machineName
+            }
+          >
+            <span
+              ref={(element) => {
+                deviceStatus = element;
+              }}
+              class="chat-pane__device-offline"
+              role="status"
+              aria-live="polite"
+            >
+              <Icon name="monitor" />
+              <HoverMarquee
+                class="chat-pane__device-name"
+                content={props.machineName}
+                options={{ loop: true, host: () => deviceStatus }}
+              />
+              <span aria-hidden="true">·</span>
+              <span>{t("sessionsView.machineOffline")}</span>
+            </span>
+          </Show>
+        </div>
+        <Show when={!mobile() && props.publicAccessIndicator}>
           {(indicator) => <ChatSessionPublicIndicator {...indicator()} />}
         </Show>
         {props.mergedChrome || props.detailsControl || hasSharingControl() ? undefined : (
@@ -247,18 +304,18 @@ function ChatPaneHeaderChrome(
         {!props.mergedChrome &&
         !props.detailsControl &&
         props.showOwnerChip &&
-        props.session?.participants?.length ? (
+        headerPeople().length ? (
           <openclaw-viewer-facepile
             class="chat-pane__participants"
-            prop:staticParticipants={props.session.participants}
-            prop:totalCount={props.session.participantCount}
+            prop:staticParticipants={headerPeople()}
+            prop:totalCount={Math.max(props.session?.participantCount ?? 0, headerPeople().length)}
             prop:maxVisible={4}
             prop:personActivity={props.personActivity}
           />
         ) : undefined}
         <Show
           when={
-            props.detailsControl?.nativePresentation !== "desktop"
+            !mobile() && props.detailsControl?.nativePresentation !== "desktop"
               ? props.placementControl
               : undefined
           }
@@ -266,7 +323,7 @@ function ChatPaneHeaderChrome(
           {(placement) => <ChatPanePlacement {...placement()} />}
         </Show>
       </div>
-      <Show when={props.mergedChrome ? props.agent : undefined}>
+      <Show when={!mobile() && props.mergedChrome ? props.agent : undefined}>
         {(agent) => (
           <div class="chat-pane__header-agent">
             <AgentCrumb {...props} agent={agent()} />
@@ -372,20 +429,7 @@ function ChatPaneHeaderChrome(
             <RunningSubagents count={props.runningSubagentCount} />
           </Show>
           <Show when={props.runAction}>{(action) => <PaneSubagentStop {...action()} />}</Show>
-          <Show when={incognito()}>
-            <openclaw-tooltip
-              prop:content={t("sessionsView.incognitoDescriptionTooltip")}
-              placement="bottom"
-              prop:openOnClick={true}
-            >
-              <IconButton
-                class="chat-pane__incognito"
-                icon="incognito"
-                label={t("sessionsView.incognitoLabel")}
-                tooltip={false}
-              />
-            </openclaw-tooltip>
-          </Show>
+          {!mobile() && incognitoControl}
           <Show when={!props.mergedChrome}>
             <Show when={props.presence}>
               {(presence) => <PaneHeaderPresence {...presence()} />}
@@ -429,8 +473,7 @@ function ChatPaneHeaderChrome(
               </Show>
             </button>
           </Show>
-          <Show when={props.mergedChrome}>{props.sessionMenu}</Show>
-          <Show when={props.mergedChrome}>
+          <Show when={props.mergedChrome && !mobile()}>
             <ChatPaneLayoutMenu {...props} mobile />
           </Show>
           <Show
@@ -466,7 +509,8 @@ function ChatPaneHeaderChrome(
           />
         </Show>
       </div>
-      <Show when={props.narrow && (props.mergedChrome || !props.detailsControl)}>
+      <span class="chat-pane__phone-slot">{props.mobileChrome.notice}</span>
+      <Show when={!mobile() && props.narrow && (props.mergedChrome || !props.detailsControl)}>
         <RunningSubagents count={props.runningSubagentCount} />
       </Show>
     </div>

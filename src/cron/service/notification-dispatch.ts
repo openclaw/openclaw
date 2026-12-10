@@ -71,6 +71,11 @@ async function requestFailureRepair(
   };
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
+    // A later failure of the job already alerted the user with a newer notice.
+    const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
+    if (current && current.lastFailureNotificationId !== cycle.notificationId) {
+      return;
+    }
     await dispatchCronNotification(state, {
       ...notification.fallback,
       routing: notification.routing,
@@ -177,6 +182,9 @@ async function transportFailureAlert(
   const notificationId = params.job.state.lastFailureNotificationId;
   const runAtMs = params.job.state.lastRunAtMs;
   if (!state.deps.sendCronFailureAlert) {
+    if (params.plainOnly) {
+      return;
+    }
     // No transport means no send whose outcome could be recorded: the alert
     // goes straight to the in-app fallback queue and the intent stays
     // "unknown", matching the pre-existing contract for transport-less setups.
@@ -186,6 +194,7 @@ async function transportFailureAlert(
       params.payload.text ?? "",
       "failure-alert",
       routing,
+      { failureAlertRoute: params.route },
     );
     return;
   }
@@ -196,6 +205,8 @@ async function transportFailureAlert(
       payload: params.payload,
       runAtMs: params.runAtMs,
       channel: params.route.channel,
+      target: params.route.target,
+      directPolicy: params.route.directPolicy,
       to: params.route.to,
       mode: params.route.mode,
       accountId: params.route.accountId,
@@ -207,13 +218,17 @@ async function transportFailureAlert(
           { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
           outcome,
         );
-        if (recordResult !== "stale" && outcome.status === "not-delivered") {
+        if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
           await enqueueCronNotification(
             state,
             params.job,
             params.payload.text ?? "",
             "failure-alert",
             routing,
+            {
+              failureAlertRoute: params.route,
+              failedTransport: true,
+            },
           );
         }
       },

@@ -466,11 +466,7 @@ async function executeCliAuthCase(
     });
     signal.throwIfAborted();
     expect(accepted.status).toBe("started");
-    const completed = await client.request<{ status: string }>(
-      "agent.wait",
-      { runId: accepted.runId, timeoutMs: 30_000 },
-      { timeoutMs: 35_000 },
-    );
+    const completed = await gatewayFixture.waitForTestChatRun(client, accepted.runId, signal);
     signal.throwIfAborted();
     expect(completed.status).toBe("ok");
     const history = await client.request<{ messages: unknown[] }>("chat.history", {

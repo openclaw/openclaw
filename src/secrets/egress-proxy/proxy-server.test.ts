@@ -782,7 +782,7 @@ describe("secret egress proxy", () => {
   });
 
   it("completes CONNECT and verified TLS for a hostname longer than 64 characters", async () => {
-    // Object-storage endpoint shape from #152529: <bucket>.<account-id>.<provider-domain>.
+    // Object-storage endpoint shape: <bucket>.<account-id>.<provider-domain>.
     const longHostname = `${"a".repeat(40)}.${"b".repeat(32)}.example.com`;
     expect(longHostname.length).toBeGreaterThan(64);
     const sentinel = mintSecretSentinel("unused-secret-value", { label: "long-hostname" });

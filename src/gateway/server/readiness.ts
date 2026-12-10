@@ -12,14 +12,10 @@ import {
   evaluateChannelHealth,
   type ChannelHealthPolicy,
 } from "../channel-health-policy.js";
-import type { ReadinessChecker, ReadinessResult } from "../health/types.js";
+import type { PreparedReadinessChecker, ReadinessResult } from "../health/types.js";
 import type { ChannelManager } from "../server-channels.js";
 import type { GatewayPluginReloadStatus } from "../server-plugin-reload-status.types.js";
 import type { GatewayEventLoopHealth } from "./event-loop-health.js";
-
-export type PreparedReadinessChecker = ReadinessChecker & {
-  prepare: () => Promise<{ publish: () => ReadinessResult }>;
-};
 
 export type StartupResult =
   | { ok: true; status: "started"; uptimeMs: number; gatewayBootId?: string }
@@ -115,6 +111,7 @@ export function createReadinessChecker(
     agentDatabases: readonly AgentDatabaseAdmissionRefusal[] | undefined,
     childRuntime: ChildRuntimeViability | undefined,
     startup: StartupResult,
+    coreOnly?: boolean,
   ): ReadinessResult => {
     const uptimeMs = startup.uptimeMs;
     const now = startedAt + uptimeMs;
@@ -148,13 +145,16 @@ export function createReadinessChecker(
       };
     }
     const pluginReload = deps.getPluginReloadStatus?.();
-    if (pluginReload) {
+    if (pluginReload && pluginReload.phase !== "reloading") {
       cachedState = null;
       return { ready: false, coreReady: false, failing: ["plugin-reload"], pluginReload, uptimeMs };
     }
     if (deps.isChatSendAvailable?.() === false) {
       cachedState = null;
       return { ready: false, coreReady: false, failing: ["chat-startup"], uptimeMs };
+    }
+    if (coreOnly) {
+      return { ready: true, coreReady: true, failing: [], uptimeMs };
     }
     if (
       cachedState &&
@@ -216,11 +216,15 @@ export function createReadinessChecker(
     };
     return { ...cachedState, uptimeMs };
   };
-  const read = (childRuntime?: ChildRuntimeViability, startup?: StartupResult) => {
+  const read = (
+    childRuntime?: ChildRuntimeViability,
+    options?: { coreOnly?: boolean },
+    startup = getStartup(),
+  ) => {
     const refusals = deps.getAgentDatabaseAdmissionRefusals?.();
     const agentDatabases = refusals?.filter(({ code }) => code !== "agent-deletion");
     const agentDeletions = refusals?.filter(({ code }) => code === "agent-deletion");
-    const result = readReadiness(agentDatabases, childRuntime, startup ?? getStartup());
+    const result = readReadiness(agentDatabases, childRuntime, startup, options?.coreOnly);
     const getEventLoopHealth = deps.getEventLoopHealth;
     const eventLoop = getEventLoopHealth?.();
     return {
@@ -238,7 +242,7 @@ export function createReadinessChecker(
           publish: () => {
             const current = getStartup();
             // An unprepared refusal cannot become ready without observing the runtime.
-            return read(undefined, current.status === "started" ? startup : current);
+            return read(undefined, undefined, current.status === "started" ? startup : current);
           },
         };
       }

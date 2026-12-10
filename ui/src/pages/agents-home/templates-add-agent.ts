@@ -1,4 +1,8 @@
-import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import {
+  GatewayProtocolRequestError,
+  isGatewayProtocolResponseError,
+} from "@openclaw/gateway-client/browser";
+import type { TemplatesAddApplyResult } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readClawHubRiskAcknowledgementRequiredError } from "../../../../packages/gateway-protocol/src/clawhub-trust-error-details.js";
 import {
@@ -20,6 +24,8 @@ import {
 import { showToast } from "../../lib/toast.ts";
 import { retainCreatedComposer } from "../new-session/creation-composer-registry.ts";
 import { CreationComposer } from "../new-session/creation-composer.ts";
+import { templateArtworkAvatar } from "./template-artwork.tsx";
+import { observeAdmittedTemplateAdd } from "./templates-add-observe.ts";
 import {
   applyTemplateAdd,
   type TemplateCatalogEntry,
@@ -85,7 +91,7 @@ export async function addTemplateAgent(
   }
   // Ask for an id this roster does not use, so the chat opened below is the new
   // agent's. The Gateway still chooses: on a stale roster it answers with another id
-  // and the admitted chat replaces this route once it is ready.
+  // and that admission replaces this provisional route.
   const agentId = selectNextTemplateAgentId(
     template.agentId,
     context.agents.state.agentsList?.agents.map((agent) => agent.id) ?? [],
@@ -93,13 +99,15 @@ export async function addTemplateAgent(
   const copy = templateAgentCopyNumber(template.agentId, agentId);
   const baseName = template.agentName ?? template.entry.displayName;
   const name = copy > 1 ? `${baseName} ${copy}` : baseName;
+  // The image the user just clicked is the agent they are waiting for.
+  const avatarUrl = templateArtworkAvatar(template.entry.iconUrl);
   const pending = context.agents.beginCreation({ id: agentId, name });
   if (!pending) {
     return;
   }
   const initialLocation = context.router.getState().location;
   const initialRoute = routeIdFromPath(initialLocation.pathname, context.basePath);
-  const selectionRevision = context.agentSelection.intentRevision;
+  let selectionRevision = context.agentSelection.intentRevision;
   const creation = {
     sessionKey: buildAgentMainSessionKey({
       agentId,
@@ -123,23 +131,29 @@ export async function addTemplateAgent(
     exactKey: true,
   });
   let displayPathname = target.options.pathname;
+  const observation = new AbortController();
   const composer = new CreationComposer(
     context,
     agentId,
     false,
     () => {},
-    () => clearChat(),
+    () => {
+      observation.abort();
+      clearChat();
+    },
   );
+  composer.assistantName = name;
   const clearChat = context.chatSubmissions.beginCreate({
     creation,
     composer,
     displayName: name,
+    ...(avatarUrl ? { avatarUrl } : {}),
     message: null,
     canDisplay: () =>
       ownsScope() && context.router.getState().location.pathname === displayPathname,
   });
   context.navigate("chat", target.options);
-  const location = context.router.getState().location;
+  let location = context.router.getState().location;
   const ownsForeground = () =>
     context.router.getState().location === location &&
     context.agentSelection.intentRevision === selectionRevision;
@@ -155,6 +169,32 @@ export async function addTemplateAgent(
     );
     retainCreatedComposer(context, saved.sessionKey, composer);
     completeAgentCreation(context.agents.state, pending, { id: saved.agentId, name });
+    // Admission, not the opening turn, assigns the target. Keep the pending
+    // composer on that chat even if the socket drops before agent-ready.
+    const foreground = ownsForeground();
+    const canonical = sessionNavigationTarget({
+      context,
+      face: "chat",
+      sessionKey: saved.sessionKey,
+      agentId: saved.agentId,
+      exactKey: true,
+    });
+    const retargeted = saved.sessionKey !== creation.sessionKey;
+    displayPathname = canonical.options.pathname;
+    context.chatSubmissions.retargetCreate(creation, saved.sessionKey);
+    if (foreground) {
+      selectApplicationSession({
+        selection: context.agentSelection,
+        gateway: context.gateway,
+        sessionKey: saved.sessionKey,
+        agentId: saved.agentId,
+      });
+      selectionRevision = context.agentSelection.intentRevision;
+      if (retargeted) {
+        context.replace("chat", canonical.options);
+        location = context.router.getState().location;
+      }
+    }
     void context.agents.refreshList();
   };
   const admit = (ready: { agentId: string; sessionKey: string }, complete = false) => {
@@ -162,7 +202,6 @@ export async function addTemplateAgent(
       return;
     }
     durableAdmission(ready);
-    const foreground = ownsForeground();
     composer.error = null;
     composer.recovery = undefined;
     composer.accept(
@@ -170,31 +209,7 @@ export async function addTemplateAgent(
       complete ? undefined : { initializationPending: true },
     );
     setupComplete = complete;
-    retainCreatedComposer(context, ready.sessionKey, composer);
     creation.admitted = true;
-    completeAgentCreation(context.agents.state, pending, { id: ready.agentId, name });
-    void context.agents.refreshList();
-    const canonical = sessionNavigationTarget({
-      context,
-      face: "chat",
-      sessionKey: ready.sessionKey,
-      agentId: ready.agentId,
-      exactKey: true,
-    });
-    const retargeted = ready.sessionKey !== creation.sessionKey;
-    displayPathname = canonical.options.pathname;
-    context.chatSubmissions.retargetCreate(creation, ready.sessionKey);
-    if (foreground) {
-      selectApplicationSession({
-        selection: context.agentSelection,
-        gateway: context.gateway,
-        sessionKey: ready.sessionKey,
-        agentId: ready.agentId,
-      });
-      if (retargeted) {
-        context.replace("chat", canonical.options);
-      }
-    }
     if (complete) {
       clearChat();
     } else {
@@ -229,6 +244,7 @@ export async function addTemplateAgent(
     }
     let requestId: string | undefined;
     let requestStarted = false;
+    let observedRejection = false;
     const unsubscribe = context.gateway.subscribeEvents((event) => {
       const payload = event.payload;
       if (
@@ -276,15 +292,42 @@ export async function addTemplateAgent(
         resolveAgent = undefined;
       }
       requestStarted = true;
-      const result = await applyTemplateAdd(client, source, {
-        agentId: requestAgentId,
-        ...(retry ? { resume: true as const } : {}),
-        acknowledgeClawHubRisk,
-        onSent: (id) => {
-          requestId = id;
-        },
-      });
-      if (!isCurrent()) {
+      let result: TemplatesAddApplyResult | undefined;
+      try {
+        result = await applyTemplateAdd(client, source, {
+          agentId: requestAgentId,
+          ...(retry ? { resume: true as const } : {}),
+          acknowledgeClawHubRisk,
+          onSent: (id) => {
+            requestId = id;
+          },
+        });
+      } catch (error) {
+        if (!durable || !requestId || (isCurrent() && isGatewayProtocolResponseError(error))) {
+          throw error;
+        }
+      }
+      if ((!result || !isCurrent()) && durable && requestId && composer.canRecover()) {
+        // Only the original request can tell us whether initialization finished.
+        // A lost socket (including during explicit Retry) never repeats the write.
+        unsubscribe();
+        const observed = await observeAdmittedTemplateAdd(
+          context.gateway,
+          composer,
+          { requestId, agentId: requestAgentId },
+          observation.signal,
+        );
+        if (!observed) {
+          return;
+        }
+        client = observed.client;
+        if (observed.outcome.status === "rejected") {
+          observedRejection = true;
+          throw new GatewayProtocolRequestError(observed.outcome.error);
+        }
+        result = observed.outcome.result;
+      }
+      if (!result || !isCurrent()) {
         return;
       }
       if (result.agentId && (result.status === "complete" || result.agentRetained)) {
@@ -303,12 +346,8 @@ export async function addTemplateAgent(
     } catch (error) {
       // A first request answered with an error kept nothing: the Gateway removed the
       // agent and chat it had admitted. A lost connection or a retry proves no such thing.
-      if (
-        isCurrent() &&
-        !retry &&
-        !creation.admitted &&
-        (!requestStarted || isGatewayProtocolResponseError(error))
-      ) {
+      const rejected = observedRejection || isGatewayProtocolResponseError(error);
+      if (isCurrent() && !retry && !creation.admitted && (!requestStarted || rejected)) {
         const foreground = ownsForeground();
         const admitted = durable;
         durable = false;
@@ -317,7 +356,7 @@ export async function addTemplateAgent(
           void context.agents.refreshList();
         }
         const trustWarning =
-          !acknowledgeClawHubRisk && isGatewayProtocolResponseError(error)
+          !acknowledgeClawHubRisk && rejected
             ? readClawHubRiskAcknowledgementRequiredError(error)?.warning
             : undefined;
         const failure: TemplateAddFailure = {
@@ -344,7 +383,7 @@ export async function addTemplateAgent(
         } else {
           showToast({ severity: "error", message: failure.message, durationMs: 12_000 });
         }
-      } else if (isCurrent()) {
+      } else if (isCurrent() && !observation.signal.aborted) {
         if (durable && !setupComplete) {
           composer.error = formatUiError(error);
           composer.recovery = {

@@ -79,6 +79,27 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
     expect(call.scheduledToolPolicy).toBeUndefined();
   });
 
+  it.each(["knowledge:scribe:conversations", "unrelated-daily-report"])(
+    "scopes a detached run by its stored declaration (%s), never its name, message or tool cap",
+    options,
+    async (declarationKey) => {
+      const scribe = declarationKey === "knowledge:scribe:conversations";
+      await runTurn(
+        ["read"],
+        { message: scribe ? "Edited run instructions" : "Use knowledge_plan_conversations" },
+        {
+          declarationKey,
+          name: scribe ? "Renamed automation" : "Knowledge scribe · Learn from conversations",
+        },
+      );
+      const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
+      expect(call?.toolsAllow).toEqual(["read"]);
+      expect(call?.toolBindings).toEqual(
+        scribe ? { knowledge_scribe: "conversations" } : undefined,
+      );
+    },
+  );
+
   it("preserves local provenance for scheduled message tools", options, async () => {
     await runTurn(
       ["message"],
@@ -248,7 +269,6 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
     expect(hasUsableWebSearchProviderMock).toHaveBeenCalledWith(
       expect.objectContaining({
         agentDir: "/tmp/agent-dir",
-        preferRuntimeProviders: true,
         runtimeWebSearch: expect.objectContaining({ selectedProvider: "brave" }),
       }),
     );

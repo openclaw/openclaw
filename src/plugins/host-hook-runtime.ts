@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH } from "../../packages/gateway-protocol/src/schema/worker-protocol-constants.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
 import { touchBoundedSet } from "../infra/map-size.js";
@@ -218,6 +219,20 @@ function logAgentEventSubscriptionFailure(
   );
 }
 
+function fitsAgentEventMetadataString(event: AgentEventPayload, key: string, value: string) {
+  if (value.length <= 256) {
+    return true;
+  }
+  // Keep the exact call ID accepted by the worker wire. All other metadata keeps its UTF-16 limit.
+  return (
+    event.stream === "exec_audit" &&
+    key === "toolCallId" &&
+    !Object.hasOwn(event.data, "pluginId") &&
+    value.length <= 2 * WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH &&
+    Array.from(value).length <= WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH
+  );
+}
+
 function snapshotAgentEventMetadata(event: AgentEventPayload): AgentEventPayload {
   const data: Record<string, unknown> = {};
   for (const key of Object.keys(event.data)) {
@@ -230,7 +245,7 @@ function snapshotAgentEventMetadata(event: AgentEventPayload): AgentEventPayload
       value === null ||
       typeof value === "number" ||
       typeof value === "boolean" ||
-      (typeof value === "string" && value.length <= 256)
+      (typeof value === "string" && fitsAgentEventMetadataString(event, key, value))
     ) {
       Object.defineProperty(data, key, { ...descriptor, configurable: true, writable: true });
     }
@@ -244,10 +259,11 @@ export function dispatchPluginAgentEventSubscriptions(params: {
   isLive: () => boolean;
 }): void {
   const subscriptions = params.registry?.agentEventSubscriptions ?? [];
+  const { stream } = params.event;
   const isTerminalEvent = isTerminalAgentRunEvent(params.event);
   for (const registration of subscriptions) {
     const streams = registration.subscription.streams;
-    if (streams && streams.length > 0 && !streams.includes(params.event.stream)) {
+    if ((stream === "exec_audit" || streams?.length) && !streams?.includes(stream)) {
       continue;
     }
     const phases = registration.subscription.phases;

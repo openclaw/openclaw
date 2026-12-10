@@ -71,7 +71,7 @@ export class WorkboardCatalog {
     this.invalidate();
     const state = getWorkboardState(this.host);
     state.boards = state.boards.filter((board) => board.id !== id);
-    this.publishCatalog(state.boards, this.host.boardsReady);
+    this.publishCatalog(state.boards, this.host.boardsReady, id);
     this.ensureAndRecover(true);
   }
 
@@ -154,9 +154,13 @@ export class WorkboardCatalog {
     invalidateWorkboardLoads(this.host);
   }
 
-  private publishCatalog(boards: WorkboardBoardSummary[], ready: boolean): void {
+  private publishCatalog(
+    boards: WorkboardBoardSummary[],
+    ready: boolean,
+    deletedBoardId?: string,
+  ): void {
     this.host.setBoardsReady(ready);
-    this.host.notify();
+    this.host.notify(deletedBoardId);
     this.onBoards(boards);
   }
 

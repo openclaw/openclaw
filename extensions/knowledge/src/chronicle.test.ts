@@ -7,6 +7,7 @@ import { expect, it } from "vitest";
 import { stringify } from "yaml";
 import type { SinceInput, TimelineInput } from "./chronicle-contract.js";
 import { contract } from "./contract.js";
+import type { CorrectInput } from "./mutation-contract.js";
 import { createKnowledgeService } from "./service.js";
 import { returnedRecords } from "./session-activity.js";
 import { dateInterval, timeBounds } from "./temporal-query.js";
@@ -88,7 +89,7 @@ async function fixture() {
     await writeFile(file, "---\n" + stringify(m) + "---\n" + body);
     return file;
   }
-  return { ...f, owner, operator, service, put };
+  return { ...f, owner, operator, service, put, evidence };
 }
 const ids = (r: any) => r.items.map((x: any) => x.record.id);
 const event = (occurred_at: any, more = {}) => ({ kind: "claim", occurred_at, ...more });
@@ -106,6 +107,101 @@ it("temporal input guidance, UTC bounds and date-only precision", () => {
     );
   }
 });
+
+it("uses a precise legacy field consistently when a claim also has a tagged month", async () => {
+  const f = await fixture();
+  await f.put("mixed_occurrence", {
+    kind: "claim",
+    fields: { occurred_at: "2025-02-03" },
+    claim_occurrence: { format: "knowledge-occurrence-v1", period: "2025-01" },
+  });
+  const { record } = await f.service.record_detail({ id: "mixed_occurrence" }, f.owner);
+  expect(record?.occurredAt).toBe("2025-02-03");
+  expect(
+    ids(await f.service.timeline({ since: "2025-02-03", until: "2025-02-03" }, f.owner)),
+  ).toEqual(["mixed_occurrence"]);
+});
+
+it.each(["2025", "2025-01"])(
+  "displays and verifies the legacy period %s without indexing an invented day",
+  async (period) => {
+    const f = await fixture();
+    const id = "legacy_period";
+    // Valid inline file metadata can exceed the descriptor byte limit once JSON-escaped.
+    const origin = {
+      filename: "\u0001".repeat(200),
+      mediaType: "\u0002".repeat(200),
+      attribution: "\u0001".repeat(1000),
+    };
+    const evidence = [{ ...f.evidence[0]!, ...origin }, ...f.evidence];
+    await f.put(id, { kind: "claim", fields: { occurred_at: period }, evidence });
+    const read = async (claimId: string) =>
+      (await f.service.record_detail({ id: claimId, metadataView: "full" }, f.owner)).record!;
+    const before = await read(id);
+    expect(before.occurredAt).toBe(period);
+    expect(
+      await f.service.verify({ records: [{ id, occurred_at: period }] }, f.owner),
+    ).toMatchObject({ passed: 1 });
+    expect((await f.service.timeline({ since: "2025-01-01" }, f.owner)).total).toBe(0);
+    const input = {
+      requestId: randomUUID(),
+      attribution: "Workshop",
+      excerpt: "Launch review evidence and an additional note.",
+      items: [
+        { kind: "event" as const, text: "Launch review evidence" },
+        { kind: "fact" as const, text: "An additional note." },
+      ],
+    };
+    const saved = await f.service.remember(input, f.owner);
+    expect(saved.items[0]).toMatchObject({ id, status: "duplicate" });
+    expect((await f.service.remember(input, f.owner)).items).toEqual(saved.items);
+    const correction = {
+      requestId: randomUUID(),
+      id,
+      expectedRevision: before.revision,
+      expectedHash: before.hash!,
+      expectedOntologyFingerprint: saved.receipt!.ontologyFingerprint!,
+      reason: "Establish the date.",
+    };
+    const replacement = { kind: "claim" as const, occurred_at: "2025-01-15" };
+    const added = { ...f.evidence[0]!, attribution: "Corroborating minutes" };
+    const changed = { ...evidence[0]!, quote: "the review occurred" };
+    const correct = (change: CorrectInput["replacement"]) =>
+      f.service.correct({ ...correction, replacement: change }, f.owner);
+    await expect(correct({ ...replacement, evidence: [changed] })).rejects.toThrow(
+      "Source descriptor exceeds its bounded format.",
+    );
+    const includeNew = period === "2025-01";
+    const corrected = await correct(
+      includeNew ? { ...replacement, evidence: [...evidence, added] } : replacement,
+    );
+    const after = await read(corrected.id);
+    expect(after.occurredAt).toBe(replacement.occurred_at);
+    expect(after.metadata?.evidence).toEqual(
+      includeNew ? [...evidence, { ...added, source: expect.any(String) }] : evidence,
+    );
+  },
+);
+
+it.each([{ period: "2025-13" }, { period: "2025-01", citation: "invalid" }])(
+  "reports an invalid tagged occurrence without hiding the authored claim: %j",
+  async (invalid) => {
+    const f = await fixture();
+    await f.put("invalid_period", {
+      kind: "claim",
+      claim_occurrence: { format: "knowledge-occurrence-v1", ...invalid },
+    });
+    const { record, issues } = await f.service.record_detail({ id: "invalid_period" }, f.owner);
+    expect(record?.valid).toBe(true);
+    expect(record?.occurredAt).toBeUndefined();
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: "invalid-claim-occurrence",
+        message: expect.stringMatching(/citation.*SHA-256|SHA-256.*citation/u),
+      }),
+    );
+  },
+);
 
 it("late imports distinguish occurrence, recording, update and due dates before search/list pagination", async () => {
   const f = await fixture();
@@ -183,23 +279,11 @@ it("one shared source-event claim folds its meeting while preserving separate ev
   await f.put("person_alice", { type: "person" });
   await f.put("person_bobby", { type: "person" });
   await f.put("meeting_shared", { type: "meeting", fields: { occurred_at: "2020-05-10" } });
-  await f.put(
-    "event_shared",
-    event("2020-05-10", {
-      entities: ["person_alice", "person_bobby"],
-      source_page: "meeting_shared",
-      source_event: true,
-      dependencies: ["meeting_shared"],
-    }),
-  );
-  await f.put(
-    "event_followup",
-    event("2020-05-11", {
-      entities: ["person_alice"],
-      source_page: "meeting_shared",
-      dependencies: ["meeting_shared"],
-    }),
-  );
+  const source = { source_page: "meeting_shared", dependencies: ["meeting_shared"] };
+  const shared = { ...source, entities: ["person_alice", "person_bobby"], source_event: true };
+  const putShared = (day: string) => f.put("event_shared", event(day, shared));
+  await putShared("2020-05-10");
+  await f.put("event_followup", event("2020-05-11", { ...source, entities: ["person_alice"] }));
   const all = await f.service.chronicle_since({ since: "2020-05-01" }, f.owner);
   expect(ids(all)).toStrictEqual(["event_shared", "event_followup"]);
   expect(ids(await f.service.timeline({ entity: "person_bobby" }, f.owner))).toStrictEqual([
@@ -217,10 +301,32 @@ it("one shared source-event claim folds its meeting while preserving separate ev
   expect((await f.service.chronicle_last_seen({ entity: "missing_entity" }, f.owner)).last).toBe(
     null,
   );
+  const grouped = () => f.service.timeline({ entity: "person_bobby", group: "source" }, f.owner);
+  expect(ids(await grouped())).toEqual(["meeting_shared"]);
+  await putShared("2020-05-11");
+  expect(ids(await grouped())).toEqual(["event_shared"]);
+  await f.put("meeting_shared", {
+    type: "meeting",
+    fields: { occurred_at: "2025-02-01T00:30:00+02:00" },
+  });
+  await f.put("event_shared", {
+    ...shared,
+    kind: "claim",
+    claim_kind: "event",
+    claim_occurrence: { format: "knowledge-occurrence-v1", period: "2025-02" },
+  });
+  const utcDay = { since: "2025-01-31", until: "2025-01-31" };
+  const visible = await f.service.timeline(
+    { entity: "person_bobby", group: "source", ...utcDay },
+    f.owner,
+  );
+  expect(ids(visible)).toEqual(["meeting_shared"]);
 });
 
 it("group source derives an entity Timeline from relationship notes and sourced claims", async () => {
   const f = await fixture();
+  const timeline = (entity: string, filter: Omit<TimelineInput, "entity" | "group"> = {}) =>
+    f.service.timeline({ entity, group: "source", ...filter }, f.owner);
   const sourced = (source_page: string, entities: string[], more = {}) => ({
     kind: "claim",
     claim_kind: "decision",
@@ -235,141 +341,123 @@ it("group source derives an entity Timeline from relationship notes and sourced 
     from,
     to,
     attribution: "Retained source",
-    evidence: [
-      {
-        path: "artifacts/source.txt",
-        sha256: createHash("sha256")
-          .update("Source says the review occurred and the task was accepted.\n")
-          .digest("hex"),
-        start_line: 1,
-        end_line: 1,
-      },
-    ],
+    evidence: f.evidence,
   });
+  const aliceEntity = { entities: ["person_alice"] };
+  const review = { ...aliceEntity, source_page: "meeting_review" };
+  const attended = edge("person_alice", "meeting_review", "attended");
+  const putBody = (id: string, metadata: Parameters<typeof f.put>[1], body: string) =>
+    f.put(id, metadata, "private", body);
   await f.put("person_alice", { type: "person" });
   await f.put("person_bobby", { type: "person" });
   await f.put("meeting_review", { type: "meeting", fields: { occurred_at: "2020-05-10" } });
   await f.put("meeting_undated", { type: "meeting" });
   await f.put("note_article", {});
-  await f.put(
-    "rel_attended",
-    edge("person_alice", "meeting_review", "attended"),
-    "private",
-    "Alice presented the launch review.",
-  );
-  await f.put(
+  await putBody("rel_attended", attended, "Alice presented the launch review.");
+  await putBody(
     "event_review",
     event("2020-05-10", {
       entities: ["person_alice", "person_bobby"],
       source_page: "meeting_review",
       source_event: true,
     }),
-    "private",
     "The launch review took place.",
   );
   // A superseded note never outranks the current one, even when listed first.
-  await f.put(
-    "rel_0_old",
-    { ...edge("person_alice", "meeting_review", "attended"), lifecycle: "superseded" },
-    "private",
-    "Old note.",
-  );
+  await putBody("rel_0_old", { ...attended, lifecycle: "superseded" }, "Old note.");
   // A past event the review reports keeps its own date and row.
-  await f.put(
-    "event_past",
-    event("2019-01-15", { entities: ["person_alice"], source_page: "meeting_review" }),
-    "private",
-    "Alice founded the team.",
-  );
+  await putBody("event_past", event("2019-01-15", review), "Alice founded the team.");
+  await f.put("event_partial_past", {
+    ...sourced("meeting_review", ["person_alice"]),
+    claim_occurrence: { format: "knowledge-occurrence-v1", period: "2019-01" },
+  });
   await f.put("claim_one", sourced("meeting_review", ["person_alice"]));
   await f.put("claim_two", sourced("meeting_review", ["person_alice"]));
-  // A dated article reaches Alice only through its event claim.
-  await f.put(
+  // The partial source-event sorts first. Both the entity and cross-entity
+  // lookups must still find the source-event with an authored day.
+  const article = { ...aliceEntity, source_page: "note_article", source_event: true };
+  await f.put("event_0_partial", {
+    ...article,
+    kind: "claim",
+    claim_kind: "event",
+    claim_occurrence: { format: "knowledge-occurrence-v1", period: "2020-05" },
+  });
+  const datedArticle = await putBody(
     "event_article",
-    event("2020-06-01", {
-      entities: ["person_alice"],
-      source_page: "note_article",
-      source_event: true,
-    }),
-    "private",
+    event("2020-05-31T23:30:00-08:00", article),
     "The article was published.",
   );
+  await f.put("article_authored_month", {
+    ...sourced("note_article", ["person_alice"]),
+    claim_occurrence: { format: "knowledge-occurrence-v1", period: "2020-05" },
+  });
   // Claims from an undated source, or with no source, keep their own dated rows.
-  await f.put(
-    "event_loose",
-    event("2020-04-01", { entities: ["person_alice"] }),
-    "private",
-    "Loose event.",
-  );
+  await putBody("event_loose", event("2020-04-01", aliceEntity), "Loose event.");
   await f.put(
     "event_undated_source",
-    event("2020-03-01", { entities: ["person_alice"], source_page: "meeting_undated" }),
+    event("2020-03-01", { ...aliceEntity, source_page: "meeting_undated" }),
   );
   await f.put("claim_undated", sourced("meeting_undated", ["person_alice"]));
 
-  const alice = await f.service.timeline({ entity: "person_alice", group: "source" }, f.owner);
+  const alice = await timeline("person_alice");
   expect(Check(contract.operations.timeline.output, alice)).toBeTruthy();
   expect(
     alice.items.map((row) => [row.record.id, row.date, row.summary, row.claims, row.noteRecord]),
   ).toStrictEqual([
-    ["note_article", "2020-06-01", "The article was published.", 0, undefined],
+    ["note_article", "2020-05-31T23:30:00-08:00", "The article was published.", 1, undefined],
     ["meeting_review", "2020-05-10", "Alice presented the launch review.", 2, "rel_attended"],
     ["event_loose", "2020-04-01", "Loose event.", undefined, undefined],
     ["event_undated_source", "2020-03-01", "Launch review evidence", undefined, undefined],
     ["event_past", "2019-01-15", "Alice founded the team.", undefined, undefined],
   ]);
   // A standalone claim keeps its source reference and source summary.
-  const past = await f.service.timeline(
-    {
-      entity: "person_alice",
-      group: "source",
-      includeSources: true,
-      since: "2019-01-15",
-      until: "2019-01-15",
-    },
-    f.owner,
-  );
+  const past = await timeline("person_alice", {
+    includeSources: true,
+    since: "2019-01-15",
+    until: "2019-01-15",
+  });
   expect(past.items.map((row) => [row.record.id, row.sourcePage])).toStrictEqual([
     ["event_past", "meeting_review"],
   ]);
   expect(past.sources?.map((source) => source.id)).toStrictEqual(["meeting_review"]);
-  const history = await f.service.timeline(
-    { entity: "person_alice", group: "source", eligibility: "include_inactive" },
-    f.owner,
-  );
+  const history = await timeline("person_alice", { eligibility: "include_inactive" });
   expect(history.items.find((row) => row.record.id === "meeting_review")?.noteRecord).toBe(
     "rel_attended",
   );
   // A note's links resolve within scope; unknown targets are left out.
-  await f.put(
+  await putBody(
     "rel_note_links",
     edge("person_bobby", "meeting_review", "attended"),
-    "private",
     "Paired with [[person_alice|Alice]] and [[nobody_here|Nobody]]. <!-- project: x -->",
   );
-  const linked = await f.service.timeline({ entity: "person_bobby", group: "source" }, f.owner);
+  const linked = await timeline("person_bobby");
   expect(linked.items[0]!.links).toStrictEqual([
     { href: "#wiki=person_alice", id: "person_alice" },
   ]);
   await rm(path.join(f.root, "private", "relationships", "rel_note_links.md"));
 
   // An undated source is dated by its event claim even when that claim lists only Alice.
-  await f.put(
+  await putBody(
     "rel_article_bobby",
     edge("note_article", "person_bobby", "discusses"),
-    "private",
     "Bobby is quoted in the article.",
   );
-  const bobby = await f.service.timeline({ entity: "person_bobby", group: "source" }, f.owner);
+  const bobby = await timeline("person_bobby");
   expect(bobby.items.map((row) => [row.record.id, row.summary, row.claims])).toStrictEqual([
     ["note_article", "Bobby is quoted in the article.", 0],
     ["meeting_review", "The launch review took place.", 0],
   ]);
-  const ranged = await f.service.timeline(
-    { entity: "person_alice", group: "source", since: "2020-05-01", order: "asc", limit: 1 },
-    f.owner,
-  );
+  const ranged = await timeline("person_alice", { since: "2020-05-01", order: "asc", limit: 1 });
   expect([ids(ranged), ranged.total, ranged.nextOffset]).toStrictEqual([["meeting_review"], 2, 1]);
+  await rm(datedArticle);
+  for (const [day, summary] of [
+    ["2020-06-01", ""],
+    ["2020-05-09", "Launch review evidence"],
+  ] as const) {
+    await f.put("note_article", { fields: { occurred_at: day } });
+    const result = await timeline("person_alice", { since: day, until: day });
+    expect(result.items.map((row) => row.summary)).toEqual([summary]);
+  }
   await expect(f.service.timeline({ group: "source" }, f.owner)).rejects.toThrow(/entity/);
   await expect(
     f.service.timeline({ entity: "person_alice", group: "source", kind: "meeting" }, f.owner),

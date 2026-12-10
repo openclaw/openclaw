@@ -56,9 +56,9 @@ async function requestTypingReaction<T, R>(
  *
  * Rate-limit and quota errors are re-thrown so the circuit breaker in
  * `createTypingCallbacks` (typing-start-guard) can trip and stop the
- * keepalive loop. See #28062.
+ * keepalive loop.
  *
- * Also checks for backoff codes in non-throwing SDK responses (#28157).
+ * Also checks for backoff codes in non-throwing SDK responses.
  */
 export async function addTypingIndicator(params: {
   cfg: ClawdbotConfig;

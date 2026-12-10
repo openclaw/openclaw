@@ -808,7 +808,7 @@ export async function installPluginFromClawHub(
       };
     }
     const clawhubRegistry = resolveClawHubBaseUrl(params.baseUrl);
-    const { retainedResult, installPolicyRequest } = await prepareClawHubInstalledRetention({
+    const retention = await prepareClawHubInstalledRetention({
       install: { ...params, expectedPluginId },
       officialClawHubPackage,
       clawhubAuthority: isDefaultClawHubBaseUrl(params.baseUrl) ? "openclaw" : "third-party",
@@ -820,11 +820,20 @@ export async function installPluginFromClawHub(
       ),
       integrity: archive.integrity,
     });
+    const sourceRecord = {
+      source: "clawhub" as const,
+      spec: params.spec,
+      clawhubUrl: clawhubRegistry,
+      clawhubPackage: canonicalPackageName,
+      clawhubChannel: detail.package!.channel,
+      integrity: archive.integrity,
+    };
     const installResult =
-      retainedResult ??
+      retention.retainedResult ??
       (await installPluginFromArchive<ClawHubInstallFailure>(
         copyPluginInstallTransactionRequest(params, {
           archivePath: archive.archivePath,
+          repairDependencies: retention.repairDependencies,
           verification,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
           trustedSourceLinkedOfficialInstall: officialClawHubPackage,
@@ -838,21 +847,13 @@ export async function installPluginFromClawHub(
           expectedPluginId,
           beforePersistentApply: params.beforePersistentApply,
           onPluginArtifactInspect: params.onPluginArtifactInspect,
-          onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit
-            ? (artifact) =>
-                params.onBeforePluginArtifactCommit!({
-                  ...artifact,
-                  sourceRecord: {
-                    source: "clawhub",
-                    spec: params.spec,
-                    clawhubUrl: clawhubRegistry,
-                    clawhubPackage: canonicalPackageName,
-                    clawhubChannel: detail.package!.channel,
-                    integrity: archive.integrity,
-                  },
-                })
-            : undefined,
-          installPolicyRequest,
+          onPluginArtifactAccept:
+            params.onPluginArtifactAccept &&
+            ((artifact) => params.onPluginArtifactAccept!({ ...artifact, sourceRecord })),
+          onBeforePluginArtifactCommit:
+            params.onBeforePluginArtifactCommit &&
+            ((artifact) => params.onBeforePluginArtifactCommit!({ ...artifact, sourceRecord })),
+          installPolicyRequest: retention.installPolicyRequest,
         }),
       ));
     if (!installResult.ok) {
@@ -877,7 +878,7 @@ export async function installPluginFromClawHub(
     const expectedTarballName = normalizeOptionalString(versionState.clawpack?.npmTarballName);
     return {
       ...installResult,
-      ...(retainedResult ? { unchanged: true as const } : {}),
+      ...(retention.retainedResult ? { unchanged: true as const } : {}),
       ...(trustResult?.warning ? { warning: trustResult.warning } : {}),
       packageName: canonicalPackageName,
       clawhub: {
@@ -907,4 +908,3 @@ export async function installPluginFromClawHub(
     });
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

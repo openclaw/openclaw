@@ -83,9 +83,11 @@ describe("host-bound session read scope", () => {
       }
       if (kind === "search") {
         callGateway.mockClear();
-        expect((await tool.execute("unscoped", { query: "evidence" })).details).toMatchObject({
+        const unscoped = await tool.execute("unscoped", { query: "evidence" });
+        expect(unscoped.details).toMatchObject({
           results: [{ sessionKey: observed }],
         });
+        expect(unscoped.details).not.toHaveProperty("warning");
         // A bound read scope already identifies the only searchable session.
         // Listing every active/archived session can exhaust Side chat’s deadline.
         expect(callGateway.mock.calls.map(([request]) => request.method)).not.toContain(

@@ -56,35 +56,74 @@ describe("detectZaiEndpoint", () => {
         expect(detected).toMatchObject({ endpoint: expected[0], modelId: expected[1] });
       }
     }
-    await check(undefined, ["global", "glm-5.2"], ["global", "glm-5.2", 200]);
-    await check(undefined, ["cn", "glm-5.2"], ["global", "glm-5.2", 404], ["cn", "glm-5.2", 200]);
+    // Coding Plan keys accept glm-5.4 on coding-global (and also return 200 on global for glm-5.2)
+    await check(
+      undefined,
+      ["coding-global", "glm-5.4"],
+      ["coding-global", "glm-5.4", 200],
+      ["global", "glm-5.2", 200],
+    );
+    // Standard keys reject glm-5.4 with 403/1220 and fall through to general global glm-5.2
+    await check(
+      undefined,
+      ["global", "glm-5.2"],
+      ["coding-global", "glm-5.4", 403, { error: { code: "1220" } }],
+      ["coding-cn", "glm-5.4", 403, { error: { code: "1220" } }],
+      ["global", "glm-5.2", 200],
+    );
+    await check(
+      undefined,
+      ["cn", "glm-5.2"],
+      ["coding-global", "glm-5.4", 403, { error: { code: "1220" } }],
+      ["coding-cn", "glm-5.4", 403, { error: { code: "1220" } }],
+      ["global", "glm-5.2", 404],
+      ["cn", "glm-5.2", 200],
+    );
+    await check("coding-global", ["coding-global", "glm-5.4"], ["coding-global", "glm-5.4", 200]);
     await check(
       "coding-global",
       ["coding-global", "glm-4.7"],
-      ["coding-global", "glm-5.3", 400, { code: 1311 }],
+      ["coding-global", "glm-5.4", 400, { code: 1311 }],
       ["coding-global", "glm-5.1", 400, { code: 1211, msg: "model does not exist" }],
       ["coding-global", "glm-4.7", 200],
     );
     await check("coding-global", null, [
       "coding-global",
-      "glm-5.3",
+      "glm-5.4",
       429,
       { error: { message: "rate limited" } },
     ]);
     await check(
       "coding-cn",
       ["coding-cn", "glm-5.1"],
-      ["coding-cn", "glm-5.3", 404],
+      ["coding-cn", "glm-5.4", 404],
       ["coding-cn", "glm-5.1", 200],
     );
     await check(
       undefined,
       null,
+      ["coding-global", "glm-5.4", 401],
+      ["coding-cn", "glm-5.4", 401],
       ["global", "glm-5.2", 401],
       ["cn", "glm-5.2", 401],
-      ["coding-global", "glm-5.3", 401],
-      ["coding-cn", "glm-5.3", 401],
     );
+  });
+
+  it("prefers an available Coding Plan GLM-5.1 over GLM-4.7 across regions", async () => {
+    const unavailable = { error: { code: "1211" } };
+    await expect(
+      detect({
+        fetchFn: makeFetch([
+          ["coding-global", "glm-5.4", 400, unavailable],
+          ["coding-cn", "glm-5.4", 400, unavailable],
+          ["global", "glm-5.2", 401],
+          ["cn", "glm-5.2", 401],
+          ["coding-global", "glm-5.1", 400, unavailable],
+          ["coding-global", "glm-4.7", 200],
+          ["coding-cn", "glm-5.1", 200],
+        ]),
+      }),
+    ).resolves.toMatchObject({ endpoint: "coding-cn", modelId: "glm-5.1" });
   });
 
   it("rejects sub-cap error bodies that are not valid UTF-8 instead of classifying substituted text", async () => {
@@ -94,10 +133,10 @@ describe("detectZaiEndpoint", () => {
     const calls: string[] = [];
     const detected = await detect({
       endpoint: "coding-global",
-      fetchFn: makeFetch([["coding-global", "glm-5.3", 400, corrupt]], calls),
+      fetchFn: makeFetch([["coding-global", "glm-5.4", 400, corrupt]], calls),
     });
 
-    expect(calls).toEqual(["glm-5.3"]);
+    expect(calls).toEqual(["glm-5.4"]);
     expect(detected).toBeNull();
   });
 

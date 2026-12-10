@@ -212,11 +212,12 @@ export async function withPluginInstallTransactions<
   return result;
 }
 
-export function retainPluginInstallTransaction(params: object, result: object): void {
+export function retainPluginInstallTransaction(params: object, result: object): boolean {
   const transaction = resolvePluginInstallTransaction(result);
   if (transaction) {
     resolvePluginInstallTransactionRequest(params)?.transactionSink?.push(transaction);
   }
+  return transaction !== undefined;
 }
 
 export function attachPluginInstallOwnerMigrations<T extends object>(

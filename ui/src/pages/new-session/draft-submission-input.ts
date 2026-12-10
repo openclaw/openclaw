@@ -15,18 +15,30 @@ import type { DraftPlaceState } from "./draft-place-state.ts";
 import type { DraftStartupResumption } from "./draft-session-startup.ts";
 import type { PendingSessionPlacementRecoveryState } from "./session-placement-recovery-state.ts";
 
-/** Transcript excerpts travel as quoted message text, like chat; only real files upload. */
+/**
+ * Transcript excerpts travel as quoted message text, like chat; only real files upload.
+ * The source session keys follow the quotes, so the new transcript links back to them.
+ */
 function quoteSelectionAttachments(
   submitted: { text: string; mentions?: readonly HumanMention[] },
   attachments: readonly ChatAttachment[],
 ) {
-  const quotes = attachments.flatMap((item) =>
-    item.selectionAnnotation ? [formatChatSelectionQuote(item.selectionAnnotation)] : [],
-  );
-  if (!quotes.length) {
+  const sources = new Set<string>();
+  const parts: string[] = [];
+  for (const { selectionAnnotation } of attachments) {
+    if (selectionAnnotation) {
+      parts.push(formatChatSelectionQuote(selectionAnnotation));
+      sources.add(selectionAnnotation.sessionKey);
+    }
+  }
+  if (!parts.length) {
     return submitted;
   }
-  const text = [...quotes, submitted.text].filter(Boolean).join("\n\n");
+  parts.push(`From ${[...sources].join(", ")}`);
+  if (submitted.text) {
+    parts.push(submitted.text);
+  }
+  const text = parts.join("\n\n");
   const offset = text.length - submitted.text.length;
   return {
     text,
@@ -60,11 +72,15 @@ export function prepareDraftSubmission(
   );
   // Pasted text follows the draft, so mention offsets stay valid.
   const body = foldPastedTextAttachments(quoted.text, draft.attachmentDraft.attachments);
-  const submitted = { text: body.text, mentions: quoted.mentions };
-  const message = startup?.params.message ?? (pendingPlacement ? pending.message : submitted.text);
+  const message = startup?.params.message ?? (pendingPlacement ? pending.message : body.text);
   const mentions = (
-    startup ? startup.params.mentions : pendingPlacement ? pending.mentions : submitted.mentions
-  )?.map(({ profileId, start, end }) => ({ profileId, start, end }));
+    startup ? startup.params.mentions : pendingPlacement ? pending.mentions : quoted.mentions
+  )?.map(({ profileId, start, end, access }) => ({
+    profileId,
+    start,
+    end,
+    access,
+  }));
   const attachments = body.attachments.filter((item) => !item.selectionAnnotation);
   if (!startup && !pendingPlacement) {
     const error = attachmentBatchRejection(attachments, context.gateway.snapshot.hello?.policy);

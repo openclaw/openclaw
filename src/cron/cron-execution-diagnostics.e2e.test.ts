@@ -8,6 +8,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
+import { admitScheduledOccurrence } from "./execution-context-admission.js";
 import {
   dispatchCronDeliveryMock,
   loadRunCronIsolatedAgentTurn,
@@ -92,6 +93,8 @@ async function runCase(name: string, modelRef: ModelRef = defaultModel, localBas
         cronConfig: { triggers: { enabled: true } },
         log: createNoopLogger(),
         enqueueSystemEvent: vi.fn(),
+        admitScheduledOccurrence: ({ job }) =>
+          admitScheduledOccurrence({ cfg, job, agentId: "main", trigger: "cron" }),
         onEvent: (event) => events.push(structuredClone(event)),
         runIsolatedAgentJob: async (runParams) =>
           await runCronIsolatedAgentTurn({
@@ -338,6 +341,33 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
         summary: unresolvedTool,
         ...diagnostic("tool", "error", unresolvedTool, "exec"),
       },
+    });
+  });
+
+  it("records a configured MCP tool the server no longer offers as the run's error", async () => {
+    agentReply(
+      {
+        terminalToolFailure: {
+          source: "tool",
+          toolName: "dispatch_action",
+          code: "UNKNOWN_TOOL_ID",
+          configuredToolName: "granola__list_meetings",
+        },
+      },
+      [{ text: "⚠️ Granola List Meetings failed", isError: true, toolName: "dispatch_action" }],
+    );
+    const cause =
+      "MCP tool granola__list_meetings is in this automation's toolsAllow, but its MCP server no longer offers it or the server's toolFilter.include hides it. Replace the name in both lists with the server's current tool name.";
+
+    const { finished, history, lastError } = await runCase("renamed mcp tool");
+
+    // The scheduler's failure alert and repair request read this error.
+    expect(lastError).toBe(cause);
+    expectOutcomes([finished, history], {
+      status: "error",
+      error: cause,
+      summary: cause,
+      diagnostics: { summary: cause, ...diagnostic("tool", "error", cause, "dispatch_action") },
     });
   });
 });

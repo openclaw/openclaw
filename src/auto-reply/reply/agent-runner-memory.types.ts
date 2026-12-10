@@ -16,6 +16,7 @@ export type MemoryFlushResult = {
 export type MemoryFlushRunParams = {
   /** Provider-confirmed pressure bypasses only the proactive threshold. */
   recoveryContextTokenBudget?: number;
+  compactionPending?: true;
   /** Supplied only by required preflight, while this admitted input is unprocessed. */
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   cfg: OpenClawConfig;
@@ -31,4 +32,6 @@ export type MemoryFlushRunParams = {
   storePath?: string;
   replyOperation?: ReplyOperation;
   abortSignal?: AbortSignal;
+  /** Claims the turn's maintenance before the flush starts model work. */
+  beforeFlush?: () => Promise<void>;
 };

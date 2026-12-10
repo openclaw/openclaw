@@ -1,3 +1,4 @@
+import type { CausedAbortError, ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isCurrentSessionControllerTurnInput } from "./session-controller.context.js";
 import {
@@ -19,14 +20,20 @@ import {
 } from "./session-controller.state.js";
 import type { SessionTarget } from "./session-controller.target.js";
 
-export type SessionMutationPreemptOptions = Readonly<{
-  activeRun: "abort" | "abort-if-abortable";
-  waitingInputs: "cancel" | "keep";
-  reason?: Error;
-  shouldPreempt?: () => boolean;
-  settleTimeoutMs?: number | null;
-  stopChildren?: (applyParentStop: () => Promise<boolean>) => Promise<SessionStopChildrenResult>;
-}>;
+export type SessionMutationPreemptOptions = Readonly<
+  {
+    activeRun: "abort" | "abort-if-abortable";
+    waitingInputs: "cancel" | "keep";
+    shouldPreempt?: () => boolean;
+    settleTimeoutMs?: number | null;
+    stopChildren?: (applyParentStop: () => Promise<boolean>) => Promise<SessionStopChildrenResult>;
+  } &
+    /** A caused reason names why the mutation stops the session's runs; any other names `cause`. */
+    (
+      | { reason: CausedAbortError; cause?: never }
+      | { reason?: Error; cause: ChatAbortDiagnosticReason }
+    )
+>;
 
 export type SessionMutationPolicy =
   | {
@@ -132,6 +139,7 @@ export async function prepareSessionMutationCompetition(params: {
       },
       capture,
       reason: options.reason,
+      cause: options.cause === undefined ? options.reason.abortCause : options.cause,
       cancelInput: (input, cancel) =>
         input.claim ? cancelActive(input.claim.operation, cancel) : cancel(),
       cancelOperation: (operation, cancel) => cancelActive(operation, cancel),

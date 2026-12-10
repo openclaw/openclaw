@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { validateTemplatesCatalogDetailResult } from "@openclaw/gateway-protocol";
@@ -52,19 +51,29 @@ vi.mock("./reader.js", () => ({
 
 import {
   listClawHubTemplates,
+  prefetchClawHubSource,
   readClawHubTemplateDetail,
   readClawHubTemplatePreview,
   readClawHubTemplatesOverview,
   searchClawHubTemplates,
   withResolvedClawHubSource,
 } from "./clawhub-source.js";
+import {
+  personalPackageName,
+  version,
+  archiveBytes,
+  artifact,
+  release,
+  matchingSecurity,
+  officialPackage,
+  communityPackage,
+  summary,
+  emptyManifest,
+} from "./clawhub-source.test-fixtures.js";
 import type { TemplateManifest } from "./types.js";
 
-const packageName = "@openclaw/research-briefing";
-const personalPackageName = "@alice/research-briefing";
-const version = "1.0.0";
-const archiveBytes = Buffer.alloc(321);
-const digest = createHash("sha256").update(archiveBytes).digest("hex");
+const { name: packageName } = matchingSecurity.package;
+const { artifactSha256: digest } = matchingSecurity.release;
 const tempDirs = createTrackedTempDirs();
 let fixtureRoot: string;
 let fixtureStateDir: string;
@@ -72,71 +81,11 @@ const packageJson = (name = packageName, selectedVersion = version, template = "
   JSON.stringify({ name, version: selectedVersion, openclaw: { template } });
 const writePackage = (name = packageName, selectedVersion = version) =>
   fs.writeFile(path.join(fixtureRoot, "package.json"), packageJson(name, selectedVersion));
-const artifact = (selectedVersion = version, name = packageName) => ({
-  package: { name, family: "template" },
-  version: selectedVersion,
-  artifact: { kind: "npm-pack", sha256: digest, npmIntegrity: "sha512-proof" },
-});
-const release = (
-  selectedVersion = version,
-  templateManifestSummary: unknown = summary,
-  name = packageName,
-) => ({
-  package: { name, displayName: "Research Briefing", family: "template" },
-  version: {
-    version: selectedVersion,
-    createdAt: 2,
-    changelog: "",
-    templateManifestSummary,
-    artifact: artifact(selectedVersion, name).artifact,
-  },
-});
 const skillRequest = { slug: "citation-check", ownerHandle: "openclaw", version: "1.1.0" };
 const expectMissing = (file: string) =>
   expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
 const expectCode = (attempt: Promise<unknown>, code: string) =>
   expect(attempt).rejects.toMatchObject({ code });
-const matchingSecurity = {
-  package: { name: packageName, family: "template" },
-  release: {
-    version,
-    artifactKind: "npm-pack",
-    artifactSha256: digest,
-    npmIntegrity: "sha512-proof",
-  },
-  overview: "No concerning capabilities found.",
-  verdict: "benign",
-  securityAuditUrl: "https://clawhub.ai/openclaw/templates/research-briefing/security-audit",
-  trust: {
-    scanStatus: "clean",
-    moderationState: "approved",
-    blockedFromDownload: false,
-    reasons: [],
-    pending: false,
-    stale: false,
-  },
-};
-
-const officialPackage = (name = packageName) => ({
-  name,
-  displayName: "Research Briefing",
-  family: "template",
-  channel: "official",
-  isOfficial: true,
-  ownerHandle: "openclaw",
-  ownerOfficial: true,
-  updatedAt: 2,
-  latestVersion: version,
-});
-
-const communityPackage = () => ({
-  ...officialPackage(personalPackageName),
-  channel: "community",
-  isOfficial: false,
-  ownerHandle: "alice",
-  ownerOfficial: false,
-});
-
 async function selectPackage(pkg: ReturnType<typeof officialPackage>) {
   mocks.detail.mockResolvedValue({
     package: pkg,
@@ -147,24 +96,6 @@ async function selectPackage(pkg: ReturnType<typeof officialPackage>) {
   await writePackage(pkg.name);
 }
 
-const summary = {
-  schemaVersion: 1,
-  agent: { id: "research-briefing", name: "Research Briefing" },
-  workspace: { bootstrapFiles: ["SOUL.md"], fileCount: 1 },
-  packages: { skillCount: 2, pluginCount: 0 },
-  mcpServerCount: 1,
-  cronJobCount: 0,
-};
-
-const emptyManifest: TemplateManifest = {
-  schemaVersion: 1,
-  agent: { id: "research-briefing", name: "Research Briefing" },
-  workspace: { bootstrapFiles: {}, files: [] },
-  skills: [],
-  plugins: [],
-  mcpServers: {},
-  automations: [],
-};
 const listPage = (items: unknown[], nextCursor: string | null = null) => ({ items, nextCursor });
 function mockArchive(archivePath: string, extractedRoot: string) {
   mocks.download.mockResolvedValue({
@@ -285,41 +216,104 @@ afterEach(async () => {
 });
 
 describe("public ClawHub Template catalog", () => {
-  it("projects an overview in one HTTP read, retaining featured order and category ranking", async () => {
-    const official = { ...officialPackage(), stats: { installs: 20 } };
-    const community = { ...communityPackage(), stats: { installs: 1 } };
-    const impostor = officialPackage("@other/impostor");
+  it.each([
+    { optIn: undefined, marker: true }, // A plain overview ignores an unsolicited certificate.
+    { optIn: false, marker: true },
+    { optIn: true, marker: undefined }, // Legacy or over-budget registry: only shelves are known.
+    { optIn: true, marker: "true" },
+  ])(
+    "keeps the bounded overview when optIn=$optIn and marker=$marker",
+    async ({ optIn, marker }) => {
+      const official = { ...officialPackage(), stats: { installs: 20 } };
+      const community = { ...communityPackage(), stats: { installs: 1 } };
+      const impostor = officialPackage("@other/impostor");
+      const extra = officialPackage("@openclaw/extra");
+      const items = [community, impostor, official, extra];
+      const fetch = vi.fn(async (_input: unknown) =>
+        Response.json({
+          complete: true,
+          completeCategoryEntries: marker,
+          featured: items,
+          sections: [{ category: "research", items }],
+        }),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const overview = await readClawHubTemplatesOverview({
+        baseUrl: "https://registry.example",
+        limit: 2,
+        timeoutMs: 1234,
+        ...(optIn === undefined ? {} : { includeCategoryEntries: optIn }),
+      });
+      expect(overview?.featured.map((entry) => entry.packageName)).toEqual([
+        personalPackageName,
+        packageName,
+      ]);
+      expect(overview?.sections[0]?.entries.map((entry) => entry.packageName)).toEqual([
+        packageName,
+        personalPackageName,
+      ]);
+      expect(overview?.sections[0]).not.toHaveProperty("additionalEntries");
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(String(fetch.mock.calls[0]?.[0])).toBe(
+        "https://registry.example/api/v1/templates/overview?limit=2" +
+          (optIn ? "&include=categoryEntries" : ""),
+      );
+      expect(mocks.list).not.toHaveBeenCalled();
+    },
+  );
+
+  it("splits each certified category after filtering, last-valid de-duplication and ranking", async () => {
+    const older = { ...officialPackage(), stats: { installs: 100 } };
+    const current = { ...older, displayName: "Current release", stats: { installs: 7 } };
+    const community = { ...communityPackage(), stats: { installs: 20 } };
+    const tie = { ...officialPackage("@openclaw/zebra"), stats: { installs: 7 } };
+    const items = [older, tie, community, current, { ...older, ownerHandle: "impostor" }];
     const fetch = vi.fn(async (_input: unknown) =>
       Response.json({
         complete: true,
-        featured: [community, impostor, official],
-        sections: [{ category: "research", items: [community, impostor, official] }],
+        completeCategoryEntries: true,
+        featured: [current, community],
+        sections: [
+          { category: "research", items },
+          { category: "coding", items: [current] },
+        ],
       }),
     );
     vi.stubGlobal("fetch", fetch);
     const overview = await readClawHubTemplatesOverview({
       baseUrl: "https://registry.example",
-      limit: 8,
-      timeoutMs: 1234,
+      limit: 1,
+      includeCategoryEntries: true,
     });
-    expect(overview?.featured.map((entry) => entry.packageName)).toEqual([
-      personalPackageName,
-      packageName,
-    ]);
-    expect(overview?.sections[0]?.entries.map((entry) => entry.packageName)).toEqual([
-      packageName,
-      personalPackageName,
-    ]);
+    expect(overview).toMatchObject({
+      featured: [{ packageName }],
+      sections: [
+        {
+          category: "research",
+          entries: [{ packageName: personalPackageName }],
+          additionalEntries: [
+            { packageName, displayName: "Current release", installs: 7 },
+            { packageName: "@openclaw/zebra", installs: 7 },
+          ],
+        },
+        { category: "coding", entries: [{ packageName }], additionalEntries: [] },
+      ],
+    });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(String(fetch.mock.calls[0]?.[0])).toBe(
-      "https://registry.example/api/v1/templates/overview?limit=8",
+      "https://registry.example/api/v1/templates/overview?limit=1&include=categoryEntries",
     );
-    expect(mocks.list).not.toHaveBeenCalled();
+    mocks.list.mockResolvedValueOnce(listPage(items));
+    const category = await listClawHubTemplates({ category: "research" });
+    const research = overview?.sections[0];
+    expect([...(research?.entries ?? []), ...(research?.additionalEntries ?? [])]).toEqual(
+      category,
+    );
   });
 
   it.each([
     { status: 404, body: {}, fallback: true },
-    { status: 200, body: { complete: false }, fallback: true },
+    { status: 200, body: { complete: false, completeCategoryEntries: true }, fallback: true },
     { status: 200, body: { complete: true, featured: [] }, fallback: false },
     ...[401, 403, 429, 500].map((status) => ({ status, body: {}, fallback: false })),
   ])(
@@ -329,7 +323,10 @@ describe("public ClawHub Template catalog", () => {
         Response.json(body, { status, headers: { "retry-after": "61" } }),
       );
       vi.stubGlobal("fetch", fetch);
-      const result = readClawHubTemplatesOverview({ baseUrl: "https://registry.example" });
+      const result = readClawHubTemplatesOverview({
+        baseUrl: "https://registry.example",
+        includeCategoryEntries: true,
+      });
       if (fallback) {
         await expect(result).resolves.toBeUndefined();
       } else {
@@ -436,7 +433,7 @@ describe("public ClawHub Template catalog", () => {
       scheduledJobs: 1,
       contents: {
         skills: [{ excerpt: "Citation check" }],
-        automations: [{ name: "Daily briefing", enabled: false }],
+        automations: [{ name: "Daily briefing", enabled: false, message: "Prepare the briefing" }],
       },
     });
   });
@@ -555,10 +552,22 @@ describe("public ClawHub Template catalog", () => {
     await expect(readClawHubTemplateDetail({ packageName })).resolves.toMatchObject({
       workspaceFiles: 1,
       contents: {
+        personalityMarkdown: "# Travel planner\n",
         instructions: [{ name: "SOUL.md", source: "CLAW.md#body", excerpt: "Travel planner" }],
       },
     });
     await expectPreview("instruction", "SOUL.md", "# Travel planner\n");
+  });
+
+  it("keeps oversized personality text out of detail but available in the file reader", async () => {
+    const markdown = "# Purpose\n\n" + "🦞".repeat(8192);
+    await fs.writeFile(path.join(fixtureRoot, "SOUL.md"), markdown);
+    const detail = await readClawHubTemplateDetail({ packageName });
+    expect(detail.contents.personalityMarkdown).toBeUndefined();
+    expect(detail.contents.instructions.find((item) => item.name === "SOUL.md")?.excerpt).toContain(
+      "Purpose",
+    );
+    await expectPreview("instruction", "SOUL.md", markdown);
   });
 
   it("lists a binary workspace file without an excerpt and declines its preview", async () => {
@@ -581,6 +590,19 @@ describe("public ClawHub Template catalog", () => {
       source: "icon.png",
     });
     await expectCode(previewContent("instruction", "assets/icon.png"), "clawhub_preview_not_text");
+  });
+
+  it("extracts the verified release while the informational audit is pending", async () => {
+    const audit = Promise.withResolvers<typeof matchingSecurity>();
+    mocks.security.mockReturnValueOnce(audit.promise);
+    const detail = readClawHubTemplateDetail({ packageName, version });
+    try {
+      await vi.waitFor(() => expect(mocks.extract).toHaveBeenCalledOnce());
+    } finally {
+      audit.resolve(matchingSecurity);
+      await detail;
+    }
+    expect((await detail).security?.auditUrl).toBe(matchingSecurity.securityAuditUrl);
   });
 
   it("starts exact-release reads together and reuses their artifact metadata", async () => {
@@ -772,6 +794,52 @@ describe("verified ClawHub Template source", () => {
     }
     expect(mocks.trust).toHaveBeenCalledTimes(1);
     expect(mocks.download).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves from registry reads an Add started earlier, without reading them again", async () => {
+    const { stateDir } = await prepareResolverFixture();
+    const prefetched = prefetchClawHubSource({
+      coordinate: { packageName, version },
+      mode: "apply",
+    });
+    await prefetched.claim();
+    const reads = [mocks.detail, mocks.artifact, mocks.trust, mocks.download].map(
+      (read) => read.mock.calls.length,
+    );
+    expect(reads).toEqual([1, 1, 1, 1]);
+    expect(mocks.extract).not.toHaveBeenCalled();
+
+    await expect(
+      resolveSource({
+        mode: "apply",
+        stateDir,
+        prefetched,
+        run: async (source) => source.source.name,
+      }),
+    ).resolves.toMatchObject({ value: packageName });
+    expect(
+      [mocks.detail, mocks.artifact, mocks.trust, mocks.download].map(
+        (read) => read.mock.calls.length,
+      ),
+    ).toEqual(reads);
+    expect(mocks.extract).toHaveBeenCalledTimes(1);
+  });
+
+  it("removes the archive of registry reads that no Add went on to use", async () => {
+    await prepareResolverFixture();
+    const cleanup = vi.fn(async () => undefined);
+    const archive = await mocks.download();
+    mocks.download.mockClear();
+    mocks.download.mockResolvedValue({ ...archive, cleanup });
+    const prefetched = prefetchClawHubSource({
+      coordinate: { packageName, version },
+      mode: "apply",
+    });
+
+    await prefetched.discard();
+
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(mocks.extract).not.toHaveBeenCalled();
   });
 
   it("keeps preview ephemeral and persists only after an approved apply asks for it", async () => {

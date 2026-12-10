@@ -4,6 +4,16 @@ import {
   IMAGE_REDUCE_QUALITY_STEPS,
   resizeToJpeg,
 } from "openclaw/plugin-sdk/media-runtime";
+import type { AnnotationItem } from "./screenshot-annotate.js";
+
+export type ScreenshotCapture = {
+  closedSelectMenuId?: string;
+  buffer: Buffer;
+  labels?: number;
+  skipped?: number;
+  truncated?: boolean;
+  annotations?: AnnotationItem[];
+};
 
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE = 2000;
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;

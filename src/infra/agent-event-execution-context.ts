@@ -10,6 +10,7 @@ type Routing = Pick<
   | "completionSource"
   | "isControlUiVisible"
   | "projectSessionLifecycle"
+  | "preserveSessionActivity"
   | "projectSessionMessages"
   | "mainSessionRestartRecovery"
   | "lifecycleStartedAt"
@@ -55,6 +56,7 @@ export function recordAgentEventRouting(
   routing.completionSource = context.completionSource;
   routing.isControlUiVisible = context.isControlUiVisible;
   routing.projectSessionLifecycle = context.projectSessionLifecycle;
+  routing.preserveSessionActivity = context.preserveSessionActivity;
   routing.projectSessionMessages = context.projectSessionMessages;
   routing.mainSessionRestartRecovery = context.mainSessionRestartRecovery;
   routing.lifecycleStartedAt = context.lifecycleStartedAt;

@@ -241,12 +241,19 @@ function runCompiledEsmSidecarFastPathProbe(): SpawnSyncReturns<string> {
     tempRoot,
     "probe.mjs",
     [
+      'import fs from "node:fs";',
       `import { loadBundledEntryExportSync } from ${JSON.stringify(channelEntryContractModuleUrl)};`,
+      "let pluginInventoryReads = 0;",
+      "const readdirSync = fs.readdirSync;",
+      "fs.readdirSync = (dir, ...args) => {",
+      `  if (dir === ${JSON.stringify(path.join(tempRoot, "extensions"))}) pluginInventoryReads++;`,
+      "  return readdirSync(dir, ...args);",
+      "};",
       `const value = loadBundledEntryExportSync(${JSON.stringify(pathToFileURL(importerPath).href)}, {`,
       '  specifier: "./sidecar.js",',
       '  exportName: "sentinel",',
       "});",
-      "console.log(value);",
+      "console.log(JSON.stringify({ value, pluginInventoryReads }));",
       "",
     ].join("\n"),
   );
@@ -435,11 +442,11 @@ describe("loadBundledEntryExportSync", () => {
     await expectBuiltArtifactNodeRequireFastPath("dist-runtime-profile-fast-path", "dist-runtime");
   });
 
-  it("keeps compiled ESM sidecars with SDK imports on the nodeRequire fast-path", async () => {
+  it("loads compiled ESM sidecars with SDK imports without scanning unrelated plugins", async () => {
     const result = runCompiledEsmSidecarFastPathProbe();
 
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe("adapter");
+    expect(JSON.parse(result.stdout)).toEqual({ value: "adapter", pluginInventoryReads: 0 });
     expect(result.stderr).toMatch(/sourceLoaderCreateMs=0(?:\.0+)?(?:\s|$)/u);
     expect(result.stderr).toMatch(/sourceLoaderCallMs=0(?:\.0+)?(?:\s|$)/u);
   });

@@ -27,6 +27,8 @@ export function isRelativeAssistantMediaReference(url: string): boolean {
   return Boolean(trimmed) && !RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE.test(trimmed);
 }
 
+type InlineMediaMatch = MarkdownImageMatch & { fileLink?: true };
+
 type ParsedMediaOutputSegment =
   | {
       type: "text";
@@ -360,8 +362,8 @@ export function splitMediaOutput(
     preserveTrailingWhitespace?: boolean;
     onAudioDirective?: () => void;
   } = {},
-  imageExtraction?: {
-    scan: (text: string) => MarkdownImageMatch[];
+  inlineExtraction?: {
+    scan: (text: string) => InlineMediaMatch[];
     allowlist?: readonly string[];
   },
 ): {
@@ -378,17 +380,18 @@ export function splitMediaOutput(
     return { text: options.preserveTrailingWhitespace ? trimmedRaw : "" };
   }
   const markdownImageAllowlist =
-    imageExtraction?.allowlist === undefined
+    inlineExtraction?.allowlist === undefined
       ? undefined
       : new Map(
-          imageExtraction.allowlist.map((source) => [normalizeMediaSource(source.trim()), source]),
+          inlineExtraction.allowlist.map((source) => [normalizeMediaSource(source.trim()), source]),
         );
-  const extractMarkdownImages = imageExtraction !== undefined;
+  const extractInlineMedia = inlineExtraction !== undefined;
   const extractMediaDirectives = options.extractMediaDirectives !== false;
   const mayContainMediaToken = extractMediaDirectives && /media:/i.test(trimmedRaw);
-  const mayContainMarkdownImage = extractMarkdownImages && trimmedRaw.includes("![");
+  const mayContainInlineMedia =
+    extractInlineMedia && (trimmedRaw.includes("![") || /file:/i.test(trimmedRaw));
   const mayContainAudioTag = trimmedRaw.includes("[[");
-  if (!mayContainMediaToken && !mayContainMarkdownImage && !mayContainAudioTag) {
+  if (!mayContainMediaToken && !mayContainInlineMedia && !mayContainAudioTag) {
     return { text: trimmedRaw };
   }
 
@@ -425,12 +428,16 @@ export function splitMediaOutput(
     keptLines.push(keptSeparator, text);
     keptSeparator = lineSeparator;
   };
-  const markdownImages =
-    mayContainMarkdownImage &&
-    lines.some((line) => line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH && line.includes("!["))
-      ? imageExtraction.scan(trimmedRaw)
+  const inlineMedia =
+    mayContainInlineMedia &&
+    lines.some(
+      (line) =>
+        line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
+        (line.includes("![") || /file:/i.test(line)),
+    )
+      ? inlineExtraction.scan(trimmedRaw)
       : [];
-  let markdownImageIndex = 0;
+  let inlineMediaIndex = 0;
 
   let lineOffset = 0; // Track character offset for code-block checking
   // Line offsets and scanner spans advance in source order.
@@ -440,9 +447,9 @@ export function splitMediaOutput(
     lineSeparator = lines[lineIndex + 1] ?? "";
     let lineEnd = lineOffset + line.length;
     const isMediaDirective = extractMediaDirectives && /^\s*MEDIA:/i.test(line);
-    const lineImages: MarkdownImageMatch[] = [];
-    for (; markdownImageIndex < markdownImages.length; markdownImageIndex += 1) {
-      const match = expectDefined(markdownImages[markdownImageIndex], "Markdown image span");
+    const lineMedia: InlineMediaMatch[] = [];
+    for (; inlineMediaIndex < inlineMedia.length; inlineMediaIndex += 1) {
+      const match = expectDefined(inlineMedia[inlineMediaIndex], "Markdown image span");
       if (match.start >= lineEnd) {
         break;
       }
@@ -451,7 +458,7 @@ export function splitMediaOutput(
         match.start >= lineOffset &&
         match.end > lineEnd &&
         match.end - lineOffset <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
-        lineImages.length < MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE
+        lineMedia.length < MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE
       ) {
         // The Markdown scanner can span label, destination, and title lines. Project
         // that complete source range together so extraction cannot split the image.
@@ -470,11 +477,11 @@ export function splitMediaOutput(
       }
       if (
         line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
-        lineImages.length < MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE &&
+        lineMedia.length < MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE &&
         match.start >= lineOffset &&
         match.end <= lineEnd
       ) {
-        lineImages.push({
+        lineMedia.push({
           ...match,
           start: match.start - lineOffset,
           end: match.end - lineOffset,
@@ -487,10 +494,7 @@ export function splitMediaOutput(
       codeBlockIndex += 1;
       codeBlock = codeBlocks[codeBlockIndex];
     }
-    if (
-      (codeBlock && lineEnd > codeBlock.start) ||
-      (!isMediaDirective && lineImages.length === 0)
-    ) {
+    if ((codeBlock && lineEnd > codeBlock.start) || (!isMediaDirective && lineMedia.length === 0)) {
       keepLine(line);
       pushTextSegment(line);
       lineOffset += line.length + lineSeparator.length;
@@ -501,21 +505,22 @@ export function splitMediaOutput(
       const preserveTrailingWhitespace = options.preserveTrailingWhitespace;
       const segmentPieces: string[] = [];
       const visiblePieces: string[] = [];
-      const extractedImages: MarkdownImageMatch[] = [];
+      const extractedMedia: MarkdownImageMatch[] = [];
       let cursor = 0;
 
-      for (const imageMatch of lineImages) {
-        const before = line.slice(cursor, imageMatch.start);
+      for (const mediaMatch of lineMedia) {
+        const before = line.slice(cursor, mediaMatch.start);
         segmentPieces.push(before);
         visiblePieces.push(before);
 
-        const target = normalizeMediaSource(imageMatch.destination.trim());
+        const target = normalizeMediaSource(mediaMatch.destination.trim());
         const selectedTarget = markdownImageAllowlist?.get(target);
         if (
+          (mediaMatch.fileLink && isValidMedia(mediaMatch.destination, { allowSpaces: true })) ||
           selectedTarget ||
           (!markdownImageAllowlist && hasHttpUrlPrefix(target) && isValidMedia(target))
         ) {
-          extractedImages.push(imageMatch);
+          extractedMedia.push(mediaMatch);
           const beforeText = preserveTrailingWhitespace
             ? segmentPieces.join("")
             : cleanLineText(segmentPieces.join(""));
@@ -523,18 +528,20 @@ export function splitMediaOutput(
             pushTextSegment(beforeText);
           }
           segmentPieces.length = 0;
-          const mediaTarget = selectedTarget ?? target;
+          const mediaTarget = mediaMatch.fileLink
+            ? mediaMatch.destination
+            : (selectedTarget ?? target);
           media.push(mediaTarget);
           segments.push({ type: "media", url: mediaTarget });
         } else {
-          const original = line.slice(imageMatch.start, imageMatch.end);
+          const original = line.slice(mediaMatch.start, mediaMatch.end);
           segmentPieces.push(original);
           visiblePieces.push(original);
         }
-        cursor = imageMatch.end;
+        cursor = mediaMatch.end;
       }
 
-      if (extractedImages.length === 0) {
+      if (extractedMedia.length === 0) {
         keepLine(line);
         pushTextSegment(line);
       } else {
@@ -548,9 +555,9 @@ export function splitMediaOutput(
         if (trailingText.trim()) {
           pushTextSegment(trailingText);
         }
-        // Prepared projection cleans only gaps attached to removed images, preserving all other source.
+        // Prepared projection cleans only gaps attached to removed attachments, preserving all other source.
         const cleanedLine = preserveTrailingWhitespace
-          ? removeMarkdownImageSpans(line, extractedImages)
+          ? removeMarkdownImageSpans(line, extractedMedia)
           : cleanLineText(visiblePieces.join(""));
         if (preserveTrailingWhitespace || cleanedLine) {
           keepLine(cleanedLine);

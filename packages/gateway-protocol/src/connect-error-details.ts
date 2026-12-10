@@ -82,6 +82,8 @@ export const ConnectErrorDetailCodes = {
   AUTH_PASSWORD_NOT_CONFIGURED: "AUTH_PASSWORD_NOT_CONFIGURED", // pragma: allowlist secret
   AUTH_BOOTSTRAP_TOKEN_INVALID: "AUTH_BOOTSTRAP_TOKEN_INVALID",
   AUTH_DEVICE_TOKEN_MISMATCH: "AUTH_DEVICE_TOKEN_MISMATCH",
+  AUTH_DEVICE_TOKEN_STALE: "AUTH_DEVICE_TOKEN_STALE",
+  AUTH_DEVICE_TOKEN_LEGACY: "AUTH_DEVICE_TOKEN_LEGACY",
   AUTH_SCOPE_MISMATCH: "AUTH_SCOPE_MISMATCH",
   AUTH_RATE_LIMITED: "AUTH_RATE_LIMITED",
   AUTH_TAILSCALE_IDENTITY_MISSING: "AUTH_TAILSCALE_IDENTITY_MISSING",
@@ -142,6 +144,7 @@ type PairingConnectErrorDetails = {
   retryable?: boolean;
   pauseReconnect?: boolean;
   waitForResolution?: boolean;
+  tickIntervalMs?: number;
   deviceId?: string;
   requestedRole?: string;
   requestedScopes?: string[];
@@ -198,6 +201,8 @@ const AUTH_CONNECT_ERROR_CODES = new Map<string | undefined, ConnectErrorDetailC
   ["tailscale_user_mismatch", ConnectErrorDetailCodes.AUTH_TAILSCALE_IDENTITY_MISMATCH],
   ["rate_limited", ConnectErrorDetailCodes.AUTH_RATE_LIMITED],
   ["device_token_mismatch", ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH],
+  ["issuer-generation-stale", ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE],
+  ["legacy-browser-token", ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY],
   ["scope_mismatch", ConnectErrorDetailCodes.AUTH_SCOPE_MISMATCH],
   [undefined, ConnectErrorDetailCodes.AUTH_REQUIRED],
 ]);
@@ -300,6 +305,7 @@ function createPairingConnectErrorDetails(
     ...(params.waitForResolution !== undefined
       ? { waitForResolution: params.waitForResolution }
       : {}),
+    ...(params.tickIntervalMs !== undefined ? { tickIntervalMs: params.tickIntervalMs } : {}),
     ...(params.deviceId ? { deviceId: params.deviceId } : {}),
     ...(params.requestedRole ? { requestedRole: params.requestedRole } : {}),
     ...(params.requestedScopes ? { requestedScopes: params.requestedScopes } : {}),
@@ -348,6 +354,7 @@ export function buildPairingConnectErrorDetails(
     retryable: params.retryable,
     pauseReconnect: params.pauseReconnect,
     waitForResolution: params.waitForResolution,
+    tickIntervalMs: params.tickIntervalMs,
   });
 }
 
@@ -400,6 +407,12 @@ export function readPairingConnectErrorDetails(
       typeof details.pauseReconnect === "boolean" ? details.pauseReconnect : undefined,
     waitForResolution:
       typeof details.waitForResolution === "boolean" ? details.waitForResolution : undefined,
+    tickIntervalMs:
+      typeof details.tickIntervalMs === "number" &&
+      Number.isSafeInteger(details.tickIntervalMs) &&
+      details.tickIntervalMs > 0
+        ? details.tickIntervalMs
+        : undefined,
   });
 }
 
@@ -436,12 +449,16 @@ export function readConnectPairingRequiredMessage(
   };
 }
 
+// A remote client's own approve call hits the same pairing gate, so name the Gateway host.
 const PAIRING_APPROVAL_REMEDIATION =
-  "Run `openclaw devices approve --latest` to preview the pending request, then rerun the printed " +
-  "`openclaw devices approve <requestId>` command and reconnect (pass the same --url and " +
-  "--token/--password flags if you connected with explicit credentials).";
+  "Approve this request from the Gateway host: run " +
+  "`openclaw devices approve --latest` there to preview the pending request, then run the printed " +
+  "`openclaw devices approve <requestId>` command (add --url and --token/--password if that " +
+  "CLI needs them to reach the Gateway), or approve it in the Gateway's Control UI " +
+  "(Settings -> Devices). Then reconnect.";
 const DEVICE_TOKEN_REMEDIATION =
-  "Rotate the paired-device token with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect.";
+  "Rotate the paired-device token with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect. " +
+  "If it doesn’t reconnect on its own, pair it again.";
 const SHARED_TOKEN_REMEDIATION =
   "Verify `gateway.remote.token` matches `gateway.auth.token`. If a paired-device token is stale, " +
   "rotate it with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect.";
@@ -500,6 +517,16 @@ export function classifyGatewayConnectFailure(input: {
           ? formatConnectPairingRequiredMessage(input.details)
           : (userMessage ?? "device pairing required"),
       remediation: PAIRING_APPROVAL_REMEDIATION,
+    };
+  }
+  if (
+    code === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+    code === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY
+  ) {
+    return {
+      kind: "auth-rejected" as const,
+      userMessage: userMessage ?? "Pair this browser again.",
+      remediation: "Pair this browser again.",
     };
   }
   const identityProxy = readIdentityProxyRejection(input.details);

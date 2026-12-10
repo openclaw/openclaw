@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -17,7 +20,8 @@ const sendMessagesMock = vi.hoisted(() =>
   vi.fn<(typeof import("./messenger.js"))["sendMSTeamsMessages"]>(async () => []),
 );
 
-vi.mock("../runtime-api.js", () => ({
+vi.mock("../runtime-api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime-api.js")>()),
   createChannelMessageReplyPipeline: createChannelMessageReplyPipelineMock,
   logTypingFailure: vi.fn(),
   resolveChannelMediaMaxBytes: vi.fn(() => 8 * 1024 * 1024),
@@ -65,7 +69,6 @@ describe("createMSTeamsReplyDispatcher", () => {
       },
       channel: {
         text: {
-          chunkMarkdownTextWithMode: (text: string) => [text],
           resolveChunkMode: vi.fn(() => "length"),
           resolveMarkdownTableMode: vi.fn(() => "code"),
         },
@@ -76,6 +79,7 @@ describe("createMSTeamsReplyDispatcher", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
   });
 
   function createDispatcher(
@@ -171,28 +175,34 @@ describe("createMSTeamsReplyDispatcher", () => {
     });
   }
 
-  it.each([false, true])("resolves authored fallback before delivery (table=%s)", async (table) => {
+  const areaChartBlock = {
+    type: "chart",
+    chartType: "area",
+    title: "Targets over time",
+    categories: ["May"],
+    series: [{ name: "Ready", values: [3] }],
+  } satisfies NonNullable<ReplyPayload["presentation"]>["blocks"][number];
+  const fallbackBlocks: NonNullable<ReplyPayload["presentation"]>["blocks"] = [
+    { type: "buttons", buttons: [{ label: "Deploy", value: "deploy" }] },
+    { type: "table", caption: "Targets", headers: ["State"], rows: [["Ready"]] },
+    areaChartBlock,
+  ];
+  it.each(fallbackBlocks)("resolves authored fallback for $type replies", async (block) => {
     const messenger = await vi.importActual<typeof import("./messenger.js")>("./messenger.js");
     renderMessagesMock.mockImplementation(messenger.renderReplyPayloadsToMessages);
     sendMessagesMock.mockResolvedValue(["reply-id"]);
-    const dispatcher = createDispatcher(table ? "channel" : "personal", {
+    const dispatcher = createDispatcher(block.type === "buttons" ? "personal" : "channel", {
       streaming: { mode: "progress" },
     });
-    const presentation: NonNullable<ReplyPayload["presentation"]> = {
-      title: "Deployment",
-      blocks: table
-        ? [{ type: "table", caption: "Targets", headers: ["State"], rows: [["Ready"]] }]
-        : [{ type: "buttons", buttons: [{ label: "Deploy", value: "deploy" }] }],
-    };
     await dispatcher.send({
       text: "Authored fallback",
-      presentation,
+      presentation: { title: "Deployment", blocks: [block] },
       presentationTextMode: "fallback",
     });
     await dispatcher.dispatcherOptions.onSettled?.();
 
     expect(sendMessagesMock.mock.calls.map(([send]) => send.messages)).toEqual([
-      table
+      block.type !== "buttons"
         ? [{ text: "Authored fallback" }]
         : [
             {
@@ -217,9 +227,27 @@ describe("createMSTeamsReplyDispatcher", () => {
             },
           ],
     ]);
-    if (!table) {
+    if (block.type === "buttons") {
       expect(dispatcher.stream().emit).not.toHaveBeenCalled();
     }
+  });
+
+  it("delivers area chart values when the authored fallback is blank", async () => {
+    const messenger = await vi.importActual<typeof import("./messenger.js")>("./messenger.js");
+    renderMessagesMock.mockImplementation(messenger.renderReplyPayloadsToMessages);
+    sendMessagesMock.mockResolvedValue(["reply-id"]);
+    const dispatcher = createDispatcher("channel", { streaming: { mode: "progress" } });
+
+    await dispatcher.send({
+      text: "",
+      presentation: { blocks: [areaChartBlock] },
+      presentationTextMode: "fallback",
+    });
+    await dispatcher.dispatcherOptions.onSettled?.();
+
+    expect(sendMessagesMock.mock.calls.map(([send]) => send.messages)).toEqual([
+      [{ text: "Targets over time (area chart)\n\n• Ready: May: 3" }],
+    ]);
   });
 
   it("sends an informative status update once work expands in personal chats", async () => {
@@ -662,6 +690,55 @@ describe("createMSTeamsReplyDispatcher", () => {
       expect.any(Object),
     );
     expect(sendMessagesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads reply media only from agent-scoped local roots", async () => {
+    const { sendMSTeamsMessages } =
+      await vi.importActual<typeof import("./messenger.js")>("./messenger.js");
+    sendMessagesMock.mockImplementation(sendMSTeamsMessages);
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "msteams-reply-media-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const siblingSandboxFile = path.join(stateDir, "sandboxes", "other-session", "secret.png");
+    const agentMediaFile = path.join(stateDir, "media", "reply.png");
+    try {
+      for (const file of [siblingSandboxFile, agentMediaFile]) {
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, png);
+      }
+      renderMessagesMock.mockReturnValue([
+        { mediaUrl: siblingSandboxFile },
+        { mediaUrl: agentMediaFile },
+      ]);
+      const dispatcher = createDispatcher("groupchat", {
+        streaming: { block: { enabled: false } },
+      });
+
+      const result = await dispatcher.send({ mediaUrls: [siblingSandboxFile, agentMediaFile] });
+      const finalization = expect(result?.finalization).rejects.toMatchObject({
+        code: "CHANNEL_PARTIAL_DELIVERY",
+        deliveryResult: { visibleReplySent: true, messageIds: ["activity-1"] },
+      });
+      await dispatcher.dispatcherOptions.onSettled?.();
+      await finalization;
+
+      expect(dispatcher.sendActivity).toHaveBeenCalledTimes(1);
+      expect(dispatcher.sendActivity).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attachments: [
+            expect.objectContaining({
+              name: "reply.png",
+              contentUrl: `data:image/png;base64,${png.toString("base64")}`,
+            }),
+          ],
+        }),
+      );
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
   });
 
   it("preserves a never-dispatched queued failure for core event suppression", async () => {

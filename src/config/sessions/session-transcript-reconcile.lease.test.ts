@@ -172,6 +172,10 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
         }
         expect(String(failure)).not.toContain("cleanup incomplete");
         expect(readLeases()).toEqual(writerLeases);
+        // The planner only reads, so cleaning up after its native fault must not cost the
+        // Gateway's own clean close its restart seal.
+        await closeOpenClawAgentDatabaseByPathAsync(database.path);
+        expect(readSqliteDatabaseCleanClose(database.path)).toBe(true);
       } finally {
         admissionSpy.mockRestore();
         await Promise.all(workers.map((worker) => worker.terminate()));
@@ -189,3 +193,69 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
   },
   20_000,
 );
+
+it("revokes the restart seal when the planner itself fails before its read-only open", async () => {
+  const stateDir = tempDirs.make("openclaw-reconcile-lease-");
+  await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+    setRuntimeConfigSnapshot({});
+    const modes: SessionTranscriptReconcileWorkerInput["mode"][] = [];
+    try {
+      await seedTranscript(scope, "seed", "lease fixture");
+      await waitForSessionTranscriptIndexReconcile(options);
+      const seeded = openOpenClawAgentDatabase(options);
+      await closeOpenClawAgentDatabaseByPathAsync(seeded.path);
+      expect(readSqliteDatabaseCleanClose(seeded.path)).toBe(true);
+      const database = openOpenClawAgentDatabase(options);
+      markRebuild(database.db);
+      const state = openOpenClawStateDatabase();
+      let plannerLeaseId: string | undefined;
+      let creations = 0;
+      observer.beforeCreate = (filename, workerOptions) => {
+        if (creations++ !== 0) {
+          return { filename, options: workerOptions };
+        }
+        // The planner claims its lease, then its read-only open throws inside the task.
+        return {
+          filename: `const sqlite=require('node:sqlite');
+             const {syncBuiltinESMExports}=require('node:module');
+             const Native=sqlite.DatabaseSync;
+             sqlite.DatabaseSync=class extends Native{constructor(path,opts){
+               if(opts&&opts.readOnly&&String(path).includes('openclaw-agent'))throw new Error('planner open fixture');
+               super(path,opts);
+             }};
+             syncBuiltinESMExports();
+             void import(${JSON.stringify(String(filename))});`,
+          options: { ...workerOptions, eval: true },
+        };
+      };
+      observer.onTask = ({ input }) => {
+        modes.push(input.mode);
+        plannerLeaseId ??= input.leaseId;
+      };
+      const failure = await reconcileSessionTranscriptIndexes(options).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(String(failure)).toContain("planner open fixture");
+      // The planner released its own lease without a confirmed close; no fallback ran.
+      expect(modes).toEqual(["disk"]);
+      expect(plannerLeaseId).toMatch(/^[a-f0-9-]+$/u);
+      expect(
+        rows(
+          state.db,
+          "SELECT lease_id FROM agent_database_leases WHERE lease_id = ?",
+          String(plannerLeaseId),
+        ),
+      ).toEqual([]);
+      await closeOpenClawAgentDatabaseByPathAsync(database.path);
+      expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
+    } finally {
+      observer.beforeCreate = undefined;
+      observer.onTask = undefined;
+      await closeOpenClawAgentDatabasesAsync(stateDir);
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+      clearRuntimeConfigSnapshot();
+    }
+  });
+}, 20_000);

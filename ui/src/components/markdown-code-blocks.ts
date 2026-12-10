@@ -105,6 +105,29 @@ export function handleMarkdownCodeBlockClick(event: Event): void {
   );
 }
 
+export function revealMarkdownCodeBlockMatches(viewports: ReadonlySet<Element | null>): void {
+  for (const viewport of viewports) {
+    if (!viewport) {
+      continue;
+    }
+    const wrapper = viewport.closest<HTMLElement>(".code-block-wrapper--json");
+    if (wrapper) {
+      const raw = viewport.classList.contains("code-block-viewport");
+      const otherView = raw ? viewport.previousElementSibling : viewport.nextElementSibling;
+      if (wrapper.classList.contains("is-json-raw") !== raw && !viewports.has(otherView)) {
+        setMarkdownJsonMode(wrapper, raw);
+      }
+    }
+    const expand = viewport.nextElementSibling;
+    if (
+      expand instanceof HTMLElement &&
+      expand.matches(".code-block-expand[aria-expanded='false']")
+    ) {
+      expand.click();
+    }
+  }
+}
+
 function handleCodeBlockDisclosure(target: Element): void {
   const wrapper = target.closest<HTMLElement>(".code-block-wrapper");
   if (!wrapper) {
@@ -129,11 +152,7 @@ function handleCodeBlockDisclosure(target: Element): void {
   }
   const jsonMode = target.closest<HTMLButtonElement>(".code-block-json-mode");
   if (jsonMode) {
-    wrapper.classList.toggle("is-json-raw", jsonMode.dataset.jsonMode === "raw");
-    for (const button of wrapper.querySelectorAll(".code-block-json-mode")) {
-      button.setAttribute("aria-pressed", String(button === jsonMode));
-    }
-    updateCodeBlockWidthOverflow(wrapper);
+    setMarkdownJsonMode(wrapper, jsonMode.dataset.jsonMode === "raw");
   }
   const wrapButton = target.closest<HTMLButtonElement>(".code-block-wrap");
   if (!wrapButton) {
@@ -144,6 +163,14 @@ function handleCodeBlockDisclosure(target: Element): void {
   wrapButton.setAttribute("aria-pressed", String(wrapped));
   wrapButton.setAttribute("aria-label", label);
   wrapButton.title = label;
+  updateCodeBlockWidthOverflow(wrapper);
+}
+
+function setMarkdownJsonMode(wrapper: HTMLElement, raw: boolean): void {
+  wrapper.classList.toggle("is-json-raw", raw);
+  for (const button of wrapper.querySelectorAll<HTMLElement>(".code-block-json-mode")) {
+    button.setAttribute("aria-pressed", String((button.dataset.jsonMode === "raw") === raw));
+  }
   updateCodeBlockWidthOverflow(wrapper);
 }
 
@@ -253,9 +280,7 @@ export function renderMarkdownCodeBlock(
     return `<div class="${wrapperClass}">${renderCodeBlockHeader(lang, copyButton)}${codeBlock}</div>`;
   }
   const jsonSource =
-    !blockArt && highlight !== false && (!lang || lang.toLowerCase() === "json")
-      ? (options.json ?? parseMarkdownJson(text))
-      : null;
+    !blockArt && highlight !== false ? (options.json ?? parseMarkdownJson(text, lang)) : null;
   const tree = jsonSource ? renderMarkdownJsonTree(jsonSource) : "";
   const hiddenCount = { count: String(hiddenLineCount) };
   const expandLabel = t(

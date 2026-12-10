@@ -301,7 +301,7 @@ export function findReleaseChangelog(params) {
   const version = normalizeVersion(params.version);
   const reader = sourceReader(params);
   const result = readRelease(reader, layout(reader), version);
-  return result && reader.ref ? { ...result, ref: reader.ref } : result;
+  return result && { ...result, ref: reader.ref };
 }
 
 /** @param {ChangelogSource & { version: string }} params */

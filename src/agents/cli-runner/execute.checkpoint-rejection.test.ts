@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { executePreparedCliRun } from "./execute.js";
 import {
@@ -9,7 +9,7 @@ import {
 } from "./execute.test-support.js";
 
 // Claude Code 2.1.305 rejects a compacted-away --resume-session-at checkpoint
-// with this terminal result record (openclaw/openclaw#181254).
+// with this terminal result record.
 const CHECKPOINT_UUID = "11111111-2222-3333-4444-555555555555";
 const REJECTION_RECORD =
   JSON.stringify({
@@ -45,8 +45,12 @@ afterEach(() => {
   supervisorSpawnMock.mockReset();
 });
 
-it("classifies a rejected resume checkpoint as an expired session when the CLI exits nonzero", async () => {
+it("classifies a rejected fork checkpoint without saving its error session ID", async () => {
   const context = buildForkFirstTurnContext();
+  context.params.forkCliSessionOnResume = true;
+  context.params.claimCliSessionFork = async () => true;
+  const persistSuccessor = vi.fn().mockResolvedValue(undefined);
+  context.params.persistCliSessionForkSuccessor = persistSuccessor;
   supervisorSpawnMock.mockResolvedValueOnce(
     createManagedRun({ ...createSuccessfulProcessExit(), exitCode: 1, stdout: REJECTION_RECORD }),
   );
@@ -54,6 +58,7 @@ it("classifies a rejected resume checkpoint as an expired session when the CLI e
   await expect(
     wrapPreparedCliRunWithTestAdmission(executePreparedCliRun)(context, "parent-session"),
   ).rejects.toMatchObject({ reason: "session_expired", code: "cli_resume_at_unsupported" });
+  expect(persistSuccessor).not.toHaveBeenCalled();
 });
 
 it("classifies the same rejection on the structured-result path after a clean exit", async () => {

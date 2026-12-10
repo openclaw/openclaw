@@ -1,4 +1,5 @@
 /** Captured mailbox batch cleanup and summary bookkeeping. */
+import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { defaultRuntime } from "../runtime.js";
 import { isCurrentSessionControllerTurnInput } from "./session-controller.context.js";
@@ -8,6 +9,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   abortSessionControllerInput,
+  markSessionControllerInputRetiring,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
 
@@ -15,38 +17,17 @@ import {
 export function captureSessionControllerMailboxSummarySources(
   mailbox: SessionControllerMailbox,
 ): FollowupRun[] {
-  return [
-    ...mailbox.summaryElisions.flatMap((part) => part.entries.map(({ source }) => source)),
-    ...mailbox.summaryEntries.map(({ source }) => source),
-  ];
+  return [...mailbox.summarySources];
 }
 
 /** Removes only authorized captured sources; reentrant successors keep their summaries. */
-function detachSummarySources(
-  mailbox: SessionControllerMailbox,
+export function detachSessionControllerSummarySources(
+  mailbox: Pick<SessionControllerMailbox, "summarySources" | "droppedCount">,
   selectedSource: (source: FollowupRun) => boolean,
 ): number {
-  let removed = 0;
-  for (let index = mailbox.summaryEntries.length - 1; index >= 0; index--) {
-    if (selectedSource(mailbox.summaryEntries[index]!.source)) {
-      mailbox.summaryEntries.splice(index, 1);
-      removed++;
-    }
-  }
-  for (const entry of mailbox.summaryElisions) {
-    for (let index = entry.entries.length - 1; index >= 0; index--) {
-      if (selectedSource(entry.entries[index]!.source)) {
-        entry.entries.splice(index, 1);
-        removed++;
-      }
-    }
-    for (const [original, compact] of entry.sourceRefs) {
-      if (selectedSource(compact)) {
-        entry.sourceRefs.delete(original);
-      }
-    }
-  }
-  mailbox.summaryElisions = mailbox.summaryElisions.filter((entry) => entry.entries.length > 0);
+  const kept = mailbox.summarySources.filter((source) => !selectedSource(source));
+  const removed = mailbox.summarySources.length - kept.length;
+  mailbox.summarySources = kept;
   mailbox.droppedCount = Math.max(0, mailbox.droppedCount - removed);
   return removed;
 }
@@ -58,10 +39,11 @@ function detachSummarySources(
 export function clearSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
   settleSource: (source: FollowupRun) => void,
+  cause: ChatAbortDiagnosticReason,
   capturedInputs?: readonly SessionControllerInput[],
   assertCurrent: () => void = () => {},
-  reason: unknown = new Error("Session mailbox cleared"),
 ): number {
+  const reason = Object.assign(new Error("Session mailbox cleared"), { abortCause: cause });
   const inputs = capturedInputs
     ? capturedInputs.filter(
         (input) =>
@@ -118,7 +100,7 @@ export function clearSessionControllerMailbox(
     for (const input of inputs) {
       assertCurrent();
       // Detach only this authorized input. A callback can revoke the rest of the capture.
-      removedSummaries += detachSummarySources(
+      removedSummaries += detachSessionControllerSummarySources(
         mailbox,
         (source) => source.controllerInput === input,
       );
@@ -134,7 +116,7 @@ export function clearSessionControllerMailbox(
       if (mailbox.priority === input) {
         mailbox.priority = undefined;
       }
-      input.retirementRequested = true;
+      markSessionControllerInputRetiring(input);
       try {
         if (!input.withdrawalHolds) {
           abortSessionControllerInput(input, reason, assertCurrent);
@@ -155,7 +137,10 @@ export function clearSessionControllerMailbox(
         continue;
       }
       assertCurrent();
-      removedSummaries += detachSummarySources(mailbox, (candidate) => candidate === source);
+      removedSummaries += detachSessionControllerSummarySources(
+        mailbox,
+        (candidate) => candidate === source,
+      );
       settle(source, capturedInput);
     }
     if (nextAbort && mailbox.abortController === nextAbort) {

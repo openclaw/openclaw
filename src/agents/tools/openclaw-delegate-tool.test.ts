@@ -5,6 +5,7 @@ import { readConfigFileSnapshot } from "../../config/config.js";
 import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
 import {
   clearRuntimeConfigSnapshot,
+  createRuntimeConfigReader,
   hashRuntimeConfigValue,
   setRuntimeConfigAppliedHash,
   setRuntimeConfigSnapshot,
@@ -12,6 +13,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { applySessionExecutionSettings } from "../../gateway/session-execution-settings.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -20,9 +22,11 @@ import * as caches from "../../plugins/plugin-cache.js";
 import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import * as runtimeScope from "../../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-state.js";
 import { startOperatorMcpOAuthLink } from "../mcp-oauth-link.js";
 import * as modelScope from "../prepared-model-runtime-generation-scope.js";
 import type { PreparedModelRuntimePluginGeneration } from "../prepared-model-runtime.types.js";
+import { resolveStoredSessionPermissionPolicy } from "../tool-fs-policy.js";
 import * as callerScope from "./gateway-caller-context.js";
 import { callInProcessGatewayTool } from "./in-process-gateway.js";
 import { createOpenClawDelegateToolsForRun as createTools } from "./openclaw-delegate-tool.js";
@@ -121,7 +125,6 @@ it("returns the sign-in link only after the Gateway applies the committed server
       config: cfg,
       senderIsOwner: true,
       currentChatType: "direct",
-      isTurnTainted: () => false,
     }).execute("add-and-connect", {
       message: "Add Linear's MCP and connect it.",
       connectMcpServer: "linear",
@@ -129,10 +132,11 @@ it("returns the sign-in link only after the Gateway applies the committed server
     expect(result.details).toMatchObject({
       reply: expect.stringContaining("[openclaw] done: config.set"),
     });
-    expect(result.details).toMatchObject({ reply: expect.stringContaining(authorizationUrl) });
     expect(result.details).toMatchObject({
-      reply: expect.stringContaining("After the page says you're connected, send any message"),
+      reply: expect.stringContaining("sign-in button for linear"),
+      mcpConnect: { serverName: "linear", authorizationUrl },
     });
+    expect(JSON.stringify(result.content)).not.toContain(authorizationUrl);
     expect(startOperatorLink).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ cfg: committed, serverName: "linear" }),
     );
@@ -148,15 +152,12 @@ it.each([
   { currentChatType: "group" as const },
   { currentChatType: "channel" as const },
   { currentChatType: undefined },
-  { isTurnTainted: () => true },
-  { isTurnTainted: undefined },
 ])("does not deliver shared sign-in links without direct owner authority: %j", async (denied) => {
   callGateway.mockResolvedValue({ reply: "Configuration checked." });
   const result = await delegate({
     config: {},
     senderIsOwner: true,
     currentChatType: "direct",
-    isTurnTainted: () => false,
     ...denied,
   }).execute("refused-connect", { message: "Connect Linear.", connectMcpServer: "linear" });
   expect(result.details).toMatchObject({
@@ -172,7 +173,6 @@ it("reports sign-in as not done when the delegated setup did not commit the serv
     config: {},
     senderIsOwner: true,
     currentChatType: "direct",
-    isTurnTainted: () => false,
   }).execute("partial-connect", {
     message: "Export my setup and connect Linear.",
     connectMcpServer: "linear",
@@ -187,7 +187,7 @@ it("reports sign-in as not done when the delegated setup did not commit the serv
 
 function expectUnscoped() {
   expect(modelScope.getPreparedModelRuntimePluginGeneration()).toBeUndefined();
-  expect(runtimeScope.getPluginRuntimeGenerationRegistry()).toBeUndefined();
+  expect(getPluginRuntimeGenerationRegistry()).toBeUndefined();
   expect(caches.getScopedPluginCache()).toBeUndefined();
 }
 
@@ -202,12 +202,10 @@ it("admits each delegated call outside its caller generation without dropping ca
   };
   caches.bindPluginMetadataSnapshotCache(generation.pluginMetadataSnapshot, cache);
   const controller = new AbortController();
-  const approvalAuthorityCheck = vi.fn(() => true);
   const tool = delegate();
   const caller = {
     agentId: "main",
     sessionKey: runSessionKey,
-    approvalAuthorityCheck,
     approvalSignals: [controller.signal],
   };
   callGateway.mockImplementation(async () => {
@@ -223,7 +221,7 @@ it("admits each delegated call outside its caller generation without dropping ca
           for (const message of ["First helper call", "Second helper call"]) {
             await tool.execute("delegate", { message });
             expect(modelScope.getPreparedModelRuntimePluginGeneration()).toBe(generation);
-            expect(runtimeScope.getPluginRuntimeGenerationRegistry()).toBe(registry);
+            expect(getPluginRuntimeGenerationRegistry()).toBe(registry);
             expect(caches.getScopedPluginCache()).toBe(cache);
           }
         },
@@ -311,12 +309,18 @@ it.each<[string, Options, boolean]>([
     true,
   ],
   [
-    "explicit Off in Full Access",
+    "explicit Full Access supplies session consent over configured prompting",
     {
+      sessionId: "selected-session",
+      sessionPermissionPolicy: {
+        mode: "full",
+        root: "/workspace",
+        fullAccessConsentSessionId: "selected-session",
+      },
       execSession: { permissionMode: "full" },
       config: { tools: { openclaw: { autoApproveChanges: false } } },
     },
-    false,
+    true,
   ],
   [
     "agent Off overrides global grant",
@@ -346,6 +350,14 @@ it.each<[string, Options, boolean]>([
     { execSession: { permissionMode: "full" }, execOverrides: { ask: "always" } },
     false,
   ],
+  [
+    "participant-projected full is not explicit consent",
+    {
+      sessionPermissionPolicy: { root: "/workspace", mode: "full", sourceMode: undefined },
+      config: { tools: { openclaw: { autoApproveChanges: false } } },
+    },
+    false,
+  ],
   ["filesystem-restricted", { fsPolicy: { workspaceOnly: true } }, false],
 ])("carries %s authority privately, not in RPC data", async (_name, options, full) => {
   const runController = new AbortController();
@@ -371,7 +383,10 @@ it.each<[string, Options, boolean]>([
   );
   expect(tool.description).toContain("Changes wait for the user to approve");
   if (options.agentChannel === "telegram") {
-    expect(tool.description).toContain("approve in this chat");
+    expect(tool.description).toBe(delegate({ ...options, agentChannel: "webchat" }).description);
+    expect(callGateway.mock.calls[0]?.[1]).toMatchObject({
+      delegation: { turnSourceChannel: "telegram" },
+    });
   }
   expect(callGateway.mock.calls[0]?.[1]).not.toHaveProperty("fullPermission");
   expect(callGateway.mock.calls[0]?.[1].delegation).not.toHaveProperty("fullPermission");
@@ -507,3 +522,71 @@ it.each(["hook", "trusted"] as const)(
     });
   },
 );
+
+it("retains admitted live policy across config replacement and rechecks revocation", async () => {
+  const config = { tools: { openclaw: { autoApproveChanges: true } } };
+  setRuntimeConfigSnapshot(config);
+  const readDelegationConfig = createRuntimeConfigReader(config);
+  const pinnedConfig = structuredClone(config);
+  setRuntimeConfigSnapshot({ tools: { openclaw: { autoApproveChanges: false } } });
+  try {
+    const tool = delegate({ config: pinnedConfig, readDelegationConfig });
+    callGateway.mockImplementation(async () => {
+      const caller = callerScope.getGatewayToolCallerIdentity();
+      expect(caller?.fullPermission).toBe(false);
+      expect(() => caller?.assertAutoApproveChangesCurrent?.()).toThrow("autoApproveChanges");
+      setRuntimeConfigSnapshot(config);
+      expect(() => caller?.assertAutoApproveChangesCurrent?.()).not.toThrow();
+      return { reply: "Approval required." };
+    });
+    await tool.execute("pinned-policy", { message: "Change logging." });
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
+});
+
+// Mandatory: the bypass must consume a deliberate selection for this exact incarnation.
+it.each([
+  { selected: true, runSessionId: "selected-session", consent: true },
+  { selected: false, runSessionId: "selected-session", consent: false },
+  { selected: true, runSessionId: "replacement-session", consent: false },
+])(
+  "binds selection consent to its incarnation: %j",
+  async ({ selected, runSessionId, consent }) => {
+    const entry = { sessionId: "selected-session", updatedAt: 1 };
+    applySessionExecutionSettings(
+      entry,
+      { key: "agent:main:main", permissionMode: "full" },
+      selected,
+    );
+    callGateway.mockImplementation(async () => {
+      expect(callerScope.getGatewayToolCallerIdentity()?.sessionFullAccessConsent).toBe(consent);
+      expect(callerScope.getGatewayToolCallerIdentity()?.fullPermission).toBe(consent);
+      return { reply: "Done." };
+    });
+    await delegate({
+      sessionId: runSessionId,
+      sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(entry, "/workspace"),
+      config: { tools: { openclaw: { autoApproveChanges: false } } },
+    }).execute("selection-proof", { message: "Change logging.", sessionFullAccessConsent: true });
+  },
+);
+
+it("does not revive session consent through a standing grant after turn tightening", async () => {
+  callGateway.mockImplementation(async () => {
+    expect(callerScope.getGatewayToolCallerIdentity()?.fullPermission).toBe(true);
+    expect(callerScope.getGatewayToolCallerIdentity()?.sessionFullAccessConsent).toBe(false);
+    return { reply: "Exact consent remains required." };
+  });
+  await delegate({
+    sessionId: "selected-session",
+    sessionPermissionPolicy: {
+      mode: "full",
+      root: "/workspace",
+      fullAccessConsentSessionId: "selected-session",
+    },
+    execSession: { permissionMode: "full" },
+    execOverrides: { ask: "always" },
+    config: { tools: { openclaw: { autoApproveChanges: true } } },
+  }).execute("tightened-consent", { message: "Install the requested plugin." });
+});

@@ -575,10 +575,18 @@ describe("msteams message authorization and supplemental context", () => {
       expect.any(Object),
     );
     expect(context().BodyForAgent).toBe("please check the build");
-    expect(dispatch.mock.calls[0]![0].cfg).not.toBe(deps.cfg);
-    expect(dispatch.mock.calls[0]![0].cfg.agents).toEqual({
-      defaults: { userTimezone: "America/New_York" },
+    expect(context().SenderTimeZone).toBe("America/New_York");
+    expect(dispatch.mock.calls[0]![0].cfg).toBe(deps.cfg);
+  });
+
+  it("keeps the configured clock for a personal chat even when the sender reports a zone", async () => {
+    const { handle } = setup({ dmPolicy: "open", allowFrom: ["*"] });
+    await handle({
+      conversation: { id: "a:personal-chat", conversationType: "personal" },
+      entities: [{ type: "clientInfo", timezone: "America/Los_Angeles" }],
     });
+    expect(context().ChatType).toBe("direct");
+    expect(context().SenderTimeZone).toBeUndefined();
   });
 
   it("filters thread senders while keeping supplemental history out of command text", async () => {

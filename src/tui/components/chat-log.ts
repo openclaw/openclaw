@@ -517,6 +517,24 @@ export class ChatLog extends Container {
     this.assistantRuns.delete(effectiveRunId);
   }
 
+  /** Replace an expired connection-private reply without retaining its old segments. */
+  retireAssistantDisplay(runId: string, text: string) {
+    const run = this.assistantRuns.get(runId);
+    if (!run) {
+      return;
+    }
+    const segments = [
+      ...new Set([...run.finalized, ...run.frozen, ...(run.streaming ? [run.streaming] : [])]),
+    ];
+    const last = segments.at(-1);
+    for (const segment of segments) {
+      segment.setText(segment === last ? text : "");
+      segment.setImages([]);
+    }
+    run.committedText = undefined;
+    run.latestText = undefined;
+  }
+
   showBtw(params: { question: string; text: string; isError?: boolean }) {
     if (this.btwMessage) {
       this.btwMessage.setResult(params);
@@ -530,6 +548,17 @@ export class ChatLog extends Container {
     this.btwMessage = component;
     this.appendNonSystem(component);
     return component;
+  }
+
+  captureBtw() {
+    const component = this.btwMessage;
+    if (!component) {
+      return undefined;
+    }
+    return () => {
+      this.btwMessage = component;
+      this.appendNonSystem(component);
+    };
   }
 
   dismissBtw() {

@@ -94,6 +94,8 @@ export function createHeldAnchorPreparation(
     preload,
     `
       import childProcess from "node:child_process";
+      import { createRequire } from "node:module";
+      const { parse } = createRequire(${JSON.stringify(import.meta.url)})("@babel/parser");
       import { fixtureSourceFileFilter, registerFixtureSourceTransform, syncFixtureBuiltinExports } from ${JSON.stringify(
         new URL("../../../test/scripts/fixtures/ci-fixture-runtime.cjs", import.meta.url).href,
       )};
@@ -135,15 +137,23 @@ export function createHeldAnchorPreparation(
         transform(_url, readSource) {
           const original = readSource();
           const gate = 'globalThis[Symbol.for("openclaw.anchor-preparation-test")]';
-          // Hold the awaited preparation in both source and standalone output,
-          // where the bundler inlines the lineage module's initialization.
-          const preparation = /(lineageCompletion\\s*=\\s*)([\\s\\S]*?);/;
-          if (!preparation.test(original)) throw new Error("Missing anchor lineage preparation");
-          return original.replace(preparation, (_match, assignment, expression) =>
-            assignment + "await (async () => { " + gate + ".observeDuplicateStart(); "
-              + gate + '.emit({type:"lineage-loading"}); await '
-              + gate + ".released; const loaded = " + expression + "; "
-              + gate + '.emit({type:"lineage-loaded"}); return loaded; })();');
+          const preparations = [];
+          const visit = node => {
+            if (!node || typeof node !== "object") return;
+            if (node.type === "ConditionalExpression"
+              && node.consequent.type === "AwaitExpression"
+              && /\\.ownedWorker\\b/.test(original.slice(node.test.start, node.test.end))) {
+              preparations.push(node);
+            }
+            Object.values(node).forEach(visit);
+          };
+          visit(parse(original, { sourceType: "module", plugins: ["typescript"] }));
+          if (preparations.length !== 1) throw new Error("Missing or ambiguous anchor lineage preparation");
+          const [{ start, end }] = preparations;
+          return original.slice(0, start) + "await (async () => { " + gate + ".observeDuplicateStart(); "
+            + gate + '.emit({type:"lineage-loading"}); await '
+            + gate + ".released; const loaded = " + original.slice(start, end) + "; "
+            + gate + '.emit({type:"lineage-loaded"}); return loaded; })()' + original.slice(end);
         },
       });
     `,

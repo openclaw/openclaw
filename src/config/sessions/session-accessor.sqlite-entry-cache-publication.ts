@@ -302,9 +302,7 @@ function publishSessionSharingFieldChange(
 ): void {
   publishTrackedCacheUpdate(
     database,
-    () => {
-      commitSessionSharingFieldChange(database, sessionKey, change);
-    },
+    () => commitSessionSharingFieldChange(database, sessionKey, change),
     () =>
       stageSessionSharingPublication(
         database,
@@ -375,7 +373,7 @@ export function publishSessionSharingEntryChange(
           update.fullEntry,
         );
       },
-      () => stageSessionSharingPublication(database, update.sessionKey),
+      () => stageSessionSharingPublication(database, update.sessionKey, undefined, sharingEntry),
       () => invalidateSessionEntryPublication(database, update.sessionKey),
     );
   }

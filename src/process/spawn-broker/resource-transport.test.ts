@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import * as net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { MessageChannel } from "node:worker_threads";
@@ -11,7 +12,13 @@ import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-
 import { createSpawnBrokerHost } from "./host.js";
 import * as resourceAuthority from "./resource-authority.js";
 import { attachBrokerNativeResource } from "./resource-client.js";
+import * as resourceProtocol from "./resource-protocol.js";
 import type { BrokerResourceResponse } from "./resource-protocol.js";
+
+vi.mock("node:net", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:net")>();
+  return { ...actual, connect: vi.fn(actual.connect) };
+});
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
 
@@ -78,6 +85,53 @@ function resourceFixture() {
     },
   };
 }
+
+it.skipIf(process.platform === "win32")(
+  "replaces an expired unsent socket without creating the broker resource twice",
+  async () => {
+    await using fixture = resourceFixture();
+    await fixture.host.ready();
+    const marker = path.join(temp.make("broker-unsent-"), "factories");
+    const created = createDeferred();
+    const opened = resourceProtocol.spawnBrokerStartupNowMs();
+    using clock = vi.spyOn(resourceProtocol, "spawnBrokerStartupNowMs");
+    clock
+      .mockReturnValue(opened + resourceProtocol.SPAWN_BROKER_STARTUP_TIMEOUT_MS)
+      .mockReturnValueOnce(opened);
+    using connections = vi.spyOn(net, "connect");
+    const { client, lease } = await fixture.attach(
+      `
+      import { appendFileSync } from "node:fs";
+      export function createNativeWorkerResource() {
+        appendFileSync(${JSON.stringify(marker)}, "created\\n");
+        return { close() {} };
+      }
+      `,
+      false,
+      (response) => {
+        if (response.type === "resource-created") {
+          created.resolve();
+        }
+      },
+    );
+    await Promise.race([
+      created.promise,
+      fixture.failure.then((error) => {
+        throw error;
+      }),
+    ]);
+    await client.close();
+    await lease.close();
+    lease.release();
+    expect(connections).toHaveBeenCalledTimes(2);
+    const [expired, replacement] = connections.mock.results.map((result) => result.value);
+    expect(expired.closed).toBe(true);
+    expect(expired.bytesWritten).toBe(0);
+    expect(replacement.bytesWritten).toBeGreaterThan(0);
+    expect(await fs.promises.readFile(marker, "utf8")).toBe("created\n");
+    expect([fixture.ownerFailures, fixture.clientFailures]).toEqual([[], []]);
+  },
+);
 
 const untouched = { entries: ["existing-owner"], existingOwner: "synthetic existing owner" };
 
@@ -169,6 +223,53 @@ it.skipIf(process.platform === "win32").each([
     await lease.close();
     lease.release();
     expect(fixture.ownerFailures.some((error) => error.message.includes(message))).toBe(true);
+  },
+  20_000,
+);
+
+it.skipIf(process.platform === "win32")(
+  "delivers owner snapshots in order across single and multiple IPC frames",
+  async () => {
+    await using fixture = resourceFixture();
+    const created = createDeferred();
+    const delivered = createDeferred();
+    const received: unknown[] = [];
+    const { lease } = await fixture.attach(
+      `
+      export function createNativeWorkerResource(_target, _input, owner) {
+        owner.on("message", value => {
+          if (typeof value === "object") owner.postMessage(value);
+        });
+        return { close() {} };
+      }
+      `,
+      true,
+      (response) => {
+        if (response.type === "resource-created") {
+          created.resolve();
+        } else if (response.type === "resource-owner") {
+          received.push(response.value);
+          if (received.length === 3) {
+            delivered.resolve();
+          }
+        }
+      },
+    );
+    await created.promise;
+    const first = { index: 1, detail: new Map([[1n, undefined]]) };
+    const second = { index: 2, bytes: new Uint8Array(1024 * 1024 + 1).fill(42) };
+    const third = { index: 3 };
+    lease.ownerMessage(first);
+    lease.ownerMessage(second);
+    lease.ownerMessage(third);
+    first.detail.clear();
+    second.bytes[0] = 0;
+    await delivered.promise;
+    expect(received).toEqual([
+      { index: 1, detail: new Map([[1n, undefined]]) },
+      { index: 2, bytes: new Uint8Array(1024 * 1024 + 1).fill(42) },
+      { index: 3 },
+    ]);
   },
   20_000,
 );

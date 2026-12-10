@@ -3,7 +3,7 @@ import path from "node:path";
 import type { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import * as configEnv from "../../config/config-env-vars.js";
+import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
@@ -35,6 +35,7 @@ import { agentProcessTestEntrypoints } from "../process-runtime.test-support.js"
 import { sessionManagerOpenTranscriptCohort } from "./session-manager-core.js";
 import { sessionManagerReadInitialContext } from "./session-manager-current-turn.js";
 import { sessionScope, withSessionState } from "./session-manager-fixtures.test-support.js";
+import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
 
 function canonicalTarget(
   state: OpenClawTestState,
@@ -86,6 +87,7 @@ it("shares physical text strings with active history across reloads without shar
       import { closeOpenClawAgentDatabaseByPathAsync } from ${JSON.stringify(resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.agentDatabase).href)};
       import { SessionManager } from ${JSON.stringify(resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.sessionManager).href)};
       const sessionManagerReadInitialContext = Symbol.for(${JSON.stringify(Symbol.keyFor(sessionManagerReadInitialContext))});
+      const readBranch = Symbol.for(${JSON.stringify(Symbol.keyFor(sessionManagerReadTranscriptBranch))});
       setFlagsFromString("--allow-natives-syntax");
       const same = new Function("a", "b", "return %IsSameHeapObject(a, b)");
       const control = Buffer.alloc(65536, 120).toString();
@@ -96,6 +98,10 @@ it("shares physical text strings with active history across reloads without shar
       const target = ${JSON.stringify(target)};
       const ids = ${JSON.stringify(ids)};
       const manager = await SessionManager.openAsync(target, undefined, { maxBytes: 1024 * 1024, maxEvents: 20 });
+      const sealed = manager[readBranch]().find((entry) => entry.id === ids[0]).message;
+      await manager.reloadPersistedTranscriptAsync();
+      assert.equal(manager[readBranch]().find((entry) => entry.id === ids[0]).message, sealed,
+        "reload detached unchanged sealed history before any SDK exposure");
       const context = await manager[sessionManagerReadInitialContext]();
       const active = context.messages.find((message) => message.role === "toolResult");
       assert(active);
@@ -754,16 +760,7 @@ it.each(["canonical", "custom"])(
       }
       env.OpenClaw_State_Dir = state.stateDir;
       env.OpenClaw_Supervisor_Mode = "external";
-      const cloneEnv = configEnv.cloneEnvWithPlatformSemantics;
-      expect(withMockedPlatform("win32", () => cloneEnv(env)).OPENCLAW_STATE_DIR).toBe(
-        state.stateDir,
-      );
-      const clone = vi
-        .spyOn(configEnv, "cloneEnvWithPlatformSemantics")
-        .mockImplementation((input) =>
-          // Only environment lookup uses Windows semantics; SQLite and paths use the actual host.
-          withMockedPlatform("win32", () => cloneEnv(input)),
-        );
+      const windowsEnv = withMockedPlatform("win32", () => cloneEnvWithPlatformSemantics(env));
       let transferred: unknown;
       const gate = pauseRead(
         layout === "canonical" ? historyLane.pool : WorkerTaskPool.prototype,
@@ -772,13 +769,13 @@ it.each(["canonical", "custom"])(
           transferred = request;
         },
       );
-      const inputTarget = { ...target, env };
+      const inputTarget = { ...target, env: windowsEnv };
       const pending = SessionManager.openAsync(inputTarget);
       const result = expect(pending).resolves.toBeInstanceOf(SessionManager);
       try {
         await gate.wait(result, "Hydration settled before the intercepted environment transfer");
-        env.OpenClaw_State_Dir = state.path("later-state");
-        env.OpenClaw_Supervisor_Mode = "changed-after-capture";
+        windowsEnv.OpenClaw_State_Dir = state.path("later-state");
+        windowsEnv.OpenClaw_Supervisor_Mode = "changed-after-capture";
         expect(process.platform).toBe(hostPlatform);
         gate.release();
         await result;
@@ -793,7 +790,6 @@ it.each(["canonical", "custom"])(
         expect(fs.existsSync(state.path("later-state"))).toBe(false);
       } finally {
         gate.release();
-        clone.mockRestore();
         gate.restore();
         await Promise.allSettled([pending]);
       }

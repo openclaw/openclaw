@@ -26,6 +26,7 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
       return { ...createAgentViewTestProps().readData(), ...this };
     },
     agentId: "main",
+    targetAnchorId: "",
     canUpdateConfig: true,
     canReadConfig: true,
     configForm: {
@@ -36,6 +37,7 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
     configLoading: false,
     configSaving: false,
     configDirty: false,
+    rawDraftPending: false,
     catalog: null,
     readCatalog() {
       return this.catalog;
@@ -43,14 +45,11 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
     catalogRequest: null,
     onRetryCatalog: vi.fn(),
     effective: null,
-    readEffective() {
-      return this.effective;
+    get effectiveTools() {
+      return { result: this.effective, pending: false, failed: false };
     },
-    get effectivePreview() {
-      return this.effective;
-    },
-    effectiveRequest: null,
     runtimeSessionKey: "main",
+    runtimeSessionTitle: undefined,
     runtimeSessionMatchesSelectedAgent: true,
     githubIdentity,
     onOpenGitHubConnections: vi.fn(),

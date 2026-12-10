@@ -14,14 +14,13 @@ import type { UpdateResultPayload } from "./update-result-payload.js";
 import { captureUpdateRunRedactionFacts, type UpdateRunLedgerOptions } from "./update-run-codec.js";
 import type { UpdateRunWriteCommand, UpdateRunWriteInput } from "./update-run-mutation.types.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
-import { readUpdateRecoveryAdmissionFactsAsync } from "./update-run-recovery-admission.js";
 import { UpdateRecoveryRequiredError } from "./update-run-recovery-schema.js";
+import { loadPluginCohortRecoveryAsync } from "./update-run-recovery-store.js";
 import type { PluginCohortRecoveryContinuation } from "./update-run-recovery-types.js";
-import {
-  assertUpdateRecoveryAdmissionFacts,
-  assertPluginCohortRecoveryContinuation,
-} from "./update-run-recovery.js";
+import { assertPluginCohortRecoveryContinuation } from "./update-run-recovery.js";
 import { isRequiredUpdateRunStep } from "./update-run-write.js";
+
+declare const SEALED_RUNTIME_BUILD: boolean;
 
 export type UpdateRunWriteOptions = UpdateRunLedgerOptions & {
   context?: OpenClawStateWorkerContext;
@@ -77,15 +76,12 @@ export async function recordUpdateRunMutationAsync(
       redactPaths: captured.redactPaths,
     }),
   );
-  // Retain the accepted receipt before the metadata read yields; settlement owns
-  // both the reader and the write that rechecks recovery in its transaction.
+  // Retain the accepted receipt before reading the current pair; settlement owns
+  // both that read and the write that rechecks its named transaction.
   const pending = (async () => {
     if (continuation) {
       const selected = { env: captured.env, path: context.admission.databasePath };
-      cohortPair = assertUpdateRecoveryAdmissionFacts(
-        await readUpdateRecoveryAdmissionFactsAsync(selected),
-        { ...selected, pluginCohort: continuation },
-      );
+      cohortPair = await loadPluginCohortRecoveryAsync(continuation.runId, selected);
     }
     assertCurrent();
     const pluginCohort = cohortPair
@@ -106,15 +102,27 @@ export async function recordUpdateRunMutationAsync(
       }
       command.input.pluginCohort = pluginCohort;
     }
-    return runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
-      existingOnly: command.type !== "updateRuns.create",
-      assertCurrent,
-      createAdmission: createSqliteWorkerWriteAdmission(
+    const run = () =>
+      runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
+        // Existing update history must not initialize the candidate's runtime schema.
+        existingOnly:
+          command.type !== "updateRuns.create" ||
+          context.admission.identity.key.startsWith("file:"),
         assertCurrent,
-        [context.admission.databasePath],
-        pluginCohort,
-      ),
-    });
+        createAdmission: createSqliteWorkerWriteAdmission(
+          assertCurrent,
+          [context.admission.databasePath],
+          pluginCohort,
+        ),
+      });
+    // Sealed helpers never run beside a starting service and cannot load its inspection.
+    if (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD) {
+      return run();
+    }
+    // A package hop restarts the service, whose startup migration briefly holds the database.
+    const { readServiceStartupState } =
+      await import("../cli/daemon-cli/service-start-maintenance.js");
+    return readServiceStartupState(run, "repair");
   })();
   const completion = pending.catch((error: unknown) => {
     if (hasSqliteWorkerOutcomeUnknown(error) && !hasCommandProcessCleanupError(error)) {

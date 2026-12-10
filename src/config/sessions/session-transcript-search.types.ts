@@ -1,18 +1,10 @@
-type SessionTranscriptSearchHit = {
-  sessionKey: string;
-  sessionId: string;
-  messageId: string;
-  role: "assistant" | "user";
-  timestamp: number;
-  snippet: string;
-  score: number;
-};
+import type { SessionsSearchHit } from "../../../packages/gateway-protocol/src/schema/sessions-search.js";
 
 /** The host applies current visibility before the worker fills its result window. */
 export type SessionTranscriptSearchFilter = (sessionKeys: string[]) => Promise<boolean[]>;
 
 export type SessionTranscriptSearchResult = {
-  hits: SessionTranscriptSearchHit[];
+  hits: SessionsSearchHit[];
   indexing: boolean;
   truncated: boolean;
   archivedTranscriptsExcluded?: number;
@@ -29,6 +21,8 @@ export type SessionTranscriptSearchParams = {
   query: string;
   /** Interactive search completes the final word; tool queries retain exact terms. */
   match?: "prefix";
+  /** A scoped UI result can navigate to the specific display parts covered by its excerpt. */
+  includeMatchLines?: boolean;
   role?: "assistant" | "user";
   sessionId?: string;
   sessionKeys?: string[];

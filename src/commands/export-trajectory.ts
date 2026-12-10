@@ -121,7 +121,7 @@ export async function exportTrajectoryCommand(
       throwExpectedCliError(formatErrorMessage(error));
     }
   }
-  // CLI reads must not join the Gateway's writable SQLite lifecycle (#101290).
+  // CLI reads must not join the Gateway's writable SQLite lifecycle.
   const entry = loadSessionEntryReadOnly({
     agentId: targetAgentId,
     sessionKey,

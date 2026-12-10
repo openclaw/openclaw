@@ -78,6 +78,6 @@ export async function handleCommands(params: CommandDispatchParams): Promise<Com
 
   // sendPolicy "deny" is now handled downstream in dispatch-from-config.ts
   // by suppressing outbound delivery while still allowing the agent to process
-  // the inbound message (context, memory, tool calls). See #53328.
+  // the inbound message (context, memory, tool calls).
   return { shouldContinue: true };
 }

@@ -203,9 +203,9 @@ describe("chat pane header state", () => {
       const patch = vi.fn(async () => ({}));
       const session = { ...workspaceSession };
       const result = { ...sessionsResult([session]), path: "sessions.json" };
-      const groupsPut = vi.fn(() => catalogWrite.promise);
+      const groupsCreate = vi.fn(() => catalogWrite.promise);
       const sessions = createSessionCapabilityFixture({
-        groupsPut,
+        groupsCreate,
         patch,
         state: { error: null, groups: [], result },
       });
@@ -214,7 +214,7 @@ describe("chat pane header state", () => {
       const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
       await waitForInputDialog();
       await submitInputDialog("Projects");
-      await vi.waitFor(() => expect(groupsPut).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
 
       result.sessions = [];
       catalogWrite.resolve("completed");
@@ -792,7 +792,11 @@ describe("chat pane session creation lifecycle", () => {
     const client = createGatewayBrowserClientFixture({ request });
     const { pane, state } = createTestChatPane({ client });
     const sessions = pane.context.sessions;
-    vi.spyOn(sessions, "create").mockImplementation(() => created.promise);
+    const createRequested = createDeferred();
+    vi.spyOn(sessions, "create").mockImplementation(() => {
+      createRequested.resolve();
+      return created.promise;
+    });
     state.sessionKey = "agent:main:dashboard:incognito-expired";
     state.chatMessage = "Unsent private draft";
     state.chatAttachments = [
@@ -815,11 +819,10 @@ describe("chat pane session creation lifecycle", () => {
 
     const pending = pane.createSession();
     await expect(pane.createSession()).resolves.toBe(false);
-    await vi.waitFor(() =>
-      expect(sessions.create).toHaveBeenCalledExactlyOnceWith(
-        { agentId: "main", incognito: true },
-        { signal: expect.any(AbortSignal) },
-      ),
+    await createRequested.promise;
+    expect(sessions.create).toHaveBeenCalledExactlyOnceWith(
+      { agentId: "main", incognito: true },
+      { signal: expect.any(AbortSignal) },
     );
     const nextKey = "agent:main:dashboard:incognito-fresh";
     created.resolve(nextKey);
@@ -886,7 +889,6 @@ describe("chat pane history pagination intent", () => {
     const { pane, state } = fixture;
     state.handleChatScroll = vi.fn();
     pane.transcriptScrollTop = 100;
-    pane.syncHistoryObserver = vi.fn();
     const thread = document.createElement("div");
     Object.defineProperties(thread, {
       scrollHeight: { value: 1000 },
@@ -904,9 +906,6 @@ describe("chat pane history pagination intent", () => {
     pane.hasOlderMessages = vi.fn(() => true);
     pane.loadOlderMessages = vi.fn(async () => true);
     const thread = document.createElement("div");
-    const sentinel = thread.appendChild(document.createElement("div"));
-    sentinel.className = "chat-history-sentinel";
-    pane.historySentinel = sentinel;
     pane.append(thread);
     vi.spyOn(pane.transcript, "scrollElement", "get").mockReturnValue(thread);
     return { pane, thread };
@@ -921,7 +920,7 @@ describe("chat pane history pagination intent", () => {
     pane.handleTranscriptScroll(event);
 
     expect(pane.historyAutoLoadBlocked).toBe(false);
-    expect(pane.syncHistoryObserver).toHaveBeenCalledOnce();
+    expect(pane.historyReaderIntent).toBe(true);
     expect(state.handleChatScroll).toHaveBeenCalledWith(event);
   });
 
@@ -934,7 +933,7 @@ describe("chat pane history pagination intent", () => {
     thread.scrollTop = 80;
     pane.handleTranscriptScroll(event);
 
-    expect(pane.syncHistoryObserver).not.toHaveBeenCalled();
+    expect(pane.historyReaderIntent).toBe(false);
     expect(state.handleChatScroll).toHaveBeenCalledTimes(2);
   });
 

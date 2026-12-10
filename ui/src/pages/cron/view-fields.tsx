@@ -13,6 +13,7 @@ type BlockingField = {
   inputId: string;
 };
 const CRON_FIELD_LABEL_KEYS: Record<CronFieldKey, string> = {
+  recentChatSource: "cron.form.recentChatSource",
   name: "cron.form.fieldName",
   eventServer: "cron.events.server",
   eventName: "cron.events.name",
@@ -134,10 +135,10 @@ export function FieldRow(props: {
   );
 }
 type CronStringFormField = {
-  [Field in keyof CronFormState]: CronFormState[Field] extends string ? Field : never;
+  [Field in keyof CronFormState]-?: CronFormState[Field] extends string ? Field : never;
 }[keyof CronFormState];
 type CronBooleanFormField = {
-  [Field in keyof CronFormState]: CronFormState[Field] extends boolean ? Field : never;
+  [Field in keyof CronFormState]-?: CronFormState[Field] extends boolean ? Field : never;
 }[keyof CronFormState];
 type FormProps = Pick<CronProps, "form" | "fieldErrors" | "onFormChange">;
 type CronInputOptions = {

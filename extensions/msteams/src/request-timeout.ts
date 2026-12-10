@@ -18,7 +18,7 @@ const MSTEAMS_SHAREPOINT_UPLOAD_MIN_BYTES_PER_SECOND = 256 * 1024;
 const MSTEAMS_INBOUND_ENRICHMENT_TIMEOUT_MS = 10_000;
 // Inbound media is message content, not enrichment. Authenticated Bot Framework
 // attachment views (pasted images) were measured completing in 31-50s for a
-// 663 KB image (#169917), so give the transfer chain generous headroom.
+// 663 KB image, so give the transfer chain generous headroom.
 const MSTEAMS_INBOUND_MEDIA_TIMEOUT_MS = 120_000;
 
 export type MSTeamsRequestDeadline = ProviderOperationDeadline;

@@ -200,7 +200,7 @@ it.each(["response", "markers", "sibling"])(
       );
       await frameButton(page, "#selected").waitFor();
       await frameButton(page, "#sibling").waitFor();
-      const capturedPage = await getPageForTargetId(target);
+      const capturedPage = await getPageForTargetId({ ...target, cdpPolicy: {} });
       const capture = capturedPage.ariaSnapshot.bind(capturedPage);
       let captured = false;
       const captureSpy = vi
@@ -258,7 +258,7 @@ it.each(["response", "markers", "sibling"])(
           const ref = Object.entries(snapshot.refs).find(
             ([, info]) => info.name === "Original child",
           )![0];
-          await clickViaPlaywright({ ...target, ref, timeoutMs: 1_000 });
+          await clickViaPlaywright({ ...target, cdpPolicy: {}, ref, timeoutMs: 1_000 });
           expect(await frameButton(page, "#selected").textContent()).toBe("Selected clicked");
           return;
         }
@@ -333,7 +333,7 @@ it.for(["ai", "frame"] as const)(
           [10, 40, [224, 79, 95]],
         ]);
         expect(screenshot.annotations).toContainEqual(expect.objectContaining({ ref, name }));
-        await clickViaPlaywright({ ...target, ref, timeoutMs: 1_000 });
+        await clickViaPlaywright({ ...target, cdpPolicy: {}, ref, timeoutMs: 1_000 });
         const scope = mode === "frame" ? page.frameLocator("iframe") : page;
         expect(await scope.locator("output").textContent()).toBe("clicked");
       } finally {
@@ -350,13 +350,13 @@ it.each(["native full page", "resized viewport"] as const)(
       if (native) {
         await launcherPage.evaluate(() => scrollTo(0, 420));
       } else {
-        await resizeViewportViaPlaywright({ ...target, width: 1280, height: 720 });
+        await resizeViewportViaPlaywright({ ...target, cdpPolicy: {}, width: 1280, height: 720 });
       }
-      const page = native ? launcherPage : await getPageForTargetId(target);
+      const page = native ? launcherPage : await getPageForTargetId({ ...target, cdpPolicy: {} });
       const before = await page.evaluate(readGeometry);
       const buffer = native
         ? await captureScreenshot({ wsUrl, fullPage: true, headless: true })
-        : (await takeScreenshotViaPlaywright(target)).buffer;
+        : (await takeScreenshotViaPlaywright({ ...target, cdpPolicy: {} })).buffer;
       await expectImage(page, buffer, native ? [before.width, 1200] : [1280, 720], [
         [native ? 20 : 1250, 20, [16, 42, 67]],
         [native ? before.width - 20 : 1250, native ? 1180 : 700, [51, 78, 104]],
@@ -368,22 +368,23 @@ it.each(["native full page", "resized viewport"] as const)(
 
 it("keeps device DPR, screen, scroll, and touch across viewport, element, labels, and full-page captures", async () => {
   await withBrowser(async (target) => {
-    await setDeviceViaPlaywright({ ...target, name: "iPhone 13" });
-    await resizeViewportViaPlaywright({ ...target, width: 640, height: 480 });
-    await setDeviceViaPlaywright({ ...target, name: "iPhone 13" });
-    await resizeViewportViaPlaywright({ ...target, width: 390, height: 664 });
-    const page = await getPageForTargetId(target);
+    await setDeviceViaPlaywright({ ...target, cdpPolicy: {}, name: "iPhone 13" });
+    await resizeViewportViaPlaywright({ ...target, cdpPolicy: {}, width: 640, height: 480 });
+    await setDeviceViaPlaywright({ ...target, cdpPolicy: {}, name: "iPhone 13" });
+    await resizeViewportViaPlaywright({ ...target, cdpPolicy: {}, width: 390, height: 664 });
+    const page = await getPageForTargetId({ ...target, cdpPolicy: {} });
     await page.evaluate(() => scrollTo(0, 420));
     const before = await page.evaluate(readGeometry);
     expect(before).toMatchObject({ width: 390, height: 664, dpr: 3, touch: 1 });
-    const { refs } = await snapshotRoleViaPlaywright(target);
+    const { refs } = await snapshotRoleViaPlaywright({ ...target, cdpPolicy: {} });
     const ref = Object.keys(refs)[0]!;
     for (const mode of ["viewport", "element", "ref", "labels", "fullpage"] as const) {
       const result: { buffer: Buffer; annotations?: AnnotationItem[] } =
         mode === "labels"
-          ? await screenshotWithLabelsViaPlaywright({ ...target, refs })
+          ? await screenshotWithLabelsViaPlaywright({ ...target, cdpPolicy: {}, refs })
           : await takeScreenshotViaPlaywright({
               ...target,
+              cdpPolicy: {},
               element: mode === "element" ? "button" : undefined,
               ref: mode === "ref" ? ref : undefined,
               fullPage: mode === "fullpage",
@@ -405,13 +406,17 @@ it("keeps device DPR, screen, scroll, and touch across viewport, element, labels
       expect(await page.evaluate(readGeometry), mode).toEqual(before);
     }
 
-    await resizeViewportViaPlaywright({ ...target, width: 640, height: 480 });
+    await resizeViewportViaPlaywright({ ...target, cdpPolicy: {}, width: 640, height: 480 });
     await page.locator("button").evaluate((element) => {
       element.style.width = "900px";
       element.style.height = "700px";
     });
     const touch = await page.evaluate(() => navigator.maxTouchPoints);
-    const cropped = await takeScreenshotViaPlaywright({ ...target, element: "button" });
+    const cropped = await takeScreenshotViaPlaywright({
+      ...target,
+      cdpPolicy: {},
+      element: "button",
+    });
     await expectImage(page, cropped.buffer, [900, 700], [[850, 350, [224, 79, 95]]]);
     expect(await page.evaluate(() => navigator.maxTouchPoints)).toBe(touch);
   });
@@ -430,9 +435,9 @@ it.for([
     withBrowser(
       async (target) => {
         if (nativeDpr === undefined) {
-          await setDeviceViaPlaywright({ ...target, name: device });
+          await setDeviceViaPlaywright({ ...target, cdpPolicy: {}, name: device });
         }
-        const page = await getPageForTargetId(target);
+        const page = await getPageForTargetId({ ...target, cdpPolicy: {} });
         if (showScrollbars) {
           await page.addStyleTag({
             content:

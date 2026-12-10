@@ -4,24 +4,28 @@ import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import type { CronJob } from "./types.js";
 
-type CronListSnapshotRow = { job: CronJob; revision: string };
+type CronListSnapshotRow = { job: CronJob; revision: string; source: CronJob };
 
 /** Reconcile published rows against detached snapshots, including in-place runtime edits. */
 export function resolveCronListSnapshotRows(
   jobs: readonly CronJob[],
   previous?: ReadonlyMap<string, CronListSnapshotRow>,
+  sameGeneration = false,
 ): Map<string, CronListSnapshotRow> {
   return new Map(
     jobs.map((job) => {
       const cached = previous?.get(job.id);
       return [
         job.id,
-        cached && isDeepStrictEqual(cached.job, job)
+        cached?.source === job && sameGeneration
           ? cached
-          : {
-              job: freezeTrustedJsonSnapshot(structuredClone(job)),
-              revision: sha256StableValue(job).digest,
-            },
+          : cached && isDeepStrictEqual(cached.job, job)
+            ? { ...cached, source: job }
+            : {
+                job: freezeTrustedJsonSnapshot(structuredClone(job)),
+                revision: sha256StableValue(job).digest,
+                source: job,
+              },
       ];
     }),
   );

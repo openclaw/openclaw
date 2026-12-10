@@ -354,6 +354,8 @@ export type WorkerProvider = {
    * Omission, invalid values, and exceptions retain generic provider presentation.
    */
   resolveDisplayId?: (profile: WorkerProfile) => string | undefined;
+  /** Provider-attested outer memory boundary; omission retains the Gateway host safeguard. */
+  resolveExecMemoryBoundary?: (profile: WorkerProfile) => "sandbox" | undefined;
   /** Safe to request virtual desktop resizing; the RFB server still negotiates support. */
   allowsDesktopResize?: boolean;
   /** Process-stable choices available for this profile; omit the hook to hide machine selection. */
@@ -370,6 +372,12 @@ export type WorkerProvider = {
   provisionBeforeInstallation?: boolean;
   /** Provider allocates a node host through the environment-owned enrollment callback. */
   requiresNodeEnrollment?: boolean;
+  /** Node.js target facts known locally, without commands, network, or credentials. */
+  resolveNodeRuntimeTarget?: (
+    profile: WorkerProfile,
+    machineClass?: string,
+    os?: string,
+  ) => { platform: string; arch?: string } | undefined;
   /** Prepare a pristine project before enrollment so it can be included in a reusable image. */
   supportsProjectPreparation?: (
     profile: WorkerProfile,
@@ -458,7 +466,7 @@ export type WorkerProvider = {
         inspectPreparedWorkspace?: (transport: {
           runScript: (script: string, signal: AbortSignal) => Promise<string>;
           recordRecipePreparation?: (value: WorkerRecipePreparation) => Promise<void>;
-        }) => Promise<void>;
+        }) => Promise<boolean | void>;
         /** Bound to this preparation attempt; retained callbacks reject after it closes. */
         prepare: (transport: {
           runScript: (script: string, signal: AbortSignal) => Promise<string>;
@@ -582,6 +590,13 @@ export type WorkerProvider = {
     signal: AbortSignal;
     assertCurrent: () => void;
   }) => Promise<void>;
+  /** Snapshot whose immutable prepared contents match this lease; derived from provider records. */
+  resolvePreparedRepositorySnapshot?: (
+    leaseId: string,
+    baseCommit: string,
+  ) => Promise<string | undefined>;
+  /** All snapshots and allocation holds whose prepared artifacts the maintenance owner must retain. */
+  listPreparedRepositorySnapshots?: () => Promise<string[]>;
   /** Opt in to the cleanup-acceptance notification during session reclaim. */
   supportsCleanupAcceptance?: true;
   /** Idempotent; resolves only after the provider can prove teardown. */

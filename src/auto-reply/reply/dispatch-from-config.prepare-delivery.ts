@@ -27,6 +27,7 @@ import {
   resolveReplyToMode,
 } from "./reply-threading.js";
 import type { ResponsePrefixContext } from "./response-prefix-template.js";
+import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
 function resolveReplyPolicyConversationType(ctx: GatherDispatchRequestReadyState["ctx"]) {
   const sourceSessionKey = ctx.SessionKey;
@@ -48,10 +49,7 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     sessionStoreEntry,
     turnLedger,
   } = state;
-  const assertPreparationCurrent = () => {
-    state.getPreDispatchAbortSignal()?.throwIfAborted();
-    state.params.replyOptions?.operatorAuthority?.assertCurrent();
-  };
+  const assertPreparationCurrent = () => state.getPreDispatchAbortSignal()?.throwIfAborted();
   // Delivery uses the current parent fields after gather's runtime preparation.
   // A session without a parent cannot need the ACP child-delivery restriction.
   const suppressAcpChildUserDelivery = sessionStoreEntry.sessionKey
@@ -179,7 +177,12 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       normalizeReplyMediaPaths = createReplyMediaPathNormalizer({
         cfg,
         agentId: state.sessionAgentId,
-        sessionKey: state.acpDispatchSessionKey,
+        sessionKey: resolveRuntimePolicySessionKey({
+          agentId: state.sessionAgentId,
+          cfg,
+          ctx,
+          sessionKey: state.acpDispatchSessionKey,
+        }),
         workspaceDir: state.workspaceDir,
         messageProvider: deliveryChannel,
         accountId: replyContextAccountId,

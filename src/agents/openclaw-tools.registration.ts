@@ -74,6 +74,7 @@ type ProgressCardToolRegistrationParams = {
   modelProvider?: string;
   pluginToolDenylist?: string[];
   runtimeToolAllowlist?: string[];
+  fixedToolListing?: boolean;
 };
 
 export function prepareProgressCardToolForOpenClawTools(
@@ -95,7 +96,9 @@ export function shouldIncludeProgressCardToolForOpenClawTools(
     !isToolAllowedByPolicyName("progress_card", {
       deny: expandShippedCoreToolPolicyNames(params.pluginToolDenylist),
     }) ||
-    !isRuntimeToolAllowed("progress_card", params.runtimeToolAllowlist)
+    // A fixed listing builds it whatever the run allowlist names; the turn policy gates calls.
+    (!params.fixedToolListing &&
+      !isRuntimeToolAllowed("progress_card", params.runtimeToolAllowlist))
   ) {
     return false;
   }
@@ -163,24 +166,27 @@ export function resolveOptionalToolRegistrationPolicy(
 }
 
 type PrimarySessionToolRegistrationParams = {
-  questionInputMode?: ReturnType<typeof resolveConversationQuestionInputMode>;
-  listingClientCaps?: string[];
   config?: OpenClawConfig;
   agentSessionKey?: string;
   pluginToolDenylist?: string[];
 };
 
+/** ask_user is listed on every turn; a turn that cannot carry a question refuses the call. */
+export function resolveAskUserTurnRefusal(params: {
+  questionInputMode?: ReturnType<typeof resolveConversationQuestionInputMode>;
+  clientCaps?: string[];
+  listingClientCaps?: string[];
+}): string | undefined {
+  return (params.questionInputMode !== "native" && params.questionInputMode !== "buttons") ||
+    (params.clientCaps ?? params.listingClientCaps)?.includes(GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT)
+    ? "ask_user cannot ask on this turn: this channel or client has no question input. Ask the question in your reply instead."
+    : undefined;
+}
+
 export function shouldIncludePrimarySessionToolForOpenClawTools(
   toolName: "ask_user" | "secrets",
   params: PrimarySessionToolRegistrationParams,
 ): boolean {
-  if (
-    toolName === "ask_user" &&
-    ((params.questionInputMode !== "native" && params.questionInputMode !== "buttons") ||
-      params.listingClientCaps?.includes(GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT))
-  ) {
-    return false;
-  }
   const sessionKey = params.agentSessionKey?.trim();
   if (!sessionKey) {
     return false;

@@ -97,7 +97,8 @@ function activeSession() {
     key: sessionKey,
     sessionId: "session-placement-move",
     kind: "direct" as const,
-    label: "Move proof",
+    label: "", // Exercise the display-name fallback without using the routing key.
+    displayName: "Move proof",
     updatedAt: 2,
     hasActiveRun: true,
     placement: {
@@ -171,7 +172,7 @@ suite.define(() => {
       expect(await page.locator('[data-value="device:offline"]').isDisabled()).toBe(true);
       expect(await page.locator('[data-value="device:nonhost"]').isDisabled()).toBe(true);
       await page.getByText("No session slots are available", { exact: false }).waitFor();
-      await page.getByText("Device unavailable", { exact: false }).waitFor();
+      await page.getByText("This device isn’t connected.", { exact: false }).waitFor();
       await page.getByText("Session hosting is disabled", { exact: false }).waitFor();
       expect(await gateway.getRequests("node.list")).toHaveLength(0);
       await page.locator('[data-value="device:writer-runner"]').click();
@@ -230,6 +231,7 @@ suite.define(() => {
 
       await gateway.deferNext("sessions.move");
       await continueAction.click();
+      await page.getByRole("dialog", { name: "Continue “Move proof” on the Gateway?" }).waitFor();
       await page.getByText("Unsynced device files", { exact: false }).waitFor();
       await page.getByRole("button", { name: "Continue on Gateway", exact: true }).click();
 

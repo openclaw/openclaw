@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { vi, describe, expect, it } from "vitest";
+import { buildKnownAgentRunFailureReplyPayload } from "../auto-reply/reply/agent-runner-failure-reply.js";
 import {
   connectUserModelAccount,
   updateUserModelAuthProfile,
@@ -19,6 +20,151 @@ import * as sessionSuspension from "./session-suspension.js";
 import { createModelFallbackConfig } from "./test-helpers/model-fallback-config-fixture.js";
 
 describe("personal account fallback cooldown summaries", () => {
+  it.each([
+    { next: "subscription reset", mixed: false },
+    { next: "local timeout", mixed: true },
+  ])(
+    "attributes only a provider reset when the only model is skipped ($next)",
+    async ({ mixed }) => {
+      await withOpenClawTestState({ layout: "home", prefix: "skipped-quota-" }, async (state) => {
+        const model = "gpt-5.5";
+        const now = Date.now();
+        const resetAt = now + 5 * 86_400_000;
+        const credential = {
+          type: "oauth",
+          provider: "openai",
+          access: "fixture",
+          refresh: "fixture",
+          expires: resetAt,
+        };
+        const quota = {
+          blockedReason: "subscription_limit",
+          blockedSource: "wham",
+          blockedScope: "model",
+          blockedModel: model,
+          blockedUntil: resetAt,
+          lastProbeAt: now,
+        };
+        const usageStats = mixed
+          ? {
+              "openai:a": quota,
+              "openai:b": quota,
+              "openai:c": { cooldownReason: "timeout", cooldownUntil: now + 300_000 },
+            }
+          : { "openai:a": quota };
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: Object.fromEntries(Object.keys(usageStats).map((id) => [id, credential])),
+          usageStats,
+        });
+        const agentDir = state.agentDir();
+        markProbeAttempt(now, resolveProbeThrottleKey("openai", agentDir));
+        const run = vi.fn(async () => "unexpected inference");
+        await expect(
+          runWithModelFallback({
+            cfg: { plugins: { enabled: false } },
+            provider: "openai",
+            model,
+            fallbacksOverride: [],
+            agentDir,
+            manifestPlugins: [],
+            run,
+          }),
+        ).rejects.toMatchObject({
+          reason: "rate_limit",
+          rateLimitResetAt: mixed ? undefined : resetAt,
+        });
+        expect(run).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it.each([
+    ["fresh", false, 10],
+    ["skipped", false, 10],
+    ["fresh", true, 10],
+    ["skipped", true, 10],
+    ["skipped", true, 90],
+  ] as const)(
+    "reports only route-eligible accounts on a %s failure (bound to B: %s, A resets in %i minutes)",
+    async (stage, bound, minutesA) => {
+      await withOpenClawTestState(
+        { layout: "home", prefix: "skipped-accounts-" },
+        async (state) => {
+          const model = "claude-sonnet-4-6";
+          const now = Date.now();
+          const key = { type: "api_key", provider: "anthropic", key: "synthetic-key" };
+          const limited = (at: number) => ({
+            cooldownUntil: at,
+            cooldownReason: "rate_limit",
+            cooldownModel: model,
+            rateLimitReset: { at, model },
+          });
+          const first = now + minutesA * 60_000;
+          const last = now + 3_600_000;
+          const profiles = { "anthropic:a": key, "anthropic:b": key };
+          const usageStats = { "anthropic:a": limited(first), "anthropic:b": limited(last) };
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles,
+            usageStats: stage === "skipped" ? usageStats : {},
+          });
+          const agentDir = state.agentDir();
+          markProbeAttempt(now, resolveProbeThrottleKey("anthropic", agentDir));
+          const err = await runWithModelFallback({
+            cfg: {
+              plugins: { enabled: false },
+              ...(bound && {
+                models: {
+                  providers: {
+                    anthropic: {
+                      baseUrl: "https://api.anthropic.com",
+                      apiKey: "anthropic:b",
+                      models: [],
+                    },
+                  },
+                },
+              }),
+            },
+            provider: "anthropic",
+            model,
+            fallbacksOverride: [],
+            agentDir,
+            manifestPlugins: [],
+            run: async () => {
+              expect(stage).toBe("fresh");
+              await state.writeAuthProfiles({ version: 1, profiles, usageStats });
+              throw new FailoverError("429 rate limit", {
+                reason: "rate_limit",
+                provider: "anthropic",
+                model,
+                profileId: "anthropic:b",
+                rateLimitResetAt: last,
+              });
+            },
+          }).catch((error: unknown) => error);
+          // The enforced model-wide reset stays the last matching expiry.
+          expect(err).toMatchObject({ reason: "rate_limit", rateLimitResetAt: last });
+          const text = buildKnownAgentRunFailureReplyPayload({
+            err,
+            sessionCtx: { ChatType: "group" },
+            resolvedVerboseLevel: undefined,
+          })?.text;
+          if (bound) {
+            expect(text).toMatch(/retry in (?:60 minutes|1 hour)/);
+            expect(text).not.toContain("account 1");
+            return;
+          }
+          expect(text).toMatch(
+            /^⚠️ Retry with account 1 in 10 minutes .*Account 2 resets in (?:60 minutes|1 hour)/,
+          );
+          expect(text).toContain("choose another model or set up fallbacks in Settings");
+          expect(text).not.toContain("anthropic:a");
+        },
+      );
+    },
+  );
+
   it("refreshes selected cooldown with authored order", async () => {
     await withOpenClawTestState(
       { layout: "home", prefix: "fallback-personal-expiry-" },

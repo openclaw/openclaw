@@ -1,5 +1,6 @@
 import {
   createDefaultWorkboardSessionsBoardSpec,
+  normalizeWorkboardSessionsBoardSpec,
   patchWorkboardSessionsBoardSpec,
   type WorkboardSessionPlacement,
   type WorkboardSessionsBoard,
@@ -15,6 +16,10 @@ import type {
   PersistedWorkboardBoard,
   WorkboardSessionPlacementWrite,
 } from "./persistence-types.js";
+import {
+  SESSION_REFERENCE_FIELDS,
+  type SessionReferenceEdits,
+} from "./sessions-board-references.js";
 import type { WorkboardSqlConnection } from "./sqlite-store-schema.js";
 
 type SessionsBoardDatabase = {
@@ -59,10 +64,44 @@ export class WorkboardSqliteSessionsBoardStore {
     return { ...board, kind: "sessions", sessions: board.sessions };
   }
 
-  update(boardId: string, patch: unknown): WorkboardSessionsBoard {
+  update(
+    boardId: string,
+    patch: unknown,
+    referenceEdits?: SessionReferenceEdits,
+  ): WorkboardSessionsBoard {
     return runSqliteImmediateTransactionSync(this.db, () => {
       const current = this.get(boardId);
-      const sessions = patchWorkboardSessionsBoardSpec(current.sessions, patch);
+      let sessions = patchWorkboardSessionsBoardSpec(current.sessions, patch);
+      if (referenceEdits) {
+        const added = new Set(referenceEdits.added);
+        const scope = { ...sessions.scope };
+        let preserved = false;
+        // Merge against the live stored spec, including references added by another writer.
+        for (const field of SESSION_REFERENCE_FIELDS) {
+          const before = new Set(current.sessions.scope?.[field]);
+          const desired = new Set(scope[field]);
+          // A concurrent removal must not turn an unchanged reference into an unverified add.
+          for (const key of desired) {
+            if (!before.has(key) && !added.has(key)) {
+              throw new Error("Could not verify the saved session references. Refresh and retry.");
+            }
+          }
+          const removable = new Set(referenceEdits.removable[field]);
+          const desiredSize = desired.size;
+          for (const key of before) {
+            if (!removable.has(key)) {
+              desired.add(key);
+            }
+          }
+          if (desired.size !== desiredSize) {
+            preserved = true;
+            scope[field] = [...desired];
+          }
+        }
+        if (preserved) {
+          sessions = normalizeWorkboardSessionsBoardSpec({ ...sessions, scope });
+        }
+      }
       const updatedAt = Math.max(Date.now(), current.updatedAt + 1);
       executeSqliteQuerySync(
         this.db,

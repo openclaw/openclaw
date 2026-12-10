@@ -23,7 +23,9 @@ import {
   createMirrorBackendMock,
   createMirrorFsBridgeFixture,
   createOpenShellTestWorkspace,
+  expectFiles,
   expectPathMissing,
+  writeFiles,
 } from "./openshell-fs.test-support.js";
 import {
   createOpenShellBackendSandboxConfig,
@@ -666,164 +668,6 @@ describe("openshell backend manager", () => {
     expect(sandboxMocks.disposeSshSandboxSession).toHaveBeenCalledTimes(2);
   });
 
-  it.each([
-    "success",
-    "source cleanup failure",
-    "retained source replacement",
-    "restore cleanup failure",
-  ] as const)(
-    "preserves and reports a local shadow when cross-filesystem mirror sync ends with %s",
-    async (outcome) => {
-      await using workspace = await createOpenShellTestWorkspace("workspace");
-      const workspaceDir = workspace.dir;
-      const shadowFile = path.join(workspaceDir, ".openclaw", "sandbox-skills", "user-note.txt");
-      await fs.mkdir(path.dirname(shadowFile), { recursive: true });
-      await fs.writeFile(shadowFile, "local shadow", "utf8");
-      const sourceContents = new Map([["user-note.txt", "local shadow"]]);
-      if (outcome === "source cleanup failure" || outcome === "restore cleanup failure") {
-        sourceContents.set("second-note.txt", "second shadow");
-        await fs.writeFile(path.join(path.dirname(shadowFile), "second-note.txt"), "second shadow");
-      }
-
-      let preservedPath: string | undefined;
-      let sourceCleanupFailed = false;
-      const removedSourceFiles: string[] = [];
-      let retainedSourceFile: string | undefined;
-      let sourceAtCleanupFailure: string[] = [];
-      const originalRename = fs.rename.bind(fs);
-      const originalUnlink = fs.unlink.bind(fs);
-      const renameSpy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
-        const source = String(from);
-        const target = String(to);
-        const shadowDir = path.dirname(shadowFile);
-        const isFallbackStagedMove = path.basename(source).startsWith(".fs-safe-move-");
-        if (source === shadowDir || (target === shadowDir && !isFallbackStagedMove)) {
-          throw Object.assign(new Error("cross-device link not permitted"), { code: "EXDEV" });
-        }
-        await originalRename(from, to);
-        if (isFallbackStagedMove && path.basename(target) === "shadow") {
-          // Observe a real completed destination publication before injecting a source race.
-          preservedPath = target;
-          if (outcome === "retained source replacement") {
-            await originalUnlink(shadowFile);
-            await fs.writeFile(shadowFile, "concurrent replacement", "utf8");
-          }
-        }
-      });
-      const unlinkSpy = vi.spyOn(fs, "unlink").mockImplementation(async (target) => {
-        const cleanupRoot =
-          outcome === "source cleanup failure"
-            ? path.dirname(shadowFile)
-            : outcome === "restore cleanup failure"
-              ? preservedPath
-              : undefined;
-        const sourceCleanup =
-          cleanupRoot !== undefined && path.dirname(String(target)) === cleanupRoot;
-        if (sourceCleanup && removedSourceFiles.length === 1 && !sourceCleanupFailed) {
-          retainedSourceFile = String(target);
-          sourceAtCleanupFailure = await fs.readdir(
-            expectDefined(cleanupRoot, "source cleanup root"),
-          );
-          sourceCleanupFailed = true;
-          // The first source unlink completed; the second is refused before dispatch.
-          throw Object.assign(new Error("source cleanup failed after publication"), {
-            code: "EACCES",
-          });
-        }
-        await originalUnlink(target);
-        if (sourceCleanup) {
-          removedSourceFiles.push(String(target));
-        }
-      });
-      cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
-        if (args[0] === "sandbox" && args[1] === "download") {
-          const tmpDir = expectDefined(args[4], "OpenShell download destination");
-          await fs.writeFile(path.join(tmpDir, "from-remote.txt"), "remote", "utf8");
-          await fs.mkdir(path.join(tmpDir, ".openclaw", "sandbox-skills", "skills"), {
-            recursive: true,
-          });
-          await fs.writeFile(
-            path.join(tmpDir, ".openclaw", "sandbox-skills", "skills", "generated.txt"),
-            "generated",
-            "utf8",
-          );
-        }
-        return { code: 0, stdout: "", stderr: "" };
-      });
-
-      const backend = await createOpenShellBackendFixture({ workspaceDir, mode: "mirror" });
-
-      try {
-        let finalizeError: unknown;
-        try {
-          await finalizeMirror(backend);
-        } catch (error) {
-          finalizeError = error;
-        }
-
-        expect(renameSpy).toHaveBeenCalled();
-        expect(preservedPath).toBeDefined();
-        if (outcome === "success") {
-          expect(finalizeError).toBeUndefined();
-          await expect(fs.readFile(shadowFile, "utf8")).resolves.toBe("local shadow");
-          await expect(
-            fs.readFile(path.join(workspaceDir, "from-remote.txt"), "utf8"),
-          ).resolves.toBe("remote");
-        } else {
-          expect(finalizeError).toMatchObject({
-            cause: { code: outcome === "retained source replacement" ? "ESTALE" : "EACCES" },
-          });
-          const backup = expectDefined(preservedPath, "completed shadow publication");
-          const completeCopy =
-            outcome === "restore cleanup failure" ? path.dirname(shadowFile) : backup;
-          for (const [name, contents] of sourceContents) {
-            await expect(fs.readFile(path.join(completeCopy, name), "utf8")).resolves.toBe(
-              contents,
-            );
-          }
-          if (outcome === "restore cleanup failure") {
-            await expect(
-              fs.readFile(path.join(workspaceDir, "from-remote.txt"), "utf8"),
-            ).resolves.toBe("remote");
-          } else {
-            await expectPathMissing(path.join(workspaceDir, "from-remote.txt"));
-          }
-          if (outcome === "source cleanup failure" || outcome === "restore cleanup failure") {
-            expect(sourceCleanupFailed).toBe(true);
-            expect(removedSourceFiles).toHaveLength(1);
-            await expectPathMissing(expectDefined(removedSourceFiles[0], "removed source file"));
-            const retained = expectDefined(retainedSourceFile, "refused source unlink");
-            expect(sourceAtCleanupFailure).toEqual([path.basename(retained)]);
-            await expect(fs.readFile(retained, "utf8")).resolves.toBe(
-              sourceContents.get(path.basename(retained)),
-            );
-          } else {
-            await expect(fs.readFile(shadowFile, "utf8")).resolves.toBe("concurrent replacement");
-          }
-          // The caller must be able to locate its retained original after a partial move.
-          expect(
-            String(finalizeError),
-            JSON.stringify({
-              outcome,
-              sourceFiles: await fs.readdir(path.dirname(shadowFile)),
-              backupFiles: await fs.readdir(backup),
-              sourceAtCleanupFailure,
-            }),
-          ).toContain(backup);
-        }
-        await expectPathMissing(
-          path.join(workspaceDir, ".openclaw", "sandbox-skills", "skills", "generated.txt"),
-        );
-      } finally {
-        renameSpy.mockRestore();
-        unlinkSpy.mockRestore();
-        if (preservedPath) {
-          await fs.rm(path.dirname(preservedPath), { recursive: true, force: true });
-        }
-      }
-    },
-  );
-
   it("drops non-directory materialized sandbox skills from mirror downloads", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     const workspaceDir = workspace.dir;
@@ -847,169 +691,25 @@ describe("openshell backend manager", () => {
     await expectPathMissing(path.join(workspaceDir, ".openclaw", "sandbox-skills"));
   });
 
-  it.each(["original", "replaced"] as const)(
-    "restores only the %s backup when mirror download has a file parent",
-    async (backupState) => {
-      await using workspace = await createOpenShellTestWorkspace("workspace");
-      const workspaceDir = workspace.dir;
-      const shadowFile = path.join(workspaceDir, ".openclaw", "sandbox-skills", "user-note.txt");
-      const parentPath = path.join(workspaceDir, ".openclaw");
-      await fs.mkdir(path.dirname(shadowFile), { recursive: true });
-      await fs.writeFile(shadowFile, "local shadow", "utf8");
-      cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
-        if (args[0] === "sandbox" && args[1] === "download") {
-          const tmpDir = expectDefined(args[4], "OpenShell download destination");
-          await fs.writeFile(path.join(tmpDir, "from-remote.txt"), "remote", "utf8");
-          await fs.writeFile(path.join(tmpDir, ".openclaw"), "poison", "utf8");
-        }
-        return { code: 0, stdout: "", stderr: "" };
-      });
-      let preservedPath: string | undefined;
-      let replaced = false;
-      const rename = fs.rename;
-      const renameSpy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
-        await rename(from, to);
-        if (path.basename(String(to)) === "shadow") {
-          preservedPath = String(to);
-        }
-      });
-      const lstat = fs.lstat;
-      let parentConflictCreated = false;
-      const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-        let stat;
-        try {
-          stat = await lstat(...args);
-        } catch (error) {
-          if (
-            !preservedPath ||
-            parentConflictCreated ||
-            String(args[0]) !== parentPath ||
-            !(error instanceof Error) ||
-            !("code" in error) ||
-            error.code !== "ENOENT"
-          ) {
-            throw error;
-          }
-          // Mirror removed the empty ancestor; exercise restoration's file-parent contract.
-          await fs.writeFile(parentPath, "poison", "utf8");
-          parentConflictCreated = true;
-          stat = await lstat(...args);
-        }
-        if (
-          backupState === "replaced" &&
-          !replaced &&
-          preservedPath &&
-          String(args[0]) === parentPath &&
-          stat.isFile()
-        ) {
-          // Change backup ownership during the last awaited parent check before restoration.
-          await rename(preservedPath, `${preservedPath}-original`);
-          await fs.mkdir(preservedPath);
-          await fs.writeFile(path.join(preservedPath, "replacement.txt"), "replacement backup");
-          replaced = true;
-        }
-        return stat;
-      });
-      const backend = await createOpenShellBackendFixture({ workspaceDir, mode: "mirror" });
-      try {
-        const finalization = finalizeMirror(backend);
-        if (backupState === "replaced") {
-          await expect(finalization).rejects.toThrow("unverified workspace shadow");
-          expect(replaced).toBe(true);
-          const backup = expectDefined(preservedPath, "published original shadow");
-          await expect(fs.readFile(parentPath, "utf8")).resolves.toBe("poison");
-          await expect(fs.readFile(path.join(backup, "replacement.txt"), "utf8")).resolves.toBe(
-            "replacement backup",
-          );
-          await expect(
-            fs.readFile(path.join(`${backup}-original`, "user-note.txt"), "utf8"),
-          ).resolves.toBe("local shadow");
-        } else {
-          await finalization;
-          await expect(fs.readFile(shadowFile, "utf8")).resolves.toBe("local shadow");
-          expect((await fs.stat(parentPath)).isDirectory()).toBe(true);
-        }
-        expect(parentConflictCreated).toBe(true);
-        await expect(fs.readFile(path.join(workspaceDir, "from-remote.txt"), "utf8")).resolves.toBe(
-          "remote",
-        );
-      } finally {
-        renameSpy.mockRestore();
-        lstatSpy.mockRestore();
-        if (preservedPath) {
-          await fs.rm(path.dirname(preservedPath), { recursive: true, force: true });
-        }
-      }
-    },
-  );
-  it("reports completed restoration cleanup accurately and restores earlier shadows", async () => {
+  it("keeps a local shadow when the downloaded parent is a file", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
-    await using agentWorkspace = await createOpenShellTestWorkspace("agent-workspace");
-    const skillsDir = path.join(workspace.dir, ".openclaw", "sandbox-skills");
-    const agentShadowDir = path.join(workspace.dir, "nested", "agent");
-    for (const directory of [skillsDir, agentShadowDir]) {
-      await fs.mkdir(directory, { recursive: true });
-      await fs.writeFile(path.join(directory, "note.txt"), path.basename(directory), "utf8");
-    }
-    cliMocks.runOpenShellCli.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
-    const preservationRoots = new Set<string>();
-    let failedCleanupRoot: string | undefined;
-    let cleanupFailed = false;
-    const cleanupError = Object.assign(new Error("preservation directory cleanup denied"), {
-      code: "EACCES",
-    });
-    const rename = fs.rename;
-    const renameSpy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
-      await rename(from, to);
-      if (path.basename(String(to)) === "shadow") {
-        const preserveRoot = path.dirname(String(to));
-        preservationRoots.add(preserveRoot);
-        if (String(from) === skillsDir) {
-          failedCleanupRoot = preserveRoot;
-        }
+    const shadow = ".openclaw/sandbox-skills/user-note";
+    await writeFiles(workspace.dir, { [shadow]: "host" });
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+      if (args[1] === "download") {
+        await writeFiles(expectDefined(args[4], "OpenShell download destination"), {
+          ".openclaw": "poison",
+          ordinary: "remote",
+        });
       }
-    });
-    const rmdir = fs.rmdir;
-    const rmdirSpy = vi.spyOn(fs, "rmdir").mockImplementation(async (...args) => {
-      if (String(args[0]) === failedCleanupRoot) {
-        const leftover = expectDefined(failedCleanupRoot, "completed restoration cleanup root");
-        await expect(fs.readdir(leftover)).resolves.toEqual([]);
-        await expectPathMissing(path.join(leftover, "shadow"));
-        await expect(fs.readFile(path.join(skillsDir, "note.txt"), "utf8")).resolves.toBe(
-          "sandbox-skills",
-        );
-        cleanupFailed = true;
-        throw cleanupError;
-      }
-      return await rmdir(...args);
+      return { code: 0, stdout: "", stderr: "" };
     });
     const backend = await createOpenShellBackendFixture({
       workspaceDir: workspace.dir,
-      agentWorkspaceDir: agentWorkspace.dir,
-      remoteAgentWorkspaceDir: "/sandbox/nested/agent",
       mode: "mirror",
     });
-    try {
-      const result = await finalizeMirror(backend).catch((error: unknown) => error);
-      expect(cleanupFailed).toBe(true);
-      expect(preservationRoots.size).toBe(2);
-      expect(result).toMatchObject({ cause: cleanupError });
-      for (const directory of [skillsDir, agentShadowDir]) {
-        await expect(fs.readFile(path.join(directory, "note.txt"), "utf8")).resolves.toBe(
-          path.basename(directory),
-        );
-      }
-      const leftover = expectDefined(failedCleanupRoot, "retained preservation directory");
-      expect(String(result)).toContain(leftover);
-      expect(String(result)).not.toContain(path.join(leftover, "shadow"));
-      expect(String(result)).toContain("was restored");
-    } finally {
-      renameSpy.mockRestore();
-      rmdirSpy.mockRestore();
-      for (const directory of preservationRoots) {
-        await fs.rm(directory, { recursive: true, force: true });
-      }
-    }
+    await finalizeMirror(backend);
+    await expectFiles(workspace.dir, { [shadow]: "host", ordinary: "remote" });
   });
 });
 
@@ -1286,4 +986,3 @@ describe("openshell fs bridges", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

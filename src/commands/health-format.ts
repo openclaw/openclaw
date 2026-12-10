@@ -1,3 +1,4 @@
+import { bucketRelativeTimeMs } from "@openclaw/normalization-core";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -31,6 +32,22 @@ export function formatContextEngineHealthLine(summary: HealthSummary): string | 
   }
   const engines = quarantined.map((entry) => entry.engineId).join(", ");
   return `Context engine: warning (${quarantined.length} quarantined; downgraded to legacy: ${engines})`;
+}
+
+export function formatTlsRenewalHealthLine(
+  summary: Pick<HealthSummary, "tlsRenewalValidFrom">,
+): string | null {
+  if (!summary.tlsRenewalValidFrom) {
+    return null;
+  }
+  const validFrom = new Date(summary.tlsRenewalValidFrom);
+  if (!Number.isFinite(validFrom.getTime())) {
+    return null;
+  }
+  const time = validFrom.toLocaleTimeString(undefined, { timeStyle: "short" });
+  const { value, unit } = bucketRelativeTimeMs(Math.max(0, validFrom.getTime() - Date.now()));
+  const remaining = new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(value, unit);
+  return `Gateway: A renewed certificate takes effect at ${time} (${remaining}).`;
 }
 
 export function formatConfigReloadHealthLine(summary: HealthSummary): string | null {
@@ -328,6 +345,10 @@ export const formatHealthChannelLines = (
       `Plugins: warning - ${pluginWarnings.length - 20} additional plugin warnings; run openclaw doctor`,
     );
   }
+  const renewal = formatTlsRenewalHealthLine(summary);
+  if (renewal) {
+    lines.push(renewal);
+  }
   return lines;
 };
 
@@ -335,7 +356,18 @@ export function formatDeliveryQueueHealthLine(
   summary: HealthSummary,
   now = Date.now(),
 ): string | null {
-  const failed = summary.deliveryQueues?.failed ?? [];
+  const failed = (summary.deliveryQueues?.failed ?? []).flatMap((queue) => {
+    const unresolved = queue.count - (queue.retainedCount ?? 0);
+    return unresolved > 0
+      ? [
+          {
+            queueName: queue.queueName,
+            count: unresolved,
+            oldestFailedAt: queue.retainedCount ? queue.oldestUnresolvedAt : queue.oldestFailedAt,
+          },
+        ]
+      : [];
+  });
   const ingressFailed = summary.deliveryQueues?.ingressFailed ?? [];
   const ingressPressure = summary.deliveryQueues?.ingressPressure ?? [];
   const warnings: string[] = [];
@@ -368,4 +400,13 @@ export function formatDeliveryQueueHealthLine(
     );
   }
   return warnings.length > 0 ? `Delivery queue: warning (${warnings.join("; ")})` : null;
+}
+
+export function formatDeliveryQueueHistoryLine(summary: HealthSummary): string | null {
+  const counts = (summary.deliveryQueues?.failed ?? [])
+    .filter((queue) => queue.retainedCount)
+    .map((queue) => `${queue.queueName}: ${queue.retainedCount}`);
+  return counts.length
+    ? `Delivery history: past failures (not queued for retry) — ${counts.join(", ")}`
+    : null;
 }

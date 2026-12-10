@@ -57,6 +57,7 @@ import {
   type SetupCredentialActivationReceipt,
 } from "./setup-inference-credential-access.js";
 import { stageProviderAuthCandidate } from "./setup-inference-credentials.js";
+import { withSetupProviderAuthMethod } from "./setup-provider-method.js";
 
 const installRuntime = vi.hoisted(() =>
   vi.fn<typeof OnboardingPluginInstall.ensureOnboardingPluginInstalled>(),
@@ -78,6 +79,65 @@ afterEach(async () => {
 });
 
 describe("setup inference credential provider lifetime", () => {
+  it("uses the bundled provider without persisting its default enablement", async () => {
+    await withOpenClawTestState({ label: "setup-provider-default" }, async (state) => {
+      const id = "setup-default-provider";
+      const dir = `bundled-fixture/${id}`;
+      await state.writeJson(dir + "/package.json", {
+        name: id,
+        version: "1.0.0",
+        openclaw: { extensions: ["./index.cjs"] },
+      });
+      await state.writeJson(dir + "/openclaw.plugin.json", {
+        id,
+        enabledByDefault: true,
+        providers: [id],
+        configSchema: { type: "object", properties: {} },
+      });
+      await state.writeText(
+        dir + "/index.cjs",
+        `module.exports = { register(api) {
+        api.registerProvider({ id: "setup-default-provider", label: "Setup fixture", auth: [{
+          id: "key", label: "API key", kind: "api_key", run: async () => ({ profiles: [] }),
+        }] });
+      } };`,
+      );
+      vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", state.statePath("bundled-fixture"));
+      try {
+        const run = (cfg: OpenClawConfig) =>
+          withSetupProviderAuthMethod(
+            {
+              cfg,
+              workspace: state.workspaceDir,
+              choice: {
+                pluginId: id,
+                providerId: id,
+                methodId: "key",
+                choiceId: "fixture-key",
+                choiceLabel: "Setup fixture",
+              },
+            },
+            ({ config, provider, method }) => ({
+              config,
+              providerId: provider.id,
+              methodId: method.id,
+            }),
+          );
+        const cfg = { plugins: { slots: { memory: "none" } } };
+        expect(await run(cfg)).toEqual({ config: cfg, providerId: id, methodId: "key" });
+        const disabled = { plugins: { ...cfg.plugins, entries: { [id]: { enabled: false } } } };
+        expect(await run(disabled)).toEqual({
+          config: { plugins: { ...cfg.plugins, entries: { [id]: { enabled: true } } } },
+          providerId: id,
+          methodId: "key",
+        });
+      } finally {
+        clearPluginMetadataLifecycleCaches();
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
   it.each([
     { flow: "managed wizard", profileCase: "matching-last" },
     { flow: "managed wizard", profileCase: "missing-match" },

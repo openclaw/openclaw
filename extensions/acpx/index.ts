@@ -59,6 +59,7 @@ const plugin = {
           await loadServiceModule();
         const activeService = createAcpxRuntimeServiceLocal({
           pluginConfig,
+          runtimeSource: api.runtimeSource,
           getAllowedAgents: () => api.runtime.config.current().acp?.allowedAgents,
           openKeyedStore: (options) => api.runtime.state.openKeyedStoreV2(options),
           probeAtStartup,

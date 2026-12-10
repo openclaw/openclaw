@@ -13,16 +13,21 @@ const PNG_BASE64 = "iVBORw0KGgo=";
 
 async function importSanitizer() {
   vi.resetModules();
-  vi.doMock("../media/media-services.js", () => ({
+  // mock-isolation: emulate an unavailable native backend without initializing it.
+  vi.doMock("../media/image-ops.js", () => ({
     IMAGE_REDUCE_QUALITY_STEPS: [85, 75],
     MAX_IMAGE_INPUT_PIXELS: 25_000_000,
     buildImageResizeSideGrid: () => [1200],
     getImageMetadata: getImageMetadataMock,
     isImageProcessorUnavailableError: (error: unknown) => error === backendUnavailableError,
-    readImageMetadataFromHeader: readImageMetadataFromHeaderMock,
     resizeToJpeg: async () => {
       throw backendUnavailableError;
     },
+  }));
+  // mock-isolation: Preserve fixture dimensions independently of the unavailable encoder.
+  vi.doMock("../media/image-header-metadata.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../media/image-header-metadata.js")>()),
+    readImageMetadataFromHeader: readImageMetadataFromHeaderMock,
   }));
   return await import("./tool-images.js");
 }
@@ -33,9 +38,19 @@ describe("tool image sanitizer without native image backend", () => {
     readImageMetadataFromHeaderMock.mockReset();
   });
 
+  it("passes text and header-verified images through without the backend", async () => {
+    const { sanitizeContentBlocksImages } = await importSanitizer();
+    const text = { type: "text" as const, text: "visible" };
+    expect(await sanitizeContentBlocksImages([text], "test")).toEqual([text]);
+    expect(await sanitizeContentBlocksImages([], "test")).toEqual([]);
+
+    readImageMetadataFromHeaderMock.mockReturnValueOnce({ width: 32, height: 24 });
+    const image = { type: "image" as const, data: PNG_BASE64, mimeType: "image/png" };
+    expect(await sanitizeContentBlocksImages([text, image], "test")).toEqual([text, image]);
+  });
+
   it("keeps small header-verified images without probing the backend", async () => {
     readImageMetadataFromHeaderMock.mockReturnValueOnce({ width: 32, height: 24 });
-    getImageMetadataMock.mockRejectedValueOnce(backendUnavailableError);
     const { sanitizeContentBlocksImages } = await importSanitizer();
 
     const out = await sanitizeContentBlocksImages(

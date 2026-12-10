@@ -22,7 +22,7 @@ import { loadStaticManifestCatalogRowsForList } from "./list.manifest-catalog.js
 const tempRoots = createSyncSuiteTempRootTracker("manifest-catalog");
 const url = (host: string) => `https://${host}.example.invalid/v1`;
 const refs = (...providers: string[]) => providers.map((provider) => `${provider}/tiny-model`);
-const expectedRow = (provider: string, alias = false) => ({
+const expectedRow = (provider: string, alias: boolean) => ({
   ref: refs(provider)[0],
   api: alias ? "openai-responses" : "openai-completions",
   baseUrl: url(alias ? "alias" : "canonical"),

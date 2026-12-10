@@ -30,6 +30,7 @@ describe("createMinimaxThinkingDisabledWrapper", () => {
   it.each([
     ["minimax", "anthropic-messages", "MiniMax-M2.7", { type: "disabled" }],
     ["minimax-portal", "anthropic-messages", "MiniMax-M2.7", { type: "disabled" }],
+    ["minimax", "anthropic-messages", "sample-chat", undefined],
     ["anthropic", "anthropic-messages", "claude-sonnet-4-6", undefined],
     ["minimax", "openai-completions", "MiniMax-M2.7", undefined],
     ["minimax", "anthropic-messages", "MiniMax-M3", undefined],

@@ -9,16 +9,14 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import * as gitExec from "../../infra/git-exec.js";
+import * as diagnostics from "../../infra/diagnostic-events.js";
 import * as gitWorker from "../../infra/git-worker.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
-import * as admissions from "../../infra/sqlite-worker-operation-admission.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
-import { observeMainThreadReads } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   type WorktreeAllocationGuard,
   withWorktreeAllocationLease,
@@ -26,8 +24,8 @@ import {
 } from "./allocation.js";
 import * as checkout from "./checkout-materialize.js";
 import { evictManagedWorktree } from "./eviction.js";
-import { requireGit } from "./git.js";
-import { readWorktreeSlotCount } from "./pending-slots.js";
+import { requireGit, runGitBuffered, runGitBytes } from "./git.js";
+import { readPendingWorktrees, readWorktreeSlotCount } from "./pending-slots.js";
 import * as registryReads from "./registry-read.js";
 import { updateRegistryWorktree } from "./registry.js";
 import { getRegistryWorktree } from "./registry.test-support.js";
@@ -213,6 +211,18 @@ describe("managed worktree cap eviction", () => {
     expect(leases(victim.id)).toEqual([]);
   });
 
+  it("fails a create at the cap after one bounded pass of failing victims", async () => {
+    config.worktreeMaxCount = 9;
+    const victims = await fixtures(Array.from({ length: 9 }, (_, index) => `failing-${index}`));
+    const snapshot = vi
+      .spyOn(snapshotHost, "captureManagedWorktreeSnapshot")
+      .mockRejectedValue(new Error("object hydration failed"));
+    await expect(create("refused")).rejects.toThrow(/cap 9 reached/);
+    // Each refused victim costs a snapshot attempt; a create must not walk the whole fleet.
+    expect(snapshot.mock.calls.length).toBeLessThan(victims.length);
+    expect((await liveIds()).toSorted()).toEqual(victims.map(({ id }) => id).toSorted());
+  });
+
   it("refuses a victim whose activity generation changed after selection", async () => {
     const victim = await createFixture("reused");
     await updateRegistryWorktree(env, victim.id, { lastActiveAt: victim.lastActiveAt + 1 });
@@ -383,7 +393,18 @@ describe("managed worktree cap eviction", () => {
     await fs.writeFile(path.join(first.path, "settings.local"), "unique synthetic source bytes\n");
     await fs.writeFile(path.join(first.path, "README.md"), "unsaved source edit\n");
     const original = registry(first.id);
+    const emitPhase = vi.fn();
+    vi.spyOn(diagnostics, "createQueuedDiagnosticPhaseEmitter").mockReturnValue(emitPhase);
     await expect(create("copy", first.path)).rejects.toThrow(/cap 1.*live owners/);
+    expect(emitPhase).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "worktree.preparation",
+        details: expect.objectContaining({
+          errorPhase: "capacityReclamation",
+          capacityReclamation: expect.any(Number),
+        }),
+      }),
+    );
     expect(registry(first.id)).toEqual(original);
     expect(await read(first.path)).toBe("unsaved source edit\n");
     expect(await read(first.path, "settings.local")).toBe("unique synthetic source bytes\n");
@@ -393,45 +414,125 @@ describe("managed worktree cap eviction", () => {
     expect(registry(first.id)).toEqual(original);
   });
 
-  it("ranks shared heads once per repository when creating at the fleet cap", async () => {
-    // Six records make even one Git command per worktree exceed the five-command bound.
+  it("evicts the oldest idle checkout while real Git ranking holds the maintenance worker", async ({
+    signal,
+  }) => {
     config.worktreeMaxCount = 6;
     const records = await fixtures(Array.from({ length: 6 }, (_, index) => `rank-0${index}`));
-    await git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     await requireGit(records.at(-1)!.path, ["checkout", "--detach", "HEAD"]);
-    const checkoutPaths = new Set(records.map((record) => record.path));
-    const text = vi.spyOn(gitExec, "executeGitCommand");
-    const bytes = vi.spyOn(gitExec, "executeGitCommandBytes");
-    const buffered = vi.spyOn(gitExec, "executeGitCommandBuffered");
-    const created = await create("at-cap");
-    const survivors = [...records.slice(1), created];
-    const cleanup = [...text.mock.calls, ...bytes.mock.calls, ...buffered.mock.calls].filter(
-      (call) => call[2]?.operation === "worktree.cleanup",
+    const head = await git("rev-parse", "HEAD");
+    const entered = createDeferred();
+    const release = createDeferred();
+    const { id: victimId, branch } = records[0]!;
+    // Hold the real maintenance worker at its native Git reply, not at the host
+    // wrapper: routing the scan, snapshot, or purge to it would now block create.
+    const ranking = gitWorker.runGitWorkerOperation(
+      {
+        type: "worktree.eviction-classify",
+        input: { records: [{ id: victimId, repoRoot, branch, head, defaultHead: head }] },
+      },
+      {
+        signal,
+        git: {
+          text: async (...args) => {
+            const result = await runGitBytes(...args);
+            entered.resolve();
+            await release.promise;
+            return result;
+          },
+          buffered: runGitBuffered,
+        },
+      },
     );
-    const headProbes = cleanup.filter(
-      ([cwd, args]) =>
-        checkoutPaths.has(cwd) && args[0] === "rev-parse" && args.includes("HEAD^{commit}"),
-    ).length;
-    const defaultLookups = cleanup.filter(([, args]) =>
-      args.includes("refs/remotes/origin/HEAD^{commit}"),
-    ).length;
-    const ancestryChecks = cleanup.filter(
-      ([, args]) => args[0] === "merge-base" && args.includes("--is-ancestor"),
-    ).length;
+    const rankingResult = Promise.allSettled([ranking]);
+    let creation: Promise<ManagedWorktreeRecord> | undefined;
+    let created: ManagedWorktreeRecord;
+    try {
+      await withinTest(entered.promise, signal);
+      creation = service.create({ repoRoot, name: "at-cap", baseRef: "HEAD", signal });
+      created = await withinTest(creation, signal);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([rankingResult, creation]);
+    }
+    expect(await ranking).toEqual([{ id: victimId, reason: "merged" }]);
+    const survivors = [...records.slice(1), created];
     const current = await service.listRegistryRecords();
     const active = current.filter((record) => record.removedAt === undefined).map(({ id }) => id);
     const removed = current.filter(({ removedAt }) => removedAt !== undefined).map(({ id }) => id);
     expect(active.toSorted()).toEqual(survivors.map(({ id }) => id).toSorted());
-    expect(removed).toEqual([records[0]!.id]);
+    expect(removed).toEqual([victimId]);
     await absent(records[0]!.path);
     for (const record of survivors) {
       expect(await read(record.path)).toBe("base\n");
     }
-    // One repository inventory/default, one shared-head classification, and fresh purge checks.
-    expect(cleanup.length).toBeLessThanOrEqual(5);
-    expect(headProbes).toBe(0);
-    expect(defaultLookups).toBeLessThanOrEqual(1);
-    expect(ancestryChecks).toBeLessThanOrEqual(1);
+  });
+
+  it("provisions an unrelated reserved checkout while a native admission purge is held", async ({
+    signal,
+  }) => {
+    const [first, second] = await fixtures(["first-victim", "second-victim"]);
+    config.worktreeMaxCount = 2;
+    const otherRepo = await initializeRepository(path.join(root, "other"));
+    const provision = createDeferred();
+    const releaseProvision = createDeferred();
+    const purge = createDeferred();
+    const releasePurge = createDeferred();
+    const execute = gitWorker.runGitWorkerOperation;
+    vi.spyOn(gitWorker, "runGitWorkerOperation").mockImplementation(async (command, options) => {
+      if (
+        command.type === "worktree.provisioning-inspection" &&
+        command.input.sourceRoot === otherRepo
+      ) {
+        provision.resolve();
+        await releaseProvision.promise;
+      }
+      if (command.type === "worktree.eviction-purge" && command.input.record.id === second!.id) {
+        return execute(command, {
+          ...options,
+          git: {
+            buffered: runGitBuffered,
+            text: async (...args) => {
+              if (args[1][0] === "worktree" && args[1][1] === "remove") {
+                purge.resolve();
+                await releasePurge.promise;
+              }
+              return runGitBytes(...args);
+            },
+          },
+        });
+      }
+      return execute(command, options);
+    });
+    const reserved = service.create({
+      repoRoot: otherRepo,
+      name: "reserved",
+      baseRef: "HEAD",
+      signal,
+    });
+    let atCap: Promise<ManagedWorktreeRecord> | undefined;
+    try {
+      await withinTest(provision.promise, signal);
+      expect((await readPendingWorktrees(env)).map(({ record }) => record.name)).toEqual([
+        "reserved",
+      ]);
+      expect(registry(first!.id)?.removedAt).toEqual(expect.any(Number));
+      atCap = service.create({ repoRoot, name: "at-cap", baseRef: "HEAD", signal });
+      await withinTest(purge.promise, signal);
+      releaseProvision.resolve();
+      const created = await withinTest(reserved, signal);
+      expect(await read(created.path)).toBe("base\n");
+      expect(registry(created.id)?.removedAt).toBeUndefined();
+      expect(await read(second!.path)).toBe("base\n");
+      expect(await readWorktreeSlotCount(env)).toBe(2);
+      releasePurge.resolve();
+      expect(await read((await atCap).path)).toBe("base\n");
+      await absent(second!.path);
+    } finally {
+      releaseProvision.resolve();
+      releasePurge.resolve();
+      await Promise.allSettled([reserved, atCap]);
+    }
   });
 
   it("uses the current runtime cap when no configuration getter is injected", async () => {
@@ -487,12 +588,14 @@ describe("managed worktree cap eviction", () => {
     const first = service.create({ repoRoot, name: "first", baseRef: "HEAD", signal });
     const creations = [first];
     let planning = false;
-    const readCleanupState = registryReads.readWorktreeCleanupState;
-    vi.spyOn(registryReads, "readWorktreeCleanupState").mockImplementation(async (...args) => {
-      const state = await readCleanupState(...args);
-      planning = true;
-      return state;
-    });
+    const readLeaseScopes = registryReads.readLiveWorktreeRunLeaseScopes;
+    vi.spyOn(registryReads, "readLiveWorktreeRunLeaseScopes").mockImplementation(
+      async (...args) => {
+        const scopes = await readLeaseScopes(...args);
+        planning = true;
+        return scopes;
+      },
+    );
     const readRegistry = registryReads.readRegistryWorktrees;
     let publishedDuringPlanning = false;
     vi.spyOn(registryReads, "readRegistryWorktrees").mockImplementation(async (...args) => {
@@ -533,42 +636,7 @@ describe("managed worktree cap eviction", () => {
     const dirty = await createFixture("dirty");
     await fs.writeFile(path.join(dirty.path, "README.md"), "unsaved tracked edit\n");
     await fs.writeFile(path.join(dirty.path, "untracked.txt"), "unsaved new file\n");
-    const readStatements: Array<{ sql: string; bindings: readonly unknown[] }> = [];
-    const reads = observeMainThreadReads((sql, bindings) => readStatements.push({ sql, bindings }));
-    const worktreeReads: string[] = [];
-    const leaseScope = worktreeRunLeaseScope(dirty.id);
-    const namesWorktree = (value: unknown) =>
-      typeof value === "string" && value.includes(leaseScope);
-    let grants = 0;
-    const createAdmission = admissions.createSqliteWorkerOperationAdmission;
-    const admission = vi
-      .spyOn(admissions, "createSqliteWorkerOperationAdmission")
-      .mockImplementation((handler, ...options) =>
-        createAdmission(
-          (request, grant) => {
-            grants += 1;
-            reads.clear();
-            readStatements.length = 0;
-            try {
-              return handler(request, grant);
-            } finally {
-              for (const { sql, bindings } of readStatements) {
-                const queriesLease = /\bstate_leases\b/u.test(sql) && bindings.some(namesWorktree);
-                if (/\bworktrees\b/u.test(sql) || queriesLease) {
-                  worktreeReads.push(sql);
-                }
-              }
-            }
-          },
-          ...options,
-        ),
-      );
-    const replacement = await create("replacement").finally(() => {
-      admission.mockRestore();
-      reads.restore();
-    });
-    expect(grants).toBeGreaterThan(0);
-    expect(worktreeReads).toEqual([]);
+    const replacement = await create("replacement");
     const archived = registry(dirty.id)!;
     expect(archived.removedAt).toEqual(expect.any(Number));
     expect(archived.snapshotRef).toMatch(/^refs\/openclaw\/snapshots\//);

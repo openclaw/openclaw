@@ -50,7 +50,8 @@ it.each([false, true])(
             plugins: {
               enabled: true,
               allow: [id],
-              entries: { [id]: { enabled: true, config: {} } },
+              // Leave activation undecided so the setup probe can affect it.
+              entries: { [id]: { config: {} } },
               load: { paths: [rootDir] },
             },
           },

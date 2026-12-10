@@ -97,7 +97,7 @@ it("does not dispatch hooks from a disabled plugin", async () => {
 });
 
 it("blocks a tool call through the run's before_tool_call hook when no process registry was activated", async () => {
-  // Headless agent exec must enforce hooks without a global registry (#158824).
+  // Headless agent exec must enforce hooks without a global registry.
   resetGlobalHookRunner();
   const plugin = writePlugin({
     id: "headless-tool-guard",

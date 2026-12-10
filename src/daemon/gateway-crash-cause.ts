@@ -12,7 +12,10 @@ export async function readGatewayCrashCause(
   env = process.env,
 ): Promise<GatewayCrashEvidence | undefined> {
   const supervisor = crash.supervisor;
-  if (supervisor?.kind === "systemd" && supervisor.name) {
+  const unitName = supervisor?.kind === "systemd" ? supervisor.name : undefined;
+  const externalInvocation =
+    supervisor?.kind === "external" ? crash.systemdInvocationId : undefined;
+  if (unitName || externalInvocation) {
     const deadline = performance.now() + INSPECTION_TIMEOUT_MS;
     const readRows = async (since: number, until: number, matches: string[]) => {
       const timeout = Math.floor(deadline - performance.now());
@@ -28,7 +31,7 @@ export async function readGatewayCrashCause(
           "--reverse",
           `--since=@${since / 1_000}`,
           `--until=@${until / 1_000}`,
-          "--output-fields=__REALTIME_TIMESTAMP,MESSAGE_ID,MESSAGE,EXIT_CODE,EXIT_STATUS,_COMM,_PID,INVOCATION_ID,USER_INVOCATION_ID,_SYSTEMD_INVOCATION_ID",
+          "--output-fields=__REALTIME_TIMESTAMP,MESSAGE_ID,MESSAGE,EXIT_CODE,EXIT_STATUS,_COMM,_PID,UNIT,USER_UNIT,INVOCATION_ID,USER_INVOCATION_ID,_SYSTEMD_INVOCATION_ID",
           ...matches,
         ],
         { env, timeout },
@@ -52,22 +55,24 @@ export async function readGatewayCrashCause(
     // Manager exit records are indexed; never grep a process's entire lifetime.
     const exits = await readRows(crash.startedAtMs, crash.detectedAtMs, [
       `MESSAGE_ID=${PROCESS_EXIT_MESSAGE_ID}`,
-      `UNIT=${supervisor.name}`,
+      externalInvocation ? `INVOCATION_ID=${externalInvocation}` : `UNIT=${unitName}`,
       "+",
       `MESSAGE_ID=${PROCESS_EXIT_MESSAGE_ID}`,
-      `USER_UNIT=${supervisor.name}`,
+      externalInvocation ? `USER_INVOCATION_ID=${externalInvocation}` : `USER_UNIT=${unitName}`,
     ]);
     const evidence: GatewayCrashEvidence = {};
     let exitedAtMs: number | undefined;
     for (const { row, atMs } of exits) {
       const status = row.EXIT_STATUS;
+      const unit = externalInvocation ? (row.USER_UNIT ?? row.UNIT) : unitName;
       // systemd uses this message ID for control-command exits too. The bounded
       // row filter identifies the main process; only structured fields supply its cause.
       if (
         row["_COMM"] !== "systemd" ||
         row.MESSAGE_ID !== PROCESS_EXIT_MESSAGE_ID ||
         typeof row.MESSAGE !== "string" ||
-        !row.MESSAGE.startsWith(`${supervisor.name}: Main process exited,`) ||
+        typeof unit !== "string" ||
+        !row.MESSAGE.startsWith(`${unit}: Main process exited,`) ||
         typeof status !== "string" ||
         !/^\d+$/.test(status)
       ) {
@@ -93,10 +98,14 @@ export async function readGatewayCrashCause(
     const stalls = await readRows(since, until, [
       `--grep=^\\[gateway/event-loop\\] main-thread stall recovery: pid=${crash.pid} elapsedMs=\\d+ thresholdMs=\\d+ signal=SIGKILL$`,
       `_PID=${crash.pid}`,
-      `_SYSTEMD_UNIT=${supervisor.name}`,
-      "+",
-      `_PID=${crash.pid}`,
-      `_SYSTEMD_USER_UNIT=${supervisor.name}`,
+      ...(externalInvocation
+        ? [`_SYSTEMD_INVOCATION_ID=${externalInvocation}`]
+        : [
+            `_SYSTEMD_UNIT=${unitName}`,
+            "+",
+            `_PID=${crash.pid}`,
+            `_SYSTEMD_USER_UNIT=${unitName}`,
+          ]),
     ]);
     if (stalls.length) {
       evidence.reason = "main-thread stall self-recovery";

@@ -34,7 +34,7 @@ export function createAgentDatabaseHandleCloser(cache: {
   failures: ReadonlyMap<string, unknown>;
   idleTimers: WeakMap<OpenClawAgentDatabase["db"], Disposable>;
 }) {
-  return function closeCachedOpenClawAgentDatabase(database: OpenClawAgentDatabase): void {
+  return function closeCachedOpenClawAgentDatabase(database: OpenClawAgentDatabase) {
     const timing = database.closeTiming ?? { startedAt: performance.now() };
     delete database.closeTiming;
     // Retiring handles checkpoint once without waiting for peer readers.
@@ -88,24 +88,33 @@ export function createAgentDatabaseHandleCloser(cache: {
       }
     } catch (error) {
       if (lease) {
-        invalidateOpenClawAgentDatabaseValidation(database.path);
+        invalidateOpenClawAgentDatabaseValidation(database.path, "a failed close");
         revokeSqliteDatabaseAdmissionsForPath(database.path);
       }
       throw error;
     }
+    let incomplete = false;
     if (lease) {
-      releaseOpenClawAgentDatabaseLease(
+      const receipt = releaseOpenClawAgentDatabaseLease(
         lease.leaseId,
         { env: lease.env, initializationAgentPaths: [database.path] },
         clean ??
           (retainRuntimeProof ? (postgres ? "postgres-closed" : "uncheckpointed") : undefined),
         timing,
       );
+      // Native last-close can empty even a blocked WAL. Only a healthy writer whose
+      // lease actually settled with frames still pinned needs a later checkpoint.
+      incomplete =
+        receipt === "checkpoint-incomplete" &&
+        timing.checkpoint.pathCurrent &&
+        timing.checkpoint.state === "blocked" &&
+        (timing.checkpoint.walBytes ?? 0) > 0;
       cache.leases.delete(database.path);
     }
     releaseAgentDeletionDatabaseCleanup(database);
     releaseAgentCreationClaimHandle(database);
     cache.idleTimers.get(database.db)?.[Symbol.dispose]();
     cache.idleTimers.delete(database.db);
+    return incomplete ? "checkpoint-incomplete" : "closed";
   };
 }

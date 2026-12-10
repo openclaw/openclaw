@@ -2,7 +2,7 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
-  CODE_MODE_MCP_CATALOG_MISS_MESSAGE,
+  formatMcpCatalogMissMessage,
   isEmbeddedRunTerminalToolFailure,
 } from "../agents/embedded-agent-runner/terminal-tool-failure.js";
 import { isExecLikeToolName } from "../agents/tool-error-summary.js";
@@ -233,7 +233,7 @@ export function createCronRunDiagnosticsFromAgentResult(
   const terminalToolFailure = meta.terminalToolFailure;
   if (isEmbeddedRunTerminalToolFailure(terminalToolFailure)) {
     diagnostics.push(
-      createCronRunDiagnosticsFromError("tool", CODE_MODE_MCP_CATALOG_MISS_MESSAGE, {
+      createCronRunDiagnosticsFromError("tool", formatMcpCatalogMissMessage(terminalToolFailure), {
         ...opts,
         severity: opts?.finalStatus === "ok" ? "warn" : "error",
         toolName: terminalToolFailure.toolName,

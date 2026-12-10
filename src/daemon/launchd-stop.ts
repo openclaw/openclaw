@@ -29,6 +29,7 @@ import {
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
+import { recordLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
 import { scheduleDetachedLaunchdMaintenancePark } from "./launchd-restart-handoff.js";
 import {
@@ -317,6 +318,11 @@ export async function stopLaunchAgent({
     }
     if (persistDisable) {
       await assertStopCurrent();
+      // Commit the operator's intent even if the updater has already unloaded the job.
+      // A persistence failure must surface before we change the native service.
+      if (!updateOwned) {
+        await recordLaunchAgentOperatorDisable(serviceEnv);
+      }
       await assertServingCurrent();
       const disabled = await execLaunchctl(["disable", serviceTarget]);
       if (disabled.code === 0) {

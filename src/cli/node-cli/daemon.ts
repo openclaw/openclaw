@@ -381,13 +381,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               CF_ACCESS_CLIENT_ID: "file",
               CF_ACCESS_CLIENT_SECRET: "file", // pragma: allowlist secret
             },
-            description: "OpenClaw Node Host",
             ...(restoreServiceCli
               ? { workingDirectory: existingManagedCommand?.workingDirectory }
               : {}),
           }),
       }),
-    // Failed installation must not carry a misleading linger warning (#107033).
+    // Failed installation must not carry a misleading linger warning.
     onVerified: () => warnIfSystemdUserLingerDisabled(warn),
   });
 }

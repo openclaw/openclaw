@@ -5,7 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import * as admissionTurns from "../infra/sqlite-database-admission-turn.js";
 import { SQLITE_WORKER_PREPARE_COMMAND } from "../infra/sqlite-worker-contract.js";
+import { holdCreatedFileCallback } from "../infra/sqlite-worker-fixture.test-support.js";
 import * as databaseIdentity from "../infra/sqlite-worker-identity.js";
 import { runWithSqliteWorkerStateContext as runInContext } from "../infra/sqlite-worker-state-context.js";
 import * as workerStore from "../infra/sqlite-worker-store.js";
@@ -25,7 +28,10 @@ import {
   publishOpenClawStateDatabaseWorkerAdmission as publishAdmission,
 } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
-import { withOpenClawStateDatabaseReadOnly as readOnly } from "./openclaw-state-db-readonly.js";
+import {
+  executeExistingOpenClawStateRead,
+  withOpenClawStateDatabaseReadOnly as readOnly,
+} from "./openclaw-state-db-readonly.js";
 import { withExistingOpenClawStateSchema as withSchema } from "./openclaw-state-db-schema-policy.js";
 import { openOpenClawStateDatabase as openDatabase } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -295,6 +301,42 @@ it.each(["read", "refused-read", "closed-writer"] as const)(
     );
   },
 );
+
+it("reads the deletion journal when its writer publishes the first file during dispatch", async ({
+  signal,
+}) => {
+  await fixture(async ({ databasePath, context }) => {
+    const captured = context();
+    using creation = holdCreatedFileCallback(databasePath);
+    const opening = workerOwner().open(captured);
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(creation.entered, opening, "expected exclusive creation"),
+        signal,
+      );
+      const acquire = admissionTurns.acquireSqliteDatabaseAdmissionTurn;
+      vi.spyOn(admissionTurns, "acquireSqliteDatabaseAdmissionTurn").mockImplementationOnce(
+        async (...args) => {
+          creation.release();
+          await opening;
+          return (await acquire(...args)) ?? (() => {});
+        },
+      );
+      const read = executeExistingOpenClawStateRead(
+        { path: databasePath },
+        { type: "agentDeletionJournal.status", agentId: "main" },
+        { context: captured, current: true, signal },
+      );
+      await expect(withinTest(read, signal)).resolves.toMatchObject({
+        sourceAdmitted: true,
+        status: "absent",
+      });
+    } finally {
+      creation.release();
+      await opening;
+    }
+  });
+});
 
 it("binds an in-flight first creation when a native alias publishes first", async () => {
   await fixture(async ({ databasePath, open }) => {

@@ -29,10 +29,11 @@ import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./con
 import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
 import { streamSimpleBedrock } from "./stream.runtime.js";
 import {
+  isAmazonErgoModel,
   isLatestAdaptiveBedrockModelRef,
   isOpus47OrNewerBedrockModelRef,
   resolveBedrockNativeThinkingLevelMap,
-  resolveBedrockClaudeThinkingProfile,
+  resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
 
@@ -320,6 +321,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       }
       const reasoning =
         model.reasoning ||
+        isAmazonErgoModel({ id: modelId, params: model.params }) ||
         resolveClaudeFable5ModelIdentity({ id: modelId, params: model.params }) !== undefined ||
         resolveClaudeMythos5ModelIdentity({ id: modelId, params: model.params }) !== undefined ||
         resolveClaudeOpus5ModelIdentity({ id: modelId, params: model.params }) !== undefined;
@@ -486,7 +488,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       }
       return undefined;
     },
-    resolveThinkingProfile: ({ modelId, params }) =>
-      resolveBedrockClaudeThinkingProfile(modelId, params),
+    resolveThinkingProfile: ({ modelId, params }) => resolveBedrockThinkingProfile(modelId, params),
   });
 }

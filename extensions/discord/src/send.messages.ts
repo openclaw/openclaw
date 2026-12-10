@@ -297,7 +297,7 @@ export async function createThreadDiscord(
   }
   // When creating a standalone thread (no messageId) in a non-forum channel,
   // default to public thread (type 11). Discord defaults to private (type 12)
-  // which is unexpected for most users. (#14147)
+  // which is unexpected for most users.
   if (!payload.messageId && !isForumLike && body.type === undefined) {
     body.type = ChannelType.PublicThread;
   }

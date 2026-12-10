@@ -314,6 +314,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   effectiveMaxChars: number;
   toolResultMaxChars?: number;
   includePluginSteering?: boolean;
+  includeCommentaryLineRanges?: boolean;
   max: number;
   maxBytes: number;
   offset?: number;
@@ -425,6 +426,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       {
         subagentCoordination: params.readers.subagentCoordination,
         includeCommentaryFallbacks: true,
+        includeCommentaryLineRanges: params.includeCommentaryLineRanges,
         includePluginSteering: params.includePluginSteering,
         maxChars: params.effectiveMaxChars,
         toolResultMaxChars: params.toolResultMaxChars,

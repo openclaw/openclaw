@@ -136,7 +136,7 @@ export function collectConfiguredAgentHarnessRuntimes(
 ): string[] {
   // Roster facts are memoized for the whole batch: per-reference policy
   // resolution otherwise re-projects the roster O(agents × models) times,
-  // which blocks the event loop on large fleets (#135743). The batch is a
+  // which blocks the event loop on large fleets. The batch is a
   // pure read of config.
   return withAgentRosterFactsBatch(config, () => {
     const runtimes = new Set<string>();

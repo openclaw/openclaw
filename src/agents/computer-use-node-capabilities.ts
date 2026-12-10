@@ -17,8 +17,8 @@ import {
   type ComputerToolTransport,
   SCREEN_SNAPSHOT_COMMAND,
 } from "./tools/computer-tool-shared.js";
+import { hasInProcessGatewayToolCaller } from "./tools/gateway-caller-availability.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
-import { shouldUseInProcessGatewayTool } from "./tools/gateway.js";
 import { listNodes, type NodeListNode } from "./tools/nodes-utils.js";
 
 export type PreparedPairedComputerUse = {
@@ -77,7 +77,7 @@ export async function loadPairedComputerUseAvailabilityForSurface(params: {
     return undefined;
   }
   const { signal } = params;
-  const inProcess = shouldUseInProcessGatewayTool({});
+  const inProcess = hasInProcessGatewayToolCaller();
   const context = inProcess
     ? getGatewayToolCallerIdentity()?.gatewayContextResolver?.()
     : undefined;

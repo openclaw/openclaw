@@ -19,11 +19,16 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseWriteTiming } from "../../state/openclaw-agent-write-admission-state.js";
 import {
+  runOpenClawAgentPathWriteAdmission,
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
 } from "../../state/openclaw-agent-write-admission.js";
+import { isStateRuntimeSchemaReadyAtPath } from "../../state/openclaw-state-db-admission.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { pickConfigEnvValues } from "../config-env-values.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { resolveStateDir } from "../paths.js";
+import { stateDirectoryEnvironmentKeys } from "../state-dir.js";
 import { formatSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import { resolveSessionArtifactDirectory } from "./paths.js";
 import type {
@@ -74,6 +79,12 @@ export {
 const SQLITE_SESSION_SLOW_WRITE_MS = 1_000;
 const SQLITE_SESSION_WRITE_ERROR_MAX_CHARS = 2_048;
 const sessionWriteDiagnostics = channel("openclaw.session.write");
+const writeEnvironmentKeys = [
+  ...stateDirectoryEnvironmentKeys,
+  "OPENCLAW_SUPERVISOR_MODE",
+  "OPENCLAW_CONFIG_PATH",
+  "OPENCLAW_CONFIG_READONLY",
+];
 
 /** Checks the freshly read identity and lifecycle before a synchronous transcript mutation. */
 export function transcriptWriteScopeIsCurrent(
@@ -217,7 +228,13 @@ export async function runExclusiveSqliteSessionWrite<T>(
       { operation, ownerKind: isMainThread ? "main" : "worker", actorId: threadId },
       () =>
         writer === "worker"
-          ? runOpenClawAgentWorkerWrite(databaseOptions, admitted, timing, signal)
+          ? runOpenClawAgentWorkerWrite(
+              databaseOptions,
+              admitted,
+              timing,
+              signal,
+              operation === "session.history.free-pages" ? "background" : undefined,
+            )
           : runOpenClawAgentWriteAdmission(
               databaseOptions,
               admitted,
@@ -325,29 +342,54 @@ export function resolveSqliteWriteAdmissionScope(
   };
 }
 
+export function captureSqliteSessionWriteEnvironment(source = process.env): NodeJS.ProcessEnv {
+  const env = pickConfigEnvValues(source, writeEnvironmentKeys);
+  env.OPENCLAW_STATE_DIR = resolveStateDir(env);
+  if (isStateRuntimeSchemaReadyAtPath(resolveOpenClawStateSqlitePath(env))) {
+    return env;
+  }
+  // Shared-state initialization can substitute arbitrary variables in authored store paths.
+  const initializationEnv = cloneEnvWithPlatformSemantics(source);
+  initializationEnv.OPENCLAW_STATE_DIR = env.OPENCLAW_STATE_DIR;
+  return initializationEnv;
+}
+
 /** Canonical writers must enter their existing FIFO before the first asynchronous yield. */
 export function withPreparedSqliteScope<T>(
   scope: SqliteScopeInput & { sessionKey: string },
-  run: (resolved: ResolvedSqliteScope) => T | Promise<T>,
+  run: (resolved: ResolvedSqliteScope, sharedWriteReserved: boolean) => T | Promise<T>,
   signal?: AbortSignal,
+  reserveSharedWrite?: true,
 ): T | Promise<T> {
   signal?.throwIfAborted();
-  const env = cloneEnvWithPlatformSemantics(scope.env ?? process.env);
-  env.OPENCLAW_STATE_DIR = resolveStateDir(env);
-  const captured = { ...scope, env };
+  const captured = { ...scope, env: captureSqliteSessionWriteEnvironment(scope.env) };
   if (!isMainThread) {
-    return run(resolveSqliteScope(captured));
+    return run(resolveSqliteScope(captured), false);
   }
   const { effectiveStorePath, explicitIncognito } = resolveSqliteDatabaseScopeIdentity(captured);
-  const target = effectiveStorePath
+  const target: ResolvedSqliteStoreTarget | undefined = effectiveStorePath
     ? (explicitIncognito ?? resolveUnsuffixedSqliteTargetFromSessionStorePath(effectiveStorePath))
     : undefined;
   if (!effectiveStorePath || target?.agentId) {
-    return run(resolveSqliteScope(captured, undefined, target));
+    return run(resolveSqliteScope(captured, undefined, target), false);
+  }
+  if (reserveSharedWrite && target?.shared) {
+    return runOpenClawAgentPathWriteAdmission(
+      target.path,
+      async (_identity, assertCurrent) => {
+        const prepared = await prepareSqliteScopeTarget(captured, signal);
+        const resolved = resolveSqliteScope(captured, undefined, prepared);
+        assertCurrent();
+        return run(resolved, true);
+      },
+      true,
+      undefined,
+      signal,
+    );
   }
   // Shared and custom locators need worker-owned discovery; the resolved writer owns admission.
   return prepareSqliteScopeTarget(captured, signal).then((prepared) =>
-    run(resolveSqliteScope(captured, undefined, prepared)),
+    run(resolveSqliteScope(captured, undefined, prepared), false),
   );
 }
 

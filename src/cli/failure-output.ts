@@ -1,5 +1,6 @@
 // Shared root CLI failure formatting with debug stack gating and recovery hints.
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
+import { FailoverError } from "../agents/failover/error.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
@@ -20,6 +21,7 @@ import {
 import { formatCliCommand } from "./command-format.js";
 import type { CronCliJobMatch } from "./cron-cli/cron-cli-error.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
+import { getCliFailureContext, installProcessFailureListener } from "./failure-context.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 import { exitAfterSignalExitBarriers } from "./signal-exit-barrier.js";
 
@@ -39,7 +41,18 @@ export class ReportedCliCommandError extends ExpectedCliError {
   }
 }
 
-export function handleCliUncaughtException(error: unknown, argv?: string[]): void {
+export function installCliUncaughtExceptionHandler(argv?: string[]): void {
+  const context = getCliFailureContext();
+  if (context && argv) {
+    context.argv = argv;
+  }
+  installProcessFailureListener("uncaughtException", handleCliUncaughtException);
+}
+
+export function handleCliUncaughtException(
+  error: unknown,
+  argv = getCliFailureContext()?.argv ?? process.argv,
+): void {
   if (isUncaughtExceptionHandled(error)) {
     return;
   }
@@ -50,13 +63,13 @@ export function handleCliUncaughtException(error: unknown, argv?: string[]): voi
     );
     return;
   }
-  if (isJsonOutputModeActive(argv ?? process.argv)) {
+  if (isJsonOutputModeActive(argv)) {
     defaultRuntime.writeJson(formatCliJsonFailure(error));
   }
   for (const line of formatCliFailureLines({
     title: "OpenClaw hit an unexpected runtime error.",
     error,
-    argv: argv ?? process.argv,
+    argv,
   })) {
     console.error(line);
   }
@@ -222,7 +235,7 @@ export function formatCliJsonFailure(
   };
 }
 
-function shouldShowDebugDetails(
+export function shouldShowDebugDetails(
   argv: string[] | undefined = process.argv,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
@@ -243,6 +256,14 @@ export function formatCliOperatorError(
   options: CliFailureDebugOptions = {},
 ): string {
   const includeCause = shouldShowDebugDetails(options.argv, options.env);
+  if (
+    !includeCause &&
+    error instanceof FailoverError &&
+    error.providerAuthoredUserMessage &&
+    error.userMessage
+  ) {
+    return formatErrorMessage(error.userMessage);
+  }
   const value =
     !includeCause && error instanceof Error ? error.message || error.name || "Error" : error;
   return formatErrorMessage(value);
@@ -322,6 +343,8 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
         isPluginUpdateCommand ||
         (options.error instanceof Error && options.error.name === "GatewayClientRequestError") ||
         isNodeRunCommand ||
+        ((commandPath[0] === "gateway" || commandPath[0] === "daemon") &&
+          commandPath[1] === "start") ||
         commandPath[0] === "connect" ||
         isForegroundGatewayRunArgv(argv);
     return [

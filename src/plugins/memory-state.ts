@@ -5,6 +5,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
 import { wrapCurrentPluginInstance } from "./plugin-instance-scope.js";
 import type {
+  MemoryBackendRegistration,
   MemoryCorpusSupplement,
   MemoryCorpusSupplementRegistration,
   MemoryFlushFilePlanDraft,
@@ -367,8 +368,16 @@ export async function prepareMemoryPromptSection(
 export async function runWithPreparedMemoryPromptSection<T>(
   params: MemoryPromptSectionParams,
   run: () => Promise<T>,
+  cache?: { section?: PreparedMemoryPromptSection },
 ): Promise<T> {
-  const prepared = await prepareMemoryPromptSection(params);
+  const previous = cache?.section;
+  const prepared =
+    previous && preparedMemoryPromptContextMatches(previous, params)
+      ? previous
+      : await prepareMemoryPromptSection(params);
+  if (cache) {
+    cache.section = prepared;
+  }
   return activePreparedMemoryPromptSection.run(prepared, run);
 }
 
@@ -445,6 +454,11 @@ export function getMemoryRuntime(): MemoryPluginRuntime | undefined {
 
 export function getMemoryProviderRuntime() {
   return getMemoryCapability()?.capability.providerRuntime;
+}
+
+/** Passive backends published beside the slot owner in the same registry. */
+export function listMemoryBackendRegistrations(): readonly MemoryBackendRegistration[] {
+  return getPluginRegistryForContext()?.memoryBackends ?? [];
 }
 
 let standaloneMemoryManagerActive = false;

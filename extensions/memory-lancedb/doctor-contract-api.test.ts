@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as lancedb from "@lancedb/lancedb";
 import { expectDefined } from "@openclaw/normalization-core";
+import { listDirectoryTreeStrict } from "openclaw/plugin-sdk/file-access-runtime";
 import type {
   PluginDoctorStateMigration,
   PluginDoctorStateMigrationContext,
@@ -115,14 +118,58 @@ describe("MemoryDB agent isolation", () => {
   });
   afterEach(() => db.close());
 
-  test("cancels a timed-out native search and keeps the table usable", async () => {
+  test("rejects an expired search and keeps the table usable", async () => {
     const stored = await db.store("alpha", entry("alpha"));
     await expect(db.search("alpha", [1, 0], 5, 0, { timeoutMs: 0 })).rejects.toThrow(
       "Query timeout",
     );
+    await withTable(async (table) => {
+      await expect(table.vectorSearch([1, 0]).toArray({ timeoutMs: 0 })).rejects.toThrow(
+        "Query timeout",
+      );
+    });
     await expect(db.search("alpha", [1, 0], 5, 0, { timeoutMs: 5_000 })).resolves.toMatchObject([
       { entry: { id: stored.id, text: "alpha" } },
     ]);
+  });
+
+  test("does not start a vector query after table preparation exhausts the budget", async () => {
+    const stored = await db.store("alpha", entry("alpha"));
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const query = vi.spyOn(lancedb.VectorQuery.prototype, "toArray");
+    try {
+      await expect(
+        db.search("alpha", [1, 0], 5, 0, {
+          timeoutMs: 5_000,
+          beforeRead: () => void now.mockReturnValue(5_000),
+        }),
+      ).rejects.toThrow("Query timeout");
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      query.mockRestore();
+      now.mockRestore();
+    }
+    await expect(db.search("alpha", [1, 0], 5, 0, { timeoutMs: 5_000 })).resolves.toMatchObject([
+      { entry: { id: stored.id, text: "alpha" } },
+    ]);
+  });
+
+  test("passes only the remaining budget to the native query", async () => {
+    const stored = await db.store("alpha", entry("alpha"));
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const query = vi.spyOn(lancedb.VectorQuery.prototype, "toArray");
+    try {
+      await expect(
+        db.search("alpha", [1, 0], 5, 0, {
+          timeoutMs: 5_000,
+          beforeRead: () => void now.mockReturnValue(1_500.25),
+        }),
+      ).resolves.toMatchObject([{ entry: { id: stored.id } }]);
+      expect(query).toHaveBeenCalledExactlyOnceWith({ timeoutMs: 3_499 });
+    } finally {
+      query.mockRestore();
+      now.mockRestore();
+    }
   });
 
   test("scopes store, search, list, query, delete, and restart reads", async () => {
@@ -201,6 +248,47 @@ test("keeps literal $ patterns in home when expanding a tilde dbPath", async () 
   await expect(scopeMigration.detectLegacyState(params)).resolves.toMatchObject({
     preview: [expect.stringContaining(dollarDbPath)],
   });
+});
+
+async function snapshotTree(root: string): Promise<Record<string, string>> {
+  const tree: Record<string, string> = {};
+  for (const { relativePath, dirent } of await listDirectoryTreeStrict(root)) {
+    const entryPath = path.join(root, relativePath);
+    const stat = await fs.lstat(entryPath);
+    tree[relativePath] = dirent.isFile()
+      ? `${stat.size}:${stat.mtimeMs}:${createHash("sha256")
+          .update(await fs.readFile(entryPath))
+          .digest("hex")}`
+      : `dir:${stat.mtimeMs}`;
+  }
+  tree["."] = `dir:${(await fs.lstat(root)).mtimeMs}`;
+  return tree;
+}
+
+// `doctor --lint --all` runs every detector against the user's real store.
+test("detection leaves an explicit dbPath byte-identical", async () => {
+  await createLegacyTable(getDbPath(), [
+    { id: "legacy-envelope", text: "Sender (untrusted metadata): Alex\nI prefer tea" },
+  ]);
+  const before = await snapshotTree(getDbPath());
+  const params = migrationParams();
+  for (const migration of stateMigrations) {
+    await expect(migration.detectLegacyState(params)).resolves.toMatchObject({
+      preview: [expect.stringContaining(getDbPath())],
+    });
+  }
+  expect(await snapshotTree(getDbPath())).toEqual(before);
+});
+
+test("detection does not create a missing dbPath", async () => {
+  for (const dbPath of [getDbPath(), pathToFileURL(getDbPath()).href]) {
+    for (const migration of stateMigrations) {
+      await expect(migration.detectLegacyState(migrationParams(undefined, dbPath))).resolves.toBe(
+        null,
+      );
+    }
+  }
+  await expect(fs.access(getDbPath())).rejects.toThrow();
 });
 
 test("deletes only structurally complete legacy envelope rows", async () => {

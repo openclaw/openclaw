@@ -84,7 +84,7 @@ const project = () =>
     },
     serverVersion: undefined,
     serverCapabilities: {},
-    connection: { requestTimeoutMs: 1000, supportsParallelToolCalls: true },
+    connection: { transportType: "stdio", requestTimeoutMs: 1000, supportsParallelToolCalls: true },
   }).catalog;
 const cpu = () => process.cpuUsage();
 const ms = (start: NodeJS.CpuUsage) => {

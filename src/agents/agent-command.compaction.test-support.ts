@@ -33,8 +33,6 @@ import { waitForSessionMaintenance } from "./session-maintenance/coordinator.js"
 type ProviderModelNormalizationParams = { provider: string; context: { modelId: string } };
 type LoadManifestModelCatalogParams = Parameters<typeof loadManifestModelCatalog>[0];
 type RunAgentAttempt = typeof runAgentAttempt;
-type RunSessionCompaction =
-  (typeof import("../auto-reply/reply/agent-runner-memory.js"))["runSessionCompactionIfNeeded"];
 type RunMemoryFlush =
   (typeof import("../auto-reply/reply/agent-runner-memory.js"))["runMemoryFlushIfNeeded"];
 type CaptureSessionDiffBaseline =
@@ -55,12 +53,6 @@ const compactionTestState = vi.hoisted(() => ({
     sessionEntry: params.sessionEntry,
     outcome: "completed" as const,
   })),
-  runSessionCompactionIfNeededMock: vi.fn<RunSessionCompaction>(
-    async (params) => params.sessionEntry,
-  ),
-  runSessionPreflightCompactionMock: vi.fn<RunSessionCompaction>(
-    async (params) => params.sessionEntry,
-  ),
   deliverAgentCommandResultMock: vi.fn(),
   emitAgentEventMock: vi.fn(),
   deliveryFreshEntries: [] as Array<SessionEntry | undefined>,
@@ -240,13 +232,10 @@ vi.mock("./command/cli-compaction.js", () => ({
     compactionTestState.runCliTurnCompactionLifecycleMock(...args),
 }));
 
-vi.mock("../auto-reply/reply/agent-runner-memory.js", () => ({
+vi.mock("../auto-reply/reply/agent-runner-memory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auto-reply/reply/agent-runner-memory.js")>()),
   runMemoryFlushIfNeeded: (params: Parameters<RunMemoryFlush>[0]) =>
     compactionTestState.runMemoryFlushIfNeededMock(params),
-  runSessionCompactionIfNeeded: (params: Parameters<RunSessionCompaction>[0]) =>
-    params.beforeCompaction
-      ? compactionTestState.runSessionPreflightCompactionMock(params)
-      : compactionTestState.runSessionCompactionIfNeededMock(params),
 }));
 
 vi.mock("../infra/agent-events.js", async () => {
@@ -287,8 +276,6 @@ export function registerAgentCommandCompactionTestHooks(): void {
       compactionTestState.normalizeProviderModelIdWithRuntimeMock,
       compactionTestState.runCliTurnCompactionLifecycleMock,
       compactionTestState.runMemoryFlushIfNeededMock,
-      compactionTestState.runSessionCompactionIfNeededMock,
-      compactionTestState.runSessionPreflightCompactionMock,
       compactionTestState.deliverAgentCommandResultMock,
       compactionTestState.captureSessionDiffBaselineMock,
     ]) {
@@ -316,6 +303,7 @@ export function registerAgentCommandCompactionTestHooks(): void {
       },
       agents: {
         defaults: {
+          model: { primary: "openai/gpt-5.5" },
           models: {
             "openai/gpt-5.5": {},
           },

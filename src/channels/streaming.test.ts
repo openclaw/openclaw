@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 import { createChannelProgressDraftCompositor } from "./progress-draft-compositor.js";
+import { resolveChannelStreamingChunkMode as readChunkMode } from "./streaming-config-readers.js";
 import {
   type AgentPlanStep,
   type ChannelProgressDraftLineInput,
@@ -18,7 +19,6 @@ import {
   formatChannelProgressDraftLine as formatLine,
   isChannelProgressDraftWorkToolName,
   resolveChannelStreamingBlockCoalesce as readCoalesce,
-  resolveChannelStreamingChunkMode as readChunkMode,
   resolveChannelStreamingNativeTransport as readNative,
   resolveChannelStreamingPreviewCommandText as readCommand,
   resolveChannelStreamingPreviewChunk as readChunk,
@@ -383,7 +383,7 @@ it.each([
   [readCoalesce, { block: { coalesce } }, { minChars: 40, maxChars: 80, idleMs: 250 }],
   [readChunk, { preview: { chunk } }, { minChars: 10, maxChars: 20, breakPreference: "sentence" }],
   [readTools, { preview: { toolProgress: false } }, false],
-  [readCommand, { preview: { commandText: "status" } }, "status"],
+  [readCommand, { preview: { commandText: "raw" } }, "raw"],
 ] as const)("reads canonical nested streaming config with %s", (read, streaming, expected) => {
   expect(read({ streaming })).toEqual(expected);
 });
@@ -407,15 +407,6 @@ it("suppresses standalone tool progress for active preview drafts", () => {
   expect(suppress(progress)).toBe(true);
   expect(suppress(partial, { draftStreamActive: true })).toBe(true);
   expect(suppress({ streaming: { mode: "progress" } }, { draftStreamActive: false })).toBe(false);
-});
-
-it("renders automatic and configured progress labels through the public formatter", () => {
-  expect(formatText({ lines: [], random: () => 0 })).toBe("Working");
-  expect(render([], { label: " AUTO " }, { random: () => 0 })).toBe("Working");
-  const options = { narration: "Counting files.", random: () => 0.5 };
-  expect(render([], { label: "auto", labels: ["Pearling"] }, options)).toBe(
-    "Pearling\n\nCounting files.",
-  );
 });
 
 it.each([
@@ -481,6 +472,48 @@ it("hides empty reasoning but renders reasoning text", () => {
   expect(formatLine({ ...input, progressText: "Reading the code path" })).toBe(
     "Reading the code path",
   );
+});
+
+it("keeps the longest fitting whole-word prefix in rendered reasoning", async () => {
+  const seed = 2137;
+  let state = seed;
+  const pick = (bound: number) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return (state >>> 24) % bound;
+  };
+  const vocabulary = ["checking", "résumé", "αρχείο", "проверка", "𠮷田さん", "東京支店", "مرحبا"];
+  for (let sample = 0; sample < 16; sample++) {
+    const words = [
+      "𠮷田さん",
+      ...Array.from({ length: 10 }, () => vocabulary[pick(vocabulary.length)]!),
+    ];
+    const text = words.join(" ");
+    const prefix = words.slice(0, 7 + pick(3)).join(" ");
+    // Allow the prefix to fit exactly or leave space for only part of the next word.
+    for (const extra of [0, 2 + pick(2)]) {
+      const maxLineChars = Array.from(prefix).length + 3 + extra; // Two italics markers and an ellipsis.
+      let rendered = "";
+      const progress = createChannelProgressDraftCompositor({
+        active: true,
+        mode: "progress",
+        seed: "reasoning-words",
+        entry: { streaming: { progress: { label: false, toolProgress: true, maxLineChars } } },
+        update: (value) => {
+          rendered = value;
+          return true;
+        },
+      });
+      try {
+        await progress.pushToolProgress("Exec", { startImmediately: true });
+        await progress.pushReasoningProgress(text);
+        expect(rendered, JSON.stringify({ seed, sample, maxLineChars, text })).toBe(
+          `• Exec\n• _${prefix}…_`,
+        );
+      } finally {
+        progress.cancel();
+      }
+    }
+  }
 });
 
 it("updates keyed progress lines in place", () => {

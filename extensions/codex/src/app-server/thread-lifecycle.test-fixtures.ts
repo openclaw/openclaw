@@ -89,6 +89,8 @@ export function nativeQuestionConfigFixture(enabled: boolean | undefined): Codex
   };
 }
 
+type NativeFixtureThreadResponse = JsonObject & { thread: JsonObject & { id: string } };
+
 type NativeFixtureThread = {
   response: Record<string, unknown>;
   thread: Record<string, unknown>;
@@ -96,11 +98,21 @@ type NativeFixtureThread = {
   subscribed: boolean;
 };
 
+export function readEmptyNativeConfig(method: string) {
+  if (method === "config/read") {
+    return { config: {}, origins: {}, layers: [] };
+  }
+  if (method === "configRequirements/read") {
+    return { requirements: null };
+  }
+  throw new Error(`unexpected method: ${method}`);
+}
+
 /** A synthetic native server, not a client mock: requests still cross the real wire and guards. */
 export function createCodexLifecycleHarness(options: {
   respond: (method: string, params?: unknown) => unknown;
   codexHome?: string;
-  persistedThreads?: Array<string | ReturnType<typeof nativeThreadStartResult>>;
+  persistedThreads?: Array<string | NativeFixtureThreadResponse>;
   unsubscribe?: (threadId: string) => unknown;
 }) {
   const threads = new Map<string, NativeFixtureThread>();

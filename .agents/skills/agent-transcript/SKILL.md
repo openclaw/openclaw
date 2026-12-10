@@ -21,7 +21,7 @@ for discovery/rendering. Never upload raw logs.
   --session "$SESSION_JSONL" --out /tmp/agent-transcript.md
 ```
 
-`find` scans the newest 400 matching logs by default; `--max-files N` widens
+`find` ranks matches within the newest 400 logs in the selected roots and time window; `--max-files N` widens
 local discovery. Treat matches as candidates, not proof of scope.
 
 Automatically trim the rendered Markdown **before showing, previewing, or

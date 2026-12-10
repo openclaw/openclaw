@@ -4,7 +4,7 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 const DEFAULT_TASK_TIMEOUT_MS = 5 * 60 * 1000;
 
 interface SequentialQueueOptions {
-  /** Timed-out tasks keep running, but stop blocking later same-key tasks (#70133). */
+  /** Timed-out tasks keep running, but stop blocking later same-key tasks. */
   onTaskTimeout?: (key: string, timeoutMs: number) => void;
 }
 

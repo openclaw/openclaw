@@ -503,7 +503,7 @@ describe("durable outbound queue delivery", () => {
       expect(isOutboundDeliveryError(failure) && failure.queueCustody).toBe("released");
 
       // The caller received the proven-not-sent error and owns the retry; a
-      // pending row here is what produced duplicate sends (#124279).
+      // pending row here is what produced duplicate sends.
       expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
 
       const recoverySendMatrix = vi.fn();
@@ -525,7 +525,7 @@ describe("durable outbound queue delivery", () => {
 
       // Neither entry has a caller that resends: reusable intents belong to the
       // queue, and CLI/RPC callers only report the error. Both must stay pending
-      // with cleared send evidence so recovery can replay them (#100979).
+      // with cleared send evidence so recovery can replay them.
       const beforeDrain = await loadPendingDeliveries(tmpDir);
       expect(beforeDrain).toHaveLength(1);
       expect(beforeDrain[0]).toMatchObject({

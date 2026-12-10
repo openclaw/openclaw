@@ -319,7 +319,7 @@ it.each(["resume", "load"] as const)(
     expectConfigOption(result.configOptions, "thought_level", { currentValue: "adaptive" });
     expect(sessionStore.getSession(sessionId)?.sessionKey).toBe(sessionKey);
     if (resume) {
-      expect(request.mock.calls.map(([method]) => method)).not.toContain("sessions.get");
+      expect(request.mock.calls.map(([method]) => method)).not.toContain("chat.history");
     }
     expect(sessionUpdate).toHaveBeenCalledWith({
       sessionId,

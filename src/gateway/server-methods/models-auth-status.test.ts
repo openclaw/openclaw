@@ -439,6 +439,7 @@ describe("models.authStatus", () => {
         "openai:default": oauthCredential("openai", {
           email: "owner@example.com",
           displayName: "Work account",
+          refreshExpiresAt: 1_800_000_000_000,
         }),
       },
       usageStats: { "openai:default": { lastUsed: 42 } },
@@ -453,10 +454,11 @@ describe("models.authStatus", () => {
       email: "owner@example.com",
       displayName: "Work account",
       lastUsedAt: 42,
+      refreshExpiresAt: 1_800_000_000_000,
       source: "saved",
     });
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
-    for (const field of ["email", "displayName", "lastUsedAt"]) {
+    for (const field of ["email", "displayName", "lastUsedAt", "refreshExpiresAt"]) {
       expect(result.providers[0]?.profiles[0]).not.toHaveProperty(field);
     }
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
@@ -587,7 +589,12 @@ describe("models.authStatus", () => {
 
     expect(result.providerCapabilities).toEqual([
       { provider: "github-copilot", apiKeySupported: false, quickApiKeySetup: false },
-      { provider: "openai", apiKeySupported: true, quickApiKeySetup: true },
+      {
+        provider: "openai",
+        apiKeySupported: true,
+        quickApiKeySetup: true,
+        quickApiKeyLabel: "openai-legacy",
+      },
     ]);
   });
 
@@ -628,8 +635,13 @@ describe("models.authStatus", () => {
     const cli = await import("../../agents/cli-credentials.js");
     const readExternal = vi.spyOn(cli, "readMiniMaxCliCredentialsCached").mockReturnValue(null);
     setPreparedProfiles({
-      "minimax-portal:minimax-cli": oauthCredential("minimax-portal", { expires: 1 }),
+      "minimax-portal:minimax-cli": oauthCredential("minimax-portal", { expires: 1, refresh: "" }),
     });
+    let oauthRefreshConfigured = new Map([["minimax-portal:minimax-cli", false]]);
+    mocks.readPreparedCatalog.mockImplementation(async (_context, agentId: string) => ({
+      ...createPreparedOwnerSnapshot(agentId),
+      oauthRefreshConfigured,
+    }));
     try {
       expect((await firstAuthStatusProvider())?.status).toBe("expired");
       readExternal.mockReturnValue({
@@ -637,8 +649,9 @@ describe("models.authStatus", () => {
         provider: "minimax-portal",
         access: "fixture-new-access",
         refresh: "fixture-new-refresh",
-        expires: Date.now() + 2 * 24 * 60 * 60_000,
+        expires: Date.now() + 60 * 60_000,
       });
+      oauthRefreshConfigured = new Map([["minimax-portal:minimax-cli", true]]);
       expect((await firstAuthStatusProvider())?.status).toBe("ok");
     } finally {
       readExternal.mockRestore();
@@ -691,8 +704,12 @@ describe("models.authStatus", () => {
       Object.fromEntries(result.providers.map((provider) => [provider.provider, provider.apiKey])),
     ).toEqual({
       openai: { source: "config" },
-      anthropic: { source: "env", envVar: "MODELS_AUTH_STATUS_PROVENANCE_KEY" },
-      deepseek: { source: "env", envVar: "DEEPSEEK_API_KEY" },
+      anthropic: {
+        source: "env",
+        envVar: "MODELS_AUTH_STATUS_PROVENANCE_KEY",
+        shadowedByProfiles: true,
+      },
+      deepseek: { source: "env", envVar: "DEEPSEEK_API_KEY", shadowedByProfiles: true },
       openrouter: { source: "config" },
     });
     expect(result.providers.find((provider) => provider.provider === "openrouter")?.status).toBe(
@@ -706,6 +723,29 @@ describe("models.authStatus", () => {
     ]) {
       expect(JSON.stringify(result)).not.toContain(secret);
     }
+  });
+
+  it("omits shadowedByProfiles when explicit provider auth=api-key prefers the env SecretRef over saved profiles", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "or-env-secret");
+    const cfg: OpenClawConfig = {
+      models: {
+        providers: {
+          openrouter: {
+            baseUrl: "https://openrouter.ai/api/v1",
+            models: [],
+            auth: "api-key",
+            apiKey: { source: "env", provider: "default", id: "OPENROUTER_API_KEY" },
+          },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg, cfg);
+    mocks.getRuntimeConfig.mockReturnValue(cfg);
+    mockHealthProviders([createStaticApiKeyProvider("openrouter")]);
+
+    const result = await readAuthStatus();
+    const openrouter = result.providers.find((provider) => provider.provider === "openrouter");
+    expect(openrouter?.apiKey).toEqual({ source: "env", envVar: "OPENROUTER_API_KEY" });
   });
 
   it("keeps unresolved credentials missing and excludes local no-auth markers", async () => {
@@ -741,40 +781,48 @@ describe("models.authStatus", () => {
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(2);
   });
 
-  it("updates expiry labels on cache hits and health at warning and expiry boundaries", async () => {
-    await useRealHealth();
-    mocks.getRuntimeConfig.mockReturnValue({
-      auth: { profiles: { "anthropic:default": { provider: "anthropic", mode: "oauth" } } },
-    });
-    const now = 1_000_000;
-    const day = 24 * 60 * 60_000;
-    const expires = now + 2 * day;
-    setPreparedProfiles({
-      "anthropic:default": {
-        type: "token",
-        provider: "anthropic",
-        token: "fixture-token",
-        expires,
-      },
-    });
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      vi.setSystemTime(now);
-      expect((await readAuthStatus()).providers[0]?.status).toBe("ok");
-      vi.setSystemTime(now + 60_000);
-      expect((await readAuthStatus()).providers[0]?.profiles[0]?.expiry?.remainingMs).toBe(
-        2 * day - 60_000,
-      );
-      expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
-      vi.setSystemTime(expires - day);
-      expect((await readAuthStatus()).providers[0]?.status).toBe("expiring");
-      vi.setSystemTime(expires);
-      expect((await readAuthStatus()).providers[0]?.status).toBe("expired");
-      expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(3);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each(["token", "oauth"] as const)(
+    "updates %s health at its warning and expiry boundaries",
+    async (type) => {
+      await useRealHealth();
+      mocks.getRuntimeConfig.mockReturnValue({
+        auth: { profiles: { "anthropic:default": { provider: "anthropic", mode: "oauth" } } },
+      });
+      const now = 1_000_000;
+      const day = 24 * 60 * 60_000;
+      const expires = now + 2 * day;
+      setPreparedProfiles({
+        "anthropic:default":
+          type === "token"
+            ? { type, provider: "anthropic", token: "fixture-token", expires }
+            : {
+                type,
+                provider: "anthropic",
+                access: "fixture-access",
+                refresh: "fixture-refresh",
+                expires: now + 3_600_000,
+                refreshExpiresAt: expires,
+              },
+      });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(now);
+        expect((await readAuthStatus()).providers[0]?.status).toBe("ok");
+        vi.setSystemTime(now + 60_000);
+        expect((await readAuthStatus()).providers[0]?.profiles[0]?.expiry?.remainingMs).toBe(
+          2 * day - 60_000,
+        );
+        expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
+        vi.setSystemTime(expires - day);
+        expect((await readAuthStatus()).providers[0]?.status).toBe("expiring");
+        vi.setSystemTime(expires);
+        expect((await readAuthStatus()).providers[0]?.status).toBe("expired");
+        expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([false, true])(
     "does not publish usage captured before a concurrent logout (refreshUsage=%s)",
@@ -858,6 +906,9 @@ describe("models.authStatus", () => {
               {
                 id: "anthropic",
                 origin: "bundled",
+                providers: ["anthropic"],
+                cliBackends: ["claude-cli"],
+                providerNames: { anthropic: "Anthropic", "claude-cli": "Claude CLI" },
                 providerAuthAliases: { "claude-cli": "anthropic" },
               },
             ],
@@ -883,7 +934,7 @@ describe("models.authStatus", () => {
       const refreshed = await readRefreshedUsage();
       expect(refreshed.usage).toEqual(expected);
       if (source === "claude-cli") {
-        expect(refreshed).toMatchObject({ displayName: "Claude", authProvider: "anthropic" });
+        expect(refreshed).toMatchObject({ displayName: "Claude CLI", authProvider: "anthropic" });
         const reader = createOptions({}, ["operator.read"]);
         await handler(reader);
         expect(firstRespondCall(reader)?.[1]?.providers[0]?.usage).not.toHaveProperty(
@@ -1035,6 +1086,18 @@ registerModelAuthLogoutTests({
 it.each([["operator.admin"], ["operator.read"]])(
   "projects prepared native billing metadata without a saved account (%s)",
   async (scope) => {
+    setPreparedMetadataSnapshot(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "anthropic",
+            origin: "bundled",
+            cliBackends: ["claude-cli"],
+            providerNames: { "claude-cli": "Claude CLI" },
+          },
+        ],
+      }),
+    );
     const snapshot = createPreparedOwnerSnapshot("main");
     mocks.readPreparedCatalog.mockResolvedValue({
       ...snapshot,
@@ -1058,7 +1121,7 @@ it.each([["operator.admin"], ["operator.read"]])(
         providers: [
           {
             provider: "claude-cli",
-            displayName: "Claude",
+            displayName: "Claude CLI",
             status: "ok",
             profiles: [],
             nativeAuth: { kind: "subscription", plan: "Max" },

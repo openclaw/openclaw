@@ -76,11 +76,8 @@ export async function resolveCdpWebSocketDiscovery(
 /** Restrict a trusted CDP endpoint to its configured control-plane host. */
 export function scopeCdpPolicyToConfiguredEndpoint(
   cdpUrl: string,
-  ssrfPolicy?: SsrFPolicy,
-): SsrFPolicy | undefined {
-  if (!ssrfPolicy) {
-    return undefined;
-  }
+  ssrfPolicy: SsrFPolicy = {},
+): SsrFPolicy {
   const hostname = new URL(cdpUrl).hostname;
   // Never turn an otherwise strict remote hostname into a private-network grant.
   if (!isLoopbackHost(hostname) && !isCdpHostnameTrustedByPolicy(ssrfPolicy, hostname)) {
@@ -104,7 +101,7 @@ function cdpEndpointAuthority(url: string): string {
 function assertDiscoveredCdpEndpointMatchesConfigured(
   discoveredUrl: string,
   configuredUrl: string,
-  ssrfPolicy?: SsrFPolicy,
+  ssrfPolicy: SsrFPolicy,
 ): void {
   if (
     cdpEndpointAuthority(discoveredUrl) === cdpEndpointAuthority(configuredUrl) ||
@@ -117,16 +114,14 @@ function assertDiscoveredCdpEndpointMatchesConfigured(
   });
 }
 
+/** Check a CDP endpoint against `ssrfPolicy`; an absent policy is the strict default. */
 export async function assertCdpEndpointAllowed(
   cdpUrl: string,
-  ssrfPolicy?: SsrFPolicy,
+  ssrfPolicy: SsrFPolicy = {},
   options?: CdpEndpointSource,
-): Promise<CdpEndpointPin | undefined> {
+): Promise<CdpEndpointPin> {
   if (options?.source === "discovered") {
     assertDiscoveredCdpEndpointMatchesConfigured(cdpUrl, options.configuredUrl, ssrfPolicy);
-  }
-  if (!ssrfPolicy) {
-    return undefined;
   }
   const parsed = new URL(cdpUrl);
   if (!["http:", "https:", "ws:", "wss:"].includes(parsed.protocol)) {
@@ -263,7 +258,7 @@ type CdpTabOwnershipParams = {
   nativeTargetId: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  ssrfPolicy?: SsrFPolicy;
+  ssrfPolicy: SsrFPolicy;
 };
 
 async function resolveCdpTabOwnershipContext(params: CdpTabOwnershipParams): Promise<{
@@ -460,7 +455,7 @@ export async function fetchCdpChecked(
   url: string,
   timeoutMs = CDP_HTTP_REQUEST_TIMEOUT_MS,
   init?: RequestInit,
-  ssrfPolicy?: SsrFPolicy,
+  ssrfPolicy: SsrFPolicy = {},
 ): Promise<CdpFetchResult> {
   const ctrl = new AbortController();
   const t = setTimeout(ctrl.abort.bind(ctrl), normalizeBrowserTimerDelayMs(timeoutMs));
@@ -502,10 +497,10 @@ export async function fetchCdpChecked(
       withNoProxyForCdpUrl(fetchUrl, async () => {
         const parsedUrl = new URL(fetchUrl);
         // Loopback CDP is an OpenClaw control plane, not page navigation. Allow
-        // its exact host while preserving the caller's policy for remote hosts.
+        // its exact host while keeping the caller's policy for remote hosts.
         const policy = isLoopbackHost(parsedUrl.hostname)
           ? withExactHostnamePolicy(ssrfPolicy, parsedUrl.hostname)
-          : (ssrfPolicy ?? { allowPrivateNetwork: true });
+          : ssrfPolicy;
         const guarded = await fetchWithSsrFGuard({
           url: fetchUrl,
           init: { ...init, headers },
@@ -521,7 +516,7 @@ export async function fetchCdpChecked(
     if (!res.ok) {
       if (res.status === 429) {
         // Do not reflect upstream response text into the error surface (log/agent injection risk)
-        throw new Error(`${resolveBrowserRateLimitMessage(url)} Do NOT retry the browser tool.`);
+        throw new Error(resolveBrowserRateLimitMessage(url, res.headers.get("retry-after")));
       }
       throw new Error(`HTTP ${res.status}`);
     }

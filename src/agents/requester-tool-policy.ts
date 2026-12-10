@@ -16,6 +16,7 @@ import {
   resolveInheritedToolPolicyForSession,
   resolveSubagentToolPolicyForSession,
 } from "./agent-tools.policy.js";
+import { readPersonalCronGrant } from "./cron-creator-authority-context.js";
 import {
   resolveDelegatedExecutionToolPolicy,
   type DelegatedToolPolicy,
@@ -81,6 +82,7 @@ export function isInternalOwnerRequester(params: {
 }
 
 type RequesterToolPolicyParams = {
+  runId?: string;
   requesterOrigin?: RequesterOrigin;
   conversationId?: string | null;
   chatType?: string;
@@ -186,6 +188,10 @@ function resolveDelegatedPolicy(
         const envelope = resolvePersistedSubagentToolPolicyEnvelope(currentSessionKey, {
           cfg: config,
           store: completionStore,
+          directCompletion:
+            depth === 0 && !settleBatch && params.trustedInternalHandoff?.oneShotSourceRevision
+              ? params.trustedInternalHandoff
+              : undefined,
         });
         if (!envelope) {
           return undefined;
@@ -364,6 +370,7 @@ export function resolveRequesterToolPolicies(
     })
       ? resolveSubagentToolPolicyForSession(params.config, subagentSessionKey, {
           store: subagentStore,
+          personalAutomations: Boolean(readPersonalCronGrant(params.runId)),
         })
       : undefined;
   // Preserved origin supplies requester facts for a new admission without
@@ -429,11 +436,10 @@ export function resolveRequesterToolPolicies(
     groupPolicy,
     senderPolicy,
     inheritedToolPolicySource:
-      inheritedEnvelope?.inheritedToolPolicySource === "sender" ||
-      toolPolicyRestrictsTools(groupPolicy) ||
-      toolPolicyRestrictsTools(senderPolicy)
+      inheritedEnvelope?.inheritedToolPolicySource ??
+      (toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy)
         ? "sender"
-        : undefined,
+        : undefined),
 
     subagentPolicy,
     inheritedToolPolicy,

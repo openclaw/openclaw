@@ -155,31 +155,81 @@ afterEach(async () => {
 });
 
 describe("secrets store kind inheritance", () => {
-  it.each([
-    [false, false],
-    [false, true],
-    [true, false],
-    [true, true],
-  ])("rotates (concurrent: %s, explicit env: %s)", async (concurrent, explicitEnv) => {
-    await seed(concurrent, !explicitEnv);
-    const rotated = file(concurrent && explicitEnv ? "plain-rotated-value" : rotatedValue);
-    await setFile(rotated, ...(explicitEnv ? ["--kind", "env"] : []));
-    if (explicitEnv) {
-      expect(await entryFor()).toMatchObject({
-        kind: "env",
-        valuePreview: expect.any(String),
+  it.each(
+    ["SERVICE_API_KEY", "SERVICE_MODE"].flatMap((name) =>
+      (["secret", "env"] as const).flatMap((initialKind) =>
+        (["secret", "env"] as const).flatMap((liveKind) =>
+          ([undefined, "secret", "env"] as const).map((requestedKind) => ({
+            name,
+            initialKind,
+            liveKind,
+            requestedKind,
+          })),
+        ),
+      ),
+    ),
+  )(
+    "rotates $name from $initialKind through $liveKind with $requestedKind",
+    async ({ name, initialKind, liveKind, requestedKind }) => {
+      await run(
+        "set",
+        name,
+        "--value-file",
+        file("initial-value"),
+        "--kind",
+        initialKind,
+        ...(initialKind === "secret" ? ["--allow-host", "previous.example.com"] : []),
+      );
+      // The competing writer commits after CLI metadata preflight, before the rotating write.
+      mocks.beforeWrite.run = async () => {
+        await store.writeSecretStoreEntry({
+          scope,
+          name,
+          value: "competing-value",
+          kind: liveKind,
+          ...(liveKind === "secret" ? { allowedHosts: [host] } : {}),
+          updatedBy: "competing-writer",
+        });
+      };
+      mocks.runtimeLogs.length = 0;
+      await run(
+        "set",
+        name,
+        "--value-file",
+        file(rotatedValue),
+        ...(requestedKind ? ["--kind", requestedKind] : []),
+      );
+      const kind = requestedKind ?? liveKind;
+      const entry = await entryFor(name);
+      const environment = await store.readSecretStoreExecEnvironment({
+        includeSecretSentinels: true,
+        database: mocks.database,
       });
-      if (concurrent) {
-        expect((await entryFor())?.allowedHosts ?? []).toEqual([]);
+      expect(entry).toMatchObject({ kind, updatedBy: "cli" });
+      await expectValue(rotatedValue, name);
+      expect(mocks.runtimeLogs).toEqual([`Stored ${name} (${kind}).`]);
+      if (kind === "secret") {
+        const allowedHosts = liveKind === "secret" ? [host] : [];
+        expect(entry?.allowedHosts).toEqual(allowedHosts);
+        expect(entry?.valuePreview).toBeUndefined();
+        expect(environment.env?.[name]).toBeUndefined();
+        expect(environment.secretSentinels?.[name]).toEqual(expect.any(String));
+        expect(environment.secretEgressBindings).toEqual([
+          {
+            name,
+            sentinel: environment.secretSentinels?.[name],
+            allowedHosts,
+          },
+        ]);
+      } else {
+        expect(entry?.allowedHosts).toBeUndefined();
+        expect(entry?.valuePreview).toBe(rotatedValue);
+        expect(environment.env?.[name]).toBe(rotatedValue);
+        expect(environment.secretSentinels?.[name]).toBeUndefined();
+        expect(environment.secretEgressBindings ?? []).toEqual([]);
       }
-    } else {
-      await expectProtected();
-      await expectValue(rotatedValue);
-      if (concurrent) {
-        expect(mocks.runtimeLogs).toContain(`Stored ${key} (secret).`);
-      }
-    }
-  });
+    },
+  );
 
   it("still classifies a brand-new entry from its name", async () => {
     await run("set", "SERVICE_API_KEY", "--value-file", file("sk-original-credential"));

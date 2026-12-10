@@ -5,13 +5,15 @@ import {
 } from "../../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 
-type RouteDraftHint = { draft?: string; focusComposer?: boolean };
 type RouteDraftData = { sessionKey: string; draft?: string };
 
 export function sessionRouteHints(location: RouteLocation) {
+  const search = new URLSearchParams(location.search);
   return {
-    ...draftRouteDataFromLocation(location),
-    ...(new URLSearchParams(location.search).get(SESSION_DASHBOARD_EXPANDED_PARAM) === "expanded"
+    draft: search.get("draft") || undefined,
+    messageId: search.get("message") || undefined,
+    ...(search.get(SESSION_COMPOSER_FOCUS_PARAM) === "1" ? { focusComposer: true as const } : {}),
+    ...(search.get(SESSION_DASHBOARD_EXPANDED_PARAM) === "expanded"
       ? { dashboardExpanded: true as const }
       : {}),
   };
@@ -29,27 +31,6 @@ export function locationWithoutDraft(
   params.delete(SESSION_COMPOSER_FOCUS_PARAM);
   const search = params.toString();
   return { ...location, ...destination, search: search ? `?${search}` : "" };
-}
-
-function draftRouteDataFromLocation(location: RouteLocation): RouteDraftHint {
-  const search = new URLSearchParams(location.search);
-  const focusComposer = search.get(SESSION_COMPOSER_FOCUS_PARAM) === "1";
-  return {
-    draft: search.get("draft") || undefined,
-    ...(focusComposer ? { focusComposer: true } : {}),
-  };
-}
-
-export function draftSearchFromLocation(location: RouteLocation): string {
-  const search = new URLSearchParams();
-  const { draft, focusComposer } = draftRouteDataFromLocation(location);
-  if (draft) {
-    search.set("draft", draft);
-  }
-  if (focusComposer) {
-    search.set(SESSION_COMPOSER_FOCUS_PARAM, "1");
-  }
-  return search.size > 0 ? "?" + search.toString() : "";
 }
 
 // A one-shot route draft belongs only to its matching pane until the page consumes it.

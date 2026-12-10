@@ -34,7 +34,7 @@ describe("gateway startup plan under bundledDiscovery compat", () => {
   });
 
   it("keeps provider owners while omitted non-providers remain strict", async () => {
-    // Two-root regression (#123416): the plan's default-startup fallback must
+    // Two-root regression: the plan's default-startup fallback must
     // read compat from the plan env, not the process root.
     const compatRoot = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-plan-compat-")),

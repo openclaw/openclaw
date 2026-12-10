@@ -23,10 +23,12 @@ export function createProcessToolScope(
     sessionKey?: string;
     agentId?: string;
     sessionStore?: string;
+    includeAncestors?: boolean;
+    sandboxContainerName?: string;
   },
   assertCallerCurrent: () => void,
 ) {
-  const { scopeKey, agentId, sessionKey, sessionStore } = defaults;
+  const { scopeKey, agentId, sessionKey, sessionStore, sandboxContainerName } = defaults;
   const ancestors = new Set<string>();
   const authorities: PreparedSessionSourceAuthority[] = [];
   const assertCurrent = () => {
@@ -44,7 +46,9 @@ export function createProcessToolScope(
     await releaseSessionSourceAuthorities(authorities);
   };
   return {
-    isInScope: (candidate?: { scopeKey?: string; agentId?: string } | null): boolean => {
+    isInScope: (
+      candidate?: { scopeKey?: string; agentId?: string; sandboxContainerName?: string } | null,
+    ): boolean => {
       assertCurrent();
       if (!scopeKey) {
         return true;
@@ -56,13 +60,19 @@ export function createProcessToolScope(
         agentId &&
         candidate?.agentId === agentId &&
         candidate.scopeKey &&
+        (!sandboxContainerName || candidate.sandboxContainerName === sandboxContainerName) &&
         ancestors.has(candidate.scopeKey),
       );
     },
     assertCurrent,
     [Symbol.asyncDispose]: release,
     resolveAncestorScopes: async () => {
-      if (!agentId || !sessionKey || scopeKey !== sessionKey) {
+      if (
+        defaults.includeAncestors === false ||
+        !agentId ||
+        !sessionKey ||
+        scopeKey !== sessionKey
+      ) {
         return;
       }
       assertCurrent();

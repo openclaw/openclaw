@@ -63,16 +63,22 @@ enum NativeClientCredentialMigration {
             tokens: self.readTokens(source, names: names))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let fingerprint = try ClientCredentialReceipt.Source(
-            kind: "independent",
-            engine: "native-v0",
-            identity: "\(binding.dev):\(binding.ino)",
-            generation: "0",
-            sha256: SHA256.hash(data: encoder.encode(rows)).map { String(format: "%02x", $0) }.joined())
+        let digest = try SHA256.hash(data: encoder.encode(rows)).map { String(format: "%02x", $0) }.joined()
+        func fingerprint(for file: ClientCredentialReceipt.SharedFile) -> ClientCredentialReceipt.Source {
+            .init(engine: "native-v0", identity: "\(file.dev):\(file.ino)", generation: "0", sha256: digest)
+        }
         guard try ClientCredentialReceipt.SharedFile.inspect(sourceURL) == binding else {
             throw OpenClawNativeStateError("Native credential source changed during import; retry")
         }
-        if recorded?.receipt.source == fingerprint, recorded?.receipt.sharedFile == binding {
+        if let recorded, let previous = recorded.receipt.sharedFile,
+           recorded.receipt.matchesSharedFile(binding), recorded.receipt.source == fingerprint(for: previous)
+        {
+            if !inspection, previous.dev != binding.dev {
+                var receipt = recorded.receipt
+                receipt.sharedFile = binding
+                receipt.source = fingerprint(for: binding)
+                try owner.writeReceipt(receipt, phase: recorded.phase)
+            }
             return
         }
         guard !inspection else {
@@ -84,7 +90,7 @@ enum NativeClientCredentialMigration {
             identities: rows.identities,
             tokens: rows.tokens,
             authTablePresent: rows.authTablePresent,
-            receipt: ClientCredentialReceipt(source: fingerprint, sharedFile: binding))
+            receipt: ClientCredentialReceipt(source: fingerprint(for: binding), sharedFile: binding))
     }
 
     private static func readIdentities(

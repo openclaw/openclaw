@@ -6,7 +6,6 @@ import type { JSX } from "@solidjs/web";
 import { Errored, For, Loading, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { TRANSCRIPT_SOURCE_LOCATOR_FIELDS } from "../../../../src/plugins/manifest-contract-keys.js";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
@@ -71,6 +70,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
   const [editError, setEditError] = createSignal<string | null>(null);
   const [editedProviderId, setEditedProviderId] = createSignal("");
   const [locatorRequirements, setLocatorRequirements] = createSignal<SourceProvider["autoStart"]>();
+  let sourceEditorOpener: HTMLButtonElement | undefined;
   let editedSource: unknown;
   let sourceDraft: Record<string, unknown> = {};
   let originalLocatorRequirements: SourceProvider["autoStart"];
@@ -109,13 +109,14 @@ export function MeetingCaptureSettings(props: SettingsProps) {
     const value = transcriptConfig()?.autoStart;
     return Array.isArray(value) ? value : [];
   }
-  function editSource(index: number | "new" | null) {
+  function editSource(index: number | "new" | null, opener?: HTMLButtonElement) {
     // The keyed form survives same-editor clicks. Keep its draft and captured
     // source together until Cancel, save, or a different editor ends ownership.
     if (editing() === index) {
       return;
     }
 
+    sourceEditorOpener = opener;
     editedSource = typeof index === "number" ? sources()[index] : undefined;
     sourceDraft = { ...asNullableRecord(editedSource) };
     setLocatorRequirements((originalLocatorRequirements = undefined));
@@ -128,6 +129,10 @@ export function MeetingCaptureSettings(props: SettingsProps) {
       typeof providerId === "string" ? providerId : "",
     );
     setEditError(null);
+  }
+  function closeSourceEditor() {
+    sourceEditorOpener?.focus();
+    editSource(null);
   }
   function selectProvider(providerId: string) {
     if (editedProviderId() !== providerId) {
@@ -219,7 +224,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
       updatedSources[index] = source;
     }
     context.runtimeConfig.patchForm(["transcripts", "autoStart"], updatedSources);
-    editSource(null);
+    closeSourceEditor();
   }
   function knownCaptureStatus() {
     // A pending health refresh retains the last status from the current connection.
@@ -269,6 +274,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
         >
           <>
             <SettingsRow
+              setting="communications.meetingSourceProvider"
               title={t("meetingCapture.fields.providerId")}
               control={
                 <SettingsSelect
@@ -293,6 +299,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
             <For each={fields()}>
               {(key) => (
                 <SettingsRow
+                  setting={`communications.meetingSourceField.${key}`}
                   title={t(`meetingCapture.fields.${key}`)}
                   description={
                     key === "sessionId"
@@ -328,17 +335,12 @@ export function MeetingCaptureSettings(props: SettingsProps) {
               )}
             </For>
             <SettingsRow
+              info
               title={t("meetingCapture.locatorsHint")}
               control={
                 <>
                   {" "}
-                  <button
-                    type="button"
-                    class="btn"
-                    onClick={() => {
-                      editSource(null);
-                    }}
-                  >
+                  <button type="button" class="btn" onClick={closeSourceEditor}>
                     {t("common.cancel")}
                   </button>
                   <button type="submit" class="btn" disabled={disabled() || !editedProviderId()}>
@@ -366,6 +368,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
     return (
       <>
         <SettingsRow
+          info
           title={t("meetingCapture.observedState")}
           description={t("meetingCapture.stateHint")}
           control={
@@ -382,6 +385,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
           }
         />
         <SettingsRow
+          info
           title={t("meetingCapture.latestTranscript")}
           description={
             saved()
@@ -402,6 +406,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
         />
         {saved() ? (
           <SettingsRow
+            info
             title={t("meetingCapture.lastUtterance")}
             control={<SettingsValue value={lastUtteranceLabel()} />}
           />
@@ -424,6 +429,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
           };
           return (
             <SettingsRow
+              setting={`communications.meetingSources.${index}`}
               title={title()}
               description={[
                 provider()?.name,
@@ -437,7 +443,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
                     class="btn"
                     disabled={disabled()}
                     aria-label={t("meetingCapture.editSourceNumber", { number: String(index + 1) })}
-                    onClick={() => editSource(index)}
+                    onClick={(event) => editSource(index, event.currentTarget)}
                   >
                     <Icon name="edit" />
                     {t("meetingCapture.edit")}
@@ -480,6 +486,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
           >
             <>
               <SettingsToggleRow
+                setting="transcripts.enabled"
                 title={t("meetingCapture.enabled")}
                 description={t("meetingCapture.enabledHint")}
                 checked={transcriptConfig()?.enabled !== false}
@@ -491,12 +498,14 @@ export function MeetingCaptureSettings(props: SettingsProps) {
                 }}
               />
               <SettingsNavRow
+                setting="communications.transcriptLibrary"
                 title={t("transcripts.library")}
                 description={t("meetingCapture.libraryHint")}
                 onClick={() => context.navigate("meetings")}
               />
               <CaptureSummary status={knownCaptureStatus()} />
               <SettingsRow
+                info
                 title={t("meetingCapture.health")}
                 control={
                   <button
@@ -548,7 +557,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
               <button
                 class="btn"
                 disabled={disabled() || !status()?.providers.some(supportsAutoStartSetup)}
-                onClick={() => editSource("new")}
+                onClick={(event) => editSource("new", event.currentTarget)}
               >
                 <Icon name="plus" />
                 {t("meetingCapture.addSource")}
@@ -577,6 +586,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
                   <For each={knownCaptureStatus()?.configuredSources ?? []} keyed={false}>
                     {(item) => (
                       <SettingsRow
+                        info
                         title={item().title ?? item().source.providerId}
                         description={[
                           ...TRANSCRIPT_SOURCE_LOCATOR_FIELDS.map((key) => item().source[key]),
@@ -616,17 +626,16 @@ export function MeetingCaptureSettings(props: SettingsProps) {
           <p class="settings-page__intro">{t("meetingCapture.sttHint")}</p>
         </div>
       </SettingsPage>
-      <ShellLayoutBoundary traits={{ settingsPage: true }}>
-        <div class="settings-page">
-          <SettingsDisclosure
-            sections
-            title={t("meetingCapture.advancedSettings")}
-            open={props.advancedExpanded}
-          >
-            {props.buildEditor?.()}
-          </SettingsDisclosure>
-        </div>
-      </ShellLayoutBoundary>
+      <div class="settings-page">
+        <SettingsDisclosure
+          setting="communications.meetingCaptureAdvanced"
+          sections
+          title={t("meetingCapture.advancedSettings")}
+          open={props.advancedExpanded}
+        >
+          {props.buildEditor?.()}
+        </SettingsDisclosure>
+      </div>
     </openclaw-meeting-capture-settings>
   );
 }

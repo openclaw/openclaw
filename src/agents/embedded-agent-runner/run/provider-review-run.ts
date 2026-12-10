@@ -195,7 +195,7 @@ export function createProviderReviewRun(input: {
                 ),
               ),
             ];
-            clearSessionQueues(keys, queueTarget, pendingInputs);
+            clearSessionQueues(keys, "provider-review", queueTarget, pendingInputs);
           } catch (cause) {
             stop(new Error("Provider precaution queue settlement did not complete", { cause }));
           }
@@ -214,7 +214,8 @@ export function createProviderReviewRun(input: {
             : params.abortSignal?.aborted && params.abortSignal.reason instanceof Error
               ? params.abortSignal.reason
               : classification === "cancellation"
-                ? createAgentRunDirectAbortError()
+                ? // The provider continuation cancelled itself; no OpenClaw signal carries a cause.
+                  createAgentRunDirectAbortError("external_signal")
                 : classification === "timeout"
                   ? new FailoverError(outcome.error ?? "Provider continuation timed out", {
                       reason: "timeout",

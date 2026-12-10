@@ -2,10 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import {
-  installPrivateUpdateHandoffStore,
-  writePrivateUpdateHandoffChildGuard,
-} from "../../../../test/helpers/private-update-handoff-store.js";
+import { installPrivateUpdateHandoffStore } from "../../../../test/helpers/private-update-handoff-store.js";
 import { handlePluginCommand } from "../../../auto-reply/reply/commands-plugin.js";
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { runWithCommandNativeSubagents } from "../../../auto-reply/reply/dispatch-native-subagent.js";
@@ -121,13 +118,8 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
       vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
       const tempDir = path.join(workspace, "profile-tmp");
       await fs.mkdir(tempDir, { recursive: true });
-      vi.stubEnv("TMPDIR", tempDir);
+      // Stubbing TMPDIR or NODE_OPTIONS here would reach database worker threads that outlive this case.
       const handoff = installPrivateUpdateHandoffStore(tempDir);
-      const guarded = writePrivateUpdateHandoffChildGuard(
-        handoff.databasePath,
-        tempDir,
-      )(process.env);
-      vi.stubEnv("NODE_OPTIONS", guarded.NODE_OPTIONS);
       handoff.assertDatabasePath(handoff.databasePath);
       const plugin = await writeDiskPlugin(workspace);
       const cfg = {
@@ -279,9 +271,9 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
             },
             getPreDispatchAbortSignal: () => undefined,
             getDispatchAbortSignal: () => signal,
-            assertProgressCurrent: source.authority.assertCurrent,
-            assertCurrentBindingRoute: async () => source.authority.assertCurrent(),
-            turnAdoption: { assertCurrent: source.authority.assertCurrent, adopt: async () => {} },
+            assertProgressCurrent: () => signal.throwIfAborted(),
+            assertCurrentBindingRoute: async () => signal.throwIfAborted(),
+            turnAdoption: { assertCurrent: () => signal.throwIfAborted(), adopt: async () => {} },
           };
           const command = buildCommandTestParams("/profile-proof", cfg, ctx, {
             workspaceDir: workspace,

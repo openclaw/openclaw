@@ -80,9 +80,10 @@ const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, string>([
     "setup:@openclaw/imessage:dangerous-exec:dist/.setup/sanitize-outbound-<hash>.mjs",
     "34833261f1e012015e6e28f35903d78f77efcfdac68f924310b8a3761264878b",
   ],
+  // The 2026.11.13 File Transfer activation fix changes the bundle but not the worker spawn path.
   [
     "setup:@openclaw/openshell-sandbox:dangerous-exec:dist/.setup/worker-cli-<hash>.mjs",
-    "c5050d4065ef0365ffd611b558809a848994584f1f11c08854fe7ae3cf7072d7",
+    "73d435cea904b94edeb728818251ed063c462b34fc4c2489c5fc2d0731d8702c",
   ],
 ]);
 

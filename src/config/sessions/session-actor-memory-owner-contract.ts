@@ -15,6 +15,7 @@ import type {
   SessionActorStorageAuthority,
   SessionActorStorageReads,
 } from "./session-actor-storage-contract.js";
+import type { SessionEntryKeySelection } from "./session-entry-key-selection.js";
 import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -48,6 +49,7 @@ export type MemorySessionActorOwner = MemoryOwnerOptions &
     listSessionEntries(
       authority: SessionActorAuthority,
       projection?: SessionEntryProjection,
+      keySelection?: SessionEntryKeySelection,
     ): { sessionKey: string; entry: InternalSessionEntry }[];
     acquireExisting(
       sessionKey: string,

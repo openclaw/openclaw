@@ -7,7 +7,7 @@ import {
   parseGatewayIpAddress,
   parseHostForAddressChecks,
 } from "./client-address-utils.js";
-import { parseUnixGatewayUrl } from "./unix-target.js";
+import { parseUnixGatewayUrl, unixWebSocketOptions } from "./unix-target.js";
 import type { GatewayWebSocketClientOptions, GatewayWebSocketTargetOptions } from "./websocket.js";
 
 const PRIVATE_OR_LOOPBACK_IPV4_RANGES = new Set<string>([
@@ -101,7 +101,7 @@ export function resolveGatewayWebSocketTransport(
         "Unix Gateway transport does not use TLS options",
       );
     }
-    return { options: { ...params.options, followRedirects: false } };
+    return { options: { ...params.options, ...unixWebSocketOptions(unix.socketPath) } };
   }
   const usesTls = isWssUrl(params.url);
   if (params.tlsFingerprint && !usesTls) {

@@ -57,11 +57,11 @@ describe("limit reporting", () => {
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       expect(
         reportLimitViolations(
-          [{ file: "src/example.ts", title: "Line budget", message: "701 > 700" }],
+          [{ file: "src/example.ts", title: "Memory budget", message: "701 > 700" }],
           env,
         ),
       ).toBe(true);
-      expect(error).toHaveBeenCalledWith("Line budget\n  src/example.ts: 701 > 700");
+      expect(error).toHaveBeenCalledWith("Memory budget\n  src/example.ts: 701 > 700");
       expect(reportLimitViolations([], env)).toBe(false);
     },
   );
@@ -70,11 +70,11 @@ describe("limit reporting", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(
       reportLimitViolations(
-        [{ file: "src/example.ts", title: "Line budget", message: "701 > 700" }],
+        [{ file: "src/example.ts", title: "Memory budget", message: "701 > 700" }],
         { CI: "1", OPENCLAW_UPDATE_IN_PROGRESS: "1" },
       ),
     ).toBe(false);
-    expect(error).toHaveBeenCalledWith("Warning: Line budget\n  src/example.ts: 701 > 700");
+    expect(error).toHaveBeenCalledWith("Warning: Memory budget\n  src/example.ts: 701 > 700");
   });
 
   it("keeps advisory warnings nonblocking when the job summary is unwritable", () => {
@@ -82,7 +82,7 @@ describe("limit reporting", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(
       reportLimitViolations(
-        [{ file: "src/example.ts", title: "Line budget", message: "701 > 700" }],
+        [{ file: "src/example.ts", title: "Memory budget", message: "701 > 700" }],
         { GITHUB_ACTIONS: "true", GITHUB_STEP_SUMMARY: summary },
       ),
     ).toBe(false);

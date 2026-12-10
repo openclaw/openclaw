@@ -38,7 +38,7 @@ describe("resolveInstalledPluginIndexPolicyHash", () => {
   });
 
   it("changes when the machine-state bundled discovery mode changes", async () => {
-    // Regression for #123297's upgrade path: doctor migrates the mode into
+    // On upgrade, Doctor migrates the mode into
     // machine state without touching openclaw.json, so the mode must be a
     // policy-hash input or persisted enabled values stay stale after --fix.
     const config = { plugins: { allow: ["rollover"] } };
@@ -61,7 +61,7 @@ describe("resolveInstalledPluginIndexPolicyHash", () => {
   });
 
   it("hashes the caller-scoped env's mode, not the process root's", async () => {
-    // Two-root regression (#123416): explicit-env snapshot checks must hash
+    // Two-root regression: explicit-env snapshot checks must hash
     // that env's mode or persisted indexes leak decisions across roots.
     const compatRoot = await makeStateRoot("compat");
     const plainRoot = await makeStateRoot();

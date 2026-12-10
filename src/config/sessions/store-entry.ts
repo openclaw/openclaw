@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import {
+  matrixDmThreadEventId,
   normalizeSessionKeyPreservingOpaquePeerIds,
   parseThreadSessionSuffix,
   requiresFoldedSessionKeyAliasProof,
@@ -77,6 +78,11 @@ export function isConfirmedLowercasedLegacyAlias(
   if (!requiresFoldedSessionKeyAliasProof(normalizedKey)) {
     return true;
   }
+  const eventId = matrixDmThreadEventId(normalizedKey);
+  if (eventId) {
+    const delivery = deliveryContextFromSession(entry);
+    return delivery?.channel === "matrix" && delivery.threadId === eventId;
+  }
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(normalizedKey);
   const normalizedBaseKey = baseSessionKey ?? normalizedKey;
   const targetMatches = entryDeliveryTargets(entry).some((target) =>
@@ -98,6 +104,14 @@ export function hasMismatchedCaseSensitiveDeliveryProof(
   if (!entry || !requiresFoldedSessionKeyAliasProof(normalizedKey)) {
     return false;
   }
+  const eventId = matrixDmThreadEventId(normalizedKey);
+  if (eventId) {
+    const delivery = deliveryContextFromSession(entry);
+    return (
+      (delivery?.channel !== undefined && delivery.channel !== "matrix") ||
+      (delivery?.threadId !== undefined && delivery.threadId !== eventId)
+    );
+  }
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(normalizedKey);
   const normalizedBaseKey = baseSessionKey ?? normalizedKey;
   const targets = entryDeliveryTargets(entry);
@@ -117,6 +131,12 @@ export function resolveDeliveryProvenCanonicalSessionKey(
   const normalizedKey = normalizeStoreSessionKey(sessionKey);
   const delivery = deliveryContextFromSession(entry);
   const channel = delivery?.channel?.trim().toLowerCase();
+  if (channel === "matrix" && typeof delivery?.threadId === "string") {
+    const foldedEvent = matrixDmThreadEventId(normalizedKey);
+    if (foldedEvent && foldedEvent === delivery.threadId.toLowerCase()) {
+      return normalizedKey.slice(0, -foldedEvent.length) + delivery.threadId;
+    }
+  }
   const peerId =
     channel && delivery?.to ? normalizeConversationPeerId(channel, delivery.to) : undefined;
   if (!channel || !peerId) {
@@ -226,7 +246,7 @@ export function resolveSessionEntryCandidates(params: {
     }
   }
   // An exact (opaque-preserving-normalized) entry always wins over any folded
-  // legacy alias, regardless of freshness (openclaw#75670). Only when no exact
+  // legacy alias, regardless of freshness. Only when no exact
   // entry exists do we fall back to a confirmed legacy alias.
   const exactEntry = entries.get(normalizedKey);
   const usableExactEntry = hasMismatchedCaseSensitiveDeliveryProof(exactEntry?.entry, normalizedKey)

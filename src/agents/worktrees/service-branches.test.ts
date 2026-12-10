@@ -22,7 +22,7 @@ import {
   createWorktreeCapacityStatfs,
   useInProcessWorktreeCapacityTransport,
 } from "./capacity.test-support.js";
-import { git } from "./git-fixture.test-support.js";
+import { createWorktreeBranchGitFixture, git } from "./git-fixture.test-support.js";
 import { ManagedWorktreeService } from "./service.js";
 
 const execFileAsync = promisify(execFile);
@@ -31,21 +31,9 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 describe("ManagedWorktreeService branch discovery", () => {
   let root: string;
   let repo: string;
+  let createRemote: (mainCommit?: string) => Promise<string>;
+  let createChildCommit: (tree?: string, message?: string) => Promise<string>;
   let service: ManagedWorktreeService;
-
-  async function createRemote(mainCommit?: string) {
-    const remote = path.join(root, "remote.git");
-    await git(root, "clone", "--bare", repo, remote);
-    if (mainCommit) {
-      await git(remote, "update-ref", "refs/heads/main", mainCommit);
-    }
-    await git(repo, "remote", "add", "origin", remote);
-    return remote;
-  }
-
-  async function createChildCommit(tree = "HEAD^{tree}", message = "remote update") {
-    return await git(repo, "commit-tree", tree, "-p", "HEAD", "-m", message);
-  }
 
   beforeEach(async () => {
     root = tempDirs.make("openclaw-worktree-branches-", await fs.realpath(os.tmpdir()));
@@ -53,16 +41,7 @@ describe("ManagedWorktreeService branch discovery", () => {
     vi.stubEnv("GIT_CONFIG_PARAMETERS", undefined);
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global.gitconfig"));
-    const template = path.join(root, "git-template");
-    repo = path.join(root, "repo");
-    await fs.mkdir(path.join(template, "hooks"), { recursive: true });
-    await fs.mkdir(repo);
-    await git(repo, "init", "-b", "main", `--template=${template}`);
-    await git(repo, "config", "user.name", "OpenClaw Test");
-    await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-    await fs.writeFile(path.join(repo, "README.md"), "base\n");
-    await git(repo, "add", "README.md");
-    await git(repo, "commit", "-m", "initial");
+    ({ repo, createRemote, createChildCommit } = await createWorktreeBranchGitFixture(root));
     setRuntimeConfigSnapshot({});
     service = new ManagedWorktreeService({
       env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
@@ -100,10 +79,12 @@ describe("ManagedWorktreeService branch discovery", () => {
       await git(repo, "remote", "set-head", "origin", "-a");
       await git(remote, "update-ref", "refs/heads/main", remoteHead, localHead);
 
+      // Explicit refs other than origin's default branch resolve locally without fetching.
+      await git(repo, "branch", "local-topic");
       const explicit = await service.create({
         repoRoot: repo,
         name: "local-base",
-        baseRef: "main",
+        baseRef: "local-topic",
       });
       expect(await git(explicit.path, "rev-parse", "HEAD")).toBe(localHead);
       expect(await git(repo, "rev-parse", "origin/main")).toBe(localHead);
@@ -169,19 +150,23 @@ describe("ManagedWorktreeService branch discovery", () => {
     },
   );
 
-  it.each([false, true])(
-    "checks linked reservations without rejected missing-file reads (unreadable: %s)",
-    async (unreadable) => {
+  it.each(["idle", "unreadable", "dirty"])(
+    "checks linked reservations only for eligible checkouts (%s)",
+    async (kind) => {
       const localHead = await git(repo, "rev-parse", "HEAD");
       const remoteHead = await createChildCommit();
       await createRemote(remoteHead);
       const linked = path.join(root, "idle-linked");
       await git(repo, "worktree", "add", "--detach", linked);
       const gitDir = await git(linked, "rev-parse", "--absolute-git-dir");
-      if (unreadable) {
+      if (kind === "unreadable") {
         // A directory produces EISDIR, which must not be treated as an absent reservation.
         await fs.mkdir(path.join(gitDir, "BISECT_START"));
       }
+      if (kind === "dirty") {
+        await fs.writeFile(path.join(repo, "README.md"), "local work\n");
+      }
+      const directories = vi.spyOn(fs, "readdir");
       const reads = vi.spyOn(fs, "readFile");
       const selected = await resolveWorktreeBase(
         repo,
@@ -191,9 +176,13 @@ describe("ManagedWorktreeService branch discovery", () => {
         "fast-forward",
       );
       expect(selected.commit).toBe(remoteHead);
-      expect(await git(repo, "rev-parse", "main")).toBe(unreadable ? localHead : remoteHead);
-      if (unreadable) {
+      expect(await git(repo, "rev-parse", "main")).toBe(kind === "idle" ? remoteHead : localHead);
+      if (kind === "unreadable") {
         expect(selected.warning).toContain("Git worktree operation state could not be checked");
+      } else if (kind === "dirty") {
+        expect(directories.mock.calls.map(([directory]) => directory)).not.toContain(
+          path.dirname(gitDir),
+        );
       } else {
         expect(selected.warning).toBeUndefined();
         expect(
@@ -309,7 +298,7 @@ describe("ManagedWorktreeService branch discovery", () => {
     },
   );
 
-  it.each(["primary", "main", "unrelated", "update-refs", "attached-update-refs"])(
+  it.each(["primary", "main", "apply", "unrelated", "update-refs", "attached-update-refs"])(
     "only retains the default branch reserved by a rebase (%s)",
     async (kind) => {
       const linked = kind !== "primary";
@@ -327,7 +316,7 @@ describe("ManagedWorktreeService branch discovery", () => {
       const rebasing = linked ? path.join(root, "rebasing") : repo;
       if (linked) {
         await git(repo, "worktree", "add", "--force", rebasing, "main");
-        if (kind !== "main") {
+        if (kind !== "main" && kind !== "apply") {
           await git(rebasing, "switch", "-c", "topic");
         }
       }
@@ -340,7 +329,15 @@ describe("ManagedWorktreeService branch discovery", () => {
         await git(rebasing, "commit", "-m", "topic tip");
       }
       await expect(
-        git(rebasing, "rebase", ...(updateRefs ? ["--update-refs"] : []), "onto"),
+        git(
+          rebasing,
+          "-c",
+          "sequence.editor=true",
+          "rebase",
+          kind === "apply" ? "--apply" : "--interactive",
+          ...(updateRefs ? ["--update-refs"] : []),
+          "onto",
+        ),
       ).rejects.toMatchObject({ code: 1 });
       if (updateRefs) {
         const gitDir = await git(rebasing, "rev-parse", "--absolute-git-dir");
@@ -357,13 +354,21 @@ describe("ManagedWorktreeService branch discovery", () => {
       const pausedStatus = await git(rebasing, "status", "--porcelain");
       expect(pausedStatus).toContain("UU README.md");
 
-      const created = await service.create({ repoRoot: repo, name: "during-rebase" });
-      expect(await git(created.path, "rev-parse", "HEAD")).toBe(remoteHead);
-      expect(await git(repo, "rev-parse", "main")).toBe(
-        kind === "unrelated" ? remoteHead : localHead,
-      );
-      expect(await git(rebasing, "rev-parse", "HEAD")).toBe(pausedHead);
-      expect(await git(rebasing, "status", "--porcelain")).toBe(pausedStatus);
+      const logs = createWarnLogCapture("worktree-base-busy");
+      try {
+        const created = await service.create({ repoRoot: repo, name: "during-rebase" });
+        expect(await git(created.path, "rev-parse", "HEAD")).toBe(remoteHead);
+        expect(await git(repo, "rev-parse", "main")).toBe(
+          kind === "unrelated" ? remoteHead : localHead,
+        );
+        expect(await git(rebasing, "rev-parse", "HEAD")).toBe(pausedHead);
+        expect(await git(rebasing, "status", "--porcelain")).toBe(pausedStatus);
+        if (linked && kind !== "unrelated") {
+          expect(await logs.findText("Local default retained")).toContain("reserving it");
+        }
+      } finally {
+        logs.cleanup();
+      }
     },
   );
 
@@ -393,6 +398,11 @@ describe("ManagedWorktreeService branch discovery", () => {
       expect(selected.commit).toBe(remoteHead);
       expect(await git(repo, "rev-parse", "main")).toBe(branch === "main" ? localHead : remoteHead);
       expect(await git(linked, "rev-parse", "HEAD")).toBe(pausedHead);
+      if (branch === "main") {
+        expect(selected.warning).toContain("Local default retained");
+      } else {
+        expect(selected.warning).toBeUndefined();
+      }
     },
   );
 

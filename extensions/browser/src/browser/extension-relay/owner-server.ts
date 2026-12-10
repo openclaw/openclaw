@@ -177,6 +177,9 @@ export function attachRelayOwner(params: {
           }
           const id = ++nextStream;
           const socket = {
+            get bufferedAmount() {
+              return ws.bufferedAmount;
+            },
             send: (frame: string) => send({ stream: id, frame }),
             close: () => {
               void closeStream(id).catch(() => ws.close(1011, "relay cleanup failed"));

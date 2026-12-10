@@ -45,6 +45,8 @@ export type ChannelPresentationCapabilities = {
   charts?: boolean;
   /** Whether the channel can render table blocks natively. */
   tables?: boolean;
+  /** Whether the channel renders `titleUrl` as a linked title; otherwise the URL follows the blocks. */
+  titleLinks?: boolean;
   /** Per-channel limits used to adapt portable presentation blocks before rendering. */
   limits?: {
     actions?: {

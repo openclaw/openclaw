@@ -121,6 +121,27 @@ an album), for reply-context and caption-command proof:
 }
 ```
 
+To reply to a bot message instead, `replyToSut` targets the newest SUT message whose
+observed text contains `text`. Optional `quote` sends a manual partial quote of an
+exact substring, and `quoteBold` lists the substrings bold in the source, because
+Telegram rejects a quote whose formatting differs (`QUOTE_TEXT_INVALID`). A rich-message
+target is quoted through `rich_texts`, the shape a real client sends:
+
+```json
+{
+  "type": "send",
+  "atMs": 12000,
+  "text": "Which item did I quote?",
+  "replyToSut": {
+    "text": "Sunday Drop",
+    "quote": "Linen Overshirt, 4890 rupees",
+    "quoteBold": ["Linen Overshirt"]
+  }
+}
+```
+
+A scenario `command` can post the rich source with the Test Bot API `sendRichMessage`.
+
 Create the run-owned topic under the held lease and use its actual returned id.
 For a Test Server forum without a prepared fixture, pass `--create-forum` with
 `--scenario` instead of `--chat`: the runner creates a forum and topic, sends
@@ -135,7 +156,7 @@ treat an absent ID or an empty search as proof that creation never happened.
 A successful deletion awaiting a fresh read-back is saved separately as
 `deletion-pending-verification`, including its deletion receipt. Retrying cleanup
 only verifies that recorded deletion; it does not delete the group again.
-The direct driver also accepts `send --forum-topic-id <id>`. TDLib 1.8.67 uses
+The direct driver also accepts `send --forum-topic-id <id>`. TDLib 1.8.71 uses
 `topic_id: messageTopicForum` for forum topics; ordinary message threads use
 `messageTopicThread`. Inspect `topicType` and `topicId` on both the sent message
 and the SUT reply. A reply in the general topic does not prove topic routing.
@@ -375,7 +396,7 @@ until the observed state is reconciled.
 
 If no SUT reply appears, inspect these boundaries in order:
 
-1. The credential restored and `status --json` reports `testDc: true` and TDLib `1.8.67`.
+1. The credential restored and `status --json` reports `testDc: true` and the pinned TDLib `1.8.71`.
 2. The SUT Test Bot API reports no webhook and no stale pending updates.
 3. The gateway log shows the selected Telegram provider and an inbound update.
 4. `mock-openai-requests.ndjson` contains the expected provider request.
@@ -393,7 +414,7 @@ not the model.
 - Uploaded QA artifacts are not private. Retain raw identities only in memory; export run-local labels and measured relationships. Export bounded, metadata-free trees only for marker-correlated synthetic fixtures, and counts/types only for unmatched observations.
 - Serve-mode observations stay within the selected chat and fetch incomplete content with `getFullRichMessage` using the observing account's chat/message pair before emitting a complete snapshot. Intervening updates remain queued; the response has no revision token, so this is not a revision-perfect historical snapshot. Raw recording and transcript normalization preserve the original partial content instead of fetching or relabeling it.
 - TDLib replays cached updates after connect; judge only events after the run's sent action.
-- The driver pins `@prebuilt-tdlib` `0.1008067.0`, which reports TDLib `1.8.67`.
+- The driver pins `@prebuilt-tdlib` `0.1008071.0`, which reports TDLib `1.8.71` (rich-message quotes need its `inputTextQuote.rich_texts`). A credential records the TDLib that created its session; readiness accepts that version or newer, since TDLib migrates a session database forward and each run uses a scratch copy.
 - TDLib 1.8.6 and later take the existing base64 database key in `setTdlibParameters`; re-encoding changes the key.
 - Credential readiness calls `https://api.telegram.org/bot<TOKEN>/test/<method>` directly; the standalone doctor never starts a local adapter. The full SUT still uses the loopback adapter because OpenClaw does not expose grammY's Test Server option. That adapter also owns scenario hold/reject controls; Gateway health checks and the mock provider still need local HTTP access. Do not bypass host egress policy to run them.
 - Broker calls time out after 15 seconds. A failed heartbeat fences the runner before later actions and stops an active probe.

@@ -1,4 +1,5 @@
 /** Resolves the selected native harness from a run-owned plugin registry. */
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderRouteOverridePresence } from "../../plugin-sdk/provider-model-types.js";
 import {
@@ -219,6 +220,14 @@ export async function ensureSelectedAgentHarnessPlugin(params: {
   }
 
   if (!params.pluginRegistry?.agentHarnesses.some((entry) => entry.harness.id === runtime)) {
+    const cliBackend = params.pluginRegistry?.cliBackends.find(
+      ({ backend }) => normalizeProviderId(backend.id) === runtime,
+    );
+    if (cliBackend && !cliBackend.backend.modelProvider?.trim()) {
+      throw new Error(
+        `The “${cliBackend.pluginId}” plugin can’t run this request because it doesn’t say which model provider it uses. Contact the plugin’s author.`,
+      );
+    }
     throw new Error(
       `Agent harness runtime "${runtime}" is unavailable. ${describeMissingHarnessRegistration(runtime, params.pluginRegistry, params.config)}`,
     );

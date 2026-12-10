@@ -11,6 +11,62 @@ import { PublicationFiles } from "./publication-files.js";
 import { describeSource, expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
+/** The existing upload identifies different input under a previously used request key. */
+export class AttachmentReplayMismatch extends Error {}
+
+function chunkIntent(input: AttachInput, bytes: Buffer) {
+  return {
+    metadata: JSON.stringify({
+      filename: input.filename,
+      mediaType: input.mediaType || "application/octet-stream",
+      attribution: input.attribution,
+    }),
+    hash: createHash("sha256").update(bytes).digest("hex"),
+    size: bytes.length,
+  };
+}
+
+function findUpload(db: DatabaseSync, scope: string, requestId: string) {
+  return db
+    .prepare("SELECT * FROM attachment_uploads WHERE scope=? AND request=?")
+    .get(scope, requestId);
+}
+
+function checkedChunk(
+  db: DatabaseSync,
+  scope: string,
+  input: AttachInput,
+  originalMetadata: unknown,
+  intent: ReturnType<typeof chunkIntent>,
+) {
+  if (originalMetadata !== intent.metadata) {
+    throw new AttachmentReplayMismatch("Attachment request ID belongs to different metadata");
+  }
+  const prior = db
+    .prepare(
+      "SELECT hash,size,final FROM attachment_chunks WHERE scope=? AND request=? AND offset=?",
+    )
+    .get(scope, input.requestId, input.offset);
+  if (
+    prior &&
+    (prior.hash !== intent.hash ||
+      prior.size !== intent.size ||
+      prior.final !== Number(input.final))
+  ) {
+    throw new AttachmentReplayMismatch("Attachment chunk differs from its original request");
+  }
+  return prior;
+}
+
+/** A duplicate-only remember still checks an older upload's request fence without finalizing it. */
+export function verifyRetainedChunk(db: DatabaseSync, scope: string, input: AttachInput): void {
+  const upload = findUpload(db, scope, input.requestId);
+  const intent = chunkIntent(input, Buffer.from(input.data, "base64"));
+  if (!upload || !checkedChunk(db, scope, input, upload.metadata, intent)) {
+    throw new Error("Original attachment chunk is unavailable");
+  }
+}
+
 /** Journal chunks before publishing files; settle only after durable publication.
  * The storage worker serializes uploads, and interrupted uploads retain their bytes. */
 export function attachChunk(
@@ -37,20 +93,14 @@ export function attachChunk(
   ) {
     throw new Error("Send a nonempty base64 chunk of at most 48 KiB, or a final empty chunk");
   }
-  const metadata = JSON.stringify({
-    filename: input.filename,
-    mediaType: input.mediaType || "application/octet-stream",
-    attribution: input.attribution,
-  });
-  const hash = createHash("sha256").update(bytes).digest("hex");
+  const intent = chunkIntent(input, bytes);
+  const { metadata, hash } = intent;
   current();
   const row = runSqliteImmediateTransactionSync(
     db,
     () => {
       validate();
-      let upload = db
-        .prepare("SELECT * FROM attachment_uploads WHERE scope=? AND request=?")
-        .get(scope, input.requestId);
+      let upload = findUpload(db, scope, input.requestId);
       if (!upload) {
         if (input.offset !== 0) {
           throw new Error("Attachment must start at byte offset 0");
@@ -62,21 +112,7 @@ export function attachChunk(
         );
         upload = { metadata, received: 0, receipt: null };
       }
-      if (upload.metadata !== metadata) {
-        throw new Error("Attachment request ID belongs to different metadata");
-      }
-      const prior = db
-        .prepare("SELECT * FROM attachment_chunks WHERE scope=? AND request=? AND offset=?")
-        .get(scope, input.requestId, input.offset);
-      if (prior) {
-        if (
-          prior.hash !== hash ||
-          prior.size !== bytes.length ||
-          prior.final !== Number(input.final)
-        ) {
-          throw new Error("Attachment chunk differs from its original request");
-        }
-      } else {
+      if (!checkedChunk(db, scope, input, upload.metadata, intent)) {
         const last = db
           .prepare(
             "SELECT final FROM attachment_chunks WHERE scope=? AND request=? ORDER BY offset DESC LIMIT 1",

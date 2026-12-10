@@ -12,6 +12,9 @@ const TRACE_MARKER = "[gateway] startup trace: ";
 // measureGatewayBootstrapStep: `<name> <ms>ms total=…`; JSON console style embeds the same text.
 const DOCTOR_TRACE = /\[gateway\] startup trace: doctor\.([^\s"]+) (\d+(?:\.\d+)?)ms(?=[\s"]|$)/u;
 const CONTRIBUTION_PREFIX = "contribution.";
+// `doctor.pending.<step>` records a step's work decision, not its duration. The trace keeps it;
+// counting it here would spend the bounded sections line and phase slots on zero-length entries.
+const PENDING_PREFIX = "pending.";
 const MAX_PENDING_CHARS = 16 * 1024;
 const MAX_PHASES = 256;
 const SLOWEST_CONTRIBUTIONS = 5;
@@ -37,6 +40,7 @@ export type UpdateDoctorSectionTiming = {
 export function createUpdateDoctorSectionTiming(
   parentEnv: NodeJS.ProcessEnv = process.env,
   onPhase?: (line: string) => void,
+  localCandidate = false,
 ): UpdateDoctorSectionTiming {
   const operatorTrace = isTruthyEnvValue(parentEnv[TRACE_ENV]);
   const phases = new Map<string, number>();
@@ -56,7 +60,7 @@ export function createUpdateDoctorSectionTiming(
     }
     const [, name, value] = match;
     const milliseconds = Number(value);
-    if (!name || !Number.isFinite(milliseconds)) {
+    if (!name || name.startsWith(PENDING_PREFIX) || !Number.isFinite(milliseconds)) {
       return;
     }
     const previous = phases.get(name);
@@ -138,7 +142,8 @@ export function createUpdateDoctorSectionTiming(
   };
 
   return {
-    env: { [TRACE_ENV]: "1" },
+    // A cross-version child may only understand the original boolean trace switch.
+    env: { [TRACE_ENV]: localCandidate && !operatorTrace ? "doctor-sections" : "1" },
     observeLine,
     wrap: (run) => async (argv, options) => {
       const observer = options.onOutputChunk;

@@ -3,7 +3,10 @@ import { expect, it } from "vitest";
 import type { SecretStoreEntry } from "../../../../packages/gateway-protocol/src/index.js";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
 import { evaluateControlUiContext } from "../../test-helpers/control-ui-e2e-context.ts";
-import { installMockGateway } from "../../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiBundledSettingsStorageKey,
+  installMockGateway,
+} from "../../test-helpers/control-ui-e2e.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI team secrets mocked Gateway E2E",
@@ -163,6 +166,63 @@ suite.define(() => {
     });
   });
 
+  it.each([390, 820, 1180, 1440])(
+    "keeps an environment value readable beside its updater at %i px",
+    async (width) => {
+      await suite.withPage(
+        {
+          viewport: {
+            width,
+            height: width === 390 ? 844 : width === 820 ? 1180 : width === 1180 ? 820 : 900,
+          },
+          hasTouch: true,
+        },
+        async ({ page }) => {
+          await page.addInitScript(
+            (key) => localStorage.setItem(key, JSON.stringify({ textScale: 140 })),
+            controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+          );
+          const region = {
+            ...entry("ATLAS_WORKSPACE_AUTOMATION_REGION", "eu-central-1"),
+            updatedBy: "atlas.workspace.automation.service.account@example.invalid",
+          };
+          await openStore(page, { list: { entries: [region] } }, ["secrets.store.set"]);
+          const row = page.getByRole("listitem", { name: region.name });
+          const value = row.locator(".secrets-store__value");
+          await value.waitFor({ state: "attached" });
+          await page.evaluate(() => document.fonts.ready);
+          const fits = await value.evaluate(
+            (el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1,
+          );
+          expect(fits, "the full short environment value is painted").toBe(true);
+          const name = row.locator(".secrets-store__env-name");
+          expect(await name.textContent()).toBe(region.name);
+          expect(await name.locator("span").last().textContent()).toBe("_REGION");
+          const attribution = row.locator(".secrets-store__attribution");
+          expect(
+            await attribution.locator("time").evaluate((el) => {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              return new Set(Array.from(range.getClientRects(), (rect) => Math.round(rect.top)))
+                .size;
+            }),
+          ).toBe(1);
+          await attribution.locator("summary").press("Enter");
+          // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the rendered visible text.
+          expect(await attribution.locator(":scope > span").innerText()).toContain(
+            region.updatedBy,
+          );
+          await attribution.locator("summary").press("Enter");
+          await button(row, "Actions: " + region.name).tap();
+          await row.locator('.oc-menu-item[data-value="edit"]').click();
+          expect(await field(modal(page, "Edit secret"), "Value").inputValue()).toBe(
+            "eu-central-1",
+          );
+        },
+      );
+    },
+  );
+
   it("validates and saves protected, environment, and mixed bulk entries", async () => {
     await suite.withPage({ colorScheme: "dark" }, async ({ page }) => {
       const gateway = await openStore(page, {
@@ -258,7 +318,7 @@ suite.define(() => {
       await button(dialog, "Save").click();
       const failure = dialog.getByRole("alert");
       await failure.waitFor();
-      expect(await failure.textContent()).toContain("Confirmed saves before the error: 0 of 1.");
+      expect(await failure.textContent()).toContain("OpenClaw confirmed 0 of 1 saves.");
       expect(await failure.textContent()).toContain("entry was saved");
       expect(await page.getByRole("listitem", { name: "AUDIT_URL", exact: true }).count()).toBe(1);
       await button(dialog, "Cancel").click();
@@ -311,9 +371,10 @@ suite.define(() => {
         if (replace) {
           await page
             .getByRole("alert")
-            .getByText("Couldn’t delete the secret. Reload the list and try again.", {
-              exact: true,
-            })
+            .getByText(
+              "OpenClaw didn’t send the delete request. If you see Retry, select it to reload the list and check whether Delete is still available.",
+              { exact: true },
+            )
             .waitFor();
           expect(await deletions()).toHaveLength(0);
           await entryRow.waitFor();

@@ -88,13 +88,12 @@ they appeared in the initial prompt.
 
 Follow the ledger's [manager opportunity intake](hotfix-ledger-management.md#manager-opportunity-intake):
 write one shared record per canonical main commit or complete dependent fix group,
-upsert an assessment for each plausibly affected active release, then notify its
-mapped ongoing owner session. Link those records instead of maintaining a
+upsert an assessment for each plausibly affected active release where it is in
+the review set, then notify its mapped ongoing owner session. Link those records instead of maintaining a
 duplicate cross-channel decision table; use linked local evidence when access is
 unavailable. Pin a shared discovery scan so owners can reuse upstream
-investigation, while each checks its own baseline. Notify every plausibly affected
-active channel for assessment; “all channels” does not mean the same patch applies
-unchanged or must ship in every already-frozen candidate. With no active owner,
+investigation, while each checks its own baseline. Routing for assessment does not
+mean the same patch applies unchanged or must ship in every frozen candidate. With no active owner,
 leave the assessment as the durable handoff for the next owner.
 
 ```text

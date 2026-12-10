@@ -165,7 +165,7 @@ it("rejects a minted requester token at commit after its MCP capture is deactiva
       expect(creator).toMatchObject({ active: true, signal: { aborted: false } });
       expect(getAdmittedRunDelegatedAuthority(admitted)).toBe(delegatedAuthority);
       await expect(cron.add(requesterDeclaration(), { ...authority, commitGuard })).rejects.toThrow(
-        "Configured MCP cron authority is no longer active",
+        "This run's MCP cron access has ended",
       );
       expect(commitGuard).toHaveBeenCalledOnce();
       expect((await loadCronStore(storePath)).jobs).toEqual([]);
@@ -219,6 +219,25 @@ it("persists and rebinds a finite authenticated requester cap", async () => {
     payload: { kind: "agentTurn", message: "New instructions without a native capture" },
   });
   expect((await readJob())?.toolsAllowProvenance).toBeUndefined();
+});
+
+it("keeps the recorded requester when the job is disabled and enabled again", async () => {
+  const created = await cron.add(requesterDeclaration(), {
+    scheduledToolPolicy: requesterPolicy,
+    toolsAllowProvenance: nativeProvenance,
+  });
+  for (const enabled of [false, true]) {
+    await cron.update(created.id, { enabled });
+    expect(await readJob()).toMatchObject({ enabled, toolsAllowProvenance: nativeProvenance });
+  }
+});
+
+it("keeps the requester of a job created disabled", async () => {
+  await cron.add(requesterDeclaration({ enabled: false }), {
+    scheduledToolPolicy: requesterPolicy,
+    toolsAllowProvenance: nativeProvenance,
+  });
+  expect(await readJob()).toMatchObject({ enabled: false, toolsAllowProvenance: nativeProvenance });
 });
 
 it.each<[string, CronJobPatch, CronJobCreate["trigger"]?, boolean?]>([

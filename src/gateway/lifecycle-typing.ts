@@ -98,6 +98,9 @@ export function createLifecycleTypingManager(options: {
           // Use the same configured budget as the command, not an unbounded indicator.
           maxDurationMs: resolveAgentTimeoutMs({ cfg }),
           onStartError: (error) => {
+            if (controller.signal.aborted && error === controller.signal.reason) {
+              return;
+            }
             stop();
             options.onError?.(error);
           },

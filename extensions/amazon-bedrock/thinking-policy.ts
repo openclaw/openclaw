@@ -19,6 +19,16 @@ const BASE_CLAUDE_THINKING_LEVELS = [
   { id: "high" },
 ] as const satisfies ProviderThinkingProfile["levels"];
 
+export const AMAZON_ERGO_ID = "amazon.ergo-1.0";
+
+export function isAmazonErgoModel(model: Pick<ProviderRuntimeModel, "id" | "params">): boolean {
+  const id = model.id
+    .split("/")
+    .at(-1)
+    ?.replace(/^(?:us|global)\./, "");
+  return id === AMAZON_ERGO_ID || model.params?.canonicalModelId === AMAZON_ERGO_ID;
+}
+
 export function isClaude5BedrockModel(model: Pick<ProviderRuntimeModel, "id" | "params">): boolean {
   return Boolean(
     resolveClaudeFable5ModelIdentity(model) ||
@@ -87,6 +97,9 @@ export function resolveBedrockNativeThinkingLevelMap(
   params?: Record<string, unknown>,
 ): ProviderRuntimeModel["thinkingLevelMap"] | undefined {
   const modelRef = { id: modelId, params };
+  if (isAmazonErgoModel(modelRef)) {
+    return { off: null, minimal: null, xhigh: "xhigh", max: "max" };
+  }
   if (resolveClaudeFable5ModelIdentity(modelRef) || resolveClaudeMythos5ModelIdentity(modelRef)) {
     return { off: "low", minimal: "low", xhigh: "xhigh", max: "max" };
   }
@@ -106,10 +119,17 @@ export function resolveBedrockNativeThinkingLevelMap(
   };
 }
 
-export function resolveBedrockClaudeThinkingProfile(
+export function resolveBedrockThinkingProfile(
   modelId: string,
   params?: Record<string, unknown>,
 ): ProviderThinkingProfile {
+  if (isAmazonErgoModel({ id: modelId, params })) {
+    return {
+      levels: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }, { id: "max" }],
+      defaultLevel: "medium",
+      preserveWhenCatalogReasoningFalse: true,
+    };
+  }
   const trimmed = modelId.trim();
   const canonicalModelId = resolveClaudeModelIdentity({ id: trimmed, params });
   const modelRefs = [trimmed, canonicalModelId];

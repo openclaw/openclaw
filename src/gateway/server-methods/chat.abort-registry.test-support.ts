@@ -127,10 +127,10 @@ export function useChatAbortRegistryFixture() {
     });
   return {
     settle,
-    writeSession: (sessionKey: string, sessionId: string) =>
+    writeSession: (sessionKey: string, sessionId: string, agentId = "main") =>
       writeSubagentSessionEntry({
         stateDir,
-        agentId: "main",
+        agentId,
         sessionKey,
         defaultSessionId: sessionId,
       }),

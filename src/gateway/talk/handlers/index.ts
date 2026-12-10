@@ -430,6 +430,9 @@ export const talkHandlers: GatewayRequestHandlers = {
           talkProviderConfig: setup.providerConfig,
           params: {
             ...params,
+            outputFormat:
+              normalizeOptionalString(params.outputFormat) ??
+              setup.cfg.tts?.providers?.[setup.provider]?.outputFormat,
             ...(resolvedVoiceId == null ? {} : { voiceId: resolvedVoiceId }),
             ...(resolvedSpeed == null ? {} : { speed: resolvedSpeed }),
           },

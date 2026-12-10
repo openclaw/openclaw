@@ -92,6 +92,14 @@ plugin behavior. For the native tool and permission bridge, OpenClaw injects
 per-thread Codex config for `PreToolUse`, `PostToolUse`, `PermissionRequest`,
 and `Stop`.
 
+The Codex plugin owns one table that maps Codex hook tool names to OpenClaw
+tool ids: `Bash` is `exec`, `write_stdin` is `process`, and `spawn_agent` under
+the configured multi-agent V2 namespace (`collaborationspawn_agent` by default,
+or `<tool_namespace>spawn_agent`) is `spawn_agent`. Every relayed event uses
+this table, and the installed Codex hook matchers are built from it. A Codex tool
+name outside the table reaches plugin hooks under its own lowercased name, so
+hooks without a matcher still see it.
+
 Before starting or resuming a thread, OpenClaw prepares the native relay's
 stored MCP approval snapshot and direct publication attempt, then rechecks the
 current run's authority. For local app-servers, if the listener or SQLite locator is unavailable, hook

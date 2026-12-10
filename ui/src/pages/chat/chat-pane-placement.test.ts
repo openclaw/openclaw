@@ -376,7 +376,7 @@ describe("chat pane placement", () => {
       } else {
         const reason =
           scenario === "unsupported runtime"
-            ? "This runtime doesn’t support paired devices"
+            ? "This harness doesn’t support paired devices."
             : "Ask an admin to allow the required command on this device, or pick another device.";
         expect(option("device:build-mac")).toMatchObject({ disabled: true, title: reason });
         if (scenario === "unsupported runtime") {

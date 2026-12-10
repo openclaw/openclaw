@@ -26,24 +26,6 @@ export function buildDiscordRoutePeer(params: {
   };
 }
 
-export function buildDiscordConversationRouteContext(params: {
-  isDirectMessage: boolean;
-  isGroupDm: boolean;
-  directUserId?: string | null;
-  conversationId: string;
-  isThread: boolean;
-  parentConversationId?: string;
-}) {
-  return {
-    ConversationRouteContextObserved: true as const,
-    ConversationRoutePeerId: buildDiscordRoutePeer(params).id,
-    NativeChannelId: params.conversationId,
-    InboundAccessAuthorized: true as const,
-    MessageThreadId: params.isThread ? params.conversationId : undefined,
-    ThreadParentId: params.isThread ? params.parentConversationId : undefined,
-  };
-}
-
 export function resolveDiscordConversationRoute(params: {
   cfg: OpenClawConfig;
   defaultAgentId?: string;

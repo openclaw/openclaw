@@ -330,6 +330,9 @@ export class QuestionPrompt implements Component, Focusable {
       theme.header(
         `Question ${this.step + 1}/${this.record.questions.length} · ${safeText(question.header)}`,
       ),
+      ...(this.record.message && this.record.message !== question.question
+        ? [safeText(this.record.message)]
+        : []),
       safeText(question.question),
       theme.dim(`Expires in ${seconds}s`),
     ];

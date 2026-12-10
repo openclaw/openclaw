@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   AgentDatabaseAdmissionError,
@@ -15,7 +20,9 @@ import {
 } from "./control-ui-session-entry-path.js";
 import { serveControlUiSessionEntry } from "./control-ui-session-entry.js";
 import { AUTH_TOKEN, createRequest, createResponse } from "./server-http.test-harness.js";
+import { sessionProjectionNotReady } from "./session-projection-work.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 
 const { authenticate, resolveSession, current } = vi.hoisted(() => ({
   authenticate: vi.fn(),
@@ -31,6 +38,14 @@ vi.mock(import("./control-ui-session-path-resolve.js"), async (importOriginal) =
   resolveControlUiSessionPath: resolveSession,
 }));
 const canonical = "/control/chat/main/launch-12345678aaaa40008000000000000001";
+const expectedTarget = {
+  namespace: "chat",
+  kind: "short",
+  agentId: "main",
+  shortId: "12345678aaaa40008000000000000001",
+  slugHint: "launch",
+  literalSessionKey: "agent:main:launch-12345678aaaa40008000000000000001",
+};
 const entry = entryUrl(canonical, "/control");
 const profile = { profileId: "viewer", displayName: "Viewer", hasAvatar: false, updatedAt: 1 };
 const projection = {} as SessionRowProjection;
@@ -51,6 +66,7 @@ async function request(
   path = entry,
   mode: "token" | "password" | "trusted-proxy" = "trusted-proxy",
   startup?: AgentDatabasePreparation,
+  rows = projection,
 ) {
   const response = createResponse();
   const serveApp = vi.fn<Parameters<typeof serveControlUiSessionEntry>[0]["serveApp"]>(
@@ -60,7 +76,7 @@ async function request(
     req: createRequest({ path, host: "localhost" }),
     res: response.res,
     basePath: "/control",
-    projection,
+    projection: rows,
     auth: { ...AUTH_TOKEN, mode },
     serveApp,
     ...(startup ? { agentDatabaseStartup: startup } : {}),
@@ -176,25 +192,48 @@ describe("protected canonical session handoff", () => {
     expect(parseReturn(`${path}&${duplicate}`, "/control")).toBeNull();
   });
 
-  it.each([
-    "__openclawSessionFacePreference=1",
-    "__openclawSessionKey=agent%3Aother%3Adashboard%3A11111111-2222-3333-4444-555555555555",
-    "__openclawSessionKey=agent%3Amain%3Adashboard%3A11111111-2222-3333-4444-555555555555&__openclawComposerFocus=1",
-  ])("preserves navigation hints %s without changing the authenticated target", async (query) => {
-    const path = `${canonical}?${query}`;
+  const navigationHints: Array<[string, string]> = [
+    ["__openclawSessionKey", "agent:other:dashboard:11111111-2222-3333-4444-555555555555"],
+    ["__openclawComposerFocus", "1"],
+    ["draft", "follow up & = 雪"],
+  ];
+  const hintOrders: Array<Array<[string, string]>> = [
+    [],
+    ...navigationHints.flatMap((first) =>
+      navigationHints.flatMap((second) =>
+        first === second
+          ? [[first]]
+          : [
+              [first, second],
+              [first, second].concat(
+                navigationHints.filter((third) => third !== first && third !== second),
+              ),
+            ],
+      ),
+    ),
+  ];
+  it.each(
+    hintOrders.map((hints) => ({ hints, order: hints.map(([key]) => key).join(",") || "none" })),
+  )("keeps pathname identity with navigation hints $order", async ({ hints }) => {
+    const query = new URLSearchParams(hints).toString();
+    const path = query ? `${canonical}?${query}` : canonical;
+    expect(parseReturn(path, "/control")).toEqual(expectedTarget);
+
+    const opened = await request(entryUrl(path, "/control"));
+
+    expect(opened.res.statusCode).toBe(200);
+    expect(opened.serveApp).toHaveBeenCalledExactlyOnceWith(path, expect.any(Function));
+    expect(resolveSession).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ target: expectedTarget }),
+    );
+  });
+
+  it("preserves face preference without changing the authenticated target", async () => {
+    const path = `${canonical}?__openclawSessionFacePreference=1`;
     const opened = await request(entryUrl(path, "/control"));
     expect(opened.serveApp).toHaveBeenCalledWith(path, expect.any(Function));
     expect(resolveSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        target: {
-          namespace: "chat",
-          kind: "short",
-          agentId: "main",
-          shortId: "12345678aaaa40008000000000000001",
-          slugHint: "launch",
-          literalSessionKey: "agent:main:launch-12345678aaaa40008000000000000001",
-        },
-      }),
+      expect.objectContaining({ target: expectedTarget }),
     );
   });
 
@@ -211,6 +250,15 @@ describe("protected canonical session handoff", () => {
     current.mockReturnValue(false);
     expect(opened.serveApp.mock.calls[0]?.[1]?.()).toBe(false);
   });
+  it("answers still-loading sessions with a retryable 503, never a denial", async () => {
+    resolveSession.mockRejectedValue(sessionProjectionNotReady());
+    for (const path of [`${entry}&probe=1`, entry]) {
+      const result = await request(path);
+      expect(result.res.statusCode).toBe(503);
+      expect(result.setHeader).toHaveBeenCalledWith("Retry-After", "1");
+      expect(result.serveApp).not.toHaveBeenCalled();
+    }
+  });
   it("ends a denied handoff without redirecting into another reader probe", async () => {
     resolveSession.mockResolvedValue(null);
     const probe = await request(`${entry}&probe=1`);
@@ -221,6 +269,39 @@ describe("protected canonical session handoff", () => {
     expect(opened.setHeader).not.toHaveBeenCalledWith("Location", expect.anything());
     expect(opened.getBody()).toContain("Session unavailable");
     expect(opened.setHeader).not.toHaveBeenCalledWith("X-OpenClaw-Session-Entry", "1");
+  });
+  it("opens the main route before its first message, as with a present main", async () => {
+    const actual = await vi.importActual<typeof import("./control-ui-session-path-resolve.js")>(
+      "./control-ui-session-path-resolve.js",
+    );
+    resolveSession.mockImplementation(actual.resolveControlUiSessionPath);
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const rows = createSessionRowProjectionFixture({ cfg, store: {} });
+    try {
+      const main = "/control/chat/main";
+      const mainEntry = entryUrl(main, "/control");
+      const openMain = async () => {
+        const probe = await request(`${mainEntry}&probe=1`, undefined, undefined, rows);
+        expect(probe.res.statusCode).toBe(204);
+        const opened = await request(mainEntry, undefined, undefined, rows);
+        expect(opened.serveApp).toHaveBeenCalledWith(main, expect.any(Function));
+        expect(opened.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry", "1");
+        return opened.serveApp.mock.calls[0]?.[1];
+      };
+      const beforeFirstMessage = await openMain();
+      rows.setEntry("agent:main:main", { sessionId: "first", updatedAt: 1 });
+      // The row appearing keeps an app document that was opened without one.
+      expect(beforeFirstMessage?.()).toBe(true);
+      await openMain();
+      // Any other missing session still ends the handoff.
+      const missing = await request(entry, undefined, undefined, rows);
+      expect(missing.res.statusCode).toBe(403);
+      expect(missing.getBody()).toContain("Session unavailable");
+    } finally {
+      rows.dispose();
+      clearRuntimeConfigSnapshot();
+    }
   });
   it("keeps explicit password login on the existing app login gate", async () => {
     authenticate.mockImplementation(async ({ res, replyOnFailure }) => {

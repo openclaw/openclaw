@@ -1,4 +1,4 @@
-import type { Client, Prompt, Resource, Tool } from "@modelcontextprotocol/client";
+import type { Client, McpSubscription, Prompt, Resource, Tool } from "@modelcontextprotocol/client";
 import {
   asPositiveFiniteNumber,
   clampPositiveTimerTimeoutMs,
@@ -114,6 +114,28 @@ async function collectMcpPaginatedItems<T>(
   } finally {
     clearTimeout(deadlineTimer);
   }
+}
+
+const adoptedSubscriptions = new WeakSet<McpSubscription>();
+
+/**
+ * The SDK opens one 2026-07-28 change stream while connecting and does not reopen it after it
+ * drops, so the first caller adopts that stream and later ones listen again.
+ */
+export async function listenForMcpCatalogChanges(
+  client: Client,
+  timeout: number,
+): Promise<McpSubscription | undefined> {
+  const opened = client.autoOpenedSubscription;
+  if (opened && !adoptedSubscriptions.has(opened)) {
+    adoptedSubscriptions.add(opened);
+    return opened;
+  }
+  if (!client.getServerCapabilities()?.tools?.listChanged) {
+    return undefined;
+  }
+  // A server that refuses the stream still serves its catalog; the next load asks again.
+  return client.listen({ toolsListChanged: true }, { timeout }).catch(() => undefined);
 }
 
 export async function listAllMcpTools(

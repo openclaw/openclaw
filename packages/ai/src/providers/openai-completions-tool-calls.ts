@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { measureUtf8AppendBytes } from "../transports/openai-transport-shared.js";
-import { finalizeTerminalToolCallArguments } from "../transports/transport-stream-shared.js";
+import {
+  finalizeTerminalToolCallArguments,
+  parseTerminalToolCallArguments,
+} from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, ToolCall } from "../types.js";
 
 type ChatCompletionToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
@@ -114,7 +117,20 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
     delete ordinaryDelta.function_call;
     delete ordinaryDelta.tool_calls;
     if (delta.tool_calls && delta.tool_calls.length > 0) {
-      for (const toolCall of delta.tool_calls) {
+      const toolCalls = delta.tool_calls.map((rawToolCall) => {
+        const rawArguments: unknown = rawToolCall.function?.arguments;
+        // Compatible servers may send a complete object instead of string fragments.
+        // Validate it before byte accounting; downstream consumers still receive JSON text.
+        const toolCall =
+          rawArguments === undefined || typeof rawArguments === "string"
+            ? rawToolCall
+            : {
+                ...rawToolCall,
+                function: {
+                  ...rawToolCall.function,
+                  arguments: JSON.stringify(parseTerminalToolCallArguments(rawArguments)),
+                },
+              };
         const index = typeof toolCall.index === "number" ? toolCall.index : undefined;
         // Both consumers resolve index first, then id; bind every supplied alias
         // to one byte state so compatible id-only continuations cannot reset the cap.
@@ -136,12 +152,13 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
           throw new Error("Exceeded tool-call argument buffer limit");
         }
         state.pendingHighSurrogate = append.endsWithHighSurrogate;
-      }
+        return toolCall;
+      });
       const precedingDeltas = takePendingFollowingDeltas();
       sawModernToolCall = true;
       pendingLegacyArgumentBytes = 0;
       pendingLegacyToolCall = undefined;
-      return [...precedingDeltas, { delta: ordinaryDelta, toolCalls: delta.tool_calls }];
+      return [...precedingDeltas, { delta: ordinaryDelta, toolCalls }];
     }
 
     const functionCall = delta.function_call;

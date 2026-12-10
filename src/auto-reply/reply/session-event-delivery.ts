@@ -2,6 +2,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
+import { copyReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
@@ -63,46 +64,76 @@ export function createSessionEventReplyDelivery(params: {
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
 }) {
+  const job = params.options.scheduledAutomation?.job;
+  const runStartedAt = job?.state.runningAtMs ?? Date.now();
   const state: {
     delivered: boolean;
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     deliveryError?: string;
     summary?: string;
+    readonly channelRoute: DeliveryContext | undefined;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
     deliveryAttempted: false,
     deliveryAmbiguous: false,
+    get channelRoute() {
+      const target = params.target();
+      const route = params.route() ?? target?.deliveryContext;
+      return params.options.deliver === false ||
+        target?.deliver === false ||
+        !route?.channel ||
+        route.channel === INTERNAL_MESSAGE_CHANNEL
+        ? undefined
+        : route;
+    },
     async deliver(payload, kind) {
       await params.prepareCurrent();
       if (kind === "final" && payload.text) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
+      const route = state.channelRoute;
       if (
-        params.options.deliver === false ||
-        params.target()?.deliver === false ||
+        !route ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
         (kind === "final" && params.sourceReplyDelivered())
       ) {
         return;
       }
-      const route = params.route();
-      if (!route?.channel || route.channel === INTERNAL_MESSAGE_CHANNEL) {
-        // Internal/WebChat transcript results are not evidence of a transport send.
-        return;
-      }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
+      if (job?.payload.kind === "agentTurn") {
+        const { resolveStaleCronDeliveryError } =
+          await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
+        const stale = resolveStaleCronDeliveryError({
+          job,
+          runStartedAt,
+          cfgWithAgentDefaults: getSessionEventRuntimeConfig(),
+        });
+        if (stale) {
+          state.deliveryError = stale;
+          return;
+        }
+      }
       const assertDeliveryCurrent = () => {
         params.assertEffectCurrent();
         params.options.scheduledAutomation?.assertDeliveryCurrent?.();
       };
+      const replyToId =
+        params.options.source === "restart" ? params.options.restartReplyToId : undefined;
+      // This anchor belongs to the original request, not the synthetic event or a model directive.
+      const deliveryPayload = replyToId
+        ? setReplyPayloadMetadata(
+            copyReplyPayloadMetadata(payload, { ...payload, replyToId, replyToCurrent: undefined }),
+            { replyToIdExplicit: true },
+          )
+        : payload;
       const result = await deliverReply({
         cfg: getSessionEventRuntimeConfig(),
         agentId: params.agentId,
         sessionKey: params.sessionKey,
-        payload,
+        payload: deliveryPayload,
         replyKind: kind,
         abortSignal: params.signal,
         beforeDeliver: async () => {

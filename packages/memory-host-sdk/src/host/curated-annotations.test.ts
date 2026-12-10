@@ -73,7 +73,7 @@ describe("curated annotation grammar", () => {
 
   it("parses incomplete recall annotations without pathological backtracking", () => {
     const sourceLines = [`- Incomplete. <!--trigger:${"--><!--project:".repeat(26)}X`];
-    // #138995's exponential suffix regex took 44 s on this 417-character witness.
+    // The exponential suffix regex took 44 s on this 417-character witness.
     // Time only the sub-millisecond parser; 2 s leaves ample scheduling headroom.
     const started = performance.now();
     const metadata = extractCuratedEntryRecallMetadata({

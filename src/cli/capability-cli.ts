@@ -26,6 +26,10 @@ const capabilityCommandGroups = [
     "video",
     async () => (await import("./capability-cli/video.js")).registerVideoCapabilityCommands,
   ],
+  [
+    "music",
+    async () => (await import("./capability-cli/music.js")).registerMusicCapabilityCommands,
+  ],
   ["web", async () => (await import("./capability-cli/web.js")).registerWebCapabilityCommands],
   [
     "embedding",

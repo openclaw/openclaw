@@ -20,7 +20,7 @@ vi.mock("../config/sessions/legacy-main-session-migration.js", () => ({
 
 const { ensureOnboardingAgent } = await import("./onboard-agent.js");
 type AgentOptions = Parameters<typeof ensureOnboardingAgent>[0];
-const ensureAgent = (options: Partial<AgentOptions> = {}) =>
+const ensureAgent = (options: Partial<AgentOptions>) =>
   ensureOnboardingAgent({ config: {}, workspace: "/tmp/work", ...options });
 const mainConfig = { agents: { entries: { main: {} } } };
 
@@ -55,7 +55,7 @@ it("provisions explicit main through createAgent on a fresh install", async () =
   expect(mocks.createAgent.mock.calls[0]?.[0]?.entry).not.toHaveProperty("default");
   expect(result).toMatchObject({
     agentId: "main",
-    // Creation rebases the caller onto its own persisted config revision (#112678).
+    // Creation rebases the caller onto its own persisted config revision.
     configHash: "hash-after-create",
     config: {
       agents: { defaults: { model }, entries: { main: {} } },

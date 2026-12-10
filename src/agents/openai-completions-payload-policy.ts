@@ -86,6 +86,13 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
           );
         }
         Object.assign(payload, extraBody);
+        // Model-wide tool choices cannot select a tool on tool-free requests.
+        if (
+          Object.hasOwn(extraBody, "tool_choice") &&
+          (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
+        ) {
+          delete payload.tool_choice;
+        }
       }
       if (stripStore) {
         delete payload.store;

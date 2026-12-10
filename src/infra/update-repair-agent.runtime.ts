@@ -95,6 +95,7 @@ export async function withUpdateRepairEnvironment<T>(
       serviceRepairPolicy: "external",
       deferConfiguredPluginInstallRepair: Boolean(target.environment),
     }),
+    { OPENCLAW_SUPERVISOR_MODE: "external" },
   );
   io.clearRuntimeConfigSnapshot();
   paths.pinRuntimePaths();

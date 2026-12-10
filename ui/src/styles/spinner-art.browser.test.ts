@@ -5,7 +5,6 @@ import "./custodian.css";
 import "./device-pair-setup.css";
 import "./panel-loading-skeleton.css";
 import "./sidebar-agent-roster.css";
-import "./wizard-sign-in.css";
 import "./wizard-step-controls.css";
 import "../pages/chat/components/chat-activity-pills.css";
 import "../pages/chat/components/chat-details-processes.css";
@@ -35,7 +34,7 @@ const fixture = `
   <span id="processes" data-art="--spinner-mask-small" class="chat-details-processes__spinner"></span>
   <span id="subagents" data-art="--spinner-mask-small" class="chat-details-subagents__spinner"></span>
   <span class="session-worker-stop__button-state">
-    <span id="worker-stop" data-art="--spinner-mask" class="session-worker-stop__spinner"></span>
+    <span id="worker-stop" data-art="--spinner-mask" class="btn__spinner"></span>
   </span>
   <div id="approval" data-art="--spinner-mask-large" class="approval-page__spinner"></div>
   <span id="custodian" data-art="--spinner-mask" class="custodian__history-spinner"></span>

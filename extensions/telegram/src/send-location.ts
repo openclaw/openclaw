@@ -47,6 +47,8 @@ export async function sendLocationTelegram(
         messageThreadId: opts.messageThreadId,
         replyToMessageId: opts.replyToMessageId,
         replyQuoteText: opts.quoteText,
+        replyQuotePosition: opts.quotePosition,
+        replyQuoteEntities: opts.quoteEntities,
         useReplyIdAsQuoteSource: true,
       },
     });

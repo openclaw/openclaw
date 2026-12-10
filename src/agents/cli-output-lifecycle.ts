@@ -12,12 +12,14 @@ export function parseCliBackendLifecycleLine(params: {
   backendId: string;
   backend: CliBackendConfig;
   parse?: CliBackendParseJsonlLifecycleEvent;
+  observe?: (line: string) => void;
 }): { events: readonly CliBackendParsedJsonlLifecycleEvent[] } | { errorText: string } | undefined {
-  if (!params.parse) {
+  if (!params.parse && !params.observe) {
     return undefined;
   }
   try {
-    const parsed = params.parse(params.line, {
+    params.observe?.(params.line);
+    const parsed = params.parse?.(params.line, {
       backendId: params.backendId,
       backend: params.backend,
     });

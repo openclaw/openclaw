@@ -12,7 +12,7 @@ export async function createCodeModeToolApiFile(
   entry: Pick<ToolSearchCatalogEntry, "source" | "parameters" | "outputSchema">,
 ): Promise<CodeModeApiVirtualFile> {
   const trusted = entry.source === "openclaw";
-  const input = trusted ? toolSchemaDeclaration(entry.parameters) : "unknown";
+  const input = trusted ? toolSchemaDeclaration(entry.parameters, "input") : "unknown";
   const variants = trusted ? readToolOutputSchemaVariants(entry.outputSchema) : undefined;
   let optional = false;
   if (trusted) {
@@ -200,10 +200,23 @@ function createVariantDeclarations(params: {
   if (!append("};")) {
     return undefined;
   }
-  const fallback = names.join(" | ");
+  // Both overloads share the complete union; constrain the inferred key so the
+  // conditional also needs only one fallback.
+  const fallback = `${prefix}Output`;
+  // The action map already names its result types. Index it instead of listing every
+  // alias twice; unmapped branches still belong to the complete fallback union.
+  const mapped = new Set(variants.mapping.values());
+  const union = names.join(" | ");
+  const indexed = [
+    `${mappingName}[keyof ${mappingName}]`,
+    ...names.filter((_name, index) => !mapped.has(index)),
+  ].join(" | ");
+  if (!append(`type ${fallback} = ${indexed.length < union.length ? indexed : union};`)) {
+    return undefined;
+  }
   if (
     !append(
-      `declare function ${callableName}<const Input extends ${inputName}>(input: Input): Promise<Input extends { ${JSON.stringify(variants.inputProperty)}: infer Value } ? Value extends keyof ${mappingName} ? ${mappingName}[Value] : ${fallback} : ${fallback}>;`,
+      `declare function ${callableName}<const Input extends ${inputName}>(input: Input): Promise<Input extends { ${JSON.stringify(variants.inputProperty)}: infer Value extends keyof ${mappingName} } ? ${mappingName}[Value] : ${fallback}>;`,
     ) ||
     !append(
       `declare function ${callableName}(input${optional ? "?" : ""}: ${inputName}): Promise<${fallback}>;`,

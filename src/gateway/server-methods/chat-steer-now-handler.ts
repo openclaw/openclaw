@@ -4,12 +4,11 @@ import {
   validateChatSteerNowParams,
   type ChatSteerNowResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  getRpcSourceForGateway,
-  getRpcSourceIdentity,
-} from "../../sessions/session-controller.rpc-sources.js";
+import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import { sendSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
+import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -31,34 +30,33 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    const target = sessionAccessAuthority.target;
-    if (params.sessionId !== target.sessionId) {
-      respond(
-        false,
-        undefined,
-        errorShape(
-          ErrorCodes.INVALID_REQUEST,
-          "The conversation changed; reload before sending now.",
-        ),
-      );
-      return;
-    }
     try {
       const assertCurrent = () => {
         signal?.throwIfAborted();
         sessionAccessAuthority.assertCurrent();
       };
       assertCurrent();
+      // A reset stops the run and cancels waiting input, so an old steer is already settled.
+      const target = sessionAccessAuthority.target;
+      const projection = getSessionRowProjection(context);
+      const chat = projection?.sharingTarget({ agentId: target.agentId, key: target.sessionKey });
       const source = getRpcSourceForGateway(params.runId, context.resolveGatewayContext);
       let result: ChatSteerNowResult = { status: "settled", tools: [] };
       if (source) {
-        const identity = getRpcSourceIdentity(source);
-        result =
-          identity.agentId === target.agentId &&
-          identity.sessionKey === target.sessionKey &&
-          identity.sessionId === target.sessionId
-            ? await sendSessionControllerSteerNow(source.input, assertCurrent)
-            : { status: "unavailable", tools: [] };
+        // The run's controller entry is the chat; its captured session id goes stale.
+        const inChat =
+          chat &&
+          getRpcSourceForGateway(
+            params.runId,
+            context.resolveGatewayContext,
+            captureRuntimeSessionTarget(
+              { storePath: chat.storePath, physicalPaths: projection?.physicalPaths },
+              target,
+            ),
+          ) === source;
+        result = inChat
+          ? await sendSessionControllerSteerNow(source.input, assertCurrent)
+          : { status: "unavailable", tools: [] };
       }
       respond(true, result);
     } catch (error) {

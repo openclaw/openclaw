@@ -4,6 +4,7 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/index.js";
+import { isRetryableGatewayStartupUnavailableError } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
 import type { AgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
@@ -89,14 +90,15 @@ export async function serveControlUiSessionEntry(
     for (;;) {
       let preparation: Promise<void> | undefined;
       try {
-        selected = await resolveControlUiSessionPath({
-          target,
-          projection,
-          client,
-          isCurrent: requestAuth.hasCurrentClientAuthority,
-        });
+        selected = await resolveControlUiSessionPath({ target, projection, client });
         break;
       } catch (error) {
+        if (isRetryableGatewayStartupUnavailableError(error)) {
+          res.statusCode = 503;
+          res.setHeader("Retry-After", "1");
+          res.end(probe ? undefined : "Sessions are still loading; retry shortly.");
+          return true;
+        }
         if (
           !(error instanceof AgentDatabaseAdmissionError) ||
           error.refusal.code !== "agent-database-inspection-pending"
@@ -114,16 +116,14 @@ export async function serveControlUiSessionEntry(
         }
       }
       await preparation;
-      await requestAuth.revalidate();
     }
   }
-  if (!selected || !projection || !requestAuth.hasCurrentClientAuthority()) {
+  if (!selected || !projection) {
     res.statusCode = 403;
     res.end(probe ? undefined : "Session unavailable. Reload the conversation or log in again.");
     return true;
   }
-  await requestAuth.revalidate();
-  const isCurrent = () => requestAuth.hasCurrentClientAuthority() && selected.isCurrent();
+  const isCurrent = selected.isCurrent;
   if (probe) {
     res.statusCode = isCurrent() ? 204 : 403;
     res.end();

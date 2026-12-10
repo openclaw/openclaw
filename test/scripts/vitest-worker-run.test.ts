@@ -1,4 +1,4 @@
-import { ChildProcess } from "node:child_process";
+import { ChildProcess, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,6 +7,37 @@ import { createVitestWorkerRun } from "../../scripts/lib/vitest-worker-run.mts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../helpers/promise.js";
 import { runVitestShutdownCommand } from "../helpers/vitest-shutdown-command.js";
+
+it.runIf(process.platform === "linux")(
+  "retains the native stack of a crashed compiler",
+  async ({ skip }) => {
+    if (spawnSync("strace", ["-k", "-o", "/dev/null", "true"]).status !== 0) {
+      skip("Requires strace with native stack unwinding");
+    }
+    const lifetime = createFixtureLifetime();
+    const directory = lifetime.createTempDir("compiler-crash-");
+    const compiler = path.join(directory, "compiler");
+    fs.writeFileSync(compiler, "#!/bin/sh\nulimit -c 0\nkill -SEGV $$\n", { mode: 0o700 });
+    const owner = createVitestWorkerRun(
+      { ...process.env, OPENCLAW_VITEST_COMPILER_TRACE_DIR: directory },
+      undefined,
+      "full",
+      compiler,
+    );
+    try {
+      await expect(owner.prepare()).rejects.toThrow(
+        "Compiled subprocess build failed with exit code 139",
+      );
+      const traces = fs.globSync("vitest-compiler-*.txt", { cwd: directory });
+      expect(
+        traces.map((file) => fs.readFileSync(path.join(directory, file), "utf8")).join(""),
+      ).toMatch(/--- SIGSEGV[^\n]*\n\s*(?:\d+\s+)?\s*> \//);
+    } finally {
+      await owner.dispose().catch(() => {});
+      await lifetime.cleanup();
+    }
+  },
+);
 
 it.for(["before-ready", "success", "failure"] as const)(
   "joins a managed borrower through %s",

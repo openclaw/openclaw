@@ -206,7 +206,7 @@ function applyPageGatewayEvent(
             refreshPullRequestsForStreamedLinks(state, payload.runId, payload.deltaText);
           }
           const shouldRefreshPullRequests = finalAssistantReplyHasPullRequestLink(state, payload);
-          if (handleChatGatewayEvent(state, payload) === "injected") {
+          if (handleChatGatewayEvent(state, payload, event.seq) === "injected") {
             chatRunPresentation(state).publish();
             return;
           }

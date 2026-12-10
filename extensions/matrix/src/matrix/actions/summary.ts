@@ -56,7 +56,7 @@ export function summarizeMatrixRawEvent(event: MatrixRawEvent): MatrixMessageSum
       : (resolveMatrixReplacementContent(event) ?? content);
   let relType: string | undefined;
   let eventId: string | undefined;
-  if (relates) {
+  if (relates && typeof relates === "object") {
     if ("rel_type" in relates) {
       relType = relates.rel_type;
       eventId = relates.event_id;

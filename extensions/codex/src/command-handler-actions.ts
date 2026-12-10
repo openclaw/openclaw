@@ -32,12 +32,16 @@ import { isSameCodexAppServerThreadOwner } from "./app-server/thread-ownership.j
 import { assertCodexSupervisionThreadLineage } from "./app-server/thread-policy.js";
 import {
   assertCodexHostOwnerCurrent,
-  canMutateCodexHost,
   CODEX_FULL_PERMISSIONS_AUTH_ERROR,
   hasCodexAdminScope,
 } from "./command-authorization.js";
-import { formatCodexDisplayText, formatComputerUseStatus } from "./command-formatters.js";
 import {
+  formatCodexDisplayText,
+  formatComputerUseStatus,
+  formatStartedCodexReview,
+} from "./command-formatters.js";
+import {
+  type CodexReviewTarget,
   formatComputerUsePersistentIdentityMigration,
   parseBindArgs,
   parseComputerUseArgs,
@@ -83,16 +87,14 @@ export async function resolveCodexNativeCommandSandboxBlock(
   ctx: PluginCommandContext,
   subcommand: string,
   args: readonly string[],
+  skipsNativeExecution: boolean,
 ): Promise<{
   block: string | undefined;
   assertCurrent: () => Promise<void>;
   source?: PreparedSessionSourceAssertion;
   release: () => void;
 }> {
-  if (
-    isReadOnlyCodexGoalCommand(subcommand, args) ||
-    returnsBeforeNativeCodexExecution(subcommand, args)
-  ) {
+  if (skipsNativeExecution) {
     return { block: undefined, async assertCurrent() {}, release() {} };
   }
   const sessionKey = ctx.sessionTarget?.sessionKey ?? ctx.sessionKey;
@@ -167,6 +169,7 @@ export function isReadOnlyCodexGoalCommand(subcommand: string, args: readonly st
 export function returnsBeforeNativeCodexExecution(
   subcommand: string,
   args: readonly string[],
+  reviewTarget: CodexReviewTarget | undefined,
 ): boolean {
   switch (subcommand) {
     case "bind":
@@ -183,8 +186,9 @@ export function returnsBeforeNativeCodexExecution(
       return (
         args.length === 0 || args.length > 1 || parseCodexPermissionsModeArg(args[0]) === undefined
       );
-    case "compact":
     case "review":
+      return reviewTarget === undefined;
+    case "compact":
     case "detach":
     case "unbind":
     case "stop":
@@ -224,9 +228,6 @@ export async function handleComputerUseCommand(
   }
   if (Object.keys(parsed.persistentIdentity).length > 0) {
     return formatComputerUsePersistentIdentityMigration(parsed);
-  }
-  if (parsed.action === "install" && !canMutateCodexHost(ctx)) {
-    return "Only an owner or operator.admin gateway client can configure Codex Computer Use.";
   }
   const { agentDir } = resolveCodexConversationControlScope(ctx);
   const params: CodexComputerUseSetupParams = {
@@ -493,22 +494,19 @@ export async function setConversationPreference(
   if (value && !parsed && value.trim().toLowerCase() !== "status") {
     return usage;
   }
-  // Match sessions.create/sessions.patch: full access requires operator.admin,
-  // even when the command sender is an owner.
-  if (parsed === "yolo" && !hasCodexAdminScope(ctx)) {
+  // Full access requires operator.admin in the turn's admitted grant. A Gateway client's grant is
+  // its scopes. A channel turn's grant reaches sessions.patch through setPermissionModeV1, and
+  // sessions.patch requires operator.admin for full access.
+  const grantDecides = !ctx.gatewayClientScopes && ctx.runtimeContext?.setPermissionModeV1;
+  if (parsed === "yolo" && !hasCodexAdminScope(ctx) && !grantDecides) {
     return CODEX_FULL_PERMISSIONS_AUTH_ERROR;
   }
   return await setCodexConversationPermissions({
+    patchSessionPermissions: ctx.runtimeContext?.setPermissionModeV1,
     mode: parsed,
     config: ctx.config,
     storePath: authority.storePath,
     assertCurrent: parsed ? authority.assertHostMutationCurrent : authority.assertHostCurrent,
-    sourceAuthority: parsed
-      ? composeSessionEntryCommitGuards([
-          authority.mutationSource,
-          authority.assertHostMutationCurrent,
-        ])
-      : undefined,
     session: {
       agentId: target.agentId,
       sessionId: ctx.sessionId,
@@ -521,22 +519,18 @@ export async function startThreadAction(
   deps: CodexCommandDeps,
   ctx: PluginCommandContext,
   pluginConfig: CodexPluginConfig | undefined,
-  kind: "compact" | "review",
-  args: string[],
+  action: { kind: "compact" } | { kind: "review"; target: CodexReviewTarget },
 ): Promise<string> {
-  if (args.length > 0) {
-    return `Usage: /codex ${kind}`;
-  }
   const authority = await resolvePreparedCodexCommandAuthority(deps, ctx);
   using _ = { [Symbol.dispose]: authority.release };
   const { target, binding } = authority;
   if (!target) {
-    return `Cannot start Codex ${kind === "compact" ? "compaction" : "review"} because this command did not include a stable binding identity.`;
+    return `Cannot start Codex ${action.kind === "compact" ? "compaction" : "review"} because this command did not include a stable binding identity.`;
   }
   if (!binding?.threadId) {
     return `No Codex thread is attached to this OpenClaw session yet.`;
   }
-  if (kind === "compact") {
+  if (action.kind === "compact") {
     const sessionTarget = ctx.sessionTarget;
     if (
       !ctx.sessionId ||
@@ -588,7 +582,7 @@ export async function startThreadAction(
     codexControlRequest(
       pluginConfig,
       CODEX_CONTROL_METHODS.review,
-      { threadId: binding.threadId, target: { type: "uncommittedChanges" } },
+      { threadId: binding.threadId, target: action.target },
       {
         agentDir: target.agentDir,
         authProfileId: connection.clientAuthProfileId,
@@ -608,7 +602,7 @@ export async function startThreadAction(
       },
     ),
   );
-  return `Started Codex review for thread ${formatCodexDisplayText(binding.threadId)}.`;
+  return formatStartedCodexReview(binding.threadId, action.target);
 }
 
 function supervisedCommandGuard(

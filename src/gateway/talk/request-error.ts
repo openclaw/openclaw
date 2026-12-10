@@ -1,5 +1,6 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope.js";
+import { OperatorRefusalError } from "../operator-refusal.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { formatForLog } from "../ws-log.js";
 import { TalkRelayCapacityError } from "./relay-session-lifecycle.js";
@@ -12,6 +13,10 @@ export function talkRequestError(
   const classify = projection !== "legacy-relay";
   if (classify && error instanceof SessionMutationAuthorizationChangedError) {
     return error.error;
+  }
+  // A role refusal is final for this request; it is not a Talk outage.
+  if (classify && error instanceof OperatorRefusalError) {
+    return errorShape(ErrorCodes.FORBIDDEN, error.message);
   }
   const message = formatForLog(error);
   // Typed so clients can report "busy" without parsing this message.

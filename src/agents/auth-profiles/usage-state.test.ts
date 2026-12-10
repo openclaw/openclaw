@@ -8,6 +8,7 @@ import {
   clearExpiredCooldowns,
   resetAuthProfileFailureState,
   getSoonestCooldownExpiry,
+  getStoredRateLimitReset,
   isProfileInCooldown,
   resolveProfilesUnavailableReason,
   resolveProfileUnusableUntil,
@@ -21,6 +22,7 @@ it("preserves a sibling model cooldown until that model succeeds", () => {
     cooldownReason: "rate_limit",
     cooldownModel: "primary",
     cooldownUntil: 31_000,
+    rateLimitReset: { at: 31_000, model: "primary" },
     lastRateLimitAt: 1_000,
   };
   const siblingSuccess = resetAuthProfileFailureState(existing, { lastUsed: 2_000 }, "fallback");
@@ -29,6 +31,7 @@ it("preserves a sibling model cooldown until that model succeeds", () => {
     resetAuthProfileFailureState(siblingSuccess, { lastUsed: 32_000 }, "primary"),
   ).toMatchObject({
     cooldownUntil: undefined,
+    rateLimitReset: undefined,
     lastRateLimitAt: undefined,
     lastUsed: 32_000,
   });
@@ -80,6 +83,47 @@ beforeEach(() =>
   ),
 );
 afterEach(() => setCurrentPluginMetadataSnapshot(undefined));
+it("enforces an older cooldown without attributing its deadline to a provider", () => {
+  const deadline = Date.now() + 300_000;
+  const store = makeStore({
+    [anthropic]: { cooldownReason: "rate_limit", cooldownModel: sonnet, cooldownUntil: deadline },
+  });
+  expect(getSoonestCooldownExpiry(store, [anthropic], { forModel: sonnet })).toBe(deadline);
+  expect(getStoredRateLimitReset(store, [anthropic], sonnet).rateLimitResetAt).toBeUndefined();
+});
+
+it("names the first account reset only when every admitted account has its own", () => {
+  const work = "anthropic:work";
+  const startedAt = Date.now();
+  const soon = startedAt + 600_000;
+  const last = startedAt + 3_600_000;
+  const limited = (at: number, extra: Partial<Stats> = {}): Stats => ({
+    ...cooldown("rate_limit", sonnet, { cooldownUntil: at }),
+    rateLimitReset: { at, model: sonnet },
+    ...extra,
+  });
+  const resets = (stats: Stats, ids = [work, anthropic]) =>
+    getStoredRateLimitReset(makeStore({ [anthropic]: limited(last), [work]: stats }), ids, sonnet)
+      .rateLimitAccounts;
+  // Selection order puts the earlier reset first; ordinals follow profile IDs instead.
+  expect(resets(limited(soon))).toEqual({
+    earliest: { account: 2, at: soon },
+    latest: { account: 1, at: last },
+  });
+  for (const [stats, ids] of [
+    [limited(soon), [anthropic]],
+    [limited(soon), [work, anthropic, ""]],
+    [
+      limited(soon, { cooldownModel: gemini, rateLimitReset: { at: soon, model: gemini } }),
+      undefined,
+    ],
+    [limited(soon, { rateLimitReset: undefined }), undefined],
+    [limited(soon, { disabledReason: "billing", disabledUntil: last }), undefined],
+  ] as const) {
+    expect(resets(stats, ids && [...ids])).toBeUndefined();
+  }
+});
+
 it("resolves valid account-wide timestamps and ignores model-scoped windows", () => {
   const cases: Array<[Stats, Model, number | null]> = [
     [{}, undefined, null],
@@ -164,8 +208,8 @@ it.each([
   scenario({ cooldownUntil: now - 1_000 }, checks([], [undefined])),
   scenario({ cooldownUntil: now - 1_000, ...billingDisable }, checks([undefined])),
   scenario(cooldown("rate_limit", sonnet), copilotChecks, copilot),
-  scenario(cooldown("timeout", gemini), geminiChecks, google), // #87462
-  scenario(cooldown("model_not_found", sonnet), copilotChecks, copilot), // #116464
+  scenario(cooldown("timeout", gemini), geminiChecks, google),
+  scenario(cooldown("model_not_found", sonnet), copilotChecks, copilot),
   scenario(cooldown("rate_limit", sonnet, longerDisable), checks(["gpt-4.1"]), copilot),
   scenario(cooldown("timeout", gemini, longerBlock), checks([gemini], [geminiLite]), google),
   scenario({ blockedUntil: later, blockedModel: gemini }, checks([geminiLite]), google),

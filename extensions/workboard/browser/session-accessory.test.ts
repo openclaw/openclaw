@@ -36,15 +36,24 @@ it("reveals a reassigned linked card without changing the selected chat agent", 
   const { host, container } = mountAccessory(sessionKey, payload);
   Object.assign(host.agents, { selectedId: "writer", scopeId: "writer" });
   let destination: HTMLElement | undefined;
-  vi.mocked(host.navigation.openPage).mockImplementation(({ path }) => {
-    const page = mountPage({ boardId: path?.[0] ?? "__all__", connected: true });
-    page.cards([card]);
+  vi.mocked(host.navigation.openPage).mockImplementation(({ path, params }) => {
+    const page = mountPage({
+      boardId: path?.[0] ?? "__all__",
+      cardId: params?.cardId,
+      connected: true,
+    });
+    page.cards([
+      { ...card, id: "other", notes: "Other card", sessionKey: undefined },
+      { ...card, notes: "Linked card notes" },
+    ]);
     destination = page.container;
   });
   await vi.waitFor(() => expect(container.textContent).toContain(card.title));
   container.querySelector("a")!.click();
   await vi.waitFor(() =>
-    expect(destination?.querySelector(".workboard-board")?.textContent).toContain(card.title),
+    expect(destination?.querySelector(".workboard-detail")?.textContent).toContain(
+      "Linked card notes",
+    ),
   );
   expect(host.agents).toMatchObject({ scopeId: null, selectedId: "writer" });
 });

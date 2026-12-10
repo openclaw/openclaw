@@ -53,7 +53,6 @@ export const handleDiagnosticsCommand: CommandHandler = defineAuthorizedTextComm
     label: DIAGNOSTICS_COMMAND,
     match: (body) => matchCommandPrefix(body.trim(), DIAGNOSTICS_COMMAND, { allowColon: true }),
     ownerOnly: true,
-    silentUnauthorized: true,
   },
   async (input, args) => {
     const params = { ...input, command: { ...input.command } };
@@ -68,6 +67,7 @@ export const handleDiagnosticsCommand: CommandHandler = defineAuthorizedTextComm
                 await readSessionEntrySummariesInWorker({
                   agentId: params.agentId,
                   storePath: params.storePath,
+                  fields: ["agentHarnessId", "authProfileOverride", "delivery"],
                 })
               ).map(({ sessionKey, entry }) => [sessionKey, entry]),
             ),

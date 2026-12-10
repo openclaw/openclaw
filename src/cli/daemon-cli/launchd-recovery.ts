@@ -6,7 +6,12 @@ import {
   repairLaunchAgentBootstrap,
   resolveLaunchAgentLabel,
 } from "../../daemon/launchd.js";
-import type { GatewayServiceControlArgs } from "../../daemon/service-types.js";
+import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
+import type {
+  GatewayService,
+  GatewayServiceControlArgs,
+  GatewayServiceEnv,
+} from "../../daemon/service-types.js";
 
 const LAUNCH_AGENT_RECOVERY_MESSAGE =
   "Gateway LaunchAgent was installed but not loaded; re-bootstrapped launchd service.";
@@ -14,6 +19,7 @@ const LAUNCH_AGENT_RECOVERY_MESSAGE =
 /** Re-bootstrap an installed but unloaded LaunchAgent after a daemon start/restart command. */
 export async function recoverInstalledLaunchAgent<TResult extends "started" | "restarted">(params: {
   result: TResult;
+  repairMissingNode?: boolean;
   deadline?: GatewayServiceControlArgs["deadline"];
   env?: Record<string, string | undefined>;
 }): Promise<{
@@ -33,12 +39,19 @@ export async function recoverInstalledLaunchAgent<TResult extends "started" | "r
   if (!plistExists) {
     return null;
   }
-  const repaired = await repairLaunchAgentBootstrap({ env, deadline: params.deadline }).catch(
-    () => ({
-      ok: false as const,
-      status: "bootstrap-failed" as const,
-    }),
-  );
+  const repaired = await withGatewayServiceOperationLock(env, async () => {
+    const result = await repairLaunchAgentBootstrap({
+      env,
+      deadline: params.deadline,
+      repairMissingNode: params.repairMissingNode ?? true,
+    }).catch(() => ({ ok: false as const, status: "bootstrap-failed" as const }));
+    if (result.ok) {
+      const { clearLaunchAgentOperatorDisable } =
+        await import("../../daemon/launchd-operator-disable.js");
+      await clearLaunchAgentOperatorDisable(env);
+    }
+    return result;
+  });
   if (!repaired.ok) {
     if (
       repaired.status === "system-launchdaemon-conflict" ||
@@ -64,4 +77,21 @@ export async function recoverInstalledLaunchAgent<TResult extends "started" | "r
     loaded: true,
     message: LAUNCH_AGENT_RECOVERY_MESSAGE,
   };
+}
+
+/** An explicit Gateway start also restores login startup for a held job started externally. */
+export async function resumeOperatorDisabledLaunchAgent(
+  target: { serviceNoun: string; service: GatewayService },
+  env: GatewayServiceEnv,
+  stdout: NodeJS.WritableStream,
+): Promise<void> {
+  if (target.serviceNoun !== "Gateway" || process.platform !== "darwin") {
+    return;
+  }
+  const { isLaunchAgentOperatorDisabled } =
+    await import("../../daemon/launchd-operator-disable.js");
+  if (await isLaunchAgentOperatorDisabled(env)) {
+    // Native start enables and kickstarts without replacing the running process.
+    await target.service.start({ env, stdout });
+  }
 }

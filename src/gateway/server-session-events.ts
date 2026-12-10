@@ -35,6 +35,7 @@ import { hasSessionChangeReceivers } from "./session-change-receivers.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import {
   readTranscriptUpdateLifecycleOwner,
+  sessionEventPublicationRows,
   withPreparedEventRow,
 } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
@@ -259,6 +260,40 @@ export function createTranscriptUpdateBroadcastHandler(params: {
         // A reset requests history reconciliation, not delivery of each collapsed
         // message. Keep its source fallback until history actually replaces it.
         return pending.coalesced ? false : published;
+      } catch (error) {
+        // A rejected publication cannot prove delivery: invalidate history so followers
+        // refetch the durable transcript. The caller still logs and keeps the source fallback.
+        // Pending assistant errors keep their deferral; marker-only legacy updates name no session.
+        if (sessionKey && agentScope && !isPendingAssistantError(pending.update.message)) {
+          try {
+            const { connIds, broadcastKeys } = resolveSessionEventAudience(
+              params,
+              sessionKey,
+              agentScope,
+            );
+            params.broadcastToConnIds(
+              "sessions.changed",
+              {
+                sessionKey,
+                ...(agentScope[0] ? { agentId: agentScope[0] } : {}),
+                phase: "message",
+                ts: Date.now(),
+              },
+              connIds,
+              {
+                ...resolvePrivateSessionEventBroadcastScope(sessionKey, agentScope),
+                sessionEventSubscriptionKeys: broadcastKeys,
+              },
+            );
+          } catch (invalidationError) {
+            throw new AggregateError(
+              [error, invalidationError],
+              "Transcript history invalidation failed after a rejected publication",
+              { cause: invalidationError },
+            );
+          }
+        }
+        throw error;
       } finally {
         keyReady.resolve(undefined);
       }
@@ -296,6 +331,26 @@ export function createTranscriptUpdateBroadcastHandler(params: {
   };
 }
 
+function resolveSessionEventAudience(
+  params: {
+    sessionEventSubscribers: SessionEventSubscribers;
+    sessionMessageSubscribers: SessionMessageSubscribers;
+  },
+  sessionKey: string,
+  [, routingAgentId, compatibilityOwnerAgentId]: SessionEventAgentScope,
+) {
+  const connIds = new Set(params.sessionEventSubscribers.getAll());
+  const broadcastKeys = routingAgentId
+    ? resolveSessionSubscriptionKeys(sessionKey, routingAgentId, compatibilityOwnerAgentId)
+    : [sessionKey];
+  for (const broadcastKey of broadcastKeys) {
+    for (const connId of params.sessionMessageSubscribers.get(broadcastKey)) {
+      connIds.add(connId);
+    }
+  }
+  return { connIds, broadcastKeys };
+}
+
 async function handleTranscriptUpdateBroadcast(
   params: {
     broadcastToConnIds: GatewayBroadcastToConnIdsFn;
@@ -320,9 +375,7 @@ async function handleTranscriptUpdateBroadcast(
   const targetStorePath = normalizeOptionalString(update.target?.storePath);
   const completeTarget = hasCompleteTranscriptTarget(update);
   if (legacyMarker && !completeTarget && projection) {
-    do {
-      await projection.prepareMembership();
-    } while (projection.needsMembershipPreparation());
+    await projection.prepareMembership();
     if (params.getSessionRowProjection?.() !== projection) {
       return;
     }
@@ -389,15 +442,7 @@ async function handleTranscriptUpdateBroadcast(
     }
   }
   const [eventAgentId, routingAgentId, compatibilityOwnerAgentId] = agentScope;
-  const connIds = new Set(params.sessionEventSubscribers.getAll());
-  const broadcastKeys = routingAgentId
-    ? resolveSessionSubscriptionKeys(sessionKey, routingAgentId, compatibilityOwnerAgentId)
-    : [sessionKey];
-  for (const broadcastKey of broadcastKeys) {
-    for (const connId of params.sessionMessageSubscribers.get(broadcastKey)) {
-      connIds.add(connId);
-    }
-  }
+  const { connIds, broadcastKeys } = resolveSessionEventAudience(params, sessionKey, agentScope);
   if (connIds.size === 0) {
     if (
       !hasSessionChangeReceivers(connIds) ||
@@ -469,14 +514,18 @@ async function handleTranscriptUpdateBroadcast(
   } else if (message !== undefined && messageSeq === undefined) {
     // Updates from raw transcript events may not carry seq; fall back to the
     // current transcript line count for cursor-compatible live history.
-    do {
-      await projection?.prepareMembership();
-    } while (projection?.needsMembershipPreparation());
-    const fallbackTarget = projection?.selectEntries({
-      agentId: routingAgentId,
-      key: sessionKey,
-      storePath: publicationStorePath,
-    })[0];
+    // Prepared rows reconcile pending facts, including entries left unread by store discovery.
+    const query = routingAgentId
+      ? { agentId: routingAgentId, key: sessionKey, storePath: publicationStorePath }
+      : undefined;
+    const fallbackTarget =
+      projection && query
+        ? await sessionEventPublicationRows(projection).withReadyRows(
+            () => [query],
+            (read) => read.selectEntries(query)[0],
+            { metadataOnly: true },
+          )
+        : undefined;
     const entry = fallbackTarget?.entry;
     const messageSessionId =
       compatibleLegacyMarker?.sessionId ??
@@ -511,7 +560,7 @@ async function handleTranscriptUpdateBroadcast(
     routingAgentId
       ? { key: sessionKey, agentId: routingAgentId, storePath: publicationStorePath }
       : undefined,
-    (read, ancestors) => {
+    (read, ancestors, record) => {
       if (params.getSessionRowProjection?.() !== projection) {
         return;
       }
@@ -522,13 +571,6 @@ async function handleTranscriptUpdateBroadcast(
       if (!lifecycleIsCurrent()) {
         return;
       }
-      const record = routingAgentId
-        ? read?.describe({
-            key: sessionKey,
-            agentId: routingAgentId,
-            storePath: publicationStorePath,
-          })
-        : undefined;
       const sessionRow = record && read?.present(record);
       const activeRunState =
         record &&

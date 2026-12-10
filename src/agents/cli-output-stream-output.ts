@@ -1,5 +1,6 @@
 import { findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
 import type { CliJsonlStreamingParserOptions, CliOutput } from "./cli-output-contracts.js";
+import { claudeVisibleText } from "./cli-output-events.js";
 import { isGeminiStreamJsonDialect, supportsCliJsonlToolEvents } from "./cli-output-records.js";
 import { withCliRawFinalText } from "./cli-output-results.js";
 
@@ -14,10 +15,11 @@ const CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR =
  * the cumulative delivery reply; diagnostics receive only the model's final
  * message through `rawFinalText`.
  */
-export function resolveCliStreamOutput(state: {
+type StreamOutputState = {
   params: CliJsonlStreamingParserOptions;
   texts: readonly string[];
   assistantText: string;
+  afterRejection: boolean;
   sessionId: string | undefined;
   usage: CliOutput["usage"];
   resumeCheckpointId: string | undefined;
@@ -26,7 +28,34 @@ export function resolveCliStreamOutput(state: {
   sawGeminiStructuredOutput: boolean;
   claudeStreamJson: boolean;
   finalStreamedMessageText: () => string;
-}): (CliOutput & { partialOutputRejected?: true }) | null {
+};
+
+type ParsedOutput = CliOutput & { partialOutputRejected?: true };
+
+export function resolveCliStreamOutput(
+  state: StreamOutputState & {
+    output: CliOutput | null;
+    parseErrorText: string;
+    diagnosticUsage?: CliOutput["diagnosticUsage"];
+    pendingNativeText?: string;
+  },
+): ParsedOutput | null {
+  const { output, sessionId, usage, diagnosticUsage, parseErrorText } = state;
+  if (parseErrorText) {
+    return {
+      text: "",
+      sessionId,
+      usage,
+      ...(diagnosticUsage ? { diagnosticUsage } : {}),
+      errorText: parseErrorText,
+    };
+  }
+  const current = output ?? resolveIncompleteCliStreamOutput(state);
+  const pending = claudeVisibleText(state.pendingNativeText ?? "");
+  return current && pending ? { ...current, pendingNativeText: pending } : current;
+}
+
+function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutput | null {
   const {
     params,
     texts,
@@ -52,6 +81,14 @@ export function resolveCliStreamOutput(state: {
   // An unfinished stream cannot disambiguate raw protocol from a completed example.
   // Rejected partial output carries empty text, so it also reports no final message.
   if (claudeStreamJson) {
+    if (state.afterRejection && !partialOutput.text) {
+      // Gateway Stop must not save its buffered copy of the refused draft.
+      return {
+        ...partialOutput,
+        errorText: "Claude CLI stopped before rewriting a Stop-hook-rejected reply.",
+        partialOutputRejected: true,
+      };
+    }
     const codeRegions = findCodeRegions(text);
     for (const match of text.matchAll(/(?:^|\n)[ \t]*<(?:invoke|parameter)(?=[\s/>]|$)/gu)) {
       if (!isInsideCode(match.index + match[0].lastIndexOf("<"), codeRegions)) {

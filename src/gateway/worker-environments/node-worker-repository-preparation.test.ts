@@ -1,10 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, assert, expect, it } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveExecutableFromPathEnv } from "../../infra/executable-path.js";
+import * as gitExec from "../../infra/git-exec.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
+import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { runCommandWithTimeout, type SpawnResult } from "../../process/exec.js";
+import { NODE_WORKSPACE_DRAIN_COMMAND } from "../../worker/node-workspace-protocol.js";
+import { BIND_PREPARED_REPOSITORY_JS } from "../../worker/prepared-repository-binding.js";
 import {
   createNodeWorkerRepositoryPreparation,
   type NodeWorkerRepositoryExec,
@@ -107,6 +113,121 @@ it("reports missing Git from the executable repository helper", async () => {
   });
 });
 
+async function residentBindingFixture() {
+  const home = tempDirs.make("node-repository-cleanup-");
+  const runtime = new NodeWorkerWorkspaceRuntime({
+    root: path.join(home, "node"),
+    env: { ...process.env, HOME: home },
+  });
+  const identity = {
+    gatewayNamespace: "gateway-1",
+    environmentId: "environment-1",
+    sessionId: "session-1",
+    sessionKey: "agent:main:binding",
+    generation: 1,
+  };
+  const { workspaceDir } = await runtime.exec({
+    ...identity,
+    argv: [NODE_WORKSPACE_DRAIN_COMMAND],
+  });
+  await fs.mkdir(workspaceDir, { recursive: true });
+  const controller = new AbortController();
+  const command = {
+    ...identity,
+    argv: ["node", "-e", BIND_PREPARED_REPOSITORY_JS],
+    input: JSON.stringify({
+      workspaceDir,
+      origin: ORIGIN,
+      commit: FIXTURE_COMMIT,
+      branch: "openclaw/binding",
+    }),
+  };
+  return {
+    runtime,
+    controller,
+    command,
+    workspaceDir,
+    collect: () =>
+      runtime.applyRetainSnapshot(
+        {
+          version: 1,
+          gatewayNamespace: identity.gatewayNamespace,
+          controllerId: "binding-retention",
+          sequence: 1,
+          retain: [],
+        },
+        async () => [],
+      ),
+    stop: {
+      gatewayNamespace: identity.gatewayNamespace,
+      environmentId: identity.environmentId,
+      sessionId: identity.sessionId,
+      ownerEpoch: identity.generation,
+    },
+  };
+}
+
+it("preserves uncertain Git cleanup when repository binding is cancelled", async () => {
+  const { runtime, controller, command, workspaceDir, collect } = await residentBindingFixture();
+  const cleanup = new CommandProcessCleanupError();
+  const git = vi.spyOn(gitExec, "executeGitCommandBuffered").mockImplementation(async () => {
+    controller.abort(new Error("binding cancelled"));
+    throw cleanup;
+  });
+  try {
+    await expect(runtime.exec(command, controller.signal)).rejects.toBe(cleanup);
+    expect(runtime.processes.hasActiveWork()).toBe(true);
+    await collect();
+    expect((await fs.stat(workspaceDir)).isDirectory()).toBe(true);
+    await expect(runtime.processes.close()).rejects.toThrow("cleanup");
+  } finally {
+    git.mockRestore();
+  }
+});
+
+it("stops and joins resident repository binding before releasing the workspace", async () => {
+  const { runtime, controller, command, stop, workspaceDir, collect } =
+    await residentBindingFixture();
+  const entered = createDeferred();
+  const aborted = createDeferred();
+  const release = createDeferred();
+  const git = vi
+    .spyOn(gitExec, "executeGitCommandBuffered")
+    .mockImplementation(async (_cwd, _args, options) => {
+      assert(options?.signal);
+      options.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+      entered.resolve();
+      await release.promise;
+      throw new Error("binding stopped");
+    });
+  const binding = runtime.exec(command, controller.signal);
+  void binding.catch(() => undefined);
+  let stopping: Promise<void> | undefined;
+  try {
+    await entered.promise;
+    expect(runtime.processes.hasActiveWork()).toBe(true);
+    let stopped = false;
+    stopping = runtime.processes.stopEnvironment(stop).then(() => {
+      stopped = true;
+    });
+    await aborted.promise;
+    expect(stopped).toBe(false);
+    release.resolve();
+    await stopping;
+    await expect(binding).rejects.toThrow();
+    expect(runtime.processes.hasActiveWork()).toBe(false);
+    await collect();
+    await expect(fs.stat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    controller.abort();
+    release.resolve();
+    await binding.catch(() => undefined);
+    await stopping?.catch(() => undefined);
+    git.mockRestore();
+    await runtime.processes.close().catch(() => undefined);
+  }
+});
+
 it("prepares and reuses an exact repository commit without a Gateway workspace", async () => {
   const root = await fs.realpath(tempDirs.make("node-repository-preparation-"));
   const origin = path.join(root, "origin");
@@ -171,17 +292,35 @@ it("prepares and reuses an exact repository commit without a Gateway workspace",
   };
   const branch = "openclaw/session-prepared";
   const binding = { ...source, branch };
+  let bindingRepository = repository;
+  if (process.platform !== "win32") {
+    const gitOnly = path.join(root, "git-only");
+    await fs.mkdir(gitOnly);
+    const gitPath = resolveExecutableFromPathEnv("git", process.env.PATH ?? "");
+    assert(gitPath);
+    await fs.symlink(gitPath, path.join(gitOnly, "git"));
+    const resident = new NodeWorkerWorkspaceRuntime({
+      root: path.join(home, "state", "node-host"),
+      env: { PATH: gitOnly, HOME: home },
+    });
+    // The serving node already has a runtime. Binding must need only Git on PATH.
+    bindingRepository = createNodeWorkerRepositoryPreparation((command) =>
+      resident.exec({ ...identity, ...command, argv: [...command.argv] }),
+    );
+  }
   const bind = (sourceIdentity = binding, workspace = preparedWorkspace) =>
-    repository.bindPreparedRepository(sourceIdentity, workspace);
+    bindingRepository.bindPreparedRepository(sourceIdentity, workspace);
   for (const [sourceIdentity, workspace] of [
     [binding, { ...preparedWorkspace, workspaceDir: origin }],
     [{ ...binding, origin: `${source.origin}-different` }, preparedWorkspace],
   ] as const) {
-    await expect(bind(sourceIdentity, workspace)).rejects.toThrow("session binding failed");
+    await expect(repository.bindPreparedRepository(sourceIdentity, workspace)).rejects.toThrow(
+      "session binding failed",
+    );
     expect(await checkoutGit("branch", "--show-current")).toBe("");
   }
   const author = { name: 'Prepared "Name"', email: "prepared+session@example.invalid" };
-  const bound = await repository.bindPreparedRepository(binding, preparedWorkspace, author);
+  const bound = await bindingRepository.bindPreparedRepository(binding, preparedWorkspace, author);
   expect(bound).toMatchObject({
     mode: "repository",
     baseCommit: commit,

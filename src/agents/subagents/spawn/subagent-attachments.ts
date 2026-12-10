@@ -7,10 +7,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { privateFileStore } from "../../../infra/private-file-store.js";
 import { getSandboxBackendCapabilities } from "../../sandbox/backend.js";
 import { resolveSandboxConfigForAgent } from "../../sandbox/config.js";
-import {
-  hasPromptUnsafeControlCharacter,
-  wrapUntrustedPromptDataBlock,
-} from "../../sanitize-for-prompt.js";
+import { hasPromptUnsafeControlCharacter, wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { removeSubagentAttachmentTree } from "../subagent-attachment-cleanup.js";
 import {
   resolveSubagentSessionAttachmentRootDir,
@@ -120,7 +117,7 @@ function sanitizeMountPathHint(value?: string): string | undefined {
 function renderStagedAttachmentPathBlock(relDir: string, names: readonly string[]): string {
   // Filenames are attacker-influenced. Mark the list as untrusted data so
   // instruction-shaped names cannot become extra system-prompt instructions.
-  const rendered = wrapUntrustedPromptDataBlock({
+  const rendered = wrapPromptDataBlock({
     label: "Staged attachment file paths",
     text: names.map((name) => path.posix.join(relDir, name)).join("\n"),
   });
@@ -148,7 +145,7 @@ function validateAttachmentName(name: string, opts?: { promptSafe?: boolean }): 
     if (hasPromptUnsafeControlCharacter(name)) {
       throw new Error("attachments_invalid_name");
     }
-    // wrapUntrustedPromptDataBlock HTML-escapes < and > only. Ampersand
+    // wrapPromptDataBlock HTML-escapes < and > only. Ampersand
     // stays literal, so a&b.jpg remains a usable staged path.
     if (/[<>]/.test(name)) {
       throw new Error(`attachments_invalid_name (${name})`);

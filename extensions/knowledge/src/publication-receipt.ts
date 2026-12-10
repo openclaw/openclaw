@@ -1,0 +1,65 @@
+import { lifecycleImpact } from "./lifecycle.js";
+import type { LoadedRecord } from "./model.js";
+import type { Receipt } from "./mutation-contract.js";
+import type { Prepared } from "./storage-types.js";
+
+/** Describe the accepted operation from the same prepared records written to its journal. */
+export function publicationReceipt(
+  requestId: string,
+  prepared: Prepared,
+  changed: LoadedRecord[],
+): Receipt {
+  const receipt: Receipt = {
+    requestId,
+    state: "accepted",
+    id: prepared.record.id,
+    path: prepared.record.path,
+    revision: prepared.record.revision,
+    hash: prepared.record.hash,
+    at: new Date().toISOString(),
+    message: "Accepted for publication; not yet saved.",
+    indexed: false,
+    ...(prepared.data.ontology ? { ontologyFingerprint: prepared.data.ontology.fingerprint } : {}),
+  };
+  if (prepared.batch) {
+    receipt.items = prepared.batch.items;
+  }
+  if (prepared.lifecycle) {
+    receipt.operation = "replacement" in prepared.lifecycle ? "correct" : "withdraw";
+    receipt.targetId = prepared.lifecycle.id;
+    if (receipt.operation === "correct") {
+      receipt.replacementId = prepared.record.id;
+    }
+    receipt.reason = prepared.lifecycle.reason;
+    receipt.impact = lifecycleImpact(prepared.data.records, prepared.lifecycle.id);
+  }
+  if (prepared.merge) {
+    receipt.operation = prepared.merge.operation;
+    receipt.targetId = prepared.merge.targetId;
+    receipt.reason = prepared.merge.reason;
+    receipt.merge = prepared.merge.report;
+  }
+  if (prepared.extract) {
+    receipt.operation = "extract";
+    receipt.targetId = prepared.extract.targetId;
+    receipt.reason = prepared.extract.reason;
+  }
+  if (prepared.supersede) {
+    const { operation, by, reason, impact } = prepared.supersede;
+    receipt.operation = operation;
+    receipt.targetId = prepared.record.id;
+    receipt.replacementId = by;
+    receipt.reason = reason;
+    receipt.items = changed.map((r) => ({
+      key: operation === "supersede" ? "superseded" : "restored",
+      id: r.id,
+      path: r.path,
+      revision: r.revision,
+      hash: r.hash,
+    }));
+    if (impact) {
+      receipt.impact = impact;
+    }
+  }
+  return receipt;
+}

@@ -11,12 +11,13 @@ import {
   createSqliteDatabaseWriteReceipts,
   sqliteSessionIdWriteScope,
 } from "./sqlite-database-write-receipts.js";
+import { createSqliteAdmissionDescriptors } from "./sqlite-worker-identity.js";
 
 function createAdmission(): Admission {
   return {
     identity: "receipt-test",
     location: ":memory:",
-    descriptor: -1,
+    ...createSqliteAdmissionDescriptors(-1),
     descriptorOwner: 0,
     generationId: "receipt-test",
     physicalIdentity: { key: "file:1:1", birthtime: "0" },
@@ -123,7 +124,7 @@ it("publishes scope discovery and reference installs without revisiting unchange
   const record = createAdmission();
   const references = new SharedArrayBuffer(8);
   Atomics.store(new Int32Array(references), 0, 1);
-  record.references.set(0, references);
+  record.references = new Map(record.references).set(0, references);
   const registry = new SqliteDatabaseAdmissionRegistry();
   registry.records.set(record.identity, record);
   const receipts = createReceipts(record, {
@@ -210,7 +211,7 @@ it("sweeps remote retirements after keyed publication and imports new scope cell
   const record = createAdmission();
   const references = new SharedArrayBuffer(8);
   Atomics.store(new Int32Array(references), 0, 1);
-  record.references.set(0, references);
+  record.references = new Map(record.references).set(0, references);
   const registry = new SqliteDatabaseAdmissionRegistry();
   registry.records.set(record.identity, record);
   const receipts = createReceipts(record, {

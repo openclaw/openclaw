@@ -9,7 +9,11 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { withBackupFixture, withDatabase } from "./backup-create-family.test-support.js";
+import {
+  isolateBackupScratch,
+  withBackupFixture,
+  withDatabase,
+} from "./backup-create-family.test-support.js";
 import { createBackupArchive } from "./backup-create.js";
 import { listArchiveEntries } from "./backup-create.test-support.js";
 import { createBackupSqliteSnapshotPlan } from "./backup-sqlite-snapshot.js";
@@ -47,6 +51,7 @@ describe.skipIf(process.platform === "win32")("backup SQLite discovery performan
     "skips unreadable excluded siblings of a protected config",
     async () => {
       await withBackupFixture({ prefix: "openclaw-backup-excluded-sibling-" }, async (state) => {
+        await isolateBackupScratch(state);
         const configPath = state.statePath("tmp", "openclaw.json");
         const excludedPath = state.statePath("tmp", "cache.bin");
         await fs.mkdir(path.dirname(configPath), { recursive: true });
@@ -72,6 +77,7 @@ describe.skipIf(process.platform === "win32")("backup SQLite discovery performan
 
   it("keeps privacy admission proportional to worktree directories while archiving dirty files", async () => {
     await withBackupFixture({ prefix: "openclaw-backup-worktree-discovery-" }, async (state) => {
+      await isolateBackupScratch(state);
       openOpenClawStateDatabase({ env: state.env });
       closeOpenClawStateDatabase();
 

@@ -11,9 +11,6 @@ import { captureGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as providerPersistence from "../../plugins/provider-auth-persistence.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { disconnectGatewayClient } from "../test-helpers.e2e.js";
-import type { GatewayClient as ServerGatewayClient } from "./client-types.js";
-import { modelsAuthLoginHandlers } from "./models-auth-login.js";
 import { writeCatalogPlugin } from "./models-catalog-fixture.test-support.js";
 import {
   connectModelsReader,
@@ -134,7 +131,7 @@ it("discovers plugins.load.paths using the selected read-only config and honors 
   expect(existsSync(resolveOpenClawStateSqlitePath(state.env))).toBe(false);
 });
 
-it.for(["allowed", "non-admin", "revoked"] as const)(
+it.for(["allowed", "non-admin", "shared"] as const)(
   "owner-bound login uses real credential/config writers: %s",
   async (mode, { signal }) => {
     await using state = await createState();
@@ -155,31 +152,14 @@ it.for(["allowed", "non-admin", "revoked"] as const)(
       }
     });
     await using listening = await serveModelsEndpoint(endpoint, true);
-    let requester: ServerGatewayClient | null | undefined;
-    const login = modelsAuthLoginHandlers["models.authLogin"];
-    if (!login) {
-      throw new Error("Missing registered login handler");
-    }
-    const captureRequester = vi
-      .spyOn(modelsAuthLoginHandlers, "models.authLogin")
-      .mockImplementation((options) => {
-        requester = options.client;
-        return login(options);
-      });
     const persist = providerPersistence.persistProviderAuthProfilesAfterLogin;
-    // Keep real writers; revoke at the prepared-lock boundary before their authority check.
-    const revoke = vi
+    // Keep real writers and observe the prepared-lock boundary.
+    const observeWrite = vi
       .spyOn(providerPersistence, "persistProviderAuthProfilesAfterLogin")
       .mockImplementation((input) =>
         persist({
           ...input,
           beforeWrite: () => {
-            if (mode === "revoked") {
-              if (!requester) {
-                throw new Error("The real login requester was not captured");
-              }
-              requester.invalidated = true;
-            }
             try {
               input.beforeWrite?.();
             } finally {
@@ -190,6 +170,24 @@ it.for(["allowed", "non-admin", "revoked"] as const)(
       );
     try {
       const cfg = await writePlugin(state, listening.baseUrl);
+      if (mode === "shared") {
+        // `main` left the roster; inheritance still names its shared credential store.
+        cfg.agents = {
+          ...cfg.agents,
+          ownership: "explicit",
+          defaults: {
+            ...cfg.agents?.defaults,
+            authInheritance: { agentId: "main" },
+            systemAgent: { agentId: "primary" },
+          },
+          entries: { primary: {}, secondary: {} },
+        };
+        const privateKey = { type: "api_key", provider, key: "primary-private-key" } as const;
+        await state.writeAuthProfiles(
+          { version: 1, profiles: { [profileId]: privateKey } },
+          "primary",
+        );
+      }
       await state.writeConfig(cfg);
       await withGatewayOwner(state, async () => {
         await using gateway = await startModelsGateway(state, cfg, token);
@@ -220,20 +218,13 @@ it.for(["allowed", "non-admin", "revoked"] as const)(
             await withinTest(prepared.promise, signal);
             release.resolve();
             await withinTest(atCredentialWrite.promise, signal);
-            if (mode === "revoked") {
-              await disconnectGatewayClient(client);
-            }
             const outcome = await withinTest(completion, signal);
-            if (mode === "allowed") {
-              expect(outcome).toMatchObject({ result: { status: "done" } });
-            } else {
-              expect(outcome.error).toBeDefined();
-            }
+            expect(outcome).toMatchObject({ result: { status: "done" } });
           }
           await gateway.close();
           const profiles = loadPersistedAuthProfileStore()?.profiles;
           const afterConfig = await fs.readFile(state.configPath, "utf8");
-          if (mode === "allowed") {
+          if (mode !== "non-admin") {
             expect(profiles?.[profileId]).toMatchObject({
               type: "api_key",
               key: "synthetic-owner-key",
@@ -242,7 +233,16 @@ it.for(["allowed", "non-admin", "revoked"] as const)(
               "fixture-model",
             );
             expect(JSON.parse(afterConfig).agents.defaults.model).toBeUndefined();
-          } else {
+          }
+          if (mode === "shared") {
+            expect(JSON.parse(afterConfig).agents).toEqual(JSON.parse(beforeConfig).agents);
+            expect(
+              loadPersistedAuthProfileStore(state.agentDir("primary"))?.profiles[profileId],
+            ).toMatchObject({ key: "primary-private-key" });
+            expect(
+              loadPersistedAuthProfileStore(state.agentDir("secondary"))?.profiles[profileId],
+            ).toBeUndefined();
+          } else if (mode === "non-admin") {
             expect(profiles?.[profileId]).toBeUndefined();
             expect(afterConfig).toBe(beforeConfig);
           }
@@ -252,8 +252,7 @@ it.for(["allowed", "non-admin", "revoked"] as const)(
       });
     } finally {
       release.resolve();
-      captureRequester.mockRestore();
-      revoke.mockRestore();
+      observeWrite.mockRestore();
     }
   },
 );

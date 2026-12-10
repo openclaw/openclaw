@@ -213,7 +213,13 @@ export function clearSessionResetRuntimeState(
   if (opts.activeReplySessionId) {
     clearPromptCacheObservations(opts.activeReplySessionId);
   }
-  const cleared = clearSessionQueues(keys, opts.controllerTarget, undefined, opts.assertCurrent);
+  const cleared = clearSessionQueues(
+    keys,
+    opts.cause === "deleted" ? "delete" : "reset",
+    opts.controllerTarget,
+    undefined,
+    opts.assertCurrent,
+  );
   stopRetainedSessionSends({ agentId: opts.agentId, sessionKeys: cleared }, opts.cause);
   for (const key of cleared) {
     opts.assertCurrent();

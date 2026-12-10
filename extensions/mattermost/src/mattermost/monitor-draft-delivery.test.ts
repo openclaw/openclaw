@@ -180,7 +180,7 @@ it("records thread participation when a same-thread final finalizes the preview 
   }
   const result = await delivery;
 
-  // Preview edits bypass deliverPayload; participation must still settle (PR #95552).
+  // Preview edits bypass deliverPayload; participation must still settle.
   expect(updateMattermostPostSpy).toHaveBeenCalledWith(expect.anything(), "preview-post-1", {
     message: "All good",
   });

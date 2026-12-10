@@ -245,7 +245,7 @@ describe("json file helpers", () => {
     },
     {
       name: "releases the async lock after synchronous throws",
-      firstTask: async (events: string[]) => {
+      firstTask: (events: string[]) => {
         events.push("first:start");
         throw new Error("sync boom");
       },

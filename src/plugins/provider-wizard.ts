@@ -207,6 +207,7 @@ export function resolveProviderPluginChoiceCore(params: {
 
 export async function runProviderModelSelectedHookCore(params: {
   config: OpenClawConfig;
+  configBeforeSetup?: OpenClawConfig;
   model: string;
   prompter: WizardPrompter;
   agentDir?: string;
@@ -254,6 +255,11 @@ export async function runProviderModelSelectedHookCore(params: {
 
   await provider.onModelSelected({
     config: params.config,
+    ...(params.configBeforeSetup && {
+      modelIdsBeforeSetup: Object.entries(params.configBeforeSetup.models?.providers ?? {})
+        .filter(([id]) => normalizeProviderId(id) === selectedProviderId)
+        .flatMap(([, previous]) => previous.models?.map((row) => row.id) ?? []),
+    }),
     model: params.model,
     prompter: params.prompter,
     agentDir: params.agentDir,

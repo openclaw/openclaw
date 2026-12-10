@@ -173,6 +173,7 @@ it.each([
   ["route", { SessionKey: "agent:other:test:dm:dm-1" }],
   ["thread", { MessageThreadId: "thread-2" }],
   ["native channel", { NativeChannelId: "native-2" }],
+  ["reply destination", { ReplyDeliveryTo: "channel:other" }],
   ["message", { MessageSid: "msg-2", MessageSidFull: "msg-2" }],
 ])("copies admission only to a readable, unchanged, unconsumed scope: %s", async (kind, patch) => {
   const source = await admittedContext(createAudit(), "person-a");
@@ -274,7 +275,7 @@ it("bounds aggregate fan-in and participant material", async () => {
   expectUnknown(oversizedParticipant);
 
   const sources = await Promise.all(
-    Array.from({ length: 17 }, (_, index) => evidenceFor(audit, `person-${index}`)),
+    Array.from({ length: 17 }, () => evidenceFor(audit, "person-1")),
   );
   expectUnknown(combineEvidence(sources));
 });

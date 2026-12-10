@@ -77,6 +77,15 @@ One-time per machine; each step ends on a check.
 1. Xcode, simulator runtimes, `xcodegen` and the Watch Rust toolchain: `apps/ios/README.md` prerequisites. Check: `xcrun simctl list devices available` shows `iPhone 17`.
 2. SwiftFormat and SwiftLint at the repo pin: `scripts/install-swift-tools.sh <dir on PATH>`. Check: `scripts/check-swift-tools.sh` exits 0.
 3. MobileBuildMCP, Sentry's XcodeBuildMCP CLI: `brew tap getsentry/xcodebuildmcp && brew install getsentry/xcodebuildmcp/mobilebuildmcp`. These steps were written against 2.7.1. Check: `mobilebuildmcp --version`.
+
+   For short-screen pairing, configure AXe before starting MobileBuildMCP in the proof checkout. The bundled AXe 1.8.0 lacks [active-display scroll-to-label](https://github.com/cameroncooke/AXe/blob/v2.2.0/README.md#swipes-gestures-and-drawing).
+
+   ```sh
+   brew install cameroncooke/axe/axe
+   export MOBILEBUILDMCP_AXE_PATH="$(command -v axe)"
+   "$MOBILEBUILDMCP_AXE_PATH" gesture --help | grep -F -- --until-label
+   ```
+
 4. Checkout: `pnpm install --frozen-lockfile`, then `pnpm ios:gen` (the Xcode project is generated, not committed). Then create `.mobilebuildmcp/config.yaml` and add `/.mobilebuildmcp/` to `.git/info/exclude`:
 
    ```yaml

@@ -20,16 +20,73 @@ import {
   readRepositoryGitHubPublicationBranchInDatabase,
   readRepositoryGitHubPublicationInDatabase,
 } from "../gateway/github-repository-publication-store.worker.js";
+import { getNodeSqliteKysely, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import type { SharedGitHubPublicationReadInput } from "./github-publication-read.types.js";
+import { decodeGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   readTaskPublicationReceipts,
   type TaskPublicationRead,
 } from "./github-publication-task-reads.worker.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import type { DB } from "./openclaw-state-db.generated.js";
 import type { WorkerOperationHandlers } from "./worker-operation-registry.js";
 
+/** Both the publishing checkout and its recorded requester are needed to resume a handoff. */
+function unfinishedPublicationSessionKeys(db: EngineConnection): string[] {
+  const keys = new Set<string>();
+  const query = getNodeSqliteKysely<DB>(db);
+  const lifecycles = tableExists(db, "github_publication_session_lifecycles");
+  for (const table of [
+    "github_publication_requests",
+    "github_personal_publication_requests",
+    "github_repository_publication_requests",
+  ] as const) {
+    if (!tableExists(db, table)) {
+      continue;
+    }
+    const pending = ["requested", "publishing", "needs_confirmation"];
+    const rows =
+      table === "github_repository_publication_requests"
+        ? query
+            .selectFrom(table)
+            .select(["session_key", "requester_authority_json"])
+            .where("status", "in", pending)
+        : query
+            .selectFrom(table)
+            .select("session_key")
+            .where("status", "in", pending)
+            .select((eb) =>
+              (lifecycles
+                ? eb
+                    .selectFrom("github_publication_session_lifecycles as l")
+                    .select("l.requester_authority_json")
+                    .whereRef("l.request_id", "=", `${table}.request_id`)
+                    .where(
+                      "l.publication_kind",
+                      "=",
+                      table === "github_publication_requests" ? "shared" : "personal",
+                    )
+                    .$asScalar()
+                : eb.val<string | null>(null)
+              ).as("requester_authority_json"),
+            );
+    for (const row of iterateSqliteQuerySync(db, rows)) {
+      keys.add(row.session_key);
+      const origin = decodeGitHubPublicationRequester(row.requester_authority_json)?.origin;
+      if (origin) {
+        keys.add(origin.sessionKey);
+      }
+    }
+  }
+  return [...keys];
+}
+
 export const publicationReadOperations = {
+  "githubPublications.maintenanceKeys": (_input: undefined, db) => ({
+    type: "githubPublications.maintenanceKeys" as const,
+    sessionKeys: unfinishedPublicationSessionKeys(db),
+  }),
   "githubPublications.sharedObservation": (
     { session, selector, entry, originSources }: SharedGitHubPublicationReadInput,
     db,

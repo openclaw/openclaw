@@ -3,6 +3,8 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isLiveTextAppend } from "./live-text-continuity.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import type { SessionMessageSubscriberRegistry } from "./server-chat-state.js";
+import { MAX_BUFFERED_BYTES } from "./server-constants.js";
+import type { GatewayClient } from "./server-methods/client-types.js";
 import type { GatewayClientRegistry } from "./server/client-registry.js";
 import type { GatewayConnectionTransport } from "./server/connection-transport.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
@@ -40,6 +42,7 @@ type LiveTextGroup = {
 };
 type ClientDelivery = {
   socket: GatewayConnectionTransport;
+  lastEventSeq?: number;
   retired: boolean;
   inFlight: number;
   draining: boolean;
@@ -54,7 +57,7 @@ export function createGatewayLiveTextDelivery(params: {
   clients: GatewayClientRegistry;
   sessionMessageSubscribers?: SessionMessageSubscriberRegistry;
 }) {
-  const deliveries = new WeakMap<GatewayWsClient, ClientDelivery>();
+  const deliveries = new WeakMap<GatewayClient, ClientDelivery>();
   const publications = new WeakMap<AbortSignal, Map<string, LiveTextPublication>>();
   const deliveryFor = (client: GatewayWsClient) => {
     let state = deliveries.get(client);
@@ -186,6 +189,21 @@ export function createGatewayLiveTextDelivery(params: {
   };
 
   return {
+    captureHistoryEventSeq: (client: GatewayClient | null, group?: AbortSignal) => {
+      const state = client && deliveries.get(client);
+      if (!state || state.draining) {
+        return undefined;
+      }
+      // A pending append gets its wire sequence at send. Order this run's queued frames before its snapshot.
+      if (group && state.groups.get(group)?.entries.size) {
+        // A history read may flush its own group only within the existing socket and reservation budget.
+        if (bufferedBytes(state) > MAX_BUFFERED_BYTES) {
+          return undefined;
+        }
+        drain(state, group);
+      }
+      return state.retired ? undefined : state.lastEventSeq;
+    },
     deliveryFor,
     bufferedBytes,
     takePending,

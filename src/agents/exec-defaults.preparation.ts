@@ -1,5 +1,8 @@
 import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import {
+  captureOpenClawStateWorkerContext,
+  prepareOpenClawStateReadSource,
+} from "../state/openclaw-state-worker-context.js";
 import {
   prepareExecDefaults,
   resolveExecConfigState,
@@ -25,15 +28,26 @@ export async function withPreparedExecDefaults<T>(
     const preparation = prepareExecDefaults(params, sandbox);
     const defaults = await resolvePreparedExecDefaultsAsync(preparation, shared.loadExecApprovals);
     shared.assertCurrent();
+    const context =
+      preparation.kind === "needs-approvals"
+        ? captureOpenClawStateWorkerContext({ env: shared.env })
+        : undefined;
+    const source =
+      context &&
+      prepareOpenClawStateReadSource({
+        path: context.admission.databasePath,
+        env: context.environment,
+      });
     return await consume(defaults, async () => {
       if (preparation.kind === "resolved") {
-        shared.assertCurrent();
         return () => preparation.defaults;
       }
-      const read = await prepareExecApprovalsCurrentRead(
-        captureOpenClawStateWorkerContext({ env: shared.env }),
-      );
-      shared.assertCurrent();
+      // A future operation may capture a new policy from this same physical owner after tool
+      // construction ends. Its caller owns operation lifetime; this source owns database identity.
+      if (!source) {
+        throw new Error("Exec approval source is unavailable");
+      }
+      const read = await source.withCurrent(prepareExecApprovalsCurrentRead);
       return () => preparation.resolve(read());
     });
   });

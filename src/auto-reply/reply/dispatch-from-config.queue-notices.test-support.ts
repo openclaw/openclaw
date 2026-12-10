@@ -282,7 +282,7 @@ export function registerQueuedFollowupNoticeCases(): void {
       await dispatch.catch(() => undefined);
       dispatcher.markComplete();
       await dispatcher.waitForIdle();
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
     }
   });
 }

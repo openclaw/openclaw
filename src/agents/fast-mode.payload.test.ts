@@ -93,19 +93,14 @@ async function captureRequest(
   return requests.at(-1);
 }
 
-async function checkSpeeds(cfg: OpenClawConfig, inherited?: string, key?: string, compact = false) {
+async function checkSpeeds(cfg: OpenClawConfig, inherited?: string, key?: string) {
   for (const [mode, tier] of [[undefined, inherited], ...selections] as const) {
     if (tier === undefined) {
       continue;
     }
     const override = key ? { [key]: mode } : undefined;
     const payload = await captureRequest(cfg, key ? true : mode, override);
-    const threshold = tier === "ultrafast" ? 260_000 : 735_000;
-    const compaction = { type: "compaction", compact_threshold: threshold };
-    expect(payload).toMatchObject({
-      service_tier: tier,
-      ...(compact ? { context_management: [compaction] } : {}),
-    });
+    expect(payload).toMatchObject({ service_tier: tier });
   }
 }
 
@@ -118,7 +113,7 @@ describe("fast-mode request assembly", () => {
           params: { [key === "serviceTier" ? "service_tier" : "serviceTier"]: "priority" },
           models: models({ [key]: tier }),
         });
-        await checkSpeeds(cfg, tier, undefined, true);
+        await checkSpeeds(cfg, tier);
       }
     },
   );

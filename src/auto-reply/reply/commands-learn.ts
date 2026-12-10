@@ -23,7 +23,6 @@ import type {
   CommandHandlerResult,
   HandleCommandsParams,
 } from "./commands-types.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
 const DEFAULT_LEARN_REQUEST = "Save the reusable workflow from what we just did as a skill.";
 const DEFAULT_MEMORY_LEARN_REQUEST = "Learn what is worth keeping from what we just did.";
@@ -140,7 +139,7 @@ async function resolveActiveContributors(
   const runtimeAllows = (name: string) =>
     toolsAllow === undefined || isToolAllowedByPolicyName(name, { allow: toolsAllow });
 
-  const policySessionKey = resolveRuntimePolicySessionKey(params);
+  const policySessionKey = params.runtimePolicySessionKey;
   const sandboxRuntime = await resolveSandboxRuntimeStatusAsync({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -155,7 +154,9 @@ async function resolveActiveContributors(
   });
   // Learned skills live on the host under the agent dir, and memory providers deny
   // sandboxed callers, so a sandboxed session can learn into neither.
-  if (sandboxRuntime.sandboxed) {
+  // Learning runs a model turn; with no model there is nothing it can learn into.
+  const model = params.model;
+  if (sandboxRuntime.sandboxed || !model) {
     return [];
   }
 
@@ -166,7 +167,7 @@ async function resolveActiveContributors(
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         provider: params.provider,
-        model: params.model,
+        model,
         sessionEntry: params.sessionStore?.[params.sessionKey] ?? params.sessionEntry,
       })
     ) {
@@ -241,9 +242,6 @@ async function runSubcommand(
     config: params.cfg,
     agentId: params.agentId,
     ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-    ...(params.command.assertOwnerCurrent
-      ? { assertOwnerCurrent: params.command.assertOwnerCurrent }
-      : {}),
   });
   if ("prompt" in result) {
     applyCommandTextToParams(params, result.prompt);

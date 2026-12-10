@@ -38,6 +38,7 @@ vi.mock("openclaw/plugin-sdk/channel-ingress-runtime", async (importOriginal) =>
 
 function makeAuthorizeCtx(
   params: {
+    cfg?: SlackMonitorContext["cfg"];
     allowFrom?: string[];
     allowNameMatching?: boolean;
     channelsConfig?: Record<string, { users?: string[] }>;
@@ -51,6 +52,7 @@ function makeAuthorizeCtx(
   } = {},
 ) {
   return {
+    cfg: {},
     allowFrom: [],
     accountId: "main",
     dmPolicy: "open",
@@ -283,6 +285,21 @@ describe("authorizeSlackSystemEventSender", () => {
     await expect(authorizeSystemEvent(ctx, request)).resolves.toEqual(expected);
   });
 
+  it("rejects a C-prefixed conversation whose type lookup returned no type", async () => {
+    // A C-prefixed ID can be an MPIM; guessing "channel" would apply the open policy.
+    const result = await authorizeSystemEvent(
+      { ...owner, resolveChannelName: async () => ({}) },
+      { senderId: "U_ATTACKER", channelId: "C0MPDM42" },
+    );
+
+    expect(result).toEqual({
+      allowed: false,
+      reason: "ambiguous-channel-type",
+      channelType: "channel",
+      channelName: undefined,
+    });
+  });
+
   it("does not use pairing-store allowFrom for MPIM system events", async () => {
     readChannelIngressStoreAllowFromForDmPolicyMock.mockResolvedValue(["U_ATTACKER"]);
     const result = await authorizeSystemEvent(
@@ -393,9 +410,58 @@ describe("authorizeSlackSystemEventSender interactiveEvent", () => {
       { ...deniedChannel, reason: "sender-not-authorized" },
     ],
     [
-      "preserves explicit owner access alongside a wildcard",
-      { allowFrom: ["U_OWNER", "*"], channelsConfig: channelUsers },
+      "does not elevate a DM-allowlisted sender",
+      ownerAndChannel,
       interactiveChannel("U_OWNER"),
+      { ...deniedChannel, reason: "sender-not-authorized" },
+    ],
+    [
+      "preserves configured owner access alongside a wildcard",
+      {
+        cfg: { commands: { ownerAllowFrom: ["slack:U_OWNER"] } },
+        allowFrom: ["U_OWNER", "*"],
+        channelsConfig: channelUsers,
+      },
+      interactiveChannel("U_OWNER"),
+      allowedChannel,
+    ],
+    [
+      "allows the configured owner without a DM allowlist",
+      {
+        cfg: { commands: { ownerAllowFrom: ["account:slack:main:U_OWNER"] } },
+        channelsConfig: channelUsers,
+      },
+      interactiveChannel("U_OWNER"),
+      allowedChannel,
+    ],
+    [
+      "does not elevate another account's owner",
+      {
+        ...ownerAndChannel,
+        cfg: { commands: { ownerAllowFrom: ["account:slack:other:U_OWNER"] } },
+      },
+      interactiveChannel("U_OWNER"),
+      { ...deniedChannel, reason: "sender-not-authorized" },
+    ],
+    [
+      "does not elevate wildcard owners or ordinary command access",
+      {
+        ...ownerAndChannel,
+        cfg: { commands: { ownerAllowFrom: ["*"], allowFrom: { slack: ["U_OWNER"] } } },
+      },
+      interactiveChannel("U_OWNER"),
+      { ...deniedChannel, reason: "sender-not-authorized" },
+    ],
+    [
+      "allows a channel-listed sender",
+      ownerAndChannel,
+      interactiveChannel("U_ALLOWED"),
+      allowedChannel,
+    ],
+    [
+      "preserves wildcard channel users",
+      { ...owner, channelsConfig: { C1: { users: ["*"] } } },
+      interactiveChannel("U_ANYONE"),
       allowedChannel,
     ],
     [

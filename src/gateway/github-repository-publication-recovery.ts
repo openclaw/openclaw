@@ -168,7 +168,7 @@ export function createRepositoryGitHubPublicationRecovery(params: {
   recovery?: GitHubPublicationRecoveryBackoff;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   disk?: RepositoryDiskPublicationSource;
-  isExecuting: (requestId: string) => boolean;
+  beginSharedRequest: (requestId: string) => Disposable | undefined;
   assertCurrent: () => void;
   execute: (
     row: RepositoryGitHubPublicationRow,
@@ -277,10 +277,11 @@ export function createRepositoryGitHubPublicationRecovery(params: {
           break;
         }
         try {
-          if (
-            currentPlacements.get(row.session_id)?.turnClaim ||
-            params.isExecuting(row.request_id)
-          ) {
+          if (currentPlacements.get(row.session_id)?.turnClaim) {
+            continue;
+          }
+          using operation = params.beginSharedRequest(row.request_id);
+          if (!operation) {
             continue;
           }
           const execute = async () => {

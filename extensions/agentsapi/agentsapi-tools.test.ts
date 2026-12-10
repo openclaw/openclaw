@@ -5,7 +5,21 @@ import type {
   AgentHarnessAttemptParamsV2,
   AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createAgentHarnessHostCapabilitiesForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  copyAgentToolMetadata,
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+  resolveTurnToolSurface,
+} from "openclaw/plugin-sdk/agent-runtime-test-contracts";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "openclaw/plugin-sdk/hook-runtime";
+import {
+  createAgentHarnessHostCapabilitiesForTest,
+  createMockPluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { Type } from "typebox";
 import { afterEach, assert, describe, expect, it, vi, type Mock } from "vitest";
@@ -15,7 +29,82 @@ import { buildAgentsApiToolSurface, type AgentsApiToolSurface } from "./agentsap
 // mock-isolation: Transcript persistence is independent of Gateway file authorization.
 vi.mock("./agentsapi-transcript.js", () => ({ recordAgentsApiToolTranscript: vi.fn() }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  resetGlobalHookRunner();
+  vi.restoreAllMocks();
+});
+
+it("omits both tool-call hooks for a pure gate", async () => {
+  const beforeToolCall = vi.fn();
+  const afterToolCall = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_tool_call", handler: beforeToolCall },
+      { hookName: "after_tool_call", handler: afterToolCall },
+    ]),
+  );
+  const source: AnyAgentTool = {
+    name: "fixture_gate",
+    label: "Fixture gate",
+    description: "Inspect a fixture",
+    parameters: Type.Object({}),
+    execute: vi.fn(async () => ({ content: [], details: {} })),
+  };
+  const reason = "This tool is unavailable for this turn.";
+  const tool = markAgentToolExecutionUnavailable(
+    copyAgentToolMetadata(source, gateAgentToolExecution(source, reason)),
+  );
+  await withFixtureTool(tool, async (surface) => {
+    expect(await execute(surface, tool.name, "pure-gate", {})).toEqual({
+      success: false,
+      error: reason,
+    });
+    expect(beforeToolCall).not.toHaveBeenCalled();
+    expect(afterToolCall).not.toHaveBeenCalled();
+    expect(source.execute).not.toHaveBeenCalled();
+  });
+});
+
+it("keeps both tool-call hooks for scoped reads and management refusals", async () => {
+  const beforeToolCall = vi.fn();
+  const afterToolCall = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_tool_call", handler: beforeToolCall },
+      { hookName: "after_tool_call", handler: afterToolCall },
+    ]),
+  );
+  const source: AnyAgentTool = {
+    name: "automations",
+    label: "Automations",
+    description: "Read and manage automations",
+    parameters: Type.Object({ action: Type.String() }),
+    execute: vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "scoped read" }],
+      details: {},
+    })),
+  };
+  const [tool] = resolveTurnToolSurface({
+    turnTools: [source],
+    ownerOnlyDenied: new Set([source.name]),
+    hostSystemTurn: true,
+  }).tools;
+  assert(tool);
+  await withFixtureTool(tool, async (surface) => {
+    expect(await execute(surface, tool.name, "scoped-list", { action: "list" })).toEqual({
+      success: true,
+      output: "scoped read",
+    });
+    expect(beforeToolCall).toHaveBeenCalledOnce();
+    expect(afterToolCall).toHaveBeenCalledOnce();
+    expect(await execute(surface, tool.name, "scoped-add", { action: "add" })).toMatchObject({
+      success: false,
+    });
+    expect(beforeToolCall).toHaveBeenCalledTimes(2);
+    expect(afterToolCall).toHaveBeenCalledTimes(2);
+    expect(source.execute).toHaveBeenCalledOnce();
+  });
+});
 
 it("records source payloads separately from outbound message targets", async () => {
   const tool: AnyAgentTool = {
@@ -102,6 +191,122 @@ it("serializes mixed tool output and supplies the empty-output fallback", async 
   });
 });
 
+// The prefix-only cut dropped the end of the output without a notice. File tools run in the
+// hosted VM, so the bound names no Gateway path.
+it("bounds oversized output with head, tail and a size-only notice", async () => {
+  const full = [...Array.from({ length: 6_000 }, (_, i) => `row ${i}`), "LAST-ROW"].join("\n");
+  const tool: AnyAgentTool = {
+    name: "fixture_large",
+    label: "Fixture large",
+    description: "Returns synthetic oversized content",
+    parameters: Type.Object({}, { additionalProperties: false }),
+    execute: async () => ({ content: [{ type: "text", text: full }], details: {} }),
+  };
+  await withFixtureTool(tool, async (surface) => {
+    const result = await execute(surface, tool.name, "large", {});
+    assert(result.success);
+    expect(result.output.length).toBeLessThan(full.length);
+    expect(result.output).toContain("row 0\n");
+    expect(result.output).toMatch(/LAST-ROW$/u);
+    expect(result.output).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
+    expect(result.output).not.toContain("Full output:");
+  });
+});
+
+// The adapter's own cap on the joined output cut the end of a bounded result: an image block
+// before one untrusted envelope pushed the end marker past the cap.
+it("keeps both untrusted-content markers when an image precedes the envelope", async () => {
+  const wrapped = wrapExternalContent(
+    Array.from({ length: 40_000 }, (_, i) => `line ${i}`).join("\n"),
+    { source: "web_fetch" },
+  );
+  const id = /<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>/u.exec(wrapped)?.[1];
+  assert(id);
+  const tool: AnyAgentTool = {
+    name: "fixture_envelope",
+    label: "Fixture envelope",
+    description: "Returns a synthetic wrapped page after an image",
+    parameters: Type.Object({}, { additionalProperties: false }),
+    execute: async () => ({
+      content: [
+        { type: "image", data: "AA==", mimeType: "image/png" },
+        { type: "text", text: wrapped },
+      ],
+      details: {},
+    }),
+  };
+  // At a 1k-token window the frame shell and the incomplete-result notice no longer fit
+  // together, so the bound drops the frame whole; 4k keeps the case this test covers.
+  await withFixtureTool(
+    tool,
+    async (surface) => {
+      const result = await execute(surface, tool.name, "envelope", {});
+      assert(result.success);
+      const placeholder = "[Image result omitted from Agents API function output]\n";
+      expect(result.output.startsWith(placeholder)).toBe(true);
+      expect(result.output).toContain(`<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`);
+      // The closed frame, then the trusted notice outside it, last.
+      const end = `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\n\n`;
+      const notice = /\[\.\.\. (\d+) chars omitted\. Incomplete result[^\]]*\]$/u.exec(
+        result.output,
+      );
+      assert(notice);
+      expect(result.output.slice(0, notice.index).endsWith(end)).toBe(true);
+      // The notice reports what this one cut removed (a second pass once reported a few chars):
+      // every other char sent is the page's, except the placeholder, the blank line and the
+      // `\n…\n` between the body's kept head and tail.
+      const kept = notice.index - placeholder.length - 2 - "\n…\n".length;
+      expect(Number(notice[1])).toBe(wrapped.length - kept);
+    },
+    undefined,
+    4_000,
+  );
+});
+
+// The blocks fit the 32,000-char budget (128k window) by one char; the two joining newlines
+// push the string over, and the adapter's final cut landed on page A's end marker.
+it("keeps every wrapped page's frame when several blocks are joined", async () => {
+  const header = "Fetched 2 pages.";
+  const frame = wrapExternalContent("", { source: "api" }).length;
+  const pageA = wrapExternalContent("a".repeat(22_400 - header.length - 1 - frame), {
+    source: "api",
+  });
+  const pageB = wrapExternalContent("b".repeat(31_999 - header.length - pageA.length - frame), {
+    source: "api",
+  });
+  const tool: AnyAgentTool = {
+    name: "fixture_pages",
+    label: "Fixture pages",
+    description: "Returns a header and two wrapped pages",
+    parameters: Type.Object({}, { additionalProperties: false }),
+    execute: async () => ({
+      content: [
+        { type: "text", text: header },
+        { type: "text", text: pageA },
+        { type: "text", text: pageB },
+      ],
+      details: {},
+    }),
+  };
+  await withFixtureTool(
+    tool,
+    async (surface) => {
+      const result = await execute(surface, tool.name, "pages", {});
+      assert(result.success);
+      const markers = [
+        ...result.output.matchAll(/<<<(END_)?EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>/gu),
+      ].map((match) => `${match[1] ? "end" : "start"}:${match[2]}`);
+      // The 128k window's per-result budget; the adapter's own cap never had to cut.
+      expect(result.output.length).toBeLessThanOrEqual(32_000);
+      expect(markers).toHaveLength(4);
+      expect(markers[1]).toBe(markers[0]!.replace("start:", "end:"));
+      expect(markers[3]).toBe(markers[2]!.replace("start:", "end:"));
+    },
+    undefined,
+    128_000,
+  );
+});
+
 describe("a delivered send to a configured delivery target", () => {
   // Shape of a cron send: the delivery target is the current source and the
   // message tool confirms the source reply.
@@ -154,6 +359,7 @@ async function withFixtureTool(
   tool: AnyAgentTool,
   run: (surface: Awaited<ReturnType<typeof buildAgentsApiToolSurface>>) => Promise<void>,
   messageToolFinalByDefault?: boolean,
+  contextTokenBudget?: number,
 ) {
   await withOpenClawTestState({ label: "agentsapi-tool-results" }, async (state) => {
     const attempt = createAttemptParams({
@@ -162,6 +368,7 @@ async function withFixtureTool(
       sessionFile: state.statePath("fixture-session.jsonl"),
       config: { plugins: { allow: [] } },
       ...(messageToolFinalByDefault === undefined ? {} : { messageToolFinalByDefault }),
+      ...(contextTokenBudget === undefined ? {} : { contextTokenBudget }),
     });
     await withSurface(attempt, new AbortController(), run, tool);
   });

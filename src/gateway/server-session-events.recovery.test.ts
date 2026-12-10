@@ -111,6 +111,21 @@ it.each([
   }
 });
 
+it("invalidates history and keeps the rejection when a transcript read fails", async () => {
+  const failure = new Error("history worker failed");
+  readMessage.mockRejectedValueOnce(failure);
+  const { broadcastToConnIds, handler } = createHandler(false, true, () => new Set(["targeted"]));
+  await expect(
+    handler(update({ messageId: "failed-id", message: { role: "assistant", content: "reply" } })),
+  ).rejects.toBe(failure);
+  expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+    "sessions.changed",
+    { sessionKey: "agent:main:main", agentId: "main", phase: "message", ts: expect.any(Number) },
+    new Set(["conn-1", "targeted"]),
+    expect.objectContaining({ sessionEventSubscriptionKeys: expect.any(Array) }),
+  );
+});
+
 it.each([
   ["empty", undefined],
   ["overflow", CONTEXT_OVERFLOW_ERROR_MESSAGE],

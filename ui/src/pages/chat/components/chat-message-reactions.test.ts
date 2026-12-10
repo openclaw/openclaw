@@ -177,7 +177,7 @@ describe("transcript message reactions", () => {
 
   it("shows a lone reaction without a number and names an unlisted reactor", () => {
     show({}, new Map([["message-1", [{ emoji: "👀", count: 2, identities: [{ id: "peer" }] }]]]));
-    expect(tab().textContent).toBe("👀2");
+    expect(tab().textContent).toBe("👀");
     expect(tab().getAttribute("aria-label")).toBe("👀 peer and 1 other");
     cleanupSolid();
     host.remove();

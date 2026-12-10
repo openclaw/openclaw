@@ -380,7 +380,7 @@ describe("artifact transfer interruption observations", () => {
         progress(bytes);
         onProgress?.(bytes);
       },
-      onInterrupted: interrupted,
+      onInterrupted: (bytes, reason) => interrupted(bytes, reason),
     });
     let stream: ReadStream | undefined;
     interceptFile(

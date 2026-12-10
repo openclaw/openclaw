@@ -23,6 +23,7 @@ import {
 } from "../model-auth.js";
 import { isCliRuntimeAliasForProvider, isCliRuntimeProvider } from "../model-runtime-aliases.js";
 import { isOpenAIProvider } from "../openai-routing.js";
+import { assertParticipationRuntime } from "../participation-ceiling.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import {
   unwrapModelHeaderSentinelsForProviderEgress,
@@ -55,7 +56,7 @@ import {
 import { selectAgentHarness, selectAgentHarnessForPreparedModelProviders } from "./selection.js";
 import { projectPreparedModelProvider } from "./support.js";
 import type {
-  AgentHarness,
+  AgentHarnessImplementation,
   AgentHarnessCompactParamsV2,
   AgentHarnessNativeCompactionRequest,
 } from "./types.js";
@@ -112,13 +113,13 @@ function stripHarnessOwnedAuthInputs(
 async function resolveHarnessCompactApiKey(params: {
   agentDir: string;
   compactParams: CompactEmbeddedAgentSessionParams;
-  initialHarness: AgentHarness;
+  initialHarness: AgentHarnessImplementation;
   agentId: string;
   sessionKey?: string;
   pinnedHarnessId?: string;
   preparedModelRuntime: PreparedModelRuntimeSnapshot;
 }): Promise<{
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   apiKey?: string;
   runtimeModel?: Model;
   runtimeAuthPlan?: AgentRuntimeAuthPlan;
@@ -140,7 +141,7 @@ async function resolveHarnessCompactApiKey(params: {
   const preparedStores = params.preparedModelRuntime.createStores();
   const callerRuntimeModel = compactParams.runtimeModel;
   const fallbackResolution = (
-    harness: AgentHarness,
+    harness: AgentHarnessImplementation,
     runtimeModel?: Model,
     runtimeAuthPlan?: AgentRuntimeAuthPlan,
   ) => {
@@ -240,7 +241,7 @@ async function resolveHarnessCompactApiKey(params: {
         profileId: compactParams.authProfileId ?? reusableRuntimeAuthPlan?.forwardedAuthProfileId,
         allowKeychainPrompt: false,
       });
-  const prepareRuntimeAuth = (harness: AgentHarness) =>
+  const prepareRuntimeAuth = (harness: AgentHarnessImplementation) =>
     prepareAgentRuntimeAuth({
       provider,
       modelId,
@@ -527,6 +528,7 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     });
     assertSourceCurrent();
     harness = resolved.harness;
+    assertParticipationRuntime(sourceAuthority.operatorAuthority?.participationCeiling, harness.id);
     const nativeToolPolicyRestricted = await prepareAgentHarnessNativeToolPolicyRestricted(
       {
         ...params,

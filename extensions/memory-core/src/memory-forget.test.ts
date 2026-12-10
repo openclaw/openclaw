@@ -1,13 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core";
+import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import { encodeMemoryEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./dreaming-state.js";
+import { scrubMemoryContent } from "./memory-forget-content.js";
 import {
   memoryForgetHarness,
   memoryOrigin,
@@ -32,6 +36,66 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
       );
     },
   };
+});
+
+describe("memory forget line ending properties", () => {
+  const quotation = "User: remove only this quotation.";
+  const header = "# Notes  ";
+  const survivor = "Keep café 🦊\rlone carriage return  ";
+  const endings = [
+    { name: "LF", bytes: "\n" },
+    { name: "CRLF", bytes: "\r\n" },
+  ];
+  const cases = ["first", "middle"].flatMap((position) =>
+    endings.flatMap((first) =>
+      endings.flatMap((second) =>
+        [{ name: "none", bytes: "" }, ...endings].map((ending) => {
+          const selected = `- Candidate: ${quotation}`;
+          const tail = survivor + ending.bytes;
+          return {
+            position,
+            first: first.name,
+            second: second.name,
+            ending: ending.name,
+            content:
+              position === "first"
+                ? selected + first.bytes + header + second.bytes + tail
+                : header + first.bytes + selected + second.bytes + tail,
+            retained: header + (position === "first" ? second.bytes : first.bytes) + tail,
+          };
+        }),
+      ),
+    ),
+  );
+  const scrub = (content: string, snippet: string) =>
+    scrubMemoryContent({
+      content,
+      entryKeys: new Set(),
+      sessionIds: new Set(),
+      corpusSnippets: new Set([snippet]),
+      agentId: "main",
+    });
+
+  it.each(cases)("keeps unmatched bytes: $position/$first/$second/$ending", ({ content }) => {
+    expect(scrub(content, "not present in these records")).toEqual({
+      content,
+      removedEntries: 0,
+      removedLines: 0,
+    });
+  });
+
+  it.each(cases)(
+    "removes only selected bytes: $position/$first/$second/$ending",
+    ({ content, retained }) => {
+      const result = scrub(content, quotation);
+      expect(result).toEqual({ content: retained, removedEntries: 0, removedLines: 1 });
+      expect(scrub(result.content, quotation)).toEqual({
+        content: retained,
+        removedEntries: 0,
+        removedLines: 0,
+      });
+    },
+  );
 });
 
 describe("memory forget", () => {
@@ -293,7 +357,16 @@ describe("memory forget", () => {
     const content = `${retainedMemory}- Candidate: ${quotation}\r\n`;
     const retainedCorpus = "[main/sessions/main/survivor#L1] User: Keep this unrelated fact.\n";
     await fs.mkdir(corpusDir, { recursive: true });
-    await fs.writeFile(memoryPath, content);
+    const write = createOpenClawCodingTools({
+      workspaceDir: h.workspaceDir,
+      config: h.cfg,
+      senderIsOwner: true,
+      isTurnTainted: () => true,
+    }).find((tool) => tool.name === "write");
+    await expectDefined(write, "write tool").execute("tainted-write", {
+      path: "MEMORY.md",
+      content,
+    });
     await fs.writeFile(
       corpusPath,
       `[main/sessions/main/target#L1] ${quotation}\r\n${retainedCorpus}`,
@@ -312,6 +385,10 @@ describe("memory forget", () => {
     const report = await forget("target");
     expect(report).toEqual({ ...preview, dryRun: false });
     expect(await readText(memoryPath)).toBe(retainedMemory);
+    // The scrub publishes new bytes but must not lift MEMORY.md quarantine.
+    await expect(
+      readMemoryArtifactProvenance({ workspaceDir: h.workspaceDir, relativePath: "MEMORY.md" }),
+    ).resolves.toMatchObject({ originClass: "untrusted" });
     expect(await readText(corpusPath)).toBe(retainedCorpus);
     expect(await h.readEntries(DREAMING_MEMORY_BACKUP_NAMESPACE)).toEqual([backup(retainedMemory)]);
   });

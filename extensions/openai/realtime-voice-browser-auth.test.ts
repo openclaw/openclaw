@@ -189,7 +189,7 @@ describe("OpenAI realtime voice browser authentication", () => {
     // originator, version, and User-Agent are server-side attribution headers; they
     // must not be forwarded to the browser so that the browser's direct SDP POST to
     // api.openai.com passes the CORS preflight (only authorization,content-type
-    // allowed — #76435). All three are filtered, leaving no browser offer headers.
+    // allowed). All three are filtered, leaving no browser offer headers.
     expect((session as { offerHeaders?: Record<string, string> }).offerHeaders).toBeUndefined();
   });
 

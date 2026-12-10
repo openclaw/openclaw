@@ -157,6 +157,8 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
   <Accordion title="Native commands and custom commands">
     Telegram's command menu is registered at startup with `setMyCommands`. `commands.native: "auto"` enables native commands for Telegram.
 
+    In groups, a trailing mention of the bot addresses a native command without becoming part of its arguments. For example, `/goal read me @your_bot` saves `read me`. Other mentions, mentions inside code, and mentions followed by more text remain part of the arguments.
+
     Add custom command menu entries:
 
 ```json5
@@ -211,6 +213,8 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
     With `first`, message-tool sends share one implicit reply target per turn; each admitted queued follow-up starts with a fresh target. Explicit replies are still honored. Final answers and streaming previews keep their own reply-target tracking.
 
     When reply threading is enabled and the original text/caption is available, OpenClaw adds a native quote excerpt automatically. Telegram caps native quote text at 1024 UTF-16 code units; longer messages are quoted from the start and fall back to a plain reply if Telegram rejects the quote.
+
+    With `all`, if you quote selected text from another person’s message and send `/followup` while a turn is running, the queued answer replies to that selection rather than to the `/followup` command.
 
     `off` disables implicit reply threading only; explicit `[[reply_to_*]]` tags are still honored.
 
@@ -302,3 +306,23 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
   </Accordion>
 </AccordionGroup>
+
+## Receive OpenClaw notifications
+
+OpenClaw can send its [inbox notifications](/web/notifications#receive-notifications-in-chat-apps) (agent finished, questions, approval requests, mentions, OpenClaw ID owner alerts) as Telegram direct messages from your bot. Notifications only ever go to your DM with the bot, never to a group or topic.
+
+1. **Start the bot.** Telegram refuses to let a bot message anyone who hasn't opened it and pressed **Start**, or sent it a message.
+2. **Link your Telegram account to your profile.** Any of these works:
+   - An administrator approves your [DM pairing request](/channels/pairing) in the Control UI and links it to you.
+   - In the Control UI, open **Profile → Channel accounts**, choose **Connect** for the Telegram bot account, and send the bot the `link` code it shows, for example `link ABCD-EFGH`. Send the code on its own, in a DM with the bot.
+   - An administrator links your numeric Telegram user ID to your profile. Link the numeric ID, not your `@username`: bots can't open a DM by username.
+
+   Linking through a DM, by pairing or with a code, also proves you started the bot.
+
+3. **Turn the account on** in **Settings → Notifications → Chat apps**. A linked account stays off until you do.
+
+Each Telegram bot account is linked and switched on separately. In a multi-account setup, notifications for an account come from that account's bot, so start that bot too.
+
+Messages arrive with a bold title that links into the Control UI. A reply that the agent already sent to this DM does not also arrive as a notification here.
+
+If Telegram refuses a notification, nothing retries it. **Settings → Notifications → Chat apps** shows why next to the account, such as an unstarted or blocked bot, until a later notification gets through. See [A chat app account says Not delivered](/web/notifications#a-chat-app-account-says-not-delivered).

@@ -1,4 +1,3 @@
-import { hasAnyAuthProfileStoreSourceAsync } from "../../agents/auth-profiles/source-check.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
@@ -14,13 +13,13 @@ import { withSandboxRuntimeStatusInWorker } from "../../agents/sandbox/runtime-s
 import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-policy.js";
 import { projectEffectiveExecPolicy } from "../../agents/session-permission-exec-mode.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
-import {
-  prepareAgentToolSurfacePresentation,
-  type AgentToolSurfacePlanParams,
-} from "../../agents/tool-surface-plan.js";
+import { prepareAgentToolSurfacePresentation } from "../../agents/tool-surface-model-plan.js";
+import type { AgentToolSurfacePlanParams } from "../../agents/tool-surface-plan.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
+import { normalizePathPrepend } from "../../infra/path-prepend.js";
 import { logWarn } from "../../logger.js";
+import { resolvePluginCodeModeExecutor } from "../../plugins/code-mode-executor.js";
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 
@@ -33,10 +32,6 @@ export async function resolveWorkerToolAuthority(params: {
   computerAvailable?: boolean;
 }) {
   const turn = params.turn;
-  const authSourceAgentDir = turn.agentDir?.trim();
-  const authProfileStoreSource = authSourceAgentDir
-    ? await hasAnyAuthProfileStoreSourceAsync(authSourceAgentDir)
-    : false;
   params.assertCurrent();
   turn.abortSignal?.throwIfAborted();
   const sandboxSessionKey =
@@ -109,14 +104,21 @@ export async function resolveWorkerToolAuthority(params: {
         }),
       });
       // Node/sandbox execution remains outside the worker-local exec transport.
-      const execUnavailable =
-        turn.scheduledToolPolicy?.execTarget !== undefined && defaults.effectiveHost !== "gateway";
+      const execUnavailable = defaults.effectiveHost !== "gateway";
       const { effectiveHost: host, security, node: configuredNode } = defaults;
       const node = configuredNode?.trim();
-      const strictInlineEval = resolveExecToolConfig({
-        cfg: turn.config,
-        agentId: params.placement.agentId,
-      }).strictInlineEval;
+      const { strictInlineEval, backgroundMs, timeoutSec, cleanupMs, configuredPathPrepend } =
+        resolveExecToolConfig({
+          cfg: turn.config,
+          agentId: params.placement.agentId,
+        });
+      const pathPrepend = normalizePathPrepend(configuredPathPrepend);
+      const execDefaults = {
+        ...(backgroundMs !== undefined ? { backgroundMs } : {}),
+        ...(timeoutSec !== undefined ? { timeoutSec } : {}),
+        ...(cleanupMs !== undefined ? { cleanupMs } : {}),
+        ...(pathPrepend.length ? { pathPrepend } : {}),
+      };
       const exec: NonNullable<WorkerToolAuthority["exec"]> = {
         ...(policy.mode !== undefined ? { mode: policy.mode } : {}),
         ...(strictInlineEval !== undefined ? { strictInlineEval } : {}),
@@ -126,8 +128,23 @@ export async function resolveWorkerToolAuthority(params: {
         ...(host === "node" ? { host, ...(node ? { node } : {}) } : { host }),
       };
       if (execUnavailable) {
+        const hostSource =
+          sandbox.sandboxRequired || turn.execSession?.sandbox === "required"
+            ? "required session sandbox"
+            : turn.execOverrides?.host
+              ? "turn override"
+              : turn.execSession?.execHost
+                ? "session override"
+                : turn.config?.agents?.entries?.[turn.agentId ?? params.placement.agentId]?.tools
+                      ?.exec?.host
+                  ? "agent tools.exec.host"
+                  : turn.config?.tools?.exec?.host
+                    ? "global tools.exec.host"
+                    : "default tools.exec.host=auto";
         logWarn(
-          "Worker exec/process withheld: captured exec policy requires another execution host. Run this turn locally.",
+          `Worker exec/process withheld: effective exec host "${host}" from ${hostSource} is unavailable in hosted sessions. ` +
+            'If this session doesn’t require sandboxing, set tools.exec.host="gateway" for this agent, use "auto" without sandboxing, or send /exec host=gateway in this hosted session. ' +
+            "Move sessions that require sandboxing back to the Gateway.",
         );
       }
       const presentation = prepareAgentToolSurfacePresentation({
@@ -141,10 +158,16 @@ export async function resolveWorkerToolAuthority(params: {
         forceDirectMessageTool: messageToolOwnsVisibleReply(turn),
         isRawModelRun: turn.modelRun === true || turn.promptMode === "none",
       });
+      if (presentation.codeMode.enabled && presentation.codeMode.executor !== "node") {
+        resolvePluginCodeModeExecutor(presentation.codeMode.executor, turn.config, {
+          portableWorker: true,
+        });
+      }
       const installedSkills = prepareInstalledSkillCatalog({
         snapshot: turn.skillsSnapshot,
         workspaceDir: turn.bootstrapWorkspaceDir ?? turn.workspaceDir,
         assertCurrent: params.assertCurrent,
+        instructionDelivery: "forwarded",
       });
       presentation.skills = installedSkills.map(({ name, description, location }) => ({
         name,
@@ -152,9 +175,8 @@ export async function resolveWorkerToolAuthority(params: {
         location,
       }));
       return {
-        authProfileStoreSource,
         capabilityProfile,
-        policy: corePolicy,
+        policy: Object.keys(execDefaults).length ? { ...corePolicy, execDefaults } : corePolicy,
         exec,
         execUnavailable,
         presentation,

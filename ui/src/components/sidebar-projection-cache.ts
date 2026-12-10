@@ -1,6 +1,43 @@
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 
+type ChildLoadingOwner = {
+  loadingChildSessionKeys: ReadonlySet<string>;
+  loadedChildSessionKeys: ReadonlySet<string>;
+};
+
+const noInitialChildLoading: ReadonlySet<string> = new Set();
+const initialChildLoading = new WeakMap<
+  ReadonlySet<string>,
+  WeakMap<ReadonlySet<string>, ReadonlySet<string>>
+>();
+
+export function sidebarInitialChildLoading(owner: ChildLoadingOwner): ReadonlySet<string> {
+  const loading = owner.loadingChildSessionKeys;
+  const loaded = owner.loadedChildSessionKeys;
+  if (loading.size === 0) {
+    return noInitialChildLoading;
+  }
+  let projections = initialChildLoading.get(loading);
+  const previous = projections?.get(loaded);
+  if (previous) {
+    return previous;
+  }
+  const pending = [...loading].filter((key) => !loaded.has(key));
+  const keys =
+    pending.length === 0
+      ? noInitialChildLoading
+      : pending.length === loading.size
+        ? loading
+        : new Set(pending);
+  if (!projections) {
+    projections = new WeakMap();
+    initialChildLoading.set(loading, projections);
+  }
+  projections.set(loaded, keys);
+  return keys;
+}
+
 /** Source identities invalidate derivations; visible revisions can suppress equivalent replacements. */
 export class SidebarProjectionMemo<T> {
   #slots: readonly unknown[] | undefined;
@@ -16,12 +53,18 @@ export class SidebarProjectionMemo<T> {
     return this.#revision;
   }
 
-  read(inputs: () => readonly unknown[], project: () => T, equals?: (a: T, b: T) => boolean): T {
+  read(
+    inputs: () => readonly unknown[],
+    project: () => T,
+    equals?: (a: T, b: T) => boolean,
+    retain?: (value: T) => boolean,
+  ): T {
     const slots = inputs();
     if (
       !this.#slots ||
       slots.length !== this.#slots.length ||
-      slots.some((slot, index) => !Object.is(slot, this.#slots![index]))
+      slots.some((slot, index) => !Object.is(slot, this.#slots![index])) ||
+      retain?.(this.#value) === false
     ) {
       const next = project();
       if (!this.#slots || !equals?.(this.#value, next)) {
@@ -83,7 +126,6 @@ export function sameSidebarPresentation(a: unknown, b: unknown, omit?: string): 
 
 /** Formatting belongs to a row's lifetime, not the lifetime of a list publication. */
 export class SidebarSessionRowProjection {
-  readonly runtimeSampledAtByRow = new WeakMap<GatewaySessionRow, number>();
   readonly #rows = new WeakMap<
     GatewaySessionRow,
     [SidebarProjectionMemo<SidebarRecentSession>, SidebarProjectionMemo<SidebarRecentSession>]

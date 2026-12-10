@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveOpenClawPackageRoot } from "./openclaw-root.js";
+import { pathEntryExists } from "./path-existence.js";
 
 const GIT_TIMEOUT_MS = 3000;
 // Mainline branches read as release-shaped state; the badge exists to flag
@@ -14,6 +15,14 @@ const HIDDEN_BRANCHES = new Set(["main", "master", "HEAD"]);
 async function detectDevInstallGitBranch(packageRoot: string | null): Promise<string | null> {
   const root = packageRoot ? path.resolve(packageRoot) : null;
   if (!root) {
+    return null;
+  }
+  // A package install is not a checkout. Do not invoke macOS’s Git shim just to find that out.
+  if (
+    !process.env.GIT_DIR &&
+    !process.env.GIT_WORK_TREE &&
+    !(await pathEntryExists(path.join(root, ".git")))
+  ) {
     return null;
   }
   const topRes = await runCommandWithTimeout(["git", "-C", root, "rev-parse", "--show-toplevel"], {

@@ -1,6 +1,7 @@
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../../state/session-repository-workspaces.types.js";
+import { prepareRepositoryCheckpointAdoption } from "./prepared-repository-checkpoint.js";
 import { prepareRepositoryGitHubIdentity } from "./repository-github-identity.js";
 import {
   stageSessionRepositoryCheckpoint,
@@ -97,9 +98,30 @@ export async function syncSessionRepositoryWorkspace(params: {
     return github ? await github.start(start) : await start();
   };
   params.markPhase?.("repositorySync");
-  const synced = repository.checkpointRef
-    ? await withSessionRepositoryCheckpoint({ workspaceId: repository.workspaceId }, sync)
-    : await sync();
+  // Local immutable imports and remote Git binding have separate filesystems.
+  // Join both before releasing dispatch; only the validated binding may accept.
+  const [binding, checkpoint] = await Promise.allSettled([
+    repository.checkpointRef
+      ? withSessionRepositoryCheckpoint({ workspaceId: repository.workspaceId }, sync)
+      : sync(),
+    prepared?.initialCheckpoint && !repository.checkpointRef
+      ? prepareRepositoryCheckpointAdoption({ repository, prepared, assertCurrent })
+      : undefined,
+  ]);
+  if (binding.status === "rejected" && checkpoint.status === "rejected") {
+    throw new AggregateError(
+      [binding.reason, checkpoint.reason],
+      "Repository startup failed. Retry dispatch.",
+    );
+  }
+  if (binding.status === "rejected") {
+    throw binding.reason;
+  }
+  if (checkpoint.status === "rejected") {
+    throw checkpoint.reason;
+  }
+  const synced = binding.value;
+  const acceptPreparedCheckpoint = checkpoint.value;
   assertCurrent();
   if (synced.mode !== "repository") {
     throw new Error("Repository preparation did not return a repository workspace");
@@ -131,6 +153,11 @@ export async function syncSessionRepositoryWorkspace(params: {
     if (synced.manifestRef !== repository.manifestHash) {
       throw new Error("Repository preparation did not restore the accepted checkpoint");
     }
+    return synced;
+  }
+  if (acceptPreparedCheckpoint) {
+    params.markPhase?.("repositoryPreparedAcceptance");
+    await acceptPreparedCheckpoint(repository.revision);
     return synced;
   }
   params.markPhase?.("repositoryQuiesce");
