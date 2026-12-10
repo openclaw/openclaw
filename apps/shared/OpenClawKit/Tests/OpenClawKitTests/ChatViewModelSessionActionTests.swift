@@ -858,7 +858,7 @@ struct ChatViewModelSessionActionTests {
     }
 
     @Test func `same-agent creation from a non-main session omits the parent through a route lease`() async throws {
-        // #189432: the selected conversation must not become the persisted parent of
+        // The selected conversation must not become the persisted parent of
         // an ordinary new chat; nested lineage hid the new session in the PWA sidebar.
         let transport = SessionActionTransport()
         let viewModel = OpenClawChatViewModel(
@@ -876,7 +876,7 @@ struct ChatViewModelSessionActionTests {
     }
 
     @Test func `plain new chat from a non-main session omits the parent on the direct transport path`() async throws {
-        // #189432: covers the lease-less call path (new-chat button, /new command).
+        // Cover the lease-less call path (new-chat button, /new command).
         let transport = SessionActionTransport(directCreateSupported: true)
         let viewModel = OpenClawChatViewModel(
             sessionKey: "agent:main:pinned-dashboard-thread",
@@ -1226,6 +1226,8 @@ struct ChatViewModelSessionActionTests {
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         viewModel.sessionBranches = staleBranches
         viewModel.messages = [self.userMessage(entryID: "pre-switch")]
+        let originalSession = viewModel.currentSessionSnapshot()
+        #expect(!viewModel.didRecoverBranch(from: originalSession))
 
         if remoteEvent {
             viewModel.handleTransportEvent(.sessionsChanged(.init(
@@ -1245,6 +1247,10 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.sessionBranches.isEmpty)
         #expect(viewModel.hasAppliedLiveHistory == false)
         #expect(viewModel.isLoading)
+        #expect(viewModel.didRecoverBranch(from: originalSession))
+        var otherRoute = originalSession
+        otherRoute.sessionRoutingContract = "another-route"
+        #expect(!viewModel.didRecoverBranch(from: otherRoute))
 
         historyReloadGate.release()
         branchesReloadGate.release()
@@ -1252,6 +1258,8 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.sessionBranches == freshBranches)
         #expect(viewModel.isLoading == false)
         #expect(viewModel.sessionBranches.first(where: \.active)?.leafEntryId == "leaf-new")
+        viewModel.switchSession(to: "other")
+        #expect(!viewModel.didRecoverBranch(from: originalSession))
     }
 
     @Test func `branch switch does not dispatch while busy`() async {
@@ -1366,16 +1374,21 @@ struct ChatViewModelSessionActionTests {
             forkAtMessageEditorText: "continue here",
             forkAtMessageEditorAttachments: [OpenClawChatEditorAttachment(
                 mimeType: "image/webp",
-                data: imageData.base64EncodedString())])
+                data: imageData.base64EncodedString()), OpenClawChatEditorAttachment(
+                mimeType: "application/pdf",
+                data: Data("%PDF-1.4".utf8).base64EncodedString(),
+                fileName: "report.pdf")])
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
 
         await viewModel.forkAtMessage(self.userMessage(entryID: "message-42"))
 
         #expect(viewModel.sessionKey == "agent:main:forked")
         #expect(viewModel.input == "continue here")
-        #expect(viewModel.attachments.count == 1)
+        #expect(viewModel.attachments.count == 2)
         #expect(viewModel.attachments.first?.data == imageData)
         #expect(viewModel.attachments.first?.mimeType == "image/webp")
+        #expect(viewModel.attachments.last?.fileName == "report.pdf")
+        #expect(viewModel.attachments.last?.data == Data("%PDF-1.4".utf8))
         #expect(await transport.forkedMessages().map { [$0.sessionKey, $0.entryID] } == [["main", "message-42"]])
     }
 

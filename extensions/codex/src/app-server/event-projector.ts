@@ -362,13 +362,13 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
   }
 
   recordDynamicToolResult(
-    params: Parameters<CodexToolProgressProjection["recordDynamicToolResult"]>[0] & {
-      details?: unknown;
-    },
+    params: Parameters<CodexToolProgressProjection["recordDynamicToolResult"]>[0],
   ): void {
     this.toolSearchEvidenceProjection?.recordDynamicToolResult(params);
     this.toolProgressProjection.recordDynamicToolResult(params);
-    const source = this.options.resolveDynamicToolResultContentSource?.(params.tool);
+    const source =
+      this.options.resolveDynamicToolResultContentSource?.(params.tool) ??
+      params.resultContentSource;
     this.toolTranscriptProjection.recordDynamicToolResult(params, source);
   }
 
@@ -588,10 +588,11 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     });
   }
 
-  private async handleTurnCompleted(turn: CodexTurn | undefined): Promise<void> {
-    if (!turn || turn.id !== this.turnId) {
+  private async handleTurnCompleted(receipt: CodexTurn | undefined): Promise<void> {
+    if (!receipt || receipt.id !== this.turnId) {
       return;
     }
+    const turn = this.settlement.projectCompletedAnswer(receipt)?.turn ?? receipt;
     this.completedTurn = turn;
     this.eventProjection.endSafetyBuffering();
     const compactionFailure =

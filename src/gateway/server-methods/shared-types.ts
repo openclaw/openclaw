@@ -202,6 +202,8 @@ type GatewayKernelContext = {
   /** Instance-owned startup observation; never lends preparation or write authority. */
   agentDatabaseStartup?: import("../../state/agent-database-preparation-context.js").AgentDatabasePreparation;
   restartResumeWindows?: import("../../infra/gateway-boot-lifecycle.js").GatewayRestartResumeWindows;
+  /** The restart-loop breaker tripped for this boot; crashed runs settle instead of resuming. */
+  restartLoopBreakerTripped?: boolean;
   channelAdmissionAudit?: import("../../channels/message-access/admission-evidence.js").ChannelAdmissionAudit;
   /** Last serving policy committed by this Gateway, excluding tentative secret activation. */
   getCommittedRuntimeConfig?: () => OpenClawConfig;
@@ -211,6 +213,7 @@ type GatewayKernelContext = {
   isConfigReloadSettled: () => boolean;
   /** Prepared listener certificate pin; undefined when Gateway TLS is disabled. */
   gatewayTlsFingerprint?: string;
+  getTlsRenewalValidFrom?: () => string | undefined;
   sessionCompanion?: import("../session-companion.js").SessionCompanionService;
   sessionObserver?: SessionObserverService;
   sessionActivitySummaries?: import("../session-activity-summaries.js").SessionActivitySummaryService;
@@ -283,6 +286,7 @@ type GatewayKernelContext = {
   readChatMetadata: (params: ChatMetadataReadParams) => Promise<ChatMetadataResult>;
   readPreparedModelsList?: (
     params: import("./models-list-context.js").PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
   ) => Promise<
     | import("../../../packages/gateway-protocol/src/schema/model-catalog.js").ModelsListResult
     | undefined
@@ -499,6 +503,8 @@ export type GatewayRequestContext = GatewayKernelContext &
 
 /** Full dispatch context for raw request frames before params are normalized. */
 export type GatewayRequestOptions = {
+  /** Host-captured physical target, never accepted from a request frame. */
+  expectedSessionMutationTarget?: import("../session-sharing-authorization.js").ExpectedSessionMutationTarget;
   /** Transport can forward trusted worker JSON without materializing it. */
   acceptsSerializedJson?: boolean;
   /** Transport can reuse worker-produced raw deflate with the default 15-bit window. */
@@ -527,6 +533,8 @@ export type GatewayRequestOptions = {
 
 /** Commit-time guard captured by the pre-dispatch session participation check. */
 export type SessionMutationAuthorization = {
+  /** Descriptive sharing fact for this input; never a grant to send. */
+  hasInvitedSessionWriter?: true;
   /** Reuse the exact retained target's membership at synchronous mutation fences. */
   readTargetSharing?: (target: {
     sessionKey: string;
@@ -703,6 +711,8 @@ export type GatewayBroadcastOpts = {
   dropIfSlow?: boolean;
   /** Omit a redundant projection for clients that advertise this capability. */
   excludeClientCapability?: GatewayClientCap;
+  /** Connections receiving a separate private projection of this publication. */
+  excludeConnIds?: ReadonlySet<string>;
   /** Canonical subscription keys for session-scoped delivery. */
   sessionKeys?: readonly string[];
   /** Producer-resolved exact subscription keys for traffic attribution; never changes recipients. */
@@ -713,6 +723,8 @@ export type GatewayBroadcastOpts = {
   sessionSubscriptionVerified?: boolean;
   /** Question owner authorizes ordinary own-run recipients without a broad question grant. */
   questionRecipient?: (client: GatewayClient) => boolean;
+  /** Presentation only, after the worker question's recipient check. */
+  questionRequesterSessionKey?: (client: GatewayClient) => string | null | undefined;
   /** Host-only exact live exec binding; does not replace session disclosure checks. */
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;
@@ -788,6 +800,7 @@ export type VisibleActiveSessionRunSelection = Omit<SessionRuntimeScope, "storeP
   defaultAgentId?: string;
 };
 
-export type VisibleActiveSessionRunProjector = (
-  params: Omit<VisibleActiveSessionRunSelection, "physicalPaths">,
-) => VisibleActiveSessionRunState;
+export type VisibleActiveSessionRunProjector = {
+  (params: Omit<VisibleActiveSessionRunSelection, "physicalPaths">): VisibleActiveSessionRunState;
+  candidateSessionIdsOrKeys?: () => ReadonlySet<string>;
+};

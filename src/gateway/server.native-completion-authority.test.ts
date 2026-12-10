@@ -21,6 +21,7 @@ import {
   testModel,
 } from "../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { createResourceLoader } from "../agents/sessions/agent-session-loop-resource-loader.test-support.js";
+import { agentSessionRunWarmCompaction } from "../agents/sessions/agent-session-types.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { loadSubagentRegistryFromSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { resumeSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
@@ -28,6 +29,7 @@ import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import * as pendingInputs from "../config/sessions/session-accessor.pending-inputs.js";
 import { listSessionPendingInputs } from "../config/sessions/session-accessor.pending-inputs.js";
 import { readMessageIdempotencyKey } from "../config/sessions/transcript-message-identity.js";
+import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import {
   captureAgentHarnessCompletionCustody,
   deliverAgentHarnessCompletion,
@@ -393,11 +395,19 @@ describe("native completion final-effect authority", () => {
         .mockImplementation(() =>
           createAssistantResultStream(createAssistant(testModel, "Child received")),
         )
-        .mockImplementationOnce(() =>
-          createAssistantResultStream(
-            createAssistant(testModel, "Ready", "stop", testModel.contextWindow),
-          ),
-        );
+        .mockImplementationOnce(() => {
+          // Request-boundary compaction runs inside the active prompt, before this request answers.
+          const stream = createAssistantMessageEventStream();
+          void session[agentSessionRunWarmCompaction](undefined, { timeoutMs: 60_000 }).then(() => {
+            stream.push({
+              type: "done",
+              reason: "stop",
+              message: createAssistant(testModel, "Ready"),
+            });
+            stream.end();
+          });
+          return stream;
+        });
       await withSessionTurn(
         { ...completion.sessionScope, abortSignal: signal },
         async (operation) => {
@@ -468,7 +478,8 @@ describe("native completion final-effect authority", () => {
               expect((await delivery).delivered).toBe(false);
               await Promise.allSettled([steering]);
               resumeCompaction.resolve();
-              await prompt;
+              // The replaced requester fences the in-flight turn's remaining writes too.
+              await expect(prompt).rejects.toMatchObject({ cause: { code: "session-rebound" } });
               expect(inject).not.toHaveBeenCalled();
               expect(session.getSteeringMessages()).toEqual([]);
               expect(completion.transcript()).toEqual(before);

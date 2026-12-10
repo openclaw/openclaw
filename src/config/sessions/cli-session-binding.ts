@@ -10,6 +10,50 @@ import type { SessionEntry } from "./types.js";
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionBindings" | "cliSessionIds">;
 
+export type CliForkReplay = {
+  checkpointSessionId: string;
+  checkpointId: string;
+  userEntryIds: ReadonlySet<string>;
+};
+
+export type OpeningCliFork = CliForkReplay & {
+  sourceSessionId: string;
+  successorSessionId?: string;
+};
+
+/** A fork can acquire its new native session ID before it records a new checkpoint. */
+export function resolveInheritedCliForkReplay(
+  binding: CliSessionBinding | undefined,
+  opening: OpeningCliFork | undefined,
+): CliForkReplay | undefined {
+  return opening &&
+    binding?.forkNextResume &&
+    binding.resumeCheckpointId === opening.checkpointId &&
+    (binding.sessionId === opening.sourceSessionId ||
+      binding.sessionId === opening.successorSessionId)
+    ? opening
+    : undefined;
+}
+
+export function readCliTranscriptRunMetadata(message: object) {
+  return asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
+}
+
+/** A resume cursor covers the turn and its confirmed steers; a fork selects only the steers. */
+export function matchCliTranscriptRun(
+  message: object,
+  runId: string | undefined,
+): "turn" | "steer" | undefined {
+  if (runId === undefined) {
+    return undefined;
+  }
+  const metadata = readCliTranscriptRunMetadata(message);
+  if (metadata?.steerTargetRunId === runId) {
+    return "steer";
+  }
+  return metadata?.runId === runId ? "turn" : undefined;
+}
+
 export function normalizeCliTranscriptCursor(value: CliSessionBinding["transcriptCursor"]) {
   const localSessionId = normalizeOptionalString(value?.localSessionId);
   const runId = normalizeOptionalString(value?.runId);
@@ -17,6 +61,40 @@ export function normalizeCliTranscriptCursor(value: CliSessionBinding["transcrip
   return localSessionId && runId && entryId !== undefined
     ? { localSessionId, entryId, runId, userEntryId: normalizeOptionalString(value?.userEntryId) }
     : undefined;
+}
+
+/** The native reply id a Claude reply recorded in this native session: its resume checkpoint. */
+function readCliTranscriptCheckpointId(
+  entry: TranscriptEntry,
+  sessionId: string,
+): string | undefined {
+  if (
+    entry.type !== "message" ||
+    entry.message.role !== "assistant" ||
+    (entry.message.provider !== "claude-cli" &&
+      !isTranscriptArtifactProvider(entry.message.provider))
+  ) {
+    return undefined;
+  }
+  // A delivered reply keeps OpenClaw as its transcript author and Claude as its native origin.
+  const meta = readCliTranscriptRunMetadata(entry.message);
+  return meta?.importedFrom === "claude-cli" &&
+    meta.cliSessionId === sessionId &&
+    typeof meta.externalId === "string"
+    ? meta.externalId
+    : undefined;
+}
+
+/**
+ * The native checkpoint a copied branch ends on, when its last message is a reply the binding's
+ * native session recorded; a fork resumed there reads exactly the copied conversation.
+ */
+export function resolveCliTranscriptEndCheckpoint(
+  entries: readonly TranscriptEntry[],
+  binding: CliSessionBinding,
+): string | undefined {
+  const last = entries.findLast((entry) => entry.type === "message");
+  return last && readCliTranscriptCheckpointId(last, binding.sessionId);
 }
 
 /** First unseen entry in the copied branch, according to the binding's cursor or native checkpoint. */
@@ -33,29 +111,12 @@ export function resolveCliTranscriptResumeStart(params: {
     if (!checkpointId) {
       return undefined;
     }
-    const checkpoint = entries.findLastIndex((entry) => {
-      if (
-        binding.compactionAnchor?.checkpointId === checkpointId &&
-        entry.id === binding.compactionAnchor.entryId
-      ) {
-        return true;
-      }
-      if (
-        entry.type !== "message" ||
-        entry.message.role !== "assistant" ||
-        (entry.message.provider !== "claude-cli" &&
-          !isTranscriptArtifactProvider(entry.message.provider))
-      ) {
-        return false;
-      }
-      // A delivered reply keeps OpenClaw as its transcript author and Claude as its native origin.
-      const meta = asOptionalRecord(asOptionalRecord(entry.message)?.["__openclaw"]);
-      return (
-        meta?.importedFrom === "claude-cli" &&
-        meta.cliSessionId === binding.sessionId &&
-        meta.externalId === checkpointId
-      );
-    });
+    const checkpoint = entries.findLastIndex(
+      (entry) =>
+        (binding.compactionAnchor?.checkpointId === checkpointId &&
+          entry.id === binding.compactionAnchor.entryId) ||
+        readCliTranscriptCheckpointId(entry, binding.sessionId) === checkpointId,
+    );
     if (checkpoint >= windowStart) {
       return checkpoint + 1;
     }

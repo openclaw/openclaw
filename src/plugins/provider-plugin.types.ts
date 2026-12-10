@@ -1,7 +1,8 @@
 import type { AgentMessage, StreamFn } from "../../packages/agent-core/src/types.js";
 import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
-import type { FailoverReason } from "../agents/failover/signal.js";
+import type { ProviderFailoverReason } from "../agents/failover/signal.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import type { ProviderModelProfilePolicy } from "../agents/model-profile.types.js";
 import type { ProviderSystemPromptContribution } from "../agents/system-prompt-contribution.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { ModelProviderConfig } from "../config/types.js";
@@ -94,7 +95,7 @@ import type {
   ProviderReconcileLocalServiceContext,
 } from "./provider-transport.types.js";
 
-export type ProviderPlugin = {
+export type ProviderPlugin = ProviderModelProfilePolicy & {
   id: string;
   pluginId?: string;
   /** Loader-owned dependency root, shared by lightweight and full registration. */
@@ -437,7 +438,9 @@ export type ProviderPlugin = {
    * Return a failover reason when the provider recognizes a provider-specific
    * raw error shape. Return undefined to fall back to generic classification.
    */
-  classifyFailoverReason?: (ctx: ProviderFailoverErrorContext) => FailoverReason | null | undefined;
+  classifyFailoverReason?: (
+    ctx: ProviderFailoverErrorContext,
+  ) => ProviderFailoverReason | null | undefined;
   /**
    * Return safe, user-facing copy for a recognized provider error.
    * Return undefined to use OpenClaw's default copy. Never return a raw error body.
@@ -623,6 +626,11 @@ export type ProviderPlugin = {
    * effective config; prefer it over reading global runtime config.
    */
   refreshOAuth?: (cred: OAuthCredential, config?: OpenClawConfig) => Promise<OAuthCredential>;
+  /** Optional local prerequisite check for status and Doctor. Never refresh or probe here. */
+  isOAuthRefreshConfigured?: (
+    profile: Pick<OAuthCredential, "tokenEndpoint">,
+    config?: OpenClawConfig,
+  ) => boolean;
   /**
    * Provider-owned auth-doctor hint.
    *

@@ -20,10 +20,9 @@ export type DiagnosticSessionActivitySnapshot = {
   activeRetryWaitDeadlineAtMs?: number;
 };
 
-// Quiet-but-alive tools are normal agent behavior; the CLI byte watchdog kills
-// truly silent children within its own deadline. This floor bounds every
-// staleness consumer (diagnostic recovery aborts, reply-run stale takeover,
-// steer gates): lowering it reopens #88870, removing it reopens #96168.
+// A shorter floor lets recovery, stale takeover or steering interrupt a healthy
+// long-running tool. An open tool call is not proof of progress, either: a heartbeat
+// can continue after its subprocess wedges. Keep the CLI byte watchdog's own deadline.
 export const BLOCKED_TOOL_CALL_ABORT_FLOOR_MS = 15 * 60_000;
 
 /** Process expiry starts cancellation; give its result the ordinary stalled-tool window. */

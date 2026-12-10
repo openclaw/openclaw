@@ -67,6 +67,7 @@ import {
   buildOpenRouterVideoGenerationProvider,
   listOpenRouterVideoModelCatalog,
 } from "./video-generation-provider.js";
+import { listOpenRouterImageModelCatalog } from "./video-model-catalog.js";
 
 const openAiTools = buildProviderToolCompatFamilyHooks("openai");
 const schemaTypes = new Set(["null", "boolean", "object", "array", "number", "integer", "string"]);
@@ -494,7 +495,7 @@ export default defineSingleProviderPluginEntry({
       },
       buildReplayPolicy: ({ modelId }) => ({
         ...buildPassthroughGeminiSanitizingReplayPolicy(modelId),
-        // Mistral requires 9-character base62 tool-call ids even through OpenRouter (#58012).
+        // Mistral requires 9-character base62 tool-call ids even through OpenRouter.
         ...(isOpenRouterMistralModelId(modelId)
           ? { sanitizeToolCallIds: true, toolCallIdMode: "strict9" as const }
           : {}),
@@ -662,6 +663,11 @@ export default defineSingleProviderPluginEntry({
     api.registerImageGenerationProvider(buildOpenRouterImageGenerationProvider());
     api.registerMusicGenerationProvider(buildOpenRouterMusicGenerationProvider());
     api.registerVideoGenerationProvider(buildOpenRouterVideoGenerationProvider());
+    api.registerModelCatalogProvider({
+      provider: PROVIDER_ID,
+      kinds: ["image_generation"],
+      liveCatalog: listOpenRouterImageModelCatalog,
+    });
     api.registerModelCatalogProvider({
       provider: PROVIDER_ID,
       kinds: ["video_generation"],

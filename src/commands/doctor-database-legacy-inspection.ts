@@ -4,7 +4,7 @@ import { listDatabaseEngineStores } from "../infra/database-engine/registry.js";
 import type { DatabaseEngineFamily } from "../infra/database-engine/types.js";
 import { createPluginDoctorStateMigrationInput } from "../infra/state-migrations.plugin-doctor.js";
 import {
-  listPluginDoctorStateMigrationEntries,
+  readPluginDoctorContracts,
   resolvePluginDoctorStateMigrationRecords,
 } from "../plugins/doctor-contract-registry.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
@@ -39,7 +39,8 @@ export async function inspectDoctorDatabaseLegacyMigrations(params: {
           artifactPreservingReadOnly: true,
         });
         const inspected = new Set<string>();
-        const entries = listPluginDoctorStateMigrationEntries({
+        const entries = await readPluginDoctorContracts({
+          surface: "stateMigrations",
           ...params,
           includeDisabled: true,
           inventory: {

@@ -2,7 +2,6 @@ import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pe
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
 import { hasMemberRolePresetRepair } from "./doctor-member-roles.js";
-import { hasOpenClawIdAccessAllowlistRepair } from "./doctor-openclaw-id-access.js";
 
 export async function runMemorySearchHealthContribution(
   ctx: DoctorHealthFlowContext,
@@ -21,11 +20,11 @@ export async function runMemorySearchHealthContribution(
   await noteMemoryRecallHealth(cfg, ctx.options.deep === true);
 }
 
-/** Access and role repairs stage config; the registry and image repairs answer for themselves. */
+/** Role repairs stage config; the registry and image repairs answer for themselves. */
 export async function checkSandboxContributionPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
-  if (hasOpenClawIdAccessAllowlistRepair(ctx) || hasMemberRolePresetRepair(ctx)) {
+  if (hasMemberRolePresetRepair(ctx)) {
     return "work";
   }
   const { checkSandboxImageRepairPending, checkSandboxRegistryFilesPending } =

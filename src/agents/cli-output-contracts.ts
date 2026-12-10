@@ -33,6 +33,9 @@ export type CliTerminalInterruption = {
 
 /** A completed visible Claude text record; canonical history mirrors it by native identity. */
 export type CliNativeReply = {
+  line?: number;
+  sourceText?: string;
+  messageId?: string;
   text: string;
   cliSessionId: string;
   externalId: string;
@@ -40,11 +43,20 @@ export type CliNativeReply = {
   timestamp: number;
 };
 
+export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timestamp"> & {
+  line: number;
+  sourceText?: string;
+  offset: number;
+};
+
 /** Normalized result from a CLI-backed model provider turn. */
 export type CliOutput = {
   text: string;
+  preToolText?: CliPreToolText[];
   /** Completed result boundaries, retained for independent delivery and retry. */
   textParts?: string[];
+  /** Indexes of held `textParts` whose own final message was a visible answer. */
+  answerTextParts?: number[];
   /** Visible Claude text streamed after its last completed native text record; no native row holds it. */
   pendingNativeText?: string;
   rawText?: string;
@@ -63,6 +75,8 @@ export type CliOutput = {
    * live reply and context accounting keep using `usage`.
    */
   diagnosticUsage?: CliUsage;
+  /** Native child and prompt IDs; a null receipt means the child could not be measured. */
+  childRuns?: { nativeSessionId?: string; runs: Array<[string, string] | null> };
   toolSummary?: ToolSummaryTrace;
   /** Completed native compactions this run observed, with the latest one's sizes. */
   nativeCompaction?: {
@@ -181,7 +195,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onCommentaryText?: (text: string) => void;
   onSessionId?: (sessionId: string) => void;
   /** Parent initialization fact; its authority owner validates the raw tool list. */
-  onNativeTools?: (tools: unknown) => void;
+  onNativeTools?: (tools: unknown, sessionId?: string) => void;
   onAssistantMessage?: (message: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
   onContextTokens?: (tokens: number) => void;

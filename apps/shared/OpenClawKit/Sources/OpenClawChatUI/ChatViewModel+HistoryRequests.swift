@@ -9,6 +9,7 @@ extension OpenClawChatViewModel {
         var id: UInt64
         var session: SessionSnapshot
         var pendingRunIDs: Set<String>
+        var outboxReceiptIDs: [String] = []
         var visibleMessagesByID: [UUID: OpenClawChatMessage]
         var historyMutationGeneration: UInt64
         var progressCardGeneration: UInt64
@@ -23,7 +24,7 @@ extension OpenClawChatViewModel {
         let hasInFlightRun: Bool
         let sessionHasActiveRun: Bool
         var retryAfterMs: Int?
-        var errorDescription: String?
+        var error: (any Error)?
         var cancelled = false
 
         static let failed = RunHistoryRefreshResult(
@@ -63,14 +64,19 @@ extension OpenClawChatViewModel {
             requireCurrentInvalidation: requireCurrentInvalidation)
     }
 
-    func refreshHistoryOnOpen(request: HistoryRequest, preservingHeldHistory: Bool) async -> RunHistoryRefreshResult {
+    func refreshHistoryOnOpen(
+        request: HistoryRequest,
+        preservingHeldHistory: Bool,
+        openingPage: OpenClawChatOpeningPage?) async -> RunHistoryRefreshResult
+    {
         let policy = HistoryRefreshPolicy(
             preservingOptimisticLocalMessages: preservingHeldHistory,
             syncThinkingOptions: true)
         #if os(iOS)
         // A run can change while the Gateway reads its transcript. Retry the read, not the connection.
-        for _ in 0..<2 {
-            let result = await self.refreshHistory(request: request, policy: policy)
+        for attempt in 0..<2 {
+            let result = await self.refreshHistory(
+                request: request, policy: policy, openingPage: attempt == 0 ? openingPage : nil)
             guard let delay = result.retryAfterMs, delay <= 2000 else { return result }
             do {
                 try await Task.sleep(for: .milliseconds(delay))
@@ -88,6 +94,7 @@ extension OpenClawChatViewModel {
         request original: HistoryRequest,
         policy: HistoryRefreshPolicy,
         requireCurrentInvalidation: Bool = false,
+        openingPage: OpenClawChatOpeningPage? = nil,
         canonicalRead: (@MainActor @Sendable () async throws
             -> (payload: OpenClawChatHistoryPayload, messages: [OpenClawChatMessage]))? = nil) async
         -> RunHistoryRefreshResult
@@ -146,6 +153,7 @@ extension OpenClawChatViewModel {
                     request: admitted,
                     policy: policy,
                     invalidationRequest: requireCurrentInvalidation ? original : nil,
+                    openingPage: admitted.id == original.id ? openingPage : nil,
                     canonicalRead: canonicalRead)
                 if self.historyRefresh?.request.id == admitted.id {
                     self.completedHistoryRefresh = (admitted, policy, result)
@@ -162,7 +170,8 @@ extension OpenClawChatViewModel {
     }
 
     private func canShareHistoryRefresh(_ lhs: HistoryRequest, with rhs: HistoryRequest) -> Bool {
-        lhs.session == rhs.session && lhs.cursorGeneration == rhs.cursorGeneration &&
+        lhs.session == rhs.session && lhs.cursorGeneration == rhs.cursorGeneration && lhs.outboxReceiptIDs == rhs
+            .outboxReceiptIDs &&
             lhs.historyMutationGeneration == rhs.historyMutationGeneration &&
             lhs.runOwnershipGeneration == rhs.runOwnershipGeneration &&
             lhs.progressCardGeneration == rhs.progressCardGeneration && lhs.latestUserTurn == rhs.latestUserTurn
@@ -180,7 +189,7 @@ extension OpenClawChatViewModel {
             hasInFlightRun: result.hasInFlightRun,
             sessionHasActiveRun: result.sessionHasActiveRun,
             retryAfterMs: result.retryAfterMs,
-            errorDescription: result.errorDescription,
+            error: result.error,
             cancelled: result.cancelled)
     }
 
@@ -191,13 +200,30 @@ extension OpenClawChatViewModel {
         let replacingCanonicalHistory: Bool
     }
 
+    private func readCanonicalHistory(
+        request: HistoryRequest,
+        canonicalRead: (@MainActor @Sendable () async throws
+            -> (payload: OpenClawChatHistoryPayload, messages: [OpenClawChatMessage]))?) async throws
+        -> (payload: OpenClawChatHistoryPayload, messages: [OpenClawChatMessage]?)
+    {
+        if let canonicalRead {
+            let canonical = try await canonicalRead()
+            return (canonical.payload, canonical.messages)
+        }
+        let payload = try await self.transport.requestHistory(
+            sessionKey: request.session.key, cursor: nil, inputRunIDs: request.outboxReceiptIDs)
+        return (payload, nil)
+    }
+
     private func loadStableHistory(
         request initial: HistoryRequest,
+        openingPage: OpenClawChatOpeningPage?,
         canonicalRead: (@MainActor @Sendable () async throws
             -> (payload: OpenClawChatHistoryPayload, messages: [OpenClawChatMessage]))?) async throws
         -> LoadedHistory?
     {
         var request = initial
+        var firstPage = openingPage
         var payload: OpenClawChatHistoryPayload
         var replacingCanonicalHistory: Bool
         var decodedMessages: [OpenClawChatMessage]?
@@ -207,21 +233,38 @@ extension OpenClawChatViewModel {
             request.deltaCursor = self.historyDeltaCursor
             var malformedCursorPayload = false
             decodedMessages = nil
+            let page = firstPage
+            firstPage = nil
             if let canonicalRead {
-                let canonical = try await canonicalRead()
+                let canonical = try await self.readCanonicalHistory(request: request, canonicalRead: canonicalRead)
                 payload = canonical.payload
                 decodedMessages = canonical.messages
+            } else if let page, request.deltaCursor == nil, let snapshot = await page(),
+                      request.historyMutationGeneration == self.historyMutationGeneration,
+                      request.runOwnershipGeneration == self.runOwnershipGeneration,
+                      request.progressCardGeneration == self.progressCardGeneration
+            {
+                payload = snapshot
             } else if let cursor = request.deltaCursor {
                 do {
-                    payload = try await transport.requestHistory(sessionKey: request.session.key, cursor: cursor)
+                    payload = try await transport.requestHistory(
+                        sessionKey: request.session.key,
+                        cursor: cursor,
+                        inputRunIDs: request.outboxReceiptIDs)
                 } catch is DecodingError {
                     guard self.canApplyHistory(request) else { return nil }
                     if request.deltaCursor != self.historyDeltaCursor { continue }
-                    payload = try await transport.requestHistory(sessionKey: request.session.key)
+                    payload = try await transport.requestHistory(
+                        sessionKey: request.session.key,
+                        cursor: nil,
+                        inputRunIDs: request.outboxReceiptIDs)
                     malformedCursorPayload = true
                 }
             } else {
-                payload = try await transport.requestHistory(sessionKey: request.session.key)
+                payload = try await transport.requestHistory(
+                    sessionKey: request.session.key,
+                    cursor: nil,
+                    inputRunIDs: request.outboxReceiptIDs)
             }
             guard self.canApplyHistory(request) else { return nil }
             // Request IDs order callers, not server projections. Retry from the accepted cursor
@@ -237,14 +280,9 @@ extension OpenClawChatViewModel {
                 payload.kind == "reset" ||
                 (payload.kind == "delta" && decodedMessages == nil)
             if payload.kind == "reset" || payload.kind == "delta" && replacingCanonicalHistory {
-                decodedMessages = nil
-                if let canonicalRead {
-                    let canonical = try await canonicalRead()
-                    payload = canonical.payload
-                    decodedMessages = canonical.messages
-                } else {
-                    payload = try await transport.requestHistory(sessionKey: request.session.key)
-                }
+                let canonical = try await self.readCanonicalHistory(request: request, canonicalRead: canonicalRead)
+                payload = canonical.payload
+                decodedMessages = canonical.messages
                 guard self.canApplyHistory(request) else { return nil }
                 if request.deltaCursor != self.historyDeltaCursor { continue }
             }
@@ -271,6 +309,7 @@ extension OpenClawChatViewModel {
         request initial: HistoryRequest,
         policy: HistoryRefreshPolicy,
         invalidationRequest: HistoryRequest?,
+        openingPage: OpenClawChatOpeningPage?,
         canonicalRead: (@MainActor @Sendable () async throws
             -> (payload: OpenClawChatHistoryPayload, messages: [OpenClawChatMessage]))?) async
         -> RunHistoryRefreshResult
@@ -278,6 +317,7 @@ extension OpenClawChatViewModel {
         do {
             guard let history = try await self.loadStableHistory(
                 request: initial,
+                openingPage: openingPage,
                 canonicalRead: canonicalRead) else { return .failed }
             let request = history.request
             let payload = history.payload
@@ -309,7 +349,7 @@ extension OpenClawChatViewModel {
         } catch {
             chatUILogger.error("refresh history failed \(error.localizedDescription, privacy: .public)")
             var failure = RunHistoryRefreshResult.failed
-            failure.errorDescription = error.localizedDescription
+            failure.error = error
             failure.cancelled = error is CancellationError
             if let response = error as? GatewayResponseError,
                response.method == "chat.history", response.code == "UNAVAILABLE",

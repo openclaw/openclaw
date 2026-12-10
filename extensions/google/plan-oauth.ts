@@ -13,6 +13,8 @@ import type {
   ProviderAuthMethod,
   ProviderAuthResult,
 } from "openclaw/plugin-sdk/plugin-entry";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { createPluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-store-runtime";
 import {
   buildOauthProviderAuthResult,
   generatePkceVerifierChallenge,
@@ -32,9 +34,11 @@ import {
   readOAuthRefreshErrorReason,
   withOAuthLoginAbort,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
+import { readGooglePlanAuthError } from "./plan-errors.js";
 import { relayGooglePlanCode } from "./plan-node-relay.js";
 
 // OpenClaw's Google `Desktop app` client, allowlisted by Google for OpenClaw only; forks must
@@ -56,14 +60,23 @@ const GOOGLE_PLAN_DEFAULT_MODEL = "google/gemini-4-hydrogen";
 const GOOGLE_PLAN_CONNECTIONS_URL = "https://myaccount.google.com/connections";
 const SIGN_IN_NOTE =
   'Sign in with the Google account that has your Google AI Ultra plan, and keep "Use your Google Account to access generative AI capabilities" checked.';
-const PASTE_NOTE =
-  "After you select Continue, the browser opens a 127.0.0.1 page that can't load. That is expected: copy that page's full address and paste it here.";
-const PASTE_PROMPT = "Paste the address of the page that can't load";
+// Google shows this page, and never redirects, for an account the plan sign-in does not serve.
+const ACCESS_BLOCKED_NOTE =
+  'If Google shows an "Access blocked" page for this app, this Google account is not enabled for the Google AI Ultra plan sign-in yet: close that page and choose "Gemini API key" instead.';
+const TIMED_OUT_NOTE =
+  'Sign-in timed out. If Google showed an "Access blocked" page, this Google account is not enabled for the Google AI Ultra plan sign-in yet: choose "Gemini API key" instead.';
+const PASTE_PROMPT =
+  "Approve sign-in in your browser. If the browser then shows a page that can't load, paste that page's address here";
 const UNPAID_SERVICES_NOTE =
   "Requests run under the Gemini API Unpaid Services Terms (https://aistudio.google.com/docs/terms#unpaid-services): Google may use prompts and responses to improve its products. For Paid Services data terms, use a Gemini API key.";
 
 type DpopJwk = NonNullable<OAuthCredential["dpop"]>["jwk"];
-type TokenGrant = { form: Record<string, string>; key: KeyObject; nonce?: string };
+type TokenGrant = {
+  form: Record<string, string>;
+  key: KeyObject;
+  nonce?: string;
+  signIn?: Pick<ProviderAuthContext, "env">;
+};
 
 // RFC 9449 proof for Google's token endpoint: ES256 as raw R||S, and only kty/crv/x/y in the header.
 function dpopProof(key: KeyObject, jti: string, nonce: string | undefined, skewMs: number) {
@@ -85,7 +98,7 @@ function dpopProof(key: KeyObject, jti: string, nonce: string | undefined, skewM
 }
 
 async function postToken(
-  { form, key }: TokenGrant,
+  { form, key, signIn: signInContext }: TokenGrant,
   nonce: string | undefined,
   skewMs: number,
   signal?: AbortSignal,
@@ -117,7 +130,7 @@ async function postToken(
     requireHttps: true,
     auditContext: "google-plan-oauth-token",
   }).catch((cause: unknown) => {
-    if (!refreshing) {
+    if (!refreshing || signInContext) {
       throw new ProviderAuthFailure("network", { cause });
     }
     // Google documents refresh grants as reusable, so a lost request never ends the sign-in.
@@ -168,26 +181,58 @@ async function requestToken(grant: TokenGrant, signal?: AbortSignal) {
       ({ response, payload } = await postToken(grant, nonce, serverTime - Date.now(), signal));
     }
   }
-  if (refreshing && (!response.ok || !payload || readOAuthRefreshErrorReason(payload))) {
-    throw createOAuthRefreshResponseError(
-      "Google token refresh",
-      response.status,
-      payload,
-      "documented-reusable-grant",
-    );
-  }
-  if (!response.ok || !payload) {
+  if (!response.ok || !payload || (refreshing && readOAuthRefreshErrorReason(payload))) {
     const error = readNonBlankString(payload?.error);
+    const authError = readGooglePlanAuthError(
+      payload ? JSON.stringify(payload) : "",
+      response.status,
+    );
+    if (authError === "scope-missing") {
+      await requestGooglePlanReconsent(grant.signIn?.env);
+    }
+    const detail =
+      authError === "scope-missing"
+        ? 'Google sign-in no longer grants the Gemini permission. Sign in again and keep "Use your Google Account to access generative AI capabilities" checked.'
+        : authError === "client-disabled"
+          ? "Google has disabled Gemini access for OpenClaw’s sign-in. Signing in again won’t help. Use a Gemini API key instead."
+          : error === "invalid_dpop_proof"
+            ? "Google couldn’t verify this device’s sign-in proof. Sync this device’s clock, then sign in again."
+            : error === "invalid_grant"
+              ? "Google rejected this sign-in grant. Check this device’s clock, then sign in again."
+              : `Google rejected this sign-in (${error ?? `HTTP ${response.status}`}).`;
+    if (refreshing && !grant.signIn) {
+      if (authError) {
+        throw createOAuthRefreshError(detail, {
+          version: 1,
+          phase: "token-response",
+          outcome: "rejected",
+          status: response.status,
+          reason: authError === "scope-missing" ? "invalid_scope" : "unauthorized_client",
+        });
+      }
+      throw createOAuthRefreshResponseError(
+        error === "invalid_dpop_proof" ? detail : "Google token refresh",
+        response.status,
+        payload,
+        "documented-reusable-grant",
+      );
+    }
     throw new ProviderAuthFailure(
-      response.status >= 500 || response.status === 429 ? "provider_unavailable" : "grant_rejected",
-      { providerDetail: `Google rejected this sign-in (${error ?? `HTTP ${response.status}`}).` },
+      authError === "scope-missing"
+        ? "scope_missing"
+        : authError === "client-disabled"
+          ? "client_misconfigured"
+          : response.status >= 500 || response.status === 429
+            ? "provider_unavailable"
+            : "grant_rejected",
+      { providerDetail: detail },
     );
   }
   const access = readNonBlankString(payload.access_token);
   const expires = resolveExpiresAtMsFromDurationSeconds(payload.expires_in, { nowMs: Date.now() });
   if (!access || expires === undefined) {
     const message = "Google token response had no usable access_token or expires_in.";
-    throw refreshing
+    throw refreshing && !grant.signIn
       ? createOAuthRefreshError(message, {
           version: 1,
           phase: "after-token-response",
@@ -259,21 +304,45 @@ async function exchangeCode(
         client_secret: CLIENT_SECRET,
       },
       key: privateKey,
+      signIn: ctx,
     },
     ctx.signal,
   );
-  if (!hasPlanScope(token.scope)) {
-    throw new ProviderAuthFailure("scope_missing", {
-      providerDetail:
-        'Google sign-in finished without the Gemini permission. When you sign in again, keep "Use your Google Account to access generative AI capabilities" checked.',
-    });
-  }
-  if (!token.refresh) {
-    throw new ProviderAuthFailure("grant_rejected", {
-      providerDetail: "Google returned no refresh token for this sign-in.",
-    });
+  if (!hasPlanScope(token.scope) || !token.refresh) {
+    // Google remembers a partial grant and can skip its consent screen next time, so the
+    // next sign-in asks for consent again (Google: omit prompt unless the grant came back short).
+    await requestGooglePlanReconsent(ctx.env);
+    throw hasPlanScope(token.scope)
+      ? new ProviderAuthFailure("grant_rejected", {
+          providerDetail: "Google returned no refresh token for this sign-in.",
+        })
+      : new ProviderAuthFailure("scope_missing", {
+          providerDetail:
+            'Google sign-in finished without the Gemini permission. When you sign in again, keep "Use your Google Account to access generative AI capabilities" checked.',
+        });
   }
   const { sub, email } = readIdentity(token.idToken, attempt.nonce);
+  const refreshed = await requestToken(
+    {
+      form: {
+        grant_type: "refresh_token",
+        refresh_token: token.refresh,
+        client_id: CLIENT_ID,
+        client_secret: CLIENT_SECRET,
+      },
+      key: privateKey,
+      signIn: ctx,
+    },
+    ctx.signal,
+  );
+  if (refreshed.scope !== undefined && !hasPlanScope(refreshed.scope)) {
+    await requestGooglePlanReconsent(ctx.env);
+    throw new ProviderAuthFailure("scope_missing", {
+      providerDetail:
+        'Google sign-in validation lost the Gemini permission. Sign in again and keep "Use your Google Account to access generative AI capabilities" checked.',
+    });
+  }
+  await withReconsentStore(ctx, "clear", (store) => store.delete(RECONSENT_KEY));
   // Signing in again keeps the account's existing profile (multi-account by Google `sub`).
   const existing = ctx.existingProfiles?.find(
     ({ credential }) =>
@@ -283,29 +352,63 @@ async function exchangeCode(
         ? credential.accountId === sub
         : email !== undefined && credential.email === email),
   );
-  // Sign-in and refresh use separate server nonces, so the exchange nonce is not kept.
-  // SAFETY: Node exports a P-256 private key as an EC JWK with x, y and d.
-  const dpop = { jwk: privateKey.export({ format: "jwk" }) as DpopJwk };
+  const dpop = {
+    // SAFETY: Node exports this generated P-256 private key as an EC JWK with x, y, and d.
+    jwk: privateKey.export({ format: "jwk" }) as DpopJwk,
+    ...(refreshed.nonce ? { nonce: refreshed.nonce } : {}),
+  };
   return buildOauthProviderAuthResult({
     providerId: "google",
     defaultModel: GOOGLE_PLAN_DEFAULT_MODEL,
-    access: token.access,
-    refresh: token.refresh,
-    expires: token.expires,
+    access: refreshed.access,
+    refresh: refreshed.refresh ?? token.refresh,
+    expires: refreshed.expires,
     email,
     profileName: existing ? existing.profileId.slice("google:".length) : sub,
     credentialExtra: {
       accountId: sub,
       subscriptionType: "google-ai-ultra",
       dpop,
-      ...(token.refreshExpiresAt ? { refreshExpiresAt: token.refreshExpiresAt } : {}),
+      ...((refreshed.refreshExpiresAt ?? token.refreshExpiresAt)
+        ? { refreshExpiresAt: refreshed.refreshExpiresAt ?? token.refreshExpiresAt }
+        : {}),
     },
     notes: [
       `${connectedMessage(email)}.`,
-      "When a model reaches its daily limit, switch to another Gemini model or use a Gemini API key until the daily reset.",
+      "Your Google AI Ultra plan has one monthly allowance shared across all plan models. When it runs out, wait for it to refresh or use a Gemini API key.",
       UNPAID_SERVICES_NOTE,
     ],
   });
+}
+
+// One machine-local fact: the last sign-in came back short, so the next one asks for consent.
+// No account hint: an install can hold several Google accounts.
+const RECONSENT_KEY = "next-sign-in";
+const reconsentLog = createSubsystemLogger("google/plan-sign-in");
+// Best effort: sign-in never fails on this flag; without it the next sign-in skips forced consent.
+async function withReconsentStore<T>(
+  ctx: Pick<ProviderAuthContext, "env">,
+  action: string,
+  use: (store: PluginStateKeyedStore<Record<string, never>>) => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await use(
+      createPluginStateKeyedStore<Record<string, never>>("google", {
+        namespace: "plan-reconsent",
+        maxEntries: 1,
+        env: ctx.env,
+      }),
+    );
+  } catch (error) {
+    reconsentLog.warn(
+      `Could not ${action} the Google plan re-consent flag: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return undefined;
+  }
+}
+
+export async function requestGooglePlanReconsent(env?: NodeJS.ProcessEnv): Promise<void> {
+  await withReconsentStore({ env }, "save", (store) => store.register(RECONSENT_KEY, {}));
 }
 
 function buildAuthorizeUrl(params: {
@@ -313,6 +416,7 @@ function buildAuthorizeUrl(params: {
   state: string;
   nonce: string;
   redirectUri: string;
+  reconsent: boolean;
 }) {
   return `${AUTH_URL}?${new URLSearchParams({
     client_id: CLIENT_ID,
@@ -323,6 +427,7 @@ function buildAuthorizeUrl(params: {
     code_challenge_method: "S256",
     state: params.state,
     nonce: params.nonce,
+    ...(params.reconsent ? { prompt: "consent" } : {}),
   })}`;
 }
 
@@ -344,8 +449,10 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const { verifier, challenge } = generatePkceVerifierChallenge();
   const state = generateOAuthState();
   const nonce = generateOAuthState();
+  const reconsent =
+    (await withReconsentStore(ctx, "read", (store) => store.lookup(RECONSENT_KEY))) !== undefined;
   const authorizeUrl = (redirectUri: string) =>
-    buildAuthorizeUrl({ challenge, state, nonce, redirectUri });
+    buildAuthorizeUrl({ challenge, state, nonce, redirectUri, reconsent });
   const chatLogin =
     ctx.isRemote && ctx.oauth.authorize !== undefined && ctx.prompter.openUrl === undefined;
 
@@ -387,21 +494,19 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const redirectUri = server?.redirectUrl ?? `http://127.0.0.1:${LOOPBACK_PORT}/oauth2callback`;
   const port = new URL(redirectUri).port;
   await ctx.prompter.note(
-    [
-      chatLogin
-        ? 'Keep "Use your Google Account to access generative AI capabilities" checked. After you allow access, the browser shows a page that can\'t load. That is expected.'
-        : SIGN_IN_NOTE,
-      chatLogin
-        ? "Send that page's full address (it starts with http://127.0.0.1:8787) here."
-        : PASTE_NOTE,
-      ...(ctx.isRemote
-        ? [
-            `Or finish without pasting: on the computer with the browser, run ssh -L ${port}:127.0.0.1:${port} <this host> before you open the link.`,
-          ]
-        : []),
-    ].join("\n"),
+    chatLogin
+      ? [
+          'Keep "Use your Google Account to access generative AI capabilities" checked. After you allow access, the browser shows a page that can\'t load. That is expected.',
+          "Send that page's full address (it starts with http://127.0.0.1:8787) here.",
+        ].join("\n")
+      : SIGN_IN_NOTE,
     "Sign in with Google (AI Ultra)",
   );
+  // A terminal on another host: the browser's computer can forward the callback instead.
+  const pastePrompt =
+    ctx.isRemote && !ctx.prompter.openUrl
+      ? `${PASTE_PROMPT}\nOr, before you approve, run ssh -L ${port}:127.0.0.1:${port} <this host> on the browser's computer.`
+      : PASTE_PROMPT;
   let progress = ctx.prompter.progress("Starting Google sign-in…");
   const pasteAbort = new AbortController();
   const url = authorizeUrl(redirectUri);
@@ -455,7 +560,41 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
       server,
       paste: chatPaste
         ? () => chatPaste
-        : (pasteSignal) => handlers.onPrompt({ message: PASTE_PROMPT }, pasteSignal),
+        : async (pasteSignal) => {
+            // Google's "Access blocked" page never redirects. Its address has no code, so the
+            // prompt accepts it here and the sign-in ends with the API-key step instead.
+            const accessBlocked = (value: string) => {
+              const page = URL.parse(value.trim().replace(/^["'`]|["'`]$/g, ""));
+              return (
+                page?.hostname === "accounts.google.com" &&
+                page.pathname.startsWith("/signin/oauth/error")
+              );
+            };
+            const input = await ctx.prompter.text({
+              message: pastePrompt,
+              placeholder: `${redirectUri}?code=...&state=...`,
+              signal: pasteSignal,
+              validate: (value) => {
+                if (accessBlocked(value)) {
+                  return undefined;
+                }
+                try {
+                  parseOAuthAuthorizationInput(value, { state, signInUrl: url });
+                  return undefined;
+                } catch (error) {
+                  return error instanceof Error ? error.message : String(error);
+                }
+              },
+            });
+            if (accessBlocked(input)) {
+              // Restart recovery. The CLI's start-again command offers "Gemini API key"; in the
+              // Models dialog, restart reruns this sign-in and Close leads back to that choice.
+              throw new ProviderAuthFailure("grant_rejected", {
+                providerDetail: ACCESS_BLOCKED_NOTE,
+              });
+            }
+            return input;
+          },
       expectedState: state,
       signInUrl: url,
       signal,
@@ -509,6 +648,7 @@ export async function refreshGooglePlanCredential(
     nonce: credential.dpop.nonce,
   });
   if (token.scope !== undefined && !hasPlanScope(token.scope)) {
+    await requestGooglePlanReconsent();
     throw createOAuthRefreshError(
       'Google sign-in no longer grants the Gemini permission. When you sign in again, keep "Use your Google Account to access generative AI capabilities" checked.',
       {
@@ -580,7 +720,13 @@ export const googlePlanAuthMethod: ProviderAuthMethod = {
   label: "Sign in with Google (AI Ultra)",
   hint: "Use your Google AI Ultra plan",
   kind: "oauth",
-  run: signIn,
+  // Google's "Access blocked" page never returns to OpenClaw, so that sign-in can only time out.
+  run: async (ctx) =>
+    await signIn(ctx).catch((error: unknown) => {
+      throw error instanceof ProviderAuthFailure && error.reason === "timed_out"
+        ? new ProviderAuthFailure("timed_out", { providerDetail: TIMED_OUT_NOTE, cause: error })
+        : error;
+    }),
   // A sign-in to the same Google account (`sub`) keeps the account's saved name.
   matchesSharedAccount: (credential, existing) =>
     credential.type === "oauth" &&

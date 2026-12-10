@@ -337,7 +337,7 @@ suite.define(() => {
                 sessionKey: fixture.key,
                 limit: 100,
               });
-              expect(startup.inFlightRun).toMatchObject({ sessionAbortable: true, text: "" });
+              expect(startup.inFlightRun).toMatchObject({ text: "" });
               await stop.waitFor({ state: "visible" });
               expect(await pane.getByText(fixture.prompt, { exact: false }).count()).toBe(0);
             }

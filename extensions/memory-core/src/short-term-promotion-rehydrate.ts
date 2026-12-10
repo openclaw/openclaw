@@ -230,7 +230,7 @@ function lineRangeOverlapsDreamingFence(
     const isStart = DREAMING_FENCE_START_RE.test(line);
     const isEnd = DREAMING_FENCE_END_RE.test(line);
     // Marker lines are managed content too; promoting them would leak
-    // dreaming scratchwork into MEMORY.md (#80613).
+    // dreaming scratchwork into MEMORY.md.
     if ((isStart || isEnd || insideFence) && oneIndexed >= safeStart && oneIndexed <= safeEnd) {
       return true;
     }

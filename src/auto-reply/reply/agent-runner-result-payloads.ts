@@ -1,4 +1,5 @@
 import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { resolveDiagnosticModelResponse } from "../../agents/diagnostic-model-response.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
@@ -30,6 +31,7 @@ import {
 } from "../../infra/diagnostic-trace-context.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import {
   buildFallbackClearedNotice,
@@ -312,7 +314,12 @@ export async function prepareReplyAgentPayloads(state: {
   if (sourceReplyDelivery === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
-  const currentMessageId = sessionCtx.MessageSidFull ?? sessionCtx.MessageSid;
+  // WebChat links resolve against saved transcript entries, not RPC run IDs.
+  const recorder = followupRun.userTurnTranscriptRecorder;
+  const currentMessageId =
+    isInternalMessageChannel(replyToChannel) && recorder
+      ? recorder.getAdmissionReceipt()?.entryId
+      : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid);
   // A terminal fallback is built separately after normal payload filtering.
   // Share this state across deliverable lanes so replyToMode=first still threads
   // at most one visible payload without hidden reasoning/commentary consuming it.
@@ -438,7 +445,9 @@ export async function prepareReplyAgentPayloads(state: {
       ? normalizeChatType(sessionCtx.ChatType)
       : undefined;
   const shouldDeliverFallbackNotice =
-    fallbackNoticeChatType !== "group" && fallbackNoticeChatType !== "channel";
+    fallbackNoticeChatType !== "group" &&
+    fallbackNoticeChatType !== "channel" &&
+    followupRun.providerFailureAudience !== "member";
   let fallbackNoticeText: string | null = successfulProviderPolicyRetry
     ? buildProviderPolicyRetryNotice({
         provider: successfulProviderPolicyRetry.provider,
@@ -658,22 +667,33 @@ export async function prepareReplyAgentPayloads(state: {
   }
 
   const successfulCronAdds = runResult.successfulCronAdds ?? 0;
+  // The built-in harness omits its summary when no tools ran. Other harnesses may
+  // not report tool use. A winning fallback may omit earlier calendar or shell calls.
+  const checkCompletion =
+    fallbackAttempts.length === 0 &&
+    runResult.meta?.executionTrace?.fallbackUsed !== true &&
+    runResult.meta?.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
+    runResult.successfulCronAdds === 0 &&
+    (runResult.meta.toolSummary === undefined || runResult.meta.toolSummary.calls === 0);
   const hasReminderCommitment = replyPayloads.some(
     (payload) =>
       !payload.isError &&
       !isReplyPayloadStatusNotice(payload) &&
       typeof payload.text === "string" &&
-      hasUnbackedReminderCommitment(payload.text),
+      hasUnbackedReminderCommitment(payload.text, checkCompletion),
   );
   // Suppress the guard note when an existing cron job (created in a prior
-  // turn) already covers the commitment — avoids false positives (#32228).
+  // turn) already covers the commitment — avoids false positives.
   const coveredByExistingCron =
     hasReminderCommitment && successfulCronAdds === 0
       ? await hasSessionRelatedCronJobs(sessionKey)
       : false;
   const guardedReplyPayloads =
     hasReminderCommitment && successfulCronAdds === 0 && !coveredByExistingCron
-      ? appendUnscheduledReminderNote(replyPayloads)
+      ? appendUnscheduledReminderNote(
+          replyPayloads,
+          checkCompletion && coveredByExistingCron === false,
+        )
       : replyPayloads;
 
   const statusPayload = guardedReplyPayloads.find(

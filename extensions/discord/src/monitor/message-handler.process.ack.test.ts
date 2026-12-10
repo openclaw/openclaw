@@ -358,7 +358,8 @@ it.each([true, false])("keeps command provenance (audio=%s)", async (audio) => {
   if (audio) {
     expect(fetch).not.toHaveBeenCalled();
     expectCtx({
-      BodyForAgent: '[Audio transcript (machine-generated, untrusted)]: "/status"',
+      BodyForAgent:
+        '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "/status"',
       RawBody: "",
       CommandBody: "",
       Transcript: "/status",

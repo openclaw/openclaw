@@ -60,7 +60,6 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { resolveEffectiveAgentSkillFilter } from "../skills/discovery/agent-filter.js";
 import {
   loadVisibleSkills,
   loadWorkspaceSkills,
@@ -818,7 +817,6 @@ describe("agentCommand", () => {
     cfg,
   }) => {
     cfg.agents!.defaults!.skills = ["allowed-skill"];
-    vi.mocked(resolveEffectiveAgentSkillFilter).mockReturnValueOnce(["allowed-skill"]);
     mockUserInvocableSkills(home, ["hidden-skill"]);
 
     await expect(runIngress({ message: "$hidden_skill", agentId: "main" })).rejects.toThrow(
@@ -1548,4 +1546,3 @@ describe("agentCommand", () => {
     expect(deliveryContextFromSession(deliveryCall?.sessionEntry)?.to).toBe("+1555");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

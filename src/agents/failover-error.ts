@@ -39,6 +39,7 @@ import {
   AgentHarnessSessionSupersededError,
   isAgentHarnessPreflightError,
 } from "./harness/errors.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
@@ -188,7 +189,6 @@ function normalizeFailoverStatus(status: number | undefined, code?: string): num
 const FAILOVER_STATUS = new Map<FailoverReason, number>([
   ["billing", 402],
   ["server_error", 500],
-  ["route_unavailable", 503],
   ["rate_limit", 429],
   ["overloaded", 503],
   ["auth", 401],
@@ -351,6 +351,10 @@ function normalizeErrorSignal(
   providerHint?: string,
   scope: "direct" | "nested" = "nested",
 ): FailoverSignal {
+  // The wrapper code (e.g. "output-rejected") describes the completion, not the provider.
+  if (scope === "nested" && err instanceof IsolatedCompletionError && err.cause) {
+    return { ...err.cause, message: err.cause.message ?? err.message };
+  }
   const read = <T>(reader: (candidate: unknown) => T | undefined) =>
     scope === "direct" ? reader(err) : findErrorProperty(err, reader);
   const message = read(readDirectErrorMessage);
@@ -434,12 +438,15 @@ function resolveFailoverClassificationFromErrorInternal(
       ...normalizeErrorSignal(err, providerHint),
       message: err.rawError ?? err.message,
     });
-    if (classification?.kind === "reason" && classification.sameModelRetry === false) {
-      return { kind: "reason", reason: err.reason, sameModelRetry: false };
-    }
     return {
       kind: "reason",
       reason: err.reason,
+      ...(classification?.kind === "reason"
+        ? {
+            sameModelRetry: classification.sameModelRetry,
+            retryDelaysMs: classification.retryDelaysMs,
+          }
+        : {}),
     };
   }
   const signal = normalizeErrorSignal(err, providerHint);
@@ -717,7 +724,7 @@ export function resolveModelFallbackError(
     return { kind: "coordination", error: err };
   }
   // Prepared-owner publication is an OpenClaw runtime fact, not a provider
-  // failure. Changing models cannot republish the current owner (#156975).
+  // failure. Changing models cannot republish the current owner.
   if (hasPreparedModelRuntimeOwnerNotPublished(err)) {
     return { kind: "coordination", error: err };
   }

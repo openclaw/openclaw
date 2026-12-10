@@ -8,7 +8,6 @@ import { ErrorCodes, PROTOCOL_VERSION } from "../../../../packages/gateway-proto
 import { getRuntimeConfig } from "../../../config/io.js";
 import { captureAuthenticatedNodePairingState } from "../../../infra/device-pairing-node-state.js";
 import { compareOpenClawReleaseVersions } from "../../../infra/npm-registry-spec.js";
-import { upsertPresence } from "../../../infra/system-presence.js";
 import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js";
 import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
 import { resolveLocalNodeId } from "../../../node-host/local-id.js";
@@ -49,7 +48,7 @@ import {
   type PluginNodeCapabilitySurface,
 } from "../../plugin-node-capability.js";
 import { formatForLog, formatPeerTextForLog } from "../../ws-log.js";
-import { buildClientPresence } from "../client-presence.js";
+import { resolveClientPresenceGuest, stageClientPresence } from "../client-presence.js";
 import { truncateCloseReason } from "../close-reason.js";
 import type { GatewayWsClient } from "../ws-types.js";
 import {
@@ -480,6 +479,7 @@ export async function attachAuthenticatedGatewayConnect(
       : {}),
     ...(authenticatedUserIsTailscaleProvider ? { authenticatedUserIsTailscaleProvider: true } : {}),
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
+    authenticatedUserIsGuest: resolveClientPresenceGuest(rolePolicy),
     clientIp: reportedClientIp,
     ...(context.browserOrigin ? { browserOrigin: context.browserOrigin } : {}),
     ...(Object.keys(internal).length > 0 ? { internal } : {}),
@@ -640,16 +640,7 @@ export async function attachAuthenticatedGatewayConnect(
       .join(" "),
   );
 
-  if (presenceKey) {
-    upsertPresence(
-      presenceKey,
-      {
-        ...buildClientPresence(nextClient),
-        reason: "connect",
-      },
-      { pending: true },
-    );
-  }
+  stageClientPresence(nextClient);
   if (admittedNodePairing) {
     const pairingGeneration = admittedNodePairing.generation?.key;
     const requestContext = buildRequestContext();

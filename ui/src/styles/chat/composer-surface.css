@@ -1062,6 +1062,8 @@
 /* Soft danger fill so Stop reads as the one destructive control
    next to the accent-filled send button. */
 .chat-send-btn--stop {
+  /* Paint the square relative to the disc so fractional positions round together. */
+  contain: paint;
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
   box-shadow: none;
@@ -1091,6 +1093,7 @@
 .agent-chat__input.agent-chat__input--chat
   :is(.chat-mobile-primary-action, .chat-desktop-primary-action)
   .chat-send-btn,
+.new-session-page__composer .agent-chat__input .chat-send-btn--talk-idle,
 .new-session-page__composer .agent-chat__input .chat-send-btn.new-session-page__start-submit {
   width: var(--chat-composer-send-size);
   min-width: var(--chat-composer-send-size);

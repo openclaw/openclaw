@@ -8,6 +8,7 @@ import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { FileChooser, Locator, Page } from "playwright-core";
 import { resolveActWaitTimeoutMs } from "./act-policy.js";
+import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import {
   DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
   DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
@@ -19,6 +20,7 @@ import {
   type BrowserWaitPredicateState,
 } from "./page-function-runtime.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
+import { withPageDocumentRead } from "./pw-document-policy.js";
 import { isPanelSelectOpen } from "./pw-panel-select.js";
 import {
   ensurePageState,
@@ -48,6 +50,7 @@ import {
   scaleAnnotations,
 } from "./screenshot-annotate.js";
 import type { ScreenshotCapture } from "./screenshot.js";
+import { matchBrowserUrlPattern } from "./url-pattern.js";
 
 const DEFAULT_UPLOAD_MIME_TYPE = "application/octet-stream";
 const PLAYWRIGHT_FILE_PAYLOAD_SIZE_LIMIT_BYTES = 50 * 1024 * 1024;
@@ -149,8 +152,16 @@ export async function waitForViaPlaywright(
     if (opts.selector) {
       await waitFor(page.locator(opts.selector).first().waitFor({ state: "visible", timeout }));
     }
-    if (opts.url) {
-      await waitFor(page.waitForURL(opts.url, { timeout }));
+    const urlPattern = opts.url;
+    if (urlPattern) {
+      // A string would reach Playwright's backtracking glob RegExp, which runs
+      // on this event loop against a URL the page chooses.
+      await waitFor(
+        page.waitForURL(
+          (url) => matchBrowserUrlPattern(urlPattern, url.href, { playwright: true }),
+          { timeout },
+        ),
+      );
     }
     if (opts.loadState) {
       await waitFor(page.waitForLoadState(opts.loadState, { timeout }));
@@ -202,7 +213,7 @@ export async function waitForViaPlaywright(
   await runGuardedPageInteraction(page, opts, () => runWaitSequence(waitForSettledStep));
 }
 
-type ScreenshotOptions = {
+type ScreenshotOptions = CurrentDocumentPolicy & {
   fullPage?: boolean;
   type?: "png" | "jpeg";
   timeoutMs?: number;
@@ -269,7 +280,7 @@ async function capturePageScreenshot(
   }
   // Background tabs never produce a frame, so the native capture would never settle
   // and keep this page's transition queue busy. Headless Chrome activates the tab, as
-  // the raw CDP path does; headed Chrome keeps the user's tab (#134400), see below.
+  // the raw CDP path does; headed Chrome uses renderHiddenTab below without changing focus.
   if (opts.headless !== false) {
     await page.bringToFront().catch(() => {});
   }
@@ -283,77 +294,81 @@ async function capturePageScreenshot(
   // Resolve a fixed handle with a bounded wait: an unbounded Locator screenshot
   // could keep retrying a missing selector after the caller has already timed out.
   const element = await locator?.elementHandle({ timeout: preparation.timeout });
-  // A DevTools screencast makes Chromium render the hidden tab for this capture
-  // without activating it, so the user's visible tab and focus never change.
-  const stopRendering = opts.headless === false ? await renderHiddenTab(page) : undefined;
   try {
-    await element?.scrollIntoViewIfNeeded(preparation);
-    opts.signal?.throwIfAborted();
-    if (!owner) {
-      // The outer deadline owns cancellation. Playwright's timeout rejects
-      // before native capture/restoration finishes, releasing the queue too early.
-      return {
-        buffer: await (element
-          ? element.screenshot({ type, timeout: 0 })
-          : page.screenshot({ type, fullPage: Boolean(opts.fullPage), timeout: 0 })),
-      };
-    }
-
-    const box = element ? await element.boundingBox() : undefined;
-    if (locator && (!box || !box.width || !box.height)) {
-      throw new Error("Cannot take a screenshot of an element that is not visible or has no size");
-    }
-    const metrics = await owner.session.send("Page.getLayoutMetrics");
-    const visual = metrics.cssVisualViewport;
-    let clip = { ...metrics.cssContentSize, scale: 1 };
-    if (box) {
-      const x = Math.floor(box.x + visual.pageX);
-      const y = Math.floor(box.y + visual.pageY);
-      clip = {
-        x,
-        y,
-        width: Math.ceil(box.x + visual.pageX + box.width) - x,
-        height: Math.ceil(box.y + visual.pageY + box.height) - y,
-        scale: 1,
-      };
-    } else if (!opts.fullPage) {
-      clip = {
-        x: visual.pageX,
-        y: visual.pageY,
-        width: Math.ceil(owner.viewport.width / visual.scale),
-        height: Math.ceil(owner.viewport.height / visual.scale),
-        scale: visual.scale,
-      };
-    }
-    const captureBeyondViewport = Boolean(
-      (opts.fullPage || locator) &&
-      (clip.width > owner.viewport.width || clip.height > owner.viewport.height),
-    );
-    opts.signal?.throwIfAborted();
-    // Chromium restores the capturing session's metrics. A new session or
-    // Playwright's own session would replace this device owner's DPR and screen.
-    const result = await owner.session.send("Page.captureScreenshot", {
-      format: type,
-      clip,
-      captureBeyondViewport,
-    });
-    return { buffer: Buffer.from(result.data, "base64"), clip };
-  } finally {
-    try {
-      if (emulation?.touch) {
-        // Full-page and oversized element captures can reset touch emulation.
-        // Both screenshot backends restore the value set by this page's owner.
-        await emulation.touch.session.send("Emulation.setTouchEmulationEnabled", {
-          enabled: emulation.touch.enabled,
-        });
-      }
-    } finally {
+    return await withPageDocumentRead(page, opts, async () => {
+      // A DevTools screencast makes Chromium render the hidden tab for this capture
+      // without activating it, so the user's visible tab and focus never change.
+      const stopRendering = opts.headless === false ? await renderHiddenTab(page) : undefined;
       try {
-        await element?.dispose();
+        await element?.scrollIntoViewIfNeeded(preparation);
+        opts.signal?.throwIfAborted();
+        if (!owner) {
+          // The outer deadline owns cancellation. Playwright's timeout rejects
+          // before native capture/restoration finishes, releasing the queue too early.
+          return {
+            buffer: await (element
+              ? element.screenshot({ type, timeout: 0 })
+              : page.screenshot({ type, fullPage: Boolean(opts.fullPage), timeout: 0 })),
+          };
+        }
+
+        const box = element ? await element.boundingBox() : undefined;
+        if (locator && (!box || !box.width || !box.height)) {
+          throw new Error(
+            "Cannot take a screenshot of an element that is not visible or has no size",
+          );
+        }
+        const metrics = await owner.session.send("Page.getLayoutMetrics");
+        const visual = metrics.cssVisualViewport;
+        let clip = { ...metrics.cssContentSize, scale: 1 };
+        if (box) {
+          const x = Math.floor(box.x + visual.pageX);
+          const y = Math.floor(box.y + visual.pageY);
+          clip = {
+            x,
+            y,
+            width: Math.ceil(box.x + visual.pageX + box.width) - x,
+            height: Math.ceil(box.y + visual.pageY + box.height) - y,
+            scale: 1,
+          };
+        } else if (!opts.fullPage) {
+          clip = {
+            x: visual.pageX,
+            y: visual.pageY,
+            width: Math.ceil(owner.viewport.width / visual.scale),
+            height: Math.ceil(owner.viewport.height / visual.scale),
+            scale: visual.scale,
+          };
+        }
+        const captureBeyondViewport = Boolean(
+          (opts.fullPage || locator) &&
+          (clip.width > owner.viewport.width || clip.height > owner.viewport.height),
+        );
+        opts.signal?.throwIfAborted();
+        // Chromium restores the capturing session's metrics. A new session or
+        // Playwright's own session would replace this device owner's DPR and screen.
+        const result = await owner.session.send("Page.captureScreenshot", {
+          format: type,
+          clip,
+          captureBeyondViewport,
+        });
+        return { buffer: Buffer.from(result.data, "base64"), clip };
       } finally {
-        await stopRendering?.();
+        try {
+          if (emulation?.touch) {
+            // Full-page and oversized element captures can reset touch emulation.
+            // Both screenshot backends restore the value set by this page's owner.
+            await emulation.touch.session.send("Emulation.setTouchEmulationEnabled", {
+              enabled: emulation.touch.enabled,
+            });
+          }
+        } finally {
+          await stopRendering?.();
+        }
       }
-    }
+    });
+  } finally {
+    await element?.dispose();
   }
 }
 
@@ -387,9 +402,21 @@ type LabeledScreenshotOptions = InteractionTargetOptions &
 
 export async function screenshotWithLabelsViaPlaywright(opts: LabeledScreenshotOptions) {
   const page = await getPageForTargetId(opts);
-  return await runScreenshotOperation(page, opts, (signal) =>
-    screenshotWithLabelsOnPage(page, { ...opts, signal }),
-  );
+  return await runScreenshotOperation(page, opts, async (signal) => {
+    restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
+    const locator = screenshotLocator(
+      page,
+      normalizeOptionalString(opts.ref),
+      normalizeOptionalString(opts.element),
+    );
+    await locator?.waitFor({
+      state: "attached",
+      timeout: opts.timeoutMs ?? DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
+    });
+    return await withPageDocumentRead(page, { ...opts, signal }, () =>
+      screenshotWithLabelsOnPage(page, { ...opts, signal }),
+    );
+  });
 }
 
 async function screenshotWithLabelsOnPage(page: Page, opts: LabeledScreenshotOptions) {

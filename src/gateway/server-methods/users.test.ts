@@ -399,7 +399,7 @@ it.each(["users.linkEmail", "users.merge"] as const)(
         movedAliasKinds: ["email"],
       });
     } else {
-      expectFailure(respond);
+      expect(respond).toHaveBeenCalledExactlyOnceWith(true, { profile });
     }
     expectUntouched(refresh, broadcast);
   },

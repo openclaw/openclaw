@@ -1,9 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
+import { GATEWAY_CLIENT_IDS } from "../../../../packages/gateway-protocol/src/client-info.js";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 import type { PresenceEntry } from "../../api/types.ts";
-import { pathForRoute } from "../../app-route-paths.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
@@ -30,6 +30,7 @@ import {
 import type { InventoryRemovalRequest } from "../../lib/nodes/page-operations.ts";
 import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { accessPageHref } from "../access/access-location.ts";
 import { CapabilityList } from "./capability-list.tsx";
 import { deviceDesktopEnvironment, DeviceEntryActions } from "./entry-actions.tsx";
 import { HostPressure, HostStats } from "./host-stats.tsx";
@@ -203,10 +204,32 @@ function resolveNodeCoreVersion(entry: DeviceInventoryEntry): string | undefined
 }
 
 type EntryWarning = {
-  kind: "version" | "worker" | "wake" | "approval";
+  kind: "version" | "worker" | "background-stop" | "wake" | "approval";
   label: string;
   detail?: string;
+  recovery?: { instructions: string; docsUrl: string };
 };
+
+function backgroundStopRecovery(clientId: string | undefined) {
+  switch (clientId) {
+    case GATEWAY_CLIENT_IDS.NODE_HOST:
+      return {
+        instructions: t("devices.inventory.backgroundStopUpdateCli"),
+        docsUrl:
+          "https://docs.openclaw.ai/install/updating/automatic-updates#headless-node-updates",
+      };
+    case GATEWAY_CLIENT_IDS.MACOS_APP:
+      return {
+        instructions: t("devices.inventory.backgroundStopUpdateMac"),
+        docsUrl: "https://docs.openclaw.ai/platforms/macos#updates",
+      };
+    default:
+      return {
+        instructions: t("devices.inventory.backgroundStopUpdateOther"),
+        docsUrl: "https://docs.openclaw.ai/install/updating",
+      };
+  }
+}
 
 function entryWarnings(entry: DeviceInventoryEntry, gatewayVersion: string | null): EntryWarning[] {
   const warnings: EntryWarning[] = [];
@@ -224,6 +247,14 @@ function entryWarnings(entry: DeviceInventoryEntry, gatewayVersion: string | nul
       kind: "worker",
       label: t("devices.inventory.workerMissing"),
       detail: t("devices.inventory.workerMissingTitle"),
+    });
+  }
+  if (entry.node?.connected && entry.node.workerHost?.requesterProcessStop === false) {
+    warnings.push({
+      kind: "background-stop",
+      label: t("devices.inventory.backgroundStopUnavailable"),
+      detail: t("devices.inventory.backgroundStopUnavailableTitle"),
+      recovery: backgroundStopRecovery(entry.node.clientId),
     });
   }
   if (isApprovedNode && entry.node?.connected === false && isWindowsPlatform(entry.platform)) {
@@ -356,9 +387,7 @@ function InventoryEntry(props: {
         <Show when={managedByOpenClawId()}>
           <DeviceFact label={t("devices.inventory.openclawIdLabel")}>
             {t("devices.inventory.openclawIdManaged")}{" "}
-            <a
-              href={`${pathForRoute("plugin", props.devices.basePath)}?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access" })}`}
-            >
+            <a href={accessPageHref(props.devices.basePath)}>
               {t("devices.inventory.openclawIdOpen")}
             </a>
           </DeviceFact>
@@ -367,7 +396,21 @@ function InventoryEntry(props: {
           each={warnings().filter((warning) => warning.detail)}
           keyed={(warning) => warning.kind}
         >
-          {(warning) => <DeviceFact label={warning().label}>{warning().detail}</DeviceFact>}
+          {(warning) => (
+            <DeviceFact label={warning().label}>
+              {warning().detail}
+              <Show when={warning().recovery}>
+                {(recovery) => (
+                  <div>
+                    {recovery().instructions}{" "}
+                    <a href={recovery().docsUrl} target="_blank" rel="noopener noreferrer">
+                      {t("devices.inventory.backgroundStopUpdateGuide")}
+                    </a>
+                  </div>
+                )}
+              </Show>
+            </DeviceFact>
+          )}
         </For>
         <Show when={desktopUnavailable()}>
           <DeviceFact label={t("devices.inventory.desktop")}>

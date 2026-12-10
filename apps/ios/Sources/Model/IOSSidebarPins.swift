@@ -79,6 +79,29 @@ struct IOSSidebarOwner: Equatable {
     let profileID: String
 }
 
+struct IOSConfirmedSidebar {
+    let snapshot: ChatSessionRosterSnapshot
+    let owner: IOSSidebarOwner
+    let pins: IOSSidebarPins
+    let binding: String
+
+    static func load(
+        from store: OpenClawChatSQLiteTranscriptCache,
+        gatewayOwner: String,
+        agentID: String,
+        binding: String,
+        profileID: String?) async -> Self?
+    {
+        guard let cached = await store.loadSidebarSessions(
+            agentID: agentID, credentialBinding: binding, profileID: profileID) else { return nil }
+        return Self(
+            snapshot: .init(sessions: cached.rows, isCached: true, isComplete: false),
+            owner: .init(gatewayOwner: gatewayOwner, agentID: agentID, profileID: cached.roster.profileID),
+            pins: IOSSidebarPins(entries: cached.roster.pinKeys.map { "session:\($0)" }),
+            binding: binding)
+    }
+}
+
 extension NodeAppModel {
     var sidebarOwner: IOSSidebarOwner? {
         guard self.chatTranscriptCacheGatewayID != nil else { return nil }
@@ -104,7 +127,10 @@ extension NodeAppModel {
     /// The credential binding is only a selector for offline display; it never admits an RPC.
     var sidebarCredentialBinding: String? {
         guard let gatewayID = self.chatTranscriptCacheGatewayID else { return nil }
-        let config = self.activeGatewayConnectConfig
+        return self.sidebarCredentialBinding(for: gatewayID, config: self.activeGatewayConnectConfig)
+    }
+
+    private func sidebarCredentialBinding(for gatewayID: String, config: GatewayConnectConfig?) -> String? {
         let credentials = GatewaySettingsStore.loadGatewayCredentials(
             instanceId: GatewaySettingsStore.loadStableInstanceID() ?? "", gatewayStableID: gatewayID)
         guard credentials.bootstrapToken == nil, config?.bootstrapToken == nil else { return nil }
@@ -116,9 +142,9 @@ extension NodeAppModel {
         else { return nil }
         if let config, config.token != credentials.token || config.password != credentials.password { return nil }
         let ingress = config?.ingressAuthorization
-        if GatewaySettingsStore.loadGatewayRegistry().entries.contains(where: {
+        if ingress == nil, GatewaySettingsStore.loadGatewayRegistry().entries.contains(where: {
             GatewayStableIdentifier.matches($0.stableID, gatewayID) && $0.accessOrigin != nil
-        }), ingress == nil { return nil }
+        }) { return nil }
         if let ingress, !ingress.isCurrent() { return nil }
         let profile = config?.nodeOptions.deviceIdentityProfile ?? .primary
         let owner = config?.nodeOptions.deviceAuthGatewayID ?? GatewaySettingsStore.authenticationOwnerID(
@@ -134,39 +160,63 @@ extension NodeAppModel {
                   fallbackAllowed: true),
               let input = try? JSONEncoder().encode([
                   "ios-sidebar-pairing-v1", gatewayID, auth.deviceID, credentials.token, credentials.password,
-                  ingress?.principal.fingerprint,
+                  ingress?.principal?.fingerprint,
               ]) else { return nil }
         // Use the issued device token as the HMAC key; the cache does not contain a password verifier.
         let key = SymmetricKey(data: Data(auth.entry.token.utf8))
         return Data(HMAC<SHA256>.authenticationCode(for: input, using: key)).base64EncodedString()
     }
 
-    func loadConfirmedSidebar() async -> (
-        snapshot: ChatSessionRosterSnapshot, owner: IOSSidebarOwner, pins: IOSSidebarPins, binding: String)?
-    {
+    func loadConfirmedSidebar() async -> IOSConfirmedSidebar? {
         let gatewayOwner = self.chatViewModelOwnerID
         let generation = self.operatorAuthorityGeneration
         guard let agentID = self.chatDeliveryAgentId,
               !self.isOperatorGatewayConnected || self.sidebarProfileID != nil,
               let binding = self.sidebarCredentialBinding,
-              let store = self.makeChatOfflineStore(),
-              let cached = await store.loadSidebarSessions(
-                  agentID: agentID, credentialBinding: binding, profileID: self.sidebarProfileID),
-              !Task.isCancelled, self.operatorAuthorityGeneration == generation,
+              let store = await self.prepareChatOfflineStore() else { return nil }
+        let cached = await IOSConfirmedSidebar.load(
+            from: store,
+            gatewayOwner: gatewayOwner,
+            agentID: agentID,
+            binding: binding,
+            profileID: self.sidebarProfileID)
+        guard !Task.isCancelled, self.operatorAuthorityGeneration == generation,
               self.chatViewModelOwnerID == gatewayOwner, self.chatDeliveryAgentId == agentID else { return nil }
-        return (
-            .init(sessions: cached.rows, isCached: true, isComplete: false),
-            .init(gatewayOwner: gatewayOwner, agentID: agentID, profileID: cached.roster.profileID),
-            IOSSidebarPins(entries: cached.roster.pinKeys.map { "session:\($0)" }), binding)
+        return cached
     }
 
-    func storeConfirmedSidebar(_ rows: [OpenClawChatSessionEntry], pins: IOSSidebarPins, owner: IOSSidebarOwner) async {
-        guard self.sidebarOwner == owner, self.sidebarProfileID == owner.profileID,
-              let binding = self.sidebarCredentialBinding, let store = self.makeChatOfflineStore() else { return }
-        await store.storeSidebarSessions(
-            rows,
-            agentID: owner.agentID,
-            roster: .init(profileID: owner.profileID, credentialBinding: binding, pinKeys: pins.orderedKeys))
+    func loadConfirmedSidebar(switchingTo config: GatewayConnectConfig) async -> IOSConfirmedSidebar? {
+        let gatewayID = config.effectiveStableID
+        guard self.confirmedSidebarDrawer != nil, let current = self.chatTranscriptCacheGatewayID,
+              !GatewayStableIdentifier.matches(current, gatewayID),
+              let binding = self.sidebarCredentialBinding(for: gatewayID, config: config),
+              let store = self.makeChatOfflineStore(for: gatewayID) else { return nil }
+        let gatewayOwner = self.chatViewModelOwnerID(for: gatewayID)
+        let focused = GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID)
+        var agentID = OpenClawChatSessionKey.agentID(from: focused)
+            ?? GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
+        if agentID == nil { agentID = await store.loadSessionRoutingIdentity()?.defaultAgentID }
+        guard let agentID = agentID?.trimmedNonEmpty?.lowercased() else { return nil }
+        return await IOSConfirmedSidebar.load(
+            from: store, gatewayOwner: gatewayOwner, agentID: agentID, binding: binding, profileID: nil)
+    }
+
+    func storeConfirmedSidebar(
+        _ rows: [OpenClawChatSessionEntry]? = nil,
+        pins: IOSSidebarPins,
+        owner: IOSSidebarOwner) async
+    {
+        guard let store = await self.prepareChatOfflineStore(),
+              self.sidebarOwner == owner, self.sidebarProfileID == owner.profileID,
+              let binding = self.sidebarCredentialBinding else { return }
+        let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: owner.profileID, credentialBinding: binding, pinKeys: pins.orderedKeys)
+        if let rows {
+            await store.storeSidebarSessions(rows, agentID: owner.agentID, roster: roster)
+        } else {
+            let pinnedRows = self.confirmedSidebarDrawer?.pinnedRows(for: owner, matching: Set(roster.pinKeys)) ?? []
+            await store.updateSidebarPins(roster, agentID: owner.agentID, pinnedRows: pinnedRows)
+        }
     }
 
     /// Only the synthetic transport still models pins as session fields.
@@ -185,18 +235,9 @@ extension NodeAppModel {
         }
     }
 
-    private func applyConfirmedSidebarPins(_ pins: IOSSidebarPins, owner: IOSSidebarOwner?) async {
+    func applyConfirmedSidebarPins(_ pins: IOSSidebarPins, owner: IOSSidebarOwner?) async {
         self.personalSidebarPins = pins
-        // Change only an existing confirmed snapshot. A pin event cannot establish a roster after Clear Cache.
-        guard let owner, let cached = await self.loadConfirmedSidebar(), cached.owner == owner,
-              self.sidebarOwner == owner, self.personalSidebarPins == pins,
-              self.sidebarCredentialBinding == cached.binding, cached.pins.orderedKeys != pins.orderedKeys
-        else { return }
-        // Keep the recent window. A newly pinned older row may exist only in the live drawer.
-        let rows = cached.snapshot.sessions
-        let missing = Set(pins.positions.keys).subtracting(rows.map(\.key))
-        let added = self.confirmedSidebarDrawer?.pinnedRows(for: owner, missing: missing) ?? []
-        await self.storeConfirmedSidebar(rows + added, pins: pins, owner: owner)
+        if let owner { await self.storeConfirmedSidebar(pins: pins, owner: owner) }
     }
 
     func readPersonalSidebarPins() async -> IOSSidebarPins? {

@@ -46,7 +46,7 @@ const ENVIRONMENT_ID = "environment-inference-store";
 const REQUEST: WorkerInferenceStartParams = {
   runEpoch: 3,
   sessionId: "session-inference-store",
-  runId: "run-inference-store",
+  runId: "inference-store-run",
   turnId: "turn-inference-store",
   modelRef: { provider: "fixture-provider", model: "fixture-model" },
   context: {

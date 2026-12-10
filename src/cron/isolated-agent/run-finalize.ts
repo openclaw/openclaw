@@ -4,7 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { hasOwedSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import { listChatRunningSessions } from "../../agents/bash-tools.exec-notify.js";
 import {
-  CODE_MODE_MCP_CATALOG_MISS_MESSAGE,
+  formatMcpCatalogMissMessage,
   isEmbeddedRunTerminalToolFailure,
 } from "../../agents/embedded-agent-runner/terminal-tool-failure.js";
 import { shouldSuppressReasoningPayload } from "../../auto-reply/reply-payload.js";
@@ -289,7 +289,8 @@ export async function finalizeCronRun(params: {
   const terminalToolFailure = finalRunResult.meta?.terminalToolFailure;
   const hasTerminalToolFailure = isEmbeddedRunTerminalToolFailure(terminalToolFailure);
   if (hasFatalErrorPayload && hasTerminalToolFailure) {
-    summary = CODE_MODE_MCP_CATALOG_MISS_MESSAGE;
+    // The cause names no model text, so the scheduler's alert and repair request can carry it.
+    summary = embeddedRunError = formatMcpCatalogMissMessage(terminalToolFailure);
   }
   const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(finalRunResult, {
     finalStatus: hasFatalErrorPayload ? "error" : "ok",

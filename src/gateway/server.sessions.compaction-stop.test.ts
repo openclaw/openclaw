@@ -1,5 +1,6 @@
 import type { ServerResponse } from "node:http";
 import { expect, it, vi } from "vitest";
+import { isCompactionSummaryRequest } from "../../test/helpers/compaction-summary-request.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
@@ -11,7 +12,7 @@ type SessionRow = { key: string; hasActiveRun?: boolean; status?: string };
 function holdCompaction(fixture: Fixture) {
   const held: Array<{ response: ServerResponse; closed: boolean }> = [];
   fixture.providerReplies.reply = (body, response) => {
-    if (!body.includes("context summarization assistant")) {
+    if (!isCompactionSummaryRequest(body)) {
       writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
       return;
     }

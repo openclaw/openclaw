@@ -61,6 +61,11 @@ export type AgentDatabaseRegistryMutation = {
   sources: readonly AgentDatabaseRegistrySource[];
 };
 
+type AgentDatabaseRegistryMutationFilter = (
+  mutation: AgentDatabaseRegistryMutation,
+  entries: readonly OpenClawRegisteredAgentDatabase[] | undefined,
+) => boolean;
+
 function registeredPathKey(source: {
   agentId: string;
   path: string;
@@ -521,14 +526,16 @@ type AgentDatabaseRegistryWitness = {
 function createRegistrySnapshotReader(
   options: AgentDatabaseRegistryListOptions & { path: string; fresh?: true },
   scopedWitness: AgentDatabaseRegistryWitness | undefined,
-  prepareWitness: () => AgentDatabaseRegistryWitness,
+  prepareWitness: (
+    unchangedBy?: AgentDatabaseRegistryMutationFilter,
+  ) => AgentDatabaseRegistryWitness,
   assertAdmissionCurrent: () => void,
 ): ReturnType<typeof prepareOpenClawAgentDatabaseRegistrySnapshotRead>["read"] {
   const inCapturedScope = AsyncLocalStorage.snapshot();
-  return async (signal?: AbortSignal) => {
+  return async (signal, unchangedBy) => {
     for (;;) {
       signal?.throwIfAborted();
-      const witness = prepareWitness();
+      const witness = prepareWitness(unchangedBy);
       const { memo, assertCurrent, followRegistration } = witness;
       const assertReadCurrent = scopedWitness ? assertCurrent : assertAdmissionCurrent;
       assertReadCurrent();
@@ -576,15 +583,16 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
     /** Destructive inspection reads current rows without retiring runtime witnesses. */
     fresh?: true;
   } = {},
-  unchangedBy?: (
-    mutation: AgentDatabaseRegistryMutation,
-    entries: readonly OpenClawRegisteredAgentDatabase[] | undefined,
-  ) => boolean,
+  unchangedBy?: AgentDatabaseRegistryMutationFilter,
 ): {
   assertAdmissionCurrent: () => void;
   assertCurrent: () => void;
   followRegistration: (change: AgentDatabaseRegistryChange) => void;
-  read(signal?: AbortSignal): Promise<{
+  /** A read-time filter applies only after this read selects its rows. */
+  read(
+    signal?: AbortSignal,
+    unchangedBy?: AgentDatabaseRegistryMutationFilter,
+  ): Promise<{
     result: OpenClawAgentDatabaseRegistryReadResult;
     assertCurrent: () => void;
     followRegistration: (change: AgentDatabaseRegistryChange) => void;
@@ -600,17 +608,17 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
     };
     const assertAdmissionCurrent = captureOpenClawStateReadContext(options.path).admission
       .assertCurrent;
-    const captureWitness = () => {
+    const captureWitness = (filter = unchangedBy) => {
       const memo = activateRegisteredAgentDatabasesMemo(options);
       let cursor = memo;
       let invalidated = false;
       let referenceEntries = memo.entries;
       const followedRegistrations = new Set<symbol>();
       const unchanged = (mutation: AgentDatabaseRegistryMutation | undefined) => {
-        if (!mutation || !unchangedBy) {
+        if (!mutation || !filter) {
           return false;
         }
-        return unchangedBy(mutation, referenceEntries);
+        return filter(mutation, referenceEntries);
       };
       const assertCurrent = () => {
         assertAdmissionCurrent();
@@ -618,7 +626,7 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
         if (invalidated) {
           throw new AgentDatabaseRegistryChangedError();
         }
-        const pending = unchangedBy
+        const pending = filter
           ? [...registry.pending.values()].filter(
               (registration) =>
                 registration.pathname === options.path &&
@@ -634,7 +642,7 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
         while (cursor !== current) {
           const next = cursor.next;
           if (
-            !unchangedBy ||
+            !filter ||
             !next?.transition ||
             (next.transition.phase === "commit" && !unchanged(next.transition.mutation))
           ) {
@@ -710,9 +718,9 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
       read: createRegistrySnapshotReader(
         options,
         scopedWitness,
-        () => {
+        (filter) => {
           // Install before the first await, including a read that later rejects.
-          return (preparedWitness = scopedWitness ?? captureWitness());
+          return (preparedWitness = scopedWitness ?? captureWitness(filter));
         },
         assertAdmissionCurrent,
       ),

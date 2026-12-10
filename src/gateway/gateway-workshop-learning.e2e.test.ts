@@ -152,7 +152,7 @@ describe("Gateway automatic Workshop learning", () => {
             await kernel.startupMethodsReady;
             await expect(runLoadedWorkshopReview(candidate)).rejects.toThrow(/rate limit/i);
 
-            // The review sends the conversation as the session's own request (#200545) and
+            // The review sends the conversation as the session's own request and
             // makes no retry after the provider's rate limit.
             expect(providerErrors).toEqual([]);
             expect(requests).toHaveLength(1);

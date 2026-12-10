@@ -63,8 +63,12 @@ export function toolOutput(body: Record<string, unknown>): unknown {
 
 export function toolResult(body: Record<string, unknown>): Record<string, unknown> | undefined {
   const output = toolOutput(body);
-  const parsed: unknown = typeof output === "string" ? JSON.parse(output) : output;
-  return isRecord(parsed) ? parsed : undefined;
+  try {
+    const parsed: unknown = typeof output === "string" ? JSON.parse(output) : output;
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function lastUserText(body: Record<string, unknown>): string {

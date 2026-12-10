@@ -148,6 +148,7 @@ type QaToolActivity = {
   input: unknown;
   kind: "tool" | "code-mode-control";
   hasPendingCodeModeWait?: boolean;
+  nativeWait?: "matched" | "unconfirmed";
   callIndex: number;
   /** Last transcript entry present when this operation was dispatched. */
   startAfterIndex?: number;
@@ -178,7 +179,7 @@ export function readQaCodeModeSource(input: unknown) {
   return typeof source === "string" ? source : undefined;
 }
 
-function nativeCodeModeCellId(result: Record<string, unknown>) {
+function nativeCodeModeHeader(result: Record<string, unknown>) {
   const block = Array.isArray(result.content) ? result.content[0] : undefined;
   const content =
     typeof result.content === "string"
@@ -201,13 +202,16 @@ function nativeCodeModeCellId(result: Record<string, unknown>) {
     text = headerText;
   }
   // Runtime fixture adapters trim the newline after an empty Output section.
-  return /^Script running with cell ID (\S+)\r?\nWall time \d+(?:\.\d+)? seconds(?: \(code-mode \d+(?:\.\d+)? seconds; overhead -?\d+(?:\.\d+)? seconds\))?\r?\nOutput:(?:\r?\n|$)/u.exec(
+  return /^Script (?:running with cell ID (?<cell>\S+)|(?<completed>completed))\r?\nWall time \d+(?:\.\d+)? seconds(?: \(code-mode \d+(?:\.\d+)? seconds; overhead -?\d+(?:\.\d+)? seconds\))?\r?\nOutput:(?:\r?\n|$)/u.exec(
     text,
-  )?.[1];
+  )?.groups;
 }
 
 /** Correlated logical operations; dispatcher rows remain visible as control activity. */
-export function projectQaToolActivity(messages: readonly unknown[]): QaToolActivity[] {
+export function projectQaToolActivity(
+  messages: readonly unknown[],
+  options?: { traceNativeWait?: boolean },
+): QaToolActivity[] {
   const activity: QaToolActivity[] = [];
   const entryIndexes = new Map<string, number>();
   const calls = new Map<string, QaToolActivity>();
@@ -215,6 +219,7 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
   const parentIds = new Set<string>();
   const codeModeRunIds = new Map<string, QaToolActivity>();
   const nativeCellIds = new Map<string, QaToolActivity>();
+  const ambiguousCells = options?.traceNativeWait ? new Set<string>() : undefined;
 
   const addCall = (call: QaToolActivity) => {
     const prior = call.toolCallId ? calls.get(call.toolCallId) : undefined;
@@ -366,13 +371,34 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
             : undefined;
       if (source?.resultIndex !== undefined && call.callIndex > source.resultIndex) {
         call.kind = "code-mode-control";
+        const header =
+          call.result && typeof input?.cell_id === "string"
+            ? nativeCodeModeHeader(call.result)
+            : undefined;
+        if (
+          ambiguousCells &&
+          typeof input?.cell_id === "string" &&
+          input.runId === undefined &&
+          !call.scopeId &&
+          (input.terminate === undefined || input.terminate === false)
+        ) {
+          const matched =
+            call.toolCallId &&
+            !conflictingIds.has(call.toolCallId) &&
+            !ambiguousCells.has(input.cell_id) &&
+            call.successful &&
+            (header?.cell === input.cell_id || header?.completed);
+          if (source.nativeWait !== "matched") {
+            source.nativeWait = matched ? "matched" : "unconfirmed";
+          }
+        }
         // A native poll can return while the checkpoint cell is still running.
         source.hasPendingCodeModeWait =
           Boolean(call.toolCallId && !conflictingIds.has(call.toolCallId)) &&
           (!call.result ||
             (call.successful &&
               typeof input?.cell_id === "string" &&
-              nativeCodeModeCellId(call.result) === input.cell_id));
+              header?.cell === input.cell_id));
       }
       continue;
     }
@@ -389,8 +415,14 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
       codeModeRunIds.set(details.runId, call);
     }
     if (typeof input?.input === "string" && call.result) {
-      const cellId = nativeCodeModeCellId(call.result);
+      const cellId = nativeCodeModeHeader(call.result)?.cell;
       if (cellId) {
+        const prior = ambiguousCells && nativeCellIds.get(cellId);
+        if (prior && ambiguousCells) {
+          prior.nativeWait ??= "unconfirmed";
+          call.nativeWait = "unconfirmed";
+          ambiguousCells.add(cellId);
+        }
         nativeCellIds.set(cellId, call);
       }
     }

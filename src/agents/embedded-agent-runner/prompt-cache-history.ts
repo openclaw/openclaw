@@ -7,7 +7,13 @@ import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 
 export const MAX_HISTORY_DIFF_FIELDS = 8;
 // Persistence-only metadata is absent from provider messages; content is hashed separately.
-const MESSAGE_ENVELOPE_OMITTED_FIELDS = new Set(["content", "__openclaw", "display", "provenance"]);
+const MESSAGE_ENVELOPE_OMITTED_FIELDS = new Set([
+  "content",
+  "__openclaw",
+  "display",
+  "provenance",
+  "idempotencyKey",
+]);
 
 export type PromptHistoryFingerprint = {
   role: string;
@@ -229,7 +235,6 @@ export function fingerprintMessage(
 const HISTORY_ENVELOPE_FIELDS = new Set([
   "role",
   "timestamp",
-  "idempotencyKey",
   "usage",
   "api",
   "provider",

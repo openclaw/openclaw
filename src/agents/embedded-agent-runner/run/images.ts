@@ -196,6 +196,26 @@ function rawAliasDedupeKey(alias: string): string | undefined {
     : undefined;
 }
 
+const MEDIA_LOAD_REASON_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
+/**
+ * Names why a media load failed without paths or file content. Error messages carry paths, so
+ * only an error code (from the error or its causes) or the error class name is reported.
+ */
+function describeMediaLoadFailure(error: unknown): string {
+  let current: unknown = error;
+  for (let depth = 0; current instanceof Error && depth < 4; depth++) {
+    const code = "code" in current ? current.code : undefined;
+    if (typeof code === "string" && MEDIA_LOAD_REASON_PATTERN.test(code)) {
+      return code;
+    }
+    current = current.cause;
+  }
+  return error instanceof Error && MEDIA_LOAD_REASON_PATTERN.test(error.name)
+    ? error.name
+    : "unknown";
+}
+
 async function loadMediaFromRef(
   ref: MediaFileRef & { workspaceDir?: string },
   options: PromptMediaOptions,
@@ -271,9 +291,11 @@ async function loadMediaFromRef(
 
     options.signal?.throwIfAborted();
     return media;
-  } catch {
+  } catch (error) {
     options.signal?.throwIfAborted();
-    log.warn(`${label}: failed to load`);
+    log.warn(
+      `${label}: failed to load (reason=${describeMediaLoadFailure(error)}, ref=${ref.type})`,
+    );
     return null;
   }
 }
@@ -290,6 +312,7 @@ export async function detectAndLoadPromptImages(
     imageOrder?: PromptImageOrderEntry[];
     mediaImageLayout?: MediaImageLayout;
   },
+  signal?: AbortSignal,
 ): Promise<{
   images: ImageContent[];
   imageFactIndexes: ImageFactIndex[];
@@ -299,6 +322,7 @@ export async function detectAndLoadPromptImages(
   loadedCount: number;
   skippedCount: number;
 }> {
+  signal?.throwIfAborted();
   const counts = { failedMediaCount: 0, loadedCount: 0, skippedCount: 0 };
   if (!params.model.input?.includes("image")) {
     return {
@@ -419,7 +443,7 @@ export async function detectAndLoadPromptImages(
     const loadedMedia = await loadMediaFromRef(
       ref,
       // Agent sanitization owns resizing for inline and replayed images alike.
-      { ...params, maxBytes: MAX_IMAGE_INPUT_BYTES, signal: undefined },
+      { ...params, maxBytes: MAX_IMAGE_INPUT_BYTES, signal },
       "Native image",
       attachment,
     );
@@ -440,6 +464,7 @@ export async function detectAndLoadPromptImages(
   const promptImages: PromptImageEntry[] = [];
   const failedMediaReasons = new Set<PromptImageFailureReason>();
   for (const slot of slots) {
+    signal?.throwIfAborted();
     // Gateway-owned transcripts retain managed facts, not necessarily inline bytes.
     // A missing inline block must hydrate its exact fact on replay, just like an offloaded slot.
     const ref = slot.factIndex === undefined ? undefined : refsByFact.get(slot.factIndex);
@@ -493,6 +518,7 @@ export async function detectAndLoadPromptImages(
   const sanitized: PromptImageEntry[] = [];
   let dropped = 0;
   for (const entry of promptImages) {
+    signal?.throwIfAborted();
     if (entry.derivative) {
       sanitized.push({ image: entry.image, factIndex: entry.factIndex });
       continue;

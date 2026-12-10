@@ -167,13 +167,13 @@ function resolveTelegramLinkAction(
   if (context.origin === "linkify") {
     // File refs need code to suppress false links while Telegram-side
     // detection is on; with detection skipped there is nothing to suppress,
-    // so they stay exactly as they were before (#171111).
+    // so leave the file reference as plain text.
     if (isAutoLinkedFileRef(href, label)) {
       return context.skipEntityDetection ? null : { kind: "code" };
     }
     // With Telegram-side detection off, OpenClaw marks the safe bare URLs
     // itself so they stay tappable. URLs carrying `&` remain plain because
-    // typed URLs mangle query separators (#102162, #171111).
+    // typed URLs mangle query separators.
     if (
       context.skipEntityDetection &&
       !href.includes("&") &&
@@ -541,7 +541,7 @@ export function markdownToTelegramRichBlocks(
   // IR's ─── text, while media/details/math stay HTML-island contracts.
   // Bare URLs are always tokenized; `resolveTelegramLinkAction` decides
   // whether they stay plain (Telegram detects them) or become typed `url`
-  // nodes when detection is skipped (#171111).
+  // nodes when detection is skipped.
   const { ir, tables } = markdownToIRWithMeta(markdown ?? "", {
     assistantTranscriptRoleHeaders: true,
     linkify: true,

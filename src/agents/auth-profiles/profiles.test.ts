@@ -969,7 +969,7 @@ describe("setAuthProfileOrder", () => {
         );
       saveAuthProfileStore(mainStore());
 
-      // Regression #119233: local saves must preserve inherited order references.
+      // Local saves must preserve inherited order references.
       const updated = await setAuthProfileOrder({
         agentDir: customAgentDir,
         provider: "openai",

@@ -1382,6 +1382,8 @@ describe("runBtwSideQuestion", () => {
     expect(btw.listSessionEntriesCoreMock).toHaveBeenCalledWith({
       agentId: "main",
       storePath: markerStorePath,
+      sessionId: "session-1",
+      fields: [],
     });
     expect(btw.loadSessionEntryMock).toHaveBeenCalledWith({
       agentId: "main",
@@ -1549,4 +1551,3 @@ describe("runBtwSideQuestion", () => {
     btw.expectNoAssistantMessages(context);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

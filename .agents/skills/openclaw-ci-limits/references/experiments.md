@@ -13,14 +13,12 @@
 - **Declaration-fixture owner selection (2026-10-02):**
   `test/scripts/tsdown-declaration-fixture.ts` derives real source copies from its runtime
   entrypoint closures, so product PRs that edit one do not select the four declaration suites
-  built on it. [PR #162614](https://github.com/openclaw/openclaw/pull/162614)
-  broke `write-unified-entry-dts` that way; hourly scheduled CI
-  ([run 36979748808](https://github.com/openclaw/openclaw/actions/runs/36979748808))
-  caught it about 35 minutes after merge and `0a188c4f038f0` repaired the
-  fixture within the hour. Declaring the owners as `new URL(..., import.meta.url)`
+  built on it. An owner change broke `write-unified-entry-dts` without selecting its suite.
+  Hourly scheduled CI caught it about 35 minutes after merge, and the fixture
+  was repaired within the hour. Declaring the owners as `new URL(..., import.meta.url)`
   literals reaches the suites only below aggressive selection's 20-importer
   hub cutoff: the incident owner and seven others are hubs, so the replayed
-  #162614 diff still selected none. Replaying all 92 main commits from the
+  owner change still selected none. Replaying all 92 main commits from the
   prior 30 days that touched an owner through the canonical PR planner options,
   URL literals newly covered 12 (+35 rows, +1,689 class-vCPU-minutes). Full
   coverage, such as a policy watch over the same list, newly selects the suites
@@ -58,7 +56,7 @@
   transfer, extraction and frozen reconciliation, not a successful cache hit.
 - **Actions-artifact checkout (2026-08-16):** Do not recommend replacing the
   shared Blacksmith Git fetch with a preflight-produced workspace or `.git`
-  artifact. [PR #124818](https://github.com/openclaw/openclaw/pull/124818)
+  artifact. The experiment
   measured a 16s Blacksmith checkout baseline versus 7s hosted. The best direct
   artifact variant cost 1s to pack, 3s to upload, and 11s median to restore;
   including the serial prefix left only about 1s median improvement and

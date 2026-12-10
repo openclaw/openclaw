@@ -197,7 +197,7 @@ export function registerForcedCollectorCompletionSettlementTests({
       resultText: "Collector result.",
       capturedAt: 200,
     });
-    // A yield terminal can also look aborted (#92448); settling it must never
+    // A yield terminal can also look aborted; settling it must never
     // turn the collector yield into a cancellation notice.
     expect(findRequesterRun(runId)?.pauseReason).toBeUndefined();
   });

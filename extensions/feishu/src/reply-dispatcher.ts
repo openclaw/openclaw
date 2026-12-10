@@ -49,7 +49,11 @@ import {
   type FeishuReplyDeliveryResultWithFinalization,
   type FeishuReplyDeliverySource,
 } from "./reply-delivery-result.js";
-import { streamingStartBackoffUntilByAccount } from "./reply-dispatcher-state.js";
+import {
+  activeFeishuReplySenders,
+  streamingStartBackoffUntilByAccount,
+  type FeishuActiveReplySender,
+} from "./reply-dispatcher-state.js";
 import { getFeishuRuntime } from "./runtime.js";
 import {
   chunkFeishuCardMarkdown,
@@ -59,7 +63,7 @@ import {
 } from "./send.js";
 import { FeishuStreamingSession } from "./streaming-card.js";
 import { queueFeishuStreamingUpdate } from "./streaming-update.js";
-import { resolveReceiveIdType } from "./targets.js";
+import { normalizeFeishuTarget, resolveReceiveIdType } from "./targets.js";
 import { addTypingIndicator, removeTypingIndicator, type TypingIndicatorState } from "./typing.js";
 
 function mergeStreamingFinalText(
@@ -77,7 +81,7 @@ function mergeStreamingFinalText(
 }
 
 /** Maximum age (ms) for a message to receive a typing indicator reaction.
- * Messages older than this are likely replays after context compaction (#30418). */
+ * Messages older than this are likely replays after context compaction. */
 const TYPING_INDICATOR_MAX_AGE_MS = 2 * 60_000;
 const MS_EPOCH_MIN = 1_000_000_000_000;
 const STREAMING_START_FAILURE_BACKOFF_MS = 60_000;
@@ -111,6 +115,7 @@ type CreateFeishuReplyDispatcherParams = {
   runtime: RuntimeEnv;
   chatId: string;
   sendTarget: string;
+  sourceTarget?: string;
   allowReasoningPreview?: boolean;
   replyToMessageId?: string;
   typingTargetMessageId?: string;
@@ -126,7 +131,7 @@ type CreateFeishuReplyDispatcherParams = {
   /** Mentions required on every mention-capable text/card reply, used for bot-authored ingress. */
   requiredMentionTargets?: MentionTarget[];
   /** Epoch ms when the inbound message was created. Used to suppress typing
-   *  indicators on old/replayed messages after context compaction (#30418). */
+   *  indicators on old/replayed messages after context compaction. */
   messageCreateTimeMs?: number;
   sessionKey?: string;
 };
@@ -184,7 +189,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             return;
           }
           // Skip typing indicator for old messages — likely replays after context
-          // compaction that would flood users with stale notifications (#30418).
+          // compaction that would flood users with stale notifications.
           const messageCreateTimeMs = normalizeEpochMs(params.messageCreateTimeMs);
           if (
             messageCreateTimeMs !== undefined &&
@@ -194,7 +199,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           }
           // Feishu reactions persist until explicitly removed, so skip keepalive
           // re-adds when a reaction already exists. Re-adding the same emoji
-          // triggers a new push notification for every call (#28660).
+          // triggers a new push notification for every call.
           if (typingState?.reactionId) {
             return;
           }
@@ -265,6 +270,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   let statusLine = "";
   let modelWaitLine = "";
   let snapshotBaseText = "";
+  const snapshotPrefixLengths = new Map<number, number>();
   // Partial previews are replaceable; only committed final text may precede an error notice.
   let hasStreamingFinalText = false;
   const deliveredFinalTexts = new Set<string>();
@@ -425,6 +431,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     statusLine = "";
     modelWaitLine = "";
     snapshotBaseText = "";
+    snapshotPrefixLengths.clear();
     hasStreamingFinalText = false;
   };
 
@@ -1092,11 +1099,18 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       const payloadText =
         payload.isReasoning && resolvedText ? formatReasoningMessage(resolvedText) : resolvedText;
       const reply = resolveSendableOutboundReplyParts({ ...payload, text: payloadText });
+      // A retained final belongs to the earlier answer, not to its silent continuation.
+      const prefixLength =
+        info.assistantMessageIndex === undefined
+          ? undefined
+          : snapshotPrefixLengths.get(info.assistantMessageIndex);
       const text =
         info?.kind === "final" && !hasIndependentPresentation
           ? mergeStreamingFinalText(
               streamText,
-              payload.isError ? reply.text : `${snapshotBaseText}${reply.text}`,
+              payload.isError
+                ? reply.text
+                : `${snapshotBaseText.slice(0, prefixLength)}${reply.text}`,
               payload.isError === true && hasStreamingFinalText,
             )
           : reply.text;
@@ -1322,10 +1336,67 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     onError: handleDeliveryError as NonNullable<ChannelInboundTurnPlan["delivery"]["onError"]>,
   };
 
+  const activeReplyKey = params.sessionKey
+    ? JSON.stringify([account.accountId, params.sessionKey])
+    : undefined;
+  const currentSendTarget = normalizeFeishuTarget(sendTarget) ?? sendTarget;
+  const sourceTarget = normalizeFeishuTarget(params.sourceTarget ?? sendTarget);
+  const sendMessageToolReply: FeishuActiveReplySender = async (send) => {
+    const target = normalizeFeishuTarget(send.to);
+    const implicitSourceReply =
+      send.replyToIdSource === "implicit" &&
+      !send.replyInThread &&
+      send.replyToMessageId === replyToMessageId;
+    if (
+      (target !== currentSendTarget && target !== chatId && target !== sourceTarget) ||
+      (!implicitSourceReply &&
+        (send.replyToMessageId !== sendReplyToMessageId ||
+          send.replyInThread !== Boolean(effectiveReplyInThread)))
+    ) {
+      return undefined;
+    }
+    // Claim before any await so parallel final sends cannot overwrite one another.
+    if (activeReplyKey) {
+      activeFeishuReplySenders.delete(activeReplyKey);
+    }
+    let result = await delivery.deliver({ text: send.text }, { kind: "final" });
+    if (result?.finalization) {
+      const finalization = result.finalization;
+      // The tool needs the finalized provider receipt before it can complete the run.
+      // Close errors are retained in that receipt, not replaced with a second send.
+      void queueIdleSideEffects().catch(() => {});
+      result = await finalization;
+    }
+    if (!result?.visibleReplySent || !result.receipt?.primaryPlatformMessageId) {
+      throw createFeishuPartialReplyDeliveryError(
+        new Error("Feishu reply did not return an accepted message receipt"),
+        result ?? noVisibleFeishuReplyDelivery,
+      );
+    }
+    return {
+      messageId: result.receipt.primaryPlatformMessageId,
+      chatId: target ?? currentSendTarget,
+      receipt: result.receipt,
+    };
+  };
+
   return {
     dispatcherOptions,
     delivery,
     replyOptions: {
+      onPreparedAgentRunStart: () => {
+        if (streamingEnabled && activeReplyKey) {
+          activeFeishuReplySenders.set(activeReplyKey, sendMessageToolReply);
+        }
+      },
+      onAgentRunTerminalOutcome: () => {
+        if (
+          activeReplyKey &&
+          activeFeishuReplySenders.get(activeReplyKey) === sendMessageToolReply
+        ) {
+          activeFeishuReplySenders.delete(activeReplyKey);
+        }
+      },
       onModelSelected,
       disableBlockStreaming: !coreBlockStreamingEnabled,
       preserveProgressCallbackStartOrder: previewStreamingEnabled ? true : undefined,
@@ -1393,10 +1464,13 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           }
         : undefined,
       onAssistantMessageStart: previewStreamingEnabled
-        ? () => {
+        ? (assistantMessageIndex?: number) => {
             // Snapshots cover one assistant message. Freeze earlier prose at the
             // source boundary so tool continuations cannot replace it.
             snapshotBaseText = streamText ? `${streamText}\n\n` : "";
+            if (assistantMessageIndex !== undefined) {
+              snapshotPrefixLengths.set(assistantMessageIndex, snapshotBaseText.length);
+            }
             lastPartial = "";
             previewText = "";
             previewBlockOffset = 0;
@@ -1412,4 +1486,3 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     ensureNoVisibleReplyFallback,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

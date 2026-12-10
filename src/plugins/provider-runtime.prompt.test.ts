@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  makeCall,
   makeAssistantMessage,
+  makeTool,
   reply,
 } from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { Agent } from "../../packages/agent-core/src/agent.js";
@@ -16,6 +18,7 @@ afterEach(() => resetPluginRuntimeStateForTest());
 
 it("carries prepared prompt bytes through a plugin's boundary stripping across live agents", async () => {
   const model = { ...MODEL, compat: { supportsInstructions: true } };
+  const requestCount = 10;
   const requests: string[] = [];
   const registry = createEmptyPluginRegistry();
   registry.providers = [
@@ -26,9 +29,19 @@ it("carries prepared prompt bytes through a plugin's boundary stripping across l
         id: "demo",
         label: "Demo",
         auth: [],
-        createStreamFn: () => (_model, context) => {
-          requests.push(buildOpenAIResponsesParams(model, context, undefined).instructions ?? "");
-          return reply(makeAssistantMessage([{ type: "text", text: "done" }]));
+        createStreamFn: () => {
+          let step = 0;
+          return (_model, context) => {
+            requests.push(buildOpenAIResponsesParams(model, context, undefined).instructions ?? "");
+            const toolCall = step++ % requestCount;
+            return reply(
+              makeAssistantMessage(
+                toolCall < requestCount - 1
+                  ? [makeCall(`lookup_${toolCall}`)]
+                  : [{ type: "text", text: "done" }],
+              ),
+            );
+          };
         },
       },
     },
@@ -46,6 +59,9 @@ it("carries prepared prompt bytes through a plugin's boundary stripping across l
       initialState: {
         model,
         systemPrompt: `Plugin ${index}${SYSTEM_PROMPT_CACHE_BOUNDARY}Keep 🦞.\ud800`,
+        tools: Array.from({ length: requestCount - 1 }, (_value, step) =>
+          makeTool(`lookup_${step}`),
+        ),
       },
       streamFn,
     });
@@ -57,11 +73,13 @@ it("carries prepared prompt bytes through a plugin's boundary stripping across l
         await agent.prompt("continue");
       }
     }
-    const expected = agents.map((_, index) => `Plugin ${index}\nKeep 🦞.`);
+    const expected = agents.flatMap((_, index) =>
+      Array.from({ length: requestCount }, () => `Plugin ${index}\nKeep 🦞.`),
+    );
     expect(requests).toEqual([...expected, ...expected]);
     expect(
       replacements.mock.calls.filter(([marker]) => marker === SYSTEM_PROMPT_CACHE_BOUNDARY),
-    ).toHaveLength(130);
+    ).toHaveLength(65);
   } finally {
     replacements.mockRestore();
   }

@@ -482,6 +482,7 @@ async function executeAgentRun(
                 privateCompletion: prepared.userTurn.privateCompletion,
                 replyExpectation: prepared.userTurn.replyExpectation,
                 requesterOrigin: prepared.userTurn.requesterOrigin,
+                runtimePolicySessionKey: prepared.userTurn.runtimePolicySessionKey,
                 senderIsOwner: prepared.userTurn.senderIsOwner,
                 sessionEffects: params.sessionEffects,
                 skipInitialSessionTouch: params.skipAgentInitialSessionTouch,
@@ -541,7 +542,9 @@ async function executeAgentRun(
                 },
                 workspaceDir: workspaceOverride ?? replyDispatchRuntime.workspaceDir,
                 cwd: resolveSessionRuntimeCwd({
-                  requestedCwd: params.request.cwd,
+                  requestedCwd:
+                    params.request.cwd ??
+                    prepared.trustedInternalHandoff?.settleBatch?.requesterCwd,
                   sessionEntry: params.sessionEntry,
                 }),
                 allowGatewaySubagentBinding: true,

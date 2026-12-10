@@ -23,6 +23,7 @@ import {
   appendTranscriptEventsInTransaction,
   rewriteSqliteTranscriptEventRowsInTransaction as rewriteEvents,
 } from "./session-accessor.sqlite-transcript-store.js";
+import { projectSessionActorContextMetadata } from "./session-actor-context-metadata.js";
 import type { SessionActorTarget } from "./session-actor-contract.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import {
@@ -401,10 +402,16 @@ function accountingEvents(olderCount: number, textSuffix = "", repeat = 256) {
       __openclaw: { turnTainted: true },
     }),
   );
+  const call = {
+    type: "toolCall",
+    id: "synthetic-tool",
+    name: "read",
+    arguments: { path: "output.txt" },
+  };
   const trailing = {
     role: "toolResult",
-    toolCallId: "synthetic-tool",
-    toolName: "exec",
+    toolCallId: call.id,
+    toolName: call.name,
     content: [{ type: "text", text: "tool result ".repeat(repeat) + textSuffix }],
     isError: false,
     timestamp: 1,
@@ -419,7 +426,8 @@ function accountingEvents(olderCount: number, textSuffix = "", repeat = 256) {
       }),
       messageEvent("current-answer", "current-user", {
         role: "assistant",
-        content: "current answer ".repeat(repeat) + textSuffix,
+        content: [{ type: "text", text: "current answer ".repeat(repeat) + textSuffix }, call],
+        stopReason: "toolUse",
         usage: { input: 200, output: 7 },
       }),
       messageEvent("current-tool", "current-answer", trailing),
@@ -867,7 +875,7 @@ it("keeps stored header bytes, event limits and admitted-turn fences in the cove
 
 it("charges conversation, not the saved system-prompt checkpoint, as active transcript bytes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    // Issue #202172: a large tool surface made the checkpoint most of the measured size.
+    // A large tool surface made the checkpoint most of the measured size.
     const checkpoint = {
       type: "custom",
       id: "sp",
@@ -898,5 +906,39 @@ it("charges conversation, not the saved system-prompt checkpoint, as active tran
       ),
     );
     expect(withReceipt(f.receipt(state), accounting)).toEqual(expected);
+  });
+});
+
+it("omits the same superseded prompt checkpoints with and without actor facts", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const checkpoint = (id: string, parentId: string, data: Record<string, unknown>) => ({
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp: "2026-10-12T00:00:00.000Z",
+      data,
+    });
+    const prefix = "p".repeat(4096);
+    const restart = checkpoint("restart", "checkpoint-1", { restart: true, routeKey: "route" });
+    const answer = { ...assistant, parentId: "restart" };
+    const newest = checkpoint("checkpoint-2", "assistant", { prefix, restart: false });
+    const f = fixture([
+      user,
+      checkpoint("checkpoint-1", "user", { prefix, restart: false }),
+      restart,
+      answer,
+      newest,
+    ]);
+    const actor = f.hydrate();
+    assert(projectSessionActorContextMetadata(actor), "Fixture must expose actor context facts");
+    const limits = { maxBytes: 1_000_000, maxEvents: 100 };
+    const withFacts = f.write(() =>
+      withActorTransaction(f.database, actor, () => readBoundedContext(f.scope, limits)),
+    );
+
+    // Restart markers stay: they retire earlier prompt overrides.
+    expect(withFacts.events).toEqual([user, restart, answer, newest]);
+    expect(readBoundedContext(f.scope, limits).events).toEqual(withFacts.events);
   });
 });

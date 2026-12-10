@@ -16,10 +16,10 @@ import type { ChatCommandDefinition, CommandArgs } from "openclaw/plugin-sdk/com
 import type { OpenClawConfig, SlackSlashCommandConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCommandReplyOptions } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
-import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import type { SlackMessageEvent } from "../types.js";
 import type { SlackEventScope } from "./event-scope.js";
+import type { getSlackSessionRuns } from "./session-run-targets.js";
 
 export type SlackCommandInvocation = {
   command: Pick<
@@ -30,9 +30,8 @@ export type SlackCommandInvocation = {
   threadTs?: string;
   eventTs?: string;
   builtInCommand?: "stop";
-  sessionTarget?: ResolvedAgentRoute;
+  sessionTarget?: ReturnType<typeof getSlackSessionRuns>[number];
   onAdmitted?: () => boolean | void;
-  isSessionTargetCurrent?: () => boolean;
   ack: SlackCommandMiddlewareArgs["ack"];
   respond: (message: Parameters<SlackCommandMiddlewareArgs["respond"]>[0]) => Promise<unknown>;
   responseTransport?: "response-url" | "web-api";

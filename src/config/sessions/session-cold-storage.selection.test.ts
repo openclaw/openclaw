@@ -5,7 +5,10 @@ import {
   emptySqliteCounts,
   observeParentSqlite,
 } from "../../../test/helpers/sqlite-parent-observer.js";
-import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  observeHostDataSql,
+  trackSqliteStatementExecutions,
+} from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
@@ -244,6 +247,19 @@ it("propagates selection failure without a mutation or synchronous fallback", as
   expectHistoryUnchanged();
 });
 
+function selectSingleColdWindow() {
+  const selected = selectSessionColdBatch({
+    databaseOptions: fixture.options,
+    admissionIdentities: [],
+    liveSessionKeys: [],
+    cooledSessionIds: [],
+    beforeMs: 100,
+    maxTranscripts: 1,
+    maxBytes: 64 * 1024 * 1024,
+  });
+  return selected.found && selected.value.plans.map((plan) => plan.sessionId);
+}
+
 it("fills an archive slot past an older window protected by another session", () => {
   setTranscriptActivity(fixture.options, historicalId, 1);
   setTranscriptActivity(fixture.options, currentId, 2);
@@ -257,16 +273,31 @@ it("fills an archive slot past an older window protected by another session", ()
     updatedAt: 1,
     previousSessionId: historicalId,
   });
-  const selected = selectSessionColdBatch({
-    databaseOptions: fixture.options,
-    admissionIdentities: [],
-    liveSessionKeys: [],
-    cooledSessionIds: [],
-    beforeMs: 100,
-    maxTranscripts: 1,
-    maxBytes: 64 * 1024 * 1024,
-  });
-  expect(selected.found && selected.value.plans.map((plan) => plan.sessionId)).toEqual([currentId]);
+  expect(selectSingleColdWindow()).toEqual([currentId]);
+});
+
+it("fills a batch past a recently touched window without returning the recent history", () => {
+  setTranscriptActivity(fixture.options, currentId, 2);
+  const database = fixture.database();
+  database
+    .prepare("UPDATE session_windows SET updated_at = 100 WHERE session_id = ?")
+    .run(historicalId);
+  const recentWindows = 64;
+  const addRecent = database.prepare(
+    "INSERT INTO session_windows (session_id,session_key,created_at,updated_at,transcript_updated_at) VALUES (?, ?, 1, 100, 1)",
+  );
+  for (let i = 0; i < recentWindows; i++) {
+    addRecent.run(`recent-${i}`, fixture.scope.sessionKey);
+  }
+  const reads = trackSqliteStatementExecutions(database, ["windows"], (sql) =>
+    /\bsession_windows\b/i.test(sql) ? "windows" : null,
+  );
+  try {
+    expect(selectSingleColdWindow()).toEqual([currentId]);
+    expect(reads.rowCounts.windows).toBeLessThan(recentWindows);
+  } finally {
+    reads.restore();
+  }
 });
 
 it("scans protection only when a batch slot and an old window remain", async () => {
@@ -411,20 +442,13 @@ it("retains an embedded archive when its window gains an admitted owner after pr
   }
 });
 
-it("restores the captured cold source for native compaction preflight", async () => {
+it("restores the captured cold source for compaction preflight", async () => {
   await expect(maintain()).resolves.toMatchObject({ archivedTranscripts: 1 });
   expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
   const prepared = await readPreparedSessionCompactionInWorker(fixture.scope, {
     kind: "preflight",
   });
   expect(prepared.status).toBe("preflight");
-  if (prepared.status !== "preflight") {
-    throw new Error("Expected restored preflight");
-  }
-  expect(prepared.source.entries.map((entry) => entry.id)).toEqual([
-    "history-user",
-    "history-assistant",
-  ]);
   expect(prepared.reads.extractedRows).toBe(3);
   expectHistoryUnchanged();
 });

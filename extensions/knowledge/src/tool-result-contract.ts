@@ -1,10 +1,10 @@
 import { Type, type Static } from "typebox";
 import { ConnectionsInput, DirectedRow } from "./connections-contract.js";
 import { RecordInput, RecordOutput } from "./inspection-contract.js";
-import { Definition, Field, text } from "./model.js";
+import { Definition, Evidence, Field, text } from "./model.js";
 import { Receipt } from "./mutation-contract.js";
 import { PageBudget } from "./page-budget.js";
-import { RememberResult } from "./remember-contract.js";
+import { RememberOutput, RememberResult } from "./remember-contract.js";
 import { StoreState } from "./stores-contract.js";
 import { PageRow, Ref, Row } from "./tool-rows.js";
 
@@ -31,6 +31,7 @@ const Issue = Type.Object({ path: text(500), code: text(80), message: text(1000)
 const recordFields = RecordOutput.properties;
 export const LeanEvidence = Type.Object(
   {
+    ...Type.Pick(Evidence, ["source", "size", "mediaType"]).properties,
     path: text(500),
     sha256: text(64),
     filename: Type.Optional(text(500)),
@@ -388,6 +389,7 @@ export const LeanRememberOutput = Type.Object(
     items: Type.Array(RememberResult, { maxItems: 20 }),
     receipt: Type.Union([LeanReceipt, Type.Null()]),
     requestId: Type.Optional(Receipt.properties.requestId),
+    message: Type.Optional(RememberOutput.properties.message),
   },
   { additionalProperties: false },
 );

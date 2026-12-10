@@ -255,6 +255,7 @@ it("readmits pending native child and scheduled work under current invitation bo
       await wait("bounded-success");
       expect(await fs.readFile(inside, "utf8")).toBe("BOUNDED_SUCCESS");
       step = 0;
+      let scheduleTarget = `session:${parent.key}`;
       providerReplies.reply = (_body, response) => {
         if (step++ === 0) {
           writeToolCall(response, "automations", {
@@ -268,7 +269,7 @@ it("readmits pending native child and scheduled work under current invitation bo
               name: "Native pending invitation",
               deleteAfterRun: false,
               schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
-              sessionTarget: `session:${parent.key}`,
+              sessionTarget: scheduleTarget,
               wakeMode: "now",
               payload: { kind: "agentTurn", message: "NATIVE_OCCURRENCE" },
               delivery: { mode: "none" },
@@ -294,6 +295,70 @@ it("readmits pending native child and scheduled work under current invitation bo
       if (!job) {
         throw new Error("Model did not create its pending job");
       }
+      const schedule = providerReplies.reply;
+      scheduleTarget = "isolated";
+      const childResult = createDeferred<string | undefined>();
+      let spawned = false;
+      step = 0;
+      providerReplies.reply = (body, response) => {
+        if (body.includes("DELEGATED_SCHEDULE") && !body.includes("ASK_DELEGATE")) {
+          if (step === 2) {
+            const { input } = JSON.parse(body) as { input: { output?: string }[] };
+            childResult.resolve(input.at(-1)?.output);
+          }
+          schedule(body, response);
+        } else if (!spawned) {
+          spawned = true;
+          writeToolCall(response, "sessions_spawn", {
+            task: "DELEGATED_SCHEDULE",
+            runtime: "subagent",
+            context: "isolated",
+            expectsCompletionMessage: false,
+          });
+        } else {
+          reply(response);
+        }
+      };
+      await invited.request(
+        "chat.send",
+        { ...target, message: "ASK_DELEGATE", idempotencyKey: "delegate-schedule" },
+        { signal },
+      );
+      const addOutput = await withinTest(childResult.promise, signal);
+      await wait("delegate-schedule");
+      const delegated = (await loadCronJobsStore()).jobs.find(({ id }) => id !== job.id);
+      expect(delegated, addOutput).toMatchObject({
+        ownerProfileId: carol.id,
+        owner: { sessionKey: expect.stringContaining(":subagent:") },
+        operatorSource: { source: { snapshot: { participationCeiling: { profileId: carol.id } } } },
+      });
+      // Another participant at the same agent, session and account cannot pause Carol’s job.
+      await sender.request(
+        "session.members.add",
+        { ...target, identityId: fixture.dave.id, access: "send" },
+        { signal },
+      );
+      const dave = await fixture.connectMember("dave", "other-scheduler");
+      step = 0;
+      providerReplies.reply = (_body, response) => {
+        if (step++ === 0) {
+          writeToolCall(response, "automations", {
+            action: "update",
+            jobId: job.id,
+            job: { enabled: false },
+          });
+        } else {
+          reply(response);
+        }
+      };
+      await dave.request(
+        "chat.send",
+        { ...target, message: "Pause the job", idempotencyKey: "other-scheduler" },
+        { signal },
+      );
+      await wait("other-scheduler");
+      const afterUpdate = (await loadCronJobsStore()).jobs.find((item) => item.id === job.id);
+      expect(afterUpdate?.enabled).toBe(true);
       const childEntered = createDeferred<{ sessionKey: string; runId: string }>();
       const releaseChild = createDeferred();
       const childFinished = createDeferred<unknown>();
@@ -373,16 +438,12 @@ it("readmits pending native child and scheduled work under current invitation bo
         expect(childCalls).toBe(0);
         const afterParent = providerRequests.length;
         const repair = createDeferred<SessionEventOutcome>();
-        const fallback = createDeferred<SessionEventOutcome>();
         const enqueue = sessionEvents.enqueueSessionEventForHost;
         using _ = vi
           .spyOn(sessionEvents, "enqueueSessionEventForHost")
           .mockImplementation((...args) => {
             const receipt = enqueue(...args);
-            // The failure alert's turn is a hidden repair turn too (#207226): match it first.
-            if (args[1].contextKey === `cron:${job.id}:failure-alert`) {
-              fallback.resolve(receipt.settled);
-            } else if (args[1].source === "cron_failure_repair") {
+            if (args[1].source === "cron_failure_repair") {
               repair.resolve(receipt.settled);
             }
             return receipt;
@@ -413,15 +474,38 @@ it("readmits pending native child and scheduled work under current invitation bo
           status: "error",
           error: expect.stringContaining("authority"),
         });
-        // The rejected repair and the failure alert's turn are separate turns. Keep the invitation
-        // revoked until both have been refused, before sharing the provider with manual runs.
-        for (const notice of [repair, fallback]) {
-          expect(await withinTest(notice.promise, signal)).toMatchObject({
-            status: "failed",
-            executionStarted: false,
-            error: `Error: Session "${parent.key}" was not found.`,
-          });
-        }
+        // The rejected repair turn is refused before the invitation returns to the provider.
+        let repairOutcome: SessionEventOutcome | undefined;
+        void repair.promise.then((outcome) => {
+          repairOutcome = outcome;
+        });
+        await vi.waitFor(
+          () =>
+            expect(repairOutcome).toMatchObject({
+              status: "failed",
+              executionStarted: false,
+              error: `Error: Session "${parent.key}" was not found.`,
+            }),
+          { timeout: 10_000 },
+        );
+        // The failure alert is committed once to the conversation that owns the automation.
+        await vi.waitFor(
+          async () => {
+            const { messages } = await sender.request<{ messages: unknown[] }>(
+              "chat.history",
+              { ...target, limit: 50 },
+              { signal },
+            );
+            const alerts = messages.filter((message) =>
+              JSON.stringify(message).includes(`"cron-failure-alert:${job.id}:`),
+            );
+            expect(alerts).toHaveLength(1);
+            expect(JSON.stringify(alerts[0])).toContain(
+              'Automation \\"Native pending invitation\\" failed',
+            );
+          },
+          { timeout: 10_000 },
+        );
         expect(providerRequests.length).toBe(afterParent);
         await expect(fs.access(outside)).rejects.toThrow();
         await sender.request(

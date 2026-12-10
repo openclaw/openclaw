@@ -23,7 +23,7 @@ it("detects generic model-not-found messages", () => {
     "HTTP 400 not_found_error: model: claude-3-5-haiku-20241022 (request_id: req_123)",
     '{"error":{"code":"400","message":"Param Incorrect","param":"Not supported model some-model-id"}}',
     "Not supported model some-model-id",
-    // #104490: account restrictions, including the raw JSON envelope.
+    // Account restrictions, including the raw JSON envelope.
     "The 'gpt-5.5-pro' model is not supported when using Codex with a ChatGPT account.",
     '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The \'gpt-5.5-pro\' model is not supported when using Codex with a ChatGPT account."}}',
     "404 The free model has been deprecated. Transition to qwen/qwen3.6-plus for continued paid access.",

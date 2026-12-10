@@ -723,7 +723,8 @@ describe("mention completion history", () => {
       users: [{ profileId: "bea", displayName: "Bea", online: true }],
       truncated: false,
     });
-    await expect.poll(() => view.query("[data-composer-editor]")).not.toBeNull();
+    await vi.dynamicImportSettled();
+    expect(view.query("[data-composer-editor]")).not.toBeNull();
     const input = expectDefined(
       view.query<HTMLTextAreaElement>("textarea"),
       "expected a composer textarea",

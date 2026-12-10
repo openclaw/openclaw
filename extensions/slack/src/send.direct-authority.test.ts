@@ -65,7 +65,7 @@ afterEach(() => {
 
 it("keeps the accepted native post private and bound to Slack's physical destination", () =>
   withSlackApi(
-    () => ({ ok: true, channel: "C456", ts: "222.2" }),
+    () => ({ ok: true, channel: "C456", ts: "222.2", message: { text: "Slack's replacement" } }),
     async (cfg, paths) => {
       const result = await interactiveAction(
         cfg,
@@ -90,7 +90,7 @@ it("keeps the accepted native post private and bound to Slack's physical destina
         channelId: "C456",
         teamId: "T123",
         messageIds: ["222.2"],
-        text: "*finished*",
+        text: "Slack's replacement",
       });
     },
   ));

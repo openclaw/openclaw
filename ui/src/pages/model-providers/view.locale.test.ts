@@ -41,7 +41,7 @@ it("translates standard advertised and saved thinking levels while preserving pr
   expect(label("low")).toBe("Faible");
   expect(label("medium")).toBe("Moyen");
   expect(label("high")).toBe("Élevé");
-  expect(label("max")).toBe("Maximum");
+  expect(label("max")).toBe("Max");
   expect(label("custom-effort")).toBe("Provider effort");
   input("low").click();
   expect(onThinkingChange).toHaveBeenCalledExactlyOnceWith("low");

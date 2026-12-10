@@ -389,7 +389,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       throw error;
     }
 
-    // Purge session store entries for this agent so orphaned sessions cannot be targeted (#65524).
+    // Purge session store entries for this agent so orphaned sessions cannot be targeted.
     const purgeFailed = await purgeAgentSessionStoreEntries(cfg, agentId, {
       runDatabaseCleanup: deletion.runDatabaseCleanup,
     });
@@ -407,7 +407,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     const workspaceRetained = sharedWithSurvivor(workspaceDir);
 
     const quietRuntime = opts.json ? { ...runtime, log: () => {} } : runtime;
-    // Only trash the workspace if no other agent can depend on that path (#70890).
+    // Only trash the workspace if no other agent can depend on that path.
     let workspaceCleanupError: Error | undefined;
     const removed: AgentDeleteRemovedPath[] = [];
     const failed: AgentDeleteFailedPath[] = [];

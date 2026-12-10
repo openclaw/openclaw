@@ -360,6 +360,17 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .roles-picker__row {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    row-gap: 2px;
+    overflow-wrap: anywhere;
+  }
+
+  .roles-picker__row > .roles-hint {
+    grid-column: 3;
+  }
+
   .roles-list__people > span:last-child {
     display: none;
   }

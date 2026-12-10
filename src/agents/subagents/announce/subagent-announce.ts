@@ -3,6 +3,7 @@ import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-cont
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { defaultRuntime } from "../../../runtime.js";
+import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
   type SessionControllerInput,
@@ -155,6 +156,7 @@ async function runSubagentAnnounceFlowBound(
   const reportDeliveryResult = obligation.report;
   const expectsCompletionMessage = params.expectsCompletionMessage === true;
   let shouldDeleteChildSession = params.cleanup === "delete";
+  const reviewedFinal = subagentRuns.get(params.childRunId)?.completion?.reviewedFinal;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
     params.isChildSessionEffectsAllowed?.() !== false;
@@ -199,11 +201,12 @@ async function runSubagentAnnounceFlowBound(
       childSessionEffectsAllowed() &&
       isSessionRunActive(childSessionId)
     ) {
-      const settled = await waitForSessionRunEnd(childSessionId, settleTimeoutMs);
+      const settled =
+        !reviewedFinal && (await waitForSessionRunEnd(childSessionId, settleTimeoutMs));
       if (!settled && isSessionRunActive(childSessionId)) {
         shouldDeleteChildSession = false;
         // Keep the child session until the active child can be removed.
-        if (outcome.status !== "timeout" || params.cleanup === "delete") {
+        if (!reviewedFinal && (outcome.status !== "timeout" || params.cleanup === "delete")) {
           return "undelivered";
         }
       }
@@ -248,19 +251,20 @@ async function runSubagentAnnounceFlowBound(
           throw new Error("Subagent child-session effects are no longer current.");
         }
       };
-      const pendingChildDescendantRuns =
-        !childSessionCurrent || !childSessionEffectsAllowed()
-          ? 0
-          : await countPendingDescendantRuns(params.childSessionKey, assertChildSessionCurrent);
-      if (pendingChildDescendantRuns > 0) {
+      if (
+        childSessionCurrent &&
+        childSessionEffectsAllowed() &&
+        (!reviewedFinal || shouldDeleteChildSession) &&
+        (await countPendingDescendantRuns(params.childSessionKey, assertChildSessionCurrent)) > 0
+      ) {
         // Settled descendant delivery may retain cleanup but cannot hold this completion.
         shouldDeleteChildSession = false;
-        const unsettledDescendantRuns = await countPendingDescendantRuns(
-          params.childSessionKey,
-          assertChildSessionCurrent,
-          { excludeSettledDelivery: true },
-        );
-        if (unsettledDescendantRuns > 0) {
+        if (
+          !reviewedFinal &&
+          (await countPendingDescendantRuns(params.childSessionKey, assertChildSessionCurrent, {
+            excludeSettledDelivery: true,
+          })) > 0
+        ) {
           return "undelivered";
         }
       }
@@ -268,7 +272,8 @@ async function runSubagentAnnounceFlowBound(
       if (
         childSessionCurrent &&
         childSessionEffectsAllowed() &&
-        params.wakeOnDescendantSettle === true
+        params.wakeOnDescendantSettle === true &&
+        !reviewedFinal
       ) {
         const directChildren = listSubagentRunsForRequester(params.childSessionKey, {
           requesterRunId: params.childRunId,
@@ -360,6 +365,9 @@ async function runSubagentAnnounceFlowBound(
     // Descendant findings are wake input; only this child's own answer travels onward.
     const childResultText = reply;
     const findings = childResultText || "(no output)";
+    if (ownResult?.turnTainted && childResultText === ownResult.text && params.controllerInput) {
+      markNetworkChildResult(params.controllerInput);
+    }
 
     let requesterIsSubagent = requesterIsInternalSession();
     if (requesterIsSubagent) {
@@ -510,7 +518,10 @@ async function runSubagentAnnounceFlowBound(
           completionDirectOrigin,
           directOrigin,
           sourceSessionKey: params.childSessionKey,
+          sourceAgentId: params.childAgentId,
           sourceRunId: params.childRunId,
+          oneShotSourceRevision:
+            params.spawnMode === "run" ? params.childSessionIdentity?.lifecycleRevision : undefined,
           sourceTool: "subagent_announce",
           isSourceSessionEffectsAllowed: () =>
             isRequesterCurrent?.() !== false && completionDeliveryAllowed(),
@@ -567,6 +578,46 @@ async function runSubagentAnnounceFlowBound(
     }
   }
   return obligation.outcome;
+}
+
+/** A stall notice is not a completion: it never reserves, steers or records the result. */
+export async function deliverSubagentStallNotice(params: {
+  requesterSessionKey: string;
+  requesterAgentId?: string;
+  requesterOrigin?: DeliveryContext;
+  sourceSessionKey: string;
+  noticeId: string;
+  text: string;
+  resolveGatewayContext: NonNullable<SubagentAnnounceFlowParams["resolveGatewayContext"]>;
+}): Promise<SubagentAnnounceDeliveryResult> {
+  return await withPluginRuntimeGatewayContextResolver(params.resolveGatewayContext, async () => {
+    const { requesterSessionKey, requesterAgentId } = params;
+    const requesterIsSubagent =
+      (await getSubagentDepthFromSessionStoreInWorker(requesterSessionKey, {
+        cfg: getRuntimeConfig(),
+        agentId: requesterAgentId,
+      })) >= 1 || isCronSessionKey(requesterSessionKey);
+    const requesterSessionOrigin = normalizeDeliveryContext(params.requesterOrigin);
+    return await deliverSubagentAnnouncement({
+      requesterSessionKey,
+      requesterAgentId,
+      targetRequesterSessionKey: requesterSessionKey,
+      triggerMessage: params.text,
+      requesterSessionOrigin,
+      directOrigin: requesterIsSubagent
+        ? requesterSessionOrigin
+        : resolveAnnounceOrigin(
+            (await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId)).entry,
+            requesterSessionOrigin,
+          ),
+      sourceSessionKey: params.sourceSessionKey,
+      sourceTool: "subagent_stall",
+      requesterIsSubagent,
+      expectsCompletionMessage: false,
+      directIdempotencyKey: params.noticeId,
+      resolveGatewayContext: params.resolveGatewayContext,
+    });
+  });
 }
 
 /** Read one authoritative child result; legacy transcript recovery stays confined here. */

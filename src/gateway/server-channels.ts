@@ -492,7 +492,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               return;
             }
             // Cleanup has joined; a task that ignored abort needs no second
-            // caller request to recover (#77651, #94008).
+            // caller request to recover.
             recoveryStopTimedOut.delete(rKey);
             restarts.delete(rKey);
             store.lifetimes.get(id)?.capabilityLease.revoke();
@@ -1539,4 +1539,3 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
   };
   return manager;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

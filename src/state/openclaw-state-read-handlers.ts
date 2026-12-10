@@ -25,7 +25,11 @@ export async function prepareOpenClawStateRead(
       await import("../templates/state-read.kernel.js");
     return (db: EngineConnection) => readTemplateStateCommandInDatabase(db, command);
   }
-  if (command.type === "deliveryQueue.outbound") {
+  if (
+    command.type === "deliveryQueue.outbound" ||
+    command.type === "deliveryQueue.pendingSessionIds" ||
+    command.type === "deliveryQueue.pendingSessionEntries"
+  ) {
     const { assertOpenClawStateWriteAllowed } = await import("./openclaw-state-ownership.js");
     const { readOutboundDeliveriesInDatabase } =
       await import("../infra/outbound/delivery-queue-storage.kernel.js");
@@ -37,6 +41,32 @@ export async function prepareOpenClawStateRead(
         env: input.context.environment,
       });
 
+      if (command.type === "deliveryQueue.pendingSessionIds") {
+        return {
+          type: command.type,
+          ids: readOutboundDeliveriesInDatabase(
+            { db },
+            {
+              mode: "pending",
+              sessionGeneration: command.sessionGeneration,
+              idsOnly: true,
+            },
+          ),
+        };
+      }
+      if (command.type === "deliveryQueue.pendingSessionEntries") {
+        return {
+          type: command.type,
+          entries: readOutboundDeliveriesInDatabase(
+            { db },
+            {
+              mode: "pending",
+              sessionGeneration: command.sessionGeneration,
+              ids: command.ids,
+            },
+          ),
+        };
+      }
       return {
         type: command.type,
         entries: readOutboundDeliveriesInDatabase({ db }, command),
@@ -228,14 +258,6 @@ export async function prepareOpenClawStateRead(
   if (isUpdateRunAdmissionReadCommand(command)) {
     const { prepareUpdateRunAdmissionRead } = await import("../infra/update-run-admission.read.js");
     return prepareUpdateRunAdmissionRead(command);
-  }
-  if (command.type === "updateRuns.status") {
-    const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
-    const { readUpdateRunStatusInDatabase } = await import("../infra/update-run-read.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      status: runSqliteReadSnapshotSync(db, () => readUpdateRunStatusInDatabase(db)),
-    });
   }
   if (command.type === "updateRuns.historyStatus") {
     const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");

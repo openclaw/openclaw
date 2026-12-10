@@ -288,6 +288,8 @@ describe("Control UI boot record", () => {
     { name: "different account", previous: "account-a", next: "account-b", retires: true },
     { name: "removal", previous: "account-a", retires: true },
     { name: "other owner removal", previous: "account-b", pending: true },
+    { name: "other owner refresh", previous: "account-b", next: "account-b", pending: true },
+    { name: "other owner replacement", previous: "account-b", next: "account-c", pending: true },
     { name: "site clear", clearAll: true, pending: true, retires: true },
     {
       name: "pending new profile",
@@ -394,6 +396,7 @@ describe("Control UI boot record", () => {
           window.dispatchEvent(new Event("pagehide"));
         }
       }
+      storageChange(key, accountRecord(scope, "account-b"), accountRecord(scope, "account-b"));
       storageChange(key, { ...legacy, credential: "foreign-fingerprint" }, null);
       expect(gateway.snapshot.phase).toBe("connected");
       expect(rejected).not.toHaveBeenCalled();

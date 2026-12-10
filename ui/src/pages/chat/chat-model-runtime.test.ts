@@ -205,7 +205,10 @@ describe("chat model runtime choices", () => {
       result.sessions[0]!.agentRuntime = { id: "codex", source: "session-key" };
       customModel.runtimeChoices = undefined;
       await draw();
-      expect(triggerLabel(container)).toBe("GPT-5.6 Sol");
+      // Beside the OpenAI mark the trigger drops "GPT"; the picker row keeps the full name.
+      expect(triggerLabel(container)).toBe("5.6 Sol");
+      expect(container.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+      expect(optionName(row(solSelector))).toBe("GPT-5.6 Sol");
       const patchesBeforeReset = patches().length;
       await select(row(solSelector));
       expect(patches()).toHaveLength(patchesBeforeReset);
@@ -382,7 +385,10 @@ it("retains model controls when inference credentials belong to the worker", asy
       modelAuthStatusResult: { ts: 1, providers: [] },
     },
   );
-  expect(container.querySelector("[data-chat-model-select]")?.textContent).toContain("GPT-5.6 Sol");
+  const trigger = container.querySelector("[data-chat-model-select]");
+  expect(triggerLabel(container)).toBe("5.6 Sol");
+  expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+  expect(trigger?.getAttribute("aria-label")).toContain("GPT-5.6 Sol");
   expect(container.querySelector(solSelector)).not.toBeNull();
   expect(container.querySelector(".chat-controls__effort-picker")).not.toBeNull();
 });

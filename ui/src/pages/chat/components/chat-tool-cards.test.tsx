@@ -8,7 +8,7 @@ import { projectAgentToolActivity } from "../../../../../src/infra/agent-activit
 import {
   WIDGET_PROMPT_EVENT,
   type WidgetPromptEventDetail,
-} from "../../../components/mcp-app-security.ts";
+} from "../../../components/mcp-app-pane-events.ts";
 import { t } from "../../../i18n/index.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";

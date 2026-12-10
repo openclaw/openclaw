@@ -114,28 +114,36 @@ function hasUnknownOutcomeErrorCode(err: unknown): boolean {
 }
 
 export function prepareToolAttempt(
-  scope: ToolEventScope & { reportToolAttempt?: (event: WorkerToolAttempt) => void },
+  scope: ToolEventScope & {
+    reportToolAttempt?: (event: WorkerToolAttempt) => void;
+    admitToolCall?: unknown;
+  },
   name: string,
   toolCallId: string | undefined,
 ) {
-  const { runId, sessionId, sessionKey, reportToolAttempt } = scope;
-  if (!runId || !sessionId || !toolCallId || (!reportToolAttempt && !wantsToolAttemptEvents())) {
+  const { runId, sessionId, sessionKey, reportToolAttempt, admitToolCall } = scope;
+  const emitsObservations = Boolean(reportToolAttempt || wantsToolAttemptEvents());
+  if (!runId || !sessionId || !toolCallId || (!emitsObservations && !admitToolCall)) {
     return undefined;
   }
   const identity = { name, toolCallId, attemptId: randomUUID() };
-  const report =
-    reportToolAttempt ??
-    ((data: WorkerToolAttempt) => {
-      emitAgentEvent({ runId, sessionId, sessionKey, stream: "exec_audit", data });
-    });
+  const report = emitsObservations
+    ? (reportToolAttempt ??
+      ((data: WorkerToolAttempt) => {
+        emitAgentEvent({ runId, sessionId, sessionKey, stream: "exec_audit", data });
+      }))
+    : undefined;
   let started = false;
   const emitCompleted = (outcome: ToolAttemptOutcome) => {
     started = false;
-    report({ ...identity, phase: "attempt_completed", outcome });
+    report?.({ ...identity, phase: "attempt_completed", outcome });
   };
   return {
     attemptId: identity.attemptId,
     start() {
+      if (!report) {
+        return;
+      }
       started = true;
       report({ ...identity, phase: "attempt_started" });
     },
