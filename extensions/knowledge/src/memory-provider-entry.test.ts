@@ -441,11 +441,17 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await expect(read(first.nextOffset! + 1)).rejects.toThrow(/in order/);
   expect(checkpoints.size).toBe(0);
   expect(activeRead?.()).toBe(first.nextAction);
-  await writeFile(path.join(workspace, file.path), text);
-  await expect(read(first.nextOffset!)).rejects.toThrow(/has changed/);
-  expect(activeRead?.()).toBeUndefined();
-  await writeFile(path.join(workspace, file.path), contents);
-  const restarted = await read();
+  let restarted = first;
+  for (const verify of [
+    () => read(first.nextOffset!),
+    () => f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
+  ]) {
+    await writeFile(path.join(workspace, file.path), text);
+    await expect(verify()).rejects.toThrow(/has changed/);
+    expect(activeRead?.()).toBeUndefined();
+    await writeFile(path.join(workspace, file.path), contents);
+    restarted = await read();
+  }
   expect(restarted.text! + (await read(restarted.nextOffset!)).text).toBe(
     contents.toString("utf8"),
   );
@@ -477,6 +483,19 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       f.tool,
     ),
   ).resolves.toMatchObject({ completed: [file.path] });
+  f.tool.tool.toolBindings.knowledge_scribe = { kind: "memory", sources: ["dreams"] };
+  const diary = { path: "DREAMS.md", sha256: createHash("sha256").update(text).digest("hex") };
+  const checkDiary = () =>
+    f.service.memory_import_progress({ operation: "complete", file: diary }, f.tool);
+  const relay = (chunk: string, offset: number) =>
+    f.service.memory_import_progress(
+      { operation: "read", file: diary, offset, text: chunk },
+      f.tool,
+    );
+  const page = await relay(text.slice(0, 10), 0);
+  await expect(checkDiary()).rejects.toThrow(/not read all/);
+  await relay(text.slice(10), page.nextOffset!);
+  await expect(checkDiary()).resolves.toMatchObject({ completed: [diary.path] });
 });
 
 it("continues a selected directory after the last returned filename", async () => {

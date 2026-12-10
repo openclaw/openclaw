@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { RememberInput } from "./remember-contract.js";
+import { REMEMBER_EXCERPT_MAX_BYTES, RememberInput } from "./remember-contract.js";
 
 const MemoryImportPath = Type.String({
   pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$",
@@ -27,7 +27,18 @@ export const MemoryImportProgressInput = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
-    { operation: Type.Literal("read"), file: checkedFile, offset: Type.Optional(offset) },
+    {
+      operation: Type.Literal("read"),
+      file: checkedFile,
+      offset: Type.Optional(offset),
+      text: Type.Optional(
+        Type.String({
+          maxLength: REMEMBER_EXCERPT_MAX_BYTES,
+          description:
+            "Exact consecutive text from the workspace file tool when the import cannot read the workspace directly.",
+        }),
+      ),
+    },
     { additionalProperties: false },
   ),
   Type.Object(

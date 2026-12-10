@@ -420,17 +420,16 @@ export function createKnowledgeService(
                 "Use the existing file-only or Dreaming diary workflow for this source.",
               );
             }
-            const wholeFileQuoted =
-              finishing &&
-              (await verifyMemoryImportSource(
-                tool,
-                finishing.file,
-                learning?.excerpt,
-                context.signal,
-              ));
             return await runtime.enqueue(access.assertCurrent, async () => {
               const key = (path: string) =>
                 JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
+              const invalidateChanged = (path: string, observedHash: string | undefined) => {
+                const reads = memoryReads.get(run);
+                const sourceKey = key(path);
+                if (reads?.get(sourceKey)?.sha256 !== observedHash) {
+                  reads?.delete(sourceKey);
+                }
+              };
               if (input.operation === "read") {
                 let reads = memoryReads.get(run);
                 if (!reads) {
@@ -450,6 +449,7 @@ export function createKnowledgeService(
                   reads,
                   sourceKey,
                   context.signal,
+                  input.text,
                 );
               }
               const progress = api.runtime.state.openKeyedStoreV2<string>(
@@ -459,7 +459,20 @@ export function createKnowledgeService(
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
-                if (sha256 && (await progress.lookup(sourceKey)) === `read:${sha256}`) {
+                const priorRead = memoryReads.get(run)?.get(sourceKey);
+                const read =
+                  priorRead && (!sha256 || priorRead.sha256 === sha256) ? priorRead : undefined;
+                const unchanged =
+                  sha256 !== undefined && (await progress.lookup(sourceKey)) === `read:${sha256}`;
+                const sourceVerified = await verifyMemoryImportSource(
+                  tool,
+                  finishing.file,
+                  unchanged ? undefined : learning?.excerpt,
+                  context.signal,
+                  read,
+                  (observedHash) => invalidateChanged(path, observedHash),
+                );
+                if (unchanged) {
                   return { completed: [path], unchanged: true as const };
                 }
                 if (
@@ -472,13 +485,13 @@ export function createKnowledgeService(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
                 }
-                const priorRead = memoryReads.get(run)?.get(sourceKey);
-                const read = priorRead && priorRead.sha256 === sha256 ? priorRead : undefined;
                 const nextRead =
                   sha256 && read?.nextOffset !== null
-                    ? nextMemoryImportRead(finishing.file, read?.nextOffset ?? 0)
+                    ? read?.native
+                      ? read.nextAction
+                      : nextMemoryImportRead(finishing.file, read?.nextOffset ?? 0)
                     : undefined;
-                if (finishing.operation === "complete" && nextRead && !wholeFileQuoted) {
+                if (finishing.operation === "complete" && nextRead && !sourceVerified) {
                   throw new Error(`The scribe has not read all of ${path}. ${nextRead}`);
                 }
                 let counts;
@@ -522,6 +535,9 @@ export function createKnowledgeService(
               if (requestedFiles) {
                 for (const file of requestedFiles) {
                   const resolved = await resolveMemoryImportFile(file, tool, context.signal);
+                  if (!resolved || resolved.sha256 !== undefined) {
+                    invalidateChanged(file.path, resolved?.sha256);
+                  }
                   if (resolved) {
                     files.push(resolved);
                   }

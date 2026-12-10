@@ -130,7 +130,7 @@ export async function resolveMemoryImportFile(
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
   excerpt?: string,
-) {
+): Promise<{ path: string; sha256?: string; excerptFound?: boolean } | undefined> {
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
   if (tool.sandbox) {
     const result = await tool.sandbox.run({
@@ -143,7 +143,7 @@ sha256sum < "$1"
   FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
   { window = tail $0 "\\n"; if (index(window, quote)) { found = 1; exit }
     tail = substr(window, length(window) - length(quote) + 2) }
-  END { exit !found }' - "$1"`,
+  END { exit found ? 0 : 4 }' - "$1"`,
         "memory-import",
         file.path,
         excerpt === undefined ? "hash" : "quote",
@@ -154,12 +154,16 @@ sha256sum < "$1"
     if (result.code === 3) {
       return undefined;
     }
-    if (result.code !== 0) {
+    if (result.code !== 0 && result.code !== 4) {
       throw new Error(
         `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
       );
     }
-    return { path: file.path, sha256: result.stdout.trim().split(/\s+/, 1)[0] };
+    return {
+      path: file.path,
+      sha256: result.stdout.trim().split(/\s+/, 1)[0],
+      ...(excerpt !== undefined ? { excerptFound: result.code === 0 } : {}),
+    };
   }
   if (!workspace || tool.sandboxed) {
     return file;
@@ -180,12 +184,11 @@ sha256sum < "$1"
       tail = window.subarray(Math.max(0, window.length - needle.length + 1));
     }
   }
-  if (!matched) {
-    throw new Error(
-      `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
-    );
-  }
-  return { path: file.path, sha256: hash.digest("hex") };
+  return {
+    path: file.path,
+    sha256: hash.digest("hex"),
+    ...(needle ? { excerptFound: matched } : {}),
+  };
 }
 
 export async function verifyMemoryImportSource(
@@ -193,6 +196,8 @@ export async function verifyMemoryImportSource(
   file: { path: string; sha256?: string },
   excerpt: string | undefined,
   signal?: AbortSignal,
+  read?: MemoryImportRead,
+  observeHash?: (hash: string | undefined) => void,
 ) {
   if (
     excerpt !== undefined &&
@@ -204,27 +209,43 @@ export async function verifyMemoryImportSource(
     (!tool.workspaceDir && !tool.fsPolicy?.root && !tool.sandbox) ||
     (tool.sandboxed && !tool.sandbox)
   ) {
-    if (file.sha256 === undefined) {
+    const quoteHash = createHash("sha256")
+      .update(excerpt ?? "")
+      .digest("hex");
+    const native = read?.native;
+    if (!file.sha256 && native && excerpt && native.page.includes(excerpt)) {
+      native.excerpts.add(quoteHash);
+    }
+    if (!file.sha256) {
       return false;
     }
     if (
-      createHash("sha256")
-        .update(excerpt ?? "")
-        .digest("hex") !== file.sha256
+      quoteHash === file.sha256 ||
+      (read?.nextOffset === null &&
+        native &&
+        (!excerpt || native.page.includes(excerpt) || native.excerpts.has(quoteHash)))
     ) {
-      throw new Error(
-        "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
-      );
+      return true;
     }
-    return true;
+    if (excerpt === undefined) {
+      return false;
+    }
+    throw new Error(
+      "This workspace cannot verify the source bytes. Save a passage without a hash, or verify its workspace text with read before completing the file.",
+    );
   }
   const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
+  observeHash?.(found?.sha256);
   if (!found) {
     throw new Error(`The selected file no longer exists: ${file.path}`);
   }
-  const hash = found.sha256;
-  if (file.sha256 !== undefined && file.sha256 !== hash) {
+  if (file.sha256 !== undefined && file.sha256 !== found.sha256) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
+  }
+  if (found.excerptFound === false) {
+    throw new Error(
+      `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
+    );
   }
   return false;
 }
@@ -235,10 +256,11 @@ export function nextMemoryImportRead(file: { path: string; sha256?: string }, of
   return `Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "read", file, offset })}.`;
 }
 
-export type MemoryImportRead = { sha256: string; nextAction: string } & (
-  | { nextOffset: number; digest: ReturnType<typeof createHash> }
-  | { nextOffset: null }
-);
+export type MemoryImportRead = {
+  sha256: string;
+  nextAction: string;
+  native?: { page: string; excerpts: Set<string> };
+} & ({ nextOffset: number; digest: ReturnType<typeof createHash> } | { nextOffset: null });
 
 export async function readMemoryImportPage(
   tool: OpenClawPluginToolContext,
@@ -247,6 +269,7 @@ export async function readMemoryImportPage(
   reads: Map<string, MemoryImportRead>,
   key: string,
   signal?: AbortSignal,
+  workspaceText?: string,
 ) {
   const previous = reads.get(key);
   const digest =
@@ -260,6 +283,18 @@ export async function readMemoryImportPage(
       `Read ${file.path} in order. Use the nextOffset returned by the preceding page, or start at offset 0.`,
     );
   }
+  const wholeFile = JSON.stringify(file);
+  const selected = hasMemorySourceSelection(tool.toolBindings?.knowledge_scribe);
+  const save =
+    file.path === "DREAMS.md"
+      ? "Save grounded inferences with knowledge_create_claim."
+      : selected
+        ? 'Save each durable passage with operation "save", file, and result {excerpt, items}.'
+        : "Save durable facts with knowledge_remember.";
+  const finish =
+    file.path === "DREAMS.md" || !selected
+      ? `End of file. ${save} Then call knowledge_memory_import_progress with operation "complete" and file ${wholeFile}.`
+      : `End of file. Call knowledge_memory_import_progress with {"operation":"complete","file":${wholeFile},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Include facts already saved. If the whole file has no durable facts, give result.noDurableFacts explaining why.`;
   let bytes: Buffer;
   if (tool.sandbox) {
     const result = await tool.sandbox.run({
@@ -282,12 +317,37 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
   } else {
     const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
     if (!workspace || tool.sandboxed) {
-      const canQuote =
-        hasMemorySourceSelection(tool.toolBindings?.knowledge_scribe) && file.path !== "DREAMS.md";
-      const nextAction = canQuote
-        ? `Read ${file.path} with the workspace file tool. To complete the file, pass its entire contents as result.excerpt with its items and observed hash. If the whole file does not fit, save individual passages without a hash and report the file as unfinished.`
-        : `Read ${file.path} with the workspace file tool and save its findings. Report the file as unfinished if this workspace cannot confirm its full contents.`;
-      return { completed: [], nextAction };
+      const nextNativeRead = (at: number) =>
+        `Read ${file.path} with the workspace file tool. Pass the next exact text in knowledge_memory_import_progress with operation "read", file ${wholeFile}, offset ${at}, and text. Preserve its line endings. If the source ends without a matching hash, recheck the file and restart at offset 0.`;
+      if (workspaceText === undefined) {
+        return { completed: [], nextAction: nextNativeRead(offset) };
+      }
+      const length = Buffer.byteLength(workspaceText);
+      if (
+        length > REMEMBER_EXCERPT_MAX_BYTES ||
+        (!length && file.sha256 !== createHash("sha256").digest("hex"))
+      ) {
+        throw new Error(
+          "Pass a nonempty page of workspace text within the Knowledge excerpt limit.",
+        );
+      }
+      digest.update(workspaceText);
+      const eof = digest.copy().digest("hex") === file.sha256;
+      const nextOffset = offset + length;
+      const nextAction = eof
+        ? finish
+        : `${selected && file.path !== "DREAMS.md" ? "Save durable passages from this page without a hash." : save} ${nextNativeRead(nextOffset)}`;
+      const native = {
+        page: workspaceText,
+        excerpts: (offset ? previous?.native?.excerpts : undefined) ?? new Set<string>(),
+      };
+      reads.set(
+        key,
+        eof
+          ? { sha256: file.sha256, nextOffset: null, native, nextAction }
+          : { sha256: file.sha256, nextOffset, native, nextAction, digest },
+      );
+      return { completed: [], ...(eof ? {} : { nextOffset }), nextAction };
     }
     const opened = await openMemoryFile(workspace, file.path);
     if (!opened) {
@@ -307,14 +367,6 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
     maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
     maxContextChars: Infinity,
   };
-  const wholeFile = JSON.stringify(file);
-  const selected = hasMemorySourceSelection(tool.toolBindings?.knowledge_scribe);
-  const save =
-    file.path === "DREAMS.md"
-      ? "Save grounded inferences with knowledge_create_claim."
-      : selected
-        ? 'Save each durable passage with operation "save", file, and result {excerpt, items}.'
-        : "Save durable facts with knowledge_remember.";
   let length = Math.min(PAGE_BYTES, bytes.length);
   for (;;) {
     const more = length < bytes.length;
@@ -328,11 +380,7 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
       } while ((bytes[delivered]! & 0xc0) === 0x80);
     }
     const nextOffset = offset + delivered;
-    const nextAction = more
-      ? `${save} ${nextMemoryImportRead(file, nextOffset)}`
-      : file.path === "DREAMS.md" || !selected
-        ? `End of file. ${save} Then call knowledge_memory_import_progress with operation "complete" and file ${wholeFile}.`
-        : `End of file. Call knowledge_memory_import_progress with {"operation":"complete","file":${wholeFile},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Include facts already saved. If the whole file has no durable facts, give result.noDurableFacts explaining why.`;
+    const nextAction = more ? `${save} ${nextMemoryImportRead(file, nextOffset)}` : finish;
     const result = { completed: [], text, ...(more ? { nextOffset } : {}), nextAction };
     if ((more && delivered === 0) || !toolResultFitsBudget(JSON.stringify(result), budget)) {
       if (length <= 4) {
