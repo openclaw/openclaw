@@ -236,26 +236,38 @@ it("keeps each saved choice when two settings share a line and the instructions 
   expect(check.state === "differs" && check.current).toBe(runPrompt(ongoingSetup(next!, options)));
 });
 
+const savedJob = (saved: NonNullable<ReturnType<typeof parse>>, toolsAllow: string[]) => ({
+  id: "job-a",
+  name: "Knowledge scribe · Daily notes",
+  declarationKey: scribeDeclarationKey(saved.id),
+  enabled: true,
+  sessionKey: "s-a",
+  sessionTarget: "current",
+  schedule: { kind: "cron", expr: "0 * * * *" },
+  payload: {
+    kind: "agentTurn",
+    message: runPrompt(ongoingSetup(saved, defaultOptions(saved))),
+    toolsAllow,
+  },
+  state: {},
+});
+
+it("keeps a saved grant current when the recipe lists the same tools in another order", async () => {
+  const saved = parse("Notes A", scribe())!;
+  const world = fixture({
+    jobs: [savedJob(saved, [...saved.supplied!.tools].reverse())],
+    supplied: recipes("Notes A", scribe()),
+  });
+  world.ui.s.scribe = "notes-a:daily";
+  expect((await world.render()).textContent).not.toContain("Replace with new");
+});
+
 it.each([
   ["only its tools", WORK],
   ["its tools and instructions", "Read every note."],
 ])("asks before a recipe that changes %s replaces the saved grant", async (_change, work) => {
   const saved = parse("Notes A", scribe())!;
-  const job = {
-    id: "job-a",
-    name: "Knowledge scribe · Daily notes",
-    declarationKey: scribeDeclarationKey(saved.id),
-    enabled: true,
-    sessionKey: "s-a",
-    sessionTarget: "current",
-    schedule: { kind: "cron", expr: "0 * * * *" },
-    payload: {
-      kind: "agentTurn",
-      message: runPrompt(ongoingSetup(saved, defaultOptions(saved))),
-      toolsAllow: [...saved.supplied!.tools],
-    },
-    state: {},
-  };
+  const job = savedJob(saved, [...saved.supplied!.tools]);
   const sessions = { "Scribe · Daily notes": { key: "s-a", displayName: "Scribe · Daily notes" } };
   const next = scribe(work, { tools: ["exec", "web_fetch"] });
   const world = fixture({ jobs: [job], sessions, supplied: recipes("Notes A", next) });

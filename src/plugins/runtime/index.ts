@@ -5,7 +5,7 @@ import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/
 import { recordToolSkillUse } from "../../agents/tool-skill-use-scope.js";
 import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
-import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { getRuntimeConfigSnapshot, readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { onApprovalDecision } from "../../infra/approval-decision-events.js";
@@ -326,7 +326,10 @@ export const createPluginRuntime: PluginRuntimeFactory = (
     },
     gateway: _options.gateway ?? createRuntimeGateway(),
     plugins: {
-      listRecipes: (kind) => listPluginRecipes({ config: readRuntimeConfig(), kind }),
+      listRecipes: (kind) => {
+        const config = getRuntimeConfigSnapshot();
+        return config ? listPluginRecipes({ config, kind }) : Object.freeze([]);
+      },
     },
     config: base.config,
     agent,

@@ -405,7 +405,6 @@ for (const recipe of api.runtime.plugins.listRecipes("knowledge.scribe")) {
 - It reads published plugin metadata with the activation rules plugin skills
   use, so a disabled, denied, or unselected memory plugin offers nothing. The
   offering plugin's code never runs.
-- It uses the Gateway's runtime config unless you pass `config`.
 - A recipe is data from another plugin: validate `spec` yourself, and act on it
   only through your own permissions.
 
