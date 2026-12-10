@@ -145,6 +145,14 @@ Google sends the browser back to `127.0.0.1` on the computer that runs the brows
 Do not copy a plan sign-in to another computer. Google binds each sign-in to a key on the computer that signed in, so a copied sign-in stops working. Sign in on the Gateway host.
 </Warning>
 
+## Check your allowance
+
+Open **Models → Providers → Google** to see your **Monthly allowance**, the percentage left, and its reset date in local time.
+You can also run `openclaw models status` or send `/status` in chat.
+
+All plan models share this allowance. A missing readout means Google did not return usage data, not that your allowance is zero.
+Chat keeps working when the usage check fails.
+
 ## Limits and errors
 
 ### Monthly plan allowance
