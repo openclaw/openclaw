@@ -78,7 +78,13 @@ async function reservePort() {
   await once(reservation, "listening");
   const value = reservation.address().port;
   await new Promise((resolve, reject) => {
-    reservation.close((error) => (error ? reject(error) : resolve()));
+    reservation.close((error) => {
+      if (error) {
+        reject(new Error("Failed to release the test port", { cause: error }));
+      } else {
+        resolve();
+      }
+    });
   });
   return value;
 }
@@ -126,7 +132,7 @@ async function startGateway(entrypoint, label) {
     child.stderr.on("data", onData);
     child.once("error", (error) => {
       clearTimeout(timer);
-      reject(error);
+      reject(new Error(label + " Gateway failed to start", { cause: error }));
     });
     child.once("exit", (code, signal) => {
       clearTimeout(timer);
@@ -136,10 +142,14 @@ async function startGateway(entrypoint, label) {
 }
 
 async function stopGateway() {
-  if (!gateway) return;
+  if (!gateway) {
+    return;
+  }
   const child = gateway;
   gateway = undefined;
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
   const closed = once(child, "exit");
   const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
   child.kill("SIGTERM");
@@ -217,7 +227,9 @@ try {
   run(cli, ["config", "set", "agents.defaults.sandbox.mode", "all"]);
   run(cli, ["config", "set", "agents.defaults.sandbox.backend", "podman"]);
   run(cli, ["config", "set", "agents.defaults.sandbox.docker.network", network]);
-  if (runtimeNetwork) run(cli, ["config", "set", "agents.defaults.sandbox.scope", "session"]);
+  if (runtimeNetwork) {
+    run(cli, ["config", "set", "agents.defaults.sandbox.scope", "session"]);
+  }
   run(cli, ["config", "validate"]);
   const savedSandbox = get("agents.defaults.sandbox");
   assert.equal(savedSandbox.mode, "all");
@@ -280,7 +292,9 @@ try {
     beforeConsent.findings.some((finding) => finding.checkId === "sandbox.dangerous_network_mode"),
   );
   if (runtimeNetwork) {
-    if (!gateway) await startGateway(cli, "candidate");
+    if (!gateway) {
+      await startGateway(cli, "candidate");
+    }
     assert.equal(options(sessionKey).available, true);
     assert.deepEqual(inspect(previousRuntime.containerName), {
       id: previousRuntime.id,
@@ -362,15 +376,26 @@ try {
   try {
     await stopGateway();
     if (runtimeNetwork) {
-      for (const entry of list()) runtimeKeys.add(entry.sessionKey);
+      for (const entry of list()) {
+        runtimeKeys.add(entry.sessionKey);
+      }
     }
-    for (const key of runtimeKeys) run(cli, ["sandbox", "recreate", "--session", key, "--force"]);
+    for (const key of runtimeKeys) {
+      run(cli, ["sandbox", "recreate", "--session", key, "--force"]);
+    }
     cleanupComplete = true;
   } finally {
-    if (listener)
-      await new Promise((resolve, reject) =>
-        listener.close((error) => (error ? reject(error) : resolve())),
-      );
+    if (listener) {
+      await new Promise((resolve, reject) => {
+        listener.close((error) => {
+          if (error) {
+            reject(new Error("Failed to close the owned test listener", { cause: error }));
+          } else {
+            resolve();
+          }
+        });
+      });
+    }
     if (cleanupComplete) {
       rmSync(root, { recursive: true, force: true });
     } else {
