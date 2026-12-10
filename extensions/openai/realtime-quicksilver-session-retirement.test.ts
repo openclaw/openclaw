@@ -432,7 +432,6 @@ describe("plugin reload generation binding", () => {
     );
     const first = acquireBroker(params, retiredHostContext(retiredHeaders));
     try {
-      // plugins reload openai re-registers the offer route from the new generation.
       const second = acquireBroker(params, servingContext);
       expect(second).toBe(first);
       const reloadHandler = second.bindHandler(servingContext);
@@ -460,8 +459,6 @@ describe("plugin reload generation binding", () => {
     const first = acquireBroker(params, servingContext);
     try {
       const servingHandler = first.bindHandler(servingContext);
-      // A refused reload's registration ran far enough to bind its own generation
-      // before being discarded; that binding must not affect live offers.
       const discardedHandler = first.bindHandler(retiredHostContext());
       const reservation = await reserveGaSession(first, () => retirementBridge());
       const response = await postOfferThrough(servingHandler, reservation.clientSecret);

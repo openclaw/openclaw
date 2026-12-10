@@ -137,9 +137,6 @@ describe("openai plugin", () => {
 
     const first = register();
     const second = register();
-    // One shared broker, but each full registration binds the offer route to its own
-    // plugin generation's host context so a reload does not strand new offers on the
-    // retired generation's context.
     expect(second.handler).not.toBe(first.handler);
 
     await first.cleanup({ reason: "disable" });

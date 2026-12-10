@@ -696,9 +696,6 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
   return {
     broker,
     handler: handleOffer,
-    // Full plugin registration re-registers the offer route, and each registration
-    // binds its own plugin generation's host context so new offers keep using the
-    // serving generation after a reload (a discarded reload never publishes its route).
     bindHandler: (hostContext: OpenAIRealtimeHost) => (req: IncomingMessage, res: ServerResponse) =>
       handleOffer(req, res, hostContext),
     cleanup,
