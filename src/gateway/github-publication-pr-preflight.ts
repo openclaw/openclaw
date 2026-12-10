@@ -14,6 +14,7 @@ export async function assertExistingPullRequestWriteAccess(params: {
   identity: PreparedGitHubPublicationIdentity;
   assertCurrent: () => void;
   requirePublicRepositories?: boolean;
+  rebase?: true;
 }): Promise<unknown> {
   const { pullRequest: pr, identity, assertCurrent } = params;
   assertCurrent();
@@ -60,6 +61,7 @@ export async function assertExistingPullRequestWriteAccess(params: {
     const permissions = isRecord(value.permissions) ? value.permissions : undefined;
     return {
       archived: value.archived,
+      defaultBranch: value.default_branch,
       ownerType: value.owner.type,
       push: typeof permissions?.push === "boolean" ? permissions.push : undefined,
     };
@@ -70,6 +72,18 @@ export async function assertExistingPullRequestWriteAccess(params: {
   if (baseRepository.archived || headRepository.archived) {
     throw new Error(
       "The base or head repository is archived. It must be writable before continuing.",
+    );
+  }
+  if (
+    params.rebase &&
+    (typeof headRepository.defaultBranch !== "string" ||
+      !headRepository.defaultBranch ||
+      head.branch === headRepository.defaultBranch ||
+      (head.repositoryId === pr.base.repositoryId && head.branch === pr.base.branch) ||
+      /^(?:main$|master$|releases?(?:$|[/-]))/iu.test(head.branch))
+  ) {
+    throw new Error(
+      "Rebase requires a verified topic branch, not a default, base, or release branch.",
     );
   }
   const current = await read(`repos/${pr.base.repository}/pulls/${pr.number}`);
@@ -85,6 +99,7 @@ export async function assertExistingPullRequestWriteAccess(params: {
     !isRecord(current.base.repo) ||
     current.base.repo.id !== pr.base.repositoryId ||
     current.base.ref !== pr.base.branch ||
+    (params.rebase && current.base.sha !== pr.base.commit) ||
     !isRecord(current.head) ||
     !isRecord(current.head.repo) ||
     current.head.repo.id !== head.repositoryId ||
