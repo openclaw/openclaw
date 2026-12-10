@@ -180,6 +180,16 @@ describe("session activity semantics", () => {
     },
   );
 
+  it.each([
+    [{ personId: null, query: "", time: "7d" }, "No sessions in this time range."],
+    [{ personId: null, query: "", time: "all" }, "No sessions yet."],
+    [{ personId: null, query: "deploy", time: "all" }, "No sessions match these filters."],
+    [{ personId: "online", query: "", time: "7d" }, "No sessions match these filters."],
+  ] as const)("names why the feed is empty for %o", (filters, expected) => {
+    show(props({ filters: { ...filters }, presenceViewers: [profile("online")] }));
+    expect(find(".activity-feed__empty")?.textContent).toContain(expected);
+  });
+
   it("shows the list footer when matching sessions exceed the visible rows", () => {
     const input = props({ rows: [row("Visible session", { id: "owner" }, Date.now())] });
     input.result!.totalCount = 885;
