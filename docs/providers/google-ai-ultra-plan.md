@@ -203,9 +203,9 @@ If Google disables Gemini access for OpenClaw's sign-in, signing in again will n
 
 ### Temporary request failures
 
-After sign-in or a plan upgrade, Google can report that a new permission has not taken effect yet. OpenClaw retries that response after 2, 4, 8, 15, and 30 seconds.
+After sign-in or a plan upgrade, Google can report that a new permission has not taken effect yet. OpenClaw retries that response up to five times, after 2, 4, 8, 15, and 30 seconds. If it still fails, wait a few minutes before trying again; you do not need to sign in again.
 
-Before a response starts, OpenClaw retries HTTP 503 and 504 failures twice, after 2 and 4 seconds. For an expired access token, it renews the token and replays the request once. These HTTP retries apply only before streaming starts.
+Before a response starts, OpenClaw retries HTTP 503 and 504 failures up to twice, after 2 and 4 seconds. For an expired access token, it renews the token and replays the request once. These HTTP retries apply only before streaming starts. Existing retry limits and request deadlines can stop retries sooner.
 
 ## Sign out or disconnect
 

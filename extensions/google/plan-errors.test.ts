@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import {
   classifyGooglePlanError,
   formatGooglePlanError,
@@ -11,6 +11,10 @@ const allowance = {
   errorType: "usage_limit_reached",
   status: 429,
 };
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("Google AI Ultra plan errors", () => {
   it.each([
@@ -42,6 +46,63 @@ describe("Google AI Ultra plan errors", () => {
     expect(classifyGooglePlanError(ctx)).toBe("auth_permanent");
     expect(formatGooglePlanError(ctx)).toBe(copy);
   });
+
+  it.each([
+    { status: 503, message: "Unavailable", delays: [2_000, 4_000] },
+    { status: 504, message: "Deadline exceeded", delays: [2_000, 4_000] },
+    {
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      delays: [2_000, 4_000, 8_000, 15_000, 30_000],
+    },
+  ])(
+    "supplies core retry policy only for plan HTTP $status results",
+    async ({ status, message, delays }) => {
+      const fetch = vi.fn(async () => Response.json({ error: { message } }, { status }));
+      vi.stubGlobal("fetch", fetch);
+      const model = {
+        id: "gemini-2.5-flash",
+        name: "Gemini Flash",
+        api: "google-interactions" as const,
+        provider: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        reasoning: false,
+        input: ["text" as const],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 8192,
+      };
+      const provider = buildGoogleProvider();
+      const stream = provider.createStreamFn?.({ provider: "google", modelId: model.id, model });
+      assert(stream);
+      for (const plan of [true, false]) {
+        const result = await (
+          await stream(
+            model,
+            { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+            {
+              apiKey: plan
+                ? JSON.stringify({ token: "synthetic-plan-token" })
+                : "synthetic-api-key",
+            },
+          )
+        ).result();
+        const ctx = { errorMessage: result.errorMessage ?? "", code: result.errorCode, status };
+        expect(result.stopReason).toBe("error");
+        expect(classifyGooglePlanError(ctx)).toEqual(
+          plan ? { reason: "server_error", retryDelaysMs: delays } : undefined,
+        );
+        if (plan && status === 403) {
+          expect(formatGooglePlanError(ctx)).toBe(
+            "Google hasn’t finished enabling your Gemini permission.\nWait a few minutes, then try again. You don’t need to sign in again.",
+          );
+        } else {
+          expect(formatGooglePlanError(ctx)).toBeUndefined();
+        }
+      }
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("pauses the shared allowance with its reset and no upgrade link", () => {
     const ctx = {

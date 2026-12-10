@@ -8,6 +8,7 @@ type PlanError =
   | { kind: "not-on-plan" }
   | { kind: "region" }
   | { kind: "scope-missing" | "client-disabled" }
+  | { kind: "unavailable" | "permission-propagating" }
   | { kind: "failed" };
 
 export function readGooglePlanAuthError(
@@ -64,6 +65,12 @@ function readPlanError({ errorMessage, status, code }: ProviderFailoverErrorCont
   if (code === "google_plan_client_disabled") {
     return { kind: "client-disabled" } satisfies PlanError;
   }
+  if (code === "google_plan_unavailable") {
+    return { kind: "unavailable" } satisfies PlanError;
+  }
+  if (code === "google_plan_permission_propagating") {
+    return { kind: "permission-propagating" } satisfies PlanError;
+  }
   if (/completed with status: failed\b/i.test(errorMessage)) {
     return { kind: "failed" } satisfies PlanError;
   }
@@ -91,6 +98,13 @@ export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {
     case "scope-missing":
     case "client-disabled":
       return "auth_permanent" as const;
+    case "unavailable":
+      return { reason: "server_error", retryDelaysMs: [2_000, 4_000] } as const;
+    case "permission-propagating":
+      return {
+        reason: "server_error",
+        retryDelaysMs: [2_000, 4_000, 8_000, 15_000, 30_000],
+      } as const;
     case "allowance":
       return "rate_limit" as const;
     case "not-entitled":
@@ -112,6 +126,9 @@ export function formatGooglePlanError(ctx: ProviderFailoverErrorContext): string
   }
   if (error?.kind === "client-disabled") {
     return "Google has disabled Gemini access for OpenClaw’s sign-in.\nSigning in again won’t help. Use a Gemini API key instead.";
+  }
+  if (error?.kind === "permission-propagating") {
+    return "Google hasn’t finished enabling your Gemini permission.\nWait a few minutes, then try again. You don’t need to sign in again.";
   }
   if (error?.kind === "allowance") {
     return `You've used your Google AI Ultra plan allowance for Gemini in OpenClaw.${error.resetsIn ? ` It refreshes in ${error.resetsIn}.` : ""}\nUntil then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect`;
