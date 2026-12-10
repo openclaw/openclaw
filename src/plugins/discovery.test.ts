@@ -29,6 +29,23 @@ vi.mock("./bundled-dir.js", async (importOriginal) => {
   };
 });
 
+// Tests cannot write /nix/store; map one fixture root there before the real policy runs.
+let nixStoreAliasRoot: string | undefined;
+vi.mock("./hardlink-policy.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./hardlink-policy.js")>();
+  return {
+    ...actual,
+    isTrustedNixStorePluginRoot: (params: { rootDir: string; env?: NodeJS.ProcessEnv }) =>
+      actual.isTrustedNixStorePluginRoot({
+        ...params,
+        rootDir:
+          nixStoreAliasRoot && params.rootDir === nixStoreAliasRoot
+            ? "/nix/store/openclaw-test-plugin"
+            : params.rootDir,
+      }),
+  };
+});
+
 const tempDirs: string[] = [];
 let testRoot: string;
 
@@ -929,6 +946,37 @@ describe("discoverOpenClawPlugins", () => {
         expect(result.diagnostics).toContainEqual(
           matchDiagnostic("suspicious ownership", { pluginId: "owner-mismatch" }),
         );
+      }
+    },
+  );
+
+  it
+    .runIf(
+      process.platform !== "win32" &&
+        typeof process.getuid === "function" &&
+        process.getuid() !== 0,
+    )
+    .each([
+      { nixMode: "1", storeRoot: true, blocked: false },
+      { nixMode: undefined, storeRoot: true, blocked: true },
+      { nixMode: "1", storeRoot: false, blocked: true },
+    ])(
+    "applies the Nix-store ownership exception (nix=$nixMode, store=$storeRoot)",
+    ({ nixMode, storeRoot, blocked }) => {
+      const pluginDir = path.join(testRoot, "extensions", "store-owned");
+      createPlugin(pluginDir, "@openclaw/store-owned", "store-owned");
+      nixStoreAliasRoot = storeRoot ? fs.realpathSync(pluginDir) : undefined;
+      using _ = vi.spyOn(process, "getuid").mockReturnValue(process.getuid!() + 1);
+      try {
+        const result = discoverOpenClawPlugins({
+          env: discoveryEnv(testRoot, { OPENCLAW_NIX_MODE: nixMode }),
+        });
+        expect(result.candidates).toHaveLength(blocked ? 0 : 1);
+        expect(
+          result.diagnostics.some(({ message }) => message.includes("suspicious ownership")),
+        ).toBe(blocked);
+      } finally {
+        nixStoreAliasRoot = undefined;
       }
     },
   );

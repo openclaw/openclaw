@@ -1,4 +1,4 @@
-/** Enforces plugin root hardlink policy with bundled and immutable Nix-store exceptions. */
+/** Enforces plugin root hardlink and ownership policy with bundled and immutable Nix-store exceptions. */
 import path from "node:path";
 import { resolveIsNixMode } from "../config/paths.js";
 import { pluginCacheRealpathSync } from "./plugin-cache-files.js";
@@ -23,17 +23,23 @@ function isNixStorePluginRoot(rootDir: string): boolean {
   return rootRealPath === NIX_STORE_ROOT || rootRealPath.startsWith(`${NIX_STORE_ROOT}/`);
 }
 
+/**
+ * Returns true for an immutable Nix-store plugin root in OPENCLAW_NIX_MODE. Nix
+ * package outputs are read-only and may be owned by a store user other than
+ * the Gateway user, so hardlink and ownership checks do not apply to them.
+ */
+export function isTrustedNixStorePluginRoot(params: {
+  rootDir: string;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  return resolveIsNixMode(params.env) && isNixStorePluginRoot(params.rootDir);
+}
+
 /** Decides whether plugin file hardlinks should fail boundary validation for one root. */
 export function shouldRejectHardlinkedPluginFiles(params: {
   origin: PluginOrigin;
   rootDir: string;
   env?: NodeJS.ProcessEnv;
 }): boolean {
-  if (params.origin === "bundled") {
-    return false;
-  }
-  if (resolveIsNixMode(params.env) && isNixStorePluginRoot(params.rootDir)) {
-    return false;
-  }
-  return true;
+  return params.origin !== "bundled" && !isTrustedNixStorePluginRoot(params);
 }
