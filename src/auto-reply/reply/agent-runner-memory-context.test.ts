@@ -3,6 +3,7 @@ import {
   getContextWindowCaches,
   providerContextTokenCacheKey,
 } from "../../agents/context-cache.js";
+import { modelConfig } from "../../agents/context-config.test-support.js";
 import { resolveFollowupContextTokens } from "./agent-runner-memory-runtime.js";
 import { createTestFollowupRun, withTestModelContextTokens } from "./agent-runner.test-fixtures.js";
 
@@ -91,3 +92,20 @@ it("ignores a selected window from a different session", () => {
     }),
   ).toBe(872_000);
 });
+
+it.each([
+  ["acp-antigravity", "gemini-4-neon", undefined, 1_048_576],
+  ["acp-antigravity", "gemini-4-neon", 640_000, 640_000],
+  ["acp-opencode", "gemini-4-neon", undefined, 200_000],
+  ["acp-antigravity", "other", undefined, 200_000],
+  ["other", "gemini-4-neon", undefined, 200_000],
+] as const)(
+  "resolves the uncatalogued %s/%s maintenance window (override %s)",
+  (route, id, override, expected) => {
+    const followupRun = createTestFollowupRun({ provider: route, model: id, thinkingCatalog: [] });
+    const cfg = override ? modelConfig(route, id, { contextWindow: override }) : {};
+    expect(resolveFollowupContextTokens({ cfg, followupRun, defaultModel: id }, route)).toBe(
+      expected,
+    );
+  },
+);

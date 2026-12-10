@@ -14,6 +14,7 @@ import {
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveAcpModelMetadata } from "./acp-model-metadata.js";
 import {
   lookupCachedContextTokens as lookupContextTokens,
   lookupCachedContextWindow as lookupContextWindow,
@@ -285,8 +286,10 @@ export function resolveModelContextTokenProjectionFromCache(
         authoredContextTokens,
       };
     }
-    if (configuredContextWindow !== undefined) {
-      return { contextTokens: configuredContextWindow, authoredContextTokens };
+    const routeWindow =
+      configuredContextWindow ?? resolveAcpModelMetadata(ref.provider, ref.model)?.contextWindow;
+    if (routeWindow !== undefined) {
+      return { contextTokens: routeWindow, authoredContextTokens };
     }
   }
 

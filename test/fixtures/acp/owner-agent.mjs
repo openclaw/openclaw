@@ -60,6 +60,7 @@ const configOptions = (state) => [
           options: [
             { value: "initial", name: "Initial" },
             { value: "selected", name: "Selected" },
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
           ],
         },
       ]
@@ -137,7 +138,7 @@ agent()
     async ({ params: { sessionId, configId, value } }) => {
       const state = sessions.get(sessionId);
       if (modelControls && configId === "model") {
-        if (value !== "initial" && value !== "selected") {
+        if (!["initial", "selected", "gemini-4-neon"].includes(value)) {
           throw new Error("unknown model");
         }
         state.currentModelId = value;

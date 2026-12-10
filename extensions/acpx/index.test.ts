@@ -376,6 +376,15 @@ export { sendReceipt };`,
                     }
                   : {}),
               },
+              {
+                provider,
+                id: "gemini-4-neon",
+                name: "Gemini 4 Neon",
+                nativeRuntime: provider,
+                ...(agent === "antigravity"
+                  ? { contextWindow: 1_048_576, contextWindowSource: "synthetic", reasoning: true }
+                  : {}),
+              },
             ],
             outcomes: [{ provider, status: "ready" }],
           });

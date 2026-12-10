@@ -78,6 +78,21 @@ afterEach(async () => {
 });
 
 describe("context cache lifecycle", () => {
+  it("keeps inferred Antigravity windows out of other routes and below authored precedence", async () => {
+    const provider = "acp-antigravity";
+    const id = "gemini-4-neon";
+    const row = {
+      provider,
+      id,
+      contextWindow: 1_048_576,
+      contextWindowSource: "synthetic" as const,
+    };
+    state.catalog = { entries: [row], staticEntries: [] };
+    await context.ensureContextWindowCacheLoaded();
+    expectTokens(id, 200_000, { provider: "other", fallbackContextTokens: 200_000, ...sync });
+    expectTokens(id, 1_100_000, { provider, cfg: config(provider, id, 1_100_000), ...sync });
+  });
+
   it("rehydrates configured entries after module reload without rereading config", async () => {
     state.config = config("openrouter", sonnet, 321_000);
     expectTokens(sonnet, 321_000, sync);

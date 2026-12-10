@@ -5,6 +5,7 @@ export {
   findNormalizedProviderKey,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+export { resolveAcpModelMetadata } from "../agents/acp-model-metadata.js";
 export { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
 export { resolveMinimaxFastModelId } from "../llm/providers/minimax-fast-mode.js";
 export {

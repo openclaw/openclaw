@@ -6,6 +6,7 @@ import {
   type InspectAgentModelsOptions,
 } from "acpx/runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
+import { resolveAcpModelMetadata } from "openclaw/plugin-sdk/provider-model-metadata";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 
@@ -16,12 +17,12 @@ export async function inspectNativeModelCatalog(
 ): Promise<ModelCatalogEntry[]> {
   const provider = `acp-${agent}`;
   const entriesFor = (models?: AcpRuntimeSessionModels): ModelCatalogEntry[] =>
-    (models?.availableModels ?? []).map(({ modelId: id, name }) => ({
-      provider,
-      id,
-      name,
-      nativeRuntime: provider,
-    }));
+    (models?.availableModels ?? []).map(({ modelId: id, name }) =>
+      Object.assign(
+        { provider, id, name, nativeRuntime: provider },
+        resolveAcpModelMetadata(provider, id),
+      ),
+    );
   if (agent !== "antigravity") {
     return entriesFor(await inspectAgentModels(options));
   }

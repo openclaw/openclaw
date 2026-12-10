@@ -3,6 +3,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveAcpModelMetadata } from "./acp-model-metadata.js";
 import {
   type ContextWindowCacheState,
   providerContextTokenCacheKey,
@@ -28,6 +29,7 @@ type ContextWindowModelEntry = {
   id: string;
   provider?: string;
   contextWindow?: number;
+  contextWindowSource?: "synthetic";
   contextTokens?: number;
 };
 
@@ -65,7 +67,12 @@ function applyDiscoveredContextWindow(
   cache: Map<string, number>,
   model: ContextWindowModelEntry,
 ): void {
-  if (!model.id) {
+  if (
+    !model.id ||
+    (model.contextWindowSource === "synthetic" &&
+      model.contextTokens === undefined &&
+      resolveAcpModelMetadata(model.provider ?? "", model.id))
+  ) {
     return;
   }
   const discoveredContextTokens =
