@@ -2,6 +2,7 @@
  * Owns request/wait routing, embedded approval bridging, deferred approvals,
  * timeout classification, and owner-provided approval outcomes.
  */
+import { randomUUID } from "node:crypto";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { sanitizeApprovalScope } from "../infra/approval-scope.js";
@@ -27,6 +28,7 @@ import {
 } from "../plugins/types.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import { isPlainObject } from "../utils.js";
+import { waitForAgentRunApproval } from "./agent-run-approval-wait.js";
 import { resolveToolErrorDiagnostic } from "./agent-tools.before-tool-call.diagnostics.js";
 import type {
   BeforeToolCallFailureDisposition,
@@ -250,6 +252,17 @@ async function requestPluginToolApprovalDecision(
   params: PluginToolApprovalParams,
   markHumanDecision: () => void,
 ): Promise<HookOutcome> {
+  const waitForDecision = <T>(wait: () => Promise<T>): Promise<T> =>
+    waitForAgentRunApproval(
+      {
+        runId: params.ctx?.runId,
+        sessionKey: params.ctx?.sessionKey,
+        sessionId: params.ctx?.sessionId,
+        approvalId: `plugin-wait:${randomUUID()}`,
+        toolCallId: params.toolCallId,
+      },
+      wait,
+    );
   const approval = params.approval;
   const policySubject = params.ctx?.toolOwnerPluginId
     ? { pluginKey: params.ctx.toolOwnerPluginId, tool: params.toolName }
@@ -283,7 +296,7 @@ async function requestPluginToolApprovalDecision(
       ? pluginApprovalDeniedOutcome(params.baseParams)
       : undefined;
   };
-  let gatewayApprovalPhase: "none" | "request" | "wait" = "none";
+  const gatewayApproval: { phase: "none" | "request" | "wait" } = { phase: "none" };
   const watchdogAttempt =
     params.ctx?.watchdogAttempt ?? getGatewayToolCallerIdentity()?.watchdogAttempt;
   let watchdogWait: ReturnType<NonNullable<typeof watchdogAttempt>["beginWait"]> | undefined;
@@ -313,19 +326,21 @@ async function requestPluginToolApprovalDecision(
     const embeddedApprovalBroker = isEmbeddedMode() ? getEmbeddedPluginApprovalBroker() : null;
     if (embeddedApprovalBroker) {
       beginApprovalWait(Date.now() + timeoutMs);
-      const result = await embeddedApprovalBroker.request({
-        request: {
-          pluginId: approval.pluginId,
-          title: approval.title,
-          description: approval.description,
-          ...(approval.scope ? { scope: sanitizeApprovalScope(approval.scope) } : {}),
-          severity: approval.severity,
-          allowedDecisions: approval.allowedDecisions,
-          ...requestIdentity,
-        },
-        timeoutMs,
-        signal: params.signal,
-      });
+      const result = await waitForDecision(() =>
+        embeddedApprovalBroker.request({
+          request: {
+            pluginId: approval.pluginId,
+            title: approval.title,
+            description: approval.description,
+            ...(approval.scope ? { scope: sanitizeApprovalScope(approval.scope) } : {}),
+            severity: approval.severity,
+            allowedDecisions: approval.allowedDecisions,
+            ...requestIdentity,
+          },
+          timeoutMs,
+          signal: params.signal,
+        }),
+      );
       const outcome = resolveDecision(result.decision);
       if (outcome) {
         return outcome;
@@ -358,37 +373,63 @@ async function requestPluginToolApprovalDecision(
 
     // A hosted in-process request can await its own decision without a second approval-scoped RPC.
     const singlePhase = hasInProcessGatewayToolCaller();
-    gatewayApprovalPhase = "request";
-    const requestResult: {
+    gatewayApproval.phase = "request";
+    const register = (): Promise<{
       id?: string;
       decision?: unknown;
       deliveryRoute?: string;
       expiresAtMs?: number;
-    } = await withGatewayToolApprovalOwner(
-      approval.pluginId,
-      async () =>
-        await callGatewayTool(
-          "plugin.approval.request",
-          // Buffer beyond the approval timeout so the gateway can clean up
-          // and respond before the client-side RPC timeout fires.
-          { timeoutMs: gatewayTimeoutMs },
-          {
-            title: approval.title,
-            description: approval.description,
-            ...(approval.scope ? { scope: approval.scope } : {}),
-            severity: approval.severity,
-            allowedDecisions: approval.allowedDecisions,
-            ...requestIdentity,
-            ...(params.ctx?.approvalReviewerDeviceId
-              ? { approvalReviewerDeviceIds: [params.ctx.approvalReviewerDeviceId] }
-              : {}),
-            timeoutMs,
-            twoPhase: !singlePhase,
-          },
-          { expectFinal: singlePhase, signal: params.signal },
-        ),
-    );
-    gatewayApprovalPhase = "none";
+    }> =>
+      withGatewayToolApprovalOwner(
+        approval.pluginId,
+        async () =>
+          await callGatewayTool(
+            "plugin.approval.request",
+            // Buffer beyond the approval timeout so the gateway can clean up
+            // and respond before the client-side RPC timeout fires.
+            { timeoutMs: gatewayTimeoutMs },
+            {
+              title: approval.title,
+              description: approval.description,
+              ...(approval.scope ? { scope: approval.scope } : {}),
+              severity: approval.severity,
+              allowedDecisions: approval.allowedDecisions,
+              ...requestIdentity,
+              ...(params.ctx?.approvalReviewerDeviceId
+                ? { approvalReviewerDeviceIds: [params.ctx.approvalReviewerDeviceId] }
+                : {}),
+              timeoutMs,
+              twoPhase: !singlePhase,
+            },
+            { expectFinal: singlePhase, signal: params.signal },
+          ),
+      );
+    const requestDecision = async () => {
+      const requestResult = await register();
+      gatewayApproval.phase = "none";
+      if (!requestResult?.id || Object.hasOwn(requestResult, "decision")) {
+        return { requestResult };
+      }
+      // Wait for the decision, but abort early if the agent run is cancelled
+      // so the user isn't blocked for the full approval timeout.
+      gatewayApproval.phase = "wait";
+      if (typeof requestResult.expiresAtMs === "number") {
+        beginApprovalWait(requestResult.expiresAtMs);
+      }
+      const waitResult: {
+        id?: string;
+        decision?: unknown;
+      } = await callGatewayTool(
+        "plugin.approval.waitDecision",
+        // Buffer beyond the approval timeout so the gateway can clean up
+        // and respond before the client-side RPC timeout fires.
+        { timeoutMs: gatewayTimeoutMs },
+        { id: requestResult.id },
+        { signal: params.signal },
+      );
+      return { requestResult, waitResult };
+    };
+    const { requestResult, waitResult } = await waitForDecision(requestDecision);
     const id = requestResult?.id;
     if (!id) {
       notifyPluginApprovalResolution(approval, PluginApprovalResolutions.CANCELLED);
@@ -415,23 +456,6 @@ async function requestPluginToolApprovalDecision(
         );
       }
     } else {
-      // Wait for the decision, but abort early if the agent run is cancelled
-      // so the user isn't blocked for the full approval timeout.
-      gatewayApprovalPhase = "wait";
-      if (typeof requestResult.expiresAtMs === "number") {
-        beginApprovalWait(requestResult.expiresAtMs);
-      }
-      const waitResult: {
-        id?: string;
-        decision?: unknown;
-      } = await callGatewayTool(
-        "plugin.approval.waitDecision",
-        // Buffer beyond the approval timeout so the gateway can clean up
-        // and respond before the client-side RPC timeout fires.
-        { timeoutMs: gatewayTimeoutMs },
-        { id },
-        { signal: params.signal },
-      );
       // Bind the verdict to the request that parked this call. A stale or
       // misrouted reply must never release a different tool gate.
       decision = waitResult?.id === id ? waitResult.decision : undefined;
@@ -476,9 +500,9 @@ async function requestPluginToolApprovalDecision(
     const invalidRequest =
       err instanceof GatewayClientRequestError && err.gatewayCode === "INVALID_REQUEST";
     const reason =
-      invalidRequest && gatewayApprovalPhase === "request"
+      invalidRequest && gatewayApproval.phase === "request"
         ? `Plugin approval request rejected: ${formatErrorMessage(err)}`
-        : invalidRequest && gatewayApprovalPhase === "wait"
+        : invalidRequest && gatewayApproval.phase === "wait"
           ? `Plugin approval no longer available: ${formatErrorMessage(err)}`
           : "Plugin approval required (gateway unavailable)";
     log.warn(`plugin approval gateway request failed; blocking tool call: ${String(err)}`);
