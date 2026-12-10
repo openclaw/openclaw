@@ -5189,20 +5189,21 @@ extension NodeAppModel {
                         credentials: reconnectAuth,
                         connectOptions: connectedOptions,
                         sessionBox: sessionBox,
-                        extraHeadersProvider: {
+                        extraHeadersProvider: { @MainActor [weak self] in
+                            guard let self else { throw CancellationError() }
                             if let ingressAuthorization = config.ingressAuthorization {
                                 let headers = try await ingressAuthorization.headers(config.url)
                                 if let principal = ingressAuthorization.principal {
-                                    let currentNodeAuth = await Self.nodeDeviceAuthState(
+                                    let currentNodeAuth = Self.nodeDeviceAuthState(
                                         gatewayID: deviceAuthGatewayID,
                                         principal: principal,
                                         profile: connectedOptions.deviceIdentityProfile,
                                         fallbackAllowed: true)
                                     if !currentNodeAuth.allowStoredDeviceAuth,
-                                       await self.operatorGatewayTask != nil
+                                       self.operatorGatewayTask != nil
                                     {
                                         await self.waitForGatewayReconnectRecheck(owner: .node, wait: .operatorSignIn)
-                                        guard await self.isGatewayConnected(.operator),
+                                        guard self.isGatewayConnected(.operator),
                                               await ingressAuthorization.isCurrent()
                                         else { throw CancellationError() }
                                     }
