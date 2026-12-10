@@ -54,29 +54,32 @@ it("serves the sidebar while update.run waits for install-receipt admission", as
     await connectOk(cli, { token, scopes: ["operator.admin"] });
 
     const fixture = temp.make("update-readiness-install-");
-    using root = vi.spyOn(roots, "resolveOpenClawPackageRoot").mockResolvedValue(fixture);
-    using discovery = vi.spyOn(installs, "checkUpdateStatus").mockResolvedValue({
-      root: fixture,
-      installKind: "git",
-      packageManager: "pnpm",
-    });
-    using prepare = vi
-      .spyOn(updater, "prepareUpdate")
-      .mockRejectedValue(new Error("Synthetic update"));
+    using spies = new DisposableStack();
+    spies.use(vi.spyOn(roots, "resolveOpenClawPackageRoot").mockResolvedValue(fixture));
+    spies.use(
+      vi.spyOn(installs, "checkUpdateStatus").mockResolvedValue({
+        root: fixture,
+        installKind: "git",
+        packageManager: "pnpm",
+      }),
+    );
+    spies.use(vi.spyOn(updater, "prepareUpdate").mockRejectedValue(new Error("Synthetic update")));
     await getOpenClawStateWorkerOwner().close();
     const databasePath = resolveOpenClawStateSqlitePath();
     const entered = createDeferred();
     const release = createDeferred();
     const prepareDescriptor = admission.prepareSqliteDatabaseAdmissionAsync;
-    using descriptor = vi
-      .spyOn(admission, "prepareSqliteDatabaseAdmissionAsync")
-      .mockImplementation(async (params) => {
-        if (params.location === databasePath) {
-          entered.resolve();
-          await release.promise;
-        }
-        return prepareDescriptor(params);
-      });
+    spies.use(
+      vi
+        .spyOn(admission, "prepareSqliteDatabaseAdmissionAsync")
+        .mockImplementation(async (params) => {
+          if (params.location === databasePath) {
+            entered.resolve();
+            await release.promise;
+          }
+          return prepareDescriptor(params);
+        }),
+    );
     const update = rpcReq(cli, "update.run", {}, signal).then((reply) => {
       expect(reply).toMatchObject({ ok: true, payload: { ok: true, runId: expect.any(String) } });
     });
