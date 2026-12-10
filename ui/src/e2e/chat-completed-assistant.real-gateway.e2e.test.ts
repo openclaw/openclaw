@@ -152,7 +152,7 @@ suite.define(() => {
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
         await waitForControlUiGatewayReady(page);
         await page.locator(".chat-group.user").waitFor();
-        const { composer } = chatControls(page);
+        const { pane, composer } = chatControls(page);
         await composer.fill(draft);
         await composer.press("Control+Home");
         await composer.press("ArrowUp");
@@ -160,16 +160,28 @@ suite.define(() => {
         await instance.stopGateway();
         try {
           await waitForControlUiGatewayReconnecting(page);
-          await page
-            .locator(".chat-error")
-            .getByText("Couldn’t load the full prompt.", { exact: true })
+          const topbar = pane.locator(".chat-topbar-notices:visible");
+          const notice = topbar.getByRole("alert");
+          await notice
+            .getByText(
+              "Some interface files could not be downloaded. Check your connection, then reload.",
+              { exact: true },
+            )
             .waitFor();
-          expect(await page.locator(".lazy-view-error").count()).toBe(0);
+          expect(await topbar.locator(".lazy-view-error").count()).toBe(0);
+          expect(await notice.locator(".app-toast__message").textContent()).not.toMatch(
+            /ArrowUp|full prompt/i,
+          );
+          const recoveryBox = await notice.boundingBox();
+          const bubbleBox = await pane.locator(".chat-group.user .chat-bubble").boundingBox();
+          expect(recoveryBox).not.toBeNull();
+          expect(bubbleBox).not.toBeNull();
+          expect(recoveryBox!.y + recoveryBox!.height).toBeLessThanOrEqual(bubbleBox!.y);
           expect(await composer.inputValue()).toBe(draft);
           await composer.fill("Keep editing offline.");
           expect(await composer.inputValue()).toBe("Keep editing offline.");
-          await page.locator(".chat-error .app-toast__dismiss").click();
-          await page.locator(".chat-error").waitFor({ state: "detached" });
+          await notice.getByRole("button", { name: "Dismiss error", exact: true }).click();
+          await notice.waitFor({ state: "detached" });
         } finally {
           await instance.startGateway();
         }

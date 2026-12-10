@@ -5,7 +5,14 @@ import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
 import { formatUiExternalText } from "./format-error.ts";
 import { shouldHandleNavigationClick } from "./navigation-click.ts";
 import { t } from "./reactive/i18n.ts";
-import type { ToastOptions, ToastSeverity } from "./toast.ts";
+import { createToastDismissHandlers } from "./toast-dismiss-handlers.ts";
+import {
+  resolveToastAnchorRect,
+  TOAST_VISIBLE_LIMIT,
+  type ToastOptions,
+  type ToastLane,
+  type ToastSeverity,
+} from "./toast.ts";
 import toastStyles from "../styles/toast.css?inline";
 
 const SEVERITY_ICONS = {
@@ -16,17 +23,6 @@ const SEVERITY_ICONS = {
   progress: "loaderCircle",
 } as const satisfies Record<ToastSeverity, IconName>;
 
-export type ToastFrameAttributes = Pick<
-  JSX.HTMLAttributes<HTMLDivElement>,
-  | "inert"
-  | "style"
-  | "onPointerEnter"
-  | "onPointerLeave"
-  | "onFocusIn"
-  | "onFocusOut"
-  | "onTransitionEnd"
->;
-
 /** Shared presentation; transient and persistent owners keep their own lifetimes. */
 export function ToastNotice(props: {
   toast: ToastOptions;
@@ -34,17 +30,25 @@ export function ToastNotice(props: {
   action?: JSX.Element;
   bodyContent?: JSX.Element;
   dismissLabel?: string;
-  frame?: ToastFrameAttributes;
+  lane?: ToastLane;
   active?: boolean;
   depth?: number;
+  open?: boolean;
   onDismiss?: (reason: "action" | "dismiss") => void;
+  onHover?: (hovered: boolean) => void;
+  onFocus?: (focused: boolean) => void;
+  onExit?: () => void;
 }) {
   const toast = () => props.toast;
+  const anchor = createMemo(() =>
+    props.lane === "anchored" ? resolveToastAnchorRect(toast().anchor) : null,
+  );
+  const lane = () => props.lane;
   const dismiss = (reason: "action" | "dismiss") => props.onDismiss?.(reason);
   const content = createMemo(() => toast().message);
   const hasAction = () => Boolean(toast().actionLabel && toast().onAction);
   const [singleRow, setSingleRow] = createSignal(false);
-  let swipeStart: Touch | undefined;
+  const dismissHandlers = createToastDismissHandlers(props);
   let contentElement!: HTMLDivElement;
   let bodyElement!: HTMLDivElement;
   let messageElement!: HTMLSpanElement;
@@ -88,11 +92,11 @@ export function ToastNotice(props: {
     <>
       <style>{toastStyles}</style>
       <div
-        {...props.frame}
         class={[
           "app-toast",
           props.class,
           {
+            "app-toast--anchored": Boolean(anchor()),
             "app-toast--success": toast().severity === "success",
             "app-toast--info": toast().severity === "info",
             "app-toast--warning": toast().severity === "warning",
@@ -105,72 +109,52 @@ export function ToastNotice(props: {
         ]}
         data-active={props.active === false ? "false" : "true"}
         data-depth={props.depth}
+        inert={props.open === false && (props.depth ?? 0) >= TOAST_VISIBLE_LIMIT}
         tabindex="-1"
+        style={
+          anchor()
+            ? {
+                "--app-toast-anchor-center": `${anchor()!.left + anchor()!.width / 2}px`,
+                "--app-toast-anchor-top": `${anchor()!.top}px`,
+                "--app-toast-anchor-width": `${anchor()!.width}px`,
+              }
+            : {}
+        }
         role={toast().severity === "error" ? "alert" : "status"}
         aria-live={toast().severity === "error" ? "assertive" : "polite"}
         aria-atomic="true"
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && props.onDismiss) {
-            event.stopPropagation();
-            dismiss("dismiss");
+        {...dismissHandlers}
+        onPointerEnter={() => {
+          if (lane() === "anchored") {
+            props.onHover?.(true);
           }
         }}
-        onTouchStart={(event) => {
-          swipeStart = undefined;
+        onPointerLeave={() => {
+          if (lane() === "anchored") {
+            props.onHover?.(false);
+          }
+        }}
+        onFocusIn={() => {
+          if (lane() === "anchored") {
+            props.onFocus?.(true);
+          }
+        }}
+        onFocusOut={(event) => {
+          if (lane() === "anchored") {
+            props.onFocus?.(
+              event.relatedTarget instanceof Node &&
+                event.currentTarget.contains(event.relatedTarget),
+            );
+          }
+        }}
+        onTransitionEnd={(event) => {
           if (
-            !props.onDismiss ||
-            props.active === false ||
-            event.touches.length !== 1 ||
-            !(event.target instanceof Element) ||
-            event.target.closest("a, button, input, select, textarea, summary")
+            lane() === "anchored" &&
+            event.target === event.currentTarget &&
+            event.propertyName === "opacity"
           ) {
-            return;
+            props.onExit?.();
           }
-          // Persistent notices use display: contents on the body; the actual
-          // scrollable surface can be an expanded diagnostic farther inside it.
-          for (
-            let element: Element | null = event.target;
-            element && element !== event.currentTarget;
-            element = element.parentElement
-          ) {
-            if (
-              element.scrollHeight > element.clientHeight &&
-              /^(auto|scroll)$/.test(getComputedStyle(element).overflowY)
-            ) {
-              return;
-            }
-          }
-          swipeStart = event.touches[0];
-        }}
-        onTouchMove={(event) => {
-          const touch = event.touches[0];
-          if (!swipeStart || !touch) {
-            return;
-          }
-          if (event.touches.length !== 1 || !event.cancelable) {
-            swipeStart = undefined;
-            return;
-          }
-          const dy = touch.clientY - swipeStart.clientY;
-          if (dy < -8 && -dy > Math.abs(touch.clientX - swipeStart.clientX)) {
-            event.preventDefault();
-          }
-        }}
-        onTouchEnd={(event) => {
-          const start = swipeStart;
-          swipeStart = undefined;
-          const end = event.changedTouches[0];
-          if (!start || !end || end.identifier !== start.identifier || props.active === false) {
-            return;
-          }
-          const dy = end.clientY - start.clientY;
-          if (dy <= -40 && -dy > Math.abs(end.clientX - start.clientX)) {
-            event.preventDefault();
-            dismiss("dismiss");
-          }
-        }}
-        onTouchCancel={() => {
-          swipeStart = undefined;
         }}
       >
         {toast().avatar ? (

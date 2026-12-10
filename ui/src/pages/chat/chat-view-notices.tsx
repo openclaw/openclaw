@@ -5,7 +5,6 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
-import { ChatErrorNotice } from "./chat-error-notice.tsx";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
@@ -67,20 +66,20 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
   return (
     <div class="chat-topbar-notices">
       <Show
-        when={(props.diskSpace && props.diskSpace.status !== "ok") || props.workerRuntimeInstall}
+        when={
+          (props.diskSpace && props.diskSpace.status !== "ok") ||
+          props.workerRuntimeInstall ||
+          props.error
+        }
       >
-        <ChatLazyBoundary>
+        <ChatLazyBoundary
+          requestError={
+            props.error ? { message: props.error, detail: props.errorDetail } : undefined
+          }
+          onClose={props.error ? props.onDismissError : undefined}
+        >
           <ChatTopbarNoticesContent {...props} />
         </ChatLazyBoundary>
-      </Show>
-      <Show when={props.error}>
-        {(error) => (
-          <ChatErrorNotice
-            error={error()}
-            detail={props.errorDetail}
-            onDismiss={props.onDismissError}
-          />
-        )}
       </Show>
     </div>
   );
