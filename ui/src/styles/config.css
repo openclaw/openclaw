@@ -792,13 +792,6 @@
   gap: 0;
 }
 
-/* Memory subviews vary substantially in height. Keep the shared hero anchored
-   when switching between a view that needs the content scrollbar and one that
-   does not. */
-.shell--settings .content.content--memory-page {
-  scrollbar-gutter: stable;
-}
-
 .memory-page__nav-row {
   text-decoration: none;
 }
