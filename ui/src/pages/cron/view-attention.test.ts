@@ -32,6 +32,24 @@ it("distinguishes automatic shutdown from a manual pause in detail", async () =>
   expect(warning?.textContent).not.toContain("Paused");
 });
 
+it("keeps a saved diagnostic when the failed run has no error message", async () => {
+  const job = createJob("missing-error", {
+    state: {
+      lastRunStatus: "error",
+      lastRunAtMs: 10,
+      lastDiagnosticSummary: "The attempt ended before producing a result.",
+    },
+  });
+  const container = await renderView({ editingJob: job, detailTab: "history" });
+  container
+    .querySelector<HTMLButtonElement>('[data-test-id="cron-failure-details-toggle"]')!
+    .click();
+  flush();
+  expect(container.querySelector(".cron-error-details__text")?.textContent?.trim()).toBe(
+    "There’s no error message here. Check Activity history to see if the run is listed. — The attempt ended before producing a result.",
+  );
+});
+
 it("does not flag a manually paused historical error as an active failure", async () => {
   const job = createJob("paused", {
     enabled: false,
