@@ -578,6 +578,10 @@ export async function loadCodexBundleMcpThreadConfig(
 }
 
 export { decodeHeaderEnvPlaceholder } from "../agents/bundle-mcp-adapter.js";
+export {
+  assertMcpServerNativeExportable,
+  resolveMcpSecretRefServerNames,
+} from "../agents/mcp-secretref-config.js";
 
 /** Lazily load the strict MCP proxy client with core-owned framing, startup, and shutdown. */
 export const mcpStdioRuntime = Object.freeze({

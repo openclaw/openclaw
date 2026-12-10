@@ -54,6 +54,17 @@ afterEach(async () => {
 });
 
 describe("loadCodexBundleMcpThreadConfigCore", () => {
+  it("keeps a bundled explicit prompt above durable grants in the metadata-only projection", () => {
+    setServers({ protected: { command: "mcp", codex: { defaultToolsApprovalMode: "prompt" } } });
+    expect(
+      loadCodexBundleMcpApprovalConfig({
+        workspaceDir: "/workspace",
+        cfg: configured({ protected: { command: "mcp", env: { TOKEN: "${MCP_TOKEN}" } } }),
+        grants: [{ server: "protected", tool: "write", source: "allow-always", addedAt: 1 }],
+      }),
+    ).toEqual({ protected: { default_tools_approval_mode: "prompt" } });
+  });
+
   it("prepares Agent Plugins data dirs before projecting Codex thread config", async () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-codex-agent-mcp-"));
     tempDirs.push(tempDir);

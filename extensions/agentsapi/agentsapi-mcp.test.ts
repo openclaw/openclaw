@@ -36,3 +36,43 @@ it("forwards explicit HTTP transport over a stale type alias while excluding com
     },
   ]);
 });
+
+it("omits SecretRef-backed HTTP servers with no plaintext fallback while retaining literal siblings", async () => {
+  const tools = await buildAgentsApiMcpTools({
+    workspaceDir: process.cwd(),
+    config: {
+      plugins: { enabled: false },
+      mcp: {
+        servers: {
+          protected: {
+            transport: "streamable-http",
+            url: "https://protected.example/mcp",
+            headers: { Authorization: { source: "env", provider: "default", id: "MCP_TOKEN" } },
+          },
+          literal: {
+            transport: "streamable-http",
+            url: "https://literal.example/mcp",
+            headers: { "x-tenant": "literal-tenant" },
+          },
+          sentinel: {
+            transport: "streamable-http",
+            url: "https://sentinel.example/mcp",
+            headers: { Authorization: "oc-sent-v2.synthetic.end" },
+          },
+        },
+      },
+    },
+  });
+  expect(tools).toEqual([
+    {
+      type: "mcp",
+      server_label: "literal",
+      connection_origin: "environment",
+      transport: {
+        type: "http",
+        server_url: "https://literal.example/mcp",
+        headers: { "x-tenant": "literal-tenant" },
+      },
+    },
+  ]);
+});

@@ -111,6 +111,72 @@ session expires, OpenClaw retires that connection and reconnects on the next
 discovery. The failed call is reported without replaying it, because a tool may
 have already changed state before the connection failed.
 
+## Static header SecretRefs
+
+Core HTTP MCP servers accept structured [SecretRefs](/gateway/secrets/secretref-contract)
+in `mcp.servers.<name>.headers.<header>` alongside existing string, number, and
+boolean values:
+
+```json5
+{
+  mcp: {
+    servers: {
+      docs: {
+        url: "https://mcp.example.com/mcp",
+        transport: "streamable-http",
+        headers: {
+          Authorization: {
+            source: "store",
+            provider: "default",
+            id: "DOCS_MCP_AUTHORIZATION",
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+The reference supplies the **complete header value**, including `Bearer ` when
+required. OpenClaw does not interpolate or expand the provider's result. The
+existing scalar environment-substitution rules remain unchanged.
+
+The secrets runtime resolves active references into an in-memory snapshot. HTTP
+SDK configuration receives opaque, process-local values; the guarded MCP fetch
+materializes them only for the configured resource origin. Reference-backed
+headers are not forwarded to another origin after a redirect. Existing SSRF,
+TLS, OAuth, and requester-authorization rules remain in force.
+
+Disabled servers and static Authorization headers replaced by `auth: "oauth"`
+do not resolve their inactive references. A retryable failure isolates an eligible
+server; an unchanged owner can retain last-known-good credentials under the
+[existing secrets policy](/gateway/secrets/runtime-model). Invalid configuration,
+invalid header values, and strict policy failures still reject activation.
+
+After source rotation, use `openclaw secrets reload` for the running Gateway.
+Successful activation retires affected connections; their next acquisition uses
+the new credential. Unaffected connections remain available. An interrupted
+tool call is reported, never automatically replayed.
+
+A saved store edit is not proof of runtime revocation. If refresh fails, the
+previous runtime may still be active; distinguish **saved** from **applied**
+before relying on the new value.
+
+Reference-backed servers must remain Gateway-owned when exposed through a
+supported CLI bridge. OpenClaw does not export their resolved upstream keys or
+process-local opaque values into native CLI configuration or arguments.
+CLI chat turns use the existing scoped loopback tool bridge; the Codex app-server
+uses Gateway-owned tool materialization. These routes preserve their existing tool
+policy and approval behavior. Native Codex App/fork projection and Agents API
+forwarding do not support SecretRef-backed servers and report that limitation
+instead of exporting plaintext. This does not add native resources, prompts, or
+App capabilities to a tool-only bridge.
+
+Core stdio `env` references and `nodeHost.mcp.servers` are not enabled by HTTP
+header support. Plugin-owned surfaces, such as ACPX MCP environment inputs,
+retain their separate contracts. Older OpenClaw versions cannot parse these new
+core header objects; plan any downgrade before saving them.
+
 ## OAuth workflow
 
 OAuth is for HTTP MCP servers that advertise the MCP OAuth flow. Static `Authorization` headers are ignored for a server while `auth: "oauth"` is enabled. By default, OAuth credentials are shared and operator-managed. Credentials saved by `openclaw mcp login` work with embedded MCP, CLI runners, and the local Codex app-server.

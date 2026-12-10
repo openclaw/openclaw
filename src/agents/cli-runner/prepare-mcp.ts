@@ -5,6 +5,7 @@ import type { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runti
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
+import { resolveMcpSecretRefServerNames } from "../mcp-secretref-config.js";
 import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
@@ -138,7 +139,9 @@ export function resolveCliMcpToolOwnership(
   return {
     hostOwnedTools,
     nodeExec,
-    bridgeConfiguredMcp: nodeExec && options.backend.id === "claude-cli",
+    bridgeConfiguredMcp:
+      (nodeExec && options.backend.id === "claude-cli") ||
+      (options.enabled && resolveMcpSecretRefServerNames(run.config, run.toolOverrides).length > 0),
     nodeWorkshopEnabled:
       options.nodePlacement &&
       !options.skipPreparation &&

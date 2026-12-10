@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import * as mcpRuntimes from "../agents/agent-bundle-mcp-tools.js";
 import { getRuntimeAuthProfileStoreCredentialsRevision } from "../agents/auth-profiles/runtime-snapshots.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import * as providerCatalog from "../agents/models-config.providers.implicit.js";
@@ -15,11 +16,13 @@ import {
   getRuntimeConfigSourceSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { secretRefKey } from "../secrets/ref-contract.js";
 import {
   activateSecretsRuntimeSnapshotWithSource,
   clearSecretsRuntimeSnapshot,
   prepareSecretsRuntimeSnapshot,
 } from "../secrets/runtime.js";
+import { resolveSecretSentinel } from "../secrets/sentinel.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import {
   createOpenClawTestState,
@@ -100,8 +103,8 @@ afterEach(async () => {
   await state.cleanup();
 });
 
-async function coldRuntime(clients: SharedGatewayAuthClient[] = []) {
-  const config = sourceConfig();
+async function coldRuntime(clients: SharedGatewayAuthClient[] = [], mcp?: OpenClawConfig["mcp"]) {
+  const config = { ...sourceConfig(), ...(mcp ? { mcp } : {}) };
   await state.writeConfig(config);
   const runtimeConfig: OpenClawConfig = structuredClone(config);
   runtimeConfig.models!.providers!["healthy-fixture"]!.models[0]!.compat = { supportsStore: false };
@@ -310,6 +313,37 @@ describe("secret reload model-runtime publication", () => {
       }
     },
   );
+
+  it("reconciles changed MCP credentials, preserves no-op connections, and keeps rejected refresh unapplied", async () => {
+    const ref = { source: "env", provider: "default", id: "TEST_MCP_REFRESH_TOKEN" } as const;
+    vi.stubEnv("TEST_MCP_REFRESH_TOKEN", "Bearer synthetic-mcp-first");
+    const mcpReload = vi.spyOn(mcpRuntimes, "reloadSessionMcpRuntimes").mockResolvedValue();
+    const { reload } = await coldRuntime([], {
+      servers: { docs: { url: "https://mcp.example.test/mcp", headers: { Authorization: ref } } },
+    });
+    const previous = requireRuntimeConfig().mcp?.servers?.docs?.headers?.Authorization;
+    expect(typeof previous === "string" && resolveSecretSentinel(previous)).toBe(
+      "Bearer synthetic-mcp-first",
+    );
+    vi.stubEnv("TEST_MCP_REFRESH_TOKEN", "Bearer synthetic-mcp-second");
+    await reload();
+    expect(mcpReload).toHaveBeenCalledTimes(1);
+    expect(mcpReload.mock.calls[0]?.[0].cfg).toBe(requireRuntimeConfig());
+    const changed = requireRuntimeConfig().mcp?.servers?.docs?.headers?.Authorization;
+    expect(typeof changed === "string" && resolveSecretSentinel(changed)).toBe(
+      "Bearer synthetic-mcp-second",
+    );
+    await reload();
+    expect(mcpReload).toHaveBeenCalledTimes(1);
+    vi.stubEnv("TEST_MCP_REFRESH_TOKEN", "invalid\r\nheader");
+    await expect(reload()).rejects.toThrow("invalid HTTP header value");
+    expect(mcpReload).toHaveBeenCalledTimes(1);
+    expect(requireRuntimeConfig().mcp?.servers?.docs?.headers?.Authorization).toBe(changed);
+    vi.stubEnv("TEST_MCP_REFRESH_TOKEN", undefined);
+    await reload({ forceColdRefKeys: new Set([secretRefKey(ref)]) });
+    expect(mcpReload).toHaveBeenCalledTimes(2);
+    expect(requireRuntimeConfig().mcp?.servers?.docs?.headers?.Authorization).toEqual(ref);
+  });
 
   it("publishes recovered config refs to the model owner without an auth-profile mutation", async () => {
     const { config, reload } = await coldRuntime();

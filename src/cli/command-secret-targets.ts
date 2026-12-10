@@ -52,6 +52,7 @@ const STATIC_AGENT_RUNTIME_BASE_TARGET_IDS = [
   ...STATIC_TTS_TARGET_IDS,
   ...STATIC_MEMORY_TARGET_IDS,
   "skills.entries.*.apiKey",
+  "mcp.servers.*.headers.*",
 ] as const;
 const STATIC_MEMORY_EMBEDDING_TARGET_IDS = [
   ...MODEL_COMMAND_SECRET_TARGET_IDS,

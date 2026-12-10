@@ -4,6 +4,7 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { logWarn } from "../logger.js";
+import { isTrustedSecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
@@ -357,7 +358,20 @@ function createServerMcpRuntime(
             ? undefined
             : buildMcpClientCapabilities(mcpAppsEnabled, "modern"),
         });
-      const resolved = resolveTransport();
+      let resolved: ReturnType<typeof resolveTransport>;
+      try {
+        resolved = resolveTransport();
+      } catch (error) {
+        if (!isTrustedSecretSurfaceUnavailableError(error)) {
+          throw error;
+        }
+        return projectFailure(
+          lastListedCatalog,
+          "MCP credential preparation",
+          redactMcpDiagnosticError(error),
+          error,
+        );
+      }
       if (!resolved) {
         return { version: 1, generatedAt: Date.now(), servers: {}, tools: [] };
       }

@@ -3,6 +3,7 @@ import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/strin
 import type { SecretsResolveResult } from "../../packages/gateway-protocol/src/schema/secrets.js";
 import {
   cloneConfigWithResolutionFacts,
+  getConfigResolutionFacts,
   copyConfigResolutionFactsExcept,
   resolveConfigSecretRef,
 } from "../config/resolution-facts.js";
@@ -22,6 +23,7 @@ import {
   analyzeCommandSecretAssignmentsFromSnapshot,
   type UnresolvedCommandSecretAssignment,
 } from "../secrets/command-config.js";
+import { isMcpHeaderSecretPath, sealMcpHeaderSecretValue } from "../secrets/mcp-secret-values.js";
 import { getPath, setPathExistingStrict } from "../secrets/path-utils.js";
 import { resolveSecretRefValue } from "../secrets/resolve.js";
 import { collectConfigAssignments } from "../secrets/runtime-config-collectors.js";
@@ -215,6 +217,13 @@ async function resolveCommandSecretRefsLocally(
   }
   const activePaths = new Set(context.assignments.map((assignment) => assignment.path));
   for (const target of discoveredTargets) {
+    if (
+      isMcpHeaderSecretPath(target.pathSegments) &&
+      typeof target.value === "string" &&
+      getConfigResolutionFacts(sourceConfig) === null
+    ) {
+      continue;
+    }
     const defaults = sourceConfig.secrets?.defaults;
     const { ref } = resolveSecretInputRef({
       value: resolveConfigSecretRef({
@@ -259,7 +268,11 @@ async function resolveCommandSecretRefsLocally(
             ? `${target.path} resolved to a non-string or empty value.`
             : `${target.path} resolved to an unsupported value type.`,
       });
-      setPathExistingStrict(resolvedConfig, target.pathSegments, resolved);
+      setPathExistingStrict(
+        resolvedConfig,
+        target.pathSegments,
+        sealMcpHeaderSecretValue({ pathSegments: target.pathSegments, value: resolved }),
+      );
       copyConfigResolutionFactsExcept(resolvedConfig, resolvedConfig, [target.path]);
     } catch (error) {
       if (!params.enforceResolved) {
@@ -399,6 +412,13 @@ export async function resolveCommandSecretRefsViaGateway(
   const defaults = params.config.secrets?.defaults;
   const configuredTargetRefPaths = new Set<string>();
   for (const target of discoverConfigSecretTargetsByIds(params.config, params.targetIds)) {
+    if (
+      isMcpHeaderSecretPath(target.pathSegments) &&
+      typeof target.value === "string" &&
+      getConfigResolutionFacts(params.config) === null
+    ) {
+      continue;
+    }
     if (params.allowedPaths && !params.allowedPaths.has(target.path)) {
       continue;
     }
@@ -602,8 +622,15 @@ export async function resolveCommandSecretRefsViaGateway(
     if (params.allowedPaths && !params.allowedPaths.has(path)) {
       continue;
     }
+    if (isMcpHeaderSecretPath(pathSegments) && !configuredTargetRefPaths.has(path)) {
+      continue;
+    }
     try {
-      setPathExistingStrict(resolvedConfig, pathSegments, value);
+      setPathExistingStrict(
+        resolvedConfig,
+        pathSegments,
+        sealMcpHeaderSecretValue({ pathSegments, value }),
+      );
       resolvedAssignmentPaths.push(path);
     } catch (err) {
       throw new Error(

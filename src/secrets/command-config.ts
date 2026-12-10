@@ -1,7 +1,12 @@
 /** Collects and analyzes command-scoped secret assignments from OpenClaw config. */
-import { getAuthoredConfigSecretRef, resolveConfigSecretRef } from "../config/resolution-facts.js";
+import {
+  getAuthoredConfigSecretRef,
+  getConfigResolutionFacts,
+  resolveConfigSecretRef,
+} from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
+import { isMcpHeaderSecretPath, readMcpHeaderSecretValue } from "./mcp-secret-values.js";
 import { getPath } from "./path-utils.js";
 import { isExpectedResolvedSecretValue } from "./secret-value.js";
 import { discoverConfigSecretTargetsByIds } from "./target-registry.js";
@@ -34,6 +39,13 @@ export function analyzeCommandSecretAssignmentsFromSnapshot(params: {
     if (params.allowedPaths && !params.allowedPaths.has(target.path)) {
       continue;
     }
+    if (
+      isMcpHeaderSecretPath(target.pathSegments) &&
+      typeof target.value === "string" &&
+      getConfigResolutionFacts(params.sourceConfig) === null
+    ) {
+      continue;
+    }
     const inlineCandidateRef = resolveConfigSecretRef({
       config: params.sourceConfig,
       path: target.path,
@@ -46,7 +58,10 @@ export function analyzeCommandSecretAssignmentsFromSnapshot(params: {
       continue;
     }
 
-    const resolved = getPath(params.resolvedConfig, target.pathSegments);
+    const runtimeValue = getPath(params.resolvedConfig, target.pathSegments);
+    const resolved = isMcpHeaderSecretPath(target.pathSegments)
+      ? readMcpHeaderSecretValue(runtimeValue)
+      : runtimeValue;
     if (
       getAuthoredConfigSecretRef(params.resolvedConfig, target.path) ||
       !isExpectedResolvedSecretValue(resolved, target.entry.expectedResolvedValue)

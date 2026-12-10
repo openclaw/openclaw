@@ -12,6 +12,8 @@ import {
   TALK_TEST_PROVIDER_API_KEY_PATH_SEGMENTS as keySegments,
 } from "../test-utils/talk-test-provider.js";
 import { analyzeCommandSecretAssignmentsFromSnapshot } from "./command-config.js";
+import { sealMcpHeaderSecretValue } from "./mcp-secret-values.js";
+import { setPathExistingStrict } from "./path-utils.js";
 
 const talkPath = { path: keyPath, pathSegments: [...keySegments] };
 function analyzeTalk(sourceConfig: OpenClawConfig, resolvedConfig: OpenClawConfig) {
@@ -91,5 +93,50 @@ it("skips inactive unresolved refs with a diagnostic", () => {
   expect(result.assignments).toStrictEqual([]);
   expect(result.diagnostics).toEqual([
     `${keyPath}: secret ref is configured on an inactive surface; skipping command-time assignment.`,
+  ]);
+});
+
+it("returns portable MCP credentials only for source-confirmed references", () => {
+  const ref = { source: "env", provider: "default", id: "MCP_HEADER" } as const;
+  const headerPath = ["mcp", "servers", "docs", "headers", "Authorization"];
+  const sourceConfig: OpenClawConfig = {
+    mcp: {
+      servers: { docs: { url: "https://mcp.example.test", headers: { Authorization: ref } } },
+    },
+  };
+  const resolvedConfig = cloneConfigWithResolutionFacts(sourceConfig);
+  setPathExistingStrict(
+    resolvedConfig,
+    headerPath,
+    sealMcpHeaderSecretValue({
+      pathSegments: headerPath,
+      value: "Bearer ${OPAQUE_PROVIDER_BYTES}",
+    }),
+  );
+  const analyze = (source: OpenClawConfig) =>
+    analyzeCommandSecretAssignmentsFromSnapshot({
+      sourceConfig: source,
+      resolvedConfig,
+      targetIds: new Set(["mcp.servers.*.headers.*"]),
+    });
+  expect(analyze(sourceConfig).assignments).toEqual([
+    {
+      path: "mcp.servers.docs.headers.Authorization",
+      pathSegments: headerPath,
+      value: "Bearer ${OPAQUE_PROVIDER_BYTES}",
+    },
+  ]);
+  expect(JSON.stringify(analyze(sourceConfig).assignments)).not.toContain("oc-sent-v2.");
+  expect(analyze(resolvedConfig).assignments).toEqual([]);
+  setPathExistingStrict(
+    resolvedConfig,
+    headerPath,
+    "oc-sent-v2.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.end",
+  );
+  expect(analyze(sourceConfig).unresolved).toEqual([
+    {
+      path: "mcp.servers.docs.headers.Authorization",
+      pathSegments: headerPath,
+    },
   ]);
 });

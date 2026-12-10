@@ -500,6 +500,38 @@ describe("secrets audit", () => {
     expect(report.filesScanned).not.toContain(resolveAuthProfileDatabasePath(ambientAgentDir));
   });
 
+  it("audits sensitive MCP headers and explicit refs without flagging routing constants", async () => {
+    await writeConfig({
+      mcp: {
+        servers: {
+          docs: {
+            url: "https://mcp.example.test",
+            headers: {
+              Authorization: "Bearer synthetic-plaintext",
+              "X-Region": "us-west",
+              "X-Route": { source: "env", provider: "default", id: "MISSING_MCP_ROUTE" },
+              "X-Retry": 3,
+              "X-Enabled": true,
+            },
+          },
+        },
+      },
+    });
+    const report = await audit();
+    const mcpFindings = report.findings.filter((finding) => finding.jsonPath?.startsWith("mcp."));
+    expect(mcpFindings.map(({ code, jsonPath }) => ({ code, jsonPath }))).toEqual(
+      expect.arrayContaining([
+        { code: "PLAINTEXT_FOUND", jsonPath: "mcp.servers.docs.headers.Authorization" },
+        { code: "REF_UNRESOLVED", jsonPath: "mcp.servers.docs.headers.X-Route" },
+      ]),
+    );
+    expect(
+      mcpFindings.some((finding) =>
+        ["X-Region", "X-Retry", "X-Enabled"].some((name) => finding.jsonPath?.endsWith(name)),
+      ),
+    ).toBe(false);
+  });
+
   it("exempts direct routing headers but audits request headers in openclaw config", async () => {
     await writeConfig(
       modelsConfig(

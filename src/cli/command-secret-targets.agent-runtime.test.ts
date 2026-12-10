@@ -81,6 +81,7 @@ describe("agent runtime command secret targets", () => {
     expect(paths).toEqual(new Set([firecrawlPath, dottedExaPath]));
     const runtimeTargetIds = getAgentRuntimeCommandSecretTargetIds({ config: {} });
     expect(runtimeTargetIds.has(firecrawlPath)).toBe(true);
+    expect(runtimeTargetIds.has("mcp.servers.*.headers.*")).toBe(true);
     expect(runtimeTargetIds.has(dottedExaPath)).toBe(true);
   });
 });

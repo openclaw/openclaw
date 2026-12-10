@@ -1,6 +1,7 @@
 /** Builds the interactive `openclaw secrets configure` target list and apply plan. */
 import { isDeepStrictEqual } from "node:util";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { getConfigResolutionFacts, resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolveSecretInputRef,
@@ -8,6 +9,8 @@ import {
   type SecretRef,
 } from "../config/types.secrets.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
+import { isMcpHeaderSecretPath } from "./mcp-secret-values.js";
+import { isLikelySensitiveModelProviderHeaderName } from "./model-provider-header-policy.js";
 import type { SecretsApplyPlan, SecretsPlanTarget } from "./plan.js";
 import { isRecord } from "./shared.js";
 import type { SecretTargetRegistryEntry } from "./target-registry-types.js";
@@ -78,10 +81,28 @@ export function buildConfigureCandidatesForScope(params: {
           ? undefined
           : resolveAuthProfileProvider(authProfiles.store, entry.pathSegments);
       const resolved = resolveSecretInputRef({
-        value: entry.value,
+        value:
+          isMcpHeaderSecretPath(entry.pathSegments) && typeof entry.value === "string"
+            ? getConfigResolutionFacts(params.config) === null
+              ? undefined
+              : resolveConfigSecretRef({
+                  config: params.config,
+                  path: entry.path,
+                  value: entry.value,
+                  defaults: params.config.secrets?.defaults,
+                  includeResolved: true,
+                })
+            : entry.value,
         refValue: entry.refValue,
         defaults: params.config.secrets?.defaults,
       });
+      if (
+        isMcpHeaderSecretPath(entry.pathSegments) &&
+        !resolved.ref &&
+        !isLikelySensitiveModelProviderHeaderName(entry.pathSegments.at(-1) ?? "")
+      ) {
+        continue;
+      }
       const candidate: ConfigureCandidate = {
         type: entry.entry.targetType,
         path: entry.path,

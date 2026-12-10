@@ -28,6 +28,10 @@ import {
 import type { ResolvedConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveMcpBearerBundleConfig } from "../mcp-auth-profile.js";
 import {
+  assertMcpServerNativeExportable,
+  resolveMcpSecretRefServerNames,
+} from "../mcp-secretref-config.js";
+import {
   applyPreparedNativeMcpPolicy,
   prepareNativeMcpPolicy,
   preparedNativeMcpDenials,
@@ -237,6 +241,9 @@ async function prepareModeSpecificBundleMcpConfig(params: {
   mcpToolsDeny?: Record<string, string[]>;
   webSearchEnabled?: boolean;
 }): Promise<PreparedCliBundleMcpConfig> {
+  for (const [name, server] of Object.entries(params.mergedConfig.mcpServers)) {
+    assertMcpServerNativeExportable(name, server);
+  }
   const mcpToolsDeny = normalizeMcpToolDenials(params.mcpToolsDeny);
   const webSearchDisabled = params.webSearchEnabled === false;
   const cliConfig = mapMcpServers(params.mergedConfig, (server) =>
@@ -286,7 +293,8 @@ async function prepareModeSpecificBundleMcpConfig(params: {
 
   const render = async (launchEnv: typeof params.env): Promise<PreparedCliBundleMcpConfig> => {
     const runtimeConfig = resolveOpenClawMcpEnvTemplates(cliConfig, launchEnv) as BundleMcpConfig;
-    const claudeConfig = mapMcpServers(runtimeConfig, (server) => {
+    const claudeConfig = mapMcpServers(runtimeConfig, (server, name) => {
+      assertMcpServerNativeExportable(name, server);
       const { toolFilter: _toolFilter, ...nativeServer } = server;
       return nativeServer;
     });
@@ -396,6 +404,12 @@ export async function prepareCliBundleMcpConfig(params: {
       mcpToolsDeny: params.toolOverrides?.mcpToolsDeny,
       webSearchEnabled: nativeWebSearchEnabled,
     });
+  }
+  const protectedServerNames = resolveMcpSecretRefServerNames(params.config, params.toolOverrides);
+  if (protectedServerNames.length > 0) {
+    throw new Error(
+      `MCP servers ${protectedServerNames.join(", ")} require Gateway-managed secret delivery; native MCP configuration export is disabled. Use the Gateway loopback bridge.`,
+    );
   }
   const resumeMcpConfigPaths =
     mode === "claude-config-file" ? findClaudeMcpConfigPaths(params.backend.resumeArgs) : [];

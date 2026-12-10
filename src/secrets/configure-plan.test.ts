@@ -90,3 +90,32 @@ describe("secrets configure plan helpers", () => {
     ]);
   });
 });
+
+it("offers sensitive MCP headers and explicit routing refs but preserves benign constants", () => {
+  const candidates = buildConfigureCandidatesForScope({
+    config: {
+      mcp: {
+        servers: {
+          docs: {
+            url: "https://mcp.example.test",
+            headers: {
+              Authorization: "Bearer synthetic",
+              "X-Region": "us-west",
+              "X-Route": envRef("MCP_ROUTE"),
+              "X-Retry": 3,
+              "X-Enabled": true,
+            },
+          },
+        },
+      },
+    },
+  });
+  expect(
+    candidates
+      .filter((candidate) => candidate.path.startsWith("mcp."))
+      .map(({ path, existingRef }) => [path, existingRef]),
+  ).toEqual([
+    ["mcp.servers.docs.headers.Authorization", undefined],
+    ["mcp.servers.docs.headers.X-Route", envRef("MCP_ROUTE")],
+  ]);
+});

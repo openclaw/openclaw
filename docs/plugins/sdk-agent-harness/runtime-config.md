@@ -71,8 +71,8 @@ and execution; OpenClaw does not create another Gateway transport for these tool
 
 Exact `toolFilter.include` names are forwarded as the native allowlist. Exclusions
 and session tool denials require an explicit include list and are subtracted from
-it. Wildcards, Gateway-managed OAuth, legacy SSE and custom TLS settings are not
-supported. Unsupported servers and servers whose headers cannot be resolved are
+it. Wildcards, Gateway-managed OAuth, SecretRef-backed credentials, legacy SSE and
+custom TLS settings are not supported. Unsupported servers and servers whose headers cannot be resolved are
 omitted with an error log, while supported servers remain available. This includes
 requester-scoped connections and URL-only definitions, which retain the legacy SSE
 default. Changes to effective MCP configuration or credentials require a session
@@ -92,6 +92,15 @@ Read the returned server's `transport` field. Doctor normalizes operator config,
 and bundle loading translates external `type` fields before this boundary.
 Transport support and the default for servers without `transport` remain the
 harness's responsibility.
+
+Before native serialization, use `resolveMcpSecretRefServerNames(config, toolOverrides)`
+from the same SDK to identify enabled core servers whose captured source contains
+references. It preserves loader provenance and session overrides; decoded scalar
+text is not reparsed as a reference. `assertMcpServerNativeExportable(name, server)`
+rejects unresolved references and process-local opaque values at export boundaries.
+Neither helper resolves credentials or changes the caller's authority. Route protected
+servers through Gateway-owned MCP tools, or report that the native route does not
+support them; never substitute plaintext credential export.
 
 ## Runtime strictness
 

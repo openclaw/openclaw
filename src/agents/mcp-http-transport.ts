@@ -288,6 +288,16 @@ export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
   }
   let redact: ReturnType<typeof createNormalizedSecretRedactor> | undefined;
   return {
+    observeSecretHeader: (name: string, value: string) => {
+      values.add(value);
+      for (const secret of collectRequestHeaderSecretValues(
+        { [name]: value },
+        { includeCookieComponents: true },
+      )) {
+        values.add(secret);
+      }
+      redact = undefined;
+    },
     observeAuthorization: (authorization: string) => {
       for (const value of collectRequestHeaderSecretValues({ authorization })) {
         if (!values.has(value)) {

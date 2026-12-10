@@ -12,6 +12,9 @@ import {
 } from "../infra/net/ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-options.js";
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
+import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { containsSecretSentinel, resolveSecretSentinel } from "../secrets/sentinel.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
@@ -35,6 +38,7 @@ type McpHttpFetchParams = {
   requestTimeoutMs?: number;
   beforeRequest?: () => void;
   observeAuthorization?: (value: string) => void;
+  observeSecretHeader?: (name: string, value: string) => void;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -77,6 +81,43 @@ function buildMcpHttpFetchWithRedirectPolicy(
     ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.resourceUrl)
     : undefined;
 
+  const fetchImpl: typeof fetchWithUndiciGuard = async (input, init) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    const headers = new Headers(init?.headers);
+    let protectedHeaders = false;
+    for (const [name, value] of Array.from(headers)) {
+      if (!containsSecretSentinel(value)) {
+        continue;
+      }
+      protectedHeaders = true;
+      if (!scopedOrigin) {
+        throw new Error("MCP header credentials require a configured resource origin.");
+      }
+      if (new URL(url).origin !== scopedOrigin) {
+        headers.delete(name);
+        continue;
+      }
+      const resolved = resolveSecretSentinel(value);
+      if (resolved === undefined) {
+        throw new Error(
+          "MCP header credential is unavailable; reload secrets before reconnecting.",
+        );
+      }
+      try {
+        headers.set(name, resolved);
+        for (const secret of collectRequestHeaderSecretValues([[name, resolved]], {
+          includeCookieComponents: true,
+        })) {
+          registerSecretValueForRedaction(secret);
+        }
+        params.observeSecretHeader?.(name, resolved);
+      } catch {
+        throw new Error("MCP header credential is not a valid HTTP header value.");
+      }
+    }
+    return fetchWithUndiciGuard(input, protectedHeaders ? { ...init, headers } : init);
+  };
+
   let customConnect: Record<string, unknown> | undefined;
   const resolveCustomDispatcherPolicy = (url: URL): PinnedDispatcherPolicy | undefined => {
     if (!needsCustomDispatcher || !scopedOrigin || url.origin !== scopedOrigin) {
@@ -105,7 +146,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
       outboundHttpFamily: "mcp" as const,
       url: request.url,
       init: request.init,
-      fetchImpl: fetchWithUndiciGuard,
+      fetchImpl,
       maxRedirects: MCP_HTTP_MAX_REDIRECTS,
       ...(redirectPolicy === "reject"
         ? { rejectCrossOriginUnsafeRedirectReplay: true }

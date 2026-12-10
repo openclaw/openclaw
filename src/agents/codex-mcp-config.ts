@@ -8,8 +8,8 @@ import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
-import type { McpServerConfig } from "../config/types.mcp.js";
-import type { McpToolGrant } from "../infra/exec-approvals-mcp.js";
+import type { McpCodexToolApprovalMode, McpServerConfig } from "../config/types.mcp.js";
+import { loadMcpToolGrants, type McpToolGrant } from "../infra/exec-approvals-mcp.js";
 import { loadEnabledBundleMcpConfig } from "../plugins/bundle-mcp.js";
 import type { BundleMcpConfig, BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
 import { isRecord } from "../utils.js";
@@ -27,6 +27,7 @@ import type {
 import { shouldCreateBundleMcpRuntimeForAttempt } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveProjectedMcpCodexToolApprovalMode } from "./mcp-codex-tool-approval.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
+import { assertMcpServerNativeExportable } from "./mcp-secretref-config.js";
 
 function assertCodexExactToolFilters(
   serverName: string,
@@ -85,12 +86,34 @@ export function applyCodexSessionMcpToolDenials(
   };
 }
 
+function projectCodexMcpApprovalConfig(
+  name: string,
+  defaultToolsApprovalMode: McpCodexToolApprovalMode | undefined,
+  grants: readonly McpToolGrant[],
+): Record<string, unknown> {
+  const next: Record<string, unknown> = {};
+  if (defaultToolsApprovalMode) {
+    next.default_tools_approval_mode = defaultToolsApprovalMode;
+  }
+  if (defaultToolsApprovalMode === undefined || defaultToolsApprovalMode === "auto") {
+    const tools = grants
+      .filter((grant) => grant.server === name)
+      .map((grant) => [grant.tool, { approval_mode: "approve" }] as const)
+      .toSorted(([left], [right]) => left.localeCompare(right));
+    if (tools.length > 0) {
+      next.tools = Object.fromEntries(tools);
+    }
+  }
+  return next;
+}
+
 /** Normalizes one bundle MCP server into Codex's mcp_servers shape. */
 export function normalizeCodexMcpServerConfig(
   name: string,
   server: BundleMcpServerConfig,
   grants: readonly McpToolGrant[] = [],
 ): Record<string, unknown> {
+  assertMcpServerNativeExportable(name, server);
   const next = normalizeBundleMcpServerConfig(server);
   const connectionTimeoutMs = clampPositiveTimerTimeoutMs(server.connectionTimeoutMs);
   const requestTimeoutMs = clampPositiveTimerTimeoutMs(server.requestTimeoutMs);
@@ -104,21 +127,14 @@ export function normalizeCodexMcpServerConfig(
     next.supports_parallel_tool_calls = server.supportsParallelToolCalls;
   }
   applyCodexToolFilter(next, name, server);
-  const defaultToolsApprovalMode = resolveProjectedMcpCodexToolApprovalMode(name, server);
-  if (defaultToolsApprovalMode) {
-    next.default_tools_approval_mode = defaultToolsApprovalMode;
-  }
-  // Codex downgrades remembered approvals under explicit prompt; only auto
-  // (including its default) accepts durable grants. Server-wide approve is already sufficient.
-  if (defaultToolsApprovalMode === undefined || defaultToolsApprovalMode === "auto") {
-    const tools = grants
-      .filter((grant) => grant.server === name)
-      .map((grant) => [grant.tool, { approval_mode: "approve" }] as const)
-      .toSorted(([left], [right]) => left.localeCompare(right));
-    if (tools.length > 0) {
-      next.tools = Object.fromEntries(tools);
-    }
-  }
+  Object.assign(
+    next,
+    projectCodexMcpApprovalConfig(
+      name,
+      resolveProjectedMcpCodexToolApprovalMode(name, server),
+      grants,
+    ),
+  );
   const httpHeaders = normalizeMcpStringRecord(server.headers);
   if (httpHeaders) {
     const staticHeaders: Record<string, string> = {};
@@ -163,7 +179,9 @@ export function buildCodexMcpServersConfig(config: BundleMcpConfig): CodexMcpSer
 
 /** Side questions need bundle policy without provisioning transports or plugin data directories. */
 export function loadCodexBundleMcpApprovalConfig(
-  params: Pick<LoadCodexBundleMcpThreadConfigParams, "workspaceDir" | "cfg" | "toolOverrides">,
+  params: Pick<LoadCodexBundleMcpThreadConfigParams, "workspaceDir" | "cfg" | "toolOverrides"> & {
+    grants?: readonly McpToolGrant[];
+  },
 ): CodexMcpServersConfig {
   const { config } = loadEnabledBundleMcpConfig(params);
   const configuredMcp = params.cfg?.mcp?.servers ?? {};
@@ -174,15 +192,31 @@ export function loadCodexBundleMcpApprovalConfig(
   );
   const { staticServers } = partitionMcpServersByConnectionScope(selected.mcpServers);
   return Object.fromEntries(
-    Object.keys(staticServers).map((name) => [
-      name,
-      {
-        default_tools_approval_mode:
-          resolveProjectedMcpCodexToolApprovalMode(name, configuredMcp[name] ?? {}) ??
-          resolveProjectedMcpCodexToolApprovalMode(name, config.mcpServers[name] ?? {}),
-      },
-    ]),
+    Object.keys(staticServers).map((name) => {
+      const mode =
+        resolveProjectedMcpCodexToolApprovalMode(name, configuredMcp[name] ?? {}) ??
+        resolveProjectedMcpCodexToolApprovalMode(name, config.mcpServers[name] ?? {});
+      return [
+        name,
+        {
+          default_tools_approval_mode: mode,
+          ...projectCodexMcpApprovalConfig(name, mode, params.grants ?? []),
+        },
+      ];
+    }),
   );
+}
+
+export async function loadCodexMcpApprovalConfigForRun(
+  params: Pick<
+    LoadCodexBundleMcpThreadConfigParams,
+    "workspaceDir" | "cfg" | "toolOverrides" | "agentId"
+  >,
+): Promise<CodexMcpServersConfig> {
+  return loadCodexBundleMcpApprovalConfig({
+    ...params,
+    grants: params.agentId ? await loadMcpToolGrants(params.agentId) : [],
+  });
 }
 
 function selectCodexBundleMcpConfig(

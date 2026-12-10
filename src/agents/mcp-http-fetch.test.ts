@@ -8,7 +8,9 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
+import { sealSecretSentinel } from "../secrets/sentinel.js";
 import { buildMcpHttpFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
+import { createMcpHttpErrorRedactor } from "./mcp-http-transport.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
@@ -106,6 +108,85 @@ describe("MCP HTTP fetch helpers", () => {
     await closeProviderTransportDispatcherPool();
     vi.unstubAllEnvs();
     delete testGlobal[TEST_UNDICI_RUNTIME_DEPS_KEY];
+  });
+
+  it("unwraps complete header values only at guarded dispatch without mutating SDK headers", async () => {
+    const value = "Bearer synthetic-mcp-secret";
+    const sentinel = sealSecretSentinel(value, { label: "mcp:docs:headers:authorization" });
+    const headers = new Headers({ authorization: sentinel });
+    const resourceUrl = "https://mcp.example.test/mcp";
+    const response = await buildMcpHttpFetch({ resourceUrl })(resourceUrl, { headers });
+    await response.text();
+    expect(new Headers(fetchCalls[0]?.headers).get("authorization")).toBe(value);
+    expect(headers.get("authorization")).toBe(sentinel);
+  });
+
+  it("does not forward reference-backed allowlisted headers across origins", async () => {
+    const resourceUrl = "https://mcp.example.test/mcp";
+    const sentinel = sealSecretSentinel("application/x-synthetic-private", {
+      label: "mcp:docs:headers:accept",
+    });
+    useFetch(async (_url, init) => {
+      fetchCalls.push(init);
+      return fetchCalls.length === 1
+        ? new Response(null, {
+            status: 302,
+            headers: { location: "https://other.example.test/mcp" },
+          })
+        : new Response("ok");
+    });
+    const response = await buildMcpHttpFetch({ resourceUrl })(resourceUrl, {
+      headers: { accept: sentinel, "accept-language": sentinel },
+    });
+    await response.text();
+    expect(fetchCalls).toHaveLength(2);
+    expect(new Headers(fetchCalls[0]?.headers).get("accept")).toBe(
+      "application/x-synthetic-private",
+    );
+    expect(new Headers(fetchCalls[1]?.headers).has("accept")).toBe(false);
+    expect(new Headers(fetchCalls[1]?.headers).has("accept-language")).toBe(false);
+  });
+
+  it.each(["oc-sent-v2.invalid.end", "oc-sent-v2.malformed"])(
+    "refuses an unavailable opaque header without sending or exposing it: %s",
+    async (sentinel) => {
+      const resourceUrl = "https://mcp.example.test/mcp";
+      await expect(
+        buildMcpHttpFetch({ resourceUrl })(resourceUrl, { headers: { authorization: sentinel } }),
+      ).rejects.toThrow("MCP header credential is unavailable");
+      expect(fetchCalls).toHaveLength(0);
+    },
+  );
+
+  it("redacts the decoded bearer and custom header values in connector diagnostics", async () => {
+    const resourceUrl = "https://mcp.example.test/mcp";
+    const headers = {
+      authorization: sealSecretSentinel("Bearer synthetic-secret-component", { label: "auth" }),
+      "x-routing": sealSecretSentinel("synthetic-private-routing", { label: "routing" }),
+    };
+    const redactor = createMcpHttpErrorRedactor(new URL(resourceUrl), headers);
+    const response = await buildMcpHttpFetch({
+      resourceUrl,
+      observeSecretHeader: redactor.observeSecretHeader,
+    })(resourceUrl, { headers });
+    await response.text();
+    const diagnostic = redactor.redact(
+      "Rejected synthetic-secret-component and synthetic-private-routing",
+    );
+    expect(diagnostic).not.toContain("synthetic-secret-component");
+    expect(diagnostic).not.toContain("synthetic-private-routing");
+  });
+
+  it("treats decoded header bytes as terminal data", async () => {
+    const resourceUrl = "https://mcp.example.test/mcp";
+    const value = "Bearer oc-sent-v2.synthetic-literal.end";
+    const response = await buildMcpHttpFetch({ resourceUrl })(resourceUrl, {
+      headers: {
+        authorization: sealSecretSentinel(value, { label: "mcp:docs:headers:authorization" }),
+      },
+    });
+    await response.text();
+    expect(new Headers(fetchCalls[0]?.headers).get("authorization")).toBe(value);
   });
 
   it("reuses HTTP connections across MCP clients without sharing credentials or authority", async () => {

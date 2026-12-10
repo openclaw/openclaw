@@ -5,7 +5,10 @@ import {
   loadCodexBundleMcpThreadConfig,
   supportsModelTools,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { resolveCodexMcpToolOverridesForAgent } from "openclaw/plugin-sdk/codex-mcp-projection";
+import {
+  resolveCodexMcpToolOverridesForAgent,
+  resolveMcpSecretRefServerNames,
+} from "openclaw/plugin-sdk/codex-mcp-projection";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthAccountCacheKey } from "./auth-bridge.js";
@@ -338,7 +341,11 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
         ? undefined
         : scheduledConfiguredMcpSurface
           ? "scheduled"
-          : !nativeToolSurfaceEnabled && bundleMcpThreadConfig.staticServerNames.length > 0
+          : bundleMcpThreadConfig.staticServerNames.length > 0 &&
+              (!nativeToolSurfaceEnabled ||
+                resolveMcpSecretRefServerNames(params.config, codexMcpToolOverrides).some((name) =>
+                  bundleMcpThreadConfig.staticServerNames.includes(name),
+                ))
             ? "transient"
             : undefined;
     preDynamicStartupStages.mark("native-tool-surface");

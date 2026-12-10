@@ -2,7 +2,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
+import {
+  copyConfigResolutionFacts,
+  getAuthoredConfigSecretRef,
+} from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isSecretRef } from "../config/types.secrets.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
 import { createLazyRuntimeMethod } from "../shared/lazy-runtime.js";
@@ -74,12 +79,31 @@ export async function probeMcpServers(
   config: OpenClawConfig,
   servers: Record<string, Record<string, unknown>>,
 ) {
+  const probeConfig: OpenClawConfig = { ...config, mcp: { ...config.mcp, servers } };
+  copyConfigResolutionFacts(config, probeConfig);
+  const { resolveCommandSecretRefsViaGateway } = await import("./command-secret-gateway.js");
+  const { discoverConfigSecretTargetsByIds } = await import("../secrets/target-registry.js");
+  const targetIds = new Set(["mcp.servers.*.headers.*"]);
+  const allowedPaths = new Set(
+    discoverConfigSecretTargetsByIds(probeConfig, targetIds)
+      .filter(
+        (target) =>
+          isSecretRef(target.value) || getAuthoredConfigSecretRef(probeConfig, target.path),
+      )
+      .map((target) => target.path),
+  );
+  const { resolvedConfig } = await resolveCommandSecretRefsViaGateway({
+    config: probeConfig,
+    commandName: "mcp probe",
+    targetIds,
+    allowedPaths,
+  });
   const { recoverMcpDockerServers } = await import("../agents/mcp-docker-recovery.js");
-  await recoverMcpDockerServers(Object.values(servers));
+  await recoverMcpDockerServers(Object.values(resolvedConfig.mcp?.servers ?? {}));
   const runtime = await createSessionMcpRuntime({
     sessionId,
     workspaceDir: process.cwd(),
-    cfg: { ...config, mcp: { ...config.mcp, servers } },
+    cfg: resolvedConfig,
     manifestRegistry: { plugins: [] },
   });
   let result: Awaited<ReturnType<typeof readMcpProbeResult>>;
