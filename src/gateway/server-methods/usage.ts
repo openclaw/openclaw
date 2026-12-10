@@ -83,7 +83,6 @@ import {
   withUsageRequestBudget,
 } from "./usage-session-loading.js";
 import {
-  hasIncognitoUsageSessions,
   listVisibleUsageSessionKeys,
   loadUsageSessionContext,
   projectUsageCreator,
@@ -261,37 +260,36 @@ export const usageHandlers: GatewayRequestHandlers = {
           const loadedAccessRevision = readGatewayAccessRevision();
           const loadedSessionRevision = readSessionRowChangeRevision();
           // An unfiltered overview sums its population in SQL and reads only the page's rows.
-          const summedAgents =
-            sqlOverview && !hasIncognitoUsageSessions(effectiveAgentId)
-              ? await budget.read(
-                  async () =>
-                    loadUsageOverviewSqlAgents({
-                      config,
-                      agentId: effectiveAgentId,
-                      startMs,
-                      endMs,
-                      dayBucket,
-                      grouping: groupingMode,
-                      page: sqlOverview,
-                      ...(visibilityFilter
-                        ? {
-                            viewer: {
-                              creatorIds: profileId
-                                ? [profileId, ...readResidentUserProfileAliases(profileId)]
-                                : [],
-                              shared: sessionCap !== "none" && sessionCap !== "invited",
-                              visibleKeys: await listVisibleUsageSessionKeys({
-                                projection: requireSessionRowProjection(context),
-                                agentId: effectiveAgentId,
-                                visibilityFilter,
-                              }),
-                            },
-                          }
-                        : {}),
-                    }),
-                  () => undefined,
-                )
-              : undefined;
+          const summedAgents = sqlOverview
+            ? await budget.read(
+                async () =>
+                  loadUsageOverviewSqlAgents({
+                    config,
+                    agentId: effectiveAgentId,
+                    startMs,
+                    endMs,
+                    dayBucket,
+                    grouping: groupingMode,
+                    page: sqlOverview,
+                    ...(visibilityFilter
+                      ? {
+                          viewer: {
+                            creatorIds: profileId
+                              ? [profileId, ...readResidentUserProfileAliases(profileId)]
+                              : [],
+                            shared: sessionCap !== "none" && sessionCap !== "invited",
+                            visibleKeys: await listVisibleUsageSessionKeys({
+                              projection: requireSessionRowProjection(context),
+                              agentId: effectiveAgentId,
+                              visibilityFilter,
+                            }),
+                          },
+                        }
+                      : {}),
+                  }),
+                () => undefined,
+              )
+            : undefined;
           const summed =
             summedAgents &&
             summarizeUsageOverviewSql({
