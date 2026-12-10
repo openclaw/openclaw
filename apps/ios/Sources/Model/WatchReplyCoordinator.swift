@@ -142,8 +142,9 @@ final class WatchReplyCoordinator {
         if resetRetryBudget { self.retryAttempts.removeAll() }
         do {
             try await self.journal.recoverInterruptedWork(nowMs: WatchMessagingPayloadCodec.nowMs())
-            try await self.sendPendingReceipts()
-            for entry in try await self.journal.entries() {
+            let snapshot = try await self.journal.recoverySnapshot()
+            self.sendPendingReceipts(snapshot.pendingReceipts)
+            for entry in snapshot.entries {
                 guard let command = entry.command else { continue }
                 // Acceptance already completes quick replies; recovery must not wait for a live Gateway.
                 let acceptedReply = entry.phase == .accepted && command.kind == .quickReply
@@ -353,7 +354,10 @@ final class WatchReplyCoordinator {
     }
 
     private func sendPendingReceipts() async throws {
-        let entries = try await self.journal.pendingReceipts()
+        try await self.sendPendingReceipts(self.journal.pendingReceipts())
+    }
+
+    private func sendPendingReceipts(_ entries: [OpenClawWatchMessageEntry]) {
         self.updateStorageWarning(nil)
         for entry in entries {
             self.sendReceipt(entry)

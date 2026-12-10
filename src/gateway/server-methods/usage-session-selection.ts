@@ -169,17 +169,6 @@ type UsageSessionVisibility = (
   target?: UsageSessionTarget,
 ) => boolean;
 
-/** Whether private sessions of `agentId` (or any agent) live in process memory. */
-export function hasIncognitoUsageSessions(agentId?: string): boolean {
-  return listMemorySessionStoreTargets().some(
-    (target) =>
-      (!agentId || target.agentId === agentId) &&
-      (captureMemoryExactSessionReader(target)?.entries("list") ?? []).some(
-        ({ sessionKey, entry }) => isIncognitoSessionKey(sessionKey) && entry.incognito === true,
-      ),
-  );
-}
-
 export async function selectUsageSessions(params: {
   config: OpenClawConfig;
   projection: SessionRowProjection;
@@ -190,12 +179,18 @@ export async function selectUsageSessions(params: {
   endMs: number;
   visibilityFilter?: UsageSessionVisibility;
   /**
-   * SQLite transcripts to select instead of the agents' whole discovery, each with the key
-   * of the stored session that owns it: selection then reads only those keys and no
-   * private sessions.
+   * Transcripts to select instead of the agents' whole discovery, each with the key of its
+   * row (a retained or ownerless transcript names its `sessionFile`, an owned SQLite
+   * transcript none): selection then reads only `keys` and no private sessions.
    */
   page?: {
-    sessions: Array<{ agentId: string; sessionId: string; mtime: number; key: string }>;
+    sessions: Array<{
+      agentId: string;
+      sessionId: string;
+      mtime: number;
+      key: string;
+      sessionFile?: string;
+    }>;
     keys: ReadonlySet<string>;
     /** `<key>\0<session id>`: recorded history the whole store gives to another owner. */
     historyElsewhere: ReadonlySet<string>;
@@ -254,6 +249,9 @@ export async function selectUsageSessions(params: {
   // historical sources, including retained JSONL artifacts beside SQLite windows.
   const discoveredSessions = params.page
     ? params.page.sessions.flatMap(({ key, ...session }) => {
+        if (session.sessionFile) {
+          return [{ ...session, sessionFile: session.sessionFile }];
+        }
         const target = targetsBySessionKey.get(key);
         return target
           ? [

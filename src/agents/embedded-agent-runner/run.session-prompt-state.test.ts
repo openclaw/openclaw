@@ -614,7 +614,7 @@ describe("embedded run session prompt state", () => {
     expect(state.activePrompt.internal).toBe(false);
   });
 
-  it("persists before_agent_run block markers through the blocked path", async () => {
+  it("acknowledges the already persisted policy refusal without writing it again", async () => {
     const blockedMessage = {
       ...makeUserMessage("[blocked by before_agent_run]"),
       __openclaw: {
@@ -624,19 +624,15 @@ describe("embedded run session prompt state", () => {
         },
       },
     };
-    const persistApproved = vi.fn(async () => undefined);
-    const persistBlocked = vi.fn(async () => persisted(blockedMessage, "msg-user-blocked"));
-    await using state = await recordedState({ persistApproved, persistBlocked });
+    await using state = await recordedState();
     const { recorder, persistedCallback } = state;
 
     state.onUserMessagePersisted(blockedMessage);
     await state.waitForCurrentUserMessagePersistence();
 
-    expect(persistApproved).not.toHaveBeenCalled();
-    expect(persistBlocked).toHaveBeenCalledWith(blockedMessage);
-    expect(recorder.markRuntimePersistencePending).toHaveBeenCalledOnce();
-    expect(recorder.markBlocked).not.toHaveBeenCalled();
-    expect(recorder.markRuntimePersisted).not.toHaveBeenCalled();
+    expect(recorder.persistApproved).not.toHaveBeenCalled();
+    expect(recorder.persistBlocked).not.toHaveBeenCalled();
+    expect(recorder.markBlocked).toHaveBeenCalledOnce();
     expect(persistedCallback).toHaveBeenCalledWith(blockedMessage);
     expect(state.activePrompt.persisted).toBe(true);
   });

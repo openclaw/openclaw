@@ -208,6 +208,7 @@ export {
   supportsClaudeFastMode,
   supportsClaudeNativeMaxEffort,
   supportsClaudeNativeXhighEffort,
+  usesClaude5RequestContract,
 } from "@openclaw/llm-core";
 export type {
   UnifiedModelCatalogEntry,
@@ -431,11 +432,8 @@ export function buildProviderReplayFamilyHooks(
           ? buildNativeAnthropicReplayPolicyForModel
           : buildAnthropicReplayPolicyForModel;
       return {
-        buildReplayPolicy: ({
-          modelId,
-          model,
-          inHistorySystemUpdates,
-        }: ProviderReplayPolicyContext) => buildPolicy(modelId, model, inHistorySystemUpdates),
+        buildReplayPolicy: ({ modelId, model }: ProviderReplayPolicyContext) =>
+          buildPolicy(modelId, model),
       };
     }
     case "google-gemini":

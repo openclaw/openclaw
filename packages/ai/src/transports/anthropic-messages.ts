@@ -7,7 +7,6 @@ import type {
   ToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/messages.js";
 import {
-  hasRuntimeContextMarker,
   supportsClaudeInHistorySystemMessages,
   type Context,
   type Model,
@@ -27,7 +26,6 @@ import type { AnthropicOptions, AnthropicThinkingDisplay } from "../provider-opt
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import {
   applyClaudeRequestContract,
-  bindsClaudeThinkingPrefix,
   requiresClaudeAdaptiveThinking,
   requiresClaudeBetweenToolsThinking,
   resolveAnthropicThinkingEffort,
@@ -36,6 +34,7 @@ import {
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeXhighEffort,
 } from "../providers/anthropic-model-contract.js";
+import { readAnthropicProgressUpdateSignature } from "../providers/anthropic-progress-update.js";
 import { ANTHROPIC_SERVER_SIDE_FALLBACKS } from "../providers/anthropic-server-fallback.js";
 import {
   applyAnthropicThinkingBindingControls,
@@ -56,6 +55,7 @@ import {
   extractToolResultText,
 } from "../providers/tool-result-text.js";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
+import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
 import {
   applyAnthropicContextManagementToRequest,
   applyAnthropicRequestCacheControl,
@@ -83,7 +83,6 @@ type AnthropicWireMessage = {
   role: "user" | "assistant" | "system";
   content: string | AnthropicReplayBlock[];
   reasoning_content?: string;
-  clear_at?: "next_user_message";
 };
 
 type AnthropicMessageProjection = {
@@ -240,7 +239,6 @@ export async function buildAnthropicRequest(
     }
     messages.push(message);
   };
-  const modelRetainsRuntimeContext = bindsClaudeThinkingPrefix(model);
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
@@ -253,8 +251,9 @@ export async function buildAnthropicRequest(
     end: number,
   ): Promise<AnthropicWireMessage | undefined> => {
     if (msg.role === "user") {
-      const operatorMessage = inHistorySystemUpdates ? msg.operatorMessage : undefined;
-      const sourceContent = msg.content;
+      const projected = projectLegacyRuntimeContextMessage(msg);
+      const operatorMessage = inHistorySystemUpdates ? projected.operatorMessage : undefined;
+      const sourceContent = projected.content;
       let content: AnthropicWireMessage["content"];
       if (typeof sourceContent === "string") {
         if (sourceContent.trim().length === 0) {
@@ -301,7 +300,6 @@ export async function buildAnthropicRequest(
             ? [{ type: "text", text: content }]
             : content.filter((block) => block.type === "text")
           : content,
-        ...(operatorMessage?.turnScoped ? { clear_at: "next_user_message" as const } : {}),
       };
     }
     if (msg.role === "assistant") {
@@ -310,7 +308,18 @@ export async function buildAnthropicRequest(
       let omittedThinking = false;
       for (const block of msg.content) {
         if (block.type === "text") {
-          if (block.text.trim().length > 0) {
+          const progressUpdateSignature = readAnthropicProgressUpdateSignature(block.textSignature);
+          if (
+            progressUpdateSignature &&
+            (replayThinkingEnabled || i === activeToolTurnAssistantIndex)
+          ) {
+            // Shown as text, but Anthropic expects its signed thinking block back unchanged.
+            blocks.push({
+              type: "thinking",
+              thinking: block.text,
+              signature: progressUpdateSignature,
+            });
+          } else if (block.text.trim().length > 0) {
             blocks.push({
               type: "text",
               text: sanitizeTransportPayloadText(block.text),
@@ -498,15 +507,10 @@ export async function buildAnthropicRequest(
     if (output) {
       appendMessage(output);
       if (msg.role === "user") {
-        const runtimeContextRetained =
-          msg.runtimeContext !== undefined
-            ? msg.runtimeContext.retained
-            : msg.runtimeContextCarrierRetained;
         if (
           msg.cacheCheckpoint === false ||
           // A prewarm's trailing item is sent once; the cache entry belongs to the prefix before it.
-          (options?.cachePrewarm === true && end >= transformed.length) ||
-          (hasRuntimeContextMarker(msg) && !(runtimeContextRetained ?? modelRetainsRuntimeContext))
+          (options?.cachePrewarm === true && end >= transformed.length)
         ) {
           cacheBreakpointOptOutMessageIndexes.add(messages.length - 1);
         }

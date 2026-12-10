@@ -6,6 +6,7 @@ import { resolveSessionToolContext } from "../../agents/tools/sessions-helpers.j
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import { resolvePersistedSessionStoreOwner } from "../../config/sessions/session-store-owner.js";
 import { compareSessionTranscriptSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
+import { measureSessionSearchPhase } from "../../config/sessions/session-transcript-search-timing.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
 import {
   resolveConfiguredSessionStoreTargets,
@@ -61,7 +62,7 @@ export async function searchRecallSessionTranscripts(params: {
             .physicalPaths(target.storePath, target.agentId)
             .some((path) => scope.paths.has(path)),
         );
-        return { targets, revision: projection.sharingRevision };
+        return { targets, revision: projection.disclosureRevision };
       },
     );
   const requestedPolicy = recall.visibility
@@ -223,7 +224,7 @@ export async function searchRecallSessionTranscripts(params: {
     );
   const limit = params.limit ?? 10;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { targets, revision } = await prepareTargets();
+    const { targets, revision } = await measureSessionSearchPhase("visibilityMs", prepareTargets);
     const pages: Array<{
       target: SessionStoreTarget;
       page: Awaited<ReturnType<typeof searchSessionTranscripts>>;
@@ -232,7 +233,7 @@ export async function searchRecallSessionTranscripts(params: {
       const page = await searchSessionTranscripts(
         { ...target, query: params.query, limit },
         undefined,
-        (keys) => filter(target, keys),
+        (keys) => measureSessionSearchPhase("visibilityMs", () => filter(target, keys)),
       );
       pages.push({ target, page });
     }
@@ -250,7 +251,7 @@ export async function searchRecallSessionTranscripts(params: {
         ),
       (read) => {
         // Worker pages and their counts belong to the same disclosure facts as the response.
-        if (revision !== projection.sharingRevision) {
+        if (revision !== projection.disclosureRevision) {
           return false;
         }
         const authorizedPages = projection.withExactEntrySelection((select) => {
@@ -264,7 +265,7 @@ export async function searchRecallSessionTranscripts(params: {
             return allowed;
           });
         });
-        if (revision !== projection.sharingRevision) {
+        if (revision !== projection.disclosureRevision) {
           return false;
         }
         const results = authorizedPages

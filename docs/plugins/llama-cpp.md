@@ -170,6 +170,12 @@ free space separately. Shared storage pools and volumes whose independence canno
 be established use a combined reserve.
 Custom embedding models may need more memory and disk space than these budgets.
 
+When memory search has no authored settings, the first managed-server confirmation
+also offers to enable local memory search with that downloaded model. Accepting it
+saves the local embedding selection after chat verification succeeds. It does not
+change an existing shared or per-agent memory choice, or enable local memory when
+a managed server is already configured. Setup does not rebuild memory indexes.
+
 Before measuring free space, setup removes managed download and extraction
 leftovers that have not been modified for more than ten minutes. In the model cache,
 this preflight checks only partials for built-in chat, embedding, and media artifacts.
@@ -195,6 +201,13 @@ device discovery. When an NVIDIA GPU has no compatible managed CUDA build,
 setup explains the limitation and names CPU execution in the confirmation.
 For other acceleration backends, run a compatible server yourself and choose
 **Existing llama-server**.
+
+On Linux, llmman can serve on an NVIDIA (CUDA, llmman 0.1.694 or newer), AMD
+(ROCm), or Vulkan GPU. It downloads a matching `llama-server` and checks it
+against the release digest. Stop any running llmman daemon, then start
+`llmman serve --runtime bin` before running `llmman pull`. Pulling first can
+start a daemon with the default runtime. Follow the
+[llmman provider setup](/providers/llmman#getting-started) to connect OpenClaw.
 
 Runtime validation allows up to two minutes per executable version check so
 macOS security assessment and Metal initialization can finish after installation
@@ -771,11 +784,7 @@ an ONNX model download.
 ## Troubleshooting
 
 - Managed setup: run `openclaw doctor` and `openclaw memory status --deep`.
-- Managed runtime status requires healthy `/health`, `/models`, and `/props`
-  endpoints and no model-load error. Optional `/metrics` can be `unavailable`
-  when a custom server omits `--metrics`; this does not make the runtime failed.
-- Existing server: inspect `/health`, `/models`, and `/props`. HTTP 503 means
-  the model is still loading.
+- Check `/health`, `/models`, and `/props`. Managed status requires healthy endpoints and no model-load error. HTTP 503 means loading; missing optional `/metrics` is harmless.
 - No tools: use a tool-capable Jinja template (`/props`:
   `chat_template_caps.supports_tool_calls: true`).
 - Managed Linux builds require glibc 2.34 on x64 or 2.38 on arm64. Windows
@@ -793,6 +802,7 @@ an ONNX model download.
   not selected as the default. Retry after reviewing its tool support or choose
   another model.
 - Platforms without a verified managed build should use an existing server.
+- For compaction or memory-flush timeouts, see [Local models troubleshooting](/gateway/local-models#troubleshooting).
 - Managed embedding server keeps exiting or is OOM-killed: serve embeddings
   from an external [llmman](/providers/llmman#advanced-configuration) daemon
   instead. It relaunches a dead backend on the next request, and the Gateway

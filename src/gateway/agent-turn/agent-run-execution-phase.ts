@@ -542,7 +542,9 @@ async function executeAgentRun(
                 },
                 workspaceDir: workspaceOverride ?? replyDispatchRuntime.workspaceDir,
                 cwd: resolveSessionRuntimeCwd({
-                  requestedCwd: params.request.cwd,
+                  requestedCwd:
+                    params.request.cwd ??
+                    prepared.trustedInternalHandoff?.settleBatch?.requesterCwd,
                   sessionEntry: params.sessionEntry,
                 }),
                 allowGatewaySubagentBinding: true,

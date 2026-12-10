@@ -611,6 +611,7 @@ export function Config(props: ConfigProps) {
         ref={(element) => (content = element)}
         id="config-section-panel"
         class="config-content"
+        tabindex={-1}
         role={state().showSectionTabs ? "tabpanel" : "region"}
         aria-busy={state().formMode === "form" && props.schemaLoading ? "true" : undefined}
         aria-labelledby={
@@ -620,7 +621,12 @@ export function Config(props: ConfigProps) {
         }
         aria-label={state().showSectionTabs ? undefined : t("common.settingsSections")}
       >
-        <ConfigReadBoundary config={props} displayReady={state().displayReady} fallback={loading()}>
+        <ConfigReadBoundary
+          config={props}
+          displayReady={state().displayReady}
+          fallback={loading()}
+          retryFocusRegion={() => content}
+        >
           {props.activeSection === "__appearance__" ? (
             state().includeVirtualSections ? (
               <AppearanceSection {...props} />

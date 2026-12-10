@@ -58,7 +58,7 @@ import {
   prepareCrabboxRetention,
 } from "./crabbox-worker-retention.js";
 import {
-  assertCrabboxSetupEgressSupport,
+  assertCrabboxSetupEgressTarget,
   createCrabboxSetupCommandRunner,
 } from "./crabbox-worker-setup-egress.js";
 import {
@@ -235,18 +235,15 @@ export function createCrabboxWorkerProvider(
     ]);
     const allocation = await resolveAllocation(profile, operationId);
     signal?.throwIfAborted();
-    const { binary, version: cliVersion } = await resolveBinary(parsed.binary, preparationSignal);
+    const { binary } = await resolveBinary(parsed.binary, preparationSignal);
     preparationSignal.throwIfAborted();
     if (retention) {
       await assertCrabboxRetentionSupport({ binary, signal: preparationSignal });
       assertCurrent();
     }
     if (protectedSetup) {
-      await assertCrabboxSetupEgressSupport({
-        binary,
+      assertCrabboxSetupEgressTarget({
         target: parsed.target,
-        assertCurrent,
-        signal: preparationSignal,
         projectPrepared: project ? Boolean(project.preparation) : undefined,
       });
     }
@@ -536,7 +533,6 @@ export function createCrabboxWorkerProvider(
                         ...context,
                         id: leaseId,
                         profile: parsed,
-                        cliVersion,
                         signal: workSignal,
                         assertCurrent,
                         projectCaptureRequired:
@@ -583,25 +579,21 @@ export function createCrabboxWorkerProvider(
           }
           let enrollment: CrabboxWorkerNodeEnrollment;
           try {
-            // A fork of an image captured for this exact runtime already holds it. Enrollment still
-            // verifies the runtime, and the node fetches a missing worker bundle from the Gateway.
+            // Enrollment installs a missing node runtime; the connected node installs its worker
+            // bundle. A separate runtime-only run is needed only for dedicated fork reclamation.
             const fork =
               allocationChoice.kind === "checkpoint"
                 ? await warmImages.checkpointRuntimes(allocationChoice.checkpointId)
                 : undefined;
-            const forkHasRuntime = fork && isDeepStrictEqual(fork.identity, nodeRuntimeIdentity);
             if (
               options?.prepareNodeRuntime &&
               !runtimePrepared &&
-              !(project?.preparation && priorAllocation?.phase === "enrolled") &&
-              !forkHasRuntime &&
-              (!project || allocationChoice.kind === "checkpoint")
+              !project &&
+              !priorAllocation &&
+              fork?.retained?.length &&
+              !isDeepStrictEqual(fork.identity, nodeRuntimeIdentity)
             ) {
-              await (
-                await prepareRuntime(
-                  !options.project && !priorAllocation ? fork?.retained : undefined,
-                )
-              ).run();
+              await (await prepareRuntime(fork.retained)).run();
             }
             workSignal.throwIfAborted();
             context.reportStartupPhase(inspectWorkspace ? "preparing-repository" : "enrolling");

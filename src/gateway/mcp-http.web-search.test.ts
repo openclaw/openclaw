@@ -80,7 +80,7 @@ it("keeps private search denial, callable sibling tools, and live grant revocati
         };
         // Compaction grants list the session's tools for prefix parity but run none of them.
         const compaction = grants.mintMcpLoopbackClientGrant({
-          context: { sessionKey: "agent:main:main", senderIsOwner: true, toolCallsRefused: true },
+          context: { sessionKey: "agent:main:main", senderIsOwner: true, toolExecutionAllow: [] },
           runtimeOwnerToken: runtime.ownerToken,
           admittedRunContext,
         });
@@ -92,6 +92,30 @@ it("keeps private search denial, callable sibling tools, and live grant revocati
         expect((await request(compactionGrant, "message")).result?.isError).toBe(true);
         expect(mocks.message).not.toHaveBeenCalled();
         expect(mocks.beforeTool).not.toHaveBeenCalled();
+        // A session fork's grant also lists every session tool, and runs only the fork's own.
+        const fork = grants.mintMcpLoopbackClientGrant({
+          context: {
+            sessionKey: "agent:main:main",
+            senderIsOwner: true,
+            toolExecutionAllow: ["web_search"],
+          },
+          runtimeOwnerToken: runtime.ownerToken,
+          admittedRunContext,
+        });
+        const forkGrant = {
+          grant: fork,
+          capture: mcp.captureGrant(fork.token, "fork", runtime.ownerToken),
+        };
+        mcp.expectMcpToolNames(await request(forkGrant), ["web_search", "message"]);
+        const refused = (await request(forkGrant, "message")).result;
+        expect(refused?.isError).toBe(true);
+        expect(JSON.stringify(refused?.content)).toContain(
+          "message is not available in this background run. Use web_search instead",
+        );
+        expect(mocks.message).not.toHaveBeenCalled();
+        expect((await request(forkGrant, "web_search")).result?.isError).toBe(false);
+        expect(mocks.search).toHaveBeenCalledOnce();
+        mocks.search.mockClear();
         const disabled = makeGrant(true);
         expect((await request(disabled)).result?.tools?.map(({ name }) => name)).toEqual([
           "message",

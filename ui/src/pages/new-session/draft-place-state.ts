@@ -654,7 +654,7 @@ export class DraftPlaceState {
     if (!project) {
       return;
     }
-    this.selectProject({ kind: "local", id: project.id });
+    this.selectProject({ kind: "local", project });
   }
 
   selectRemoteProject(project: DraftRemoteProject) {
@@ -676,7 +676,7 @@ export class DraftPlaceState {
     markDraftPlaceProjectChoice(this.selection, false);
     this.repositoryState.clearDetails(true);
     this.persistPreference({
-      projectId: selection.kind === "local" ? selection.id : "",
+      projectId: selection.kind === "local" ? selection.project.id : "",
       remoteProject: selection.kind === "remote" ? selection.project : null,
       defaultRepositoryOptOut: false,
       ...(selection.kind === "local" ? { where: resolveNewSessionWhere(this) } : {}),

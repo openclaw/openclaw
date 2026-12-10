@@ -578,7 +578,7 @@ extension OpenClawChatViewModel {
     func enqueueOutboxCommand(
         id: String = UUID().uuidString,
         text: String,
-        draftInput: String,
+        draftInput: String?,
         draftRevision: UInt64,
         draftComposerKey: String,
         draftAttachments: [OpenClawPendingAttachment] = [],
@@ -646,10 +646,14 @@ extension OpenClawChatViewModel {
         // Recheck restored or stale drafts before durable admission; an oversized
         // row would otherwise retry the same connection-closing frame after reconnect.
         guard await self.validateAttachmentBudgetForSend(draftAttachments, session: session) else { return false }
-        let draftConsumption = await self.composerDraftConsumption(
-            key: draftComposerKey,
-            revision: draftRevision,
-            attachments: draftAttachments)
+        let draftConsumption: OpenClawChatComposerDraftConsumption? = if draftInput != nil {
+            await self.composerDraftConsumption(
+                key: draftComposerKey,
+                revision: draftRevision,
+                attachments: draftAttachments)
+        } else {
+            nil
+        }
         let accepted = if let composerDraftStore {
             await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)
         } else {
@@ -667,7 +671,7 @@ extension OpenClawChatViewModel {
         // (shipped behavior predating this path); the stored command delivers
         // on the next flush trigger, e.g. returning here or a health event.
         guard self.isCurrentSession(session) else { return true }
-        if self.input == draftInput, self.composerRevision(for: session.key) == draftRevision {
+        if let draftInput, self.input == draftInput, self.composerRevision(for: session.key) == draftRevision {
             self.input = ""
         }
         if let draftConsumption {

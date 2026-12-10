@@ -14,6 +14,7 @@ import { listResumedHandoffSessions } from "../chat-subagent-wait.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import {
   hasForwardedSource,
+  isInterSessionMessage,
   isSessionActivityGroup,
   readInterSessionSummary,
 } from "../chat-turn-boundary.ts";
@@ -660,7 +661,12 @@ function SessionActivityGroup(props: {
               options={{
                 ...options(),
                 isForwarded: true,
-                onToggleUserMessageExpanded: undefined,
+                onToggleUserMessageExpanded:
+                  isInterSessionMessage(item().message) &&
+                  !readInterSessionSummary(item().message) &&
+                  !options().searchResult
+                    ? options().onToggleUserMessageExpanded
+                    : undefined,
                 forwardedDescription: readInterSessionSummary(item().message)
                   ? {
                       text: readInterSessionSummary(item().message)!,

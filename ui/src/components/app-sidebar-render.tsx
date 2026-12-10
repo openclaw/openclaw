@@ -386,21 +386,25 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
   const buildSubtitle = () => formatSidebarBuildSubtitle(CONTROL_UI_BUILD_INFO);
   const gatewayPrimaryTag = () => (gateway()?.isPrimary ? t("nav.gateway.primaryTag") : null);
   const identityMenuLabel = () => t("profilePage.identity.menuButtonLabel", { name: selfLabel() });
+  const connected = () => host.gatewayStatus?.kind === "connected";
   const statusLabel = () =>
-    host.gatewayStatus?.kind && (host.gatewayStatus.kind !== "connected" || host.connectionRecovery)
+    host.gatewayStatus?.kind && (!connected() || host.connectionRecovery)
       ? gatewayStatusLabel(host.gatewayStatus.kind, host.gatewayStatus.queuedCount)
       : connectionStatus()
         ? t(`connection.${connectionStatus()}`)
         : null;
   const identityDetail = () => {
     const status = statusLabel();
+    if (status) {
+      return status;
+    }
     const selectedGateway = gateway();
-    return (
-      status ??
-      (selectedGateway
-        ? `${selectedGateway.name}${gatewayPrimaryTag() ? `, ${gatewayPrimaryTag()}` : ""}`
-        : buildSubtitle())
-    );
+    const detail = selectedGateway
+      ? `${selectedGateway.name}${gatewayPrimaryTag() ? `, ${gatewayPrimaryTag()}` : ""}`
+      : buildSubtitle();
+    return connected()
+      ? [detail, gatewayStatusLabel("connected")].filter(Boolean).join(", ")
+      : detail;
   };
   const identityLabel = () =>
     identityDetail() ? `${identityMenuLabel()}: ${identityDetail()}` : identityMenuLabel();
@@ -414,8 +418,8 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
     () => ({
       kind: flagKind(),
       transition: host.connectionFlagVisible,
-      hover: hovered(),
-      focus: focused(),
+      hover: !connected() && hovered(),
+      focus: !connected() && focused(),
       footerControlsOverlap: host.footerControlsOverlap,
     }),
     (request, previous) => {
@@ -537,7 +541,7 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
           class="sidebar-identity-card"
           aria-haspopup="menu"
           aria-expanded={host.sidebarMenus.identityMenuPosition !== null ? "true" : "false"}
-          title={flagOpen() ? "" : (statusLabel() ?? "")}
+          title={flagOpen() || connected() ? "" : (statusLabel() ?? "")}
           data-connection-status={connectionStatus() ?? (host.connected ? "connected" : undefined)}
           aria-label={identityLabel()}
           onClick={(event) => host.sidebarMenus.toggleIdentityMenu(event.currentTarget)}
@@ -609,9 +613,11 @@ export function renderAppSidebarPluginEntry(
     const cached = readTab();
     return cached && !host.pluginNavigation().some((item) => item.key === key) ? cached : undefined;
   };
+  const tabEntry = createMemo(tab, { equals: (a, b) => Boolean(a) === Boolean(b) });
   return (
     <Show
-      when={tab()}
+      when={tabEntry()}
+      keyed
       fallback={
         <openclaw-plugin-contributions
           prop:kind={"navigation"}
@@ -622,7 +628,14 @@ export function renderAppSidebarPluginEntry(
         />
       }
     >
-      {(item) => renderAppSidebarPluginTab(host, item, () => current(key, section()), triggerRef)}
+      {(initialTab) =>
+        renderAppSidebarPluginTab(
+          host,
+          () => tab() ?? initialTab,
+          () => current(key, section()),
+          triggerRef,
+        )
+      }
     </Show>
   );
 }

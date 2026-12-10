@@ -25,7 +25,6 @@ it("resends a turn a context engine imported during mid-turn compaction without 
       }
       await withReplaySession(
         fixture,
-        true,
         async (session, submit) => {
           const live = session.messages;
           const userIndex = live.findIndex((message) => message.role === "user");

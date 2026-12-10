@@ -537,15 +537,6 @@ export function resolveAnthropicRequestBetaHeader(
   if (payload.fallbacks === ANTHROPIC_SERVER_SIDE_FALLBACKS) {
     betas.add(ANTHROPIC_SERVER_SIDE_FALLBACK_BETA);
   }
-  if (
-    Array.isArray(payload.messages) &&
-    payload.messages.some(
-      (message) =>
-        isRecord(message) && message.role === "system" && message.clear_at === "next_user_message",
-    )
-  ) {
-    betas.add("mid-conversation-system-clear-at-2026-08-21");
-  }
   for (const edit of Array.isArray(edits) ? edits : []) {
     if (!isRecord(edit)) {
       continue;
