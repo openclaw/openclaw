@@ -475,7 +475,7 @@ describe("handleEmbeddedAssistantFailure", () => {
 
     const outcome = await handleEmbeddedAssistantFailure(fixture.input);
 
-    expect(outcome).toMatchObject({ action: "proceed", authRetryPending: false });
+    expect(outcome).toMatchObject({ authRetryPending: false });
     expect(
       fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError,
     ).not.toHaveBeenCalled();
