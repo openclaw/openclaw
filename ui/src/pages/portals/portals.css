@@ -309,6 +309,10 @@ openclaw-portals-page:not([embedded]) > .portals-layout--expanded {
   font-weight: 650;
 }
 
+.portals-preview__notice-title {
+  overflow-wrap: anywhere;
+}
+
 .portals-preview__notice p {
   max-width: 560px;
   margin: 0;
