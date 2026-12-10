@@ -2,7 +2,10 @@ import { WORKBOARD_STATUSES, type WorkboardCard } from "@openclaw/workboard-cont
 import type { OpenClawPluginApi } from "../api.js";
 import { resolveWorkboardCardByIdOrPrefix } from "./card-lookup.js";
 import type { ResolveAgentWorkspaceRuntime } from "./dispatcher-workspace.js";
-import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import {
+  dispatchAndStartWorkboardCards,
+  resolveWorkboardMaxDispatchStartFailures,
+} from "./dispatcher.js";
 import type { WorkboardStore } from "./store.js";
 import {
   canonicalizeWorkboardWorkspaceAccess,
@@ -185,6 +188,7 @@ export function registerWorkboardCommand(params: {
           worktrees: api.runtime.worktrees,
           options: {
             materializeWorktree: true,
+            maxStartFailures: resolveWorkboardMaxDispatchStartFailures(api.pluginConfig),
             resolveAgentWorkspace,
             resolveAgentWorkspaceRuntime,
             workspaceAccess,
@@ -196,7 +200,8 @@ export function registerWorkboardCommand(params: {
             `dispatch: started=${result.started.length} failures=${result.startFailures.length} promoted=${result.promoted.length} blocked=${result.blocked.length}`,
             ...result.started.map((run) => `started ${run.cardId.slice(0, 8)} run=${run.runId}`),
             ...result.startFailures.map(
-              (failure) => `failed ${failure.cardId.slice(0, 8)} ${failure.error}`,
+              (failure) =>
+                `failed ${failure.cardId.slice(0, 8)}${failure.blocked ? " (blocked)" : ""} ${failure.error}`,
             ),
           ].join("\n"),
         };

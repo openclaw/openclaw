@@ -166,7 +166,9 @@ export function settleManualStatusTransition(params: {
   // question.
   if (
     status !== "blocked" &&
-    (metadata.automation?.restartTombstone || metadata.automation?.danglingSession)
+    (metadata.automation?.restartTombstone ||
+      metadata.automation?.danglingSession ||
+      metadata.automation?.dispatchStartFailures)
   ) {
     metadata = {
       ...metadata,
@@ -174,6 +176,8 @@ export function settleManualStatusTransition(params: {
         ...metadata.automation,
         restartTombstone: undefined,
         danglingSession: undefined,
+        // Unblocking grants the dispatcher a fresh start-failure budget.
+        dispatchStartFailures: undefined,
       },
     };
   }

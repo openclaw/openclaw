@@ -23,11 +23,14 @@ import type { OpenClawPluginApi } from "../api.js";
 import { draftWorkboardCard, readCardDraftRequest } from "./card-draft.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
 import {
+  dispatchAndStartWorkboardCards,
+  resolveWorkboardMaxDispatchStartFailures,
+} from "./dispatcher.js";
+import {
   authorizeWorkboardFileAccess,
   type WorkboardFileAccessStore,
   type WorkboardFileRoot,
 } from "./file-access.js";
-import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import {
   presentWorkboardBoard,
   presentWorkboardBoards,
@@ -421,6 +424,7 @@ export function registerWorkboardGatewayMethods(params: {
         ...(provider ? { provider } : {}),
         ...(model ? { model } : {}),
         materializeWorktree: true,
+        maxStartFailures: resolveWorkboardMaxDispatchStartFailures(api.pluginConfig),
         assertOwnerCurrent: sessionMutationCommitGuard,
         resolveAgentWorkspace: (agentId) =>
           resolveWorkboardAgentWorkspace(context.getRuntimeConfig(), agentId),

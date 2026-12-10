@@ -430,6 +430,21 @@ function normalizeDanglingSession(value: unknown): WorkboardAutomation["dangling
     : undefined;
 }
 
+function normalizeDispatchStartFailures(
+  value: unknown,
+): WorkboardAutomation["dispatchStartFailures"] {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const count = normalizeTimestamp(value.count, 0);
+  const lastError = capText(normalizeOptionalString(value.lastError), 800);
+  const firstFailedAt = normalizeTimestamp(value.firstFailedAt, 0);
+  const lastFailedAt = normalizeTimestamp(value.lastFailedAt, 0);
+  return count && lastError && firstFailedAt && lastFailedAt
+    ? { count, lastError, firstFailedAt, lastFailedAt: Math.max(firstFailedAt, lastFailedAt) }
+    : undefined;
+}
+
 /**
  * Choices for a decision card's picker, bounded by WORKBOARD_DECISION_OPTION_LIMITS.
  * By default invalid input is dropped, never thrown: an entry whose label is missing,
@@ -580,6 +595,9 @@ export function normalizeAutomation(
     danglingSession: Object.hasOwn(record, "danglingSession")
       ? normalizeDanglingSession(record.danglingSession)
       : fallback.danglingSession,
+    dispatchStartFailures: Object.hasOwn(record, "dispatchStartFailures")
+      ? normalizeDispatchStartFailures(record.dispatchStartFailures)
+      : fallback.dispatchStartFailures,
     decisionOptions: Object.hasOwn(record, "decisionOptions")
       ? normalizeDecisionOptions(record.decisionOptions)
       : fallback.decisionOptions,

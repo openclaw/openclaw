@@ -39,6 +39,7 @@ import {
   assertCanonicalWorkboardRootAccess,
   assertWorkboardWorkspaceSourceAccess,
   canonicalizeWorkboardWorkspaceAccess,
+  intersectWorkboardWorkspaceAccess,
   WORKBOARD_REQUIRED_WORKER_TOOLS,
   WorkboardWorkspaceOutsideRootsError,
   type WorkboardTargetWorkspaceRuntime,
@@ -46,6 +47,46 @@ import {
 } from "./workspace-access.js";
 
 const DEFAULT_DISPATCH_MAX_STARTS = 3;
+
+/**
+ * True when a restricted caller narrows the card's own workspace authority, so a
+ * workspace or target-runtime refusal in this pass may be the caller's limit rather
+ * than the card's. A card without persisted authority inherits the caller's scope,
+ * which a broader caller would not impose either.
+ */
+async function workboardCallerNarrowsCardAccess(
+  card: WorkboardCard,
+  callerAccess: WorkboardWorkspaceAccess | undefined,
+): Promise<boolean> {
+  if (!callerAccess || callerAccess.unrestricted) {
+    return false;
+  }
+  const persisted = card.metadata?.automation?.workspaceAccess;
+  if (!persisted || persisted.unrestricted) {
+    return true;
+  }
+  try {
+    const cardAccess = await canonicalizeWorkboardWorkspaceAccess(persisted);
+    const effective = intersectWorkboardWorkspaceAccess(
+      cardAccess,
+      await canonicalizeWorkboardWorkspaceAccess(callerAccess),
+    );
+    if (cardAccess.unrestricted || effective.unrestricted) {
+      return true;
+    }
+    const effectiveRoots = new Set(effective.roots);
+    return (
+      effective.writable !== cardAccess.writable ||
+      effectiveRoots.size !== cardAccess.roots.length ||
+      !cardAccess.roots.every((root) => effectiveRoots.has(root))
+    );
+  } catch {
+    // No overlap with the card's authority, or an unreadable root: the caller's scope.
+    return true;
+  }
+}
+/** Consecutive pre-claim start failures after which a scheduled pass blocks the card. */
+export const DEFAULT_DISPATCH_MAX_START_FAILURES = 3;
 
 /**
  * Refusal for a scheduled or explicitly targeted start of an external card. The
@@ -56,12 +97,28 @@ const WORKBOARD_EXTERNAL_DISPATCH_REFUSAL =
   "Card is placed by an external controller (dispatchMode: external); the local dispatcher does not claim or start it. " +
   "The external controller claims, heartbeats, and completes it through the normal Workboard claim flow.";
 
+/** Reads `plugins.entries.workboard.config.maxDispatchStartFailures`; invalid values use the default. */
+export function resolveWorkboardMaxDispatchStartFailures(pluginConfig: unknown): number {
+  const value =
+    pluginConfig && typeof pluginConfig === "object"
+      ? (pluginConfig as { maxDispatchStartFailures?: unknown }).maxDispatchStartFailures
+      : undefined;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1
+    ? value
+    : DEFAULT_DISPATCH_MAX_START_FAILURES;
+}
+
 type WorkboardSubagentRuntime = Pick<PluginRuntime["subagent"], "run">;
 type WorkboardWorktreeRuntime = PluginRuntime["worktrees"];
 
 type WorkboardDispatchStartOptions = {
   cardId?: string;
   maxStarts?: number;
+  /**
+   * Scheduled passes block a card after this many consecutive start failures before
+   * its claim (plugin config `maxDispatchStartFailures`). Explicit starts never count.
+   */
+  maxStartFailures?: number;
   model?: string;
   provider?: string;
   ownerId?: string;
@@ -86,6 +143,8 @@ type WorkboardStartFailure = {
   cardId: string;
   title: string;
   error: string;
+  /** Set when this failure exhausted the start-failure budget and blocked the card. */
+  blocked?: true;
 };
 
 type WorkboardDispatchAndStartResult = WorkboardDispatchResult & {
@@ -301,6 +360,13 @@ async function runWorkboardDispatch(
     params.options?.maxStarts,
     DEFAULT_DISPATCH_MAX_STARTS,
   );
+  const maxStartFailures = Math.max(
+    1,
+    resolveNonNegativeIntegerOption(
+      params.options?.maxStartFailures,
+      DEFAULT_DISPATCH_MAX_START_FAILURES,
+    ),
+  );
   const started: WorkboardStartedRun[] = [];
   const startFailures: WorkboardStartFailure[] = [];
   const skipped: WorkboardDispatchSkip[] = [];
@@ -344,6 +410,7 @@ async function runWorkboardDispatch(
     let workspaceAccess: WorkboardWorkspaceAccess;
     let targetWorkspace: string | undefined;
     let persistWorkspaceAccess: boolean;
+    let workspaceChecked = false;
     const assertRestrictedTarget = async (root: string): Promise<void> => {
       const agentId = card.agentId;
       const modelProvider = params.options?.provider;
@@ -399,12 +466,7 @@ async function runWorkboardDispatch(
       if (!requestedWorkspace || requestedWorkspace.kind === "scratch") {
         if (!workspaceAccess.unrestricted) {
           if (!targetWorkspace) {
-            startFailures.push({
-              cardId: card.id,
-              title: card.title,
-              error: "target agent workspace is unavailable for restricted dispatch",
-            });
-            continue;
+            throw new Error("target agent workspace is unavailable for restricted dispatch");
           }
           implicitWorkspaceCwd = targetWorkspace;
           await assertCanonicalWorkboardRootAccess(implicitWorkspaceCwd, workspaceAccess);
@@ -427,6 +489,7 @@ async function runWorkboardDispatch(
           await assertRestrictedTarget(canonicalSourcePath);
         }
       }
+      workspaceChecked = true;
       const { getSessionEntryAsync, resolveStorePath } =
         await import("openclaw/plugin-sdk/session-store-runtime");
       const config = await captureRuntimeConfigAsyncReader({ assertCurrent: assertOwnerCurrent })();
@@ -452,12 +515,34 @@ async function runWorkboardDispatch(
         params.options?.workspaceAccess?.unrestricted === false &&
         card.metadata?.automation?.workspaceAccess?.unrestricted === true;
       const message = formatErrorMessage(error);
+      // Count only scheduled passes: an explicit start reports its error to the caller,
+      // and a workspace or target refusal under a restricted caller that narrows the
+      // card's own authority (not sandboxed, workspace unavailable, read-only, outside
+      // roots) may succeed for a broader caller, so it must not block the card.
+      const callerScoped =
+        canRequestHostAccess ||
+        (!workspaceChecked &&
+          (await workboardCallerNarrowsCardAccess(card, params.options?.workspaceAccess)));
+      const recorded =
+        directCardId || callerScoped
+          ? undefined
+          : await params.store
+              .recordDispatchStartFailure(card.id, {
+                error: message,
+                expectedStatus: card.status,
+                maxStartFailures,
+                now,
+                // A revoked owner's pass must not write the card, even to count it.
+                assertOwnerCurrent,
+              })
+              .catch(() => undefined);
       startFailures.push({
         cardId: card.id,
         title: card.title,
         error: canRequestHostAccess
           ? `${message} Rerun with --admin to request operator.admin for full-host workspace access.`
           : message,
+        ...(recorded?.blocked ? { blocked: true as const } : {}),
       });
       continue;
     }
