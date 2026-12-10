@@ -51,7 +51,7 @@ import {
   captureUpdateConfigSnapshot,
   readUpdateConfigSnapshot,
 } from "./update-command-config-snapshot.js";
-import { withUpdateDatabaseEngine } from "./update-command-database-engine.js";
+import { withUpdateFinishDatabaseEngines } from "./update-command-database-engine.js";
 
 const ReceiptSchema = z.object({
   schemaVersion: z.literal(1),
@@ -521,9 +521,9 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
   // receipt without its start time cannot prove that ordering and is not recorded.
   const { startedAtMs } = receipt;
   if (startedAtMs !== undefined) {
+    let historyRecorded = false;
     try {
-      // A fresh supervisor process has no engine scope; history may live on PostgreSQL.
-      await withUpdateDatabaseEngine(process.env, async () => {
+      const recordHistory = () => {
         const recorded = createUpdateRun(
           {
             runId: receipt.runId,
@@ -541,6 +541,10 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
             `warning:doctor:${index}`,
           );
         }
+        historyRecorded = true;
+        return recorded;
+      };
+      await withUpdateFinishDatabaseEngines(process.env, recordHistory, async (recorded) => {
         if (receipt.deferredInspectionCheckIds?.length) {
           const pendingStep = "warning:post-activation doctor inspections";
           recordUpdateRunDiagnostic(
@@ -636,8 +640,11 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
       if (hasCommandProcessCleanupError(error)) {
         throw error;
       }
+      const pending = historyRecorded
+        ? "Deferred inspections or recovery cleanup"
+        : "Update history or deferred inspections";
       warnings.push(
-        `Update history or deferred inspections did not complete for this accepted update (${formatErrorMessage(error)}); retry update finish.`,
+        `${pending} did not complete for this accepted update (${formatErrorMessage(error)}); retry update finish.`,
       );
     }
   }
