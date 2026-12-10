@@ -89,8 +89,8 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       (previous.length !== next.length || previous.some((id, index) => id !== next[index]))
     );
   };
-  const needsPreparation = () =>
-    !disposed && [...stores.values()].some((store) => store.all || store.dirty.size > 0);
+  const storeNeedsPreparation = (store: Store) => store.all || store.dirty.size > 0;
+  const needsPreparation = () => !disposed && [...stores.values()].some(storeNeedsPreparation);
   function updateTargets(targets: readonly SessionMembershipProjectionTarget[]) {
     if (disposed) {
       return;
@@ -298,7 +298,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   }
   async function refresh() {
     if (needsPreparation()) {
-      const selected = [...stores.values()].filter((store) => store.all || store.dirty.size > 0);
+      const selected = [...stores.values()].filter(storeNeedsPreparation);
       const requests = selected.map((store) => {
         const read: NonNullable<Store["read"]> = { changes: [], rerun: false };
         store.read = read;
@@ -445,6 +445,15 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     },
     get needsPreparation() {
       return needsPreparation();
+    },
+    needsPreparationIn(paths: Iterable<string>) {
+      for (const path of paths) {
+        const store = aliases.get(path);
+        if (store && storeNeedsPreparation(store)) {
+          return true;
+        }
+      }
+      return false;
     },
     /** Every admitted store has completed at least one read. */
     get published() {

@@ -16,6 +16,7 @@ type StorageEnvironment = Readonly<SqliteWorkerStateContext["environment"]>;
 const storageEnvironmentKeys = [...stateDirectoryEnvironmentKeys, "OPENCLAW_SUPERVISOR_MODE"];
 
 export type SessionTranscriptTargetBinding = SessionTranscriptRuntimeTarget & {
+  [sessionModelContextMemoryOwner]?: string;
   env?: StorageEnvironment;
 };
 

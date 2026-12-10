@@ -131,6 +131,10 @@ export function createDeferredGatewaySubagentRuntime(
     forkSession: (...args) => runtime.subagent.forkSession(...args),
     runForkedTurn: (params) => runtime.subagent.runForkedTurn(params),
     run: (...args) => runtime.subagent.run(...args),
+    get getCurrentExecution() {
+      const owner = runtime.subagent;
+      return owner.getCurrentExecution?.bind(owner);
+    },
     waitForRun: (...args) => runtime.subagent.waitForRun(...args),
     getSessionMessages: (...args) => runtime.subagent.getSessionMessages(...args),
     deleteSession: (...args) => runtime.subagent.deleteSession(...args),

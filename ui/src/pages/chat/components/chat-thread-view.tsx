@@ -48,6 +48,7 @@ import { splitChatConstruction, yieldChatTask } from "../yield-chat-task.ts";
 import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatConversationMobile } from "./chat-conversation-presentation.ts";
 import { CHAT_HISTORY_BOUNDARY_HEIGHT_PX, ChatHistoryBoundary } from "./chat-history-boundary.tsx";
+import { handoffRetiringChatHistoryAction } from "./chat-history-focus.ts";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
@@ -360,7 +361,12 @@ function ChatThreadContent(
   // so its controls never stack under the history boundary.
   const headerContent = (
     <Show when={input.props.historyPagination} fallback={input.historySupplement?.content}>
-      {(pagination) => <ChatHistoryBoundary {...pagination()} />}
+      {(pagination) => (
+        <ChatHistoryBoundary
+          {...pagination()}
+          bindAction={(button) => handoffRetiringChatHistoryAction(button, root)}
+        />
+      )}
     </Show>
   );
   const historyHeader = (): TranscriptHeader | null => {

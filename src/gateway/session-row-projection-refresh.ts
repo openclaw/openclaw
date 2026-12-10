@@ -17,6 +17,7 @@ import { resolveIncognitoSessionStoreKey } from "./session-store-key.js";
 
 type MaterializationOwner = Parameters<typeof createSessionRowMaterializer>[0];
 type ExactRowPreparation = { completion: Deferred; store: string; bytes: number };
+type SelectionScope = { agentId?: string; paths: ReadonlyMap<string, number> };
 // Independent archived pages may retain their read scopes concurrently.
 const MAX_CONCURRENT_EXACT_ROW_READS = 2;
 const MAX_PENDING_EXACT_ROWS = DEFAULT_WORKER_PENDING_TASKS * MAX_SESSION_ROW_FACTS_KEYS;
@@ -40,9 +41,17 @@ export function createSessionRowRefresh(
     lookup: (query: records.Lookup) => records.Row | undefined;
     prepareRegistryFacts: () => Promise<void> | undefined;
     topology: () => Promise<void>;
+    selectScope: (
+      options: NonNullable<SessionRowSelectionPreparationOptions["scope"]>,
+    ) => SelectionScope;
     catalog: { needsInitialRead: boolean; isRefreshing: boolean; refresh: () => Promise<unknown> };
     placementFacts: { prepare: () => Promise<void>; needsPreparation: boolean };
-    membership: { prepare: () => Promise<void>; needsPreparation: boolean };
+    membership: {
+      prepare: () => Promise<void>;
+      needsPreparation: boolean;
+      needsPreparationIn: (paths: Iterable<string>) => boolean;
+      ready: (storePath: string, key: string) => boolean;
+    };
     metadataReady: () => boolean;
   },
 ) {
@@ -283,6 +292,43 @@ export function createSessionRowRefresh(
       },
     );
   }
+  function needsSelectionMembership(
+    scope: ReturnType<typeof owner.selectScope> | undefined,
+    candidateIds?: () => Iterable<string>,
+  ) {
+    if (scope) {
+      return owner.membership.needsPreparationIn(scope.paths.keys());
+    }
+    if (!owner.membership.needsPreparation) {
+      return false;
+    }
+    if (!candidateIds) {
+      return true;
+    }
+    for (const id of candidateIds()) {
+      const row = owner.rows.get(id);
+      if (row && !owner.membership.ready(row.storeTarget.storePath, row.key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function* selectionDirtyIds(
+    scope: ReturnType<typeof owner.selectScope> | undefined,
+    candidateIds?: () => Iterable<string>,
+  ) {
+    for (const id of candidateIds?.() ?? owner.dirty) {
+      const row = scope && owner.rows.get(id);
+      if (
+        !scope ||
+        (row &&
+          scope.paths.has(row.storeTarget.storePath) &&
+          (!scope.agentId || row.agentId === scope.agentId))
+      ) {
+        yield id;
+      }
+    }
+  }
   function selectionNeedsPreparation(
     options: SessionRowSelectionPreparationOptions = {},
     candidateIds?: () => Iterable<string>,
@@ -296,13 +342,16 @@ export function createSessionRowRefresh(
     if (
       state.topologyDirty ||
       !state.registryPrepared ||
-      (includeCatalog && owner.catalog.needsInitialRead) ||
-      owner.membership.needsPreparation
+      (includeCatalog && owner.catalog.needsInitialRead)
     ) {
       return true;
     }
+    const scope = options.scope && owner.selectScope(options.scope);
+    if (needsSelectionMembership(scope, candidateIds)) {
+      return true;
+    }
     // Accepted database facts already own selection metadata, even while display is dirty.
-    for (const id of candidateIds?.() ?? owner.dirty) {
+    for (const id of selectionDirtyIds(scope, candidateIds)) {
       if (rowNeedsDatabaseRead(id, metadataOnly)) {
         return true;
       }
@@ -365,11 +414,10 @@ export function createSessionRowRefresh(
       }
       return undefined;
     }
-    const preparationKey = metadataOnly
-      ? includeCatalog
-        ? "metadata-catalog"
-        : "metadata"
-      : "full";
+    const mode = metadataOnly ? (includeCatalog ? "metadata-catalog" : "metadata") : "full";
+    const preparationKey = options.scope
+      ? JSON.stringify([mode, options.scope.agentId, options.scope.configuredAgentsOnly])
+      : mode;
     const selectionPending = !candidateIds && selectionPreparations.get(preparationKey);
     if (selectionPending) {
       return selectionPending;
@@ -397,15 +445,16 @@ export function createSessionRowRefresh(
           if (owner.state().disposed || owner.state().topologyDirty) {
             continue;
           }
-          if (owner.membership.needsPreparation) {
+          const scope = options.scope && owner.selectScope(options.scope);
+          if (needsSelectionMembership(scope, candidateIds)) {
             candidates = undefined;
+            await owner.membership.prepare();
           }
-          await owner.membership.prepare();
           if (!candidates) {
             // Acquire lineage before any batch; keep the dirty cursor across accepted batches.
             // Restart only when another preparation owner or a joined read changes readiness.
             if (owner.state().registryPrepared) {
-              for (const id of candidateIds?.() ?? owner.dirty) {
+              for (const id of selectionDirtyIds(scope, candidateIds)) {
                 const row = owner.rows.get(id);
                 if (
                   row?.entryAcquisitionPending &&
@@ -417,7 +466,7 @@ export function createSessionRowRefresh(
                 }
               }
             }
-            candidates = (candidateIds?.() ?? owner.dirty)[Symbol.iterator]();
+            candidates = selectionDirtyIds(scope, candidateIds);
           }
           if (includeCatalog && owner.catalog.needsInitialRead) {
             await owner.catalog.refresh();
