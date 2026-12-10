@@ -49,7 +49,7 @@ function isOpus46BedrockModelRef(modelRef: string): boolean {
   );
 }
 
-export function isOpus47OrNewerBedrockModelRef(modelRef: string): boolean {
+function isOpus47OrNewerBedrockModelRef(modelRef: string): boolean {
   return (
     /(?:^|[/.:])(?:(?:us|eu|ap|apac|au|jp|global)\.)?(?:anthropic\.)?claude-opus-5(?:$|[-.:/])/i.test(
       modelRef,
@@ -60,21 +60,6 @@ export function isOpus47OrNewerBedrockModelRef(modelRef: string): boolean {
 function isMythosPreviewBedrockModelRef(modelRef: string): boolean {
   return /(?:^|[/.:])(?:(?:us|eu|ap|apac|au|jp|global)\.)?(?:anthropic\.)?claude-mythos-preview(?:$|[-.:/])/i.test(
     modelRef,
-  );
-}
-
-export function isLatestAdaptiveBedrockModelRef(
-  modelId: string,
-  params?: Record<string, unknown>,
-): boolean {
-  const modelRef = { id: modelId, params };
-  const canonicalModelId = resolveClaudeModelIdentity(modelRef);
-  return (
-    isClaude5BedrockModel(modelRef) ||
-    [modelId, canonicalModelId].some(
-      (candidate) =>
-        isOpus47OrNewerBedrockModelRef(candidate) || isMythosPreviewBedrockModelRef(candidate),
-    )
   );
 }
 
