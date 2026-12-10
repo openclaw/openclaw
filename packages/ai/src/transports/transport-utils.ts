@@ -97,9 +97,9 @@ export async function readProviderErrorSnippet(
     merged.set(chunk, offset);
     offset += chunk.length;
   }
-  const collapsed = new TextDecoder().decode(merged).replace(/\s+/g, " ").trim();
-  if (!collapsed) {
+  const text = new TextDecoder().decode(merged).trim();
+  if (!text) {
     return undefined;
   }
-  return truncated ? `${collapsed}…` : collapsed;
+  return truncated ? `${text}…` : text;
 }

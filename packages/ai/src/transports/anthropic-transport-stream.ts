@@ -144,7 +144,7 @@ async function readAnthropicMessagesErrorBody(response: Response): Promise<unkno
       // Keep complete JSON for structured redaction; clipping first erases useful errors.
       return JSON.parse(text);
     } catch {
-      const redacted = redactDiagnosticText(text);
+      const redacted = redactDiagnosticText(text.replace(/\s+/g, " "));
       return redacted.length > ANTHROPIC_MESSAGES_ERROR_BODY_MAX_CHARS
         ? `${truncateUtf16Safe(redacted, ANTHROPIC_MESSAGES_ERROR_BODY_MAX_CHARS)}…`
         : redacted;
