@@ -504,7 +504,7 @@ when initialization must finish before the child runs.
       deliver useful host notices.
 
       A source-owned `onQueuedFollowupReplyBatch` callback can retain the result across
-      subagent yields by declaring `ownsCompletion(channel)` and `onYielded(runId)`.
+      subagent yields by declaring `ownsCompletion(channel)` and the optional `onYielded(runId)`.
       The yield notification is not a terminal reply: keep the task open and ignore
       its waiting acknowledgment. The host retains callback custody, runs successor
       turns without a separate outbound send, and delivers the eventual terminal

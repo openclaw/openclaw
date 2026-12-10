@@ -780,7 +780,7 @@ describe("requester settle wake product flow", () => {
     },
   );
 
-  it("keeps the requester yielded until its last missed child wake settles", async () => {
+  it.each(["missed", "retired"] as const)("settles after its last %s wake", async (outcome) => {
     const context = createGatewayContext();
     await registry.initSubagentRegistry();
     await registry.activateSubagentRegistry(() => context);
@@ -821,13 +821,29 @@ describe("requester settle wake product flow", () => {
       endedAt: Date.now(),
     });
     for (const child of [first, last]) {
-      rejectNextRequesterWake = true;
-      emitCompleted(child.runId, child.childSessionKey, child.runId);
-      await waitForDeliveredCleanup(child.runId);
+      if (outcome === "retired") {
+        await registry.markSubagentRunTerminated({
+          runId: child.runId,
+          reason: "killed",
+          suppressTaskDelivery: true,
+        });
+        await registry.retireSubagentObligations(
+          registry.getSubagentRunByRunId(child.runId)!,
+          () => {},
+          { requesterNotified: true },
+        );
+        expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toBeUndefined();
+      } else {
+        rejectNextRequesterWake = true;
+        emitCompleted(child.runId, child.childSessionKey, child.runId);
+        await waitForDeliveredCleanup(child.runId);
+      }
       await flushOwnedWork();
-      expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
-        child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
-      );
+      if (outcome === "missed") {
+        expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
+          child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
+        );
+      }
       await vi.waitFor(() => {
         expect(delivered).toHaveBeenCalledTimes(child === first ? 0 : 1);
         expect(release).toHaveBeenCalledTimes(child === first ? 0 : 1);

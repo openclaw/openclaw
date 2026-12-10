@@ -35,6 +35,7 @@ import {
   resolveCompletionInputReplyExpectation,
 } from "../../reply-completion.js";
 import { readRetainedRequesterToolCaller } from "../../tools/gateway-caller-context.js";
+import { readFollowupSuccessor } from "../completion/session-followup-completion.js";
 import {
   deliverCompletionDirect,
   runAnnounceAgentCall,
@@ -127,8 +128,12 @@ async function sendSubagentAnnounceDirectlyBound(
     }
     const requesterSessionId = requesterEntry?.sessionId;
     const requesterLifecycleRevision = requesterEntry?.lifecycleRevision;
+    const sourceOwnedReply = readFollowupSuccessor(
+      params.directIdempotencyKey,
+      canonicalRequesterSessionKey,
+    )?.owner.request.sourceReply;
     const deliveryTarget =
-      !parentOnly && !params.requesterIsSubagent
+      !parentOnly && !sourceOwnedReply && !params.requesterIsSubagent
         ? resolveExternalBestEffortDeliveryTarget(effectiveDirectOrigin ?? {})
         : { deliver: false };
     const normalizedSessionOnlyOriginChannel = !params.requesterIsSubagent

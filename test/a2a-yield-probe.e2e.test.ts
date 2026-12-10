@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "vitest";
 import { createTrackedProvider } from "../src/gateway/test-helpers.tracked-provider.js";
-import { writeRestartToolCall } from "./gateway-restart.test-support.js";
+import { connectRestartClient, writeRestartToolCall } from "./gateway-restart.test-support.js";
 import { createOpenAiResponsesModelConfig } from "./helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-test.for(["direct", "queued"] as const)(
+test.for(["direct", "queued", "reset"] as const)(
   "A2A retains the task through subagent yield and resume (%s)",
   { timeout: 120_000 },
   async (mode, { signal, onTestFinished }) => {
@@ -17,6 +17,8 @@ test.for(["direct", "queued"] as const)(
     const queueStarted = createDeferred();
     const steps: string[] = [];
     let sequence = 0;
+    let childTransportClosed = false;
+    const events: Array<{ event: string; payload?: unknown }> = [];
     const provider = createTrackedProvider(
       async (raw, response) => {
         const body = JSON.parse(raw) as { input?: unknown[]; tools?: Array<{ name?: string }> };
@@ -42,6 +44,9 @@ test.for(["direct", "queued"] as const)(
           steps.push("control answered");
           reply("A2A_CONTROL_ANSWER");
         } else if (input.includes("A2A_CHILD_REQUEST") && !input.includes("A2A_ROOT_REQUEST")) {
+          response.on("close", () => {
+            childTransportClosed = true;
+          });
           steps.push("child held");
           await childRelease.promise;
           steps.push("child answered");
@@ -114,6 +119,17 @@ test.for(["direct", "queued"] as const)(
     });
     cleanupGateway = () => gateway.cleanup();
     await gateway.startGateway();
+    const client = await connectRestartClient(
+      gateway,
+      { onEvent: (event) => events.push(event) },
+      signal,
+    );
+    cleanupGateway = () =>
+      runQaGatewayFixture(
+        () => client.stopAndWait({ timeoutMs: 1000 }),
+        () => gateway.cleanup(),
+      );
+    expect(await client.request("sessions.subscribe", {})).toMatchObject({ subscribed: true });
     const rpc = async (method: string, params: unknown) => {
       const response = await fetch(`http://127.0.0.1:${gateway.port}/a2a/v1`, {
         method: "POST",
@@ -130,12 +146,12 @@ test.for(["direct", "queued"] as const)(
       return body.result;
     };
     const get = (id: string) => rpc("GetTask", { id });
-    const send = async (text: string) =>
+    const send = async (text: string, contextId: string = mode) =>
       (
         await rpc("SendMessage", {
           message: {
             messageId: randomUUID(),
-            contextId: mode,
+            contextId,
             role: "ROLE_USER",
             parts: [{ text }],
           },
@@ -160,6 +176,76 @@ test.for(["direct", "queued"] as const)(
     const beforeChild = await get(yielded.id);
     const controlTask = await get((await controlRequest).id);
     expect(yielded.id).not.toBe(controlTask.id);
+    const list = () =>
+      client.request<{ sessions: Array<{ key: string; sessionId: string; spawnedBy?: string }> }>(
+        "sessions.list",
+        { limit: 100, includeUnknown: true, excludeSubagents: false },
+      );
+    const rows = (await list()).sessions;
+    const root = rows.find((row) => row.key.includes(":a2a:") && row.key.endsWith(`:${mode}`))!;
+    expect(root).toBeDefined();
+    await client.request("sessions.messages.subscribe", {
+      key: root.key,
+      subscriptionId: root.key,
+    });
+    if (mode === "reset") {
+      const runFor = (key: string) => {
+        const matched = events.findLast((event) => {
+          const payload = event.payload as { sessionKey?: string; phase?: string } | undefined;
+          return (
+            event.event === "sessions.changed" &&
+            payload?.sessionKey === key &&
+            ["start", "model"].includes(payload.phase ?? "")
+          );
+        });
+        const payload = matched?.payload as { runId: string } | undefined;
+        expect(payload?.runId).toBeTruthy();
+        return payload!.runId;
+      };
+      const rootRunId = runFor(root.key);
+      const paused = await client.request("agent.wait", { runId: rootRunId, timeoutMs: 20_000 });
+      expect(paused).toMatchObject({ status: "ok", yielded: true, livenessState: "paused" });
+      const children = rows.filter((row) => row.spawnedBy === root.key);
+      expect(children).toHaveLength(1);
+      const childRunId = runFor(children[0]!.key);
+      const reset = await client.request<{
+        ok: boolean;
+        key: string;
+        entry: { sessionId: string; lifecycleRevision: string };
+      }>("sessions.reset", { key: root.key, reason: "reset" });
+      expect(reset).toMatchObject({ ok: true, key: root.key });
+      expect(reset.entry.lifecycleRevision).toEqual(expect.any(String));
+      expect(reset.entry.sessionId).toBe(root.sessionId);
+      expect((await list()).sessions.find((row) => row.key === root.key)?.sessionId).toBe(
+        reset.entry.sessionId,
+      );
+      await expect.poll(() => childTransportClosed, { timeout: 10_000 }).toBe(true);
+      const childEnd = await client.request("agent.wait", { runId: childRunId, timeoutMs: 10_000 });
+      expect(childEnd).toMatchObject({ status: "error", error: "aborted" });
+      const healthy = await send("A2A_CONTROL_REQUEST", "control-after-reset");
+      expect(await get(healthy.id)).toMatchObject(completed("A2A_CONTROL_ANSWER"));
+      let finalTask = await get(yielded.id);
+      try {
+        await expect
+          .poll(
+            async () => {
+              finalTask = await get(yielded.id);
+              return finalTask.status.state;
+            },
+            { timeout: 10_000 },
+          )
+          .not.toBe("TASK_STATE_WORKING");
+      } finally {
+        process.stdout.write(
+          `A2A_RESET_PROOF ${JSON.stringify({ mode, control: controlTask, beforeChild, rootRunId, paused, reset, childEnd, childTransportClosed, healthy, finalTask, steps })}\n`,
+        );
+      }
+      expect(finalTask).toMatchObject({ id: yielded.id, status: { state: "TASK_STATE_FAILED" } });
+      expect(steps).not.toContain("child answered");
+      expect(provider.errors).toEqual([]);
+      expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
+      return;
+    }
     childRelease.resolve();
     await expect
       .poll(() => steps.includes("requester resumed and answered"), { timeout: 30_000 })
@@ -178,13 +264,52 @@ test.for(["direct", "queued"] as const)(
         { timeout: 20_000 },
       )
       .toBe(true);
+    const history = await client.request<{ messages: Array<{ role: string; content?: unknown }> }>(
+      "chat.history",
+      { sessionKey: root.key, limit: 100 },
+    );
+    const visibleFinals = history.messages.filter(
+      (message) =>
+        message.role === "assistant" &&
+        JSON.stringify(message.content).includes("A2A_FINAL_AFTER_YIELD"),
+    );
+    const finalMessages = events.filter(
+      (event) =>
+        event.event === "session.message" &&
+        JSON.stringify(event.payload).includes("A2A_FINAL_AFTER_YIELD"),
+    );
+    const finalEvents = events.filter((event) => {
+      const payload = event.payload as { sessionKey?: string; runId?: string } | undefined;
+      return payload?.sessionKey === root.key && payload.runId?.startsWith("announce:");
+    });
     process.stdout.write(
-      `A2A_PROOF ${JSON.stringify({ mode, control: controlTask, beforeChild, finalTask, steps, outboundFailure: outboundFailure() })}\n`,
+      `A2A_PROOF ${JSON.stringify({ mode, control: controlTask, beforeChild, finalTask, steps, outboundFailure: outboundFailure(), history, finalMessages, finalEvents })}\n`,
     );
     expect(provider.errors).toEqual([]);
     expect(controlTask).toMatchObject(completed("A2A_CONTROL_ANSWER"));
     expect(beforeChild).toMatchObject({ id: yielded.id, status: { state: "TASK_STATE_WORKING" } });
     expect(finalTask).toMatchObject({ id: yielded.id, ...completed("A2A_FINAL_AFTER_YIELD") });
     expect(outboundFailure()).toBe(false);
+    expect(visibleFinals).toHaveLength(1);
+    expect(finalMessages).toHaveLength(1);
+    expect(finalEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: "agent",
+          payload: expect.objectContaining({
+            stream: "lifecycle",
+            data: expect.objectContaining({ phase: "end" }),
+          }),
+        }),
+        expect.objectContaining({
+          event: "chat",
+          payload: expect.objectContaining({ state: "final" }),
+        }),
+        expect.objectContaining({
+          event: "sessions.changed",
+          payload: expect.objectContaining({ phase: "end" }),
+        }),
+      ]),
+    );
   },
 );

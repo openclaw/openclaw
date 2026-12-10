@@ -18,6 +18,7 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { SubagentAnnouncePreparationConflictError } from "../announce/subagent-announce-result.js";
+import { getFollowupForCohort } from "../completion/session-followup-completion.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import { settleRequesterBatchMemberDelivery } from "../completion/subagent-completion-mutation.kernel.js";
 import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.js";
@@ -38,6 +39,7 @@ import {
   assertSubagentRegistryWriteOutcomeKnown,
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
+import { hasRequesterWakeForRun, listSubagentRunsForRequester } from "./subagent-registry-read.js";
 import {
   assertRequesterSettleWakeBatchCurrent,
   mutateRequesterSettleWakeBatch,
@@ -121,7 +123,7 @@ export async function retireSubagentObligationsInContext(
   const requesterNotified =
     options.requesterNotified === true || isRetiredByLiveRequesterTurn(entry);
   const workerContext = captureOpenClawStateWorkerContext();
-  await mutateSubagentRuns(
+  const retirement = await mutateSubagentRuns(
     [entry.runId],
     (rows) => {
       const current = rows.get(entry.runId);
@@ -194,6 +196,24 @@ export async function retireSubagentObligationsInContext(
       },
     },
   );
+  const runId = retirement?.wake.requesterRunId;
+  if (
+    retirement &&
+    !retirement.keepsCohort &&
+    !retirement.wake.pauseNotice &&
+    retirement.wake.requesterYieldBatch &&
+    runId &&
+    !listSubagentRunsForRequester(entry.requesterSessionKey, {
+      requesterAgentId: entry.requesterAgentId,
+      requesterStorePath: entry.requesterStorePath ?? null,
+    }).some((child) => hasRequesterWakeForRun(child, runId))
+  ) {
+    const completion = getFollowupForCohort([entry]);
+    if (completion?.ownsExecution(runId)) {
+      await completion.settle(runId, { status: "error", error: "aborted" });
+      completion.finishExecution(runId);
+    }
+  }
 }
 
 /** The requester's own running turn is the caller; it already knows what it stopped. */
