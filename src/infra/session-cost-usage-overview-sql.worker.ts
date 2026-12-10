@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql, type RawBuilder } from "kysely";
 import { INTERNAL_SESSION_EFFECTS_SEGMENT } from "../config/sessions/internal-session-key.js";
 import {
@@ -5,8 +6,9 @@ import {
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
 import { admitCanonicalSessionEntry } from "../config/sessions/session-entry-json.js";
+import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import { buildUsageSessionOwners, usageSessionIdentity } from "../sessions/usage-session-owners.js";
 import { createUsageCalendar } from "../shared/usage-calendar.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -72,11 +74,9 @@ export type UsageOverviewSqlFile = {
  * role that sees every shared session unless it was a draft.
  */
 export type UsageOverviewSqlViewer = {
-  visibleKeys: string[];
   /** The operator's profile and its aliases: a kept human creator among them is theirs. */
   creatorIds: string[];
-  /** Whether the operator's role sees shared sessions it neither created nor joined. */
-  shared: boolean;
+  sessionCap: "write" | "suggest" | "view" | "invited" | "none";
 };
 
 /** Stored creator and privacy of a source (`bindSessionUsageSourceFacts`). */
@@ -245,6 +245,46 @@ function readOverviewEntries(
 }
 
 /**
+ * Keys of `stored` the viewer's session boundary shows, by the session filter's rule
+ * (`createProfileSessionEntryFilter`): never incognito; its own sessions; others' non-draft
+ * sessions under a cap that shares them, and under `invited` only the sessions it joined.
+ */
+function readVisibleOverviewKeys(
+  db: EngineConnection,
+  stored: ReadonlyMap<string, OverviewEntry>,
+  viewer: UsageOverviewSqlViewer,
+): Set<string> {
+  const creatorIds = new Set(viewer.creatorIds);
+  const keys = [...stored.keys()].filter((key) => !isIncognitoSessionKey(key));
+  const rows = runStatement(
+    db,
+    sql<{ session_key: string; entry_json: string; member: number }>`SELECT n.session_key,
+      n.entry_json, ${
+        viewer.sessionCap === "invited"
+          ? sql`EXISTS (SELECT 1 FROM session_members m WHERE m.session_key = n.session_key
+            AND m.identity_id IN ${sqliteStringSet(viewer.creatorIds)})`
+          : sql`1`
+      } AS member
+      FROM session_nodes n WHERE n.session_key IN ${sqliteStringSet(keys)}`,
+  );
+  const visible = new Set<string>();
+  for (const row of rows) {
+    const entry: unknown = JSON.parse(row.entry_json);
+    if (!isRecord(entry) || entry.incognito === true) {
+      continue;
+    }
+    const creator = sessionCreatorProfileId(stored.get(row.session_key)!.createdActor);
+    if (
+      (creator !== undefined && creatorIds.has(creator)) ||
+      (viewer.sessionCap !== "none" && row.member === 1 && entry.visibility !== "draft")
+    ) {
+      visible.add(row.session_key);
+    }
+  }
+  return visible;
+}
+
+/**
  * The unfiltered overview of `agentId` from report rows and session rows of this database in
  * the caller's read snapshot, or the reason the store needs per-session rows instead. The
  * population follows usage discovery: windows whose transcript changed since the range
@@ -327,7 +367,7 @@ function readUsageOverviewSqlInDatabase(
   const everyOwner = ownersOf(Object.fromEntries(stored));
   // A restricted view resolves each session among the rows it may see, as the session filter
   // does: aliases sharing a session id (a cron job and its run) settle on the visible one.
-  const visible = params.viewer && new Set(params.viewer.visibleKeys);
+  const visible = params.viewer && readVisibleOverviewKeys(db, stored, params.viewer);
   const store = Object.fromEntries(
     visible ? [...stored].filter(([key]) => visible.has(key)) : stored,
   );
@@ -463,7 +503,11 @@ function readUsageOverviewSqlInDatabase(
         facts.created_actor_id !== null &&
         viewerIds.has(facts.created_actor_id)
       ) &&
-      !(params.viewer!.shared && facts.private === 0)
+      !(
+        params.viewer!.sessionCap !== "none" &&
+        params.viewer!.sessionCap !== "invited" &&
+        facts.private === 0
+      )
     ) {
       return null;
     }

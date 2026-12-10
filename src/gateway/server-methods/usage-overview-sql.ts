@@ -104,12 +104,9 @@ export async function loadUsageOverviewSqlAgents(params: {
   dayBucket?: UsageDailyBucket;
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
-  /** The operator's view when a session boundary limits it: visible session keys by agent. */
-  viewer?: Omit<UsageOverviewSqlViewer, "visibleKeys"> & {
-    visibleKeys: ReadonlyMap<string, string[]>;
-  };
+  viewer?: UsageOverviewSqlViewer;
 }): Promise<AgentOverview[] | undefined> {
-  const { viewer: view, ...request } = params;
+  const { viewer, ...request } = params;
   return readWithSessionStoreTopology(async () => {
     const agentIds = params.agentId
       ? [normalizeAgentId(params.agentId)]
@@ -118,10 +115,6 @@ export async function loadUsageOverviewSqlAgents(params: {
         );
     const loaded = await runUsageAgentTasks(
       agentIds.map((agentId) => async () => {
-        const viewer: UsageOverviewSqlViewer | undefined = view && {
-          ...view,
-          visibleKeys: view.visibleKeys.get(agentId) ?? [],
-        };
         return {
           agentId,
           result: await loadUsageOverviewSqlFromCache({

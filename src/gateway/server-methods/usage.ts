@@ -56,6 +56,7 @@ import {
 import {
   prepareProjectedSessionSharing,
   prepareSessionSharingProfiles,
+  resolveSessionListBoundary,
 } from "../session-sharing-read.js";
 import { createSessionListEntryFilter } from "../session-sharing.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
@@ -83,7 +84,6 @@ import {
   withUsageRequestBudget,
 } from "./usage-session-loading.js";
 import {
-  listVisibleUsageSessionKeys,
   loadUsageSessionContext,
   projectUsageCreator,
   selectUsageSessions,
@@ -151,6 +151,17 @@ export const usageHandlers: GatewayRequestHandlers = {
                   : undefined,
             })?.(key, entry) !== false
         : undefined;
+    // The summed overview applies the same boundary in SQL over the rows it reads.
+    const boundary =
+      sessionCap === undefined
+        ? undefined
+        : resolveSessionListBoundary({ client: client ?? null, cfg: config }, { sessionCap });
+    const sqlViewer =
+      sessionCap === undefined || boundary === undefined
+        ? undefined
+        : boundary === "none"
+          ? { sessionCap: "none" as const }
+          : { profileId: boundary.profileId, sessionCap };
     const profileId = gatewayClientSessionCreator(client ?? null)?.id;
     const visibilityIdentity = sessionCap && profileId ? `${profileId}:${sessionCap}` : undefined;
     const { startMs, endMs, includeUntimestamped } = range;
@@ -271,18 +282,16 @@ export const usageHandlers: GatewayRequestHandlers = {
                     dayBucket,
                     grouping: groupingMode,
                     page: sqlOverview,
-                    ...(visibilityFilter
+                    ...(sqlViewer
                       ? {
                           viewer: {
-                            creatorIds: profileId
-                              ? [profileId, ...readResidentUserProfileAliases(profileId)]
+                            creatorIds: sqlViewer.profileId
+                              ? [
+                                  sqlViewer.profileId,
+                                  ...readResidentUserProfileAliases(sqlViewer.profileId),
+                                ]
                               : [],
-                            shared: sessionCap !== "none" && sessionCap !== "invited",
-                            visibleKeys: await listVisibleUsageSessionKeys({
-                              projection: requireSessionRowProjection(context),
-                              agentId: effectiveAgentId,
-                              visibilityFilter,
-                            }),
+                            sessionCap: sqlViewer.sessionCap,
                           },
                         }
                       : {}),

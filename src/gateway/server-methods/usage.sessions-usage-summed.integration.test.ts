@@ -27,6 +27,7 @@ import { createDirectChatContext } from "../server-chat.agent-events.test-helper
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
 import { createProfileSessionEntryFilter } from "../session-sharing-read.js";
+import * as sessionUtilsList from "../session-utils-list.js";
 import type { GatewayClient } from "./types.js";
 import * as usageOverviewSql from "./usage-overview-sql.js";
 import * as usageResultCache from "./usage-result-cache.js";
@@ -831,6 +832,7 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
           .mockImplementation((snapshot) => snapshot.load());
         const summedRead = async (params: Record<string, unknown>, client: GatewayClient) => {
           const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+          const walk = vi.spyOn(sessionUtilsList, "prepareSessionRowSelection");
           try {
             const result = await readUsage(
               params,
@@ -841,9 +843,13 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
             expect(results.some((item) => item.kind === "overview-sql" && "report" in item)).toBe(
               true,
             );
+            // The boundary applies in SQL to the rows the read sums: session rows are selected
+            // only for the page's candidates, never walked whole.
+            expect(walk.mock.calls.every((call) => call[2]?.candidateKeys)).toBe(true);
             return result;
           } finally {
             worker.mockRestore();
+            walk.mockRestore();
           }
         };
         const perSession = async (params: Record<string, unknown>, client: GatewayClient) => {
