@@ -143,7 +143,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   /** Optional route that resolves the disabled reason, shown beside it. */
   disabledReasonAction?: { label: string; href: string; onNavigate: () => void };
   disabledReasonBusy?: boolean;
-  disabledReasonWrap?: boolean;
+  disabledReasonExpandable?: boolean;
   disabledBanner?: ChatComposerDisabledBanner;
   runError?: ChatRunError | null;
   sending: boolean;

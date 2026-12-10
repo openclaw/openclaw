@@ -10,12 +10,13 @@ import { preserveComposerActionTarget } from "../../../lib/composer-input.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
 import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
+import { projectGateway } from "../../../lib/reactive/application.ts";
 import "../../../styles/chat/composer-surface.css";
 import "../../../styles/chat/composer-mobile.css";
-import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import type {
   BindComposerActionMenu,
   ComposerMenuAction,
@@ -218,7 +219,7 @@ export function renderChatComposerView(
     props.disabledReason
       ? {
           text: props.disabledReason,
-          wrap: props.disabledReasonWrap,
+          expandable: props.disabledReasonExpandable,
           tone: props.disabledReasonTone ?? ("danger" as const),
           icon: props.disabledReasonBusy ? (
             <span class="btn__spinner" aria-hidden="true" />
@@ -246,22 +247,65 @@ export function renderChatComposerView(
       {(initialStatus) => {
         // Solid can rerun the outgoing bindings after the live status clears.
         const status = () => primaryComposerStatus() ?? initialStatus;
+        const [expanded, setExpanded] = createSignal(false);
+        const [clipped, setClipped] = createSignal(false);
+        let text: HTMLElement | undefined;
+        createLayoutMeasurement(
+          () => (status().expandable && !expanded() ? status().text : undefined),
+          () => {
+            if (!text || !status().expandable || expanded()) {
+              return undefined;
+            }
+            const target = text;
+            const next = target.scrollWidth > target.clientWidth + 1;
+            return () => setClipped(next);
+          },
+          { targets: () => (text && status().expandable ? [text] : []), fonts: true },
+        );
+        const expandable = () => Boolean(status().expandable) && (expanded() || clipped());
         return (
           <div class="agent-chat__composer-status" data-tone={status().tone}>
             <div
               id={props.disabledReason ? disabledReasonId() : undefined}
               class={[
                 "agent-chat__composer-status-band",
-                { "agent-chat__composer-status-band--wrap": status().dismissible || status().wrap },
+                {
+                  "agent-chat__composer-status-band--wrap":
+                    status().dismissible || (expandable() && expanded()),
+                },
               ]}
               role={status().tone === "danger" ? "alert" : "status"}
               aria-live="polite"
               aria-busy={props.disabledReasonBusy ? "true" : "false"}
+              onMouseDown={(event) => {
+                if (expandable()) {
+                  event.preventDefault();
+                }
+              }}
+              onClick={() => {
+                if (expandable()) {
+                  setExpanded((open) => !open);
+                }
+              }}
             >
               <span class="agent-chat__composer-status-icon" aria-hidden="true">
                 {status().icon}
               </span>
-              <span class="agent-chat__composer-status-text">{status().text}</span>
+              <span class="agent-chat__composer-status-text" ref={(element) => (text = element)}>
+                {status().text}
+              </span>
+              <Show when={expandable()}>
+                <button
+                  type="button"
+                  class="chat-inline-disclosure"
+                  aria-expanded={expanded() ? "true" : "false"}
+                  aria-label={t(expanded() ? "chat.messages.showLess" : "chat.messages.showMore")}
+                >
+                  <span class="chat-workspace-conflict-notice__chevron" aria-hidden="true">
+                    <Icon name="chevronUp" />
+                  </span>
+                </button>
+              </Show>
               <Show when={status().dismissible}>
                 <IconButton
                   size={28}

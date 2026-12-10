@@ -603,11 +603,11 @@ it("dismisses only the current dictation failure without changing the draft", as
   renderComposerInto(container, {
     ...currentProps,
     disabledReason: pending,
-    disabledReasonWrap: true,
+    disabledReasonExpandable: true,
   });
   expect(alert()).toBe(status);
   expect(status?.textContent).toBe(pending);
-  expect(status?.classList.contains("agent-chat__composer-status-band--wrap")).toBe(true);
+  expect(status?.classList.contains("agent-chat__composer-status-band--wrap")).toBe(false);
   expect(status?.querySelector("button")).toBeNull();
 
   renderComposerInto(container, { ...currentProps, disabledReason: "Preparing workspace…" });

@@ -188,6 +188,7 @@ openclaw-pending-session-create {
 }
 
 .chat-workspace-conflict-notice:not([open]) .chat-workspace-conflict-notice__chevron,
+[aria-expanded="false"] > .chat-workspace-conflict-notice__chevron,
 .chat-pr__checks[open] .chat-pr__checks-chevron svg,
 .chat-ci__job[open] > summary .chat-ci__chevron,
 .chat-ci__skipped[open] > summary .chat-ci__chevron,

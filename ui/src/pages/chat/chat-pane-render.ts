@@ -325,7 +325,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       canSend: composerAccess && available,
       modelRequiredReason: catalog || suggestionViewer ? undefined : requiredReason,
       disabledReason: blockingComposerReason ?? offlinePendingReason,
-      disabledReasonWrap: blockingComposerReason === null && offlinePendingReason !== null,
+      disabledReasonExpandable: blockingComposerReason === null && offlinePendingReason !== null,
       disabledReasonTone:
         !composerAccess ||
         disabledReason ||
