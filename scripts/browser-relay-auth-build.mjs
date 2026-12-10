@@ -78,9 +78,6 @@ export function resolveBrowserRelayAuthBuild(env = process.env, repoRoot = proce
   const qualified = env.OPENCLAW_BROWSER_RELAY_AUTH_QUALIFIED;
   const rehearsal = env.OPENCLAW_BROWSER_RELAY_AUTH_RELEASE;
   if (!qualified) {
-    if (rehearsal && env.OPENCLAW_BUILD_PRIVATE_QA !== "1") {
-      throw new Error("Browser relay rehearsal requires a private QA build");
-    }
     return resolveRelayAuthRelease(
       rehearsal,
       env.OPENCLAW_BUILD_TIMESTAMP,

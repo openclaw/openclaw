@@ -116,11 +116,20 @@ describe("qualified browser relay release record", () => {
     expect(browserRelayAuthRecordJson(lock.plan.browser_relay_auth)).toBe(
       browserRelayAuthRecordJson(record),
     );
+    const rehearsal = JSON.stringify({
+      phase: "rehearsal",
+      effectivePhase: "strict",
+      clockAt: "2030-01-01T00:00:00.000Z",
+    });
+    expect(
+      resolveBrowserRelayAuthBuild({ OPENCLAW_BROWSER_RELAY_AUTH_RELEASE: rehearsal }),
+    ).toMatchObject({ minimumAuthVersion: 3, rehearsal: true });
     expect(() =>
       resolveBrowserRelayAuthBuild({
-        OPENCLAW_BROWSER_RELAY_AUTH_RELEASE: JSON.stringify({ phase: "rehearsal" }),
+        OPENCLAW_BROWSER_RELAY_AUTH_RELEASE: rehearsal,
+        OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1",
       }),
-    ).toThrow("private QA");
+    ).toThrow("not publishable");
     expect(resolveBrowserRelayAuthBuild({}).minimumAuthVersion).toBe(3);
   });
 });

@@ -333,11 +333,12 @@ intent, checks the exact candidate, and re-reads the predecessor receipts.
 Missing inputs stay strict; invented receipts or a diagnostic clock cannot
 qualify a publication. No rollout selection or public receipt is supplied here.
 
-For an unpublished controlled-clock proof, private-QA runtime builds may set
+For an unpublished controlled-clock proof, private runtime builds may set
 `OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` to a JSON object
 with `phase: "rehearsal"`, `effectivePhase`, `clockAt`, and (for grace)
-`v2ExpiresAt`, together with `OPENCLAW_BUILD_PRIVATE_QA=1`, then run
-`pnpm build:runtime`. Release builds reject this input. The runtime’s deadline-delay function caps each timer interval;
+`v2ExpiresAt`, then run `pnpm build:runtime`. This does not enable unrelated
+private-QA entrypoints. Release builds reject this input; package rehearsals only
+through the canonical private `--runtime-only` lifecycle. The runtime’s deadline-delay function caps each timer interval;
 callers recheck the effective phase and rearm until the absolute deadline.
 
 ## Release notes and verification

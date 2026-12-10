@@ -560,8 +560,8 @@ cannot be qualified before the recorded deadline. See the
 [release-owned rollout procedure](/reference/RELEASING#browser-relay-authentication-rollout).
 This source change does not publish or activate that rollout.
 
-For local qualification before those publications exist, private-QA builds accept
-`OPENCLAW_BUILD_PRIVATE_QA=1` with `OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` set to
+For local qualification before those publications exist, private builds accept
+`OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` set to
 a JSON object containing `phase: "rehearsal"`, `effectivePhase`, `clockAt`, and
 (for grace) `v2ExpiresAt`. Run `pnpm build:runtime` with those inputs. This exercises the real admission path, reports
 `rehearsal: true`, and supplies no invented publication dates. Release-marked
