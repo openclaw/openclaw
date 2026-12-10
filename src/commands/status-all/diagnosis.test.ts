@@ -83,14 +83,33 @@ describe("statusAllCommand diagnosis", () => {
 
   it("keeps a failed health request visible in the complete report", async () => {
     mocks.resolveStatusGatewayHealthSafe.mockResolvedValueOnce({
-      error: "health request timed out",
+      error: "health request timed out for sk-test on self-hosted-gateway",
     });
 
     const output = await reportText();
     expectReport(output, [
-      "Gateway health:\n  health request timed out",
+      "Gateway health:\n  health request timed out for sk-test on self-hosted-gateway",
       "Pasteable debug report. Auth tokens redacted.",
     ]);
+  });
+
+  it("masks complete bare API keys in Gateway health errors", async () => {
+    const payload = "synthetic_value-0123456789";
+    const keys = [
+      ["sk", "proj", `${payload}-`].join("-"),
+      ["sk", "ant", "api03", payload].join("-"),
+      ["sk", "or", "v1", payload].join("-"),
+      ["sk", "synthetic0123456789"].join("-"),
+    ];
+    mocks.resolveStatusGatewayHealthSafe.mockResolvedValueOnce({
+      error: `health request failed (${keys.join(", ")})`,
+    });
+
+    const output = await reportText();
+    expect(keys.map((key) => output.includes(key))).toEqual([false, false, false, false]);
+    expect(output).toContain(
+      "Gateway health:\n  health request failed (sk-***, sk-***, sk-***, sk-***)",
+    );
   });
 
   it("strips terminal controls from channel issues in the diagnostic report", async () => {

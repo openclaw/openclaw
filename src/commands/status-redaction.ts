@@ -8,6 +8,6 @@ export function redactStatusSecrets(text: string): string {
     "$1***",
   );
   out = out.replace(/\bBearer\s+[^\s]+/gi, "Bearer ***");
-  out = out.replace(/\bsk-[A-Za-z0-9]{10,}\b/g, "sk-***");
+  out = out.replace(/\bsk-[A-Za-z0-9_-]{10,}/g, "sk-***");
   return out;
 }
