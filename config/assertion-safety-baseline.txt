@@ -850,7 +850,7 @@ extensions/xai/realtime-voice-bridge.ts	1
 extensions/xai/realtime-voice-config.ts	2
 extensions/xai/src/tool-auth-shared.ts	2
 extensions/xai/src/x-search-config.ts	3
-extensions/xai/stream.ts	3
+extensions/xai/stream.ts	2
 extensions/xai/tts.ts	1
 extensions/xai/x-search.ts	5
 extensions/zai/index.ts	1

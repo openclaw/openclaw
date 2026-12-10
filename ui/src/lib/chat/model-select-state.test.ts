@@ -280,7 +280,8 @@ it.each<[string, ModelCatalogEntry[], UnavailableReason | undefined]>([
 
 it.each<[string, string[], boolean]>([
   ["codex", [], true],
-  ["xai", ["xai", "proxy"], true],
+  ["anthropic", ["anthropic", "proxy"], true],
+  ["xai", ["xai", "proxy"], false],
   ["openrouter", ["proxy-a", "proxy-b"], false],
 ])(
   "resolves Fast applicability for %s from the selected catalog",
