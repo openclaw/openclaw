@@ -43,13 +43,14 @@ function mountPage(
   responses: Record<string, () => unknown> = {},
   phase: ApplicationGatewaySnapshot["phase"] = "connected",
   events: readonly EventLogEntry[] = [],
+  scopes?: readonly string[],
 ) {
   let marker = "initial";
   const request = vi.fn(
     async (method: string, _params?: unknown, _options?: { signal?: AbortSignal }) =>
       responses[method] ? responses[method]() : diagnosticResponse(method, marker),
   );
-  const initial = createDebugApplicationContext(request, phase);
+  const initial = createDebugApplicationContext(request, phase, scopes);
   const source = gatewaySource(initial);
   Object.assign(source.gateway, { eventLog: events });
   const selection = createAgentSelectionCapability(
@@ -123,6 +124,17 @@ it("names the page with a level-one heading", async () => {
   const h = mountPage();
   await h.ready();
   expect(getQueriesForElement(h.page).getByRole("heading", { level: 1 }).textContent).toBe("Debug");
+});
+
+it("shows the read-access denial without diagnostics calls", async () => {
+  vi.useFakeTimers();
+  const h = mountPage({}, "connected", [], ["operator.sessions.read"]);
+  await tick(3_000);
+  await tick();
+  expect(h.alert()?.textContent).toContain(
+    "Couldn’t view Gateway diagnostics. Ask an admin to grant read access.",
+  );
+  expect(h.request).not.toHaveBeenCalled();
 });
 
 it("tolerates out-of-range event timestamps", async () => {

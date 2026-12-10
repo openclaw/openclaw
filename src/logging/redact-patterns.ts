@@ -7,6 +7,7 @@ import {
   HTTP_AUTH_SCHEME_PATTERN,
   HTTP_AUTH_SERIALIZED_QUOTE_PATTERN,
 } from "../../packages/acp-core/src/structured-auth-redaction.js";
+import { PAIRING_REDACT_PATTERNS } from "./redact-pairing.js";
 import type { RedactMatch, RedactPattern } from "./redact-pattern-runtime.js";
 import { PEM_REDACT_PATTERN_SOURCE } from "./redact-pem.js";
 
@@ -475,6 +476,7 @@ export const VENDOR_TOKEN_REDACT_PATTERNS: readonly string[] = [
 ];
 
 export const DEFAULT_REDACT_PATTERNS: readonly RedactPattern[] = [
+  ...PAIRING_REDACT_PATTERNS,
   ...DEFAULT_REDACT_FIELD_PATTERNS,
   ...VENDOR_TOKEN_REDACT_PATTERNS,
   AWS_SECRET_ACCESS_KEY_MATCHER,

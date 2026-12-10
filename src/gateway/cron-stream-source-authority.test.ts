@@ -1,11 +1,15 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
+import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toPublicCronJob } from "../cron/public-job.js";
 import { CronService } from "../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { applyJobPatch } from "../cron/service/jobs.js";
 import { loadCronStore } from "../cron/store.js";
+import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -15,16 +19,22 @@ import {
   stageActivePluginRegistry,
 } from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
+import { changeCanonicalUserChannelIdentity } from "../state/user-channel-identity-operations.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { prepareUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { restoreCronOperatorSource } from "./cron-operator-source.js";
 import {
   createCronStreamWatcherFixture,
   exitResult,
+  fakeSupervisor,
   job,
   settle,
 } from "./cron-stream-watchers.test-helpers.js";
@@ -35,7 +45,11 @@ import {
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import type { OperatorRunRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 import { recoveryFixture, pairedOperator } from "./operator-run-recovery.test-support.js";
-import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { captureCronCreatorSession } from "./server-methods/cron-input-validation.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   SharedGatewaySessionGenerationState,
   enforceSharedGatewaySessionGenerationForConfigWrite,
@@ -67,6 +81,220 @@ function createCron(storePath: string) {
     runIsolatedAgentJob: async () => ({ status: "ok" }),
   });
 }
+
+it("requires fresh custody for historical host streams and preserves configured local ownership", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const catalog = await prepareUserProfileCatalogForTest();
+    using _ = { [Symbol.dispose]: catalog.release };
+    let cfg: OpenClawConfig = { gateway: { auth: { mode: "none" } } };
+    const context = createContext([], () => cfg);
+    context.resolveGatewayContext = () => context;
+    const cron = createCron(path.join(stateDir, "cron", "jobs.json"));
+    context.cron = cron;
+    const makeWatchers = () =>
+      createCronStreamWatcherFixture({ resolveGatewayContext: () => context });
+    const historical = makeWatchers();
+    const admitted = makeWatchers();
+    const refused = makeWatchers();
+    const client = createOperatorClient({ profileId: owner.id, scopes: ["operator.write"] });
+    client.authenticatedUserId = undefined;
+    client.authenticatedUserProfile = undefined;
+    client.internal = { isLocalClient: true };
+    client.authPolicy = captureGatewayAuthPolicy(cfg, { role: "operator", authMethod: "none" });
+    try {
+      const old = await cron.add(job());
+      await historical.watchers.start(old);
+      expect(historical.fake.spawn).not.toHaveBeenCalled();
+      expect(historical.recordFailure).toHaveBeenCalledWith(
+        old.id,
+        expect.stringContaining("operator authority that authorized this stream"),
+        expect.objectContaining({ streamRestartExhausted: true }),
+        expect.any(String),
+        old.state.streamSourceIdentity,
+      );
+      const options = await captureCronCreatorSession(
+        old,
+        undefined,
+        { client, context, hasCurrentClientAuthority: () => true, captureNativeStreamSource: true },
+        cfg,
+      );
+      const renewed = await cron.update(old.id, { enabled: true }, options);
+      const stored = expectDefined(
+        (await loadCronStore(path.join(stateDir, "cron", "jobs.json"))).jobs[0],
+        "reauthorized local stream",
+      );
+      await admitted.watchers.start(stored);
+      expect(admitted.fake.spawn).toHaveBeenCalledOnce();
+      cfg = { gateway: { auth: { mode: "token", token: "synthetic-stream-token" } } };
+      await admitted.watchers.stopAll("shutdown");
+      await refused.watchers.start(renewed);
+      expect(refused.fake.spawn).not.toHaveBeenCalled();
+      expect(refused.recordFailure).toHaveBeenCalledWith(
+        renewed.id,
+        expect.stringContaining("operator authority that authorized this stream"),
+        expect.objectContaining({ streamRestartExhausted: true }),
+        expect.any(String),
+        renewed.state.streamSourceIdentity,
+      );
+    } finally {
+      await historical.watchers.stopAll("shutdown");
+      await admitted.watchers.stopAll("shutdown");
+      await refused.watchers.stopAll("shutdown");
+      cron.stop();
+    }
+  });
+});
+
+it("refuses the next native process while retaining sandbox stream payload admission", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const profile = ensureProfileForEmail("native-stream-requester@example.test");
+    setUserProfileRole(profile.id, "host");
+    const context = createContext();
+    const captured = await recoveryFixture(stateDir, profile.id, {
+      context,
+      scopes: ["operator.write"],
+      config: {
+        gateway: {
+          roles: {
+            default: "isolated",
+            definitions: {
+              host: { scopes: ["operator.write"], agents: "*", sessions: { others: "none" } },
+              isolated: {
+                scopes: ["operator.write"],
+                agents: "*",
+                sessions: { others: "none" },
+                sandbox: "required",
+              },
+            },
+          },
+        },
+      },
+    });
+    const cron = createCron(path.join(stateDir, "cron", "jobs.json"));
+    context.cron = cron;
+    const clock = createGatewaySchedulerClock(Date.now());
+    const fixture = createCronStreamWatcherFixture({
+      resolveGatewayContext: () => context,
+      scheduler: createTestGatewayScheduler(clock.clock),
+    });
+    try {
+      const created = await cron.add(job(), {
+        operatorSource: source(captured.snapshot),
+        streamOperatorSource: captured.snapshot,
+      });
+      await fixture.watchers.start(created);
+      expect(fixture.fake.spawn).toHaveBeenCalledOnce();
+      setUserProfileRole(profile.id, "isolated");
+      const sandboxJob = await cron.add(
+        {
+          ...job({ id: "sandbox-stream-job" }),
+          name: "Sandbox stream payload",
+          sessionTarget: "isolated",
+          payload: { kind: "agentTurn", message: "Handle sandbox output" },
+        },
+        {
+          operatorSource: source(captured.snapshot),
+          streamSandbox: makeCronStreamSandboxTarget({
+            operator: {
+              profileId: profile.id,
+              scopes: ["operator.write"],
+              assignedRole: "isolated",
+              githubLogin: null,
+              gatewayAccessGrant: null,
+            },
+          }),
+        },
+      );
+      const payload = expectDefined(
+        await restoreCronOperatorSource({
+          job: sandboxJob,
+          context,
+          deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
+        }),
+        "sandbox stream payload admission",
+      );
+      try {
+        expect(payload.authority.rolePolicy?.sandboxRequired).toBe(true);
+      } finally {
+        payload.release();
+      }
+      const run = expectDefined(fixture.fake.runs[0], "admitted native process");
+      expect(run.cancel).not.toHaveBeenCalled();
+      expectDefined(fixture.fake.exits[0], "native process exit")(exitResult());
+      await settle();
+      await fixture.watchers.start(created);
+      await settle();
+      await clock.advanceTo(expectDefined(clock.armedAtMs, "next native process start"));
+      await fixture.watchers.stopAll("shutdown");
+      expect(fixture.fake.spawn).toHaveBeenCalledOnce();
+      expect(fixture.recordFailure).toHaveBeenCalledWith(
+        created.id,
+        expect.stringContaining("operator authority that authorized this stream"),
+        expect.objectContaining({ streamRestartExhausted: true }),
+        expect.any(String),
+        created.state.streamSourceIdentity,
+      );
+    } finally {
+      await fixture.watchers.stopAll("shutdown");
+      cron.stop();
+    }
+  });
+});
+
+it("recovers a channel-created native stream under its original linked sender", () =>
+  withAdminIngress(async ({ admins, context: ingress, gateway, state, cfg }) => {
+    const catalog = await prepareUserProfileCatalogForTest();
+    using _ = { [Symbol.dispose]: catalog.release };
+    const member = expectDefined(admins[0], "linked sender");
+    setUserProfileRole(member.profile.id, "member");
+    const authority = expectDefined(
+      prepareInternalGetReplyOptions(undefined, await ingress(member.identity.senderId))
+        ?.operatorAuthority,
+      "admitted channel sender",
+    );
+    const cron = createCron(path.join(state.stateDir, "cron", "jobs.json"));
+    gateway.cron = cron;
+    gateway.resolveGatewayContext = () => gateway;
+    const client = createOperatorClient({
+      profileId: member.profile.id,
+      scopes: [...authority.scopes],
+    });
+    client.internal = { operatorRunAuthority: authority };
+    const fixture = createCronStreamWatcherFixture({ resolveGatewayContext: () => gateway });
+    const refused = createCronStreamWatcherFixture({ resolveGatewayContext: () => gateway });
+    try {
+      const options = await captureCronCreatorSession(
+        job(),
+        undefined,
+        { client, context: gateway, captureNativeStreamSource: true },
+        cfg,
+      );
+      const created = await cron.add(job(), options);
+      const stored = expectDefined(
+        (await loadCronStore(path.join(state.stateDir, "cron", "jobs.json"))).jobs[0],
+        "persisted channel stream",
+      );
+      await fixture.watchers.start(stored);
+      expect(fixture.fake.spawn).toHaveBeenCalledOnce();
+      await changeCanonicalUserChannelIdentity("unlink", member.profile.id, member.identity);
+      await fixture.watchers.stopAll("shutdown");
+      await refused.watchers.start(created);
+      await refused.watchers.stopAll("shutdown");
+      expect(refused.fake.spawn).not.toHaveBeenCalled();
+      expect(refused.recordFailure).toHaveBeenCalledWith(
+        created.id,
+        expect.stringContaining("operator authority that authorized this stream"),
+        expect.objectContaining({ streamRestartExhausted: true }),
+        expect.any(String),
+        created.state.streamSourceIdentity,
+      );
+    } finally {
+      await fixture.watchers.stopAll("shutdown");
+      await refused.watchers.stopAll("shutdown");
+      cron.stop();
+    }
+  }));
 
 it("retains admitted stream grants across payload edits and recovery, but reauthorizes every fresh start", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
@@ -376,3 +604,59 @@ it.each(["revoked", "unavailable"] as const)(
     });
   },
 );
+
+it("refuses OCID recovery without the original private process source", async () => {
+  const fake = fakeSupervisor();
+  const fixture = createCronStreamWatcherFixture({ getProcessSupervisor: () => fake.supervisor });
+  const savedPrincipal = {
+    kind: "owner",
+    peerKey: `iroh:${"dc".repeat(32)}`,
+    authority: {
+      clawId: "host-stream-claw",
+      rootPub: "host-stream-root",
+      listedSeq: 2,
+      ownerDevice: "host-owner",
+    },
+  } satisfies OpenClawIdTunnelPrincipal;
+  const stored = job({
+    operatorSource: {
+      executionRevision: "source-revision",
+      source: {
+        version: 1,
+        agentId: "main",
+        sessionKey: "agent:main:creator",
+        sessionId: "creator",
+        sourceRunId: "creator-run",
+        snapshot: {
+          profileId: "gateway-owner",
+          scopes: ["operator.admin"],
+          assignedRole: null,
+          githubLogin: null,
+          grant: null,
+          aliasBindingIds: [],
+          authPolicy: {
+            generation: "",
+            grantGeneration: "fixture",
+            role: "operator",
+            authMethod: "trusted-proxy",
+          },
+          controlUiAdmin: true,
+          localOperator: false,
+          sourceIngress: "control-ui",
+          openclawIdPrincipal: savedPrincipal,
+        },
+      },
+    },
+  });
+  const savedJob = JSON.stringify(stored);
+  await fixture.watchers.start(JSON.parse(savedJob));
+  await fixture.watchers.stopAll("shutdown");
+  expect(fake.spawn).not.toHaveBeenCalled();
+  expect(fixture.recordFailure).toHaveBeenCalledWith(
+    "stream-job",
+    expect.stringContaining("operator authority"),
+    expect.objectContaining({ streamRestartExhausted: true }),
+    expect.any(String),
+    expect.any(String),
+  );
+});

@@ -566,16 +566,26 @@ describe("dedicated worker websocket protocol", () => {
     expect(invalid.service.pushLiveEvent).not.toHaveBeenCalled();
   });
 
-  it("returns closed transcript errors without closing the worker connection", async () => {
-    const harness = attachHarness({ commitFailure: "stale-base-leaf" });
+  it("rejects pipelined inference after a transcript error without closing the worker connection", async () => {
+    const harness = attachHarness({
+      identity: ATTACHED_IDENTITY,
+      commitFailure: "stale-base-leaf",
+    });
     await admit(harness);
     harness.sendRequest("worker.transcript.commit", TRANSCRIPT_COMMIT);
+    harness.sendRequest("worker.inference.start", INFERENCE_START, "dependent-inference");
 
-    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(2));
+    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(3));
     expect(harness.responses[1]).toMatchObject({
       ok: false,
       error: { details: { reason: "stale-base-leaf" } },
     });
+    expect(harness.responses[2]).toMatchObject({
+      id: "dependent-inference",
+      ok: false,
+      error: { details: { reason: "gateway-unavailable" } },
+    });
+    expect(harness.service.startInference).not.toHaveBeenCalled();
     expect(harness.close).not.toHaveBeenCalled();
   });
 

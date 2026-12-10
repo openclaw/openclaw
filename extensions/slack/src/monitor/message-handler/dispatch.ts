@@ -52,6 +52,10 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
         channelId: prepared.message.channel,
         // First-mode roots publish in a thread even without a status target.
         threadTs: setup.streamThreadHint,
+        requestRootTs:
+          prepared.ctxPayload.ChatType === "group" && !setup.isThreadReply
+            ? prepared.message.ts
+            : undefined,
         eventScope: prepared.eventScope,
       },
       {
@@ -525,7 +529,7 @@ async function dispatchSlackMessageWithSetup(
   } finally {
     await progress.cancel();
     if (!progress.useDraftProgressCard) {
-      await draftStream?.discardPending();
+      await draftStream?.stop();
     }
   }
 

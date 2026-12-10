@@ -36,6 +36,7 @@ import { diffConfigPaths } from "./config-diff.js";
 import {
   candidateApplications,
   createObservedCandidate,
+  formatConfigReloadFailure,
   isConfigReloadSuperseded,
   isDeferredPluginApplication,
   promoteAcceptedConfigSnapshot,
@@ -564,7 +565,8 @@ export function startGatewayConfigReloader(
       settleCandidateApplications(candidate, "failed");
       return completeApplication();
     }
-    const plan = buildPlan(pluginLifecycle);
+    const plan = await buildPlan(pluginLifecycle);
+    await checkpoint();
     if (nextSettings.mode === "off" && !pluginLifecycle) {
       opts.log.info("config reload disabled (gateway.reload.mode=off)");
       await commitReloadBaseline({ runtimeApplied: false });
@@ -1033,7 +1035,7 @@ export function startGatewayConfigReloader(
           clearReloadTimer();
         }
         leaseRetryDelayMs = 0;
-        opts.log.error(`config reload failed: ${String(error)}`);
+        opts.log.error(formatConfigReloadFailure(error));
       }
     });
     watcherReload = reload;

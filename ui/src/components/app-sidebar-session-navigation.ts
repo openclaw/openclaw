@@ -217,7 +217,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   effectiveSessionsGrouping(): SidebarSessionsGrouping {
-    return this.sessionsGrouping;
+    return this.sidebarAgentsMode === "roster" ? "none" : this.sessionsGrouping;
   }
 
   setSessionSortMode(mode: SidebarSessionSortMode) {

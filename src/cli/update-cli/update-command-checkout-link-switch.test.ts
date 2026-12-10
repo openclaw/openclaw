@@ -2,45 +2,21 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import * as packageMetadata from "../../infra/update-check-package-target.js";
-import * as updateCheck from "../../infra/update-check.js";
 import * as updateGlobal from "../../infra/update-global.js";
 import type { ResolvedGlobalInstallTarget } from "../../infra/update-global.js";
 import * as gitReleaseRunner from "../../infra/update-runner-git-release.js";
 import * as processRunner from "../../process/exec.js";
-import { defaultRuntime } from "../../runtime.js";
-import {
-  OPENCLAW_AGENT_SCHEMA_VERSION,
-  OPENCLAW_STATE_SCHEMA_VERSION,
-} from "../../state/openclaw-schema-versions.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
-import * as shared from "./shared.js";
 import { updateGitInstall } from "./update-command-git.js";
 import { inspectCheckoutLinkPackageSwitch } from "./update-command-package-destination.js";
-import * as servicePlan from "./update-command-service-plan.js";
-import { updateCommand } from "./update-command.js";
-
-const triage = vi.hoisted(() => vi.fn());
-vi.mock("../../infra/update-triage.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../infra/update-triage.js")>()),
-  prepareUpdateFailureTriage: async () => triage,
-}));
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const TARGET = "2026.11.19";
-// A schema-compatible target, so only the install layout can stop the switch.
-const CURRENT_SCHEMA_VERSIONS = {
-  state: OPENCLAW_STATE_SCHEMA_VERSION,
-  agent: OPENCLAW_AGENT_SCHEMA_VERSION,
-};
 let base: string;
 let checkout: string;
 let globalRoot: string;
 let link: string;
-let commands: string[];
-let output: unknown[];
-let lines: string[];
 
 async function writeManifest(root: string) {
   await fs.mkdir(path.join(root, "dist"), { recursive: true });
@@ -85,23 +61,9 @@ beforeEach(async () => {
     path.join(base, "state", "openclaw.json"),
     `${JSON.stringify({ update: { channel: "dev" } })}\n`,
   );
-  commands = [];
-  vi.spyOn(processRunner, "runCommandWithTimeout").mockImplementation(async (argv) => {
-    commands.push(argv.join(" "));
-    return createCommandResult({ stderr: "not available in this fixture", code: 1 });
-  });
-  output = [];
-  lines = [];
-  vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => {
-    output.push(value);
-  });
-  vi.spyOn(defaultRuntime, "log").mockImplementation((value) => {
-    lines.push(String(value));
-  });
-  vi.spyOn(defaultRuntime, "error").mockImplementation((value) => {
-    lines.push(String(value));
-  });
-  triage.mockClear();
+  vi.spyOn(processRunner, "runCommandWithTimeout").mockResolvedValue(
+    createCommandResult({ stderr: "not available in this fixture", code: 1 }),
+  );
 });
 
 afterEach(async () => {
@@ -173,76 +135,10 @@ it.each([
   await expect(inspect(await arrange())).resolves.toBeNull();
 });
 
-it.each([true, false])(
-  "refuses `openclaw update --channel beta` before any change (json: %s)",
-  async (json) => {
-    vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(link);
-    vi.spyOn(process, "cwd").mockReturnValue(checkout);
-    vi.spyOn(updateCheck, "resolveUpdateInstallKind").mockResolvedValue("git");
-    vi.spyOn(updateCheck, "resolveNpmChannelTag").mockResolvedValue({
-      tag: "beta",
-      version: TARGET,
-    });
-    vi.spyOn(packageMetadata, "fetchNpmPackageTargetStatus").mockResolvedValue({
-      version: TARGET,
-      nodeEngine: null,
-      schemaVersions: CURRENT_SCHEMA_VERSIONS,
-    });
-    // Global-root discovery runs `pnpm root -g`; the fixture supplies its answer directly.
-    vi.spyOn(updateGlobal, "resolveGlobalInstallTarget").mockResolvedValue(pnpmTarget());
-    vi.spyOn(servicePlan, "resolveManagedServicePackageUpdatePlan").mockResolvedValue({
-      rootRedirect: null,
-      serviceUnitTarget: path.join(checkout, "dist", "index.js"),
-      service: { running: true, serviceUpdateVerdict: { kind: "foreign" } },
-    });
-
-    await expect(updateCommand({ json, yes: true, channel: "beta" })).rejects.toMatchObject({
-      code: 1,
-    });
-
-    const text = lines.join("\n");
-    if (json) {
-      expect(output.at(-1)).toMatchObject({
-        status: "error",
-        reason: "unsupported-package-target",
-        failedStep: {
-          failureFacts: [expect.objectContaining({ code: "unsupported-package-target" })],
-          // Agents read the command that keeps following the channel from the failed step.
-          recoverySteps: [
-            { kind: "continue-update", command: "openclaw config set update.channel beta" },
-            { kind: "continue-update", command: "openclaw update" },
-          ],
-        },
-      });
-    } else {
-      expect(text).toContain(`Switch to openclaw@${TARGET} not started`);
-      expect(text).toContain("run `openclaw triage` or ask this instance's agent");
-      expect(text).toContain(
-        "run `openclaw config set update.channel beta`, then `openclaw update`",
-      );
-      // The run is refused at target admission, before staging begins.
-      expect(text).not.toContain("Phase: staging");
-    }
-    expect(text).toContain("the CLI and Gateway still run the checkout");
-    // A refusal before admission is not a failed update to triage.
-    expect(triage).not.toHaveBeenCalled();
-    // Nothing was installed or rewritten: the link, the checkout and the config stand.
-    expect(commands.filter((command) => /\b(add|install|i)\b/u.test(command))).toEqual([]);
-    expect(await fs.realpath(link)).toBe(await fs.realpath(checkout));
-    await expect(fs.readFile(path.join(base, "state", "openclaw.json"), "utf8")).resolves.toContain(
-      '"channel":"dev"',
-    );
-    expect(
-      (await fs.readdir(path.dirname(globalRoot))).filter((name) => name !== "node_modules"),
-    ).toEqual([]);
-  },
-);
-
 it.each(["pnpm", "bun"] as const)(
   "points npm's and %s's global links to the checkout at the release after a Git update",
   async (manager) => {
-    // The refusal above sends this topology to `openclaw update`; the CLI must then run the
-    // release from whichever manager's bin directory is first on PATH.
+    // The CLI must run the selected release from whichever manager's bin is first on PATH.
     const release = path.join(base, "state", "git-install", "openclaw");
     const npmLink = path.join(base, "npm-global", "lib", "node_modules", "openclaw");
     await fs.mkdir(path.dirname(npmLink), { recursive: true });

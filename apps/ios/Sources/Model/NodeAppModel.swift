@@ -911,6 +911,10 @@ final class NodeAppModel {
     }
 
     private var chatTranscriptCacheGeneration = 0
+    var hasSavedActiveGateway: Bool {
+        self.savedChatGatewayKey != nil
+    }
+
     private var savedChatGatewayKey: GatewayStableIdentifier.Key?
     @ObservationIgnored private var gatewayRegistryObservation: AnyCancellable?
     private var quarantinedChatOfflineGatewayIDs: Set<GatewayStableIdentifier.Key> = []

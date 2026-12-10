@@ -1,18 +1,31 @@
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 
 // `null` is a refused Gateway reconnect rather than one failed resource.
-let reportHttpFailure: ((url: string | null) => void) | undefined;
+let browserAuth:
+  | {
+      reportFailure: (url: string | null) => void;
+      pendingCheck?: () => Promise<void> | undefined;
+    }
+  | undefined;
 const restoredListeners = createChangeListeners({ snapshot: true });
 
-export function bindBrowserHttpFailures(listener: (url: string | null) => void): () => void {
-  reportHttpFailure = listener;
+export function bindBrowserHttpFailures(
+  reportFailure: (url: string | null) => void,
+  pendingCheck?: () => Promise<void> | undefined,
+): () => void {
+  browserAuth = { reportFailure, pendingCheck };
   return () => {
-    reportHttpFailure = undefined;
+    browserAuth = undefined;
   };
 }
 
+/** The active classification only; reading this never starts an HTTP request. */
+export function getPendingBrowserAuthCheck(): Promise<void> | undefined {
+  return browserAuth?.pendingCheck?.();
+}
+
 export function reportBrowserAccessDenied(): void {
-  reportHttpFailure?.(null);
+  browserAuth?.reportFailure(null);
 }
 
 export function subscribeBrowserAuthRestored(listener: () => void): () => void {
@@ -31,7 +44,7 @@ export function notifyBrowserAuthRestored(): void {
 export async function fetchControlUiResource(url: string, init?: RequestInit): Promise<Response> {
   const reportFailure = () => {
     if (!init?.signal?.aborted) {
-      reportHttpFailure?.(url);
+      browserAuth?.reportFailure(url);
     }
   };
   try {

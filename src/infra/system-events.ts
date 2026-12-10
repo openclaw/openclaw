@@ -96,6 +96,8 @@ type PreparedAutomationNotice = {
 };
 type AutomationNoticeOwner = {
   jobId: string;
+  /** This notice has its own requester and must never enter the receiving job's prompt. */
+  separateTurn?: true;
   /** Identifies the receiving job within its cron store, across changes of session target. */
   receiverKey?: string;
   /** The selected scheduled slot, independent of a later manual or early occurrence. */
@@ -453,7 +455,7 @@ export function enqueueAutomationSystemEvent(
   ) {
     return "coalesced";
   }
-  const coalescing = automation.coalescing;
+  const coalescing = automation.separateTurn ? undefined : automation.coalescing;
   let coalesced = false;
   if (coalescing) {
     coalescing.assertCurrent();
@@ -485,6 +487,8 @@ export function enqueueAutomationSystemEvent(
   for (const pending of getSessionQueue(options.sessionKey)?.queue ?? []) {
     const owner = turnOwners.get(pending)?.automation;
     if (
+      !automation.separateTurn &&
+      !owner?.separateTurn &&
       owner?.jobId === automation.jobId &&
       owner.notBeforeRunAtMs === automation.notBeforeRunAtMs
     ) {
@@ -534,6 +538,7 @@ export async function prepareAutomationSystemEvents(
     const owner = turnOwners.get(event)?.automation;
     if (
       owner?.jobId !== jobId ||
+      owner.separateTurn ||
       (owner.notBeforeRunAtMs !== undefined &&
         (runAtMs === undefined || runAtMs < owner.notBeforeRunAtMs))
     ) {

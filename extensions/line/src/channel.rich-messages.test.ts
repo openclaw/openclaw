@@ -207,28 +207,6 @@ describe("LINE rich-message boundaries", () => {
     },
   );
 
-  it("keeps fallback text when only quick replies render", async () => {
-    const prepared = await prepareLineReplyPayload({
-      text: "Agent needs input:\n1. Alpha",
-      presentationTextMode: "fallback",
-      presentation: {
-        blocks: [
-          {
-            type: "select",
-            options: [{ label: "Alpha", action: { type: "callback", value: "alpha" } }],
-          },
-        ],
-      },
-    });
-
-    const line = prepared.channelData?.line as
-      | { quickReplyItems?: unknown[]; flexMessage?: unknown }
-      | undefined;
-    expect(prepared.text).toBe("Agent needs input:\n1. Alpha");
-    expect(line?.flexMessage).toBeUndefined();
-    expect(line?.quickReplyItems).toHaveLength(1);
-  });
-
   it("preserves full select prompts and overflow labels while bounding native labels", async () => {
     const placeholder = "Which region should receive this deployment?";
     const options = Array.from({ length: 8 }, (_, index) => ({

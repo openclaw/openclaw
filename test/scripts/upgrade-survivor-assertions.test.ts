@@ -392,6 +392,38 @@ describe("upgrade recovery result assertions", () => {
       { step: "notice:activating", status: "skipped" },
     ],
   };
+  it("accepts already-current but not a claimed activation without a trial", () => {
+    const root = mkdtempSync(join(tmpdir(), "qa-update-status-"));
+    try {
+      const build = { version: lifecycle.after.version, buildId: "selected" };
+      const candidate = join(root, "candidate.json");
+      const receipt = join(root, "update.json");
+      writeJson(candidate, build);
+      const verify = () =>
+        runJsonAssertion(
+          "assert-status-json",
+          { rpc: { ok: true, server: build } },
+          candidate,
+          join(root, ".trial"),
+          receipt,
+        );
+      writeJson(receipt, { ...lifecycle, status: "skipped", reason: "already-current" });
+      expect(verify().status).toBe(0);
+      writeJson(receipt, lifecycle);
+      expect(verify().stderr).toContain("without a launcher trial");
+      writeJson(receipt, { status: "ok", run: lifecycle });
+      expect(verify().stderr).toContain("without a launcher trial");
+      writeJson(receipt, {
+        status: "ok",
+        mode: "npm",
+        steps: [{ name: "global install swap", exitCode: 0 }],
+        run: lifecycle,
+      });
+      expect(verify().status).toBe(0);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
   it.each([
     { name: "terminal success", patch: {}, status: 0 },
     { name: "prepared activation", patch: { phase: "activating", status: "running" }, status: 1 },
@@ -1174,6 +1206,8 @@ function assertCompanionPluginRecords(
       const isolatedScripts = join(root, "production-assertion-runtime", "scripts");
       const isolatedLib = join(isolatedScripts, "e2e", "lib");
       cpSync("scripts/e2e/lib", isolatedLib, { recursive: true });
+      const updateOracle = "extensions/qa-lab/update-oracle.ts";
+      cpSync(updateOracle, join(isolatedScripts, "..", updateOracle));
       mkdirSync(join(isolatedScripts, "lib"), { recursive: true });
       for (const file of [
         "release-version.mjs",
@@ -1298,6 +1332,10 @@ publishDiagnostics(artifacts, destination, value => value, "passed");`,
                 "-v",
                 expect.stringMatching(
                   /openclaw-upgrade-scenario\.[^/]+:\/app\/scripts\/e2e\/lib\/upgrade-survivor:ro$/u,
+                ),
+                "-v",
+                expect.stringContaining(
+                  "/extensions/qa-lab/update-oracle.ts:/tmp/openclaw-release-harness/extensions/qa-lab/update-oracle.ts:ro",
                 ),
                 "-v",
                 expect.stringMatching(

@@ -111,10 +111,12 @@ export async function restoreCronOperatorSource(params: {
     };
     assertCurrent();
     operator = await restoreScheduledAutomationOperator({
-      hostCommand:
+      requiredStartScope:
         params.job.payload.kind === "command" ||
         params.job.schedule.kind === "on-exit" ||
-        params.job.schedule.kind === "stream",
+        params.job.schedule.kind === "stream"
+          ? "operator.write"
+          : undefined,
       agentId: target?.agentId ?? source.agentId,
       source: { kind: "gateway", snapshot: source.snapshot },
       context,

@@ -310,8 +310,15 @@ function fitLaunchDescriptor(
   messages: WorkerTranscriptMessage[],
   measure: (plan: WorkerLaunchPlan) => number,
 ): WorkerLaunchFit {
+  const originalPlan = build(messages);
+  const originalBytes = measure(originalPlan);
+  if (originalBytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
+    return { kind: "launch", plan: originalPlan };
+  }
   let initialMessages =
-    fitWorkerReplayImages(messages, (candidate) => measure(build(candidate))) ?? messages;
+    fitWorkerReplayImages(messages, (candidate) =>
+      candidate === messages ? originalBytes : measure(build(candidate)),
+    ) ?? messages;
   while (true) {
     const plan = build(initialMessages);
     const bytes = measure(plan);

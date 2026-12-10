@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import type WebSocket from "ws";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createCronTool } from "../agents/tools/cron-tool.js";
 import * as routedReplies from "../auto-reply/reply/route-reply.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type * as CronDelivery from "../cron/delivery.js";
@@ -352,6 +353,38 @@ describe("gateway server cron", () => {
     vi.useRealTimers();
     sendCronAnnouncePayloadStrictMock.mockClear();
     await setupCronTestRun();
+  });
+
+  test("saves one job after correcting a rejected schedule in its original plan", async ({
+    onTestFinished,
+  }) => {
+    const { ws } = await startCronClient();
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", ws.url);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const tool = createCronTool({ requireCreationPlan: true });
+    const job = makeCronJob("Planned reminder", {
+      schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
+    });
+    await tool.execute("plan", { action: "plan", names: [job.name] });
+    const add = (schedule: unknown) =>
+      tool.execute("add", { action: "add", job: { ...job, schedule } });
+    await expect(add({ date: "tomorrow", time: "09:00" })).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+    });
+    await expect(add({ kind: "at", at: "not-a-time" })).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+    });
+    await expect(add({ kind: "cron", expr: "0 0 30 2 *" })).rejects.toThrow(/no upcoming run time/);
+    const saved = await add(job.schedule);
+    expect(saved.details).toMatchObject({ automationCreation: { status: "created" } });
+    await expect(add(job.schedule)).rejects.toThrow(/unused position/);
+    expect(
+      (await loadCronStore(expectDefined(testState.cronStorePath, "cron store"))).jobs,
+    ).toEqual([
+      expect.objectContaining({ name: job.name, schedule: job.schedule, payload: job.payload }),
+    ]);
   });
 
   test("broadcasts cron attention state without repeating job definitions", async () => {
@@ -983,7 +1016,7 @@ describe("gateway server cron", () => {
   registerCronRepairCases(() => caseDir, startCronClient, sendCronAnnouncePayloadStrictMock);
 
   test.for(["success", "error"] as const)(
-    "sends an owner-topic failure notice once while the same failure repeats (turn %s)",
+    "sends one owner-topic repair, then one alert when the failure repeats (turn %s)",
     { timeout: 45_000 },
     async (outcome, { signal }) => {
       testState.cronEnabled = true;
@@ -1050,7 +1083,6 @@ describe("gateway server cron", () => {
 
       try {
         await run(jobId);
-        await run(jobId);
 
         await withinTest(repairTurnStarted.promise, signal);
         expect(gatewayReplyMock).toHaveBeenCalledOnce();
@@ -1064,25 +1096,21 @@ describe("gateway server cron", () => {
           MessageThreadId: 42,
           BodyForAgent: expect.stringContaining("Automation repair request from the scheduler"),
         });
-
-        // The same failure while the owner turn works is not raised again.
-        await run(jobId);
-        const pending = await request("cron.get", { id: jobId });
-        expect(pending.ok).toBe(true);
-        expect(pending.payload).toMatchObject({
-          state: { consecutiveErrors: 3, lastFailureNotificationDeliveryStatus: "not-requested" },
-        });
         expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
-        expect(gatewayReplyMock).toHaveBeenCalledOnce();
-        expect(cronIsolatedRun).toHaveBeenCalledTimes(3);
+
+        // The next failure means the repair did not work: the user hears once, even while the
+        // repair turn still works (accepted edge for jobs that run faster than their repair).
+        await run(jobId);
+        await vi.waitFor(() => expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce());
+        expect(cronIsolatedRun).toHaveBeenCalledTimes(2);
       } finally {
         finishRepairTurn.resolve();
       }
       expect(chatDelivery).not.toHaveBeenCalled();
       chatDelivery.mockRestore();
-      // The owner turn was the user's notice: the same failure stays quiet until its daily reminder.
+      // Then the same failure stays quiet until its daily reminder.
       await run(jobId);
-      expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
+      expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
       expect(gatewayReplyMock).toHaveBeenCalledOnce();
     },
   );

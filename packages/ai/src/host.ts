@@ -114,6 +114,8 @@ export type AiTransformTransportMessages = (
     normalizeSameModelToolCallIds?: boolean;
     preserveCrossModelToolCallThoughtSignature?: boolean;
     preserveUnframedToolResults?: boolean;
+    /** Raw-argument adapters bound arguments after selecting their saved wire bytes. */
+    toolArgumentReplay?: "normalized" | "raw";
   },
 ) => Context["messages"];
 
@@ -262,8 +264,8 @@ const inertAiTransportHost: ActiveAiTransportHost = {
   resolveModelRequestTimeoutMs: () => undefined,
   requiresManagedTransport: () => false,
   inheritManagedTransport: (_source, target) => target,
-  transformTransportMessages: (messages, model, normalizeToolCallId) =>
-    transformMessages(messages, model, normalizeToolCallId),
+  transformTransportMessages: (messages, model, normalizeToolCallId, options) =>
+    transformMessages(messages, model, normalizeToolCallId, undefined, options?.toolArgumentReplay),
   registerCustomApi: queueCustomApiRegistration,
   isLogEnabled: () => true,
   logDebug: () => {},

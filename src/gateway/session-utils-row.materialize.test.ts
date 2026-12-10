@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { prepareRunningBackgroundProcessCount } from "../agents/bash-process-observation.js";
+import { prepareBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { addSession, deleteSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
@@ -72,7 +72,7 @@ test.each([
     expect(
       presentSessionRow(materialized, {
         ...presentation,
-        backgroundProcessCount: prepareRunningBackgroundProcessCount()(
+        backgroundProcessActivity: prepareBackgroundProcessActivity()(
           materialized.source.backgroundProcessScope,
         ),
       }),

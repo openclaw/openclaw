@@ -387,7 +387,7 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
                 </div>
                 {emptyBecauseFiltered() ? (
                   <button class="btn btn--sm" onClick={() => props.onClearFilters()}>
-                    {t("sessionsView.showAll")}
+                    {t("sessionsView.clearFilters")}
                   </button>
                 ) : undefined}
               </div>

@@ -1392,6 +1392,7 @@ printf 'command-status=%s\\n' "$command_result"
         timeout: '#!/bin/bash\nshift 2\nexec "$@"\n',
         openclaw: `#!${testNodeExecPath}
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 const args = process.argv.slice(2);
 const scenario = process.env.FAKE_SCENARIO;
@@ -1406,7 +1407,10 @@ if (args[0] === "--version") {
     fs.appendFileSync(process.env.FAKE_GATEWAY_EVENTS, JSON.stringify("stopped") + "\\n");
     process.exit(0);
   });
-  setInterval(() => {}, 1000);
+  http.createServer((request, response) => {
+    response.writeHead(request.url === "/readyz" ? 200 : 404);
+    response.end();
+  }).listen(Number(args[args.indexOf("--port") + 1]), "127.0.0.1");
   if (scenario === "resident rollback") {
     fs.mkdirSync(path.join(releaseDir, "releases"), { recursive: true });
     fs.writeFileSync(path.join(releaseDir, "releases/.trial"), JSON.stringify({
@@ -1535,7 +1539,7 @@ fs.readFileSync = (file, ...args) => {
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line));
-        expect(events).toEqual([
+        const lifecycle = [
           [
             "gateway",
             "run",
@@ -1546,7 +1550,10 @@ fs.readFileSync = (file, ...args) => {
             expect.stringMatching(/^[1-9]\d*$/u),
           ],
           "stopped",
-        ]);
+        ];
+        expect(events).toEqual(
+          scenario === "resident activation" ? [...lifecycle, ...lifecycle] : lifecycle,
+        );
         if (scenario === "resident rollback") {
           expect(result.stderr).toContain("trial rolled back: fixture failed to start");
         } else {

@@ -68,6 +68,7 @@ async function fixture() {
       registerAccessory: unused,
       registerWidget: unused,
       registerInlineView: unused,
+      registerNoticeView: unused,
       registerReplacement: unused,
       selectReplacement: unused,
     },

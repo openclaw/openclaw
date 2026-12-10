@@ -113,9 +113,10 @@ modules, build inputs, missing files and full validation retain all unit rows.
 
 ### Published-driver update cell
 
-`scripts/lib/ci-published-driver-update-plan.mts` excludes ordinary PRs, even
-when an update owner or the cell itself changes. Current main-tier and ordinary
-manual/release CI select the cell independently of changed paths; frozen
+`scripts/lib/ci-published-driver-update-plan.mts` selects only the shell-installer
+lane for PRs that touch the installer, Linux service lifecycle, or the lane
+wiring. The heavier published-driver updater remains out of PR CI. Current
+main-tier and ordinary manual/release CI select that cell independently of changed paths; frozen
 targets predating the harness omit it. Exact-head `release_gate` planning keeps
 its existing updater, activation, handoff, canary, and startup-trace owner map,
 with an unavailable diff retaining the cell. Execution also requires the selected checkout revision to equal
@@ -123,7 +124,7 @@ the caller's `github.sha`. Exact-head dispatch fallbacks and other target-ref
 dispatches selecting a different revision skip this cell and record the reason
 in the CI gate summary; they do not provide published-driver proof for that target.
 
-The reusable workflow checks out only `github.sha`, with credentials disabled,
+The published-driver updater job checks out only `github.sha`, with credentials disabled,
 read-only contents permission, no inherited secrets, and dependency caching off. It cannot
 accept a caller-selected checkout ref in a different cache scope. The selected
 `build-artifacts` job packages its existing build with the standard integrity
@@ -134,6 +135,14 @@ reused when only the failed consumer job is rerun.
 The checksum gate prints both digests and rejects mismatches before starting
 the update. The download action's `digest-mismatch: error` input configures its
 archive verification policy; that input line is not a reported mismatch.
+
+The shell-installer job also runs when cross-OS release checks select Linux
+packaged upgrade. It uses the prepared release package and that package's source
+installer, without credentials or a shared cache. One npm 2026.10.34 seed under
+native user systemd supplies independent running and stopped snapshots. The
+running upgrade must serve the candidate build by RPC on the original port,
+pass readiness, and report no restart failure; the headless stopped upgrade
+must install the candidate without changing enablement or ever starting the unit.
 
 The published driver version is resolved once. Main uses npm `latest`; frozen
 `extended-stable/` targets use the existing release upgrade-baseline resolver and

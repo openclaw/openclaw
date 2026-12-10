@@ -94,6 +94,7 @@ async function readInputSource(
     throw new Error(`${kind} URL sources are disabled by config`);
   }
   const { response, release } = await fetchWithSsrFGuard({
+    outboundHttpFamily: "media",
     url: source.url,
     maxRedirects: limits.maxRedirects,
     timeoutMs: limits.timeoutMs,

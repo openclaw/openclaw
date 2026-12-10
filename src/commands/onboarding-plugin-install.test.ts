@@ -232,6 +232,7 @@ describe("ensureOnboardingPluginInstalled", () => {
     vi.stubEnv("OPENCLAW_DEV_SOURCE_ROOT", undefined);
     withTimeout.mockImplementation(async <T>(promise: Promise<T>) => await promise);
     prepareManagedPluginArtifactConsentHandler.mockResolvedValue({
+      onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
       applyAcceptedSurface: (_pluginId, record) => record,
     });

@@ -102,10 +102,9 @@ enum GatewaySettingsStore {
         }
     }
 
-    static func currentInstanceID(defaults: UserDefaults = .standard) -> String {
-        self.bootstrapPersistence()
-        return defaults.string(forKey: self.instanceIdDefaultsKey)?.trimmedNonEmpty
-            ?? self.loadStableInstanceID() ?? ""
+    static func currentInstanceID() -> String {
+        UserDefaults.standard.string(forKey: self.instanceIdDefaultsKey)?.trimmedNonEmpty
+            ?? self.ensureStableInstanceID()
     }
 
     static func loadStableInstanceID() -> String? {
@@ -494,16 +493,6 @@ enum GatewaySettingsStore {
         }
     }
 
-    private static func gatewayRegistryMutationsAllowed() -> Bool {
-        guard let json = GenericPasswordKeychainStore.loadString(
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount)
-        else { return true }
-        guard let registry = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(json.utf8))
-        else { return false }
-        return (1...2).contains(registry.version)
-    }
-
     private static func normalizedGatewayRegistry(_ registry: GatewayRegistry) -> GatewayRegistry {
         var seen = Set<GatewayStableIdentifier.Key>()
         let entries = registry.entries
@@ -805,24 +794,26 @@ enum GatewaySettingsStore {
             account: "gateway-credential-metadata.\(instanceId)")
     }
 
-    private static func ensureStableInstanceID() {
+    @discardableResult
+    private static func ensureStableInstanceID() -> String {
         let defaults = UserDefaults.standard
 
         if let existing = defaults.string(forKey: self.instanceIdDefaultsKey)?.trimmedNonEmpty {
             if self.loadStableInstanceID() == nil {
                 self.saveStableInstanceID(existing)
             }
-            return
+            return existing
         }
 
         if let stored = self.loadStableInstanceID() {
             defaults.set(stored, forKey: self.instanceIdDefaultsKey)
-            return
+            return stored
         }
 
         let fresh = UUID().uuidString
         self.saveStableInstanceID(fresh)
         defaults.set(fresh, forKey: self.instanceIdDefaultsKey)
+        return fresh
     }
 
     private static func ensureGatewayStableID(defaultsKey: String, account: String) {
@@ -882,18 +873,21 @@ extension GatewaySettingsStore {
     }
 
     static func saveGatewayRegistry(_ registry: GatewayRegistry) -> Bool {
-        guard self.gatewayRegistryMutationsAllowed() else { return false }
+        let stored = GenericPasswordKeychainStore.loadString(
+            service: self.gatewayService,
+            account: self.gatewayRegistryAccount)
+        if let stored {
+            guard let existing = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(stored.utf8)),
+                  (1...2).contains(existing.version)
+            else { return false }
+        }
         let normalized = self.normalizedGatewayRegistry(registry)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(normalized),
               let json = String(data: data, encoding: .utf8)
         else { return false }
-        if let stored = GenericPasswordKeychainStore.loadString(
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount),
-            stored.utf8.elementsEqual(json.utf8)
-        {
+        if let stored, stored.utf8.elementsEqual(json.utf8) {
             return true
         }
         guard GenericPasswordKeychainStore.saveString(

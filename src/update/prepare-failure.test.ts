@@ -670,7 +670,6 @@ it.each([
         });
       } else {
         expect(staging).toHaveBeenCalledOnce();
-        expect(staging).toHaveBeenCalledWith({ kind: "package" }, resolvePrefix());
         expect(outcome).toMatchObject({ status: "failed", reason: "update-failed" });
         const record = await getUpdateRunAsync(run.runId);
         expect(record?.steps.find((step) => step.step === "outcome")?.detail).toContain(

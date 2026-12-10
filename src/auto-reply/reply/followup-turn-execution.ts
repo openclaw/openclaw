@@ -296,7 +296,6 @@ export async function executeFollowupTurn(params: {
             (forceToolResultProgress || verboseToolResult || lifecycleToolResult);
           callback = callbackAllowed ? sourceOpts?.onToolResult : undefined;
         } else if (
-          turn.queued.run.sourceReplyDeliveryMode === "message_tool_only" &&
           !transientToolResultProgress &&
           !verboseToolResult &&
           !requiresDurableToolResult
@@ -432,7 +431,6 @@ export async function executeFollowupTurn(params: {
       }
       const execute = () =>
         executeAgentTurn({
-          recoveryMemoryFlushAttempted: turn.memoryFlushAttempted,
           implicitChildSettlement: "turn-end",
           completionSource: gatewayOwnsCompletion ? "reply-dispatch" : undefined,
           commandBody: turn.queued.prompt,

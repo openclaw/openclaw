@@ -3,26 +3,16 @@
 import type { SystemChangesListResult } from "@openclaw/gateway-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import * as uuid from "../../lib/uuid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { createContext, mountPage } from "./custodian-page.test-harness.ts";
+import { createContext, mountPage, pageHooks } from "./custodian-page.test-harness.ts";
 
 function button(page: HTMLElement, selector: string) {
   return page.querySelector<HTMLButtonElement>(selector)!;
 }
 
 describe("custodian change history", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
-    window.history.replaceState({}, "", "/");
-  });
-
-  afterEach(() => {
-    localStorage.clear();
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
-  });
+  beforeEach(pageHooks.setup);
+  afterEach(pageHooks.teardownWithStorage);
 
   it("retains expanded change cards through a failed delayed read and retries", async () => {
     const initial = createDeferred<SystemChangesListResult>();

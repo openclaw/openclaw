@@ -469,6 +469,45 @@ extension OpenClawChatViewModel {
             return .unreadable
         }
 
+        do {
+            guard let image = try await self.processedImageAttachment(
+                data: data,
+                fileName: fileName,
+                url: url,
+                limits: limits,
+                expectedSession: expectedSession,
+                preparation: preparation)
+            else { return nil }
+            return self.stageAttachment(image, limits: limits, preparation: preparation) ? nil : .tooLarge
+        } catch {
+            return error
+        }
+    }
+
+    func imageAttachmentForComment(_ image: OpenClawPendingAttachment, in session: SessionSnapshot)
+        async -> OpenClawPendingAttachment?
+    {
+        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+        guard image.data.count > min(limits.maxBytes, limits.maxImageBytes) else { return image }
+        return try? await self.processedImageAttachment(
+            data: image.data,
+            fileName: image.fileName,
+            url: image.url,
+            type: image.type,
+            limits: limits,
+            expectedSession: session)
+    }
+
+    private func processedImageAttachment(
+        data: Data,
+        fileName: String,
+        url: URL?,
+        type: String = "file",
+        limits: GatewayAttachmentLimits,
+        expectedSession: SessionSnapshot?,
+        preparation: UUID? = nil)
+        async throws(ChatAttachmentReadError) -> OpenClawPendingAttachment?
+    {
         let processed: Data
         do {
             processed = try await Task.detached(priority: .userInitiated) {
@@ -484,7 +523,7 @@ extension OpenClawChatViewModel {
                         error.localizedDescription)
                     : Self.imageProcessingMessage(error, fileName: fileName),
                 preparation: preparation)
-            return .unreadable
+            throw .unreadable
         }
 
         // Image processing runs off actor. Revalidate the draft owner before
@@ -494,7 +533,7 @@ extension OpenClawChatViewModel {
             self.reportAttachmentFailure(
                 Self.tooLargeMessage(fileName, preparation: preparation),
                 preparation: preparation)
-            return .tooLarge
+            throw .tooLarge
         }
 
         let outputFileName: String = {
@@ -502,17 +541,14 @@ extension OpenClawChatViewModel {
             return baseName.isEmpty ? "image.jpg" : "\(baseName).jpg"
         }()
 
-        let preview = OpenClawPlatformImage(data: processed)
-        return self.stageAttachment(
-            OpenClawPendingAttachment(
-                url: url,
-                data: processed,
-                fileName: outputFileName,
-                mimeType: "image/jpeg",
-                preview: preview,
-                id: preparation ?? UUID()),
-            limits: limits,
-            preparation: preparation) ? nil : .tooLarge
+        return OpenClawPendingAttachment(
+            url: url,
+            data: processed,
+            fileName: outputFileName,
+            mimeType: "image/jpeg",
+            type: type,
+            preview: OpenClawPlatformImage(data: processed),
+            id: preparation ?? UUID())
     }
 
     func addVideoAttachment(

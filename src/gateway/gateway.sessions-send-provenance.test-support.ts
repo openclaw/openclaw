@@ -138,6 +138,7 @@ export type Scenario = {
   targetKey: string;
   sourceRequests: ModelRequest[];
   targetRequests: ModelRequest[];
+  targetProbe?: { name: string; args: unknown };
   incumbentPrompt: string;
   incumbentRequests: ModelRequest[];
   incumbentStarted: Deferred;
@@ -309,6 +310,12 @@ async function startProviderAndSink() {
       if (phase === "target" && count === 1) {
         scenario.targetStarted.resolve();
         await scenario.releaseTarget.promise;
+        if (scenario.targetProbe) {
+          sendTool(scenario.targetProbe.name, scenario.targetProbe.args);
+          return;
+        }
+      }
+      if (phase === "target" && count === (scenario.targetProbe ? 2 : 1)) {
         // Request even forbidden calls: empty delivery must prove enforcement, not model obedience.
         sendMessage(scenario.recipient, scenario.marker, true);
         return;

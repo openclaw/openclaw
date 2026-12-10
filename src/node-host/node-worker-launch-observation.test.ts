@@ -36,6 +36,18 @@ function sizedResult(turnId: string, bytes: number): Buffer {
   return encodeResult(turnId, "x".repeat(bytes - encodeResult(turnId, "").length));
 }
 
+const startupLogs = vi.hoisted(() => vi.fn());
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (...args: Parameters<typeof actual.createSubsystemLogger>) => ({
+      ...actual.createSubsystemLogger(...args),
+      debug: startupLogs,
+    }),
+  };
+});
+
 const completed = (result: WorkerProcessResult["result"] = resultFrame("first").result) => ({
   state: "completed",
   resultJson: JSON.stringify(result),
@@ -131,6 +143,7 @@ function observationHarness(
   });
   return {
     stdout,
+    stderr,
     stopped: stopped.promise,
     drainOutput: () => consumption.drain(),
     completeExit: () => exit.resolve({ code: 0, signal: null }),
@@ -153,6 +166,37 @@ function observationHarness(
     },
   };
 }
+
+it("retains only bounded startup metadata from split stderr on a successful worker", async () => {
+  startupLogs.mockClear();
+  const harness = observationHarness();
+  const phase = {
+    level: "debug",
+    type: "worker-startup",
+    phase: "connect-start",
+    atMs: 1234,
+    pid: 42,
+  };
+  const wire = JSON.stringify(phase) + "\n";
+  harness.stderr.write("private tool output\n" + wire.slice(0, 20));
+  harness.stderr.write(wire.slice(20));
+  harness.stderr.write(
+    JSON.stringify({ ...phase, phase: "hello-frame-received", bytes: 283206 }) + "\n",
+  );
+  harness.stderr.write(JSON.stringify({ ...phase, bytes: 283206 }) + "\n");
+  harness.stderr.write(
+    JSON.stringify({ ...phase, phase: "hello-frame-received", bytes: -1 }) + "\n",
+  );
+  harness.stderr.write(JSON.stringify({ ...phase, content: "private tool output" }) + "\n");
+  harness.stderr.write(JSON.stringify({ ...phase, phase: "private tool output" }) + "\n");
+  harness.stderr.write("x".repeat(1024) + "\n");
+  await harness.send(encodeResult("first"));
+  await expect(harness.close()).resolves.toEqual(completed());
+  expect(startupLogs.mock.calls.filter(([message]) => message === "worker startup")).toEqual([
+    ["worker startup", { phase: "connect-start", atMs: 1234, pid: 42 }],
+    ["worker startup", { phase: "hello-frame-received", atMs: 1234, pid: 42, bytes: 283206 }],
+  ]);
+});
 
 describe("node worker output framing", () => {
   it("requests stop after consumer failure and joins separately completed child output", async () => {

@@ -24,6 +24,7 @@ const catalog = {
     notScannedByClawHub: "Not scanned by ClawHub",
     installed: "Installed",
     installedRef: "Installed {ref}",
+    installStatusUnavailable: "Installation status unavailable",
     skillEnabled: "Skill enabled",
     skillDisabled: "Skill disabled",
     installing: "Installing…",

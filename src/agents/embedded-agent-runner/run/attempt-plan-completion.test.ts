@@ -394,6 +394,7 @@ it("does not settle a missing-source Scribe until its remaining source is read a
     sessionKey,
     attempt: {
       runId: "knowledge:scribe:conversations:" + sessionKey + ":attempt",
+      toolBindings: { knowledge_scribe: "conversations" },
       prompt,
       completionCheck,
     },

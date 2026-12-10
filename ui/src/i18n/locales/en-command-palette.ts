@@ -38,6 +38,8 @@ const enCommandPalette = {
     searchFailed: "Couldn’t search sessions. Try again.",
     searchOffline: "Reconnect to search sessions.",
     modelSearchFailed: "Couldn’t search models. Change your search to try again.",
+    skillSearchFailed: "Couldn’t search skills. Change your search to try again.",
+    pluginSearchFailed: "Couldn’t search plugins. Change your search to try again.",
     searchPartial: "Couldn’t search messages. Showing session titles and details.",
     searchIndexing: "Results may be incomplete. Search again shortly.",
     categories: {

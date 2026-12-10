@@ -263,37 +263,49 @@ it("keeps new-plugin, core, and manifest changes within the complete PR matrix c
   ).toBe(true);
 });
 
-// Prompt-cache and compaction behavior tests sit 3-10 imports from these owners.
-// Direct-import selection missed their regressions until scheduled main CI.
+// The aggressive walk still keeps same-directory consumers; cross-boundary
+// suites are selected only when their behavior owner changes.
 it.each([
-  "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
-  "src/agents/embedded-agent-runner/run/attempt-prompt-submit.ts",
-  "src/agents/compaction.ts",
-  "src/agents/sessions/agent-session-compaction.ts",
-  "src/auto-reply/reply/agent-runner-memory.ts",
-  "packages/agent-core/src/harness/compaction/summarization-completion.ts",
-  "packages/ai/src/transports/anthropic-messages.ts",
-])("selects the declared behavior tests and same-directory importers when %s changes", (source) => {
-  // PR CI excludes PR-exempt files; the declared set opts its matches in regardless.
-  const declared = new Set(
+  [
+    "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
+    ["cache", "fallback", "accounting"],
+  ],
+  ["src/agents/embedded-agent-runner/run/attempt-prompt-submit.ts", ["cache"]],
+  ["src/agents/sessions/agent-session-compaction.ts", ["fallback", "accounting"]],
+  ["src/auto-reply/reply/agent-runner-memory.ts", ["fallback"]],
+  [
+    "packages/agent-core/src/harness/compaction/compaction-preparation.ts",
+    ["fallback", "accounting"],
+  ],
+  ["packages/ai/src/transports/anthropic-messages.ts", ["cache"]],
+  ["src/gateway/server-methods/agent-subagent-registration.ts", ["cancellation"]],
+  ["src/agents/subagents/spawn/subagent-system-prompt.ts", []],
+] as const)("selects only owned cross-boundary proofs when %s changes", (source, proofs) => {
+  const behaviorTests = {
+    cache: "src/agents/embedded-agent-runner.prompt-cache.test.ts",
+    fallback: "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
+    accounting: "src/cron/session-context-accounting.gateway.integration.test.ts",
+    cancellation: "src/agents/subagents/registry/subagent-control.native-cancellation.test.ts",
+  };
+  const declared = new Set<string>();
+  const selected = new Set(
     resolveChangedNodeTestTargets([source], {
       selectionMode: "aggressive",
-      includePrExemptRuntimeTests: false,
-      includeReleaseOnlyRuntimeTests: false,
+      onSelection: ({ rule, targets }) => {
+        if (rule === "declared-behavior") {
+          targets.forEach((test) => declared.add(test));
+        }
+      },
     }),
   );
-  for (const test of [
-    "src/agents/embedded-agent-runner.prompt-cache.test.ts",
-    "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
-    "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
-    "src/cron/session-context-accounting.gateway.integration.test.ts",
-    "src/agents/command/cli-compaction.test.ts",
-  ]) {
-    expect(declared.has(test), test).toBe(true);
+  expect([...declared].toSorted()).toEqual(proofs.map((proof) => behaviorTests[proof]).toSorted());
+  if (source.endsWith("/subagent-system-prompt.ts")) {
+    expect(selected).toContain("src/agents/subagents/spawn/subagent-system-prompt.test.ts");
+    expect(selected).not.toContain(behaviorTests.cancellation);
   }
-  const selected = new Set(
-    resolveChangedNodeTestTargets([source], { selectionMode: "aggressive" }),
-  );
+  if (source.startsWith("src/gateway/")) {
+    return; // Gateway source uses the normal bounded import walk.
+  }
   const directory = source.replace(/[^/]+$/u, "");
   const importers = resolveAffectedTestsFromImportGraph(source, process.cwd(), {
     tooling: true,

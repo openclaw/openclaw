@@ -21,7 +21,7 @@ import {
   channelSnapshotHasActiveChannel,
   createChannelCapability,
 } from "../../lib/channels/index.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectChannels } from "../../lib/reactive/domain-capabilities.ts";
@@ -49,14 +49,12 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
   const channels = projectChannels(channelCapability);
   const store = projectOwner(host.store, (source) => source);
   const presentation = createCustodianActions(() => host.store);
-  const historyAvailable = createMemo(() => {
-    const snapshot = gateway.read().snapshot;
-    return (
-      snapshot.phase === "connected" &&
-      snapshot.client !== null &&
-      isGatewayMethodAdvertised(snapshot, "openclaw.changes.list") === true
-    );
-  });
+  const historyAvailable = createMemo(() =>
+    canPresentGatewayMethod(gateway.read().snapshot, "openclaw.changes.list", "operator.admin"),
+  );
+  const historyCanLoad = createMemo(
+    () => historyAvailable() && gateway.read().snapshot.phase === "connected",
+  );
   const historyConnection = createMemo(
     () => [gateway.read().snapshot.client, historyAvailable()] as const,
     { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
@@ -70,7 +68,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     busy: false,
     snapshot: { entries: [], nextCursor: null, error: null, loaded: false },
   }));
-  // History drafts reset with the connection; local requests share its synchronous admission state.
+  // A transient transport loss retains the same client and its last admitted presentation.
   const [historyOpen, setHistoryOpen] = createSignal(() => {
     historyConnection();
     return false;
@@ -150,16 +148,17 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     const owner = historyOwner();
     const client = owner.connection[0];
     const cursor = reset ? undefined : (owner.snapshot.nextCursor ?? undefined);
-    if (!client || !owner.connection[1] || owner.busy || (!reset && !cursor)) {
+    const snapshot = context.gateway.snapshot;
+    if (
+      !client ||
+      snapshot.client !== client ||
+      !canCallGatewayMethod(snapshot, "openclaw.changes.list", "operator.admin") ||
+      owner.busy ||
+      (!reset && !cursor)
+    ) {
       return;
     }
     owner.busy = true;
-    const isCurrent = () =>
-      !disposed &&
-      historyOwner() === owner &&
-      context.gateway.snapshot.phase === "connected" &&
-      context.gateway.snapshot.client === client &&
-      isGatewayMethodAdvertised(context.gateway.snapshot, "openclaw.changes.list") === true;
     const completion = client
       .request<SystemChangesListResult>("openclaw.changes.list", {
         limit: 50,
@@ -167,7 +166,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       })
       .catch(() => null)
       .then((result) => {
-        if (!isCurrent()) {
+        if (disposed || historyOwner() !== owner || context.gateway.snapshot.client !== client) {
           return owner.snapshot;
         }
         owner.busy = false;
@@ -300,6 +299,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
               class="btn btn--ghost custodian__history-toggle"
               type="button"
               aria-expanded={historyOpen() ? "true" : "false"}
+              disabled={!historyOpen() && !historyCanLoad()}
               onClick={toggleHistory}
             >
               {t("custodian.history.button")}
@@ -321,6 +321,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
                 type="button"
                 aria-label={t("custodian.history.button")}
                 aria-expanded={historyOpen() ? "true" : "false"}
+                disabled={!historyOpen() && !historyCanLoad()}
                 onClick={toggleHistory}
               >
                 <Icon name="history" />
@@ -341,6 +342,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
             <CustodianChangeHistory
               request={historyReceipt()}
               previous={historyOwner().snapshot}
+              canLoad={historyCanLoad()}
               onLoad={loadHistory}
             />
           </Show>

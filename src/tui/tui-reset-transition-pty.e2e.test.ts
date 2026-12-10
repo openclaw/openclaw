@@ -57,6 +57,32 @@ it("keeps pasted /exit in chat and /stop shared", async ({ signal }) => {
   }
 }, 25_000);
 
+it("keeps a blocked first prompt in the newly created chat for the next Enter", async ({
+  signal,
+}) => {
+  const release = path.join(tempDirs.make("openclaw-new-"), "release");
+  const fixture = await startTuiFixture({ env: { OPENCLAW_TUI_PTY_CREATE_RELEASE_PATH: release } });
+  const draft = "First prompt for the new chat";
+  try {
+    await fixture.run.waitForOutput("local ready", 20_000);
+    await fixture.run.write("/new\r", { delay: false });
+    await fixture.waitForLogEntry((entry) => entry.method === "createSession", signal);
+    await fixture.run.write(`${draft}\r`, { delay: false });
+    await fixture.run.waitForOutput("wait for /new to finish");
+    await writeFile(release, "");
+    await fixture.run.waitForOutput("new session:");
+    expect(await sentEntries(fixture.logPath)).toEqual([]);
+    await fixture.run.write("\r", { delay: false });
+    const sent = await fixture.waitForLogEntry((entry) => entry.method === "sendChat", signal);
+    expect(sent.payload).toMatchObject({
+      message: draft,
+      sessionKey: expect.stringMatching(/^agent:main:tui-/),
+    });
+  } finally {
+    await fixture.cleanup();
+  }
+}, 25_000);
+
 for (const [draft, flush] of [
   ["/btw What did that mean?", "before"],
   ["/btw What did that mean?", "after"],

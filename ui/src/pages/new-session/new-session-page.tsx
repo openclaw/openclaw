@@ -11,7 +11,11 @@ import {
 } from "solid-js";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { createGatewayControlUiReloadOptions } from "../../app/gateway-control-ui-reload.ts";
-import { mergeNewSessionPageChrome } from "../../app/mobile-nav-layout.ts";
+import {
+  isMobileNavLayout,
+  mergeChatPageChrome,
+  mergeNewSessionPageChrome,
+} from "../../app/mobile-nav-layout.ts";
 import {
   cancelStaleChunkRecovery,
   isStaleChunkImportError,
@@ -505,8 +509,14 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
   const readChatHeader = () =>
     mergeNewSessionPageChrome(host.closest(".shell--onboarding") !== null);
   const [chatHeader, setChatHeader] = createSignal(readChatHeader());
+  const readMobileComposer = () =>
+    mergeChatPageChrome(isMobileNavLayout(), host.closest(".shell--onboarding") !== null);
+  const [mobileComposer, setMobileComposer] = createSignal(readMobileComposer());
   onSettled(() =>
-    listen(host.ownerDocument.defaultView!, "resize", () => setChatHeader(readChatHeader())),
+    listen(host.ownerDocument.defaultView!, "resize", () => {
+      setChatHeader(readChatHeader());
+      setMobileComposer(readMobileComposer());
+    }),
   );
   const panel = () => page().attachmentPanel;
   const lightbox = () => page().imageLightbox;
@@ -591,6 +601,7 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
                     <Loading fallback={<CreationComposerLoading />}>
                       <CreationComposer
                         composer={composer()}
+                        mobileComposer={mobileComposer()}
                         onOpenImage={owner.setImageLightbox}
                       />
                     </Loading>

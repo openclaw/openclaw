@@ -117,6 +117,8 @@ const catalog = {
       cameraBusy: "The camera is busy or unavailable to the browser.",
       cameraFallback: "Camera {number}",
       cameraInput: "Camera",
+      cameraInsecureContext:
+        "Camera access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       cameraListUnsupported: "This browser cannot list cameras.",
       cameraNoneFound: "No camera was found.",
       cameraPageInactive: "Cameras are unavailable while this page is inactive.",
@@ -132,7 +134,10 @@ const catalog = {
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       microphoneInput: "Microphone input",
+      microphoneOptions: "Microphone options",
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
+      microphoneInsecureContext:
+        "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       microphoneListUnsupported: "This browser cannot list microphone inputs.",
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
@@ -248,24 +253,6 @@ const catalog = {
       online: "Online",
       invitePending: "Invited · pending",
       inviteNew: "Invite someone new…",
-      inviteTitle: "Invite someone new",
-      inviteBody:
-        "They get a link to join this claw. Once you approve them, they see this conversation and your mention.",
-      inviteOwnerOnly: "Only an owner browser can invite people. Use an approved owner browser.",
-      inviteEmail: "Email address to invite",
-      inviteEmailPlaceholder: "name@example.com",
-      inviteCreate: "Create invite link",
-      inviteConfirmAdmin: "Invite as administrator",
-      inviteExistingMember:
-        "{name} is already a member of this claw. Close this and mention them from the list instead, or create a new link anyway.",
-      inviteAnyway: "Create a new link anyway",
-      inviteCreated: "Invite link for {email}",
-      inviteCopy: "Copy link",
-      inviteShare:
-        "Send this link privately. Anyone with it can request access, but only you can approve them. It expires in 7 days.",
-      inviteMention: "Mention them",
-      inviteNotMentionable:
-        "The invite is ready, but they can't be mentioned in this conversation. Their role or this conversation doesn't allow invited people.",
       unavailable: "Could not load people. Try again.",
       accessDenied: "Mention access denied. Sign in or contact an admin.",
       profileUnavailable: "Profile unverified. Reconnect or contact an admin.",
@@ -367,6 +354,7 @@ const catalog = {
       pastedText: "Pasted text",
       outsideAllowedFolders: "Outside allowed folders",
       unavailable: "Unavailable",
+      retryFor: "{action} {name}",
       failureDeliveryFailed: "Delivery failed. Try sending this file again.",
       failureFileTooLarge: "Too large to attach. Look for this file in Files.",
       findInFiles: "Find in Files",

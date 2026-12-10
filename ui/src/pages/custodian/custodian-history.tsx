@@ -64,6 +64,7 @@ export type HistorySnapshot = {
 export function CustodianChangeHistory(props: {
   request: { reset: boolean; result: Promise<HistorySnapshot> } | null;
   previous: HistorySnapshot;
+  canLoad: boolean;
   onLoad: (reset: boolean) => void;
 }) {
   const read = createMemo(() => props.request?.result ?? props.previous, {
@@ -87,7 +88,11 @@ export function CustodianChangeHistory(props: {
         {(error) => (
           <div class="custodian__history-error" role="alert">
             <span>{formatUiError(error())}</span>
-            <RetryAction type="button" onRetry={() => props.onLoad(true)} />
+            <RetryAction
+              type="button"
+              disabled={!props.canLoad}
+              onRetry={() => props.onLoad(true)}
+            />
           </div>
         )}
       </Show>
@@ -112,7 +117,7 @@ export function CustodianChangeHistory(props: {
         <button
           class="btn btn--ghost custodian__history-more"
           type="button"
-          disabled={pending()}
+          disabled={pending() || !props.canLoad}
           onClick={() => props.onLoad(false)}
         >
           {t(

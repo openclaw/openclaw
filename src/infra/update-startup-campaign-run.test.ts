@@ -127,8 +127,6 @@ describe("automatic release campaigns", () => {
         : undefined;
     prepare.mockResolvedValueOnce({
       status: "pending",
-      target: { version: "2.0.0-beta.1" },
-      releaseRoot: "/tmp/release",
     });
     const { runId } = createUpdateRun({ trigger: "campaign" });
 

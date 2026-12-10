@@ -137,13 +137,25 @@ export function isRecurringTimeSchedule(schedule: CronSchedule): boolean {
 }
 
 function lastRunAtMsForSchedule(job: CronJob): number | undefined {
+  // The save-time slot belongs to the replacement trigger, not the run that failed.
+  const { lastRunAtMs, nextRunAtMs, scheduleActivatedAtMs } = job.state;
+  if (
+    job.trigger &&
+    job.schedule.kind === "every" &&
+    nextRunAtMs !== undefined &&
+    nextRunAtMs === scheduleActivatedAtMs &&
+    lastRunAtMs !== undefined &&
+    lastRunAtMs <= nextRunAtMs
+  ) {
+    return undefined;
+  }
   // A failed or interrupted run stays in history. The edit marker keeps its
   // timestamps out of the replacement schedule until that schedule launches.
   return isRecurringTimeSchedule(job.schedule) &&
     job.state.runningAtMs === undefined &&
     job.state.runningScheduleChangeId
     ? undefined
-    : job.state.lastRunAtMs;
+    : lastRunAtMs;
 }
 
 /** Resolves run end using the same persisted duration semantics as retry backoff. */
@@ -386,6 +398,25 @@ export function isTimeScheduledJob(job: Pick<CronJob, "schedule">): boolean {
     job.schedule.kind !== "stream" &&
     job.schedule.kind !== "event"
   );
+}
+
+/**
+ * A new or changed trigger on an every schedule is evaluated now, in its scheduled runtime, so a
+ * script that fails at run time fails while its creator is still in the conversation. Cron
+ * schedules and times outside activeHours keep their own slot. A trigger that writes (the
+ * contract says read-only) therefore runs once early; fire:true runs the payload now.
+ */
+export function resolveFirstTriggerCheckAtMs(
+  job: CronJob,
+  nowMs: number,
+  userTimezone?: string,
+): number | undefined {
+  return job.trigger &&
+    job.schedule.kind === "every" &&
+    isJobEnabled(job) &&
+    firstCronActiveTimeInRange(job.activeHours, nowMs, nowMs, userTimezone) !== undefined
+    ? nowMs
+    : undefined;
 }
 
 /** Computes the next run timestamp for enabled jobs across every/at/cron schedules. */

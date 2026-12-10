@@ -223,6 +223,7 @@ export class NewSessionPageOwner {
         this.changed();
       },
       onSubmit: () => void this.submit(),
+      onOpenDictationSettings: () => this.context?.navigate("talk"),
     });
     // Clear stale errors only on entry to a new capture. Older stopped recordings
     // can still report a failure while the newer microphone is opening.

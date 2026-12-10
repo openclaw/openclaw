@@ -223,14 +223,7 @@ struct CommandSessionsScreen: View {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: 88)
                 } else if sections.isEmpty {
-                    CommandEmptyStateRow(
-                        icon: self.appModel
-                            .isCommandSessionListAvailable ? "bubble.left.and.text.bubble.right.fill" : "wifi.slash",
-                        title: .verbatim(self.emptyTitle),
-                        detail: .verbatim(self.appModel
-                            .isCommandSessionListAvailable
-                            ? self.emptyDetail
-                            : String(localized: "Connect to OpenClaw.")))
+                    self.emptyState
                 } else {
                     ForEach(sections) { section in
                         self.sectionView(
@@ -713,24 +706,32 @@ struct CommandSessionsScreen: View {
     }
 
     private var loadFailure: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            CommandEmptyStateRow(
-                icon: "exclamationmark.triangle.fill",
-                title: "Couldn’t load sessions",
-                detail: .verbatim(String(localized: "Check your connection and try again.")))
-            Button(action: self.retry) {
-                Text(String(localized: "Try again"))
-                    .font(OpenClawType.subheadSemiBold)
-                    .foregroundStyle(OpenClawBrand.textStrong)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 44)
-                    .contentShape(Capsule())
+        OpenClawUnavailableView(
+            systemImage: "bubble.left.and.bubble.right",
+            title: String(localized: "Couldn’t load sessions"),
+            primary: .init(
+                title: String(localized: "Try Again"),
+                accessibilityIdentifier: "Sessions.LoadFailure.Retry",
+                perform: self.retry))
+            .containerRelativeFrame(.vertical) { height, _ in height * 0.8 }
+    }
+
+    /// Nothing in this list: offline, or simply no sessions in the chosen scope.
+    private var emptyState: some View {
+        Group {
+            if self.appModel.isCommandSessionListAvailable {
+                OpenClawUnavailableView(
+                    systemImage: "bubble.left.and.bubble.right",
+                    title: self.emptyTitle,
+                    message: self.emptyDetail)
+            } else {
+                GatewayUnavailableView(
+                    systemImage: "bubble.left.and.bubble.right",
+                    purpose: String(localized: "Sessions lists all chats with your agent."),
+                    reload: self.retry)
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Capsule())
-            .accessibilityIdentifier("Sessions.LoadFailure.Retry")
         }
-        .padding(.horizontal, 4)
+        .containerRelativeFrame(.vertical) { height, _ in height * 0.8 }
     }
 
     /// Reloads whichever list is on screen: the archive here, the live roster through its owner.
@@ -786,14 +787,11 @@ struct CommandSessionsScreen: View {
     }
 
     private var emptyTitle: String {
-        guard self.appModel.isCommandSessionListAvailable else {
-            return String(localized: "Offline")
-        }
         switch self.statusScope {
-        case .active: return String(localized: "No sessions")
-        case .snoozed: return String(localized: "No snoozed sessions")
-        case .automations: return String(localized: "No automation sessions")
-        case .archived: return String(localized: "No archived sessions")
+        case .active: String(localized: "No sessions")
+        case .snoozed: String(localized: "No snoozed sessions")
+        case .automations: String(localized: "No automation sessions")
+        case .archived: String(localized: "No archived sessions")
         }
     }
 
@@ -886,7 +884,7 @@ struct CommandSessionsScreen: View {
 }
 
 extension NodeAppModel {
-    fileprivate var isCommandSessionListAvailable: Bool {
+    var isCommandSessionListAvailable: Bool {
         self.isLocalChatFixtureEnabled || self.isOperatorGatewayConnected
     }
 }

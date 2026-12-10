@@ -67,6 +67,8 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     });
   });
   gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
+  gatewayRequestContext.restartLoopBreakerTripped =
+    runtime.opts.channelAutostartSuppression?.reason === "crash-loop-breaker";
   const projectionReady = runtime.opts.updateCanary
     ? undefined
     : startupTrace.measure("sessions.projection", async () => {

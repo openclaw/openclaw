@@ -387,3 +387,33 @@ it.each<[string, OpenClawConfig["tools"], string[] | undefined, string | undefin
   },
   SESSION_SEND_E2E_TIMEOUT_MS,
 );
+
+it(
+  "does not copy a peer's final reply back into the sender",
+  { timeout: SESSION_SEND_E2E_TIMEOUT_MS },
+  async () => {
+    const target = "agent:main:dashboard:peer-target";
+    await writeConfig(allSessions);
+    await writeSessionStore({
+      entries: {
+        main: { sessionId: "peer-sender", updatedAt: Date.now() },
+        [target]: { sessionId: "peer-target", updatedAt: Date.now() },
+      },
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const spy = mockLifecycleReply("peer-target", "peer answer", true);
+
+    const result = await send(
+      { sessionKey: target },
+      "status please",
+      { agentSessionKey: "agent:main:main", config: allSessions },
+      0,
+    );
+    expect
+      .soft(result.details)
+      .toMatchObject({ status: "accepted", delivery: { status: "skipped" } });
+    await waitForGatewayActiveWork(SESSION_SEND_E2E_TIMEOUT_MS);
+
+    expect(spy.mock.calls.map(([opts]) => opts.sessionKey)).toEqual([target]);
+  },
+);

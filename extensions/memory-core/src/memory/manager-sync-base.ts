@@ -514,18 +514,21 @@ export abstract class MemoryManagerSyncBase {
     return resolveConfiguredScopeHash({
       workspaceDir: this.workspaceDir,
       extraPaths: this.settings.extraPaths,
+      excludePaths: this.settings.excludePaths,
       multimodal: this.settings.multimodal,
     });
   }
 
-  protected resolveConfiguredIndexIdentity() {
-    if (this.settings.provider === "none") {
+  protected resolveConfiguredIndexIdentity(
+    request = resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+  ) {
+    if (request.provider === "none") {
       return undefined;
     }
     return resolveEmbeddingProviderIndexIdentity({
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
-      ...resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+      ...request,
     });
   }
 

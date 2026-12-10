@@ -21,6 +21,9 @@ const extractCostBreakdown = (usageRaw?: UsageLike): CostBreakdown | undefined =
 
   return {
     total,
+    ...(cost.status === "partial" || cost.status === "complete" || cost.status === "unavailable"
+      ? { status: cost.status }
+      : {}),
     input: asFiniteNumber(cost.input),
     output: asFiniteNumber(cost.output),
     cacheRead: asFiniteNumber(cost.cacheRead),
@@ -175,6 +178,7 @@ export function needsUsageCostEstimate(
   // Recorded estimates include request-time service tiers the current catalog cannot recover.
   return (
     Boolean(entry?.usage) &&
+    !entry?.costBreakdown?.status &&
     !((entry?.costTotal ?? 0) > 0 || hasRecordedUsageCost(entry?.costBreakdown))
   );
 }

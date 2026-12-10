@@ -1,3 +1,4 @@
+import { expect as browserExpect } from "playwright/test";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { sessionRow } from "./chat-flow-fixtures.test-support.ts";
@@ -79,6 +80,11 @@ suite.define(() => {
         await popover.getByRole("searchbox", { name: "Search sessions…" }).waitFor();
         await popover.getByRole("radiogroup", { name: "Session state" }).waitFor();
         await expect.poll(() => popover.getAttribute("data-phase")).toBe("open");
+        const unknown = popover.getByRole("checkbox", { name: "Unknown" });
+        const global = popover.getByRole("checkbox", { name: "Global" });
+        await browserExpect(unknown).not.toBeChecked();
+        await browserExpect(unknown.locator("..").locator("svg")).toHaveCSS("visibility", "hidden");
+        await browserExpect(global.locator("..").locator("svg")).toBeVisible();
         await page.keyboard.press("Escape");
         await create.click();
         await expect.poll(() => new URL(page.url()).pathname).toBe("/new");

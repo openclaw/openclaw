@@ -69,7 +69,8 @@ export function createInitialCronState<Row = CronJob>(
   return {
     ...createCronReadState<Row>(snapshot),
     cronStatus: null,
-    cronBusy: false,
+    cronMutations: new Map(),
+    cronActionFeedback: new Map(),
     cronError: null,
     cronEditingJob: null,
     cronScopedTotal: null,
@@ -84,6 +85,7 @@ export function createInitialCronState<Row = CronJob>(
     cronRunsLoadingMore: false,
     cronRuns: [],
     cronRunsHasMore: false,
+    cronRunsScriptOffer: null,
     cronRunsNextOffset: null,
     cronRunsLimit: 50,
     cronRunsScope: "all",

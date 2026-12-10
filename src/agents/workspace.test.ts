@@ -14,6 +14,7 @@ import {
 } from "../../test/helpers/promise.js";
 import { useWorkspaceFilesystemBlock } from "../../test/helpers/workspace-filesystem-block.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -188,6 +189,31 @@ it("keeps warm workspace setup off synchronous filesystem existence checks", asy
   expect(stat).not.toHaveBeenCalled();
 });
 
+it("attributes whole-file workspace evidence reads", async () => {
+  await ensureWorkspace();
+  await writeWorkspaceFile(AGENTS, "Synthetic workspace instructions\n".repeat(32_768));
+  const agentsPath = workspacePath(AGENTS);
+  const originalRead = fs.readFile;
+  const tasks: Array<string | undefined> = [];
+  const monitor = createMainThreadStallMonitor();
+  const spy = vi.spyOn(fs, "readFile").mockImplementation(async (filePath, options) => {
+    const task = getMainThreadTaskName();
+    const content = await originalRead(filePath, options);
+    if (filePath === agentsPath) {
+      tasks.push(task, getMainThreadTaskName());
+    }
+    return content;
+  });
+  try {
+    await ensureWorkspace();
+    expect(tasks.length).toBeGreaterThan(0);
+    expect(new Set(tasks)).toEqual(new Set(["workspace:bootstrap:read-evidence"]));
+  } finally {
+    spy.mockRestore();
+    monitor.stop();
+  }
+});
+
 it("refuses to re-seed a future-attested workspace after only generated remnants survive", async () => {
   await ensureWorkspace();
   const snapshot = await readWorkspaceStateSnapshot(tempDir);
@@ -351,14 +377,14 @@ describe("an initialized workspace whose identity disappears", () => {
   });
 });
 
-it.each(["current", "6.1", "7.1", "8.2", "9.2", "9.3", "9.4", "9.6"])(
+it.each(["current", "6.1", "7.1", "8.2", "9.2", "9.3", "9.4", "9.6", "12.2"])(
   "keeps %s stock bootstrap pending across restart until profiles are edited",
   async (version) => {
     await ensureWorkspace();
     if (version === "current") {
       const bootstrap = await readWorkspaceFile(BOOTSTRAP);
       expect(createHash("sha256").update(bootstrap).digest("hex")).toBe(
-        "0bcb8c9187e32c87bc31dc3e2fa83c4569bfd13267c0bf9766a635dac3df33a3",
+        "fb85ef965412a065a85cc8ef1c59a3e125ba6af04d7bea5a24f9e9b91deb9bff",
       );
     } else {
       const fixture = new URL(`../../test/fixtures/bootstrap/2026.${version}.md`, import.meta.url);

@@ -48,8 +48,11 @@ A subagent run ends; a session does not. In the Control UI, open **Subagents**
 from the parent conversation to see child runs, including swarm workers, under **Running** and
 **Finished**. Selecting a run opens its existing view-only transcript beside
 the parent. **Back to Subagents** returns to the list without replacing the
-parent conversation or its draft. The panel loads all child pages automatically;
-older running workers remain visible even when newer children have finished.
+parent conversation or its draft. Each parent initially shows up to 100 working
+children and ten finished children. Older workers can appear as soon as the
+working list arrives. Use **Show more working agents** or
+**Show more finished agents** to load the next page. The count shows how many
+rows are loaded.
 Follow delegated work and inspect finished runs in the **Subagents** panel.
 The transcript does not add a separate inline task tracker.
 

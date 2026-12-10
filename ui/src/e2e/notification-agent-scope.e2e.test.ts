@@ -68,7 +68,12 @@ suite.define(() => {
             },
           },
         });
-        await page.goto(suite.server.baseUrl + "settings/notifications");
+        await page.goto(
+          suite.server.baseUrl + "settings/notifications#notifications.account.agents",
+        );
+        const linkedRow = page.locator('[id="notifications.account.agents"]');
+        await page.locator('[id="notifications.account.agents"][data-settings-arrival]').waitFor();
+        expect(await linkedRow.evaluate((el) => el === document.activeElement)).toBe(true);
         const rows = page.getByRole("button", { name: "Choose notification agents" });
         const dialog = page.getByRole("dialog", { name: "Choose notification agents" });
         const research = dialog.getByRole("checkbox", { name: "Research research" });
@@ -76,6 +81,10 @@ suite.define(() => {
         const save = dialog.getByRole("button", { name: "Save", exact: true });
         await rows.first().click();
         await dialog.getByRole("combobox", { name: "Notify for" }).selectOption("specific");
+        const search = dialog.getByRole("searchbox");
+        await search.fill("RESE");
+        expect(await assistant.count()).toBe(0);
+        expect(await search.evaluate((el) => el === document.activeElement)).toBe(true);
         await research.check();
         await save.click();
         const write = await gateway.waitForRequest(set);
@@ -100,6 +109,9 @@ suite.define(() => {
         await expect.poll(() => save.isEnabled()).toBe(true);
         expect(await assistant.isChecked()).toBe(true);
         await dialog.getByRole("button", { name: "Cancel" }).click();
+        await expect
+          .poll(() => rows.first().evaluate((el) => el === document.activeElement))
+          .toBe(true);
         await expect
           .poll(() => rows.allTextContents())
           .toEqual(["All agents", "Account default: All agents"]);

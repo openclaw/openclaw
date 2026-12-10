@@ -124,6 +124,12 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
         )
       : records;
   });
+  const emptyMessage = () => {
+    if (!view().listLoaded) {
+      return model.gateway.connected ? t("common.loading") : t("projectsPage.waitingForGateway");
+    }
+    return view().records.length > 0 ? t("projectsPage.noMatches") : t("projectsPage.empty");
+  };
   const accessFor = (project: ProjectRecord) => {
     const configured = roles();
     if (!configured) {
@@ -247,15 +253,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
                 {(latest(listRead), null)}
                 <Show
                   when={filtered().length > 0}
-                  fallback={
-                    <SettingsEmpty
-                      message={
-                        view().records.length > 0
-                          ? t("projectsPage.noMatches")
-                          : t("projectsPage.empty")
-                      }
-                    />
-                  }
+                  fallback={<SettingsEmpty message={emptyMessage()} />}
                 >
                   <div class="data-table-container">
                     <table class="data-table">

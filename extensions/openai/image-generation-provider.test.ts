@@ -403,8 +403,30 @@ describe("openai image generation provider", () => {
       expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
     });
 
+    it("retries on the selected agent's chat model after a Codex host rejection", async () => {
+      await rejectCodexHost(
+        "The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account.",
+      );
+      const result = await generateImage(
+        {
+          cfg: { agents: { entries: { art: { model: "openai/gpt-6-luna" } } } },
+          agentId: "art",
+          modelOverride: "openai/gpt-image-2",
+          prompt: "Draw a cube",
+          authStore: createCodexOAuthAuthStore(),
+        },
+        { getProvider: () => provider, listProviders: () => [provider] },
+      );
+      expect(postJsonRequestMock).toHaveBeenCalledTimes(2);
+      expect(jsonRequestCall(1).body).toMatchObject({ model: "gpt-6-luna" });
+      expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
+    });
+
     it.each([
       ["", "fast-image-host"],
+      ["", "gpt-6-luna"],
+      ["", "gpt-6-luna@openai:work"],
+      ["", "openai/gpt-6-luna@openai:work"],
       ["x-request-id", "openai/gpt-6-luna"],
       ["request-id", "openai/gpt-6-luna"],
     ])("retries rejection (%s) with %s", async (header, fallback) => {

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { revokeGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
 import { prepareGatewayContextBindingOwner } from "../../../plugins/runtime/gateway-context-binding-owner.js";
 import {
@@ -86,7 +87,7 @@ export function compactSubagentRunForMemory(entry: SubagentRunRecord): SubagentR
   const compact = copySubagentRunRuntimeOwner(entry, {
     ...entry,
     // A sliced preview can otherwise retain the entire original V8 string.
-    task: Buffer.from(entry.task.slice(0, 160), "utf16le").toString("utf16le"),
+    task: Buffer.from(truncateUtf16Safe(entry.task, 160), "utf16le").toString("utf16le"),
     ...(entry.completion ? { completion: { ...entry.completion } } : {}),
     ...(entry.delivery ? { delivery: { ...entry.delivery } } : {}),
   });

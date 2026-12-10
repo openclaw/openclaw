@@ -124,6 +124,18 @@ export function decodeUsageCostPartition(
   }
 }
 
+/** A rollup bucket moved onto its quarter-hour, keeping its activity span. */
+export function quarterUsageBucket(
+  bucket: SessionUsageRollupData["buckets"][string],
+): SessionUsageRollupData["buckets"][string] {
+  return {
+    ...structuredClone(bucket),
+    timestampMs: Math.floor(bucket.timestampMs / USAGE_COST_QUARTER_MS) * USAGE_COST_QUARTER_MS,
+    firstTimestampMs: bucket.firstTimestampMs ?? bucket.timestampMs,
+    lastTimestampMs: bucket.lastTimestampMs ?? bucket.timestampMs,
+  };
+}
+
 export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
   valueJson: string;
   blob: Uint8Array<ArrayBuffer>;
@@ -147,12 +159,7 @@ export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
     if (current) {
       mergeSessionUsageRollupBucket(current, bucket);
     } else {
-      month.buckets[String(quarter)] = {
-        ...structuredClone(bucket),
-        timestampMs: quarter,
-        firstTimestampMs: bucket.firstTimestampMs ?? bucket.timestampMs,
-        lastTimestampMs: bucket.lastTimestampMs ?? bucket.timestampMs,
-      };
+      month.buckets[String(quarter)] = quarterUsageBucket(bucket);
     }
   }
   const checkpoint = {

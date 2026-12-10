@@ -7,6 +7,10 @@ import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles.js";
+import {
+  getRuntimeAuthProfileStoreSnapshotCore,
+  updateRuntimeAuthProfileStoreSnapshot,
+} from "../agents/auth-profiles/runtime-snapshots.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { listConfiguredOwnerInputs } from "../agents/prepared-model-runtime.configured.js";
 import {
@@ -366,16 +370,37 @@ it.for([
         },
       );
     }
-    if (outcome === "superseded") {
+    if (outcome === "superseded" || (outcome === "recover" && agentId === "main")) {
       const model = await import("../agents/prepared-model-runtime.js");
       const refresh = model.refreshPreparedModelRuntimeSnapshots;
+      let authPublished = false;
       vi.spyOn(model, "refreshPreparedModelRuntimeSnapshots").mockImplementation(
         async (config, options) => {
           await refresh(config, options);
           if (options?.agentIds?.has(agentId)) {
-            markPreparedModelRuntimeSnapshotsStale("same-config publication superseded", {
-              agentIds: new Set([agentId]),
-            });
+            if (outcome === "superseded") {
+              markPreparedModelRuntimeSnapshotsStale("same-config publication superseded", {
+                agentIds: new Set([agentId]),
+              });
+            } else if (!authPublished) {
+              authPublished = true;
+              const agentDir = path.dirname(agentPath);
+              const store = getRuntimeAuthProfileStoreSnapshotCore(agentDir)!;
+              updateRuntimeAuthProfileStoreSnapshot(
+                {
+                  ...store,
+                  profiles: {
+                    ...store.profiles,
+                    "anthropic:concurrent-recovery": {
+                      type: "api_key",
+                      provider: "anthropic",
+                      key: recoverySecret,
+                    },
+                  },
+                },
+                agentDir,
+              );
+            }
           }
         },
       );
@@ -617,6 +642,12 @@ it.for([
         expect(refusal()).toMatchObject({
           code: "agent-database-inspection-pending",
         });
+        if (agentId === "worker") {
+          expectPreparedModel(agentId);
+          markPreparedModelRuntimeSnapshotsStale("concurrent model publication", {
+            agentIds: new Set([agentId]),
+          });
+        }
         preparationRelease.resolve();
         await waitForRecovery();
         await withinTest(maintenanceCompleted.promise, signal);

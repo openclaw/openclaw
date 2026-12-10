@@ -369,7 +369,8 @@ function renderSidebarMenus(
             currentPluginSession() ??
             Object.values(view.sessionData.sessionResultsByAgent)
               .flatMap((result) => result.sessions)
-              .find((candidate) => candidate.key === menu.session.key);
+              .find((candidate) => candidate.key === menu.session.key) ??
+            view.pinnedSessions.observedRow(menu.session.key);
           return row?.sessionId === menu.session.sessionId ? row : undefined;
         };
         // Appearance editing keeps this menu open. Refresh its row without adopting

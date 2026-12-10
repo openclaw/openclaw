@@ -3,6 +3,8 @@ import {
   resolveMediaGeometryOverrides,
 } from "../../packages/media-generation-core/src/normalization.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
+import { resolveConfiguredModelFallbacks } from "../agents/model-selection-resolve.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -195,6 +197,13 @@ async function runImageGeneration(
           model: candidate.model,
           prompt: params.prompt,
           cfg: params.cfg,
+          agent: params.agentId
+            ? {
+                id: params.agentId,
+                primary: resolveNativeModelPrimary(params.cfg, params.agentId),
+                fallbacks: resolveConfiguredModelFallbacks(params),
+              }
+            : undefined,
           agentDir: params.agentDir,
           authStore: params.authStore,
           signal: params.signal,

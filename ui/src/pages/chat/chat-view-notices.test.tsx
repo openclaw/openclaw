@@ -11,7 +11,7 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
-import { createChatErrorState, EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
+import { createChatErrorState } from "./chat-error-state.ts";
 import { renderChatComposerNotices, renderChatTopbarNotices } from "./chat-view-notices.tsx";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
@@ -79,7 +79,7 @@ it.each([false, true])(
     publish({ messages: [], runError: { summary: "Second diagnostic\nReplacement detail" } });
     await waitForSolid(() => {
       expect(message.textContent).toBe("Second diagnostic\nReplacement detail");
-      expect(container.querySelector("details, [aria-expanded], .report-issue-link")).toBeNull();
+      expect(container.querySelector("details, [aria-expanded]")).toBeNull();
     });
   },
 );
@@ -225,7 +225,6 @@ it.each([
     expect(notice?.querySelector(".app-toast__message")?.textContent).toBe(diagnostic);
     expect(notice?.querySelector("details, [aria-expanded], .lazy-view-error__detail")).toBeNull();
     expect(notice?.querySelector(".app-toast__description")).toBeNull();
-    expect(notice?.querySelector(".report-issue-link")).toBeNull();
     expect(notice?.querySelector("img")).toBeNull();
   }
   const action = notice?.querySelector<HTMLButtonElement>(".chat-error__refresh");
@@ -376,7 +375,7 @@ describe("chat view notice integration", () => {
         expect(notice.textContent).not.toContain("synthetic-secret");
         expect(
           notice.querySelector(
-            "img, details, summary, [aria-expanded], .lazy-view-error__chevron, .lazy-view-error__detail, .report-issue-link",
+            "img, details, summary, [aria-expanded], .lazy-view-error__chevron, .lazy-view-error__detail",
           ),
         ).toBeNull();
         expect(notice.querySelectorAll("button")).toHaveLength(1);
@@ -619,43 +618,12 @@ describe("chat view notice integration", () => {
   });
 });
 
-it("offers a static issue form without including error text or diagnostics", async () => {
-  const { container, publish } = publishedNotices<TopbarProps>(renderChatTopbarNotices, {
-    error: "Synthetic private error ws://private.invalid/?token=secret session:private",
-    errorDetail: { message: "Synthetic diagnostic", credential: "never-share-this" },
-  });
-  await waitForSolid(() => {
-    const link = container.querySelector<HTMLAnchorElement>("a.report-issue-link");
-    expect(link?.textContent).toBe("Report a bug");
-    const url = new URL(link!.href);
-    expect(url.origin + url.pathname).toBe("https://github.com/openclaw/openclaw/issues/new");
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      template: "bug_report.yml",
-      title: "[Bug]: Control UI: ",
-    });
-    expect(link?.rel).toBe("noopener noreferrer");
-    expect(link?.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(link?.target).toBe("_blank");
-  });
-  const destination = container.querySelector<HTMLAnchorElement>("a.report-issue-link")!.href;
-  publish({ error: "Another synthetic error with private user content", errorDetail: undefined });
-  await waitForSolid(() => {
-    expect(container.querySelector<HTMLAnchorElement>("a.report-issue-link")?.href).toBe(
-      destination,
-    );
-  });
-});
-
-it.each([
-  "Remove attachments before submitting a text suggestion.",
-  "You need an invitation to participate in this session.",
-  "This action requires operator.sessions.write access.",
-])("does not offer bug reporting for an expected refusal: %s", async (error) => {
+it("keeps diagnostics available without offering a public bug report", async () => {
   const { container } = publishedNotices<TopbarProps>(renderChatTopbarNotices, {
-    error,
-    errorDetail: EXPECTED_CHAT_REFUSAL,
+    error: "Could not restore the conversation.",
+    errorDetail: "The session directory is missing.",
   });
-  await waitForSolid(() => expect(container.querySelector(".chat-error")).not.toBeNull());
-  expect(container.textContent).toContain(error);
-  expect(container.querySelector("a.report-issue-link")).toBeNull();
+  await waitForSolid(() => expect(container.querySelector("details")).not.toBeNull());
+  expect(container.textContent).toContain("Could not restore the conversation.");
+  expect(container.textContent).not.toContain("Report a bug");
 });

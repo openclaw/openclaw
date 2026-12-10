@@ -198,6 +198,7 @@ type InferenceOutput = {
 const USAGE = createUsageFixture(2, 3, 5);
 
 type FakeGatewayOptions = WorkerExecFixtureOptions & {
+  onFirstTranscript?: (accept: () => void, reject: () => void) => void;
   admissionFailure?: "gateway-unavailable" | "invalid-credential" | "owner-epoch-mismatch";
   execApprovals?: Parameters<typeof saveExecApprovals>[0];
   inferencePlans?: InferencePlan[];
@@ -501,14 +502,42 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       this.droppedTranscript = true;
       return;
     }
-    this.acceptedTranscriptRequests.push(structuredClone(frame.params));
-    this.applicationOrder.push(`transcript:${frame.params.seq}`);
-    this.reply(socket, frame.id, {
-      entryIds: frame.params.messages.map(
-        (_message, index) => `entry-${frame.params.seq}-${index}`,
-      ),
-      newLeafId: `leaf-${frame.params.seq}`,
-    });
+    let settled = false;
+    const accept = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      this.acceptedTranscriptRequests.push(structuredClone(frame.params));
+      this.applicationOrder.push(`transcript:${frame.params.seq}`);
+      this.reply(socket, frame.id, {
+        entryIds: frame.params.messages.map(
+          (_message, index) => `entry-${frame.params.seq}-${index}`,
+        ),
+        newLeafId: `leaf-${frame.params.seq}`,
+      });
+    };
+    if (this.transcriptRequests.length === 1 && this.options.onFirstTranscript) {
+      this.options.onFirstTranscript(accept, () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this.send(socket, {
+          type: "res",
+          id: frame.id,
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            retryable: false,
+            message: "Worker transcript commit failed; check Gateway logs.",
+            details: { reason: "gateway-unavailable" },
+          },
+        });
+      });
+    } else {
+      accept();
+    }
   }
 
   private handleLiveEvent(socket: WebSocket, frame: WorkerLiveEventRequestFrame): void {
@@ -899,6 +928,64 @@ it("settles a real image above 64 KiB through input and a tool result", async ()
 });
 
 registerWorkerPromptTests({ setup, modelRef: MODEL_REF });
+
+it.for(["accepted", "failed"] as const)(
+  "pipelines initial input before its ACK (%s commit)",
+  async (outcome, context) => {
+    const firstCommit = createDeferred<{ accept: () => void; reject: () => void }>();
+    const { gateway, launch } = await setup({
+      inferencePlans: [outcome === "failed" ? "hold" : "text"],
+      onFirstTranscript: (accept, reject) => firstCommit.resolve({ accept, reject }),
+    });
+    // Exercise both initial messages: they must share a commit before inference.
+    launch.assignment.runtimeContext = [{ kind: "conversation-data", text: "fixture context" }];
+    let completed = false;
+    const running = runWorkerDescriptor(launch).then(
+      (value) => {
+        completed = true;
+        return { kind: "completed", value };
+      },
+      (error: unknown) => {
+        completed = true;
+        return { kind: "failed", error };
+      },
+    );
+    const commit = await withinTest(firstCommit.promise, context.signal);
+    try {
+      await withinTest(gateway.waitForInferenceStart(), context.signal);
+      expect(completed).toBe(false);
+      expect(gateway.transcriptRequests).toHaveLength(1);
+      expect(gateway.transcriptRequests[0]?.messages.map((message) => message.role)).toEqual([
+        "user",
+        "custom",
+      ]);
+      commit[outcome === "accepted" ? "accept" : "reject"]();
+      const result = await running;
+      expect(gateway.inferenceRequests).toHaveLength(1);
+      if (outcome === "failed") {
+        expect(result).toMatchObject({
+          kind: "failed",
+          error: { message: "Worker transcript commit failed; check Gateway logs." },
+        });
+        expect(
+          gateway.methods.filter((method) => method === "worker.inference.cancel"),
+        ).toHaveLength(1);
+        expect(gateway.acceptedTranscriptRequests).toEqual([]);
+        expect(gateway.transcriptRequests).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({ kind: "completed", value: { status: "completed" } });
+        expect(gateway.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+        expect(gateway.liveEventRequests.at(-1)?.event).toMatchObject({
+          kind: "lifecycle",
+          payload: { phase: "finishing" },
+        });
+      }
+    } finally {
+      commit[outcome === "accepted" ? "accept" : "reject"]();
+      await running;
+    }
+  },
+);
 
 registerWorkerGatewayToolAvailabilityTests({ setup });
 

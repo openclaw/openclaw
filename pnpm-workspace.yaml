@@ -25,6 +25,8 @@ minimumReleaseAgeExclude:
   - "seroval-plugins@1.7.0"
   # Reviewed tar 8.0.5 release for the December 2026 advisory batch; remove after 2026-12-09T00:05:33.721Z.
   - "tar@8.0.5"
+  # December security fixes; remove after 2026-12-11T12:42:33.868Z.
+  - "undici@8.14.1"
 
 # Isolated installs let pnpm reuse whole-package APFS clones instead of relinking every file.
 nodeLinker: isolated
@@ -42,6 +44,7 @@ overrides:
   "@lancedb/lancedb>@huggingface/transformers": "-"
   "baileys>sharp": "-"
   "baileys>audio-decode": 3.12.0
+  "mailauth@7.3.1>undici": 8.14.1
   "chevrotain>lodash-es": 4.18.1
   "@chevrotain/cst-dts-gen>lodash-es": 4.18.1
   "@chevrotain/gast>lodash-es": 4.18.1

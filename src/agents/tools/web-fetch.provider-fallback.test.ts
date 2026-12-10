@@ -419,6 +419,35 @@ describe("web_fetch", () => {
     });
   });
 
+  it.each(["/download/42", "/download.php?id=42"])(
+    "reads a document redirected to %s",
+    async (location) => {
+      const server = createServer((request, response) => {
+        if (request.url === "/report.pdf") {
+          response.writeHead(302, { location });
+          response.end();
+          return;
+        }
+        response.writeHead(200, { "content-type": "application/octet-stream" });
+        response.end("%PDF-1.6");
+      });
+      try {
+        const url = `${await listenLoopback(server)}/report.pdf`;
+        const tool = fallbackTool({
+          cacheTtlMinutes: 0,
+          ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+        })!;
+        await expect(tool.execute("missing-provider", { url })).rejects.toThrow(/document/i);
+        setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+        expect((await tool.execute("read-document", { url })).details).toMatchObject({
+          text: expect.stringContaining("Quarterly revenue: 42"),
+        });
+      } finally {
+        await closeHttpServer(server);
+      }
+    },
+  );
+
   it("does not pass operator request headers to provider fallbacks", async () => {
     failDirectFetch();
     const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));

@@ -37,6 +37,8 @@ import type { IsolatedCompletionPurpose } from "../isolated-completion-purpose.j
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
 
+export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
+
 export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 
 export type CliExecutionTarget =
@@ -128,6 +130,7 @@ export type RunCliAgentParams = Pick<
   /** Static portion of extraSystemPrompt (excluding per-message inbound metadata) for session reuse hashing. */
   extraSystemPromptStatic?: string;
   cliSessionBindingFacts?: CliSessionBindingFacts;
+  cliMcpStartup?: CliMcpStartup;
   cliSessionId?: string;
   cliSessionBinding?: CliSessionBinding;
   /** Consume the backend fork argument on this resume invocation only. */
@@ -144,8 +147,6 @@ export type RunCliAgentParams = Pick<
   onBeforeForkedCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   /** Private seam: report the credential/runtime owner only after a successful real turn. */
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
-  /** An unbound scheduled run may use native login, never a host credential profile. */
-  nativeAuthOnly?: true;
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   /** Effective turn-local exec policy resolved before entering the CLI runtime. */
   execOverrides?: ExecPolicyOverrides;
@@ -248,6 +249,10 @@ export type PreparedCliRunContext = {
   /** Host-minted memory audience for this turn's hooks; its leases release with run cleanup. */
   memoryAudience?: MemoryAudience;
   preparedBackend: CliPreparedBackend;
+  /** Rebuild only process-owned resources for an accepted same-turn recovery. */
+  prepareRecoveryProcess?: () => Promise<
+    Pick<PreparedCliRunContext, "preparedBackend" | "claudeSkillsPlugin">
+  >;
   /** Enforced timeout of this run's managed Claude MCP server, when present. */
   managedMcpToolTimeoutMs?: number;
   executionTarget: CliExecutionTarget;
@@ -274,6 +279,7 @@ export type PreparedCliRunContext = {
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
+  cliMcpCatalog?: { schemaHash: string; toolsAllow: string[] };
   /** Native skill plugin launch args and its Skill command map, for usage receipts. */
   claudeSkillsPlugin: Pick<
     import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,
@@ -284,8 +290,10 @@ export type PreparedCliRunContext = {
   openClawHistoryPrompt?: string;
   /** Quoted updates for the prepared native resume or the stopped turns after its fork checkpoint. */
   resumeContext?: string;
+  /** Only the copied opening's requester images, not the native checkpoint handoff. */
+  freshForkImageContext?: string;
   forkImages?: RunCliAgentParams["images"];
-  freshImageSources?: ReadonlyMap<ImageContent, CliForkImageSource>;
+  forkImageSources?: ReadonlyMap<ImageContent, CliForkImageSource>;
   forkReplay?: import("../../config/sessions/cli-session-binding.js").CliForkReplay;
   transcriptCursor?: CliSessionBinding["transcriptCursor"];
   /** The account this turn runs under and whether saved history may enter its prompt. */

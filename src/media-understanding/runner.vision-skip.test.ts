@@ -439,28 +439,27 @@ it("does not pass the image server's authorization to a different model endpoint
   expect(request).not.toHaveProperty("requestEndpoint.headers.Authorization");
 });
 
-it("lets per-request image prompts override entry prompts", async () => {
-  let seenPrompt: string | undefined;
+it("uses the requested image prompt and timeout ahead of the model entry", async () => {
+  const describeImage = describeSentinel();
   const result = await runImage({
     cfg: imageConfig([
       {
         provider: "openrouter",
         model: "google/gemini-2.5-flash",
         prompt: "entry prompt",
+        timeoutSeconds: 10,
         capabilities: ["image"],
       },
     ]),
-    providerRegistry: imageRegistry(
-      imageProvider("openrouter", async ({ prompt, model }) => {
-        seenPrompt = prompt;
-        return { text: "request prompt ok", model };
-      }),
-    ),
-    request: { prompt: "Use this request prompt" },
+    providerRegistry: imageRegistry(imageProvider("openrouter", describeImage)),
+    request: { prompt: "Use this request prompt", timeoutMs: 120_123 },
     activeModel: activeVisionModel,
   });
   expect(result.decision.outcome).toBe("success");
-  expect(seenPrompt).toBe("Use this request prompt");
+  expect(describeImage.mock.calls[0]?.[0]).toMatchObject({
+    prompt: "Use this request prompt",
+    timeoutMs: 120_123,
+  });
 });
 
 it("skips malformed image defaults and runs providerless fallbacks on their configured provider", async () => {

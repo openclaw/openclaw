@@ -284,6 +284,12 @@ previously relied on broader host or session tool access may need adjustment.
 This hardening keeps node events from escalating into host-level tool access
 beyond what the node's trust boundary permits.
 
+An `agent.request` node event can deliver a reply and a standard receipt through
+the named session's saved channel route. If that session has no saved route, the
+agent request still runs without external delivery. Clients that need to choose
+another recipient or send custom text must use the operator-authorized `agent`
+or `send` RPC.
+
 Durable node presence updates follow the same identity boundary: the
 `node.presence.alive` event is accepted only from authenticated node device
 sessions, and updates pairing metadata only when the device/node identity is

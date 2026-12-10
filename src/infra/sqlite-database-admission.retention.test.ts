@@ -754,6 +754,20 @@ it.each([false, true])(
 const key = { name: "test.engine-admission", read: (value: unknown) => value };
 const schemaKey = { ...key, name: "test.engine-schema-admission", schemaDependent: true };
 
+it("borrows a legacy host admission until the host retires it", () => {
+  using fixture = databaseFixture("sqlite-legacy-admission-");
+  const { database, location } = fixture;
+  const { racingDescriptor: _racingDescriptor, ...snapshot } = structuredClone(
+    recordsFor(location)[0]!,
+  );
+  const worker = new SqliteDatabaseAdmissionRegistry();
+  worker.install([snapshot]);
+  expect(worker.forLocation(location)?.facts.has("sqlite-schema")).toBe(true);
+  expect(worker.retireDescriptor(snapshot.identity, {})).toBe(false);
+  database.close();
+  expect(worker.forLocation(location)).toBeUndefined();
+});
+
 it("prepared facts follow a worker whose snapshot predates the host seed", () => {
   using fixture = databaseFixture("sqlite-prepared-publication-");
   const { database, location } = fixture;

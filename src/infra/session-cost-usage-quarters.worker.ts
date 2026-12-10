@@ -5,6 +5,7 @@ import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
+  sqliteStringSet,
 } from "./kysely-sync.js";
 import {
   decodeUsageCostPartition,
@@ -69,14 +70,18 @@ export type UsageCostQuarterSnapshotEntry = {
 };
 
 /**
- * Every rollup's partitions in the range's months, each with its quarter row while both
- * share `updated_at` (`null` otherwise: the month awaits its backfill). One scan binds no
- * session list; SQLite decodes the rollup key from the partition key.
+ * Requested rollups' partitions in the range's months, each paired with its quarter row
+ * while both share `updated_at` (`null` otherwise: the month awaits its backfill).
+ * Filter in SQLite so unrelated partition blobs never enter the worker heap.
  */
 export function readUsageCostQuarterMonthsInDatabase(
   db: EngineConnection,
-  params: { startMs: number; endMs: number },
+  params: { startMs: number; endMs: number; rollupKeys: readonly string[] },
 ): Map<string, Pick<UsageCostQuarterSnapshotEntry, "months" | "missingMonths">> {
+  const found = new Map<string, Pick<UsageCostQuarterSnapshotEntry, "months" | "missingMonths">>();
+  if (params.rollupKeys.length === 0) {
+    return found;
+  }
   const startMonth = monthKey(params.startMs, "");
   const endMonth = monthKey(params.endMs, "\uffff");
   const query = getNodeSqliteKysely<CacheDatabase>(db)
@@ -110,8 +115,11 @@ export function readUsageCostQuarterMonthsInDatabase(
       ]);
       return eb.and([eb(month, ">=", startMonth), eb(month, "<=", endMonth)]);
     });
-  const found = new Map<string, Pick<UsageCostQuarterSnapshotEntry, "months" | "missingMonths">>();
-  for (const row of iterateSqliteQuerySync(db, query)) {
+  const selected = getNodeSqliteKysely<CacheDatabase>(db)
+    .selectFrom(query.as("month"))
+    .selectAll()
+    .where("month.rollup_key", "in", sqliteStringSet(params.rollupKeys));
+  for (const row of iterateSqliteQuerySync(db, selected)) {
     let entry = found.get(row.rollup_key);
     if (!entry) {
       entry = { months: [], missingMonths: 0 };

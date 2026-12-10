@@ -99,6 +99,41 @@ lineage includes retained earlier instances of a session; the date range still
 controls which activity appears in the chart. Totals and daily charts come from
 the same session report, including sessions beyond the visible list limit.
 
+On agent databases stored in SQLite, usage totals count provider-reported tokens
+and estimated costs as each turn is committed, including aborted, rewound or
+abandoned branches, so totals reflect actual spend rather than only the active
+conversation path. A session whose history was rewritten, or written by an older
+OpenClaw version, is recounted from its stored transcript. Agent databases on
+PostgreSQL count the turns in the stored transcript instead, so a turn removed
+from the transcript no longer counts.
+
+On SQLite agent databases, the Usage overview keeps a session's counted usage while
+it is recounted and shows that totals are still updating. Deleting a session does
+not remove its spend from the overview totals, its agent, its **Started by** group
+or the `usage.cost` summary; it leaves the session table and the channel groups,
+because the channel is not stored. An archived transcript of a session never
+counts its spend a second time. A deleted session's spend is visible to the
+operator who started it and to roles that see every shared session, unless it was
+a draft or its visibility was never recorded; invited viewers do not see it, because a deleted session has no members.
+Roles that see every shared session do not see other operators' draft sessions in
+Usage.
+
+On SQLite agent databases, the report's turn latency p95 (`aggregates.latency.p95Ms`
+in the `sessions.usage` reply) is the p95 of 10,000 timed turns from the most recently
+active sessions in the range: sessions newest first, each session's newest turns first.
+When the range has 10,000 or fewer timed turns, it is exact. A session selection narrows
+it to the selected sessions; other filters do not. With more than one agent, the report
+shows the highest per-agent p95. Each session row's p95 is exact for its turns in the range.
+Like spend, p95 leaves out history a fork copied from its source session and rewritten
+copies of a turn.
+Turns of deleted or cold-stored sessions have no transcript to read and are outside p95;
+the count, average, minimum and maximum still include them. When none of a range's (or
+a session row's) timed turns has a transcript, the p95 is the largest stored
+per-quarter p95, as before. Turns recorded as each turn is saved store no p95, so a
+range whose timed turns are all cold-stored and were recorded that way reports 0.
+Daily latency entries no longer carry `p95Ms`. Agent databases on PostgreSQL keep the
+stored per-quarter value.
+
 A recorded zero-dollar cost is valid cost data. If the selected usage has no
 known price, the cost total and the cost per minute under **Throughput** show
 **Unpriced** instead of `$0.00`. Token throughput still appears when turn timing

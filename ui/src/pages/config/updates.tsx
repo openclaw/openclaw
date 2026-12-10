@@ -1,6 +1,5 @@
-// Curated Updates settings presentation. Authored policy stays in config;
-// the Gateway schedule DTO owns runtime status.
-import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
+// Settings → Updates: a timeline of what happened and what is next, beside the facts and
+// policy. Authored policy stays in config; the Gateway schedule DTO and run ledger own status.
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   action,
@@ -14,10 +13,19 @@ import {
   Loading,
   Show,
 } from "solid-js";
+import { projectUpdateRunHistory } from "../../../../src/infra/update-run-history-projection.ts";
+import { isAcknowledgedAbandonedUpdateRun } from "../../../../src/infra/update-run-record.ts";
+import { isReleaseUpdateRun } from "../../../../src/infra/update-run-timing.ts";
+import {
+  classifyUpdateOutcome,
+  isReportableUpdateRun,
+} from "../../../../src/shared/update-outcome-classification.ts";
+import type { UpdateFailureReportNotice } from "../../app/overlays-types.ts";
+import { formatUpdateRunDuration } from "../../app/update-run-projection.ts";
 import {
   formatUpdateCampaignLabel,
-  formatUpdateTargetLabel,
   getUpdateGitComparison,
+  getUpdateGitRevisions,
   isUpdateActionable,
 } from "../../app/update-schedule-projection.ts";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -26,195 +34,111 @@ import {
   RetryAction,
   SettingsPage,
   SettingsRow,
-  SettingsSection,
   SettingsSegmented,
-  SettingsStatus,
   SettingsToggleRow,
-  SettingsValue,
 } from "../../components/solid/settings-ui.tsx";
-import { UpdateGitRevisions } from "../../components/solid/update-git-revisions.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { formatDateTimeMs, formatTimeAgo } from "../../lib/format.ts";
+import { formatTimeAgo } from "../../lib/format.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { DeviceUpdates } from "./updates-device.tsx";
-import { UpdatesHistory } from "./updates-history.tsx";
-import { RecordedAttempt } from "./updates-recorded-attempt.tsx";
 import { UpdatesSchedule } from "./updates-schedule.tsx";
-import { UpdatesStatus } from "./updates-status.tsx";
+import {
+  createUpdateHistory,
+  DebugReport,
+  describeUpdateFailure,
+  formatUpdateTime,
+  PastUpdates,
+  typicalUpdate,
+  UpdateEvent,
+  UpdateFailureDetails,
+  UpdateSteps,
+  updateTarget,
+} from "./updates-timeline.tsx";
 import {
   UPDATES_CHANNELS,
   type UpdatesChannel,
-  type UpdatesViewProps,
   type UpdatesCommandPresentation,
+  type UpdatesViewProps,
 } from "./updates-types.ts";
 
 registerEnglishCatalog(registerUpdateActionsEnglish);
-
 registerEnglishCatalog(registerSettingsEnglish);
 
-function Timestamp(props: { timestampMs: number; nowMs?: number; showRelative?: boolean }) {
-  const relative = () =>
-    formatTimeAgo(Math.max(0, (props.nowMs ?? Date.now()) - props.timestampMs));
-  return (
-    <SettingsValue
-      value={
-        <time datetime={new Date(props.timestampMs).toISOString()} title={relative()}>
-          {formatDateTimeMs(props.timestampMs, { dateStyle: "medium", timeStyle: "short" })}
-          <Show when={props.showRelative}>
-            {" "}
-            <span class="muted">· {relative()}</span>
-          </Show>
-        </time>
-      }
-    />
-  );
+const EARLIER_VERSION_DOCS = "https://docs.openclaw.ai/install/updating/rollback-and-recovery";
+
+function useCommand<T>(
+  props: UpdatesViewProps,
+  run: () => Promise<T>,
+): [pending: () => boolean, start: () => Promise<void>] {
+  const [pending, setPending] = createOptimistic(false);
+  const present = action(function* (view: UpdatesCommandPresentation, request: Promise<T>) {
+    if (view.isCurrent()) {
+      setPending(true);
+    }
+    yield Promise.race([request.catch(() => {}), view.retired]);
+  });
+  return [
+    pending,
+    async () => {
+      const view = props.captureCommandPresentation();
+      const request = run();
+      await Promise.resolve();
+      return present(view, request);
+    },
+  ];
 }
 
-function BuildIdentifier(props: { title: string; value: string | null; short?: boolean }) {
-  return (
-    <SettingsRow
-      info
-      title={props.title}
-      control={
-        <SettingsValue
-          mono
-          value={
-            props.value ? (
-              <code dir="ltr" title={props.value}>
-                {props.short ? props.value.slice(0, 12) : props.value}
-              </code>
-            ) : (
-              t("common.na")
-            )
-          }
-        />
-      }
-    />
-  );
-}
-
-function BuildFacts(props: UpdatesViewProps) {
-  const installKind = () => props.update.updateSchedule?.install?.kind;
-  const git = () => props.update.updateSchedule?.install?.git;
-  const builtAtMs = () => parseDateStringTimestampMs(props.controlUiBuiltAt) ?? null;
-  const commitAtMs = () =>
-    git()?.commitAtMs ?? parseDateStringTimestampMs(props.controlUiCommitAt) ?? null;
-  return (
-    <SettingsSection title={t("updates.page.buildTitle")}>
-      <BuildIdentifier title={t("updates.page.gatewayVersion")} value={props.gatewayVersion} />
-      <BuildIdentifier
-        title={t("updates.page.controlUiCommit")}
-        value={props.controlUiCommit}
-        short
-      />
-      <Show when={builtAtMs() !== null}>
-        <SettingsRow
-          info
-          title={t("updates.page.builtAt")}
-          control={<Timestamp timestampMs={builtAtMs()!} nowMs={props.nowMs} />}
-        />
-      </Show>
-      <Show when={installKind() === "git"}>
-        <SettingsRow
-          info
-          title={t("updates.page.installedAt")}
-          control={
-            git()?.installedAtMs === undefined ? (
-              <SettingsValue value={t("updates.page.installedAtUnknown")} />
-            ) : (
-              <Timestamp timestampMs={git()!.installedAtMs!} nowMs={props.nowMs} />
-            )
-          }
-        />
-      </Show>
-      <Show when={commitAtMs() !== null}>
-        <SettingsRow
-          info
-          title={t("updates.page.lastCommitAt")}
-          control={<Timestamp timestampMs={commitAtMs()!} nowMs={props.nowMs} />}
-        />
-      </Show>
-      <Show when={installKind()}>
-        {(kind) => (
-          <SettingsRow
-            info
-            title={t("updates.page.installKind")}
-            control={<SettingsValue value={t(`updates.installKind.${kind()}`)} />}
-          />
-        )}
-      </Show>
-    </SettingsSection>
-  );
-}
-
-function CommitList(props: UpdatesViewProps) {
-  const commits = () => {
-    const update = props.update.updateAvailable;
-    const comparison = getUpdateGitComparison(props.update.updateSchedule, update);
-    return comparison &&
-      comparison.commitsBehind === update?.commitsBehind &&
-      comparison.currentSha === update?.currentSha &&
-      comparison.upstreamSha === update?.upstreamSha
-      ? (update?.commits ?? [])
-      : [];
+function FailureReportNotice(props: { notice: UpdateFailureReportNotice }) {
+  const result = () => props.notice.result;
+  const href = () => {
+    const value = result();
+    return "url" in value && value.url
+      ? { href: value.url, label: t("updates.page.openIssue") }
+      : "fallbackUrl" in value && value.fallbackUrl
+        ? { href: value.fallbackUrl, label: t("updates.page.openPrefilledIssue") }
+        : null;
+  };
+  const message = () => {
+    const value = result();
+    return "message" in value ? value.message : null;
   };
   return (
-    <Show when={commits().length > 0}>
-      <SettingsRow
-        info
-        title={t("updates.page.commits")}
-        stacked
-        control={
-          <div class="updates-commit-list" role="list" aria-label={t("updates.page.commits")}>
-            <For each={commits()} keyed={(commit) => commit.sha}>
-              {(commit) => (
-                <div class="updates-commit-list__row" role="listitem">
-                  <code title={commit().sha}>{commit().sha}</code>
-                  <span>{commit().subject}</span>
-                </div>
-              )}
-            </For>
-          </div>
-        }
-      />
-    </Show>
+    <div class="updates-report-notice" role="status">
+      <p>
+        {t(
+          {
+            created: "updates.page.reportCreated",
+            fallback: "updates.page.reportFallback",
+            pending: "updates.page.reportPending",
+            retryable: "updates.page.reportRetryable",
+            duplicate: "updates.page.reportDuplicate",
+            error: "updates.page.reportError",
+          }[result().status],
+        )}
+      </p>
+      <Show when={href()}>
+        {(link) => (
+          <a href={link().href} target="_blank" rel="noreferrer">
+            {link().label}
+          </a>
+        )}
+      </Show>
+      <Show when={message()}>{(text) => <p class="muted">{text()}</p>}</Show>
+    </div>
   );
 }
 
-function GatewayUpdates(props: UpdatesViewProps) {
-  const [confirming, setConfirming] = createOptimistic(false);
+function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: string }) {
   const [confirmation, setConfirmation] = createSignal<Promise<void> | null>(null);
   const confirmationOutcome = createMemo(async () => confirmation());
-  const presentConfirmation = action(function* (
-    view: UpdatesCommandPresentation,
-    pending: Promise<void>,
-  ) {
-    if (view.isCurrent()) {
-      setConfirming(true);
-    }
-    // The receipt below owns errors; this action only owns the pending affordance.
-    yield pending.catch(() => {});
-  });
-  const updateNow = async () => {
+  const [confirming, startUpdate] = useCommand(props, () => {
     const view = props.captureCommandPresentation();
     const pending = Promise.race([props.onUpdateNow(), view.retired]);
     void setConfirmation(() => pending);
-    await Promise.resolve();
-    return presentConfirmation(view, pending);
-  };
-  // Seed only the first paint so checking does not suspend the surrounding settings.
-  const completion = createMemo<boolean | null>(async () => (await props.statusRead) ?? false, {
-    loadingValue: null,
+    return pending;
   });
-  const checking = () => Boolean(props.statusRead) && isPending(completion);
-  const statusChecking = () => {
-    if (!props.statusRead || props.updateBusy || props.update.updateRun?.status === "running") {
-      return false;
-    }
-    return isPending(completion) || latest(completion) === null;
-  };
   const [holdingCampaignId, setHoldingCampaignId] = createOptimistic<string | null>(null);
   const presentHold = action(function* (
     view: UpdatesCommandPresentation,
@@ -226,40 +150,660 @@ function GatewayUpdates(props: UpdatesViewProps) {
     }
     yield Promise.race([pending, view.retired]);
   });
-  const holdUpdate = async (campaignId: string) => {
+  const hold = async (campaignId: string) => {
     const view = props.captureCommandPresentation();
     const pending = props.onHoldUpdate();
     await Promise.resolve();
     return presentHold(view, pending, campaignId);
   };
-  const run = () => (props.update.updateRun?.status === "running" ? props.update.updateRun : null);
-  const step = () => {
-    const currentRun = run();
-    return currentRun?.steps.findLast(
-      (entry) =>
-        entry.status === "in_progress" &&
-        entry.step !== currentRun.phase &&
-        !entry.step.startsWith("notice:"),
-    );
+  const [reporting, report] = useCommand(props, () =>
+    props.onReportFailure(props.update.reportableUpdateFailureId!),
+  );
+  // Seed only the first paint so checking does not suspend the surrounding settings.
+  const completion = createMemo<{ error?: unknown } | null>(
+    () =>
+      props.statusRead?.then(
+        () => ({}),
+        (error: unknown) => ({ error }),
+      ) ?? null,
+    { loadingValue: null },
+  );
+  // A memo keeps the pending probe out of render effects that also translate copy.
+  const checking = createMemo(
+    () =>
+      props.update.updateStatusRefreshing ||
+      (Boolean(props.statusRead) && (isPending(completion) || latest(completion) === null)),
+  );
+  const history = createUpdateHistory({
+    get client() {
+      return props.historyClient;
+    },
+    get latestRun() {
+      return props.update.updateRun;
+    },
+    get full() {
+      return props.full;
+    },
+  });
+  const serving = () =>
+    props.connected ? { version: props.gatewayVersion, buildId: props.gatewayBuildId } : undefined;
+  const schedule = () => props.update.updateSchedule;
+  const run = () => props.update.updateRun;
+  // A saved failure the serving Gateway has moved past is context, not the current state.
+  const historical = () => {
+    const current = run();
+    return current ? projectUpdateRunHistory(current, serving()) : null;
   };
-  const runTarget = () => run()?.target.sha ?? run()?.target.version ?? run()?.target.tag;
-  const settings = () => {
-    const configObject = props.configObject;
-    const schedule = props.update.updateSchedule;
-    const update = asConfigRecord(configObject.update);
+  const settings = createMemo(() => {
+    const update = asConfigRecord(props.configObject.update);
     const auto = asConfigRecord(update?.auto);
     // Authored policy wins; a configless package install resolves its channel at the Gateway.
     const channel =
       UPDATES_CHANNELS.find((candidate) => candidate === update?.channel) ??
-      UPDATES_CHANNELS.find((candidate) => candidate === schedule?.channel) ??
+      UPDATES_CHANNELS.find((candidate) => candidate === schedule()?.channel) ??
       "stable";
     return {
       channel,
       autoEnabled:
-        typeof auto?.enabled === "boolean" ? auto.enabled : (schedule?.autoEnabled ?? false),
+        typeof auto?.enabled === "boolean" ? auto.enabled : (schedule()?.autoEnabled ?? false),
       expression: typeof auto?.schedule === "string" ? auto.schedule : undefined,
       extendedStable: channel === "extended-stable",
+      checksDisabled: update?.checkOnStart === false,
+      devPackage: channel === "dev" && schedule()?.install?.kind === "package",
     };
+  });
+  const comparison = () => getUpdateGitComparison(schedule(), props.update.updateAvailable);
+  const branch = () => {
+    const target = schedule()?.target;
+    const ref =
+      props.update.updateAvailable?.upstreamRef ??
+      (target?.kind === "git" ? target.upstreamRef : undefined);
+    return ref?.replace(/^origin\//u, "") ?? "main";
+  };
+  const commits = () => {
+    const update = props.update.updateAvailable;
+    const current = comparison();
+    return current &&
+      current.commitsBehind === update?.commitsBehind &&
+      current.currentSha === update?.currentSha &&
+      current.upstreamSha === update?.upstreamSha
+      ? (update?.commits ?? [])
+      : [];
+  };
+  const retryBlocked = () =>
+    !props.connected ||
+    !props.canAdmin ||
+    !props.canUpdate ||
+    confirming() ||
+    props.updateBusy ||
+    checking();
+  const checkRequired = () =>
+    Boolean(
+      props.update.updateStatusCheckBanner &&
+      !isUpdateActionable(props.update.updateAvailable, schedule(), props.updateBusy) &&
+      schedule()?.target?.kind !== "package" &&
+      schedule()?.install?.git?.status !== "behind" &&
+      schedule()?.install?.git?.status !== "diverged",
+    );
+  const updateTitle = () =>
+    !props.canAdmin
+      ? t("updates.adminRequiredTooltip")
+      : checking() && !props.updateBusy
+        ? t("updates.page.checking")
+        : checkRequired()
+          ? t("updates.page.checkRequired")
+          : "";
+  // Optional context: read only under the boundaries below, so a pending or failed ledger
+  // read never holds or replaces the current state or the policy controls.
+  const typical = createMemo(() => typicalUpdate(history()), { loadingValue: null });
+
+  // The one state at the top of the timeline. Each state names its own next action.
+  const now = createMemo(
+    () => {
+      getLocale();
+      const current = run();
+      const banner = props.update.updateStatusBanner;
+      if (current?.status === "running") {
+        return {
+          kind: current.phase === "restarting" || !props.connected ? "restarting" : "running",
+          run: current,
+        } as const;
+      }
+      const failed =
+        current &&
+        !historical() &&
+        !isAcknowledgedAbandonedUpdateRun(current) &&
+        isReportableUpdateRun(current);
+      if (failed) {
+        return { kind: "failed", run: current } as const;
+      }
+      if (current && banner?.source === "read") {
+        return { kind: "read-failed", text: banner.text } as const;
+      }
+      if (
+        !current &&
+        banner &&
+        banner.tone !== "info" &&
+        (!props.update.recordedUpdateAttempt ||
+          classifyUpdateOutcome(props.update.recordedUpdateAttempt) !== "noop")
+      ) {
+        return { kind: "recorded", banner } as const;
+      }
+      if (schedule()?.campaign) {
+        return { kind: "scheduled" } as const;
+      }
+      return { kind: "status" } as const;
+    },
+    {
+      // Keyed below: remount the state only when it changes, not on every snapshot.
+      equals: (a, b) =>
+        a.kind === b.kind &&
+        ("run" in a ? a.run : null) === ("run" in b ? b.run : null) &&
+        ("text" in a ? a.text : null) === ("text" in b ? b.text : null) &&
+        ("banner" in a ? a.banner : null) === ("banner" in b ? b.banner : null),
+    },
+  );
+
+  const baseStatus = createMemo(() => {
+    getLocale();
+    const git = schedule()?.install?.git;
+    const update = props.update.updateAvailable;
+    const behind = comparison()?.commitsBehind;
+    if (typeof behind === "number" && behind > 0 && git?.status !== "diverged") {
+      return {
+        tone: "accent",
+        available: true,
+        title:
+          behind === 1
+            ? t("updates.history.now.newCommit", { branch: branch() })
+            : t("updates.history.now.newCommits", { count: String(behind), branch: branch() }),
+      } as const;
+    }
+    const target = schedule()?.target;
+    const version =
+      target?.kind === "package"
+        ? target.version
+        : update && update.latestVersion !== update.currentVersion
+          ? update.latestVersion
+          : undefined;
+    if (version) {
+      return {
+        tone: "accent",
+        available: true,
+        title: t("updates.history.now.versionAvailable", { version }),
+      } as const;
+    }
+    if (git?.status === "ahead") {
+      return {
+        tone: "muted",
+        available: false,
+        title: t(
+          git.commitsAhead === 1 ? "updates.page.gitCommitAhead" : "updates.page.gitCommitsAhead",
+          {
+            count: String(git.commitsAhead),
+          },
+        ),
+      } as const;
+    }
+    if (git?.status === "diverged") {
+      return {
+        tone: "warn",
+        available: true,
+        title: t("updates.page.gitDiverged", {
+          ahead: String(git.commitsAhead),
+          behind: String(git.commitsBehind),
+        }),
+      } as const;
+    }
+    if (git?.status === "unavailable") {
+      return {
+        tone: "warn",
+        available: false,
+        title:
+          git.reason === "fetch-failed"
+            ? t("updates.page.gitFetchFailed")
+            : git.reason === "no-upstream"
+              ? t("updates.page.gitNoUpstream")
+              : t("updates.page.gitComparisonFailed"),
+      } as const;
+    }
+    if (git?.status === "current" || schedule()?.install?.kind === "package") {
+      return { tone: "ok", available: false, title: t("updates.history.now.upToDate") } as const;
+    }
+    return { tone: "muted", available: false, title: t("updates.page.statusUnavailable") } as const;
+  });
+  const statusTitle = () => {
+    const check = props.update.updateStatusCheckBanner;
+    const status = baseStatus();
+    if (checking() && !props.updateBusy) {
+      return { ...status, title: t("updates.page.checking"), checkFailed: false };
+    }
+    const readError = props.statusRead ? latest(completion)?.error : undefined;
+    if (readError !== undefined) {
+      return {
+        ...status,
+        tone: "warn" as const,
+        title: formatUiError(readError),
+        checkFailed: true,
+      };
+    }
+    return check && !props.updateBusy
+      ? { tone: "warn" as const, title: check.text, available: status.available, checkFailed: true }
+      : { ...status, checkFailed: false };
+  };
+
+  const typicalText = () => {
+    const value = typical();
+    if (!value) {
+      return null;
+    }
+    const total = formatUpdateRunDuration(value.totalMs);
+    return value.downtimeMs === undefined
+      ? t("updates.history.now.takes", { total })
+      : t("updates.history.now.takesOffline", {
+          total,
+          downtime: formatUpdateRunDuration(value.downtimeMs),
+        });
+  };
+
+  const UpdateButton = (buttonProps: { label: string; primary?: boolean }) => (
+    <button
+      type="button"
+      class={["btn", { primary: buttonProps.primary }]}
+      title={updateTitle()}
+      disabled={
+        confirming() ||
+        props.updateBusy ||
+        checking() ||
+        !props.connected ||
+        !props.canAdmin ||
+        !props.canUpdate ||
+        checkRequired()
+      }
+      onClick={() => void startUpdate()}
+    >
+      {props.updateBusy ? t("updates.page.updating") : buttonProps.label}
+    </button>
+  );
+
+  const NowEvent = () => (
+    <Show when={now()} keyed>
+      {(state) => {
+        if (state.kind === "running" || state.kind === "restarting") {
+          const target = () => updateTarget(state.run);
+          return (
+            <UpdateEvent
+              tone={state.kind === "restarting" ? "warn" : "accent"}
+              busy={state.kind === "running"}
+              icon="pause"
+              title={
+                state.kind === "restarting"
+                  ? t("updates.history.now.restarting")
+                  : target()
+                    ? t("updates.history.now.updatingTo", { target: target()! })
+                    : t("updates.history.now.updating")
+              }
+              when={t("updates.history.now.started", {
+                time: formatTimeAgo(
+                  Math.max(0, (props.nowMs ?? Date.now()) - state.run.createdAtMs),
+                ),
+              })}
+              runId={state.run.runId}
+            >
+              <div class="settings-group updates-card" role="status" aria-live="polite">
+                <UpdateSteps run={state.run} nowMs={props.nowMs} />
+                <p class="updates-card__note">
+                  {state.kind === "restarting"
+                    ? t("updates.dialog.restarting")
+                    : isReleaseUpdateRun(state.run) && state.run.before.version
+                      ? t("updates.history.now.leavePageRollback", {
+                          version: state.run.before.version,
+                        })
+                      : t("updates.history.now.leavePage")}
+                </p>
+                <Show
+                  when={
+                    schedule()?.campaign && schedule()!.campaign!.id !== state.run.origin.campaignId
+                  }
+                >
+                  <p class="updates-card__note updates-countdown" role="timer" aria-live="off">
+                    {t("updates.history.now.next", {
+                      status: formatUpdateCampaignLabel(schedule(), props.nowMs) ?? "",
+                    })}
+                  </p>
+                </Show>
+                <Show when={props.update.updateStatusBanner?.source === "read"}>
+                  <p class="updates-card__note">{props.update.updateStatusBanner!.text}</p>
+                </Show>
+              </div>
+            </UpdateEvent>
+          );
+        }
+        if (state.kind === "failed") {
+          const failure = () => describeUpdateFailure(state.run);
+          const askFirst = () =>
+            failure().cause === "plugin-failed" && Boolean(props.update.diagnosableUpdateFailureId);
+          const target = () => updateTarget(state.run);
+          return (
+            <UpdateEvent
+              tone="danger"
+              icon={state.run.status === "rolled-back" ? "rotateCcw" : "x"}
+              title={
+                target()
+                  ? t("updates.history.now.couldntUpdate", { target: target()! })
+                  : t("updates.history.now.didntFinish")
+              }
+              when={formatUpdateTime(state.run.createdAtMs)}
+              runId={state.run.runId}
+            >
+              <p class="updates-event__body">{failure().summary}</p>
+              <div class="settings-group updates-card" role="alert">
+                <p>{failure().next}</p>
+                <div class="updates-actions">
+                  <Show when={askFirst()}>
+                    <DiagnoseButton primary />
+                  </Show>
+                  <button
+                    type="button"
+                    class={["btn", { primary: !askFirst() }]}
+                    title={
+                      !props.canAdmin
+                        ? t("updates.adminRequiredTooltip")
+                        : checking()
+                          ? t("updates.page.checking")
+                          : ""
+                    }
+                    disabled={retryBlocked()}
+                    onClick={() => void startUpdate()}
+                  >
+                    {t("updates.page.retryUpdate")}
+                  </button>
+                  <Show when={!askFirst() && props.update.diagnosableUpdateFailureId}>
+                    <DiagnoseButton />
+                  </Show>
+                  <Show when={props.update.reportableUpdateFailureId}>
+                    <button
+                      type="button"
+                      class="btn btn--ghost"
+                      title={props.canReport ? "" : t("updates.page.reportOwnerRequired")}
+                      disabled={
+                        reporting() ||
+                        !props.canReport ||
+                        props.updateBusy ||
+                        checking() ||
+                        props.update.updateFailureReportBusy
+                      }
+                      onClick={() => void report()}
+                    >
+                      {reporting() || props.update.updateFailureReportBusy
+                        ? t("updates.page.reportSubmitting")
+                        : t("updates.page.reportFailure")}
+                    </button>
+                  </Show>
+                </div>
+                <Show when={props.update.updateFailureReportNotice}>
+                  {(notice) => <FailureReportNotice notice={notice()} />}
+                </Show>
+                <details class="updates-disclosure">
+                  <summary>{t("updates.history.showDetails")}</summary>
+                  <div class="updates-disclosure__body">
+                    <UpdateSteps run={state.run} />
+                    <UpdateFailureDetails run={state.run} />
+                    <Show when={props.historyClient}>
+                      {(client) => <DebugReport client={client()} runId={state.run.runId} />}
+                    </Show>
+                    <Show
+                      when={
+                        state.run.target.installationMethod !== "ocm" &&
+                        !(
+                          state.run.verification.rollbackOutcome?.status === "succeeded" &&
+                          state.run.verification.serviceRunning &&
+                          state.run.verification.coreReady
+                        )
+                      }
+                    >
+                      <p class="muted">{t("updates.triage.hostHint")}</p>
+                    </Show>
+                  </div>
+                </details>
+              </div>
+            </UpdateEvent>
+          );
+        }
+        if (state.kind === "read-failed" || state.kind === "recorded") {
+          const recorded = state.kind === "recorded";
+          const text = recorded ? state.banner.text : state.text;
+          const retryable = () =>
+            recorded &&
+            state.banner.tone !== "info" &&
+            classifyUpdateOutcome(props.update.recordedUpdateAttempt ?? { status: "error" }) ===
+              "failed";
+          return (
+            <UpdateEvent tone="danger" icon="alertTriangle" title={statusTitle().title}>
+              <p
+                class="updates-event__body"
+                role={state.kind === "read-failed" ? "alert" : undefined}
+              >
+                {text}
+              </p>
+              <div class="updates-actions">
+                <CheckButton label={t("updates.page.checkStatus")} />
+                <Show when={props.update.diagnosableUpdateFailureId}>
+                  <DiagnoseButton />
+                </Show>
+                <Show when={retryable()}>
+                  <button
+                    type="button"
+                    class="btn primary"
+                    disabled={retryBlocked()}
+                    onClick={() => void startUpdate()}
+                  >
+                    {t("updates.page.retryUpdate")}
+                  </button>
+                </Show>
+              </div>
+            </UpdateEvent>
+          );
+        }
+        // Up to date, available, or counting down to an automatic update.
+        const campaign = () => schedule()?.campaign;
+        const holdVisible = () => {
+          const current = campaign();
+          return Boolean(
+            current &&
+            current.state !== "applying" &&
+            props.canUpdate &&
+            props.canHoldUpdate &&
+            !(
+              current.holdUntilMs !== undefined && current.holdUntilMs > (props.nowMs ?? Date.now())
+            ) &&
+            props.update.heldUpdateCampaignId !== current.id,
+          );
+        };
+        const revisions = () => getUpdateGitRevisions(schedule(), props.update.updateAvailable);
+        const more = () => {
+          const behind = comparison()?.commitsBehind;
+          return typeof behind === "number" ? behind - commits().length : 0;
+        };
+        return (
+          <UpdateEvent
+            tone={
+              state.kind === "scheduled"
+                ? "accent"
+                : statusTitle().tone === "ok"
+                  ? "ok"
+                  : statusTitle().tone === "warn"
+                    ? "warn"
+                    : statusTitle().available
+                      ? "accent"
+                      : "quiet"
+            }
+            icon={
+              state.kind === "scheduled"
+                ? "clock"
+                : statusTitle().tone === "ok"
+                  ? "check"
+                  : statusTitle().tone === "warn"
+                    ? "alertTriangle"
+                    : "download"
+            }
+            title={statusTitle().title}
+          >
+            {/* A historical failure replaces its stale failure banner. */}
+            <Show
+              when={historical()}
+              fallback={
+                <Show when={props.update.updateStatusBanner}>
+                  {(banner) => (
+                    <p
+                      class="updates-event__body"
+                      role={banner().tone === "info" ? undefined : "status"}
+                    >
+                      {banner().text}
+                    </p>
+                  )}
+                </Show>
+              }
+            >
+              {(text) => <p class="updates-event__body">{text()}</p>}
+            </Show>
+            <Show when={campaign()}>
+              <p class="updates-event__body updates-countdown" role="timer" aria-live="off">
+                {(getLocale(), formatUpdateCampaignLabel(schedule(), props.nowMs))}
+              </p>
+            </Show>
+            <Show
+              when={statusTitle().available || statusTitle().checkFailed || campaign()}
+              fallback={
+                <>
+                  <Show when={statusTitle().tone === "ok" && props.gatewayVersion}>
+                    <p class="updates-event__body">
+                      {schedule()?.install?.kind === "git"
+                        ? t("updates.history.now.upToDateGit", {
+                            branch: branch(),
+                            version: props.gatewayVersion!,
+                          })
+                        : t("updates.history.now.upToDatePackage", {
+                            version: props.gatewayVersion!,
+                            channel: t(
+                              `updates.channel.${settings().extendedStable ? "extendedStable" : settings().channel}`,
+                            ),
+                          })}
+                    </p>
+                  </Show>
+                  <Show when={props.canUpdate}>
+                    <div class="updates-actions">
+                      <UpdateButton label={t("updates.history.now.updateAnyway")} />
+                    </div>
+                  </Show>
+                </>
+              }
+            >
+              <div class="settings-group updates-card">
+                <Show when={commits().length}>
+                  <ul class="updates-commits" aria-label={t("updates.page.commits")}>
+                    <For each={commits()} keyed={(commit) => commit.sha}>
+                      {(commit) => (
+                        <li>
+                          <code title={commit().sha}>{commit().sha.slice(0, 7)}</code>
+                          <span>{commit().subject}</span>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
+                <Show when={more() > 0 || revisions()?.compareUrl}>
+                  <p class="updates-card__note">
+                    <Show when={more() > 0 && commits().length}>
+                      {t("updates.history.now.moreCommits", { count: String(more()) })}{" "}
+                    </Show>
+                    <Show when={revisions()?.compareUrl}>
+                      {(url) => (
+                        <a href={url()} target="_blank" rel="noopener noreferrer">
+                          {t("updates.history.now.compare")}
+                          <Icon name="externalLink" />
+                        </a>
+                      )}
+                    </Show>
+                  </p>
+                </Show>
+                <div class="updates-actions">
+                  <Show when={props.canUpdate}>
+                    <UpdateButton
+                      primary={statusTitle().available}
+                      label={
+                        statusTitle().available
+                          ? t("updates.history.now.updateAndRestart")
+                          : t("updates.history.now.updateAnyway")
+                      }
+                    />
+                  </Show>
+                  <Show when={holdVisible()}>
+                    <button
+                      type="button"
+                      class="btn btn--ghost"
+                      disabled={
+                        holdingCampaignId() === campaign()?.id || props.updateBusy || checking()
+                      }
+                      onClick={() => void hold(campaign()!.id)}
+                    >
+                      {t("updates.holdOneHour")}
+                    </button>
+                  </Show>
+                </div>
+                <Errored fallback={null}>
+                  <Show when={typicalText()}>
+                    <p class="muted">{typicalText()}</p>
+                  </Show>
+                </Errored>
+              </div>
+            </Show>
+          </UpdateEvent>
+        );
+      }}
+    </Show>
+  );
+
+  const CheckButton = (buttonProps: { label: string }) => (
+    <button
+      type="button"
+      class="btn"
+      title={
+        checking()
+          ? t("updates.page.checking")
+          : props.canCheckStatus
+            ? ""
+            : t("updates.adminRequiredTooltip")
+      }
+      disabled={!props.canCheckStatus || checking() || props.updateBusy}
+      onClick={() => void props.onCheckStatus()}
+    >
+      {buttonProps.label}
+    </button>
+  );
+
+  const DiagnoseButton = (buttonProps: { primary?: boolean }) => (
+    <button
+      type="button"
+      class={["btn", { primary: buttonProps.primary }]}
+      title={props.canDiagnose ? "" : t("updates.adminRequiredTooltip")}
+      disabled={
+        reporting() ||
+        !props.canDiagnose ||
+        props.updateBusy ||
+        checking() ||
+        props.update.updateFailureReportBusy
+      }
+      onClick={() => props.onDiagnoseFailure(props.update.diagnosableUpdateFailureId!)}
+    >
+      <Icon name="wandSparkles" />
+      {t("updates.history.now.askOpenClaw")}
+    </button>
+  );
+
+  const nowRunId = () => {
+    const state = now();
+    return "run" in state ? state.run?.runId : undefined;
   };
   const channelOptions = (): Array<{ value: UpdatesChannel; label: string }> => [
     { value: "stable", label: t("updates.channel.stable") },
@@ -269,49 +813,8 @@ function GatewayUpdates(props: UpdatesViewProps) {
       ? [{ value: "extended-stable" as const, label: t("updates.channel.extendedStable") }]
       : []),
   ];
-  const checksDisabled = () => asConfigRecord(props.configObject.update)?.checkOnStart === false;
-  const devPackageInstall = () =>
-    settings().channel === "dev" && props.update.updateSchedule?.install?.kind === "package";
-  const campaign = () => props.update.updateSchedule?.campaign;
-  const campaignLabel = () => {
-    getLocale();
-    return formatUpdateCampaignLabel(props.update.updateSchedule, props.nowMs);
-  };
-  const showHold = () => {
-    const currentCampaign = campaign();
-    const holdActive =
-      currentCampaign?.holdUntilMs !== undefined &&
-      currentCampaign.holdUntilMs > (props.nowMs ?? Date.now());
-    return Boolean(
-      !run() &&
-      currentCampaign &&
-      currentCampaign.state !== "applying" &&
-      props.canUpdate &&
-      props.canHoldUpdate &&
-      !holdActive &&
-      props.update.heldUpdateCampaignId !== currentCampaign.id,
-    );
-  };
-  const checkRequired = () =>
-    Boolean(
-      props.update.updateStatusCheckBanner &&
-      !isUpdateActionable(
-        props.update.updateAvailable,
-        props.update.updateSchedule,
-        props.updateBusy,
-      ) &&
-      props.update.updateSchedule?.target?.kind !== "package" &&
-      props.update.updateSchedule?.install?.git?.status !== "behind" &&
-      props.update.updateSchedule?.install?.git?.status !== "diverged",
-    );
-  const updateButtonTitle = () =>
-    props.update.updateStatusRefreshing && !props.updateBusy
-      ? t("updates.page.checking")
-      : !props.canAdmin
-        ? t("updates.adminRequiredTooltip")
-        : checkRequired()
-          ? t("updates.page.checkRequired")
-          : "";
+  const installKind = () => schedule()?.install?.kind;
+
   return (
     <>
       <Show when={!props.canAdmin}>
@@ -319,304 +822,229 @@ function GatewayUpdates(props: UpdatesViewProps) {
           {t("updates.adminRequired")}
         </InlineAlert>
       </Show>
-      <BuildFacts {...props} />
-      <RecordedAttempt
-        {...props}
-        confirming={confirming()}
-        checking={checking()}
-        onUpdateNow={updateNow}
-      />
-      <Show when={props.historyClient || (!props.connected && props.update.updateRun)}>
-        <UpdatesHistory
-          client={props.historyClient ?? null}
-          latestRun={props.update.updateRun}
-          serving={
-            props.connected
-              ? { version: props.gatewayVersion, buildId: props.gatewayBuildId }
-              : undefined
-          }
-          nowMs={props.nowMs}
-          canRetry={
-            props.connected &&
-            props.canAdmin &&
-            props.canUpdate &&
-            !props.updateBusy &&
-            !confirming() &&
-            !props.update.updateStatusRefreshing
-          }
-          onRetry={() => void updateNow()}
-        />
-      </Show>
-      <SettingsSection title={t("updates.page.policyTitle")}>
-        <SettingsRow
-          setting="update.channel"
-          title={t("updates.page.channel")}
-          description={t("updates.page.channelDescription")}
-          stacked
-          control={
-            <SettingsSegmented
-              value={settings().channel}
-              options={channelOptions()}
-              ariaLabel={t("updates.page.channel")}
-              disabled={props.configBusy}
-              onChange={props.onChannelChange}
-            />
-          }
-        />
-        <SettingsToggleRow
-          setting="update.checkOnStart"
-          title={t("updates.page.checkForUpdates")}
-          description={t("updates.page.checkForUpdatesDescription")}
-          checked={!checksDisabled()}
-          disabled={props.configBusy}
-          onChange={props.onUpdateChecksChange}
-        />
-        <Show
-          when={props.canUpdate}
-          fallback={
-            <SettingsRow
-              info
-              title={t("updates.page.automaticUpdates")}
-              description={t(
-                props.connected ? "updates.page.hostManaged" : "updates.dialog.reconnecting",
-              )}
-            />
-          }
-        >
-          <SettingsToggleRow
-            setting="update.auto.enabled"
-            title={t("updates.page.automaticUpdates")}
-            description={
-              settings().extendedStable
-                ? t("updates.page.extendedStableAutomaticHint")
-                : devPackageInstall()
-                  ? t("updates.page.devPackageAutomaticHint")
-                  : checksDisabled()
-                    ? t("updates.page.checksDisabledAutomaticHint")
-                    : t("updates.page.automaticUpdatesDescription")
-            }
-            checked={!settings().extendedStable && settings().autoEnabled}
-            disabled={
-              props.configBusy ||
-              checksDisabled() ||
-              settings().extendedStable ||
-              devPackageInstall()
-            }
-            onChange={props.onAutomaticUpdatesChange}
-          />
-          <Show when={!settings().extendedStable && !devPackageInstall()}>
-            <UpdatesSchedule
-              expression={settings().expression}
-              disabled={props.configBusy || checksDisabled() || !settings().autoEnabled}
-              onChange={(expression) => props.onAutomaticScheduleChange(expression)}
-            />
+      <div class="updates-layout">
+        <div class="updates-layout__main">
+          <Show when={props.full}>
+            <a class="updates-back" href={props.historyHref.split("?")[0]} data-app-route>
+              <Icon name="arrowLeft" />
+              {t("updates.history.back")}
+            </a>
           </Show>
-        </Show>
-      </SettingsSection>
-      <SettingsSection title={t("updates.page.statusTitle")}>
-        <SettingsRow
-          info
-          title={t("updates.page.scheduleStatus")}
-          description={
-            run() && props.update.updateStatusBanner?.source === "read"
-              ? props.update.updateStatusBanner.text
-              : undefined
-          }
-          control={
-            <div class="updates-status-control" style={{ width: "340px", "max-width": "100%" }}>
-              <div style={{ flex: "1 1 0", "min-width": "0" }}>
-                <Errored
-                  fallback={(error, reset) => (
-                    <span class="updates-status-check-failed">
-                      <SettingsStatus kind="warn" label={formatUiError(error())} dot={false} />
-                      <RetryAction
-                        type="button"
-                        onRetry={() => {
-                          reset();
-                          void props.onCheckStatus();
-                        }}
-                      />
-                    </span>
-                  )}
-                >
-                  <Loading
-                    on={props.statusRead}
-                    fallback={
-                      <SettingsStatus kind="muted" label={t("updates.page.checking")} dot={false} />
-                    }
-                  >
-                    <UpdatesStatus {...props} checking={statusChecking()} />
-                  </Loading>
-                </Errored>
-                <Show when={!run() && !props.update.updateStatusRefreshing}>
-                  <UpdateGitRevisions
-                    schedule={props.update.updateSchedule}
-                    updateAvailable={props.update.updateAvailable}
-                  />
+          <ol
+            class="updates-timeline"
+            aria-label={t(props.full ? "updates.history.title" : "updates.page.statusTitle")}
+          >
+            <Show when={!props.full}>
+              <NowEvent />
+            </Show>
+            <Show
+              when={props.historyClient}
+              fallback={
+                <Show when={!props.connected}>
+                  <li class="updates-more muted">{t("updates.history.now.reconnecting")}</li>
                 </Show>
-              </div>
-              <Show when={props.update.updateStatusCheckBanner}>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  title={
-                    props.update.updateStatusRefreshing
-                      ? t("updates.page.checking")
-                      : props.canCheckStatus
-                        ? ""
-                        : t("updates.adminRequiredTooltip")
-                  }
-                  disabled={
-                    !props.canCheckStatus ||
-                    checking() ||
-                    props.update.updateStatusRefreshing ||
-                    props.updateBusy
-                  }
-                  onClick={() => void props.onCheckStatus()}
-                >
-                  {t("updates.page.checkForUpdates")}
-                </button>
-              </Show>
-              <Show when={showHold()}>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  disabled={
-                    holdingCampaignId() === campaign()?.id ||
-                    props.updateBusy ||
-                    props.update.updateStatusRefreshing
-                  }
-                  onClick={() => void holdUpdate(campaign()!.id)}
-                >
-                  {t("updates.holdOneHour")}
-                </button>
-              </Show>
-            </div>
-          }
-        />
-        <Show when={step()}>
-          {(currentStep) => (
-            <SettingsRow
-              info
-              title={t("updates.page.currentStep")}
-              control={<SettingsValue value={currentStep().step} />}
-            />
-          )}
-        </Show>
-        <Show when={runTarget()}>
-          {(target) => (
-            <SettingsRow
-              info
-              title={t("updates.page.runTarget")}
-              control={
-                <SettingsValue
-                  value={
-                    <code dir="ltr" title={target()}>
-                      {run()?.target.sha ? target().slice(0, 12) : target()}
-                    </code>
-                  }
-                />
               }
-            />
-          )}
-        </Show>
-        <Show when={run()}>
-          {(currentRun) => (
-            <SettingsRow
-              info
-              title={t("updates.page.lastProgress")}
-              control={
-                <Timestamp
-                  timestampMs={currentRun().updatedAtMs}
-                  nowMs={props.nowMs}
-                  showRelative
-                />
-              }
-            />
-          )}
-        </Show>
-        <Show when={run() && campaign() && run()!.origin.campaignId !== campaign()!.id}>
-          <SettingsRow
-            info
-            title={t("updates.page.scheduledUpdate")}
-            control={
-              <div>
-                <span role="timer" aria-live="off">
-                  {campaignLabel()}
-                </span>
-                <UpdateGitRevisions
-                  schedule={props.update.updateSchedule}
-                  updateAvailable={props.update.updateAvailable}
-                />
-              </div>
-            }
-          />
-        </Show>
-        <Show when={!run()}>
-          <CommitList {...props} />
-        </Show>
-        <Show when={props.canUpdate}>
-          <SettingsRow
-            setting="updates.updateNow"
-            title={t("updates.page.updateNow")}
-            description={t(
-              formatUpdateTargetLabel(props.update.updateSchedule, props.update.updateAvailable)
-                ? "updates.page.updateNowDescription"
-                : "updates.page.noKnownUpdateDescription",
-            )}
-            control={
-              <button
-                type="button"
-                class="btn"
-                title={updateButtonTitle()}
-                disabled={
-                  confirming() ||
-                  props.updateBusy ||
-                  props.update.updateStatusRefreshing ||
-                  !props.connected ||
-                  !props.canAdmin ||
-                  !props.canUpdate ||
-                  checkRequired()
-                }
-                onClick={() => void updateNow()}
+            >
+              <Errored
+                fallback={(error, reset) => (
+                  <li class="updates-more">
+                    <InlineAlert tone="danger" role="alert">
+                      {t("updates.history.loadFailed")} {formatUiError(error())}
+                      <RetryAction type="button" onRetry={reset} />
+                    </InlineAlert>
+                  </li>
+                )}
               >
-                <Icon name="download" />
-                {props.updateBusy ? t("updates.page.updating") : t("updates.page.updateNow")}
-              </button>
-            }
-          />
-        </Show>
-      </SettingsSection>
-      <p class="settings-page__hint">
-        <a href="https://docs.openclaw.ai/install/update-troubleshooting" target="_blank">
-          {t("updates.page.troubleshoot")}
-        </a>
-      </p>
-      <Errored
-        fallback={(error, reset) => (
-          <InlineAlert tone="danger" role="alert">
-            {formatUiError(error())}
-            <RetryAction
-              type="button"
-              onRetry={() => {
-                reset();
-                void updateNow();
-              }}
+                <Loading
+                  fallback={
+                    <li class="updates-more muted" data-loading>
+                      {t("updates.page.checking")}
+                    </li>
+                  }
+                >
+                  <PastUpdates
+                    history={history}
+                    client={props.historyClient ?? null}
+                    full={props.full}
+                    excludeRunId={props.full ? undefined : nowRunId()}
+                    historyHref={props.historyHref}
+                  />
+                </Loading>
+              </Errored>
+            </Show>
+          </ol>
+          <Errored
+            fallback={(error, reset) => (
+              <InlineAlert tone="danger" role="alert">
+                {formatUiError(error())}
+                <RetryAction
+                  type="button"
+                  onRetry={() => {
+                    reset();
+                    void startUpdate();
+                  }}
+                />
+              </InlineAlert>
+            )}
+          >
+            <Loading>{latest(confirmationOutcome) ?? null}</Loading>
+          </Errored>
+        </div>
+        <aside class="updates-layout__facts">
+          <div class="settings-group updates-facts">
+            <SettingsRow
+              info
+              title={t("updates.history.facts.running")}
+              control={
+                <span class="updates-facts__version">
+                  {props.gatewayVersion ? `OpenClaw ${props.gatewayVersion}` : t("common.na")}
+                  <Show when={props.controlUiCommit}>
+                    {(commit) => <code title={commit()}>{commit().slice(0, 7)}</code>}
+                  </Show>
+                </span>
+              }
             />
-          </InlineAlert>
-        )}
-      >
-        <Loading>{latest(confirmationOutcome) ?? null}</Loading>
-      </Errored>
+            <Show when={installKind()}>
+              {(kind) => (
+                <SettingsRow
+                  info
+                  title={t("updates.history.facts.installedAs")}
+                  control={
+                    kind() === "git"
+                      ? t("updates.history.facts.installedOn", {
+                          kind: t("updates.installKind.git"),
+                          branch: branch(),
+                        })
+                      : t(`updates.installKind.${kind()}`)
+                  }
+                />
+              )}
+            </Show>
+            <SettingsRow
+              setting="update.channel"
+              title={t("updates.page.channel")}
+              description={t("updates.page.channelDescription")}
+              stacked
+              control={
+                <SettingsSegmented
+                  value={settings().channel}
+                  options={channelOptions()}
+                  ariaLabel={t("updates.page.channel")}
+                  disabled={props.configBusy}
+                  onChange={props.onChannelChange}
+                />
+              }
+            />
+            <SettingsToggleRow
+              setting="update.checkOnStart"
+              title={t("updates.page.checkForUpdates")}
+              description={t("updates.page.checkForUpdatesDescription")}
+              checked={!settings().checksDisabled}
+              disabled={props.configBusy}
+              onChange={props.onUpdateChecksChange}
+            />
+            <Show
+              when={props.canUpdate}
+              fallback={
+                <SettingsRow
+                  info
+                  title={t("updates.page.automaticUpdates")}
+                  description={t(
+                    props.connected ? "updates.page.hostManaged" : "updates.dialog.reconnecting",
+                  )}
+                />
+              }
+            >
+              <SettingsToggleRow
+                setting="update.auto.enabled"
+                title={t("updates.page.automaticUpdates")}
+                description={
+                  settings().extendedStable
+                    ? t("updates.page.extendedStableAutomaticHint")
+                    : settings().devPackage
+                      ? t("updates.page.devPackageAutomaticHint")
+                      : settings().checksDisabled
+                        ? t("updates.page.checksDisabledAutomaticHint")
+                        : t("updates.page.automaticUpdatesDescription")
+                }
+                checked={!settings().extendedStable && settings().autoEnabled}
+                disabled={
+                  props.configBusy ||
+                  settings().checksDisabled ||
+                  settings().extendedStable ||
+                  settings().devPackage
+                }
+                onChange={props.onAutomaticUpdatesChange}
+              />
+              <Show when={!settings().extendedStable && !settings().devPackage}>
+                <UpdatesSchedule
+                  expression={settings().expression}
+                  disabled={
+                    props.configBusy || settings().checksDisabled || !settings().autoEnabled
+                  }
+                  onChange={(expression) => props.onAutomaticScheduleChange(expression)}
+                />
+              </Show>
+            </Show>
+            <Errored fallback={null}>
+              <Show when={typical()}>
+                {(value) => (
+                  <SettingsRow
+                    info
+                    title={t("updates.history.facts.typical")}
+                    description={t("updates.history.facts.typicalHint", {
+                      count: String(value().count),
+                    })}
+                    control={
+                      <span>
+                        {t("updates.history.facts.typicalValue", {
+                          total: formatUpdateRunDuration(value().totalMs),
+                        })}
+                        <Show when={value().downtimeMs}>
+                          {(ms) => (
+                            <span class="muted">
+                              {" · "}
+                              {t("updates.history.facts.typicalOffline", {
+                                downtime: formatUpdateRunDuration(ms()),
+                              })}
+                            </span>
+                          )}
+                        </Show>
+                      </span>
+                    }
+                  />
+                )}
+              </Show>
+            </Errored>
+          </div>
+          <div class="updates-facts__links">
+            <Show when={props.update.updateStatusCheckBanner || now().kind === "status"}>
+              <CheckButton label={t("updates.page.checkForUpdates")} />
+            </Show>
+            <a href={EARLIER_VERSION_DOCS} target="_blank" rel="noreferrer">
+              {t("updates.history.facts.earlierVersion")}
+              <Icon name="externalLink" />
+            </a>
+            <a
+              href="https://docs.openclaw.ai/install/update-troubleshooting"
+              target="_blank"
+              rel="noreferrer"
+            >
+              {t("updates.page.troubleshoot")}
+              <Icon name="externalLink" />
+            </a>
+          </div>
+        </aside>
+      </div>
     </>
   );
 }
 
-export function Updates(props: UpdatesViewProps) {
+export function Updates(props: UpdatesViewProps & { full?: boolean; historyHref?: string }) {
   return (
     <div id="config-section-update">
-      <SettingsPage>
-        <Show when={props.nativeDeviceSettings} keyed>
+      <SettingsPage wide>
+        <Show when={!props.full && props.nativeDeviceSettings} keyed>
           {(capability) => (
             <DeviceUpdates
               capability={capability}
@@ -625,7 +1053,13 @@ export function Updates(props: UpdatesViewProps) {
           )}
         </Show>
         <Show when={props.commandScope ?? props} keyed>
-          {(_scope) => <GatewayUpdates {...props} />}
+          {(_scope) => (
+            <GatewayUpdates
+              {...props}
+              full={props.full ?? false}
+              historyHref={props.historyHref ?? "?tab=history"}
+            />
+          )}
         </Show>
       </SettingsPage>
     </div>

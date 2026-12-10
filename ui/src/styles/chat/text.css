@@ -40,15 +40,6 @@
   overflow: hidden;
 }
 
-.chat-message-disclosure--forwarded:not(.is-expanded) > .chat-message-disclosure__content {
-  max-height: calc(var(--chat-text-size) * 1.6 * 2.5);
-}
-
-.chat-message-disclosure--forwarded:has(> .chat-message-disclosure__toggle[hidden])
-  > .chat-message-disclosure__content {
-  max-height: none;
-}
-
 .chat-message-disclosure:not(.is-expanded):not(.chat-message-disclosure--description):has(
     > .chat-message-disclosure__toggle:not([hidden])
   )
@@ -104,7 +95,9 @@
 }
 
 /* Forwarded assistant cards have 13px padding instead of the user's 16px. */
-.chat-group.assistant .chat-message-disclosure--forwarded > .chat-message-disclosure__toggle {
+.chat-group.assistant.chat-group--forwarded
+  .chat-message-disclosure
+  > .chat-message-disclosure__toggle {
   top: 4.5px;
 }
 
@@ -166,20 +159,29 @@
   &:not(:is(strong, b) *) {
     font-weight: 500;
   }
+
+  > img {
+    width: 0.85em;
+    margin-inline-end: 0.3em;
+    vertical-align: -0.05em;
+    border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+    border-radius: 3px;
+    pointer-events: none;
+    user-select: none;
+  }
 }
 
-.markdown-hex-color__swatch {
-  display: inline-block;
-  width: 0.85em;
-  height: 0.85em;
-  margin-inline-end: 0.3em;
-  vertical-align: -0.05em;
-  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
-  border-radius: 3px;
-  background: repeating-conic-gradient(var(--bg-elevated) 0% 25%, var(--border) 0% 50%) 50% / 8px
-    8px;
-  pointer-events: none;
-  user-select: none;
+.chat-text:not(:has(.hex-palette)),
+.chat-thinking:not(:has(.hex-palette)) {
+  --hex-palette: none;
+
+  .hex-pending {
+    all: unset;
+
+    > img {
+      display: none;
+    }
+  }
 }
 
 .chat-text :where(p, ul, ol, pre, blockquote, table, details, .markdown-table) {
@@ -222,24 +224,28 @@
 }
 
 .markdown-table__viewport {
+  --table-fade: 28px;
+
   max-width: 100%;
   overflow-x: auto;
 }
 
 .markdown-table--can-scroll-right .markdown-table__viewport {
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  scroll-padding-right: var(--table-fade);
+  mask-image: linear-gradient(to right, black calc(100% - var(--table-fade)), transparent);
 }
 
 .markdown-table--can-scroll-left .markdown-table__viewport {
-  mask-image: linear-gradient(to right, transparent, black 28px);
+  scroll-padding-left: var(--table-fade);
+  mask-image: linear-gradient(to right, transparent, black var(--table-fade));
 }
 
 .markdown-table--can-scroll-left.markdown-table--can-scroll-right .markdown-table__viewport {
   --markdown-table-scroll-mask: linear-gradient(
     to right,
     transparent,
-    black 28px,
-    black calc(100% - 28px),
+    black var(--table-fade),
+    black calc(100% - var(--table-fade)),
     transparent
   );
   mask-image: var(--markdown-table-scroll-mask);
@@ -1220,17 +1226,15 @@
   margin-top: 0;
 }
 
-:is(.chat-text, .sidebar-markdown) .markdown-external-image {
+:where(.chat-text, .sidebar-markdown) .markdown-external-image {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.35em 0.75em;
   width: 100%;
-  max-width: 100%;
   margin-top: 0.75em;
   padding: 0.7em 0.8em;
-  border: 0;
   background: var(--bg-muted);
   color: var(--muted);
 }
@@ -1449,7 +1453,10 @@
 }
 
 .code-block-wrapper.has-horizontal-overflow:not(.is-wrapped) .code-block-viewport {
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  --code-block-fade: 28px;
+
+  scroll-padding-right: var(--code-block-fade);
+  mask-image: linear-gradient(to right, black calc(100% - var(--code-block-fade)), transparent);
 }
 
 /* Human fences wrap by default, so the toggle appears only while it changes the
@@ -1466,6 +1473,7 @@
 }
 
 /* Include the end padding in the scrollable width so every line can clear the fade. */
+.chat-group.assistant .code-block-wrapper.has-horizontal-overflow:not(.is-wrapped) pre,
 .chat-group.user .code-block-wrapper--wrap-only:not(.is-wrapped) pre {
   width: max-content;
   min-width: 100%;
@@ -1475,6 +1483,7 @@
 .code-block-wrapper--wrap-only.has-horizontal-overflow:not(.is-wrapped) .code-block-viewport {
   --code-block-first-row: calc(10px + var(--code-block-line-height));
 
+  scroll-padding-right: 48px;
   mask-image:
     linear-gradient(to right, black calc(100% - 48px), transparent calc(100% - 34px)),
     linear-gradient(to right, black calc(100% - 28px), transparent);
@@ -1587,8 +1596,7 @@
 
 /* Only top-level blocks share message rhythm; list/quote interiors keep their
    own spacing. Reset edge margins so a first or last block adds no extra gap. */
-.chat-text > *,
-.chat-text > .markdown-external-image {
+.chat-text > * {
   margin-block: 0;
 }
 
@@ -1636,18 +1644,20 @@
   margin-block-start: inherit;
 }
 
-.chat-text > :where(:not(:first-child)),
-.chat-text > .markdown-external-image:where(:not(:first-child)) {
-  margin-block-start: var(--chat-block-gap);
+/* Put the gap on the preceding block. A heading + * selector can invalidate
+   the entire document when an unrelated tooltip is removed during streaming. */
+.chat-text > :where(:not(:last-child)) {
+  margin-block-end: var(--chat-block-gap);
 }
 
-.chat-text > :where(h1, h2, h3, h4, h5, h6):where(:not(:first-child)) {
-  margin-block-start: calc(var(--chat-block-gap) * 1.5);
+.chat-text > :where(:has(+ :is(h1, h2, h3, h4, h5, h6))) {
+  margin-block-end: calc(var(--chat-block-gap) * 1.5);
 }
 
-/* A heading sits close to what it introduces, including a sub-heading. */
-.chat-text > :where(h1, h2, h3, h4, h5, h6) + * {
-  margin-block-start: calc(var(--chat-block-gap) * 0.4);
+/* A heading introduces even another heading; image cards keep a full gap. */
+.chat-text
+  > :where(h1, h2, h3, h4, h5, h6):where(:not(:last-child, :has(+ .markdown-external-image))) {
+  margin-block-end: calc(var(--chat-block-gap) * 0.4);
 }
 
 .chat-text :where(h1, h2, h3, h4, h5, h6) {

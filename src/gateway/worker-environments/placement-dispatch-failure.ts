@@ -256,12 +256,15 @@ export function createPlacementFailureActions(deps: {
   const cleanupEnvironment = async (params: {
     environmentId: string;
     authorize?: WorkerPlacementAuthorization;
+    startupFailed?: true;
   }): Promise<string[]> => {
     const teardownErrors: string[] = [];
     params.authorize?.();
     try {
-      // Destruction owns transport shutdown and can prove a disconnected dedicated worker stopped.
-      await environments.destroy(params.environmentId);
+      // Reclaim retains destruction custody after the provider accepts startup cleanup.
+      await (params.startupFailed
+        ? environments.reclaim(params.environmentId)
+        : environments.destroy(params.environmentId));
     } catch (error) {
       teardownErrors.push(`environment destroy: ${boundedError(error)}`);
     }
@@ -277,6 +280,7 @@ export function createPlacementFailureActions(deps: {
     const teardownErrors = environmentId
       ? await cleanupEnvironment({
           environmentId,
+          startupFailed: true,
         })
       : [];
     try {

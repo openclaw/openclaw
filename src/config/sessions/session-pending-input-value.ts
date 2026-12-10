@@ -21,15 +21,27 @@ export function parseSessionPendingInputMessage(messageJson: string): PersistedU
   return value as PersistedUserTurnMessage;
 }
 
-/** Keep accepted input immutable; only the stored turn supplies its captured prompt. */
+/** A host projection may narrow replay eligibility, never replace the accepted text. */
+export function withPendingInputContextExclusion(
+  accepted: PersistedUserTurnMessage,
+  projection: unknown,
+): PersistedUserTurnMessage {
+  return accepted.excludeFromContext !== true &&
+    asOptionalRecord(projection)?.excludeFromContext === true
+    ? { ...accepted, excludeFromContext: true }
+    : accepted;
+}
+
+/** Keep accepted bytes immutable; the stored turn supplies its model-context projection. */
 export function pendingInputWithStoredProjection(
   admitted: PersistedUserTurnMessage,
   stored: unknown,
 ): PersistedUserTurnMessage {
+  const message = withPendingInputContextExclusion(admitted, stored);
   const projection = readModelPromptProjection(stored);
   return projection === undefined
-    ? admitted
-    : (prepareModelPromptProjection(admitted, projection) ?? admitted);
+    ? message
+    : (prepareModelPromptProjection(message, projection) ?? message);
 }
 
 export function resolvePendingInputRelocation(

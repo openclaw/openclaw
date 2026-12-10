@@ -4,7 +4,7 @@ import {
   type SessionVisibility,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { listRegisteredAgentHarnesses } from "../../agents/harness/registry.js";
-import type { AgentHarness } from "../../agents/harness/types.js";
+import type { AgentHarness, AgentHarnessImplementation } from "../../agents/harness/types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { prepareSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { readRetainedSessionEntryFacts } from "../../config/sessions/session-entry-read-facts.js";
@@ -57,7 +57,7 @@ export function createLocalMessageCutGuards(params: {
 }
 
 type UpstreamForkHarness = {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
 } & (
   | {
       contract: "legacy";

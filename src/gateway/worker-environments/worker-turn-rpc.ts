@@ -60,7 +60,7 @@ class WorkerTranscriptAuthorityError extends Error {
 }
 
 export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
-  const { store, inference, now, withLock } = options;
+  const { store, inference, now, withTurnLock } = options;
   const observedAckCursors = new Map<string, rpc.WorkerTerminalTurnFence>();
   const pendingTerminalTurnFences = new Map<string, rpc.WorkerPendingTerminalTurnFence>();
   const terminalTurnFences = new Map<string, rpc.WorkerTerminalTurnFence>();
@@ -281,7 +281,7 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
     identity: WorkerConnectionIdentity,
     request: WorkerTranscriptCommitParams,
   ): Promise<rpc.WorkerTranscriptCommitServiceResult> =>
-    withLock(identity.environmentId, async () => {
+    withTurnLock(identity.environmentId, async () => {
       const source = sourceFor(identity);
       if (!source) {
         return { ok: false, closeReason: "placement-mismatch" };
@@ -442,7 +442,7 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
     identity: WorkerConnectionIdentity,
     input: WorkerLiveEventParams,
   ): Promise<rpc.WorkerLiveEventServiceResult> => {
-    return await withLock(identity.environmentId, async () => {
+    return await withTurnLock(identity.environmentId, async () => {
       const request = prepareWorkerTurnAdmittedLiveEvent(identity, input);
       const invalid = validateLiveEvent(identity, request);
       if (invalid) {
@@ -466,7 +466,7 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
         (durableAckedSeq ??= placementStore.readWorkerTurnLiveAckCursor(placement));
       const observed = observedAckCursorFor(processTurn);
       const wasNewSequence = request.seq > (observed?.liveSeq ?? readAckedSeq());
-      // The environment lock owns trajectory settlement along with transcript
+      // The turn lock owns trajectory settlement along with transcript
       // commits and terminal fences. Revocation remains immediate during this wait.
       const runOwner = captureWorkerTurnLiveEventOwner(identity);
       const result = await options.liveEvents.apply({ identity, request, source, readAckedSeq });

@@ -139,7 +139,7 @@ export function resolveExecHost(
 export function canInterruptExec(args: unknown, defaults?: ExecToolDefaults): boolean {
   try {
     const params = asNonArrayRecord(args);
-    if (params.background === true || params.durable) {
+    if (params.background === true) {
       return false;
     }
     const host = resolveExecHost(params, defaults);

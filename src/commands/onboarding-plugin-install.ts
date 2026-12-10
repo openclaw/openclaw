@@ -459,6 +459,7 @@ async function installPluginWithProgress(
     expectedPluginId: params.entry.pluginId,
     expectedIntegrity: params.entry.install.expectedIntegrity,
     extensionsDir: resolveDefaultPluginExtensionsDir(),
+    onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
     onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
     beforePersistentApply: params.beforePersistentApply,
     logger: {

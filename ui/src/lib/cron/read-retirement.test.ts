@@ -14,6 +14,7 @@ import { createMethodRequest, createStateWithRequest } from "./cron.test-support
 import { loadCronStatus, retireCronStatusFeedback } from "./editor-status.ts";
 import {
   addCronJob,
+  getCronFeedback,
   cancelCronEdit,
   toggleCronJob,
   invalidateCronRefresh,
@@ -332,12 +333,16 @@ describe("selected automation runtime refresh", () => {
       await mutation;
       const expectedFeedback =
         operation === "run" ? "Run queued. Run ID: queued-run" : "Update rejected by Gateway";
-      expect(state[operation === "run" ? "cronNotice" : "cronError"]).toBe(expectedFeedback);
+      expect(getCronFeedback(state, operation === "run" ? "cronNotice" : "cronError")).toBe(
+        expectedFeedback,
+      );
       if (!failWhileBusy) {
         pending.reject(new Error("Older refresh failed"));
       }
       await Promise.all([activeRead, queued]);
-      expect(state[operation === "run" ? "cronNotice" : "cronError"]).toBe(expectedFeedback);
+      expect(getCronFeedback(state, operation === "run" ? "cronNotice" : "cronError")).toBe(
+        expectedFeedback,
+      );
       expect(state.cronEditingJob).toBe(job);
     },
   );

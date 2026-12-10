@@ -2,7 +2,7 @@ import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
-import { withSandboxRuntimeStatusInWorker } from "../../../agents/sandbox/runtime-status.js";
+import { readSandboxRuntimeStatusesForDelivery } from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
 import { readToolAllowlistIntersection } from "../../../agents/tool-policy.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
@@ -193,40 +193,49 @@ export async function prepareNextDeliveryGroup(
   if (items.length <= 1) {
     return { items, assertCurrent };
   }
-  const policyItems = items.filter((item) => item.run.gatewayUiCommandTarget && !item.disableTools);
-  const source = { env: { ...process.env }, cwd: process.cwd(), assertCurrent };
-  const statuses = await Promise.all(
-    policyItems.map(({ run }) =>
-      withSandboxRuntimeStatusInWorker(
-        {
+  const first = items[0]!.run;
+  const hasPersonalTools = (item: FollowupRun) =>
+    Boolean(item.run.gatewayUiCommandTarget && !item.disableTools);
+  // Identical captured sandbox inputs need no store read unless personal tools need a target.
+  const needsSandboxRead = items.some((item) => {
+    const { run } = item;
+    return (
+      hasPersonalTools(item) ||
+      run.agentId !== first.agentId ||
+      run.sessionKey !== first.sessionKey ||
+      run.runtimePolicySessionKey !== first.runtimePolicySessionKey ||
+      run.config.session !== first.config.session ||
+      run.config.agents !== first.config.agents ||
+      run.config.tools?.sandbox !== first.config.tools?.sandbox
+    );
+  });
+  const statuses = needsSandboxRead
+    ? await readSandboxRuntimeStatusesForDelivery(
+        items.map(({ run }) => ({
           cfg: run.config,
           agentId: run.agentId,
           sessionKey: run.sessionKey,
           classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
-        },
-        source,
-        async (prepared) => prepared,
-      ),
-    ),
-  );
+        })),
+        { ...process.env },
+        assertCurrent,
+      )
+    : undefined;
   return await withPreparedSessionCapabilityRead(() => {
     const group: FollowupRun[] = [];
     let firstKey: string | undefined;
-    for (const item of items) {
-      const index = policyItems.indexOf(item);
+    for (const [index, item] of items.entries()) {
+      const status = statuses && expectDefined(statuses[index], "prepared sandbox status");
       const profile =
-        index < 0
-          ? undefined
-          : resolveReplyToolAuthorityContext(
-              item,
-              undefined,
-              expectDefined(statuses[index], "prepared sandbox status"),
-            ).capabilityProfile;
+        status && hasPersonalTools(item)
+          ? resolveReplyToolAuthorityContext(item, undefined, status).capabilityProfile
+          : undefined;
       const storageKey = resolveFollowupDeliveryStorageKey(item);
       const personalTargets = profile ? resolveReplyPersonalToolTargets(item, profile) : undefined;
       const key = JSON.stringify([
         storageKey,
-        personalTargets ? stableStringify(personalTargets.screenTarget ?? null) : "null",
+        status?.deliveryPolicyKey,
+        personalTargets ? stableStringify(personalTargets.screenTarget ?? null) : undefined,
         personalTargets?.themeProfileId ?? "",
       ]);
       if (firstKey !== undefined && key !== firstKey) {

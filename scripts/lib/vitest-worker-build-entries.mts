@@ -162,6 +162,7 @@ export const preservedModuleBuildSources = [
   "scripts/check-memory-fd-repro.mts",
   "scripts/sparkle-build.ts",
   "scripts/crabbox-wrapper.mts",
+  "scripts/crabbox-staging-writer-owner.mts",
   "scripts/crabbox-source-capsule.mts",
   "scripts/crabbox-staging.mts",
   "scripts/crabbox-staging-claims.mts",

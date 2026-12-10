@@ -75,9 +75,7 @@ it("retains project artwork while current labels and selection remain live", asy
   const view = mountProjectChip(fixture, () => ({
     folder: "",
     workspace: "/fixture",
-    projectId: "",
     selectedRemoteProject: null,
-    projects,
     recents: [],
     projectQuery: "Sample",
   }));
@@ -92,7 +90,7 @@ it("retains project artwork while current labels and selection remain live", asy
   flush();
   expect(observer.takeRecords()).toHaveLength(0);
   projects[0]!.displayName = "Sample Project refreshed";
-  browser.selectProject({ kind: "local", id: "sample" });
+  browser.selectProject({ kind: "local", project: projects[0]! });
   changed();
   flush();
   expect(view.container.querySelector('[data-value="project:sample"]')).toBe(row);

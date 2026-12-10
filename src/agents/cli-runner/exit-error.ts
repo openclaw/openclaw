@@ -9,7 +9,6 @@ import {
   isFailoverError,
   resolveFailoverStatus,
 } from "../failover-error.js";
-import { isClaudeCliBackendId } from "./helpers.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 type CliResumeAttempt = {
@@ -50,20 +49,6 @@ export function resolveCliRunError(error: unknown, context: PreparedCliRunContex
     sessionId: params.sessionId,
     lane: params.lane,
   });
-  if (
-    failover?.reason === "auth" &&
-    params.trigger === "cron" &&
-    params.nativeAuthOnly &&
-    isClaudeCliBackendId(params.provider) &&
-    context.executionTarget.kind !== "node"
-  ) {
-    const explained = new FailoverError(
-      `${failover.message}. Log in to Claude on the Gateway host with \`claude /login\` as the OS user running the Gateway, then retry this job.`,
-      failover,
-    );
-    explained.cause = failover;
-    return explained;
-  }
   return failover ?? error;
 }
 

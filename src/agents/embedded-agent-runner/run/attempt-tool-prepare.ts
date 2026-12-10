@@ -70,6 +70,7 @@ import {
   resolveEmbeddedAttemptToolConstructionPlan,
 } from "./attempt-tool-construction-plan.js";
 import { buildEmbeddedAttemptToolRunContext } from "./attempt-tool-run-context.js";
+import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -170,8 +171,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           ))
           ? true
           : undefined,
-      // The attempt's deferred-tool resolver loads on-demand tools on their first direct call.
-      loadsOnDemandTools: true,
       modelToolsEnabled: toolsEnabled,
       disableTools: attempt.disableTools,
       isRawModelRun,
@@ -191,10 +190,11 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
-  // A run's allowlist refuses what it does not name instead of narrowing a fixed listing.
+  // Memory flushes and bounded auxiliary runs need only their own tools, not the parent session's set.
   const fixedListing =
     attempt.trigger !== "memory" &&
-    listsFixedToolSet(toolSearchConfig, toolSearchControlsEnabledForRun, attempt.sessionKey);
+    !attempt.disableToolSearch &&
+    listsFixedToolSet(attempt.sessionKey);
   const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
   const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
     disableTools: attempt.disableTools,
@@ -409,7 +409,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         toolBindings: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
-          ...(attempt.prompt?.includes("knowledge_plan_conversations") && completionCheck
+          ...(attempt.toolBindings?.knowledge_scribe === "conversations" && completionCheck
             ? {
                 knowledge_conversation_history_after: (key: string) =>
                   completionCheck.conversationScribe?.historyAfter(key),
@@ -526,11 +526,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         );
       }
       params.markCoreToolStage("attempt:create-openclaw-coding-tools");
-      // On a fixed listing the assembly's turn policy already refuses what the allowlist omits.
+      // A fixed listing keeps what the allowlist omits, including host ring-zero tools that
+      // join after the assembly's turn policy, and refuses their calls.
       constructedToolsRaw = toolsAllowGated
-        ? boundTools
+        ? gateEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
+            toolMeta: getPluginToolMeta,
+          })
         : applyEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
-            toolMeta: (tool) => getPluginToolMeta(tool),
+            toolMeta: getPluginToolMeta,
           });
       params.markCoreToolStage("attempt:tools-allow");
     }
