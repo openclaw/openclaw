@@ -571,3 +571,45 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(decision).toEqual({ outcome: "allow_once" });
   });
 });
+
+describe("runAcpHarnessAttempt host liveness and continuations", () => {
+  it("owns liveness only while its native turn is streaming", async () => {
+    const owned: boolean[] = [];
+    let handle: { ownsLiveness?: () => boolean } | undefined;
+    vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "setActiveEmbeddedRun",
+    ).mockImplementation((_sessionId, registered) => {
+      handle = registered;
+      owned.push(registered.ownsLiveness?.() === true);
+      return undefined as never;
+    });
+    streamMock.consume.mockImplementation(
+      async (params: { onPromptStarted?: (params: { authoritative: boolean }) => void }) => {
+        params.onPromptStarted?.({ authoritative: true });
+        owned.push(handle?.ownsLiveness?.() === true);
+        return { sawOutput: false, terminalStatus: "completed" };
+      },
+    );
+    await runAttempt(makeInput());
+    owned.push(handle?.ownsLiveness?.() === true);
+    expect(owned).toEqual([false, true, false]);
+  });
+
+  it("runs an internal transcript continuation without a user-turn recorder", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent?: (event: Record<string, unknown>) => Promise<void> }) => {
+        await params.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: "Resumed" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(
+      makeInput({
+        userTurnTranscriptRecorder: undefined,
+        suppressNextUserMessagePersistence: true,
+      }),
+    );
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual(["Resumed"]);
+  });
+});
