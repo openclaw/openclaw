@@ -205,6 +205,10 @@ export async function dispatchSqliteWorkerJob(
             databasePath,
             databaseIdentity: job.request.databaseIdentity,
             coldOpenPath,
+            retiredAgentCustody:
+              job.retiredAgentCustody && actor
+                ? { ...job.retiredAgentCustody, canonicalPath: actor.identity.canonicalPath }
+                : undefined,
             created:
               coldOpenPath && slot.carrierClass === "shared-state" && actor
                 ? (identity) => {

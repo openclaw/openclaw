@@ -276,6 +276,11 @@ function createOperationAdmission(
                 expectedIdentity,
                 observedLocation,
                 assertCurrent,
+                retiredAgentCustody:
+                  location === authority?.databasePath ||
+                  location === authority?.retiredAgentCustody?.canonicalPath
+                    ? authority?.retiredAgentCustody
+                    : undefined,
                 retainAcquisition(completion) {
                   decisions.set(decision, completion);
                   void completion.catch((error: unknown) => {

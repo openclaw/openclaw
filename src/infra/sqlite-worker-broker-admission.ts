@@ -10,6 +10,7 @@ import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.
 import { INCOGNITO_AGENT_SQLITE_BASENAME } from "../state/openclaw-agent-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
+import { getDeletedAgentDatabaseOwner } from "./agent-database-readers.js";
 import {
   resolveIdentityPathViaExistingAncestor,
   resolveIdentityPathViaExistingAncestorSync,
@@ -212,6 +213,7 @@ export async function prepareSqliteWorkerDatabaseAdmission(options: PreparedSqli
   const inputHash = createHash("sha256").update(options.input).digest("hex");
   const identity = await prepareSqliteDatabaseAdmissionAsync({
     location: databasePath,
+    retiredAgentCustody: options.retiredAgentCustody,
     ...(options.expectedIdentity
       ? {
           expectedIdentity: {
@@ -226,6 +228,12 @@ export async function prepareSqliteWorkerDatabaseAdmission(options: PreparedSqli
     },
   });
   if (!identity) {
+    const retiredAgentId = getDeletedAgentDatabaseOwner(databasePath);
+    if (retiredAgentId !== undefined && options.retiredAgentCustody?.agentId !== retiredAgentId) {
+      throw new Error(
+        `SQLite worker database path is fenced for retired agent "${retiredAgentId}": ${databasePath}`,
+      );
+    }
     throw new Error("SQLite worker database path must identify a regular file");
   }
   options.assertCurrent?.();

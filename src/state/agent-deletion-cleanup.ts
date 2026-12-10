@@ -265,6 +265,14 @@ export function getAgentDeletionDatabaseCleanup(
   return scope;
 }
 
+export function captureRetiredAgentDatabaseCustody(options: OpenClawAgentDatabaseOptions) {
+  const deletion = getAgentDeletionDatabaseCleanup(options);
+  if (deletion?.ownsDatabase) {
+    return { agentId: deletion.agentId, assertCurrent: deletion.assertCurrentHost };
+  }
+  return undefined;
+}
+
 /** Resource registration captures only the cleanup scope that admitted this target. */
 export function captureAgentDeletionResourceOwner(
   matches: (target: { agentId: string; path: string }) => boolean,
