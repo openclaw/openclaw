@@ -429,7 +429,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         const id = records.identity(row);
         // Runtime summary state does not change the entry-derived materialization.
         if (presentationOnly && row.facts) {
-          row.facts.refreshActivitySummary(cfg);
+          row.facts.refreshActivitySummary();
         } else {
           dirty.add(id);
         }
@@ -565,7 +565,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       records.invalidateDatabaseFacts(row, retained);
       // Certified transcript facts refresh summaries and previews without replacing the row.
       if (retained && records.ready(row) && !dirty.has(id) && row.facts) {
-        row.facts.refreshActivitySummary(cfg, retained);
+        row.facts.refreshActivitySummary(retained);
         publishTranscriptFacts(row, retained);
         revisions.publishFacts(row);
         return;

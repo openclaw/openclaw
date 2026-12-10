@@ -173,7 +173,6 @@ export function readSessionRowFacts(params: {
       );
     },
     refreshActivitySummary(
-      cfg: OpenClawConfig,
       databaseFacts?: Pick<
         SessionRowDatabaseFacts,
         "activitySummaryWatermark" | "activitySummaryCompatible"
