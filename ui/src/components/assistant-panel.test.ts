@@ -713,7 +713,11 @@ describe("assistant panel", () => {
     const { panel, context, dom } = await mountPanel({ homeAvailable: true });
     await toggle(panel, HOME_PANEL_TOGGLE_EVENT, { open: true, dock: "bottom" });
     expect(dom.query(".assistant-panel--right")).not.toBeNull();
-    expect(dom.query(".assistant-panel-resizer")).toBeNull();
+    const divider = dom.query<HTMLElement>(".assistant-panel-resizer--right")!;
+    divider.dispatchEvent(new CustomEvent("resize", { detail: { splitRatio: 0.1 } }));
+    divider.dispatchEvent(new CustomEvent("resize-end"));
+    await panel.updateComplete;
+    expect(dom.query<HTMLElement>(".assistant-panel--right")?.style.width).toContain("480px");
     expect(document.documentElement.style.getPropertyValue("--oc-assistant-reserve-bottom")).toBe(
       "0px",
     );

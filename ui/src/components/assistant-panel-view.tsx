@@ -62,7 +62,7 @@ export function AssistantPanelView(props: {
     <section
       class={["assistant-panel", `assistant-panel--${dock()}`]}
       style={style()}
-      data-fixed={frame().fixed ? "" : undefined}
+      data-right-only={frame().rightOnly ? "" : undefined}
       hidden={!visible()}
       aria-label={t("assistantPanel.title")}
       onPointerDown={() => state().claimInput("dock")}
@@ -82,7 +82,7 @@ export function AssistantPanelView(props: {
             onResize={(event: CustomEvent<{ splitRatio: number }>) =>
               state().dockLayout.resize(event)
             }
-            onResize-end={() => state().dockLayout.persist()}
+            onResize-end={() => state().dockLayout.finishResize()}
           />
         )}
       </Show>
@@ -140,7 +140,7 @@ export function AssistantPanelView(props: {
           )}
         </div>
         <div class="rail-header__actions assistant-panel-actions">
-          <Show when={!frame().fixed}>
+          <Show when={!frame().rightOnly}>
             <button
               class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
               type="button"

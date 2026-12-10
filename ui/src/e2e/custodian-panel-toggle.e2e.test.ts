@@ -193,6 +193,28 @@ suite.define(() => {
     });
   });
 
+  it("remembers Home width without resizing the Ask dock", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 850 });
+      const { panel } = await openHome(page, custodianScenario);
+      const sheet = panel.locator(".assistant-panel");
+      const width = async () => (await sheet.boundingBox())?.width;
+      const divider = sheet.getByRole("separator");
+      await expect.poll(width).toBe(400);
+      await divider.press("End");
+      await expect.poll(width).toBe(360);
+      await divider.press("Home");
+      await expect.poll(width).toBe(480);
+      await page.reload();
+      await expect.poll(width).toBe(480);
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
+      await expect.poll(width).toBe(440);
+    });
+  });
+
   it("names the phone sheet button by what it does", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { panel } = await openHome(page, custodianScenario);

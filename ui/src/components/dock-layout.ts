@@ -5,7 +5,9 @@ import type { DockPanelLayoutStore, DockPanelPlacement } from "./dock-panel-layo
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   layout: DockPanelLayoutStore<TDock>;
   reservationPrefix: string;
-  fixedRightWidth?: () => string | undefined;
+  rightSidebar?: () =>
+    | { width: number; minWidth: number; maxWidth: number; persist: () => void }
+    | undefined;
   isAvailable: () => boolean;
   isEmbedded?: () => boolean;
   isFullscreen?: () => boolean;
@@ -18,21 +20,41 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   const isFullscreen = () => deps.isFullscreen?.() === true;
   // Embedded/fullscreen parents own geometry; only standalone docks reserve the viewport.
   const reservesViewport = () => !isFullscreen() && !deps.isEmbedded?.();
-  const size = () => (dock.dock === "bottom" ? window.innerHeight : window.innerWidth);
+  const resizeBounds = () => {
+    const sidebar = deps.rightSidebar?.();
+    const horizontal = !sidebar && dock.dock === "bottom";
+    const size = horizontal ? window.innerHeight : window.innerWidth;
+    return {
+      sidebar,
+      horizontal,
+      size,
+      current: sidebar ? Math.min(sidebar.width, size) : horizontal ? dock.height : dock.width,
+      min: sidebar
+        ? Math.min(sidebar.minWidth, size)
+        : horizontal
+          ? deps.layout.minHeight
+          : deps.layout.minWidth,
+      max: sidebar
+        ? Math.min(sidebar.maxWidth, size)
+        : horizontal
+          ? deps.layout.maxHeight()
+          : deps.layout.maxWidth(),
+    };
+  };
   const dock = {
     open: false,
     dock: deps.layout.defaults.dock,
     height: deps.layout.defaults.height,
     width: deps.layout.defaults.width,
 
-    get frame(): { dock: TDock | "right"; size: string; fixed: boolean } {
-      const fixedWidth = deps.fixedRightWidth?.();
-      return fixedWidth
-        ? { dock: "right", size: fixedWidth, fixed: true }
+    get frame(): { dock: TDock | "right"; size: string; rightOnly: boolean } {
+      const sidebar = deps.rightSidebar?.();
+      return sidebar
+        ? { dock: "right", size: `min(${sidebar.width}px, 100vw)`, rightOnly: true }
         : {
             dock: dock.dock,
             size: `${dock.dock === "bottom" ? dock.height : dock.width}px`,
-            fixed: false,
+            rightOnly: false,
           };
     },
 
@@ -50,7 +72,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       stopResize = observeWindowResize(window, () => {
         const height = Math.min(dock.height, deps.layout.maxHeight());
         const width = Math.min(dock.width, deps.layout.maxWidth());
-        if (height === dock.height && width === dock.width) {
+        if (height === dock.height && width === dock.width && !deps.rightSidebar?.()) {
           return;
         }
         dock.height = height;
@@ -138,19 +160,22 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       root.setProperty(
         `--oc-${deps.reservationPrefix}-reserve-right`,
         visible && frame.dock === "right"
-          ? frame.fixed
-            ? `var(--oc-${deps.reservationPrefix}-fixed-reserve-right, ${frame.size})`
+          ? frame.rightOnly
+            ? `var(--oc-${deps.reservationPrefix}-sidebar-reserve-right, ${frame.size})`
             : frame.size
           : "0px",
       );
     },
 
     resize(event: CustomEvent<{ splitRatio: number }>) {
-      const horizontal = dock.dock === "bottom";
-      const minimum = horizontal ? deps.layout.minHeight : deps.layout.minWidth;
-      const maximum = horizontal ? deps.layout.maxHeight() : deps.layout.maxWidth();
-      const next = Math.min(maximum, Math.max(minimum, (1 - event.detail.splitRatio) * size()));
-      if (horizontal) {
+      const { sidebar, horizontal, min, max, size } = resizeBounds();
+      const next = Math.min(max, Math.max(min, (1 - event.detail.splitRatio) * size));
+      if (sidebar) {
+        if (max <= min) {
+          return;
+        }
+        sidebar.width = Math.round(next);
+      } else if (horizontal) {
         dock.height = next;
       } else {
         dock.width = next;
@@ -160,27 +185,33 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       deps.notify();
     },
 
+    finishResize() {
+      const sidebar = deps.rightSidebar?.();
+      if (sidebar) {
+        sidebar.persist();
+      } else {
+        dock.persist();
+      }
+    },
+
     get resizer() {
-      if (
-        deps.fixedRightWidth?.() ||
-        isFullscreen() ||
-        dock.dock === "main" ||
-        (!dock.open && !deps.isEmbedded?.())
-      ) {
+      if (isFullscreen() || dock.dock === "main" || (!dock.open && !deps.isEmbedded?.())) {
         return null;
       }
-      const horizontal = dock.dock === "bottom";
-      const viewportSize = size();
-      const minimum = horizontal ? deps.layout.minHeight : deps.layout.minWidth;
-      const maximum = horizontal ? deps.layout.maxHeight() : deps.layout.maxWidth();
-      const current = horizontal ? dock.height : dock.width;
+      const { sidebar, horizontal, size, min, max, current } = resizeBounds();
+      if (sidebar && max <= min) {
+        return null;
+      }
       return {
         orientation: horizontal ? ("horizontal" as const) : ("vertical" as const),
-        splitRatio: 1 - current / viewportSize,
-        minRatio: 1 - maximum / viewportSize,
-        maxRatio: 1 - minimum / viewportSize,
-        measureRatio: () => 1 - (horizontal ? dock.height : dock.width) / size(),
-        measureSize: size,
+        splitRatio: 1 - current / size,
+        minRatio: 1 - max / size,
+        maxRatio: 1 - min / size,
+        measureRatio: () => {
+          const bounds = resizeBounds();
+          return 1 - bounds.current / bounds.size;
+        },
+        measureSize: () => (horizontal ? window.innerHeight : window.innerWidth),
       };
     },
   };

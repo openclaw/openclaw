@@ -81,6 +81,12 @@ export function createAssistantPanel(
   let handledMinimizeRequestId = 0;
   // Explicit opens and closes release the first-use hold; the saved choice returns on the next page.
   let firstUseHold: "none" | "held" | "released" = "none";
+  const homeSidebar = {
+    width: 400,
+    minWidth: 360,
+    maxWidth: 480,
+    persist: persistTarget,
+  };
   let targetScope = "";
   let refreshing = false;
   let homeDefaults: {
@@ -93,7 +99,7 @@ export function createAssistantPanel(
   const dockLayout = createDockLayout({
     layout: assistantPanelLayout,
     reservationPrefix: "assistant",
-    fixedRightWidth: () => (destination === "home" ? "min(400px, 100vw)" : undefined),
+    rightSidebar: () => (destination === "home" ? homeSidebar : undefined),
     isAvailable: available,
     notify,
   });
@@ -120,6 +126,11 @@ export function createAssistantPanel(
         }
         destination = saved?.destination === "home" ? "home" : "custodian";
         builtInDestination = destination;
+        const width = saved?.homeWidth;
+        homeSidebar.width =
+          typeof width === "number" && Number.isFinite(width)
+            ? Math.min(homeSidebar.maxWidth, Math.max(homeSidebar.minWidth, width))
+            : 400;
       }
       const context = getContext();
       if (sources?.context !== context) {
@@ -295,7 +306,10 @@ export function createAssistantPanel(
       return;
     }
     try {
-      getSafeLocalStorage()?.setItem(targetStorageKey(), JSON.stringify({ destination }));
+      getSafeLocalStorage()?.setItem(
+        targetStorageKey(),
+        JSON.stringify({ destination, homeWidth: homeSidebar.width }),
+      );
     } catch {
       // Storage can be unavailable; the current panel selection still takes effect.
     }
