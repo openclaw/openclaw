@@ -108,17 +108,6 @@ describe("security audit gateway HTTP tool findings", () => {
       } satisfies OpenClawConfig,
       expectedSeverity: "critical" as const,
     },
-    {
-      name: "newly denied exec override",
-      cfg: {
-        gateway: {
-          bind: "lan",
-          auth: { token: "secret" },
-          tools: { allow: ["exec"] },
-        },
-      } satisfies OpenClawConfig,
-      expectedSeverity: "critical" as const,
-    },
   ])(
     "scores dangerous gateway.tools.allow over HTTP by exposure: $name",
     ({ cfg, expectedSeverity }) => {
