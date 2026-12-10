@@ -593,41 +593,58 @@ describe("Telegram durable ingress coalescing", () => {
     await tombstones(1_501);
   });
 
-  it("cancels the pending album timer before monitor.stop returns", async () => {
-    const { monitor } = await createMonitor({ productionTimings: true });
-    useIngressTimers();
-    const schedule = globalThis.setTimeout;
-    const albumDeadline = vi.fn();
-    const timers = vi
-      .spyOn(globalThis, "setTimeout")
-      .mockImplementation((callback, delay, ...args) => {
-        if (delay !== 2_000) {
-          return schedule(callback, delay, ...args);
+  it.each(["spooled", "mixed", "direct"] as const)(
+    "cancels a pending %s album timer on shutdown",
+    async (ingress) => {
+      const { monitor, bot, abortController } = await createMonitor({ productionTimings: true });
+      useIngressTimers();
+      const schedule = globalThis.setTimeout;
+      const albumDeadline = vi.fn();
+      const timers = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementation((callback, delay, ...args) => {
+          if (delay !== 2_000) {
+            return schedule(callback, delay, ...args);
+          }
+          return schedule(() => {
+            albumDeadline();
+            callback(...args);
+          }, delay);
+        });
+      try {
+        if (ingress !== "direct") {
+          monitor.start();
+          await monitor.waitForIdle();
         }
-        return schedule(() => {
-          albumDeadline();
-          callback(...args);
-        }, delay);
-      });
-    try {
-      monitor.start();
-      for (const messageId of [1, 2]) {
-        await monitor.admit(photoUpdate({ messageId, mediaGroupId: "stopped-album" }));
-        await monitor.waitForIdle();
+        const pending: number[] = [];
+        for (const messageId of [1, 2]) {
+          const update = albumPhotoUpdate({ updateId: 1_500 + messageId, messageId });
+          if (ingress === "direct" || (ingress === "mixed" && messageId === 1)) {
+            await bot.handleUpdate(update);
+          } else {
+            await monitor.admit(update);
+            pending.push(update.update_id);
+            await monitor.waitForIdle();
+          }
+        }
+        expect(timers.mock.calls.filter(([, delay]) => delay === 2_000)).toHaveLength(2);
+        if (ingress === "direct") {
+          abortController.abort();
+        } else {
+          await monitor.stop();
+        }
+        vi.advanceTimersByTime(2_001);
+        expect(albumDeadline).not.toHaveBeenCalled();
+        expect(downstreamTurns).not.toHaveBeenCalled();
+        await expectOnlyPending(
+          openTelegramIngressQueue({ stateDir }),
+          pending.map((id) => ({ id: telegramQueueEventId(id), attempts: 0 })),
+        );
+      } finally {
+        timers.mockRestore();
       }
-      expect(timers.mock.calls.filter(([, delay]) => delay === 2_000)).toHaveLength(2);
-      await monitor.stop();
-      await vi.advanceTimersByTimeAsync(2_001);
-      expect(albumDeadline).not.toHaveBeenCalled();
-      expect(downstreamTurns).not.toHaveBeenCalled();
-      await expectOnlyPending(openTelegramIngressQueue({ stateDir }), [
-        { id: telegramQueueEventId(1_501), attempts: 0 },
-        { id: telegramQueueEventId(1_502), attempts: 0 },
-      ]);
-    } finally {
-      timers.mockRestore();
-    }
-  });
+    },
+  );
 
   it("keeps photos arriving 1,040 ms apart in one captioned turn", async () => {
     const { monitor } = await createMonitor({ productionTimings: true });

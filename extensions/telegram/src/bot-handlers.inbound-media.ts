@@ -89,6 +89,7 @@ type BufferedMediaGroupEntry = MediaGroupEntry &
   Omit<TelegramMediaGroupInput, "ctx" | "msg"> & {
     spooledReplayParticipants: TelegramSpooledReplayDeferredParticipant[];
     collectionClosed: ReturnType<typeof createDeferred<"flush" | "cancel">>;
+    detachMediaAbort?: () => void;
     heartbeatTimer?: ReturnType<typeof setInterval>;
     holdDeadlineMs: number;
   };
@@ -539,12 +540,33 @@ export function createTelegramInboundMedia({
     });
   };
 
+  const removeCollection = (key: string, entry: BufferedMediaGroupEntry) => {
+    clearTimeout(entry.timer);
+    buffer.delete(key);
+    entry.detachMediaAbort?.();
+  };
+
+  const cancelCollection = (key: string, entry: BufferedMediaGroupEntry, signal: AbortSignal) => {
+    if (buffer.get(key) !== entry) {
+      return;
+    }
+    removeCollection(key, entry);
+    const error =
+      signal.reason ?? new DOMException("Telegram album collection aborted", "AbortError");
+    releaseDispatchDedupeClaims(entry.dispatchDedupeClaims, error);
+    settleSpooledReplayParticipants(entry.spooledReplayParticipants, {
+      kind: "failed-retryable",
+      error,
+    });
+    entry.collectionClosed.resolve("cancel");
+  };
+
   const settleMediaGroup = (key: string, entry: BufferedMediaGroupEntry): void | Promise<void> => {
     if (buffer.get(key) !== entry) {
       return;
     }
     const flush = () => {
-      buffer.delete(key);
+      removeCollection(key, entry);
       entry.collectionClosed.resolve("flush");
     };
     const participant = entry.spooledReplayParticipants.at(-1);
@@ -567,8 +589,8 @@ export function createTelegramInboundMedia({
       if (buffer.get(key) !== entry || entry.messages.length !== messageCount) {
         return;
       }
-      clearTimeout(entry.timer);
       if (hold && performance.now() < entry.holdDeadlineMs) {
+        clearTimeout(entry.timer);
         entry.timer = setTimeout(
           () => {
             void settleMediaGroup(key, entry);
@@ -607,16 +629,13 @@ export function createTelegramInboundMedia({
     void participant?.task.then(() => {
       const owners = entry.spooledReplayParticipants;
       if (
-        buffer.get(key) !== entry ||
-        owners.length !== entry.messages.length ||
+        !participant.abortSignal.aborted ||
+        owners.length === 0 ||
         owners.some((owner) => !owner.isSettled())
       ) {
         return;
       }
-      clearTimeout(entry.timer);
-      buffer.delete(key);
-      releaseDispatchDedupeClaims(entry.dispatchDedupeClaims, participant.abortSignal.reason);
-      entry.collectionClosed.resolve("cancel");
+      cancelCollection(key, entry, participant.abortSignal);
     });
   };
 
@@ -676,6 +695,16 @@ export function createTelegramInboundMedia({
       }, timeoutMs),
     };
     buffer.set(key, entry);
+    const { mediaAbortSignal } = opts;
+    if (mediaAbortSignal) {
+      const onAbort = () => cancelCollection(key, entry, mediaAbortSignal);
+      if (mediaAbortSignal.aborted) {
+        onAbort();
+        return true;
+      }
+      mediaAbortSignal.addEventListener("abort", onAbort, { once: true });
+      entry.detachMediaAbort = () => mediaAbortSignal.removeEventListener("abort", onAbort);
+    }
     cancelWhenUnowned(key, entry, participant);
     queueEntry(conversationKey, entry);
     return true;
