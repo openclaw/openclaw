@@ -217,6 +217,10 @@ public enum OpenClawChatTypography {
         settings(size: 17, weight: 400, relativeTo: .body)
     }
 
+    static var settingsSubhead: Font {
+        settings(size: 15, weight: 400, relativeTo: .subheadline)
+    }
+
     static var settingsFootnote: Font {
         settings(size: 13, weight: 400, relativeTo: .footnote)
     }

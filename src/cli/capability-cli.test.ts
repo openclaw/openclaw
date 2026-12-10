@@ -977,26 +977,53 @@ describe("capability cli", () => {
     },
   );
 
-  it("cancels pending audio probe execution before transcription", async () => {
-    const scope = new AsyncWorkScope();
-    const probe = await import("../media/media-probe.js");
-    const { spawnCommand } = await import("../process/exec-spawn.js");
-    let canceled = false;
-    vi.spyOn(probe, "probeAudioWebmMime").mockImplementationOnce(async () => {
-      const child = spawnCommand([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
-        reject: false,
-        stdio: "ignore",
-        timeout: 2_000,
-      });
-      scope.beginClose();
-      canceled = (await child).isCanceled;
-      return undefined;
+  it("routes audio-only MP4 to transcription", async () => {
+    const { selectAttachments } = await import("../media-understanding/attachments.select.js");
+    const ffmpeg = await import("../media/ffmpeg-exec.js");
+    vi.spyOn(ffmpeg, "runFfprobe").mockResolvedValueOnce(
+      JSON.stringify({ streams: [{ index: 0, codec_type: "audio" }] }),
+    );
+    const filePath = path.join(tempDirs.make("infer-audio-mp4-"), "recording.mp4");
+    await fs.writeFile(filePath, "audio fixture");
+    mocks.transcribeAudioFile.mockImplementationOnce(async ({ filePath: selectedPath, mime }) => ({
+      text: selectAttachments({
+        capability: "audio",
+        attachments: [{ index: 0, path: selectedPath, mime }],
+      }).selected.length
+        ? "meeting notes"
+        : undefined,
+    }));
+    await runCapability("audio", "transcribe", "--file", filePath, "--json");
+    expect(firstJsonOutput()).toMatchObject({
+      outputs: [{ text: "meeting notes", kind: "audio.transcription" }],
     });
-    await scope.track(() => runCapability("audio", "transcribe", "--file", "memo.webm", "--json"));
-    expect(canceled).toBe(true);
-    expect(mocks.transcribeAudioFile).not.toHaveBeenCalled();
-    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
   });
+
+  it.each(["webm", "mp4"])(
+    "cancels pending %s audio probe execution before transcription",
+    async (extension) => {
+      const scope = new AsyncWorkScope();
+      const probe = await import("../media/media-probe.js");
+      const { spawnCommand } = await import("../process/exec-spawn.js");
+      let canceled = false;
+      vi.spyOn(probe, "probeAudioContainerMime").mockImplementationOnce(async () => {
+        const child = spawnCommand([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+          reject: false,
+          stdio: "ignore",
+          timeout: 2_000,
+        });
+        scope.beginClose();
+        canceled = (await child).isCanceled;
+        return undefined;
+      });
+      await scope.track(() =>
+        runCapability("audio", "transcribe", "--file", `memo.${extension}`, "--json"),
+      );
+      expect(canceled).toBe(true);
+      expect(mocks.transcribeAudioFile).not.toHaveBeenCalled();
+      expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+    },
+  );
 
   it("defaults tts status to gateway transport", async () => {
     await runCapability("tts", "status", "--json");

@@ -161,7 +161,11 @@ export function createComposerKeyDownHandler({
         const revision = state.editRevision;
         const key = event.key;
         if (handled instanceof Promise) {
+          state.pendingRecallRevision = revision;
           void handled.then((recalled) => {
+            if (state.pendingRecallRevision === revision) {
+              state.pendingRecallRevision = null;
+            }
             if (recalled && state.editRevision === revision) {
               restoreHistoryCaret(target, key);
             }
@@ -181,7 +185,7 @@ export function createComposerKeyDownHandler({
     const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
     if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
       // Holding send is one action, even after the draft clears into the queue.
-      if (event.repeat) {
+      if (event.repeat || state.pendingRecallRevision === state.editRevision) {
         event.preventDefault();
         return;
       }

@@ -70,6 +70,9 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
   onOpenEntry: (id: string) => void;
   onInstall: (id: string) => void;
   onRetryInstall: (id: string) => void;
+  /** Present only while this operator can sign plugin accounts in. */
+  onSignIn?: (pluginId: string, serverName: string) => void;
+  signInBusy?: boolean;
   onLoadMore: () => void;
   onRetry: () => void;
 };
@@ -156,6 +159,16 @@ function CatalogCard(props: {
     (Boolean(retry()) ||
       (props.plugin.local.action === "install" &&
         !props.state.messages?.[`install:${props.plugin.id}`]?.savedInstall));
+  // An enabled plugin that still needs its account is not ready: Sign in stands in for its status.
+  // A plugin that needs attention keeps that status, which sign-in would not resolve.
+  const signIn = createMemo(() => {
+    const entry = props.state.installedByCatalogId.get(props.plugin.id);
+    const serverName =
+      props.state.onSignIn && state() === "enabled"
+        ? entry?.mcpAuth?.find((account) => account.state !== "authorized")?.serverName
+        : undefined;
+    return entry && serverName ? { pluginId: entry.id, serverName } : undefined;
+  });
   return (
     <article
       class="plugin-catalog-card plugin-catalog-row plugin-catalog-entry"
@@ -187,7 +200,17 @@ function CatalogCard(props: {
             />
           </div>
           <div class="plugin-catalog-card__action">
-            {installed() ? (
+            {installed() && signIn() ? (
+              <button
+                type="button"
+                class="btn btn--sm plugin-catalog-card__install oc-action oc-action-secondary"
+                aria-label={t("pluginsPage.auth.connectAccount", { name: signIn()!.serverName })}
+                disabled={props.state.signInBusy}
+                onClick={() => props.state.onSignIn?.(signIn()!.pluginId, signIn()!.serverName)}
+              >
+                {t("pluginsPage.auth.connect")}
+              </button>
+            ) : installed() ? (
               renderPluginStateStatus(state()!, props.showInstalledLabel)
             ) : (
               <PluginInstallAction

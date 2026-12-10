@@ -568,6 +568,42 @@ it("toasts once on a reported unconfirmed literal save without exposing the draf
   expect(context.onCommit).toHaveBeenCalledExactlyOnceWith(path, draft, expect.any(Function));
 });
 
+it("does not resubmit a literal on blur after Enter unless the field was edited again", async () => {
+  const { input, context } = await mount();
+  const commit = vi.mocked(context.onCommit);
+  const pending = createDeferred<boolean>();
+  commit.mockImplementationOnce(async (_path, _value, reportFailure) => {
+    reportFailure("unconfirmed");
+    return pending.promise;
+  });
+  commit.mockResolvedValueOnce(false);
+  const draft = "synthetic-first-edit";
+  input.focus();
+  editInput(input, draft);
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => expect(input.disabled).toBe(true));
+  pending.resolve(false);
+  await vi.waitFor(() => expect(input.disabled).toBe(false));
+  expect(input.value).toBe(draft);
+
+  input.focus();
+  expect(document.activeElement).toBe(input);
+  input.blur();
+  expect(commit).toHaveBeenCalledExactlyOnceWith(path, draft, expect.any(Function));
+
+  input.focus();
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(commit).toHaveBeenCalledTimes(2);
+  expect(commit).toHaveBeenLastCalledWith(path, draft, expect.any(Function));
+  await nextFrame();
+  await vi.waitFor(() => expect(input.disabled).toBe(false));
+  input.focus();
+  editInput(input, "synthetic-second-edit");
+  input.blur();
+  expect(commit).toHaveBeenCalledTimes(3);
+  expect(commit).toHaveBeenLastCalledWith(path, "synthetic-second-edit", expect.any(Function));
+});
+
 it("keeps the earlier Settings failure without toasting a queued credential that never sent", async () => {
   const { request, submissions, firstSet } = createDeferredSetServerMock();
   const { runtimeConfig } = createConfigCapabilityHarness(request);

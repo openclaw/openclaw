@@ -664,6 +664,10 @@ async function runPreparedCliAgentOwned(
           runParams: params,
           ...resolveCliAssistantRows({
             output,
+            deliveryText:
+              !params.privateCompletion && output.preToolText?.length
+                ? (preparedReply.textParts?.join("\n\n") ?? assistantText)
+                : undefined,
             finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
             nativeReplies: nativeReplies.replies.values(),

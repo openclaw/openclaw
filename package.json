@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.5",
+  "version": "2026.12.7",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -464,6 +464,7 @@
     "scripts/openclaw-immutable-launcher.mjs",
     "scripts/prepare-git-hooks.mjs",
     "scripts/prepare-native-protocol.mjs",
+    "scripts/prepare-protocol-validators.mjs",
     "src/infra/directory-walk.ts",
     "scripts/runtime-postbuild-shared.mjs",
     "scripts/preinstall-package-manager-warning.mjs",
@@ -1848,7 +1849,7 @@
     "build": "node --import ./scripts/tsx.mjs scripts/build-all.mts",
     "build:iroh": "node scripts/build-iroh.mjs",
     "build:ci-artifacts": "node --import ./scripts/tsx.mjs scripts/build-all.mts ciArtifacts",
-    "build:docker": "pnpm plugins:assets:build && node --import ./scripts/tsx.mjs scripts/tsdown-build.mts && node --import ./scripts/tsx.mjs scripts/check-cli-bootstrap-imports.mts && node scripts/runtime-postbuild.mjs && node --import ./scripts/tsx.mjs scripts/build-stamp.mts && node --import ./scripts/tsx.mjs scripts/runtime-postbuild-stamp.mts && pnpm plugins:assets:copy && node --import ./scripts/tsx.mjs scripts/write-build-info.ts && node --import ./scripts/tsx.mjs scripts/write-cli-startup-metadata.ts",
+    "build:docker": "node scripts/prepare-protocol-validators.mjs && pnpm plugins:assets:build && node --import ./scripts/tsx.mjs scripts/tsdown-build.mts && node --import ./scripts/tsx.mjs scripts/check-cli-bootstrap-imports.mts && node scripts/runtime-postbuild.mjs && node --import ./scripts/tsx.mjs scripts/build-stamp.mts && node --import ./scripts/tsx.mjs scripts/runtime-postbuild-stamp.mts && pnpm plugins:assets:copy && node --import ./scripts/tsx.mjs scripts/write-build-info.ts && node --import ./scripts/tsx.mjs scripts/write-cli-startup-metadata.ts",
     "build:package": "node --import ./scripts/tsx.mjs scripts/build-all.mts package",
     "build:runtime": "node --import ./scripts/tsx.mjs scripts/build-all.mts runtime",
     "build:plugin-sdk:dts": "node --import ./scripts/tsx.mjs scripts/write-plugin-sdk-entry-dts.ts",
@@ -2117,6 +2118,7 @@
     "protocol:gen": "node --import ./scripts/tsx.mjs scripts/protocol-gen.ts",
     "protocol:gen:kotlin": "node scripts/prepare-native-protocol.mjs --language kotlin",
     "protocol:gen:swift": "node scripts/prepare-native-protocol.mjs --language swift",
+    "protocol:validators:prepare": "node scripts/prepare-protocol-validators.mjs",
     "protocol-registry:check": "node --import ./scripts/tsx.mjs scripts/check-protocol-registry.mts",
     "proxy:coverage": "node scripts/run-node.mjs proxy coverage",
     "proxy:gateway": "node scripts/run-node.mjs proxy run -- node scripts/run-node.mjs gateway",

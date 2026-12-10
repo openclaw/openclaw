@@ -237,7 +237,9 @@ suite.define(() => {
         schedule,
       });
       await gateway.emitGatewayEvent("update.available", { schedule });
-      await expect.poll(() => status.textContent()).toContain("Stop the foreground Gateway");
+      await expect
+        .poll(() => status.textContent())
+        .toContain("No safe Gateway restart path was confirmed");
       expect(await policy.isDisabled()).toBe(false);
       expect(await checks.isDisabled()).toBe(false);
       expect(await gateway.getRequests("update.run")).toHaveLength(0);

@@ -1789,6 +1789,8 @@ update_candidate() {
     # the loopback registry to the old updater's selector lookup.
     update_args=(update --yes --json)
     update_env+=(OPENCLAW_UPDATE_PACKAGE_SPEC=openclaw)
+  elif [[ "$update_spec" == file:* ]]; then
+    update_env+=("OPENCLAW_UPDATE_PACKAGE_SPEC=$update_spec")
   fi
   # Historical updaters can restart before reporting denied capabilities.
   # Prove migrations first; only the current updater performs the auth restart.

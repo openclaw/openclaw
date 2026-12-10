@@ -550,7 +550,10 @@ failed-run diagnostics without adding a retry notice to an already successful
 conversation. When a background subagent result could not be delivered, it
 appears under **Couldn’t deliver subagent result** (or **Couldn’t deliver subagent results**). Expand
 the entry to read it. If the reply itself was waiting for that subagent and
-could not finish, its failure notice stays in the conversation.
+could not finish, its failure notice stays in the conversation. Other text-only notices
+the Gateway posts into a conversation, such as a task result that could not
+reach the chat or a model that was reverted after a failure, appear as
+**System** rows.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected

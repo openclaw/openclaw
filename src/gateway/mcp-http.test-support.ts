@@ -29,7 +29,11 @@ export type MockGatewayScopedTools = {
 export type McpToolResultPayload = {
   result?: {
     instructions?: string;
-    tools?: Array<{ name: string; inputSchema?: Record<string, unknown> }>;
+    tools?: Array<{
+      name: string;
+      inputSchema?: Record<string, unknown>;
+      _meta?: Record<string, unknown>;
+    }>;
     content?: Array<{ text?: string; [key: string]: unknown }>;
     isError?: boolean;
   };

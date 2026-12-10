@@ -18,6 +18,7 @@ import {
 } from "../agents/bash-tools.lifecycle.test-support.js";
 import { createProcessTool } from "../agents/bash-tools.process.js";
 import { truncateOversizedToolResultsInSessionManager } from "../agents/embedded-agent-runner/tool-result-truncation.js";
+import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.types.js";
 import * as sandboxContext from "../agents/sandbox/context.js";
 import { createSandboxTestContext } from "../agents/sandbox/test-fixtures.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
@@ -555,18 +556,24 @@ const pullRequest = {
 /** GitHub I/O and the container runtime stay synthetic; the handler, its session read,
  * allocation, binding, file-source checks and the PR association write are real. */
 function stubPullRequestPreparation(sessionKey: string) {
+  const author = { accountId: 9, login: "guest" };
+  const identity: PreparedGitHubPublicationIdentity = {
+    source: "system-detected",
+    host: pullRequest.host,
+    account: { ...author, avatarUrl: null },
+    env: {},
+  };
   vi.spyOn(inspect, "inspectOwnGitHubPullRequest").mockImplementation(
     async ({ assertCurrent }) => ({
-      result: { ...pullRequest, author: { accountId: 9, login: "guest" }, state: "open" },
+      result: { ...pullRequest, author, state: "open" },
       details: {},
+      identity,
       assertCurrent,
       ownPublication: false,
       requirePublicRepositories: false,
     }),
   );
-  vi.spyOn(availability, "prepareCurrentGitHubPublicationIdentity").mockResolvedValue({
-    account: { accountId: 9 },
-  } as never);
+  vi.spyOn(availability, "prepareCurrentGitHubPublicationIdentity").mockResolvedValue(identity);
   vi.spyOn(availability, "matchesCurrentGitHubPublicationIdentity").mockReturnValue(true);
   vi.spyOn(preflight, "assertExistingPullRequestWriteAccess").mockResolvedValue(undefined);
   const resolveSandbox = vi.spyOn(sandboxContext, "resolveSandboxContext").mockImplementation(

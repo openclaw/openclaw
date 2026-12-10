@@ -211,6 +211,10 @@ A timed one-shot job that ends after a permanent failure or exhausted retries no
 
 Repeated failures with the same cause form one incident and do not send repeated alerts, even after the cooldown expires or the Gateway restarts. A changed cause or destination can send a new alert after the cooldown. A successful run clears the incident and its cooldown without sending a notification, so the next failure can alert again; the recovery stays visible in automation history. Skipped runs and unknown delivery outcomes do not establish recovery. A successful quiet trigger check can recover a trigger failure, but cannot establish that a previously failed payload has recovered.
 
+If the last alert was confirmed **Not delivered**, the next qualifying failure of the same incident retries only the transport within the quiet period. It does not repeat the in-app fallback or restart owner repair. **Delivered** and **Unknown** outcomes keep the existing incident quieting.
+
+This retry does not replay historical alerts or reconstruct non-delivery facts that older runs already cleared. An intervening run that requests no alert can also clear the fact needed for this retry.
+
 Startup recovery reconciles incidents from saved run outcomes without sending historical notifications. A saved successful run clears the old incident even if its job-state update was interrupted, so a later recurrence can alert again.
 
 Failure notification routes resolve in this order:
@@ -229,6 +233,8 @@ Failure notification routes resolve in this order:
 - `failureAlert.includeSkipped: true` opts a job or global automation alert policy into other repeated skipped-run alerts. Skipped runs keep a separate consecutive-skip counter, so they do not affect execution-error backoff.
 - `openclaw automations edit` exposes per-job alert tuning: `--failure-alert`/`--no-failure-alert`, `--failure-alert-after <n>`, `--failure-alert-channel`, `--failure-alert-to`, `--failure-alert-cooldown`, `--failure-alert-include-skipped`/`--failure-alert-exclude-skipped`, `--failure-alert-mode`, and `--failure-alert-account-id`.
 - When a job’s chat alert names Telegram and you switch it to Slack with `--failure-alert-channel slack`, the edit clears its Telegram account. If the job stores a Telegram recipient, pass `--failure-alert-to` with the Slack destination in the same edit. Clearing `--failure-alert-channel` also clears the old account when the inherited channel is different. Use `--failure-alert-account-id` to select a specific Slack account.
+
+A `cron.update` edit that moves `delivery.failureDestination` to a different effective chat channel also clears its old account unless the patch selects an account explicitly. Same-channel edits keep the account. For an already-stale destination, set `delivery.failureDestination.accountId` to the correct account or clear it with `null`.
 
 In the Control UI, custom failure alerts show stored threshold, cooldown, and mode overrides. An omitted channel displays the neutral `last` choice without storing it. Leave the threshold or cooldown blank, or choose **Default** for alert mode, to use the Gateway's normal global and routing defaults. Cooldowns accept decimal seconds with millisecond precision, including `0` for no cooldown; for example, `1.001` seconds preserves `1001` milliseconds. Editing other job fields or cloning a job preserves its alert policy, including its explicit thread/topic and skipped-run settings. Changing the destination clears a carried topic unless the same change supplies a replacement, matching normal delivery.
 

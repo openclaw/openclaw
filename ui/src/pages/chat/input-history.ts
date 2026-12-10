@@ -31,6 +31,7 @@ export type ChatDraftWithRecall = ChatInputDraft & {
 };
 
 export type ChatInputHistoryState = ChatDraftWithRecall & {
+  connected: boolean;
   currentSessionId?: string | null;
   chatLoading: boolean;
   chatMessages: unknown[];
@@ -164,7 +165,10 @@ export function handleChatInputHistoryKey(
     index: -1,
     draft: { chatMessage: state.chatMessage, chatMentions: state.chatMentions },
   };
-  const index = round.index + (up ? 1 : -1);
+  let index = round.index + (up ? 1 : -1);
+  while (!state.connected && typeof round.items[index] === "object") {
+    index += up ? 1 : -1;
+  }
   if (index < 0) {
     Object.assign(state, round.draft);
     resetChatInputHistoryNavigation(state);

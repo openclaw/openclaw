@@ -147,16 +147,16 @@ export function ChannelsPage() {
     whatsapp: Promise.withResolvers<void>(),
     wizard: Promise.withResolvers<void>(),
   };
-  const isCurrent = (view: ReturnType<typeof presentation>) =>
-    active && view.epoch === connection.epoch;
+  const isCurrent = (capturedEpoch: number) => active && capturedEpoch === connection.epoch;
   const present = action(function* (
     view: ReturnType<typeof presentation>,
     kind: ChannelMutation,
     pending: Promise<unknown>,
     retired: Promise<void>,
+    failureEpoch: number,
   ) {
     try {
-      if (isCurrent(view)) {
+      if (isCurrent(view.epoch)) {
         view.setBusy((busy) => {
           busy[kind] = true;
         });
@@ -164,7 +164,7 @@ export function ChannelsPage() {
       // Leaving the presentation never cancels an already admitted write.
       yield Promise.race([pending, retired]);
     } catch (error) {
-      if (isCurrent(view)) {
+      if (isCurrent(failureEpoch)) {
         showToast({ severity: "error", message: formatUiError(error) });
       }
     }
@@ -180,11 +180,12 @@ export function ChannelsPage() {
   async function runMutation(kind: ChannelMutation, pending: Promise<unknown>) {
     const view = presentation();
     const retired = lifetimes[kind].promise;
+    const failureEpoch = kind === "wizard" ? connection.epoch : view.epoch;
     // Let owner publication and any newly opened modal mount before joining the action.
     await new Promise<void>((resolve) => {
       onSettled(resolve);
     });
-    return present(view, kind, pending, retired);
+    return present(view, kind, pending, retired, failureEpoch);
   }
 
   function handleGatewaySnapshot(change: GatewayPageChange) {
