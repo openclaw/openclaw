@@ -2327,6 +2327,7 @@
                       "providers/fish-audio",
                       "providers/gradium",
                       "providers/inworld",
+                      "providers/plivo",
                       "providers/senseaudio"
                     ]
                   },

@@ -187,16 +187,13 @@ async function synthesizePlivo(
     });
     const audio = await readProviderBinaryResponse(response, "Plivo TTS API error", "audio", {
       maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "audio"),
-      onOverflow: ({ maxBytes }) =>
-        new Error(`Plivo TTS audio response exceeds ${maxBytes} bytes`),
+      onOverflow: ({ maxBytes }) => new Error(`Plivo TTS audio response exceeds ${maxBytes} bytes`),
     });
     return outputFormat.container === "wav" ? finalizeStreamedWav(audio) : audio;
   } finally {
     await release();
   }
 }
-
-type PlivoVoice = { voice_id?: unknown; name?: unknown; languages?: unknown };
 
 async function listPlivoVoices(config: PlivoProviderConfig, timeoutMs?: number) {
   const credentials = resolvePlivoCredentials(config);
@@ -219,8 +216,12 @@ async function listPlivoVoices(config: PlivoProviderConfig, timeoutMs?: number) 
       requestHeaders: { Authorization: authorization },
     });
     const payload = asOptionalRecord(await response.json());
-    const objects = Array.isArray(payload?.objects) ? (payload.objects as PlivoVoice[]) : [];
-    return objects.flatMap((voice) => {
+    const objects: unknown[] = Array.isArray(payload?.objects) ? payload.objects : [];
+    return objects.flatMap((entry) => {
+      const voice = asOptionalRecord(entry);
+      if (!voice) {
+        return [];
+      }
       const id = trimToUndefined(voice.voice_id);
       if (!id) {
         return [];

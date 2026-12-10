@@ -902,6 +902,10 @@
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/gradium/**"
+"extensions: plivo-speech":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extensions/plivo-speech/**"
 "extensions: groq":
   - changed-files:
       - any-glob-to-any-file:

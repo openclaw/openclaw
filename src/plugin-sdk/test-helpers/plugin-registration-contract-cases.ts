@@ -73,6 +73,10 @@ export const pluginRegistrationContractCases = {
     pluginId: "gradium",
     speechProviderIds: ["gradium"],
   },
+  "plivo-speech": {
+    pluginId: "plivo-speech",
+    speechProviderIds: ["plivo"],
+  },
   groq: {
     pluginId: "groq",
     mediaUnderstandingProviderIds: ["groq"],

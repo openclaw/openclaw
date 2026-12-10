@@ -26,7 +26,9 @@ describe("plivo speech provider", () => {
   };
   const fetchMock = vi.fn();
   beforeEach(() => {
-    fetchMock.mockReset().mockResolvedValue(new Response(Buffer.from("audio-data"), { status: 200 }));
+    fetchMock
+      .mockReset()
+      .mockResolvedValue(new Response(Buffer.from("audio-data"), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
   });
   afterEach(() => {
@@ -79,7 +81,11 @@ describe("plivo speech provider", () => {
       providerConfig: { ...request.providerConfig, language: "hi", pace: 1.1 },
       providerOverrides: { voiceId: "voice-override" },
     });
-    expect(lastCall().body).toMatchObject({ voice_id: "voice-override", language: "hi", pace: 1.1 });
+    expect(lastCall().body).toMatchObject({
+      voice_id: "voice-override",
+      language: "hi",
+      pace: 1.1,
+    });
   });
 
   it("reads credentials from the environment", async () => {
@@ -91,7 +97,9 @@ describe("plivo speech provider", () => {
   it("is not configured without credentials or with a malformed auth id", async () => {
     vi.stubEnv("PLIVO_AUTH_ID", undefined);
     vi.stubEnv("PLIVO_AUTH_TOKEN", undefined);
-    expect(await provider.isConfiguredAsync?.({ providerConfig: {}, timeoutMs: 5_000 })).toBe(false);
+    expect(await provider.isConfiguredAsync?.({ providerConfig: {}, timeoutMs: 5_000 })).toBe(
+      false,
+    );
     expect(
       await provider.isConfiguredAsync?.({
         providerConfig: { authId: "not/an-id", authToken: AUTH_TOKEN },

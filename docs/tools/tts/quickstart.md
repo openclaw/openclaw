@@ -81,6 +81,7 @@ Run `openclaw infer tts providers` to see providers on this host.
 | `minimax`       | [minimax](/plugins/reference/minimax)                     | Included in OpenClaw                                                    |
 | `openai`        | [openai](/plugins/reference/openai)                       | Included in OpenClaw                                                    |
 | `openrouter`    | [openrouter](/plugins/reference/openrouter)               | Included in OpenClaw                                                    |
+| `plivo`         | [plivo-speech](/plugins/reference/plivo-speech)           | [Install separately](/plugins/reference/plivo-speech#distribution)      |
 | `tts-local-cli` | [tts-local-cli](/plugins/reference/tts-local-cli)         | Included in OpenClaw                                                    |
 | `volcengine`    | [volcengine](/plugins/reference/volcengine)               | [Install separately](/plugins/reference/volcengine#distribution)        |
 | `vydra`         | [vydra](/plugins/reference/vydra)                         | [Install separately](/plugins/reference/vydra#distribution)             |
