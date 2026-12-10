@@ -93,7 +93,7 @@ export async function runAcpHarnessAttempt(params: {
     storePath: resolveStorePath(input.config?.session?.store, { agentId }),
   };
   const recorder = input.userTurnTranscriptRecorder;
-  if (!recorder) {
+  if (!recorder && !input.suppressNextUserMessagePersistence) {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let handle: AcpRuntimeHandle | undefined;
@@ -127,6 +127,7 @@ export async function runAcpHarnessAttempt(params: {
     },
     isStreaming: () => started && !settled,
     isAborted: () => signal.aborted,
+    ownsLiveness: () => started && !settled && !signal.aborted,
     isCompacting: () => false,
     cancel: () => controller.abort(),
     abort: () => controller.abort(),
@@ -240,17 +241,21 @@ export async function runAcpHarnessAttempt(params: {
         "ACP conversation history cannot be reconciled; reset this session before continuing",
       );
     }
-    await recorder.persistApproved({ expectedSessionId: input.sessionId });
+    await recorder?.persistApproved({ expectedSessionId: input.sessionId });
     assertActive();
-    const admission = recorder.getAdmissionReceipt();
-    if (recorder.isBlocked() || !recorder.hasPersisted() || !admission) {
+    const admission = recorder?.getAdmissionReceipt();
+    if (recorder && (recorder.isBlocked() || !recorder.hasPersisted() || !admission)) {
       throw new Error("ACP input was not admitted to its transcript");
     }
+    const requestAnchor =
+      admission?.entryId ??
+      entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id ??
+      input.runId;
     // A provider attempt can lose authority before committing its assistant row.
     // Correlate its admitted user without replaying that possibly cancelled request.
     const previousIndex = previousAssistantIndex >= 0 ? previousAssistantIndex : previousUserIndex;
     const previous = buildSessionContext(
-      entries.slice(previousIndex + 1).filter((entry) => entry.id !== admission.entryId),
+      entries.slice(previousIndex + 1).filter((entry) => entry.id !== admission?.entryId),
     ).messages;
     const bootstrap = !lastRequestId
       ? await resolveBootstrapContextForRun({
@@ -335,7 +340,7 @@ export async function runAcpHarnessAttempt(params: {
     };
     const onPermissionRequest: AcpPermissionHandler = async (request, context) =>
       fullAccess ? { outcome: "allow_once" } : requestApproval(request, context);
-    const requestId = `${admission.entryId}:acp:${randomUUID()}`;
+    const requestId = `${requestAnchor}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {
       if (next === streamedText) {
@@ -393,7 +398,7 @@ export async function runAcpHarnessAttempt(params: {
       onBeforePrompt: assertActive,
       onPromptStarted: () => {
         started = true;
-        recorder.markSentToProvider?.();
+        recorder?.markSentToProvider?.();
         input.onExecutionStarted?.();
       },
       onOutputEvent: async (
