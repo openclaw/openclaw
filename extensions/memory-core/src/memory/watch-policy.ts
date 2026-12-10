@@ -184,12 +184,22 @@ export class MemoryWatchPolicy {
       ...(this.settings.multimodal.enabled ? this.settings.multimodal.modalities : []),
     ];
     const excludePaths = this.settings.excludePaths ?? [];
-    // Multiple patterns with the same root and depth produce the same selection.
-    const selections = new Map(group.selections.map((entry) => [JSON.stringify(entry), entry]));
-    return [...selections.values()].flatMap(({ scope, resolved, lexical, core, alias }) => {
-      // Workspace-relative exclusions apply only where the selection overlaps that workspace.
+    // Only the generated dreaming subtree is excluded when no user rules are configured.
+    const exclusionRoot = excludePaths.length
+      ? this.workspace
+      : path.join(this.workspace, "memory", "dreaming");
+    const keys = new Set<string>();
+    const filters = new Set<string>();
+    for (const { scope, resolved, lexical, core, alias } of group.selections) {
+      // Keep traversal depth independent of the filters that decide which entries to admit.
+      keys.add(JSON.stringify(scope));
+      const filter = JSON.stringify([scope.kind, resolved, lexical, core, alias]);
+      if (filters.has(filter)) {
+        continue;
+      }
+      filters.add(filter);
       const exclusions =
-        isPathInside(this.workspace, lexical) || isPathInside(lexical, this.workspace)
+        isPathInside(exclusionRoot, lexical) || isPathInside(lexical, exclusionRoot)
           ? [this.workspace, excludePaths]
           : null;
       const patterns = core
@@ -199,12 +209,13 @@ export class MemoryWatchPolicy {
               (extra) => isPathInside(lexical, extra.path) || isPathInside(extra.path, lexical),
             )
             .map((extra) => [extra.path, extra.pattern ?? null]);
-      return patterns.flatMap((pattern) =>
-        modalities.map((modality) =>
-          JSON.stringify([scope, resolved, lexical, alias, pattern, modality, exclusions]),
-        ),
-      );
-    });
+      for (const pattern of patterns) {
+        for (const modality of modalities) {
+          keys.add(JSON.stringify([filter, pattern, modality, exclusions]));
+        }
+      }
+    }
+    return [...keys];
   }
 
   private ignored(relative: string, file: string, kind: WatchEntry["kind"]): boolean {
