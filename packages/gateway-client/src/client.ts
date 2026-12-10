@@ -541,7 +541,9 @@ export class GatewayClient {
         const cleared =
           this.opts.deviceIdentity &&
           assembled.usingStoredDeviceToken &&
-          detailCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH
+          (detailCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH ||
+            detailCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+            detailCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY)
             ? this.clearDeviceToken(this.opts.deviceIdentity.deviceId, {
                 token: assembled.storedToken,
               })

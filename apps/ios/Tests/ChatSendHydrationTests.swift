@@ -420,6 +420,7 @@ final class ChatSendHydrationTests: XCTestCase {
                 nodeOptions: options)
         }
         appModel.activeGatewayConnectConfig = config(stableID: stableID)
+        await appModel.prepareClientDatabases()
         let owner = appModel.chatPresentation
         let (cacheGate, releaseCache) = AsyncStream<Void>.makeStream()
         defer {
@@ -598,6 +599,7 @@ final class ChatSendHydrationTests: XCTestCase {
                 nodeOptions: options)
         }
         appModel.activeGatewayConnectConfig = config(token: "synthetic-first-account")
+        await appModel.prepareClientDatabases()
         let owner = appModel.chatPresentation
         do {
             try await appModel.operatorSession.connect(

@@ -104,6 +104,12 @@ export class SessionControllerAdmissionRequiredError extends AgentHarnessPreflig
   }
 }
 
+const AGENT_HARNESS_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
+
+export function isAgentHarnessThreadBusyRefusal(err: unknown): err is AgentHarnessPreflightError {
+  return isAgentHarnessPreflightError(err) && err.code === AGENT_HARNESS_THREAD_BUSY_CODE;
+}
+
 // The host records the selected harness where the attempt runs. Plugins can opt
 // into harness-local fallback, but cannot suppress candidates by naming an owner.
 const agentHarnessPreflightOwners = new WeakMap<AgentHarnessPreflightError, string>();

@@ -173,9 +173,7 @@ describe("PlaceBrowserState", () => {
     browser.setDraft("/missing");
     await browser.activate();
     expect(browser).toMatchObject({ draft: "/missing", error: null });
-    expect(await browser.readCompletion).toBe(
-      "Couldn’t show the folder’s contents. Enter the folder path again.",
-    );
+    expect(await browser.readCompletion).toBe("Couldn’t show the folder’s contents.");
   });
 
   it("wraps the highlight, completes with Tab, and opens the highlighted folder with Enter", async () => {

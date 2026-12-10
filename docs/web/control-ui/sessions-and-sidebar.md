@@ -622,6 +622,10 @@ With **Group by → None**, scrolling to the end of the flat list reveals more o
 the sessions already loaded. **Collapse** returns to the first page without
 revealing more rows. Scroll to the end again or select **Show more** to continue.
 
+In a grouped sidebar, **Show more** in a group reveals conversations that are
+already loaded in that group. **Load more sessions** at the end of the sidebar
+fetches older conversations for the entire filtered list.
+
 A saved session shortcut whose title has not loaded is labeled **Open session**. Selecting it looks up that session on demand. A missing session shows **Session not found**; a failed lookup asks you to try again.
 
 The active session list applies Gateway lifecycle row snapshots to existing members without reloading the whole list. Membership changes, missing or incomplete row snapshots, and Gateway-owned filters still require an authoritative list read. Automatic roster refreshes collect events in a randomized four-to-five-second window that later events cannot postpone, spreading reads across browsers. After an automatic refresh completes, the next waits three times its duration, bounded between five and 15 seconds. Explicit refreshes, filter or agent changes, reconnects, and foreground replacements bypass that delay.

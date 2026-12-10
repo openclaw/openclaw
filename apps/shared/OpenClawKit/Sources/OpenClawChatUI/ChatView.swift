@@ -777,7 +777,10 @@ extension OpenClawChatView {
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         // Keep the newest durable reply on the ordinary path while it takes over from the stream.
         let lastDurableID = cells.last { $0.id != .live }?.id
-        ForEach(cells) { cell in
+        let ungroupedLiveCell = cells.last.flatMap { cell in
+            cell.id == .live && cell.group.runID == nil ? cell : nil
+        }
+        ForEach(cells.dropLast(ungroupedLiveCell == nil ? 0 : 1)) { cell in
             let isHistorical = cell.id != lastDurableID && !cell.group.includesLive &&
                 !(cell.part?.runID.map(runs.contains) ?? false)
             ChatDeferredContent {
@@ -790,6 +793,14 @@ extension OpenClawChatView {
                         isHistorical: isHistorical)
                 }
             }
+        }
+        if let ungroupedLiveCell {
+            self.transcriptListCell(
+                ungroupedLiveCell,
+                spacing: spacing,
+                transcript: transcript,
+                inputs: inputs,
+                isHistorical: false)
         }
         #else
         self.groupRows(shownGroups, transcript: transcript)
@@ -984,6 +995,18 @@ extension OpenClawChatView {
                 return try await viewModel.transport.loadImageThumbnail(
                     sessionKey: viewModel.sessionKey,
                     artifactId: id)
+            },
+            displayImage: { [weak viewModel] id, variant, receive in
+                guard let viewModel, let transport = viewModel.transport as? any OpenClawChatImageTransport,
+                      OpenClawChatMediaKind.image.acceptsManagedArtifactID(id) || OpenClawChatInboundMedia
+                          .canonicalSource(id) != nil else { return false }
+                let sessionKey = viewModel.sessionKey
+                await transport
+                    .displayImage(sessionKey: sessionKey, artifactID: id, variant: variant) { [weak viewModel] update in
+                        guard viewModel?.sessionKey == sessionKey, !Task.isCancelled else { return }
+                        await receive(update)
+                    }
+                return true
             })
     }
 
@@ -1194,13 +1217,11 @@ extension OpenClawChatView {
         bubble.userBubbleAccessories = ChatUserBubbleAccessories(
             menu: { AnyView(ChatDeferredContent { self.messageMenuActions(for: actionMessage) }) },
             reactions: {
-                AnyView(Group {
-                    if msg.presentationOwnsFooter {
-                        ChatReactionPill(viewModel: self.viewModel, message: msg) {
-                            self.reactionPickerMessage = actionMessage
-                        }
-                    }
-                })
+                guard msg.presentationOwnsFooter else { return nil }
+                let pill = ChatReactionPill(viewModel: self.viewModel, message: msg) {
+                    self.reactionPickerMessage = actionMessage
+                }
+                return pill.content.map { AnyView($0) }
             }, send: ChatUserSendPresentation(message: msg, viewModel: self.viewModel))
         return bubble
         #else

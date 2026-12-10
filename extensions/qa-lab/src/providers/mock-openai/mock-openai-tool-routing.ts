@@ -26,6 +26,7 @@ import {
   extractToolOutputCallId,
   extractToolOutputStructuredError,
   isResponsesToolCallOutput,
+  parseCodeModeOutput,
   parseToolOutputJson,
 } from "./mock-openai-input.js";
 import { missingReadError } from "./mock-openai-scenario-task.js";
@@ -375,7 +376,7 @@ export function readScenarioToolCompletion(
   const codeModeControlJson = hasCodeModeControlOutput
     ? codeModeSurface === "native"
       ? parseNativeCodeModeOutput(extractToolOutputValue(input))
-      : parseToolOutputJson(rawToolOutput)
+      : parseCodeModeOutput(rawToolOutput)
     : null;
   const toolOutput =
     codeModeControlJson?.status === "completed" && Object.hasOwn(codeModeControlJson, "value")
