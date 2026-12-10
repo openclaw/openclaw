@@ -88,8 +88,6 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
   const executionWorkspace = params.executionWorkspace ?? params.resolvedWorkspace;
   const inheritsAgentWorkspace = executionWorkspace !== params.resolvedWorkspace;
   const injectOpenClawContext = shouldIncludeAgentHarnessRuntimeContext(params.params);
-  // Host-owned execution (such as managed GitHub identities) disables Codex's
-  // native environment selection, so Codex cannot discover root AGENTS.md natively.
   const hostExecutionRequired =
     params.params.hostCapabilities?.preparedEnvironment?.().hostExecutionRequired === true;
   const projectDocNeedsOpenClawCarrier =
