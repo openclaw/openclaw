@@ -57,11 +57,6 @@ type CodexThreadHandoffParams = {
   withCurrent?: (write: () => void) => Promise<void>;
 };
 
-/**
- * Identifies the generic policy a persistent thread already holds, from its creation or its
- * last handoff. A cold resume with the same policy needs no handoff: every copy stays in
- * native history and is replayed on each later request.
- */
 export function fingerprintCodexThreadPolicy(params: {
   developerInstructions: string | null | undefined;
   managedCollaboration: boolean;

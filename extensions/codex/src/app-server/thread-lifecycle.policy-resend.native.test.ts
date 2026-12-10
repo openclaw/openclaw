@@ -8,7 +8,10 @@ import { afterEach, expect, it, vi, type TestContext } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
-import { createCodexAppServerBindingStore } from "./session-binding.js";
+import {
+  createCodexAppServerBindingStore,
+  type StoredCodexAppServerBinding,
+} from "./session-binding.js";
 import { createCodexTestBindingStateStore } from "./session-binding.test-helpers.js";
 import { createIsolatedCodexAppServerClient } from "./shared-client.js";
 import { startOrResumeThread } from "./thread-lifecycle-run.js";
@@ -98,7 +101,10 @@ async function createPolicyResendHarness(context: TestContext) {
     modelId: "gpt-5.6-luna",
     disableTools: false,
   };
-  const bindingStore = createCodexAppServerBindingStore(createCodexTestBindingStateStore());
+  const storedBindings = new Map<string, StoredCodexAppServerBinding>();
+  const bindingStore = createCodexAppServerBindingStore(
+    createCodexTestBindingStateStore(storedBindings),
+  );
   let run = 0;
   // Each run uses a fresh app-server client, so every run after the first is a cold resume
   // of the same persistent thread, as after the 30-minute idle release or a restart.
@@ -134,7 +140,7 @@ async function createPolicyResendHarness(context: TestContext) {
       await client.closeAndWait();
     }
   }
-  return { captures, runCold };
+  return { captures, runCold, storedBindings };
 }
 
 async function compactNatively(client: CodexAppServerClient, threadId: string) {
@@ -209,5 +215,42 @@ it(
     console.info(
       `[policy-resend] compaction requests=${captures.length - beforeCompaction - 2} policy visible after compaction`,
     );
+  },
+);
+
+function withoutPolicyFingerprint(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(withoutPolicyFingerprint);
+  }
+  if (!isJsonObject(value)) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== "threadPolicyFingerprint")
+      .map(([key, entry]) => [key, withoutPolicyFingerprint(entry)]),
+  );
+}
+
+it(
+  "resumes a thread stored before policy fingerprints with one handoff, then records it",
+  { timeout: 60_000 },
+  async (context) => {
+    const { runCold, storedBindings } = await createPolicyResendHarness(context);
+    await runCold("cron");
+    // Rewrite the stored record as an older build left it: no policy fingerprint.
+    expect(storedBindings.size).toBe(1);
+    const [key, current] = [...storedBindings][0]!;
+    expect(JSON.stringify(current)).toContain("threadPolicyFingerprint");
+    const legacy = withoutPolicyFingerprint(current) as StoredCodexAppServerBinding;
+    expect(JSON.stringify(legacy)).not.toContain("threadPolicyFingerprint");
+    storedBindings.set(key, legacy);
+
+    const upgraded = await runCold("cron");
+    expect(countPolicyHandoffs(upgraded)).toBe(1);
+    expect(JSON.stringify(storedBindings.get(key))).toContain("threadPolicyFingerprint");
+
+    const next = await runCold("cron");
+    expect(countPolicyHandoffs(next)).toBe(1);
   },
 );
