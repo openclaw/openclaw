@@ -607,15 +607,9 @@ export function createSessionManagedListRefresh(
         return Promise.resolve();
       }
       entry.retainSnapshot = true;
-      const pending = entry.pending;
       const appending = [...entry.reads].some((read) => read.managed?.refresh.append);
-      const completion = createDeferredCore();
-      entry.nextPage = completion.promise;
-      void (async () => {
-        try {
-          if (pending) {
-            await pending;
-          }
+      const nextPage = Promise.resolve(entry.pending)
+        .then(async () => {
           if (
             appending ||
             !host.connection.isCurrent(scope) ||
@@ -634,13 +628,14 @@ export function createSessionManagedListRefresh(
               offset: page.nextOffset ?? result?.sessions.length,
             });
           }
-        } finally {
-          if (entry.nextPage === completion.promise) {
+        })
+        .finally(() => {
+          if (entry.nextPage === nextPage) {
             entry.nextPage = undefined;
           }
-        }
-      })().then(completion.resolve, completion.reject);
-      return completion.promise;
+        });
+      entry.nextPage = nextPage;
+      return nextPage;
     },
     refreshPrimary,
     get primaryPending() {

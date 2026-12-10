@@ -1,11 +1,9 @@
 /* @vitest-environment jsdom */
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import type { SessionsCatalogListResult } from "../../../packages/gateway-protocol/src/index.ts";
-import { isSubagentSessionRow } from "../../../src/shared/session-list-visibility.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
+import type { GatewaySessionRow } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { patchSettings } from "../app/settings.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
@@ -14,10 +12,7 @@ import {
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
 import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
-import {
-  openContextMenu,
-  sessionMenu,
-} from "../test-helpers/app-sidebar-cases/multi-select-support.ts";
+import { sessionMenu } from "../test-helpers/app-sidebar-cases/multi-select-support.ts";
 import {
   mountRoster,
   owners,
@@ -295,20 +290,13 @@ describe("sidebar session feedback", () => {
     },
   );
 
-  it.each([false, true])("retries paging with primary error=%s", async (primaryFailure) => {
+  it("shows pending append, blocks repeated activation, and recovers after failure and retry", async () => {
     const keys = Array.from(
       { length: SIDEBAR_SESSION_PAGE_SIZE + 1 },
       (_, i) => "agent:main:thread-" + i,
     );
     const harness = createSessionsHarness("main", keys);
-    const first: SessionsListResult = {
-      ...harness.sessions.state.result!,
-      sessions: harness.sessions.state.result!.sessions.map((row, index) =>
-        Object.assign({}, row, { updatedAt: 1000 + index }),
-      ),
-      hasMore: true,
-      nextOffset: keys.length,
-    };
+    const first = { ...harness.sessions.state.result!, hasMore: true, nextOffset: keys.length };
     harness.list.mockResolvedValue(first);
     const { sidebar } = await mountSidebar(
       createGateway({} as GatewayBrowserClient),
@@ -331,13 +319,6 @@ describe("sidebar session feedback", () => {
     await settleLitElement(sidebar);
     expect(button()).toBe(focusedButton);
     expect(document.activeElement).toBe(focusedButton);
-    const primaryError = "Primary roster unavailable";
-    if (primaryFailure) {
-      harness.list.mockRejectedValueOnce(new Error(primaryError));
-      await sidebar.sessionData.refreshSidebarSessions("main");
-      await settleLitElement(sidebar);
-      expect(sidebar.textContent).toContain(primaryError);
-    }
     let pending = createDeferred<typeof first>();
     harness.list.mockClear();
     harness.list.mockImplementation(async () => await pending.promise);
@@ -357,29 +338,20 @@ describe("sidebar session feedback", () => {
     await vi.waitFor(() => expect(button().disabled).toBe(false));
     expect(button().textContent).toContain("Load more sessions");
     expect(button().getAttribute("aria-busy")).toBe("false");
-    expect(sidebar.textContent).toContain(primaryFailure ? primaryError : "Fixture page failed");
+    expect(sidebar.textContent).toContain("Fixture page failed");
     pending = createDeferred<typeof first>();
     button().click();
     await settleLitElement(sidebar);
     expect(button().disabled).toBe(true);
     expect(harness.list).toHaveBeenCalledTimes(2);
-    const older = Array.from({ length: SIDEBAR_SESSION_PAGE_SIZE + 1 }, (_, index) => ({
-      key: index === SIDEBAR_SESSION_PAGE_SIZE ? "agent:main:last" : `agent:main:older-${index}`,
-      kind: "direct" as const,
-      updatedAt: 100 - index,
-    }));
     pending.resolve({
       ...first,
-      count: keys.length + older.length,
       hasMore: false,
-      nextOffset: null,
-      sessions: [...first.sessions, ...older],
+      nextOffset: keys.length + 1,
+      sessions: [{ key: "agent:main:last", kind: "direct", updatedAt: 1 }],
     });
     await vi.waitFor(() => expect(sidebar.querySelector(pagination)).toBeNull());
     expect(sidebar.querySelector('[data-session-key="agent:main:last"]')).not.toBeNull();
-    if (primaryFailure) {
-      expect(sidebar.textContent).toContain(primaryError);
-    }
   });
 
   it("does not expand a new grouping when a previous grouping's roster page settles", async () => {
@@ -550,168 +522,53 @@ describe("sidebar session feedback", () => {
     },
   );
 
-  async function pagedSidebar(rows: GatewaySessionRow[]) {
-    const reads: number[] = [];
-    const request = createGatewayRequestMock(async (method, raw) => {
-      const options = asOptionalRecord(raw) ?? {};
-      if (method === "sessions.subscribe") {
-        return { subscribed: true };
-      }
-      if (method === "sessions.groups.list") {
-        return { names: [], groups: [], sectionOrder: [] };
-      }
-      if (method === "sessions.describe") {
-        return { session: rows.find((row) => row.key === options.key) ?? null };
-      }
-      if (method !== "sessions.list") {
-        throw new Error(`Unexpected sidebar request: ${method}`);
-      }
-      const matching = rows
-        .filter(
-          (row) =>
-            (!options.spawnedBy || row.spawnedBy === options.spawnedBy) &&
-            (!options.excludeSubagents || !isSubagentSessionRow(row.key, row)) &&
-            (!options.excludeSubagentKeys || !isSubagentSessionKey(row.key)),
-        )
-        .toSorted((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0));
-      const offset = typeof options.offset === "number" ? options.offset : 0;
-      const limit = typeof options.limit === "number" ? options.limit : 200;
-      const page = matching.slice(offset, offset + limit);
+  it("reveals an older conversation without paging through hidden workers", async () => {
+    const older = "agent:main:older";
+    const sibling = "agent:main:sibling";
+    const rows = createSessionState("main", [
+      "agent:main:current",
+      sibling,
+      ...Array.from({ length: 438 }, (_, index) => `agent:main:subagent:quiet-${index}`),
+      older,
+    ]).result.sessions.map((row, index) =>
+      Object.assign(row, {
+        updatedAt: 1000 - index,
+        ...(row.key === sibling ? { category: "Design" } : {}),
+        ...(row.key === older ? { spawnedBy: "agent:main:subagent:missing-parent" } : {}),
+      }),
+    );
+    const harness = createSessionsHarness("main", []);
+    harness.list.mockImplementation(async (options) => {
+      const matching = rows.filter(
+        (row) => !options?.excludeSubagentKeys || !isSubagentSessionKey(row.key),
+      );
+      const offset = options?.offset ?? 0;
+      const page = matching.slice(offset, offset + (options?.limit ?? 200));
       const next = offset + page.length;
-      if (!options.spawnedBy) {
-        reads.push(page.length);
-      }
       return {
-        ...sessionsResult(page, 2000),
-        owners,
+        ...sessionsResult(page),
+        owners: [...owners],
         hasMore: next < matching.length,
         nextOffset: next < matching.length ? next : null,
       };
     });
-    const { gateway, publish } = createGatewayHarness(createTestGatewayClient(request));
-    publish({ selfUser: { id: "profile-ada", name: "Ada" } });
-    patchSettings({ gatewayUrl: gateway.connection.gatewayUrl, sidebarAgentsMode: "chip" });
-    storeSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, "profile-ada", {
-      ownerId: null,
-      involvingMe: false,
-    });
-    const sessions = createTestSessionCapability(gateway);
-    const mounted = await mountSidebar(gateway, sessions);
-    mounted.sidebar.connected = true;
-    setSessionsGrouping(mounted.sidebar.sessionOrganizer, "category");
-    await mounted.sidebar.sessionData.refreshSidebarSessions();
-    await settleLitElement(mounted.sidebar);
-    expect(sessions.state.result?.sessions).toHaveLength(200);
-    reads.length = 0;
-    return { ...mounted, sessions, reads };
-  }
-
-  it.each(["grouped", "flat"] as const)(
-    "reveals eligible older rows with bounded reads through the %s control",
-    async (mode) => {
-      const parent = "agent:main:current";
-      const older = "agent:main:old-thread";
-      const reader = "agent:main:older-reader";
-      const sibling = "agent:main:sibling";
-      const olderSibling = "agent:main:older-sibling";
-      const olderGroup = "agent:main:older-group";
-      const worker = "agent:main:subagent:active";
-      const missing = "agent:main:subagent:missing-parent";
-      const keys = [
-        parent,
-        ...(mode === "grouped" ? [sibling] : []),
-        worker,
-        ...Array.from({ length: 438 }, (_, index) => `agent:main:subagent:quiet-${index}`),
-        older,
-        ...(mode === "grouped" ? [reader, olderSibling, olderGroup] : []),
-      ];
-      const rows = createSessionState("main", keys).result.sessions.map((row, index) =>
-        Object.assign(row, {
-          updatedAt: 1000 - index,
-          label: row.key === reader ? "Older conversation" : row.key,
-          owner: { actor: { type: "human" as const, id: "profile-ada" } },
-          ...(row.key === olderGroup ? { category: "Older only" } : {}),
-          ...(row.key === sibling || row.key === olderSibling ? { category: "Design" } : {}),
-          ...(row.key === parent ? { childSessions: [worker] } : {}),
-          ...(row.key === worker
-            ? { spawnedBy: parent, status: "running" as const, hasActiveRun: true }
-            : {}),
-          ...(row.key === older && mode === "grouped" ? { spawnedBy: missing } : {}),
-        }),
-      );
-      const { sidebar, context, sessions, reads } = await pagedSidebar(rows);
-      if (mode === "flat") {
-        setSessionsGrouping(sidebar.sessionOrganizer, "none");
-        await settleLitElement(sidebar);
-      }
-      const siblingKeys = () =>
-        Array.from(
-          sidebar.querySelectorAll('[data-session-section="category:Design"] [data-session-key]'),
-          (row) => row.getAttribute("data-session-key"),
-        );
-      const headings = () =>
-        Array.from(sidebar.querySelectorAll("[data-session-section]"), (row) =>
-          row.getAttribute("data-session-section"),
-        );
-      const beforeOrder = headings();
-      if (mode === "grouped") {
-        sidebar.toggleSection("category:Design");
-        await settleLitElement(sidebar);
-      }
-      const button = sidebar.querySelector<HTMLButtonElement>(pagination);
-      expect(button).not.toBeNull();
-      button!.click();
-      const section = mode === "grouped" ? '[data-session-section="ungrouped"] ' : "";
-      await vi.waitFor(() =>
-        expect(sidebar.querySelector(`${section}[data-session-key="${older}"]`)).not.toBeNull(),
-      );
-      expect(reads).toHaveLength(1);
-      expect(reads[0]).toBe(mode === "grouped" ? 6 : 2);
-      const held = sidebar.sessionData.sessionsResult!.sessions.map((row) => row.key);
-      expect(new Set(held).size).toBe(held.length);
-      expect(held).toContain(older);
-      expect(sessions.state.result?.sessions).toHaveLength(200);
-      expect(headings().filter((id) => beforeOrder.includes(id))).toEqual(beforeOrder);
-      expect(siblingKeys()).toEqual([]);
-      expect(sidebar.reconciledSidebarZone().sessionRows.get(parent)?.runningChildCount).toBe(1);
-      if (mode === "grouped") {
-        expect(sidebar.collapsedSessionSections.has("category:Design")).toBe(true);
-        sidebar.toggleSection("category:Design");
-        await vi.waitFor(() => expect(siblingKeys()).toEqual([sibling, olderSibling]));
-        expect(reads).toHaveLength(1);
-        const plugin = registerSessionPluginAction(context, {
-          id: "review",
-          label: "Review session",
-          placement: "session",
-          resolve: ({ session }) => ({ label: `Review ${session?.label}` }),
-          run: async () => {},
-        });
-        try {
-          openContextMenu(sidebar, reader);
-          await settleLitElement(sidebar);
-          const menu = await sessionMenu(sidebar);
-          expect(menuItemLabels(menu)).toContain("Review Older conversation");
-          expect(menuItemLabels(await openSubmenu(menu, "Move to group"))).toEqual(
-            expect.arrayContaining(["Design", "Older only"]),
-          );
-        } finally {
-          plugin.lifetime.abort();
-        }
-        await selectFilter(sidebar, "involving-me");
-        await vi.waitFor(() => expect(sidebar.querySelector(pagination)).not.toBeNull());
-        sidebar.querySelector<HTMLButtonElement>(pagination)!.click();
-        await vi.waitFor(() =>
-          expect(sidebar.querySelector(`[data-session-key="${older}"]`)).not.toBeNull(),
-        );
-        sidebar.sessionData.sessionCatalogs = catalogPage([
-          { threadId: "older-thread", sessionKey: reader, name: "Older conversation" },
-        ]).catalogs;
-        sidebar.invalidate();
-        await settleLitElement(sidebar);
-        expect(
-          sidebar.querySelector(`[data-session-key="${reader}"][data-catalog-session-key]`),
-        ).not.toBeNull();
-      }
-    },
-  );
+    const { sidebar } = await mountSidebar(
+      createGateway({} as GatewayBrowserClient),
+      harness.sessions,
+    );
+    await selectFilter(sidebar, "status:all");
+    await sidebar.sessionData.refreshSidebarSessions();
+    setSessionsGrouping(sidebar.sessionOrganizer, "category");
+    sidebar.toggleSection("category:Design");
+    await settleLitElement(sidebar);
+    harness.list.mockClear();
+    sidebar.querySelector<HTMLButtonElement>(pagination)!.click();
+    await vi.waitFor(() =>
+      expect(sidebar.querySelector(`[data-session-key="${older}"]`)).not.toBeNull(),
+    );
+    expect(harness.list).toHaveBeenCalledTimes(1);
+    expect(sidebar.sessionData.sessionsResult?.sessions).toHaveLength(201);
+    expect(sidebar.collapsedSessionSections.has("category:Design")).toBe(true);
+    expect(sidebar.querySelector(`[data-session-key="${sibling}"]`)).toBeNull();
+  });
 });

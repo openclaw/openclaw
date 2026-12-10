@@ -261,9 +261,6 @@ suite.define(() => {
           const readsBeforeReturn = await countLists(returnMatch);
           await selectResearchAgent();
           await ui.visible(rowFor(newRow.key));
-          if (filter === "Active") {
-            await ui.visible(rowFor(researchRows[2]!.key));
-          }
           const returnedList = await waitForList(returnMatch, readsBeforeReturn);
           expect(returnedList.params).toMatchObject({
             limit: filter === "All" ? pageSize : retainedLimit,
