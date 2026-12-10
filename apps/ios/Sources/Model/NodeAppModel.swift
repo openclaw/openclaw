@@ -998,6 +998,7 @@ final class NodeAppModel {
     func makeChatOfflineStore() -> OpenClawChatSQLiteTranscriptCache? {
         guard let gatewayID = self.chatTranscriptCacheGatewayID,
               let gatewayKey = GatewayStableIdentifier.key(gatewayID),
+              !self.activeChatOfflineRemovals.contains(gatewayKey),
               !self.quarantinedChatOfflineGatewayIDs.contains(gatewayKey)
         else { return nil }
         guard !self.isResettingClientDatabases, let clientDatabases else { return nil }
@@ -1160,12 +1161,11 @@ final class NodeAppModel {
             guard self.clientDatabases === clientDatabases else { throw CancellationError() }
             guard !self.activeChatOfflineRemovals.contains(gatewayKey),
                   replacingPairing || !self.hasHeldWatchMessages(for: gatewayID) else { return false }
-            try clientDatabases.stageGatewayRemoval(gatewayID: gatewayID)
+            if !replacingPairing { try clientDatabases.stageGatewayRemoval(gatewayID: gatewayID) }
             self.activeChatOfflineRemovals.insert(gatewayKey)
             if GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID) == gatewayKey {
                 self.invalidateChatSessionRoutingRestore()
             }
-            self.watchReplyCoordinator?.retire(gatewayStableID: gatewayID)
             await self.chatTranscriptCachesByGatewayID[gatewayKey]?.retire()
             return true
         } catch {
@@ -1182,6 +1182,7 @@ final class NodeAppModel {
         defer { self.activeChatOfflineRemovals.remove(gatewayKey) }
         do {
             try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID, replacingPairing: replacingPairing)
+            self.watchReplyCoordinator?.retire(gatewayStableID: gatewayID)
             self.quarantinedChatOfflineGatewayIDs.remove(gatewayKey)
             self.chatTranscriptCachesByGatewayID.removeValue(forKey: gatewayKey)
             self.chatTranscriptCacheGeneration &+= 1
@@ -1189,12 +1190,31 @@ final class NodeAppModel {
         } catch {
             clientDatabaseLogger.error(
                 "gateway removal commit failed: \(error.localizedDescription, privacy: .public)")
+            if replacingPairing, !clientDatabases.hasPendingGatewayRemoval(gatewayID: gatewayID) {
+                self.cancelChatOfflineDataRemoval(gatewayID: gatewayID)
+                return false
+            }
             // The removal may already be irreversible. Keep this gateway
             // quarantined until foreground recovery proves no marker remains.
             self.quarantinedChatOfflineGatewayIDs.insert(gatewayKey)
             self.chatTranscriptCachesByGatewayID.removeValue(forKey: gatewayKey)
             self.chatTranscriptCacheGeneration &+= 1
             return false
+        }
+    }
+
+    private func resolvePendingChatOfflineRemovals(
+        _ clientDatabases: OpenClawClientDatabases, registeredGatewayIDs: [String])
+    {
+        clientDatabases.resolvePendingGatewayRemovals(
+            registeredGatewayIDs: registeredGatewayIDs,
+            excludingActiveGatewayIDs: self.activeChatOfflineRemovals.map(\.rawValue))
+        let recoveredGatewayIDs = self.quarantinedChatOfflineGatewayIDs.filter {
+            !clientDatabases.hasPendingGatewayRemoval(gatewayID: $0.rawValue)
+        }
+        if !recoveredGatewayIDs.isEmpty {
+            self.quarantinedChatOfflineGatewayIDs.subtract(recoveredGatewayIDs)
+            self.chatTranscriptCacheGeneration &+= 1
         }
     }
 
@@ -1623,16 +1643,7 @@ final class NodeAppModel {
             self.refreshMediaAuthorizationSnapshot()
             if let clientDatabases, !self.isResettingClientDatabases {
                 let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
-                clientDatabases.resolvePendingGatewayRemovals(
-                    registeredGatewayIDs: registeredGatewayIDs,
-                    excludingActiveGatewayIDs: self.activeChatOfflineRemovals.map(\.rawValue))
-                let recoveredGatewayIDs = self.quarantinedChatOfflineGatewayIDs.filter {
-                    !clientDatabases.hasPendingGatewayRemoval(gatewayID: $0.rawValue)
-                }
-                if !recoveredGatewayIDs.isEmpty {
-                    self.quarantinedChatOfflineGatewayIDs.subtract(recoveredGatewayIDs)
-                    self.chatTranscriptCacheGeneration &+= 1
-                }
+                self.resolvePendingChatOfflineRemovals(clientDatabases, registeredGatewayIDs: registeredGatewayIDs)
                 clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
             } else {
                 Task { [weak self] in
@@ -6977,9 +6988,9 @@ extension NodeAppModel {
                 self.heldWatchMessages = retained
                 self.preparedWatchJournal = journal
                 if snapshot.queueData != nil {
-                    databases.resolvePendingGatewayRemovals(
-                        registeredGatewayIDs: GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID),
-                        excludingActiveGatewayIDs: self.activeChatOfflineRemovals.map(\.rawValue))
+                    self.resolvePendingChatOfflineRemovals(
+                        databases,
+                        registeredGatewayIDs: GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID))
                 }
                 self.clearWatchChatStorageWarning(for: journal)
             }

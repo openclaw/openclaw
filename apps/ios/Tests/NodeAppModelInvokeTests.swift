@@ -7457,18 +7457,21 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(defaults.object(forKey: queueKey) == nil)
     }
 
-    @Test @MainActor func `interrupted bootstrap preserves offline work for a registered gateway`() async throws {
+    @Test(arguments: [true, false])
+    @MainActor func `interrupted bootstrap preserves offline work`(registered: Bool) async throws {
         let registry = await GatewayRegistryTestIsolation()
         defer { registry.restore() }
         let gatewayID = "staged-bootstrap-\(UUID())"
-        try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(.init(
-            stableID: gatewayID,
-            kind: .manual,
-            name: "Bootstrap",
-            host: "localhost",
-            port: 443,
-            useTLS: true,
-            lastConnectedAtMs: nil)))
+        if registered {
+            try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(.init(
+                stableID: gatewayID,
+                kind: .manual,
+                name: "Bootstrap",
+                host: "localhost",
+                port: 443,
+                useTLS: true,
+                lastConnectedAtMs: nil)))
+        }
         let model = NodeAppModel()
         let databases = try #require(await model.prepareClientDatabases())
         defer {
@@ -7496,6 +7499,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let reopened = try #require(await relaunched.prepareClientDatabases())
         #expect(!reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
         #expect(await reopened.store(gatewayID: gatewayID).quickChatDraft(for: target) == "Offline draft")
+        #expect(try await reopened.watchMessages.entries()
+            .contains { $0.displayText == "Original" && $0.owner?.gatewayStableID == gatewayID })
         _ = try await journal.discard(id: held.commandId, exactOwner: held.owner)
     }
 
@@ -7633,8 +7638,11 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             let reopened = try #require(await relaunched.prepareClientDatabases())
             #expect(reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
             #expect(try await journal.entries().contains { $0.displayText == "Already imported" })
+            relaunched.connectedGatewayID = gatewayID
+            #expect(relaunched.makeChatOfflineStore() == nil)
             let restored = try await relaunched.watchMessageJournal()
             #expect(!reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
+            #expect(relaunched.makeChatOfflineStore() != nil)
             if !replay {
                 let held = try #require(relaunched.heldWatchMessages
                     .first { $0.needsRecovery(beforeForgetting: gatewayID) })

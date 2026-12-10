@@ -180,47 +180,55 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         }
         try self.rejectPreservedSharedLegacyDatabase()
         try self.stateQueue.write { db in
-            try db.execute(
-                sql: """
-                INSERT INTO forgotten_gateways(
-                    gateway_hash, gateway_id, forgotten_at, cleanup_phase, restore_finalized
-                ) VALUES (?, ?, ?, ?, 0)
-                ON CONFLICT(gateway_hash) DO UPDATE SET
-                    gateway_id = excluded.gateway_id,
-                    forgotten_at = CASE
-                        WHEN forgotten_gateways.cleanup_phase = 0
-                            THEN forgotten_gateways.forgotten_at
-                        ELSE excluded.forgotten_at
-                    END,
-                    cleanup_phase = excluded.cleanup_phase,
-                    restore_finalized = CASE
-                        WHEN forgotten_gateways.cleanup_phase = 0 THEN 1
-                        ELSE forgotten_gateways.restore_finalized
-                    END
-                WHERE forgotten_gateways.cleanup_phase NOT IN (2, 3)
-                """,
-                arguments: [
-                    gatewayHash,
-                    gatewayID,
-                    Date().timeIntervalSince1970,
-                    GatewayRemovalPhase.staged.rawValue,
-                ])
+            try Self.stageGatewayRemoval(db, gatewayID: gatewayID, gatewayHash: gatewayHash)
         }
+    }
+
+    private static func stageGatewayRemoval(_ db: Database, gatewayID: String, gatewayHash: String) throws {
+        try db.execute(
+            sql: """
+            INSERT INTO forgotten_gateways(
+                gateway_hash, gateway_id, forgotten_at, cleanup_phase, restore_finalized
+            ) VALUES (?, ?, ?, ?, 0)
+            ON CONFLICT(gateway_hash) DO UPDATE SET
+                gateway_id = excluded.gateway_id,
+                forgotten_at = CASE
+                    WHEN forgotten_gateways.cleanup_phase = 0
+                        THEN forgotten_gateways.forgotten_at
+                    ELSE excluded.forgotten_at
+                END,
+                cleanup_phase = excluded.cleanup_phase,
+                restore_finalized = CASE
+                    WHEN forgotten_gateways.cleanup_phase = 0 THEN 1
+                    ELSE forgotten_gateways.restore_finalized
+                END
+            WHERE forgotten_gateways.cleanup_phase NOT IN (2, 3)
+            """,
+            arguments: [
+                gatewayHash,
+                gatewayID,
+                Date().timeIntervalSince1970,
+                GatewayRemovalPhase.staged.rawValue,
+            ])
     }
 
     /// Commits a staged forget after the registry owner has removed pairing
     /// metadata. A failed commit remains staged for startup reconciliation.
     public func commitGatewayRemoval(gatewayID: String, replacingPairing: Bool = false) throws {
         let gatewayHash = Self.gatewayIdentityHash(gatewayID)
+        if replacingPairing { try self.rejectPreservedSharedLegacyDatabase() }
         let existingPhase = try self.gatewayRemovalPhase(gatewayHash: gatewayHash)
         if existingPhase == GatewayRemovalPhase.scrubbing.rawValue {
             try self.finishGatewayRemovalScrub(gatewayHash: gatewayHash)
-            return
+            if !replacingPairing { return }
         }
         // Mark the irreversible phase in the same transaction that deletes
         // client state. Recovery must finish this phase even if pairing was
         // preserved (for example, a cache-only purge).
         try self.stateQueue.write { db in
+            if replacingPairing {
+                try Self.stageGatewayRemoval(db, gatewayID: gatewayID, gatewayHash: gatewayHash)
+            }
             guard let phase = try Int.fetchOne(
                 db,
                 sql: """
