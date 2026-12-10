@@ -115,7 +115,21 @@ function readPlanErrorCode(
   | "google_plan_not_on_plan"
   | "google_plan_region_unsupported"
   | "google_plan_allowance_exhausted"
+  | "google_plan_unavailable"
+  | "google_plan_permission_propagating"
   | undefined {
+  if (status === 503 || status === 504) {
+    return "google_plan_unavailable";
+  }
+  if (
+    status === 403 &&
+    /\bpropagation of the new permission may take a few minutes\b/i.test(errorText) &&
+    !/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes|SERVICE_DISABLED|OAuth client is not authorized/i.test(
+      errorText,
+    )
+  ) {
+    return "google_plan_permission_propagating";
+  }
   if (status !== 400 && status !== 429) {
     return undefined;
   }
