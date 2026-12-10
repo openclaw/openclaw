@@ -281,6 +281,25 @@ Required sandboxes, required workspace boundaries, and incompatible remote
 execution placement cannot be waived by this confirmation. A restricted user
 must ask an administrator or choose a compatible runtime.
 
+## OpenClaw tools in native chat
+
+When a native agent advertises HTTP MCP servers in its ACP `initialize`
+response (`agentCapabilities.mcpCapabilities.http`), each chat turn also gives it
+that turn's OpenClaw tools, such as `message`, `sessions_spawn` and `cron`, as an
+MCP server named `openclaw`. OpenClaw serves the tools from the Gateway's local
+tool server with a fresh credential for each turn. Before each prompt, OpenClaw
+restarts the agent process and reattaches the conversation (`session/resume`, or
+`session/load`), so the agent never keeps an earlier turn's credential.
+
+OpenClaw's own tool policy and approvals apply inside these tools. When the agent
+asks for permission to call an `openclaw` tool, OpenClaw allows it without a
+prompt. `sessions_yield` is not offered. A message sent to the current
+conversation with `message` counts as the turn's reply.
+
+Agents that do not advertise HTTP MCP servers get no `openclaw` server. Your
+configured `plugins.entries.acpx.config.mcpServers` stay available next to it;
+a configured server named `openclaw` makes the turn fail until you rename it.
+
 ## Required config
 
 Core ACP baseline:

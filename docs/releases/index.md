@@ -14,6 +14,9 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.8" href="/releases/2026.12.8">
+    Reliability and security fixes across native apps, updates, models, the Web UI, messaging, plugins, and automations.
+  </Card>
   <Card title="v2026.12.7" href="/releases/2026.12.7">
     Reliability and security fixes across updates, messaging, models, automations, plugins, and the Web UI, plus Google AI Ultra and Gemini subscription improvements.
   </Card>

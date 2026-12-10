@@ -1,3 +1,4 @@
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   GATEWAY_CLIENT_CAPS,
@@ -25,6 +26,7 @@ import {
   buildSummedUsageOverview,
   buildUsageOverview,
   selectUsageOverviewPage,
+  usageOverviewRowKey,
 } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import type {
@@ -67,14 +69,9 @@ import { formatDateLabel, resolveDayBucket } from "./usage-date-range.js";
 import {
   createUsageOverviewReporter,
   prepareUsageOverviewUsage,
-  usageOverviewRowKey,
   withVisibleUsageOverviewRows,
 } from "./usage-overview-report.js";
-import {
-  loadUsageOverviewSqlAgents,
-  summarizeUsageOverviewSql,
-  usageOverviewSqlCreatorGroups,
-} from "./usage-overview-sql.js";
+import { loadUsageOverviewSqlAgents, summarizeUsageOverviewSql } from "./usage-overview-sql.js";
 import {
   resolveSessionUsageFileOrRespond,
   resolveUsageDateRangeOrRespond,
@@ -234,11 +231,9 @@ export const usageHandlers: GatewayRequestHandlers = {
       p.groupBy === "family" || p.includeHistorical === true ? "family" : "instance";
     // The overview of everything the operator may see sums its population in SQL and reads
     // rows only for the table page, the selected sessions, and the sessions a date selection
-    // matches; filters, hours, and the whole history (with its untimestamped usage) keep
-    // per-session rows.
+    // matches; filters and hours keep per-session rows.
     const sqlOverview: UsageOverviewSqlPageOrder | undefined =
       p.projection === "overview" &&
-      !includeUntimestamped &&
       !specificKey &&
       !p.query?.trim() &&
       !p.selectedHours?.length &&
@@ -274,61 +269,64 @@ export const usageHandlers: GatewayRequestHandlers = {
           const loadedAccessRevision = readGatewayAccessRevision();
           const loadedSessionRevision = readSessionRowChangeRevision();
           // An unfiltered overview sums its population in SQL and reads only the page's rows.
-          const loadSummed = (creators?: ReadonlyMap<string, string[]>) =>
-            budget.read(
-              async () =>
-                loadUsageOverviewSqlAgents({
-                  config,
-                  agentId: effectiveAgentId,
-                  startMs,
-                  endMs,
-                  dayBucket,
-                  grouping: groupingMode,
-                  page: sqlOverview!,
-                  ...(sqlViewer
-                    ? {
-                        viewer: {
-                          creatorIds: sqlViewer.profileId
-                            ? [
-                                sqlViewer.profileId,
-                                ...readResidentUserProfileAliases(sqlViewer.profileId),
-                              ]
-                            : [],
-                          sessionCap: sqlViewer.sessionCap,
-                        },
-                      }
-                    : {}),
-                  ...(creators ? { creators } : {}),
-                }),
-              () => undefined,
-            );
-          const summedPage = { ...sqlOverview!, offset: Math.max(0, p.offset ?? 0), limit };
-          // A creator selection sums the stored creator groups that project to its key; the
-          // creator options still come from every creator.
-          const everyCreator = sqlOverview ? await loadSummed() : undefined;
-          const summedAgents =
-            everyCreator && creatorKey
-              ? await loadSummed(usageOverviewSqlCreatorGroups(everyCreator, creatorKey, config))
-              : everyCreator;
-          const summed = summedAgents && {
-            ...summarizeUsageOverviewSql({ agents: summedAgents, config, page: summedPage }),
-            ...(creatorKey && everyCreator
-              ? {
-                  creatorOptions: summarizeUsageOverviewSql({
-                    agents: everyCreator,
+          // A profile key also names the profile's aliases, which stored sessions may carry.
+          const pickedCreator = creatorKey === undefined ? undefined : safeParseJson(creatorKey);
+          const creatorKeys =
+            Array.isArray(pickedCreator) &&
+            pickedCreator[0] === "profile" &&
+            typeof pickedCreator[1] === "string"
+              ? [...readResidentUserProfileAliases(pickedCreator[1])].map((id) =>
+                  JSON.stringify(["profile", id]),
+                )
+              : creatorKey && [creatorKey];
+          const summedAgents = sqlOverview
+            ? await budget.read(
+                async () =>
+                  loadUsageOverviewSqlAgents({
                     config,
-                    page: summedPage,
-                  }).creatorOptions,
-                }
-              : {}),
-          };
+                    agentId: effectiveAgentId,
+                    startMs,
+                    endMs,
+                    dayBucket,
+                    grouping: groupingMode,
+                    page: sqlOverview,
+                    ...(includeUntimestamped ? { includeUntimestamped } : {}),
+                    ...(sqlViewer
+                      ? {
+                          viewer: {
+                            creatorIds: sqlViewer.profileId
+                              ? [
+                                  sqlViewer.profileId,
+                                  ...readResidentUserProfileAliases(sqlViewer.profileId),
+                                ]
+                              : [],
+                            sessionCap: sqlViewer.sessionCap,
+                          },
+                        }
+                      : {}),
+                    ...(creatorKeys ? { creatorKeys } : {}),
+                  }),
+                () => undefined,
+              )
+            : undefined;
+          const summed =
+            summedAgents &&
+            summarizeUsageOverviewSql({
+              agents: summedAgents,
+              config,
+              page: { ...sqlOverview!, offset: Math.max(0, p.offset ?? 0), limit },
+            });
           // Rows load for the table page and the selected sessions only.
-          const rowKeys = new Set([...(summed?.pageKeys ?? []), ...(p.selectedSessions ?? [])]);
+          const pageRows = new Set(summed?.pageKeys);
+          const selectedKeys = new Set(p.selectedSessions);
+          const loadsRow = (agentId: string, row: { sessionKey: string }) =>
+            selectedKeys.has(row.sessionKey) ||
+            pageRows.has(usageOverviewRowKey({ agentId, key: row.sessionKey }));
           const pageAgents = summedAgents?.map((agent) => ({
             agentId: agent.agentId,
-            page: agent.report.page.filter((row) => rowKeys.has(row.sessionKey)),
+            page: agent.report.page.filter((row) => loadsRow(agent.agentId, row)),
             historyElsewhere: agent.report.pageHistoryElsewhere.filter((row) =>
-              rowKeys.has(row.sessionKey),
+              loadsRow(agent.agentId, row),
             ),
           }));
           const visibleEntries = await budget.read(
