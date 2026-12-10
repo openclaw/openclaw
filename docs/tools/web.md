@@ -373,6 +373,7 @@ Run `openclaw configure --section web`, or set the key directly:
 | Parameter             | Description                                                        |
 | --------------------- | ------------------------------------------------------------------ |
 | `query`               | Search query (required)                                            |
+| `objective`           | Search goal, preferred sources, and facts to find                  |
 | `count`               | Results to return (1-10, default: 5)                               |
 | `country`             | 2-letter ISO country code (e.g. "US", "DE")                        |
 | `language`            | ISO 639-1 language code (e.g. "en", "de")                          |

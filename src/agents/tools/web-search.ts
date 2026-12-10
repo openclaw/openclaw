@@ -26,6 +26,10 @@ const WebSearchSchema = {
   required: ["query"],
   properties: {
     query: { type: "string", description: "Search query." },
+    objective: {
+      type: "string",
+      description: "Search goal, preferred sources, and facts to find.",
+    },
     count: {
       type: "number",
       description: "Result count.",
@@ -121,7 +125,11 @@ export function createWebSearchTool(options?: {
       }
       const toolArgs = asToolParamsRecord(args);
       if (options?.nativeWebSearch && !config?.tools?.web?.search?.provider?.trim()) {
-        if (Object.keys(toolArgs).some((key) => key !== "query" && key !== "count")) {
+        if (
+          Object.keys(toolArgs).some(
+            (key) => key !== "query" && key !== "count" && key !== "objective",
+          )
+        ) {
           throw new ToolInputError("Claude search supports only a query and result count.");
         }
         const search = config?.tools?.web?.search;
