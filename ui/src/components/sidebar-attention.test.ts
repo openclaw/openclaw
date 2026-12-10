@@ -105,6 +105,7 @@ describe("model auth attention", () => {
   it.each([
     [undefined, undefined, true],
     ["expired", undefined, false],
+    ["expired", Date.now() + 3_600_000, false],
     ["expired", 1, true],
   ] as const)(
     "requires sign-in for nonrenewable OAuth expiry but not a pending refresh (%s)",

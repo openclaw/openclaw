@@ -14,7 +14,7 @@ export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean 
   return (
     profile.type === "oauth" &&
     profile.reasonCode === "expired" &&
-    profile.refreshExpiresAt === undefined
+    (profile.refreshExpiresAt === undefined || profile.refreshExpiresAt > Date.now())
   );
 }
 
