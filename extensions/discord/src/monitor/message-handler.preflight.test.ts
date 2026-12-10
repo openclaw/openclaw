@@ -1275,6 +1275,31 @@ describe("preflightDiscordMessage", () => {
     expect(transcribeFirstAudioMock).not.toHaveBeenCalled();
     expect(result).toBeNull();
   });
+
+  it.each([
+    ["hey openclaw", true],
+    ["hello everyone", false],
+  ] as const)(
+    "defers guild audio echo during mention preflight (%s)",
+    async (transcript, admitted) => {
+      transcribeFirstAudioMock.mockResolvedValue(transcript);
+      const echoCfg = { ...MENTION_CFG, tools: { media: { audio: { echoTranscript: true } } } };
+      const result = await runGuildPreflight({
+        cfg: echoCfg,
+        channelId: "channel-guild-audio-echo",
+        guildId: "guild-audio-echo",
+        message: makeMessage("m-guild-audio-echo", "channel-guild-audio-echo", "", {
+          attachments: [VOICE_ATTACHMENT],
+        }),
+        guildEntries: allowedChannel("guild-audio-echo", "channel-guild-audio-echo", true),
+      });
+      expect(
+        transcribeFirstAudioMock.mock.calls[0]?.[0]?.cfg?.tools?.media?.audio?.echoTranscript,
+      ).toBe(false);
+      expect(echoCfg.tools.media.audio.echoTranscript).toBe(true);
+      expect(result?.preflightAudioTranscript ?? null).toBe(admitted ? transcript : null);
+    },
+  );
 });
 
 describe("shouldIgnoreBoundThreadWebhookMessage", () => {

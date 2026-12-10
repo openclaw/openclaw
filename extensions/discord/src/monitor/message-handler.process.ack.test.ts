@@ -3,10 +3,16 @@ import { DEFAULT_EMOJIS } from "openclaw/plugin-sdk/channel-feedback";
 import { resolveGroupThreadMentionFacts } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  createOutboundTestPlugin,
+  createTestRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as replyTesting from "openclaw/plugin-sdk/reply-payload-testing";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { expect, it, vi, afterEach } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import * as h from "./message-handler.process.test-harness.js";
 import {
   expectReactAckCallAt,
@@ -367,6 +373,75 @@ it.each([true, false])("keeps command provenance (audio=%s)", async (audio) => {
     });
   }
 });
+
+it.each([
+  ["DM", "dm-1", "hello dm", true, undefined],
+  ["guild", "c1", "hey openclaw", true, undefined],
+  ["thread", "t-1", "hey openclaw", true, "t-1"],
+  ["disabled", "c1", "hello dm", false, undefined],
+] as const)(
+  "sends deferred preflight audio echo once before dispatch (%s)",
+  async (kind, channelId, transcript, echoTranscript, threadId) => {
+    const events: string[] = [];
+    const sendText = vi.fn(
+      async (_ctx: {
+        to: string;
+        text: string;
+        accountId?: string | null;
+        threadId?: string | number | null;
+      }) => {
+        events.push("echo");
+        return { channel: "discord" as const, messageId: "echo-1" };
+      },
+    );
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "discord",
+          source: "test",
+          plugin: createOutboundTestPlugin({
+            id: "discord",
+            outbound: { deliveryMode: "direct", sendText },
+          }),
+        },
+      ]),
+    );
+    onTestFinished(() => resetPluginRuntimeStateForTest());
+    dispatch.mockImplementationOnce(async () => {
+      events.push("dispatch");
+      return h.createNoQueuedDispatchResult();
+    });
+    const media = { path: "/tmp/openclaw-discord-test/voice.ogg", contentType: "audio/ogg" };
+    await runBase({
+      ...(kind === "DM" ? h.createDirectMessageContextOverrides() : {}),
+      ...(threadId ? { threadChannel: { id: threadId, name: "voice" } } : {}),
+      messageChannelId: channelId,
+      route: { ...route, accountId: "ops" },
+      baseText: "",
+      messageText: "",
+      preflightAudioTranscript: transcript,
+      preparedMedia: [media],
+      message: {
+        ...message("m-voice-echo", "", channelId),
+        attachments: [attachment("voice.ogg", "audio/ogg", "audio")],
+      },
+      cfg: { session, tools: { media: { audio: { echoTranscript } } } },
+    });
+    if (!echoTranscript) {
+      expect(sendText).not.toHaveBeenCalled();
+      return;
+    }
+    expect(events).toEqual(["echo", "dispatch"]);
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(sendText.mock.calls[0]?.[0]).toMatchObject({
+      to: `channel:${channelId}`,
+      text: `📝 "${transcript}"`,
+      accountId: "ops",
+    });
+    expect(sendText.mock.calls[0]?.[0]?.threadId).toBe(threadId);
+    expectCtx({ media: [expect.objectContaining({ ...media, transcribed: true })] });
+  },
+);
 
 it.each(["hidden", "attachment-only", "bot-previous"] as const)(
   "preserves permitted reply context and media for %s",

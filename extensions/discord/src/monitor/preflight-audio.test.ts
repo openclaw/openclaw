@@ -100,4 +100,21 @@ describe("resolveDiscordPreflightAudioMentionContext", () => {
       agentDir: undefined,
     });
   });
+
+  it("defers transcript echo during preflight without mutating config", async () => {
+    const url = "https://cdn.discordapp.com/attachments/voice.ogg";
+    const echoCfg = { tools: { media: { audio: { echoTranscript: true } } } };
+    transcribeFirstAudioMock.mockResolvedValue("hello from dm");
+    await resolveDiscordPreflightAudioMentionContext({
+      message: { attachments: [{ url, content_type: "audio/ogg", filename: "voice.ogg" }] },
+      isDirectMessage: true,
+      shouldRequireMention: false,
+      mentionRegexes: [],
+      cfg: echoCfg,
+    });
+    expect(
+      transcribeFirstAudioMock.mock.calls[0]?.[0]?.cfg?.tools?.media?.audio?.echoTranscript,
+    ).toBe(false);
+    expect(echoCfg.tools.media.audio.echoTranscript).toBe(true);
+  });
 });
