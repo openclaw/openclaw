@@ -272,6 +272,14 @@ export async function maybeRepairGatewayServiceConfig(
     platform === "win32"
       ? await service.readCommand(process.env).catch(inspectionFailed)
       : ownershipCommand;
+  if (command) {
+    note(
+      formatGatewayHeapLimitReport(
+        inspectGatewayHeapLimit(command.environment?.NODE_OPTIONS, command.programArguments),
+      ),
+      "Gateway heap",
+    );
+  }
   if (!command || !ownershipCommand) {
     const audit = await auditGatewayServiceConfig({
       env: process.env,
@@ -285,12 +293,6 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
   const managedDefinition = resolveManagedGatewayServiceCommand(command) ?? command;
-  note(
-    formatGatewayHeapLimitReport(
-      inspectGatewayHeapLimit(command.environment?.NODE_OPTIONS, command.programArguments),
-    ),
-    "Gateway heap",
-  );
   const managedWrapperPath = managedDefinition.environment?.[OPENCLAW_WRAPPER_ENV_KEY]?.trim();
   const pinSnapshot = await withDaemonRuntimePinMigration(process.env, () =>
     readDaemonRuntimePin({ kind: "gateway", env: process.env }, command),

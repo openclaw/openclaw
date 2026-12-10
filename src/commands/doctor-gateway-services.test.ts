@@ -189,7 +189,10 @@ describe("maybeRepairGatewayServiceConfig", () => {
 
   it("reports Windows task diagnostics without authorizing repair after failed loaded inspection", async () => {
     mockProcessPlatform("win32");
-    const command = createGatewayCommand();
+    const command = {
+      ...createGatewayCommand(),
+      environment: { NODE_OPTIONS: "--max-old-space-size=4096" },
+    };
     mocks.readCommand.mockImplementation(async (_env, options) => {
       if (options?.requireLoaded) {
         throw new Error("private-native-inspection-detail");
@@ -223,6 +226,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
     );
     expect(mocks.buildGatewayInstallPlan).not.toHaveBeenCalled();
     expectNoServiceWrite("writeConfig", "stage", "install");
+    expectNoteContaining("service NODE_OPTIONS: --max-old-space-size=4096", "Gateway heap");
   });
 
   it("reports a host-only timeout without offering service repair", async () => {
