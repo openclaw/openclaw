@@ -69,7 +69,7 @@ function sourceFactColumns(rollupKey: string, facts: string | null, updatedAt: n
  * (`bindSessionUsageSourceFacts`), a page of sources at a time. Sources whose session or entry
  * is gone keep none; the entry writer keeps the facts current after this.
  */
-export function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly number[]) {
+function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly number[]) {
   const kysely = getNodeSqliteKysely<
     UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">
   >(db);
