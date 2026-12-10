@@ -207,6 +207,7 @@ export function withInProcessGatewayRead<T>(
     scope: PluginRuntimeGatewayRequestScope | undefined;
     resolveGatewayContext?: DispatchGatewayMethodInProcessOptions["resolveGatewayContext"];
     callerAuthorityError: string;
+    onMissingSession?: () => T;
   },
   run: (resolved: ResolvedInProcessGatewayDispatch, assertCurrent: () => void) => Promise<T>,
 ): Promise<T> {
@@ -262,6 +263,13 @@ export function withInProcessGatewayRead<T>(
                 await import("./server-plugin-in-process-session-read.js")
               ).prepareInProcessSessionRead(resolved, params.requestParams.key, assertCurrent)
             : assertCurrent;
+        if (!assertReadCurrent) {
+          assertCurrent();
+          if (params.onMissingSession) {
+            return params.onMissingSession();
+          }
+          throw new Error(`Session "${params.requestParams?.key}" was not found.`);
+        }
         assertReadCurrent();
         return await run(resolved, assertReadCurrent);
       } finally {
