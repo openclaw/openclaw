@@ -5,7 +5,9 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import "../test-support/browser-security.mock.js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { deriveDefaultBrowserCdpPortRange } from "../config/port-defaults.js";
 import { getBrowserExecutableError } from "./chrome.executable-probe.js";
+import { extensionDeclarations, type ExtensionDeclaration } from "./extension-launch-state.js";
 import { DEFAULT_DOWNLOAD_DIR, DEFAULT_TRACE_DIR, DEFAULT_UPLOAD_DIR } from "./paths.js";
 import {
   installAgentContractHooks,
@@ -262,6 +264,68 @@ describe("browser control server", () => {
       url: TAB_URL,
       downloads,
     });
+  });
+
+  it("blocks page scripts on a profile that hosts a managed extension", async () => {
+    const declaration: ExtensionDeclaration = {
+      profile: "openclaw",
+      principal: "test-owner",
+      extension: { id: "a".repeat(32), unpackedPath: "/fake/extension" },
+      version: "1.0.0",
+      workerPath: `chrome-extension://${"a".repeat(32)}/worker.js`,
+      ownerState: {},
+    };
+    extensionDeclarations.set("openclaw", declaration);
+    onTestFinished(() => {
+      extensionDeclarations.delete("openclaw");
+    });
+    const base = await startServerAndBase();
+
+    for (const [body, subject] of [
+      [{ kind: "evaluate", fn: "() => 1" }, "act:evaluate"],
+      [{ kind: "wait", fn: "() => true" }, "wait --fn"],
+    ] as const) {
+      const response = await postActAndReadError(base, body);
+      expect(response.status).toBe(403);
+      expect(response.body.code).toBe("ACT_EVALUATE_DISABLED");
+      expect(response.body.error).toContain(`${subject} is disabled on this profile`);
+    }
+    expect(pw("evaluateViaPlaywright")).not.toHaveBeenCalled();
+
+    const batchRes = await post<{ ok: boolean }>("/act", {
+      kind: "batch",
+      actions: [{ kind: "wait", fn: "() => true" }],
+    });
+    expect(batchRes.ok).toBe(true);
+    expectBrowserCallFields(pw("batchViaPlaywright"), { evaluateEnabled: false });
+  });
+
+  it("blocks page scripts on a profile that aliases a managed extension endpoint", async () => {
+    const port = deriveDefaultBrowserCdpPortRange(state.testPort).start;
+    setBrowserControlServerProfiles(
+      {
+        openclaw: { color: "#FF4500", cdpUrl: `http://localhost:${port}` },
+        managed: { color: "#00AA00", cdpPort: port },
+      },
+      "openclaw",
+    );
+    extensionDeclarations.set("managed", {
+      profile: "managed",
+      principal: "test-owner",
+      extension: { id: "a".repeat(32), unpackedPath: "/fake/extension" },
+      version: "1.0.0",
+      workerPath: `chrome-extension://${"a".repeat(32)}/worker.js`,
+      ownerState: {},
+    });
+    onTestFinished(() => {
+      extensionDeclarations.delete("managed");
+    });
+    const base = await startServerAndBase();
+
+    const response = await postActAndReadError(base, { kind: "evaluate", fn: "() => 1" });
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe("ACT_EVALUATE_DISABLED");
+    expect(pw("evaluateViaPlaywright")).not.toHaveBeenCalled();
   });
 
   it("blocks evaluation while preserving cookie and storage reads", async () => {

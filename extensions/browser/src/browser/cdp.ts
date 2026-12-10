@@ -74,7 +74,7 @@ export async function readCdpTargetCrashState(opts: {
       handshakeRetries: 0,
       handshakeTimeoutMs: PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS,
       commandTimeoutMs: PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS,
-      onEvent(method) {
+      onEvent({ method }) {
         if (method === "Inspector.targetCrashed") {
           crashed = true;
         }
