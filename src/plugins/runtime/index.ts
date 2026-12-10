@@ -326,8 +326,7 @@ export const createPluginRuntime: PluginRuntimeFactory = (
     },
     gateway: _options.gateway ?? createRuntimeGateway(),
     plugins: {
-      listRecipes: (kind, params) =>
-        listPluginRecipes({ config: params?.config ?? readRuntimeConfig(), kind }),
+      listRecipes: (kind) => listPluginRecipes({ config: readRuntimeConfig(), kind }),
     },
     config: base.config,
     agent,

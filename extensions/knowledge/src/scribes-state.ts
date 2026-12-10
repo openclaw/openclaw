@@ -522,7 +522,16 @@ export async function loadScribes(
         );
       }
       if (job?.payload?.message !== undefined && !scribe.unavailable) {
-        snapshot.runMessage = checkRunMessage(scribe, job.payload.message, job.schedule);
+        const check = checkRunMessage(scribe, job.payload.message, job.schedule);
+        const tools = scribe.supplied?.tools;
+        snapshot.runMessage =
+          tools && String(job.payload.toolsAllow) !== String(tools)
+            ? {
+                state: "differs",
+                current: check.state === "differs" ? check.current : job.payload.message,
+                toolsAllow: tools,
+              }
+            : check;
       }
       return snapshot;
     }),

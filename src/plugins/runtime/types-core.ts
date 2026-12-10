@@ -92,10 +92,7 @@ export type PluginRuntimeCore = {
   readonly capabilities?: readonly string[];
   decisions: import("../../decisions/runtime-types.js").DecisionRuntimeV2;
   plugins: {
-    listRecipes: (
-      kind: string,
-      params?: RuntimeProviderListParams,
-    ) => readonly import("../plugin-recipes.js").PluginRecipe[];
+    listRecipes: (kind: string) => readonly import("../plugin-recipes.js").PluginRecipe[];
   };
   config: {
     /** Current process runtime config snapshot. Prefer config passed into the active call path. */

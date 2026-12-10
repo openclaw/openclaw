@@ -587,25 +587,28 @@ code doesn't run for this, and the plugin name shown is the manifest `name`.
 - `settings` is optional. A scribe has at most 4 settings with 2 to 6 choices
   each, and at most 64 combinations. Choices in a setting need their own
   `value` and their own `words`.
-- `tools` is optional: up to 16 tool names, tool groups or plugin ids the
-  skill needs beyond Knowledge, the offering plugin and `skills_read`, such as
-  `exec`. `*` is not allowed.
+- `tools` is optional: up to 16 exact tool names the skill needs beyond
+  `knowledge` and `skills_read`, such as `exec`. Tool groups, plugin ids and
+  `*` are not allowed.
 - A scribe with a field Knowledge can't read, `null` included, is left out
   whole, and a recipe that is not version 1 is ignored.
-- Discovering a scribe grants nothing. **Set up** shows the plugin, the tools
-  the scribe can use and the full run instructions before **Start**. A supplied
-  scribe's automation is limited to Knowledge's tools, the offering plugin's
-  own tools, `skills_read` (so the run can load its skill) and the recipe's
-  `tools` list, and the agent's own tool policy still applies. A built-in scribe's automation records the all-tools cap.
+- Discovering a scribe grants nothing. **Set up** shows the plugin, the exact
+  tools the scribe can use (**Can use**) and the full run instructions before
+  **Start**. A supplied scribe's automation is limited to `knowledge`,
+  `skills_read` (so the run can load its skill) and the recipe's `tools`, and
+  the agent's own tool policy still applies. A built-in scribe's automation
+  records the all-tools cap.
 
-The run message an automation saves is what later runs follow, so the
-automation is kept when the plugin changes or goes away, though its runs still
-need the plugin:
+The run message and tool list an automation saves are what later runs follow,
+so the automation is kept when the plugin changes or goes away, though its runs
+still need the plugin:
 
-- When the saved run message differs from what the plugin's current text
-  generates, for any reason, Knowledge keeps it. The scribe's detail shows
-  **New run instructions available** with **Replace with new…**, and the run
-  message changes only when an administrator chooses it.
+- When the saved run message or tool list differs from what the plugin's
+  current recipe generates, for any reason, Knowledge keeps them. The scribe's
+  detail shows its saved tools under **Can use**, and **New run instructions
+  available** with **Replace with new…**, whose confirmation lists the new
+  tools. The run message and tools change only when an administrator chooses
+  it; changing the schedule or settings keeps the saved tools.
 - When the plugin is turned off or removed, its scribe's
   automation stays and keeps its schedule and run message. The scribe is listed
   as unavailable, its detail still names its skill and plugin from the

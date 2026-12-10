@@ -81,6 +81,8 @@ type Declaration = {
   saved?: ReturnType<typeof savedOptions>;
   /** Set it on or off; left out, an automation kept stays as it is and a replaced pause carries over. */
   enabled?: boolean;
+  /** A new tool cap the administrator approved; left out, the saved one is kept. */
+  toolsAllow?: readonly string[];
 };
 
 /**
@@ -123,7 +125,14 @@ async function declareScribe(
   const result = keep
     ? await host.request("cron.update", {
         id: keep.id,
-        patch: { ...definition, payload: { kind: "agentTurn", message: declaration.runMessage } },
+        patch: {
+          ...definition,
+          payload: {
+            kind: "agentTurn",
+            message: declaration.runMessage,
+            ...(declaration.toolsAllow && { toolsAllow: declaration.toolsAllow }),
+          },
+        },
         ...(keep.configRevision ? { expectedConfigRevision: keep.configRevision } : {}),
       })
     : await host.request("cron.add", {
@@ -134,11 +143,12 @@ async function declareScribe(
         agentId,
         declarationKey: scribeDeclarationKey(scribe.id),
         // An explicit cap records the administrator's authority for a built-in scribe's tools,
-        // channel reads included; a supplied scribe is held to Knowledge, its plugin, skill reading
-        // and the tools its recipe lists, and a saved cap replaces either.
+        // channel reads included; a supplied scribe is held to Knowledge, skill reading and the
+        // exact tools its recipe lists, and a saved or newly approved cap replaces either.
         payload: {
           toolsAllow: scribe.supplied ? [...scribe.supplied.tools] : ["*"],
           ...declaration.saved?.payload,
+          ...(declaration.toolsAllow && { toolsAllow: declaration.toolsAllow }),
           kind: "agentTurn",
           message: declaration.runMessage,
         },
@@ -339,16 +349,21 @@ export function needsUpdate(snapshot: ScribeSnapshot) {
  * Bring the scribe's automation up to date: an administrator's automation in its conversation,
  * each run in a fresh session, with `runMessage` (the job's own message by default, an unedited
  * earlier one becoming the current one), or moved to `schedule` with the run message that
- * schedule takes. A disabled automation stays disabled.
+ * schedule takes. A disabled automation stays disabled, and its saved tool cap stays unless
+ * `toolsAllow` replaces it.
  */
 export async function updateScribe(
   host: ScribeHost,
   snapshot: ScribeSnapshot,
   job: ScribeJob,
   agentId: string,
-  change: { runMessage?: string; schedule?: ScribeJob["schedule"] } = {},
+  change: {
+    runMessage?: string;
+    schedule?: ScribeJob["schedule"];
+    toolsAllow?: readonly string[];
+  } = {},
 ) {
-  const { schedule } = change;
+  const { schedule, toolsAllow } = change;
   const saved = job.payload?.message;
   const runMessage =
     change.runMessage ??
@@ -359,6 +374,7 @@ export async function updateScribe(
     schedule: schedule ?? job.schedule,
     runMessage,
     saved: savedOptions(job),
+    toolsAllow,
   });
 }
 

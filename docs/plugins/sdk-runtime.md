@@ -388,9 +388,11 @@ const deploy = usage.get("/home/me/.openclaw/workspace/skills/deploy/SKILL.md");
 
 ## Plugin recipes
 
-`api.runtime.plugins.listRecipes(kind, { config }?)` returns the
+`api.runtime.plugins.listRecipes(kind)` returns the
 [recipes](/plugins/manifest#recipes) other plugins declare for one `kind`, as a
-frozen list of `{ pluginId, pluginName, kind, version, id, spec }`.
+frozen list of `{ pluginId, pluginName, kind, version, id, spec }`. It reads the
+host's published plugin inventory and effective config, and returns an empty
+list before the host has published one.
 
 ```ts
 for (const recipe of api.runtime.plugins.listRecipes("knowledge.scribe")) {

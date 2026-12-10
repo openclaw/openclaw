@@ -2,34 +2,32 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { setGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
+import { clearCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import {
   cleanupPluginLoaderFixturesForTest,
-  loadOpenClawPlugins,
   makePluginLoaderTempDir,
   resetPluginLoaderTestStateForTest,
   useNoBundledPlugins,
   writePlugin,
 } from "./loader.test-fixtures.js";
-import type { PluginRuntime } from "./runtime/types.js";
+import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
+import { listPluginRecipes } from "./plugin-recipes.js";
 
-afterEach(resetPluginLoaderTestStateForTest);
+afterEach(() => {
+  resetPluginLoaderTestStateForTest();
+  clearCurrentPluginMetadataSnapshot();
+});
 afterAll(cleanupPluginLoaderFixturesForTest);
 
-type Fixture = { ran: string[]; runtime?: PluginRuntime };
-
-it("lists active plugins' recipes to another plugin without running them", () => {
+it("lists active plugins' recipes from the host's published inventory only", () => {
   useNoBundledPlugins();
   const root = makePluginLoaderTempDir();
-  const seen: Fixture = { ran: [] };
-  (globalThis as typeof globalThis & { recipeFixture?: Fixture }).recipeFixture = seen;
-  const plugin = (id: string, manifest: Record<string, unknown>, register = "") => {
+  const plugin = (id: string, manifest: Record<string, unknown>) => {
     const written = writePlugin({
       id,
       dir: path.join(root, id),
-      body: `module.exports = { id: ${JSON.stringify(id)}, register(api) {
-        globalThis.recipeFixture.ran.push(${JSON.stringify(id)});
-        ${register}
-      } };`,
+      body: `throw new Error("listing recipes must not run ${id}");`,
     });
     const file = path.join(written.dir, "openclaw.plugin.json");
     const current = JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, unknown>;
@@ -48,7 +46,6 @@ it("lists active plugins' recipes to another plugin without running them", () =>
     plugin("notes-off", { recipes: [recipe("off")] }),
     plugin("notes-memory", { kind: "memory", recipes: [recipe("memory")] }),
     plugin("notes-bad", { recipes: [{ kind: "Bad kind", version: 1, id: "bad", spec: {} }] }),
-    plugin("reader", {}, "globalThis.recipeFixture.runtime = api.runtime;"),
   ];
   const config: OpenClawConfig = {
     plugins: {
@@ -58,10 +55,14 @@ it("lists active plugins' recipes to another plugin without running them", () =>
       entries: { "notes-off": { enabled: false } },
     },
   };
-  loadOpenClawPlugins({ cache: false, workspaceDir: root, config, onlyPluginIds: ["reader"] });
+  const list = () => listPluginRecipes({ config, kind: "knowledge.scribe" });
+  expect(list()).toEqual([]);
+  setGatewayPluginMetadataSnapshot(
+    loadPluginMetadataSnapshot({ config, workspaceDir: root, env: process.env }),
+    { config, env: process.env },
+  );
 
-  const recipes = seen.runtime!.plugins.listRecipes("knowledge.scribe", { config });
+  const recipes = list();
   expect(recipes).toEqual([{ pluginId: "notes-a", pluginName: "Notes A", ...recipe("daily") }]);
   expect(Object.isFrozen(recipes) && Object.isFrozen(recipes[0]!.spec)).toBe(true);
-  expect(seen.ran).toEqual(["reader"]);
 });

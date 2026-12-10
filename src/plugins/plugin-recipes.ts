@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecipe } from "./manifest-types.js";
-import { resolvePluginMetadataSnapshotRequiredRuntime } from "./plugin-metadata-snapshot-required.js";
+import { getCurrentPluginMetadataSnapshotRequiredRuntime } from "./plugin-metadata-snapshot-required.js";
 import { iterateActivePluginRecords } from "./plugin-root-contributions.js";
 
 export type PluginRecipe = Readonly<
@@ -11,11 +11,13 @@ export function listPluginRecipes(params: {
   config: OpenClawConfig;
   kind: string;
 }): readonly PluginRecipe[] {
-  const metadataSnapshot = resolvePluginMetadataSnapshotRequiredRuntime({
+  const metadataSnapshot = getCurrentPluginMetadataSnapshotRequiredRuntime({
     config: params.config,
-    env: process.env,
   });
   const recipes: PluginRecipe[] = [];
+  if (!metadataSnapshot) {
+    return Object.freeze(recipes);
+  }
   for (const record of iterateActivePluginRecords({
     metadataSnapshot,
     config: params.config,

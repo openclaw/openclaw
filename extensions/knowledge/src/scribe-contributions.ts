@@ -14,7 +14,7 @@ const MAX_SETTINGS = 4;
 const MAX_CHOICES = 6;
 const MAX_COMBINATIONS = 64;
 const MAX_TOOLS = 16;
-const TOOL = /^[a-z][a-z0-9_:.-]{0,63}$/;
+const TOOL = /^[a-z][a-z0-9_]{0,63}$/;
 const isTool = (value: unknown): value is string => typeof value === "string" && TOOL.test(value);
 
 const name = (value: unknown) =>
@@ -129,7 +129,7 @@ export function parseScribeRecipe(recipe: unknown): ScribeDefinition | undefined
       counts,
       schedule,
       settings,
-      tools: [...new Set(["knowledge", recipe.pluginId, "skills_read", ...tools])],
+      tools: [...new Set(["knowledge", "skills_read", ...tools])],
     },
   };
 }

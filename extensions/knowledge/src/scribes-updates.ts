@@ -111,34 +111,47 @@ export function messageDiff(before: string, after: string) {
 }
 
 /**
- * The notice for a run message that differs from what this version generates and still carries
- * replaced wording: it is kept until the owner replaces it with the new one.
+ * The notice for a run message or tool cap that differs from what this version generates: the
+ * saved ones are kept until the owner replaces them with the new ones.
  */
 export function updateNotice(
   ui: Page,
   snapshot: ScribeSnapshot,
   job: ScribeJob,
   agentId: string,
-  next: string,
+  next: { current: string; toolsAllow?: readonly string[] },
 ) {
   const { scribe } = snapshot;
+  const saved = job.payload?.message ?? "";
+  const granted = Array.isArray(job.payload?.toolsAllow) ? job.payload.toolsAllow.join(", ") : "";
+  const changes = [
+    next.current !== saved &&
+      `Later runs of ${scribe.title} follow the new run message. These lines change; the saved message is not kept.`,
+    next.toolsAllow &&
+      `Later runs can use ${next.toolsAllow.join(", ")}${granted ? `, instead of ${granted}` : ""}.`,
+  ].filter(Boolean);
   const notice = el("div", undefined, "knowledge-notice scribe-update");
   notice.append(
     el(
       "span",
-      `New run instructions available. The saved run message for ${scribe.title} differs from what this version of Knowledge generates, so it was kept.`,
+      next.toolsAllow
+        ? `New run instructions available. The plugin that supplies ${scribe.title} changed the tools its runs can use; the saved ones are kept until you replace them.`
+        : `New run instructions available. The saved run message for ${scribe.title} differs from what this version of Knowledge generates, so it was kept.`,
     ),
   );
-  const diff = messageDiff(job.payload?.message ?? "", next);
+  const diff = messageDiff(saved, next.current);
   const replace = button(
     "Replace with new…",
     () => {
       openConfirmDialog(
         "Replace with the new run instructions?",
-        `Later runs of ${scribe.title} follow the new run message. These lines change; the saved message is not kept.`,
+        changes.join(" "),
         "Replace with new",
         async () => {
-          await updateScribe(ui.s.context.host, snapshot, job, agentId, { runMessage: next });
+          await updateScribe(ui.s.context.host, snapshot, job, agentId, {
+            runMessage: next.current,
+            toolsAllow: next.toolsAllow,
+          });
           ui.announce(`${scribe.title}: run message replaced.`);
           void ui.load();
         },

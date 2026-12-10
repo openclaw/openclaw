@@ -26,19 +26,10 @@ export function suppliedFields(
         }),
       ),
     );
-    const extra = scribe.supplied.tools.slice(3);
     const tools = el("div", undefined, "knowledge-field");
     tools.append(
       el("span", t("knowledge.scribes.facts.tools")),
-      el(
-        "span",
-        extra.length
-          ? t("knowledge.scribes.suppliedTools", {
-              plugin: scribe.supplied.plugin,
-              tools: extra.join(", "),
-            })
-          : t("knowledge.scribes.suppliedToolsOnly", { plugin: scribe.supplied.plugin }),
-      ),
+      el("span", scribe.supplied.tools.join(", ")),
     );
     nodes.push(from, tools);
   }

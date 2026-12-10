@@ -800,7 +800,7 @@ export type RunMessageCheck =
   | { state: "current"; options: AnyScribeOptions }
   | { state: "outdated"; current: string; options: AnyScribeOptions }
   | { state: "custom" }
-  | { state: "differs"; current: string };
+  | { state: "differs"; current: string; toolsAllow?: readonly string[] };
 
 /** The part of an automation's schedule a run message check reads. */
 export type RunSchedule = { kind: string; expr?: string };
