@@ -2,7 +2,7 @@ import { validateSystemAgentSetupAutoParams } from "../../../packages/gateway-pr
 import { resolveAgentConfig, tryResolveSoleAgentId } from "../../agents/agent-scope-config.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../../agents/stream-message-shared.js";
 import { resolveNavigatorLocale } from "../../shared/control-ui-locale.js";
-import { firstRunWelcomeCopy } from "../../shared/first-run-welcome.js";
+import { firstRunWelcomeCopy, MOLTY_IDENTITY } from "../../shared/first-run-welcome.js";
 import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
@@ -13,6 +13,7 @@ import { createGatewaySession } from "../session-create-service.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { listProjectedSessions } from "../session-utils-list.js";
+import { agentsHandlers } from "./agents.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
@@ -25,13 +26,7 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
     const cfg = context.getRuntimeConfig();
     const agentId = tryResolveSoleAgentId(cfg);
     const agent = agentId && resolveAgentConfig(cfg, agentId);
-    if (
-      !agentId ||
-      isReservedSystemAgentId(agentId) ||
-      !agent ||
-      agent.name ||
-      agent.identity?.name
-    ) {
+    if (!agentId || isReservedSystemAgentId(agentId) || !agent) {
       respond(true, { sessionKey: null });
       return;
     }
@@ -51,10 +46,33 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
       respond(true, { sessionKey: null });
       return;
     }
-    const copy = firstRunWelcomeCopy(resolveNavigatorLocale(client?.connect.locale ?? ""));
     const authority = readGatewayRequestMutationAuthority(options);
+    // A name chosen during setup wins; only an unnamed default agent becomes Molty.
+    const agentName = agent.name ?? agent.identity?.name ?? MOLTY_IDENTITY.name;
+    if (!agent.name && !agent.identity?.name) {
+      let named = false;
+      await agentsHandlers["agents.update"]!({
+        ...options,
+        req: { ...options.req, method: "agents.update" },
+        params: { agentId, ...MOLTY_IDENTITY },
+        respond: (ok, payload, error, meta) => {
+          if (ok) {
+            named = true;
+          } else {
+            respond(false, payload, error, meta);
+          }
+        },
+      });
+      if (!named) {
+        return;
+      }
+    }
+    const copy = firstRunWelcomeCopy(
+      resolveNavigatorLocale(client?.connect.locale ?? ""),
+      agentName,
+    );
     const session = await createGatewaySession({
-      cfg,
+      cfg: context.getRuntimeConfig(),
       getCurrentConfig: context.getRuntimeConfig,
       agentId,
       key: `agent:${agentId}:dashboard:welcome`,

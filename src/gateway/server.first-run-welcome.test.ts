@@ -1,10 +1,32 @@
-import { expect, test } from "vitest";
+import fs from "node:fs/promises";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
+import { registerRuntimeConfigWriteListener } from "../config/runtime-snapshot.js";
+import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
+import { MOLTY_IDENTITY } from "../shared/first-run-welcome.js";
+import { agentsHandlers } from "./server-methods/agents.js";
 import { setupSessionCreateTestHarness } from "./server.sessions.create.test-support.js";
-import { dispatchInboundMessageMock, rpcReq, writeSessionStore } from "./test-helpers.js";
+import {
+  dispatchInboundMessageMock,
+  rpcReq,
+  testState,
+  writeSessionStore,
+} from "./test-helpers.js";
 import { sessionStoreEntry } from "./test/server-sessions.test-helpers.js";
 
 const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
+
+// This harness runs no config reloader, so acknowledge the identity write the way one would.
+let stopApplyingConfig: (() => void) | undefined;
+beforeEach(() => {
+  stopApplyingConfig = registerRuntimeConfigWriteListener((event) => {
+    getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
+  });
+});
+afterEach(() => {
+  stopApplyingConfig?.();
+  testState.agentsConfig = undefined;
+});
 
 test("fresh setup saves the assistant's welcome before any user or model turn", async () => {
   await createSessionStoreDir();
@@ -43,8 +65,43 @@ test("fresh setup saves the assistant's welcome before any user or model turn", 
         ],
       },
     });
+    expect(await rpcReq(ws, "agents.list", {})).toMatchObject({
+      ok: true,
+      payload: { agents: [{ id: "main", name: "Molty", identity: { name: "Molty" } }] },
+    });
+    expect(await rpcReq(ws, "agent.identity.get", { agentId: "main" })).toMatchObject({
+      ok: true,
+      payload: { name: "Molty", avatar: MOLTY_IDENTITY.avatar },
+    });
+    expect(MOLTY_IDENTITY.avatar).toBe(
+      `data:image/svg+xml;base64,${(await fs.readFile("apps/macos/Icon.icon/Assets/molty.svg")).toString("base64")}`,
+    );
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   } finally {
+    await closeGatewayTestWebSocket(ws);
+  }
+});
+
+test("a name chosen during setup is kept and the welcome speaks as that agent", async () => {
+  await createSessionStoreDir();
+  testState.agentsConfig = { entries: { main: { name: "Ada" } } };
+  const { ws } = await openClient();
+  const rename = vi.spyOn(agentsHandlers, "agents.update");
+  try {
+    const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {});
+    expect(created).toMatchObject({ ok: true, payload: { agentId: "main" } });
+    const history = await rpcReq<{ messages: Array<{ content: Array<{ text: string }> }> }>(
+      ws,
+      "chat.history",
+      { sessionKey: created.payload!.sessionKey },
+    );
+    const text = history.payload!.messages[0]!.content[0]!.text;
+    expect(text).toContain("Hey, I’m Ada, your OpenClaw assistant.");
+    expect(text).not.toContain("Molty");
+    expect(rename).not.toHaveBeenCalled();
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  } finally {
+    rename.mockRestore();
     await closeGatewayTestWebSocket(ws);
   }
 });
