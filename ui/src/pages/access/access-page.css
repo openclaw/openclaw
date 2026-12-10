@@ -682,7 +682,8 @@
     transition: opacity 0.15s;
   }
 
-  .ocid-access__row:is(:hover, :focus-within) :is(.ocid-access__remove, .ocid-access__node-remove) {
+  .ocid-access__row:is(:hover, :focus-within) .ocid-access__remove,
+  .ocid-access__row:is(:hover, :focus-within) .ocid-access__node-remove {
     opacity: 1;
   }
 }
