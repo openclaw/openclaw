@@ -615,7 +615,7 @@ export function settleExecSessionFinalization(session: ProcessSession): void {
   session.finalizing = false;
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {
-    if (!session.requestCleanup?.active) {
+    if (!session.requestCleanup?.active || session.adopted) {
       activeExecSessions.delete(session.id);
     }
     active.settled?.resolve();

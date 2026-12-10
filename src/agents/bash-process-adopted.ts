@@ -247,10 +247,8 @@ export function adoptExecSurvivors(
       }
       active = false;
       signal?.removeEventListener("abort", cancel);
-      for (const session of sessions) {
-        if (session.exited && !session.finalizing) {
-          settleExecSessionFinalization(session);
-        }
+      if (parent.exited && !parent.finalizing) {
+        settleExecSessionFinalization(parent);
       }
     }, markCleanupUncertain);
     retainExecRequestProcess(owners, settlement);

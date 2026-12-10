@@ -221,13 +221,7 @@ export async function forgetReleasedProcesses(scopeKey: string): Promise<Release
 export async function stopReleasedProcesses(): Promise<void> {
   const entries = [...state.adopted];
   const outcomes = await Promise.all(
-    entries.map(async (entry) => {
-      const outcome = await (entry.stopOwner ? entry.stopOwner() : stopEntry(entry));
-      if (outcome.status === "stopped") {
-        settle(entry);
-      }
-      return outcome;
-    }),
+    entries.map((entry) => (entry.stopOwner ? entry.stopOwner() : stopEntry(entry))),
   );
   const unconfirmed = entries.flatMap((entry, index) => {
     const outcome = outcomes[index]!;

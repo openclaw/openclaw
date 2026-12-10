@@ -55,24 +55,17 @@ export function registerOneShotExecScopeCleanup(
   options.registerRunCleanup(async () => {
     // Explicit services outlive the one-shot run. Hand them off first; the
     // scope cleanup then stops only in-flight work and whatever could not be handed off.
-    const retained = new Set(
-      listExecSessionsForCancellation()
-        .filter((session) => session.scopeKey === scopeKey)
-        .flatMap((session) => session.requestCleanup ?? []),
-    );
-    const retainedSurvivors = (
-      await Promise.all([...retained].map((owner) => owner.release()))
-    ).flatMap((survivors) => survivors ?? []);
-    const services = await releaseIndependentExecServices(scopeKey);
+    const services = await releaseCompletedExecAndServices(scopeKey);
     // Transport closure can precede backend finalization. Join both owners
     // before their local artifacts or the invocation state can be released.
     const settled = await Promise.allSettled([cleanupScope(), waitForExecScope(scopeKey)]);
     // The run ends here, so everything it left running keeps running without OpenClaw.
     const handedOff = [
       ...new Map(
-        [...retainedSurvivors, ...services, ...(await forgetReleasedProcesses(scopeKey))].map(
-          (survivor) => [survivor.pid, survivor],
-        ),
+        [...services, ...(await forgetReleasedProcesses(scopeKey))].map((survivor) => [
+          survivor.pid,
+          survivor,
+        ]),
       ).values(),
     ];
     if (handedOff.length > 0) {
@@ -100,17 +93,22 @@ export async function waitForInFlightExec(scopeKey: string): Promise<void> {
   );
 }
 
-async function releaseIndependentExecServices(scopeKey: string): Promise<ReleasedProcess[]> {
+async function releaseCompletedExecAndServices(scopeKey: string): Promise<ReleasedProcess[]> {
   const supervisor = getProcessSupervisor();
   const services = listExecSessionsForCancellation().filter(
     (session) =>
       session.scopeKey === scopeKey &&
-      session.independentService === true &&
-      !session.durable &&
-      isBackgroundExecCancellable(session),
+      (session.requestCleanup
+        ? !session.adopted
+        : session.independentService === true &&
+          !session.durable &&
+          isBackgroundExecCancellable(session)),
   );
   const released = await Promise.all(
     services.map(async (session) => {
+      if (session.requestCleanup) {
+        return (await session.requestCleanup.release()) ?? [];
+      }
       const survivors = await supervisor.release(session.id);
       if (survivors === undefined) {
         return [];

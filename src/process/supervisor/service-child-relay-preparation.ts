@@ -274,11 +274,10 @@ export function createServiceChildStart(
   generation: string,
   acknowledgeClosing: boolean,
 ): ServiceChildStart {
+  const retainOwnerOnRootExit = preparation.releaseOnRootExit && params.retainOwnerOnRootExit;
   return {
     type:
-      params.initiateSpawn ||
-      params.prepareTargetSpawn ||
-      (preparation.releaseOnRootExit && params.retainOwnerOnRootExit)
+      params.initiateSpawn || params.prepareTargetSpawn || retainOwnerOnRootExit
         ? "prepare"
         : "start",
     executionIntent: params.executionIntent,
@@ -299,9 +298,7 @@ export function createServiceChildStart(
     nativeProcessOwner: preparation.nativeProcessOwner,
     ...(acknowledgeClosing ? { acknowledgeClosing: true as const } : {}),
     ...(preparation.releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
-    ...(preparation.releaseOnRootExit && params.retainOwnerOnRootExit
-      ? { retainOwnerOnRootExit: true as const }
-      : {}),
+    ...(retainOwnerOnRootExit ? { retainOwnerOnRootExit: true as const } : {}),
     windowsShellCommand: params.windowsShellCommand,
   };
 }

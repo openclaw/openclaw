@@ -513,7 +513,11 @@ export async function createServiceChildRelayAdapter(
     if (message.type === "prepared" && state === "starting" && start.type === "prepare") {
       if (start.retainOwnerOnRootExit && !message.retainOwnerOnRootExit) {
         cleanupDeadline.begin();
-        startup.reject(new Error("Process owner does not support retained command cleanup"));
+        startup.reject(
+          new Error(
+            "The command did not start. Update OpenClaw if needed, then restart it where the command runs and try again. Learn more at https://docs.openclaw.ai/install/updating",
+          ),
+        );
         void sendControlMessage({ type: "cancel", signal: "SIGKILL" }).catch(recordControlError);
         return;
       }
@@ -573,12 +577,7 @@ export async function createServiceChildRelayAdapter(
     } else if (message.type === "output-end") {
       (message.stream === "stdout" ? stdoutRelay : stderrRelay).end();
       settleWait();
-    } else if (
-      message.type === "survivors" &&
-      preparation.releaseOnRootExit &&
-      params.retainOwnerOnRootExit &&
-      state === "active"
-    ) {
+    } else if (message.type === "survivors" && start.retainOwnerOnRootExit && state === "active") {
       retainedOwner = true;
       survivors.resolve(message.survivors);
     } else if (message.type === "released" && preparation.releaseOnRootExit && state === "active") {
@@ -849,9 +848,7 @@ export async function createServiceChildRelayAdapter(
     },
     ...(useLinuxSubreaper ? { treeOwnership: "linux-subreaper" as const } : {}),
     waitForExtinction: () => cleanup.promise.then(() => handOff.receipt),
-    ...(preparation.releaseOnRootExit && params.retainOwnerOnRootExit
-      ? { waitForSurvivors: () => survivors.promise }
-      : {}),
+    ...(start.retainOwnerOnRootExit ? { waitForSurvivors: () => survivors.promise } : {}),
     ...(preparation.releaseOnRootExit && {
       release: () => handOff.request(state === "active", cleanup.outcome),
     }),

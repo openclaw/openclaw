@@ -1117,61 +1117,87 @@ it.each([
   ["darwin", "lost"],
   ["linux", "retired"],
   ["linux", "lost"],
-] as const)(
-  "never signals recycled numeric identities after the %s retained owner is %s",
-  async (platform, mode) => {
-    const stub = mockWritableRelay(platform);
-    let replacementAlive = false;
-    let replacementSignals = 0;
-    vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-      if (signal !== 0 && signal !== undefined) {
-        replacementSignals += 1;
-        replacementAlive = false;
-      }
-      if (pid === 0 || replacementAlive) {
-        return true;
-      }
-      throw Object.assign(new Error("original group absent"), { code: "ESRCH" });
-    });
-    const nativeKill = vi.spyOn(stub.child, "kill");
-    const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
-    const { emit } = relayPeer(stub);
-    emit({ type: "prepared", retainOwnerOnRootExit: true });
-    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
-    const adapter = await starting;
-    const [extinction, settled] = observeSettlement(adapter.waitForExtinction());
-    emit({ type: "root-result", code: 0, signal: null });
-    emit({ type: "survivors", survivors: [{ pid: 1236, ownedBySupervisor: true }] });
-    stub.stdout.end();
-    stub.stderr.end();
-    await expect(adapter.wait()).resolves.toEqual(rootResult);
-    await expect(adapter.waitForSurvivors!()).resolves.toEqual([
-      { pid: 1236, ownedBySupervisor: true },
-    ]);
-    expect(settled).not.toHaveBeenCalled();
-    if (mode === "retired") {
-      emit({ type: "closing", reason: "lineage-closed" });
-      stub.lineage.end();
-      await nextTurn();
+  ["linux", "explicit-release"],
+  ["linux", "unsolicited-release"],
+  ["linux", "uncertified-close"],
+] as const)("preserves retained %s custody through %s", async (platform, mode) => {
+  const stub = mockWritableRelay(platform);
+  stub.child.unref = vi.fn();
+  const writes = vi.spyOn(stub.control, "write");
+  let replacementAlive = false;
+  let replacementSignals = 0;
+  vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (signal !== 0 && signal !== undefined) {
+      replacementSignals += 1;
+      replacementAlive = false;
     }
-    stub.control.destroy();
-    stub.disconnectMock();
-    stub.emitExit(0);
-    if (mode === "retired") {
-      await expect(extinction).resolves.toBeUndefined();
-    } else {
-      await expect(extinction).rejects.toThrow("cleanup identity lost");
+    if (pid === 0 || replacementAlive) {
+      return true;
     }
-    replacementAlive = true;
-    adapter.kill("SIGTERM");
-    adapter.kill("SIGKILL");
+    throw Object.assign(new Error("original group absent"), { code: "ESRCH" });
+  });
+  const nativeKill = vi.spyOn(stub.child, "kill");
+  const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
+  const { emit } = relayPeer(stub);
+  emit({ type: "prepared", retainOwnerOnRootExit: true });
+  await nextTurn();
+  expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).toEqual(["launch"]);
+  emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+  const adapter = await starting;
+  const survivors = [{ pid: 1236, ownedBySupervisor: true }];
+  const [extinction, settled] = observeSettlement(adapter.waitForExtinction());
+  emit({ type: "root-result", code: 0, signal: null });
+  emit({ type: "survivors", survivors });
+  stub.stdout.end();
+  stub.stderr.end();
+  await expect(adapter.wait()).resolves.toEqual(rootResult);
+  await expect(adapter.waitForSurvivors!()).resolves.toEqual(survivors);
+  expect(settled).not.toHaveBeenCalled();
+  const release = mode === "explicit-release" ? adapter.release!() : undefined;
+  if (release) {
     await nextTurn();
-    expect(replacementSignals).toBe(0);
-    expect(nativeKill).not.toHaveBeenCalled();
-    expect(process.kill(1236, 0)).toBe(true);
-    adapter.dispose();
-  },
-);
+    expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).toContain("release");
+  }
+  if (mode === "retired" || mode === "uncertified-close") {
+    emit({
+      type: "closing",
+      reason: "lineage-closed",
+      ...(mode === "uncertified-close" ? { descendantsReaped: undefined } : {}),
+    });
+    stub.lineage.end();
+    await nextTurn();
+  } else if (mode !== "lost") {
+    emit({ type: "released", survivors });
+  }
+  stub.control.destroy();
+  stub.disconnectMock();
+  stub.emitExit(0);
+  if (release) {
+    await expect(release).resolves.toEqual(survivors);
+    await expect(extinction).resolves.toEqual({ status: "released", survivors });
+  } else if (mode === "retired") {
+    await expect(extinction).resolves.toBeUndefined();
+  } else {
+    await expect(extinction).rejects.toThrow(
+      mode === "uncertified-close"
+        ? "native owner closed without kernel descendant extinction"
+        : mode === "unsolicited-release"
+          ? "released without a hand-off request"
+          : "cleanup identity lost",
+    );
+  }
+  replacementAlive = true;
+  adapter.kill("SIGTERM");
+  adapter.kill("SIGKILL");
+  await nextTurn();
+  expect(replacementSignals).toBe(0);
+  expect(nativeKill).not.toHaveBeenCalled();
+  expect(process.kill(1236, 0)).toBe(true);
+  expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).not.toContain(
+    "cancel",
+  );
+  adapter.dispose();
+});
 
 it.each(["linux", "darwin"] as const)(
   "refuses an unsupported retained owner before launching its payload on %s",
@@ -1198,65 +1224,9 @@ it.each(["linux", "darwin"] as const)(
     stub.control.destroy();
     stub.disconnectMock();
     stub.emitExit(0);
-    await expect(starting).rejects.toThrow("does not support retained command cleanup");
+    await expect(starting).rejects.toThrow("The command did not start.");
     expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).not.toContain(
       "launch",
     );
-  },
-);
-
-it.each(["explicit-release", "unsolicited-release", "uncertified-close"] as const)(
-  "preserves retained native custody through %s",
-  async (mode) => {
-    const stub = mockWritableRelay("linux");
-    stub.child.unref = vi.fn();
-    const writes = vi.spyOn(stub.control, "write");
-    const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
-    const { emit } = relayPeer(stub);
-    emit({ type: "prepared", retainOwnerOnRootExit: true });
-    await nextTurn();
-    expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).toEqual(["launch"]);
-    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
-    const adapter = await starting;
-    const survivors = [{ pid: 1236, ownedBySupervisor: true }];
-    const [extinction, settled] = observeSettlement(adapter.waitForExtinction());
-    emit({ type: "root-result", code: 0, signal: null });
-    emit({ type: "survivors", survivors });
-    stub.stdout.end();
-    stub.stderr.end();
-    await expect(adapter.wait()).resolves.toEqual(rootResult);
-    await expect(adapter.waitForSurvivors!()).resolves.toEqual(survivors);
-    expect(settled).not.toHaveBeenCalled();
-    const release = mode === "explicit-release" ? adapter.release!() : undefined;
-    if (release) {
-      await nextTurn();
-      expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).toContain(
-        "release",
-      );
-    }
-    if (mode === "uncertified-close") {
-      emit({ type: "closing", reason: "lineage-closed", descendantsReaped: undefined });
-      stub.lineage.end();
-      await nextTurn();
-    } else {
-      emit({ type: "released", survivors });
-    }
-    stub.control.destroy();
-    stub.disconnectMock();
-    stub.emitExit(0);
-    if (release) {
-      await expect(release).resolves.toEqual(survivors);
-      await expect(extinction).resolves.toEqual({ status: "released", survivors });
-    } else {
-      await expect(extinction).rejects.toThrow(
-        mode === "uncertified-close"
-          ? "native owner closed without kernel descendant extinction"
-          : "released without a hand-off request",
-      );
-    }
-    expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).not.toContain(
-      "cancel",
-    );
-    adapter.dispose();
   },
 );
