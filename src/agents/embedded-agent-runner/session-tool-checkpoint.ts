@@ -37,7 +37,6 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
   return checkpoint && hasSessionToolIdentities(checkpoint.tools) ? checkpoint : undefined;
 }
 
-/** Historical provider definitions for accounting, never execution authority. */
 export function readRecordedToolSurfaceCheckpoint(entries: SessionEntry[]) {
   const entry = selectToolSurfaceCheckpoint(
     entries,

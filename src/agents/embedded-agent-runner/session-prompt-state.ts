@@ -283,7 +283,6 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
   return { known, historyId };
 }
 
-/** Current names for pinned operations, or undefined before the series' first request. */
 export function readSessionPinnedToolNames(
   params: Omit<ToolSurfaceInput, "tools"> & {
     requesterMcpListingKey?: string;
