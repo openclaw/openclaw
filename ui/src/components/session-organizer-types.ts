@@ -28,6 +28,7 @@ export interface SessionOrganizerDependencies {
   sessionsStatusFilter: SidebarSessionStatusFilter;
   clearSessionSelection(): void;
   findSidebarMenuSessionByKey(sessionKey: string): SidebarRecentSession | undefined;
+  canPreviewSidebarPromotion?(session: SidebarRecentSession): boolean;
   knownSessionGroups(): string[];
   sessionGroupWorkspace(): string | undefined;
   knownSessionCatalogIds(): string[];

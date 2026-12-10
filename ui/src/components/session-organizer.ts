@@ -131,9 +131,18 @@ export class SessionOrganizer {
     );
   }
 
-  promoteSession(session: SidebarRecentSession): Promise<void> {
+  promoteSession(
+    session: SidebarRecentSession,
+    options?: { fromMenu: true; onRefused?: () => void },
+  ): Promise<void> {
     return this.runOperation((operations, scope) =>
-      operations.promoteSession(this.deps, session, scope),
+      operations.promoteSession(
+        this.deps,
+        session,
+        scope,
+        options?.fromMenu && this.deps.canPreviewSidebarPromotion?.(session),
+        options?.onRefused,
+      ),
     );
   }
 

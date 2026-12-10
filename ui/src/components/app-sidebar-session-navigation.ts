@@ -11,6 +11,7 @@ import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   collectKnownSessionGroups,
+  groupSidebarSessionRows,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
 import { runSessionNavigationIntent } from "../lib/sessions/navigation-handoff.ts";
@@ -667,6 +668,42 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
         this.selectedAgentSessionRows(this.getSessionNavigationState()),
         (row) => row.key === sessionKey,
       ) ?? this.findSidebarSessionByKey(sessionKey)
+    );
+  }
+
+  canPreviewSidebarPromotion(session: SidebarRecentSession): boolean {
+    const grouping = this.effectiveSessionsGrouping();
+    if (
+      this.sidebarSnapshot ||
+      (grouping !== "category" && grouping !== "none") ||
+      !session.isChild ||
+      !session.sessionId ||
+      session.archived ||
+      session.sidebarRoot ||
+      isSubagentSessionKey(session.key) ||
+      this.sessionOrganizer.isPersonalSessionPin(session.key) ||
+      !groupSidebarSessionRows([session], { grouping }).some(
+        (section) => section.id === "ungrouped" && section.rows.length > 0,
+      )
+    ) {
+      return false;
+    }
+    const matches = (row: Pick<GatewaySessionRow, "key" | "sessionId">) =>
+      row.key === session.key && row.sessionId === session.sessionId;
+    if (!this.selectedAgentSessionResult()?.sessions.some(matches)) {
+      return false;
+    }
+    const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
+    const destination = this.zonedVisibleSections(rows).sections.find(
+      (section) => section.id === "ungrouped",
+    );
+    return Boolean(
+      destination &&
+      destination.visibleRowCount > 0 &&
+      destination.totalRowCount < destination.visibleLimit &&
+      this.sessionProjection
+        .visibleTree(destination.rows, this)
+        .some((row) => row.isChild && matches(row)),
     );
   }
 

@@ -357,6 +357,7 @@ function renderSidebarMenus(
     <Show when={projected.sessionMenu} keyed>
       {(menu) => {
         const context = () => view.sessionDataContext;
+        const trigger = projected.triggers.get("session") ?? null;
         const pluginActionSignal = () => projected.pluginActionLifetime.signal;
         const currentSession = () => view.findSidebarMenuSessionByKey(menu.session.key);
         // Read again at dispatch: session updates can arrive before the menu rerenders.
@@ -487,7 +488,7 @@ function renderSidebarMenus(
             selectionCount={rows().length}
             compact={isMobileNavLayout()}
             anchor={menu}
-            trigger={projected.triggers.get("session") ?? null}
+            trigger={trigger}
             disabled={false}
             actionDisabledReasons={actionDisabledReasons()}
             navigationAllowed={Boolean(context())}
@@ -598,6 +599,68 @@ function renderSidebarMenus(
                     });
                   }
                   break;
+                case "move-to-top-level": {
+                  const target = session();
+                  const scopeGeneration = view.sessionData.sessionScopeGeneration;
+                  const doc = view.ownerDocument;
+                  const list = trigger?.closest(".sidebar-sessions");
+                  const focusedTrigger = trigger && doc.activeElement === trigger ? trigger : null;
+                  const browser = doc.defaultView;
+                  if (!focusedTrigger || !list || !browser) {
+                    void runSessionAction(view.sessionOrganizer, target, action);
+                    break;
+                  }
+                  let refused = false;
+                  const focusLifetime = new AbortController();
+                  const cancel = () => focusLifetime.abort();
+                  for (const type of ["pointerdown", "keydown", "focusin"] as const) {
+                    doc.addEventListener(type, cancel, {
+                      capture: true,
+                      signal: focusLifetime.signal,
+                    });
+                  }
+                  void view.sessionOrganizer
+                    .promoteSession(target, {
+                      fromMenu: true,
+                      onRefused: () => {
+                        refused = true;
+                      },
+                    })
+                    .then(async () => {
+                      if (!refused || focusLifetime.signal.aborted) {
+                        return;
+                      }
+                      await new Promise<void>((resolve) => {
+                        browser.requestAnimationFrame(() => resolve());
+                      });
+                      if (
+                        focusLifetime.signal.aborted ||
+                        focusedTrigger.isConnected ||
+                        doc.activeElement !== doc.body ||
+                        view.sessionDataContext !== actionContext ||
+                        view.sessionData.sessionScopeGeneration !== scopeGeneration
+                      ) {
+                        return;
+                      }
+                      const restored = view.findSidebarMenuSessionByKey(target.key);
+                      if (!restored?.isChild || restored.sessionId !== target.sessionId) {
+                        return;
+                      }
+                      const control = focusedTrigger.matches("[data-sidebar-session-menu]")
+                        ? "[data-sidebar-session-menu]"
+                        : ".sidebar-recent-session__link";
+                      list
+                        .querySelector<HTMLElement>(
+                          '.sidebar-recent-session--child[data-session-key="' +
+                            CSS.escape(target.key) +
+                            '"] ' +
+                            control,
+                        )
+                        ?.focus({ preventScroll: true });
+                    })
+                    .finally(cancel);
+                  break;
+                }
                 default:
                   void runSessionAction(view.sessionOrganizer, session(), action);
               }

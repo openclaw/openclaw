@@ -97,7 +97,7 @@ export async function runSessionAction(
       );
     }
     case "move-to-top-level":
-      return organizer.promoteSession(session);
+      return organizer.promoteSession(session, { fromMenu: true });
     case "move-to-group":
       return organizer.assignSessionCategory(
         session,

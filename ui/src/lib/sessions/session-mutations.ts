@@ -62,6 +62,15 @@ export function createSessionMutations(host: SessionMutationsHost) {
 
   const optimisticPins = createOptimisticPinPatches(host);
   const optimisticCategories = createOptimisticRowField(host, "category");
+  let sidebarRootPreviewRevision = 0;
+  const publishSidebarRootPreview = () => {
+    sidebarRootPreviewRevision++;
+    host.notifyPendingChange();
+  };
+  const optimisticSidebarRoot = createOptimisticRowField(
+    { ...host, redecorateLists: publishSidebarRootPreview },
+    "sidebarRoot",
+  );
   const metadataFields = {
     label: createOptimisticRowField(host, "label"),
     icon: createOptimisticRowField(host, "icon"),
@@ -160,10 +169,16 @@ export function createSessionMutations(host: SessionMutationsHost) {
       !settingsTargetWasReplaced() && options.canDispatch?.() !== false;
     const startSettingsPatch = settingsPatches.prepare(patchParams, canDispatchSettings);
     const hasSettingsPatch = managesModelOverride || startSettingsPatch !== null;
+    const previewSidebarRoot =
+      options.previewSidebarRoot === true &&
+      Boolean(options.expectedSessionId?.trim()) &&
+      patchParams.sidebarRoot === true &&
+      Object.keys(patchParams).length === 1;
     const normalizedKey = key.trim();
     const patchSnapshot = host.snapshot();
     const pendingConversation =
       hasSettingsPatch ||
+      previewSidebarRoot ||
       patchParams.label !== undefined ||
       patchParams.icon !== undefined ||
       patchParams.color !== undefined ||
@@ -202,6 +217,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     let snoozePatchToken: symbol | null = null;
     let unreadPatchToken: symbol | null = null;
     let categoryPatchToken: symbol | null = null;
+    let sidebarRootPatchToken: symbol | null = null;
     const displayClaims: Array<readonly [typeof optimisticCategories, symbol | null]> = [];
     const startOptimisticPatch = () => {
       if (displayClaims.length === 0 && pendingTarget) {
@@ -219,6 +235,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
         categoryPatchToken = optimisticCategories.prepare(
           () => patchParams.category?.trim() || undefined,
         )(pendingTarget);
+      }
+      if (previewSidebarRoot && !sidebarRootPatchToken && pendingTarget) {
+        sidebarRootPatchToken = optimisticSidebarRoot.prepare(() => true)(pendingTarget);
       }
       if (patchParams.snoozedUntil !== undefined && !snoozePatchToken && pendingTarget) {
         snoozePatchToken = optimisticSnooze.prepare(() => patchParams.snoozedUntil ?? undefined)(
@@ -260,6 +279,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
             [optimisticUnread, unreadPatchToken],
             [optimisticSnooze, snoozePatchToken],
             [optimisticCategories, categoryPatchToken],
+            [optimisticSidebarRoot, sidebarRootPatchToken],
             ...displayClaims,
           ],
         ],
@@ -322,7 +342,15 @@ export function createSessionMutations(host: SessionMutationsHost) {
           settingsTargetWasReplaced,
           canDispatchSettings,
           ownsSettingsPatch,
-          releaseUncertainCategory() {
+          releaseUncertainPlacement() {
+            if (sidebarRootPatchToken && pendingTarget) {
+              optimisticSidebarRoot.releaseOnObservation(
+                pendingTarget,
+                sidebarRootPatchToken,
+                "sidebarRoot",
+              );
+              sidebarRootPatchToken = null;
+            }
             if (categoryPatchToken && pendingTarget) {
               optimisticCategories.settle(pendingTarget, categoryPatchToken, false, false);
               categoryPatchToken = null;
@@ -447,6 +475,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
 
   const dispose = () => {
     modelOverrides.clear();
+    optimisticSidebarRoot.clear();
     for (const owner of rowPatches) {
       owner.clear();
     }
@@ -466,6 +495,17 @@ export function createSessionMutations(host: SessionMutationsHost) {
     },
     patch,
     patchNow,
+    get sidebarRootPreviewRevision() {
+      return optimisticSidebarRoot.hasPending() ? sidebarRootPreviewRevision : 0;
+    },
+    sidebarRootPreview(this: void, row: GatewaySessionRow): boolean {
+      if (!optimisticSidebarRoot.hasPending()) {
+        return false;
+      }
+      const identity = pendingRowIdentity(host.snapshot(), row);
+      const pending = identity && optimisticSidebarRoot.read(identity);
+      return Boolean(pending && pending.next === true && pending.sessionId === row.sessionId);
+    },
     settingsPreview(this: void, key: string, agentId?: string) {
       const conversation = resolvePendingConversation(host.snapshot(), key, agentId);
       return conversation ? settingsPatches.read(conversation.identity) : undefined;
@@ -484,7 +524,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       names: readonly string[],
       sourceAgentId?: string | null,
     ) {
-      if (!hasPendingRowPatches()) {
+      if (!hasPendingRowPatches() && !optimisticSidebarRoot.hasPending()) {
         return;
       }
       const snapshot = host.snapshot();
@@ -504,6 +544,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       for (const owner of rowPatches) {
         owner.observe(row, names, identity);
       }
+      optimisticSidebarRoot.observe(row, names, identity);
     },
     applyRows(
       result: SessionsListResult | null,
@@ -543,6 +584,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
     },
     retireConnection(retainDeferredIntents = false) {
       modelOverrides.clear();
+      optimisticSidebarRoot.clear();
+      sidebarRootPreviewRevision++;
       for (const owner of rowPatches) {
         if (
           !retainDeferredIntents ||

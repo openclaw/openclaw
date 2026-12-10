@@ -672,6 +672,10 @@ export function createSessionCapability(
     create: mutations.create,
     ...operations,
     patch: mutations.patch,
+    get sidebarRootPreviewRevision() {
+      return mutations.sidebarRootPreviewRevision;
+    },
+    sidebarRootPreview: mutations.sidebarRootPreview,
     patchMany: mutations.patchMany,
     acknowledgeHiddenRuns: mutations.acknowledgeHiddenRuns,
     archiveVisibility: mutations.archiveVisibility,
