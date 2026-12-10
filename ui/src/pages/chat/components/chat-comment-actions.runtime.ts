@@ -30,11 +30,19 @@ export function dispatchChatCommentAction(
 
 type CommentAttachment = ChatAttachment & { selectionAnnotation: ChatSelectionAnnotation };
 
-export function currentChatComments(attachments: readonly ChatAttachment[], sessionKey: string) {
+export function currentChatComments(
+  attachments: readonly ChatAttachment[],
+  sessionKey: string,
+  scope: "source" | "destination" = "destination",
+) {
   return attachments.filter((item): item is CommentAttachment =>
     Boolean(
       item.selectionAnnotation &&
-      areUiSessionKeysEquivalent(item.selectionAnnotation.sessionKey, sessionKey),
+      areUiSessionKeysEquivalent(
+        (scope === "destination" && item.selectionAnnotation.destinationSessionKey) ||
+          item.selectionAnnotation.sessionKey,
+        sessionKey,
+      ),
     ),
   );
 }
@@ -193,10 +201,12 @@ export function ChatCommentController(view: {
           paneId,
           anchorRect: anchor.getBoundingClientRect(),
           anchorElement: anchor,
-          selectionAnchor: {
-            selection: attachment.selectionAnnotation,
-            bubbles: view.sourceBubbles?.(),
-          },
+          selectionAnchor: areUiSessionKeysEquivalent(
+            attachment.selectionAnnotation.sessionKey,
+            sessionKey,
+          )
+            ? { selection: attachment.selectionAnnotation, bubbles: view.sourceBubbles?.() }
+            : undefined,
           comment: attachment.selectionAnnotation.comment,
           expanded: true,
           readSignal: owner.signal,

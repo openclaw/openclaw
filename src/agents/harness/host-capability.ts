@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
@@ -19,6 +20,7 @@ import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
 import {
   prepareSkillReadIndex,
@@ -52,6 +54,10 @@ import {
   transferCoreTtsToolResultProvenance,
 } from "../tools/tts-tool-result-provenance.js";
 import { AgentHarnessPreflightError } from "./errors.js";
+import {
+  captureAntigravityToolPlacement,
+  prepareAntigravityToolPlacement,
+} from "./host-antigravity-tools.js";
 import { bindHostToolSurface } from "./host-bound-tool.js";
 import type { AgentHarnessHostCapabilityParams } from "./host-capability-internal.types.js";
 import type {
@@ -66,10 +72,6 @@ import {
   prepareHostWorkspaceReadiness,
 } from "./host-capability-workspace.js";
 import { normalizeNativeOperationCwd, prepareAgentHarnessEnvironment } from "./host-environment.js";
-import {
-  captureAntigravityToolPlacement,
-  prepareAntigravityToolPlacement,
-} from "./host-antigravity-tools.js";
 import { bindHarnessMedia } from "./host-media.js";
 import {
   registerAgentHarnessBeforeToolCallRetention,
@@ -186,7 +188,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     }
   };
   const requester = buildHarnessHostRequester(attempt);
-  const config = attempt.config ? cloneSnapshot(attempt.config) : undefined;
+  // Standalone callers and plugin config values can still supply mutable data.
+  const config =
+    attempt.config &&
+    !(getRuntimeConfigCapture(attempt.config) && isDeeplyFrozenPlainData(attempt.config))
+      ? cloneSnapshot(attempt.config)
+      : attempt.config;
   const antigravityToolPlacement = captureAntigravityToolPlacement(params);
   const hostSandboxEnabled = attempt.sandbox?.enabled === true;
   const requiredWorkspace = captureRequiredWorkspaceToolFloor(attempt, params.pluginId, config);
@@ -388,6 +395,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       observeResult,
       callerIdentity,
       hookContext: hookContextForOperation(options),
+      toolMetadata: lifetime.toolMetadata,
       abortSignal: lifetime.bindAbortSignal(attempt.abortSignal),
       workspaceReadiness: workspaceReadiness.readiness,
     });

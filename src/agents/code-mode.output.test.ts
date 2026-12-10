@@ -6,6 +6,7 @@ import {
   createCodeModeTools,
 } from "./code-mode.js";
 import {
+  createCatalogCodeModeHarness,
   createCodeModeHarness,
   createHeadlessCodeModeHarness,
   expectCodeModeSharedBudget,
@@ -15,6 +16,7 @@ import {
   pluginToolWithExecute,
   resetCodeModeTestState,
   resultDetails,
+  resultText,
   testing,
   waitUntilCompleted,
   runUntilCompleted,
@@ -25,7 +27,7 @@ import {
   restrictToolSearchCatalog,
 } from "./tool-search-catalog.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
-import { jsonResult, type AnyAgentTool } from "./tools/common.js";
+import { jsonResult, textResult, type AnyAgentTool } from "./tools/common.js";
 
 async function runOutput(mode: string, code: string, targets: AnyAgentTool[] = []) {
   if (mode === "headless") {
@@ -133,6 +135,106 @@ describe("Code Mode output provenance", () => {
       expect(result.toolCallCount).toBe(1);
     },
   );
+
+  it("renders a returned tool value as that tool's own model text", async () => {
+    const details = { path: "a.txt", diff: "+x", patch: "--- a.txt\n+++ a.txt\n+x" };
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("receipt", "Receipt", async () => textResult("Wrote a.txt", details)),
+    ]);
+    const response = await h.execute(
+      `const r = await receipt({}); json(r); return { ...r, extra: 1 };`,
+      "render",
+    );
+    expect(resultText(response)).toBe(`Wrote a.txt\n${JSON.stringify({ ...details, extra: 1 })}`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("renders tool values nested in returned data as that tool's own model text", async () => {
+    const details = { results: [{ path: "a.md" }], debug: { searchMs: 12, hits: 1 } };
+    const own = JSON.stringify({ results: details.results });
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("recall", "Recall", async () => textResult(own, details)),
+      pluginToolWithExecute("receipt", "Receipt", async () =>
+        textResult("Wrote a.txt", { path: "a.txt", diff: "+x", patch: "--- a.txt\n+++ a.txt\n+x" }),
+      ),
+    ]);
+    const response = await h.execute(
+      `const all = await Promise.allSettled([recall({}), receipt({})]); text(all); return { all, note: { debug: 1 } };`,
+      "render",
+    );
+    const all = `[{"status":"fulfilled","value":${own}},{"status":"fulfilled","value":"Wrote a.txt"}]`;
+    expect(resultText(response)).toBe(`${all}\n{"all":${all},"note":{"debug":1}}`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("keeps a substituted tool text opaque to other tools' texts", async () => {
+    const own = JSON.stringify({ payload: { ok: true } });
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("a", "A", async () =>
+        textResult(own, { payload: { ok: true }, debug: "long diagnostic data" }),
+      ),
+      pluginToolWithExecute("b", "B", async () => textResult("Saved", { ok: true })),
+    ]);
+    const response = await h.execute(`const r = await a({}); await b({}); return { r };`, "render");
+    expect(resultText(response)).toBe(`{"r":${own}}`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("renders equal values from calls with different texts as JSON", async () => {
+    let call = 0;
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("op", "Operation", async () => textResult(`run ${++call}`, {})),
+    ]);
+    const response = await h.execute(`json(await op({})); json(await op({}));`, "render");
+    expect(resultText(response)).toBe("{}\n{}");
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("renders an equal value as JSON when a later call's text is not substitutable", async () => {
+    for (const order of [
+      ["Saved", "Already saved; no changes were needed"],
+      ["Already saved; no changes were needed", "Saved"],
+    ]) {
+      const texts = [...order];
+      const h = createCatalogCodeModeHarness([
+        pluginToolWithExecute("save", "Save", async () => textResult(texts.shift()!, { ok: true })),
+      ]);
+      const response = await h.execute(`json(await save({})); json(await save({}));`, "render");
+      expect(resultText(response)).toBe('{"ok":true}\n{"ok":true}');
+      clearToolSearchCatalog(h.ctx);
+    }
+  });
+
+  it("keeps the JSON when a tool's own text is larger", async () => {
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("big", "Big text", async () => textResult("x".repeat(64), { ok: 1 })),
+    ]);
+    const response = await h.execute(`json(await big({}));`, "render");
+    expect(resultText(response)).toBe('{"ok":1}');
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("renders shell-shaped and marker-shaped guest data as JSON", async () => {
+    const shellLike = { status: "completed", exitCode: 0, aggregated: "summary", payload: "KEEP" };
+    const markerLike = {
+      truncated: true,
+      guidance: "g",
+      prefix: "p",
+      omittedBytes: 1,
+      suffix: "s",
+    };
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("shell_like", "Shell-shaped result", async () => jsonResult(shellLike)),
+    ]);
+    const response = await h.execute(
+      `json(await shell_like({})); return ${JSON.stringify(markerLike)};`,
+      "render",
+    );
+    expect(resultText(response)).toBe(
+      `${JSON.stringify(shellLike)}\n${JSON.stringify(markerLike)}`,
+    );
+    clearToolSearchCatalog(h.ctx);
+  });
 
   it("preserves emission-time conversion and marker-looking data", async () => {
     const literal = {
@@ -286,6 +388,7 @@ describe("Code Mode direct metadata provenance", () => {
       .map((part) => part.text)
       .join("\n");
     expect(text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+    expect(text).not.toContain("telemetry");
     expect(text).toContain("[REMOVED_SPECIAL_TOKEN]");
     expect(text).not.toContain("<|endoftext|>");
     expect(remote.execute).not.toHaveBeenCalled();

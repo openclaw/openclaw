@@ -2753,6 +2753,8 @@ class GatewaySessionReconnectTest {
         Triple("AUTH_TOKEN_MISMATCH", false, true),
         Triple("AUTH_TOKEN_MISMATCH", true, false),
         Triple("AUTH_DEVICE_TOKEN_MISMATCH", false, true),
+        Triple("AUTH_DEVICE_TOKEN_STALE", false, true),
+        Triple("AUTH_DEVICE_TOKEN_LEGACY", false, true),
         Triple("AUTH_TOKEN_NOT_CONFIGURED", false, true),
         Triple("AUTH_PASSWORD_MISSING", false, true),
         Triple("AUTH_PASSWORD_NOT_CONFIGURED", false, true),

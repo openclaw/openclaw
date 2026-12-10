@@ -1080,6 +1080,33 @@ CLI
     },
   );
 
+  it.each(["node", "bun"])("preserves strict %s Gateway probe diagnostics", (runtime) => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      VERIFY_INSTALL=1; OPENCLAW_BIN=claw
+      claw() {
+        if [[ "$1" == --version ]]; then echo 1.0.0; return; fi
+        echo 'status subprocess warning' >&2
+        if [[ "$INSTALL_RUNTIME" == bun ]]; then
+          echo '{"ok":false,"error":{"type":"cli_error","message":"Gateway status failed: configuration is unreadable"}}'
+          return 1
+        fi
+        echo '{"rpc":{"ok":true,"server":{"buildId":"installed"}}}'
+      }
+      NPM_GATEWAY_RELEASE='{"buildId":"installed"}' verify_installation true resume
+    `,
+      { OPENCLAW_RUNTIME: runtime, OPENCLAW_BUN_PATH: process.execPath },
+    );
+    if (runtime === "bun") {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Gateway status failed: configuration is unreadable");
+    } else {
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain("status subprocess warning");
+    }
+  });
+
   it("requires a legacy Gateway listener to belong to the replacement service", () => {
     const root = tempDirs.make("openclaw-legacy-listener-");
     const { dev, ino } = statSync(root, { bigint: true });
@@ -3269,6 +3296,34 @@ esac
     const diagnostic = verify("diagnostic-only");
     expect(diagnostic.status, diagnostic.stdout + diagnostic.stderr).toBe(0);
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
+  });
+
+  it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      cd -P "$HOME"
+      git init -q checkout
+      mkdir -p checkout/dist
+      touch checkout/dist/index.js
+      git -C checkout add dist/index.js
+      git -C checkout -c user.name=test -c user.email=test@example.invalid commit -qm base
+      release="$PWD/git-install/releases/selected/openclaw"
+      git -C checkout worktree add -q --detach "$release"
+      git init -q other
+      gateway_install_root="$PWD/checkout"
+      status() { printf '{"service":{"loaded":true,"runtime":{"status":"%s"},"command":{},"layout":{"packageRootReal":"%s","entrypointReal":"%s/dist/index.js"}}}' "$state" "$root" "$root"; }
+      state=stopped; root="$release"
+      gateway_before_install="$(status | macos_gateway_runtime_from_status node "$gateway_install_root" git)"
+      gateway_service_refresh_plan status
+      root="$gateway_install_root"
+      gateway_service_refresh_plan status
+      root="$release"
+      status | macos_gateway_runtime_from_status node "$PWD/other" git
+      state=running
+      status | macos_gateway_runtime_from_status node "$gateway_install_root" git
+    `);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual(["stopped", "stopped", "unknown", "unknown"]);
   });
 
   it.each([

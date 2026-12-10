@@ -81,7 +81,7 @@ suite.define(() => {
         await row.getByRole("button", { name: `Test access: ${id}`, exact: true }).click();
         await row
           .locator(".model-providers__probe")
-          .getByText(/Access verified|Invalid response|failed/)
+          .getByText(/Access verified|Model, request, or response issue|failed/)
           .first()
           .waitFor({ timeout: 30_000 });
         expect(await row.locator(".model-providers__probe").textContent()).toContain(
@@ -100,9 +100,10 @@ suite.define(() => {
         .click();
       const result = broken.locator(".model-providers__probe");
       await result
-        .getByText(/Access verified|Invalid response|failed/)
+        .getByText(/Access verified|Model, request, or response issue|failed/)
         .first()
         .waitFor({ timeout: 30_000 });
+      expect(await result.textContent()).toContain("Model, request, or response issue");
       expect(await result.textContent()).not.toContain("Access verified");
     });
   });
