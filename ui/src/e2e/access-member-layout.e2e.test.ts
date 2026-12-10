@@ -422,9 +422,9 @@ suite.define(() => {
             }
           }
           const layout = await badge.evaluate((pill) => {
-            const row = pill.closest("li")!;
-            const title = row.querySelector(".ocid-access__title")!;
-            const action = row.querySelector(".ocid-access__remove");
+            const rowElement = pill.closest("li")!;
+            const title = rowElement.querySelector(".ocid-access__title")!;
+            const action = rowElement.querySelector(".ocid-access__remove");
             const textRects = (el: Element) => {
               const range = document.createRange();
               range.selectNodeContents(el);
@@ -444,7 +444,7 @@ suite.define(() => {
               );
             return {
               roleContained:
-                within(pillBounds, row.getBoundingClientRect()) &&
+                within(pillBounds, rowElement.getBoundingClientRect()) &&
                 textRects(pill).every((box) => within(box, pillBounds)),
               identityVisible:
                 titleRects.length === 1 && within(titleRects[0]!, title.getBoundingClientRect()),
@@ -457,7 +457,7 @@ suite.define(() => {
                     box.bottom <= actionBounds.top + 1 ||
                     box.top >= actionBounds.bottom - 1,
                 ),
-              removeHit: action ? !!hit && action.contains(hit) : null,
+              removeHit: action ? action.contains(hit ?? null) : null,
             };
           });
           expect.soft(layout, name).toEqual({
