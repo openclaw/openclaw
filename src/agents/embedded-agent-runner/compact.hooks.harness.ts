@@ -786,6 +786,8 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
         join(fixture.workspaceDir, "agents", agentId, "agent"),
       ),
       resolveAgentModelFallbacksOverride: vi.fn(() => undefined),
+      // Fork (#57): model-selection-resolve reads the entry-form fallbacks override.
+      resolveAgentModelFallbackEntriesOverride: vi.fn(() => undefined),
       resolveAgentWorkspaceDir: vi.fn(() => fixture.workspaceDir),
       resolveDefaultAgentDir: resolveDefaultAgentDirMock,
       resolveDefaultAgentId: vi.fn(() => "main"),

@@ -478,10 +478,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               // reached the provider. Keep a target-only entitlement rejection from
               // poisoning shared auth health for ordinary OpenAI model selection.
               // Fork (#32/#58) carries the candidate's named account and authored
-              // reasoning level; upstream #214049's `authProfileId: configuredFallbackProfileId`
-              // is covered here because the attempt options already resolve
-              // `authProfileId` from `profile ?? configuredFallbackProfileId`.
-              ...candidateRunOptionPatch(options),
+              // reasoning level. Upstream #214049 runs the attempt with the configured
+              // fallback account; keep that here too (an explicit `@profile` account
+              // still wins) instead of relying on the attempt layer having resolved it.
+              ...candidateRunOptionPatch({
+                ...options,
+                authProfileId: options.authProfileId || options.configuredFallbackProfileId,
+              }),
               ...(runOptions.forceFallbackRetry ? forceFallbackRetryOptionPatch(runOptions) : {}),
               classifyResult,
               allowTransientCooldownProbe: options.allowTransientCooldownProbe,
