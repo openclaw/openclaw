@@ -27,8 +27,8 @@ interface TelnyxProviderOptions {
   skipVerification?: boolean;
 }
 
-// The realtime stream token issued before answerCall expires 30s later, so a stalled
-// suppression_start must give up well before then to leave streaming_start a live token.
+// The answered caller hears nothing until the stream starts, so a stalled suppression_start
+// gives up quickly and the call streams without suppression.
 const NOISE_SUPPRESSION_START_TIMEOUT_MS = 5_000;
 
 /** OpenClaw engine tuning keys and the `noise_suppression_engine_config` names Telnyx expects. */
@@ -260,30 +260,38 @@ export class TelnyxProvider implements VoiceCallProvider {
   /**
    * Answer an inbound Telnyx call and attach its media stream. `input.providerCallId` is the
    * Telnyx call control ID, `input.callId` keys the idempotent `command_id`s, and
-   * `input.streamUrl`/`input.streamAuthToken` describe the optional realtime media stream.
+   * `input.issueStream` issues the optional realtime media stream's URL and auth token.
    * Resolves once every step has succeeded or been skipped.
    *
-   * Without a stream URL or without `noiseSuppression` configured, this sends a single `answer`
+   * The stream token is short-lived, so it is issued once, right before the request that
+   * carries the streaming fields, and never ages while an earlier step runs.
+   *
+   * Without a stream or without `noiseSuppression` configured, this sends a single `answer`
    * carrying any streaming fields, and an `answer` failure rejects.
    *
    * With both, the steps must run in this order, because Telnyx rejects `suppression_start`
    * while media streaming is active:
    * 1. `answer` without streaming fields. Failure hangs the call up (best effort, since Telnyx may
    *    have answered before its response was lost) and rejects with the `answer` error.
-   * 2. `suppression_start` with the configured direction, engine, and engine config, capped at 5s so the stream
-   *    token stays valid. Failure or timeout is logged and the call streams without suppression.
-   * 3. `streaming_start` with the streaming fields. Failure hangs the answered call up (a failed
-   *    hangup is only logged) and rejects with the `streaming_start` error as `cause`.
+   * 2. `suppression_start` with the configured direction, engine, and engine config, capped at 5s
+   *    so the caller is not left on silence. Failure or timeout is logged and the call streams
+   *    without suppression.
+   * 3. `streaming_start` with freshly issued streaming fields. Failure, including no stream being
+   *    issued, hangs the answered call up (a failed hangup is only logged) and rejects with the
+   *    error as `cause`.
    */
   async answerCall(input: AnswerCallInput): Promise<void> {
-    const streaming = buildTelnyxStreamingFields(input.streamUrl, input.streamAuthToken);
+    const issueStreamingFields = () => {
+      const stream = input.issueStream?.();
+      return buildTelnyxStreamingFields(stream?.streamUrl, stream?.streamAuthToken);
+    };
     // Telnyx rejects suppression_start while media streaming is active (422, code 90045),
     // so a suppressed call answers without its stream and starts it after suppression.
-    const suppression = input.streamUrl ? this.noiseSuppression : undefined;
+    const suppression = input.issueStream ? this.noiseSuppression : undefined;
     try {
       await this.api.request(`/calls/${input.providerCallId}/actions/answer`, {
         command_id: `openclaw-answer-${input.callId}`,
-        ...(suppression ? {} : streaming),
+        ...(suppression ? {} : issueStreamingFields()),
       });
     } catch (err) {
       // This answer carries no stream; if Telnyx answered but its response was lost, the
@@ -320,6 +328,10 @@ export class TelnyxProvider implements VoiceCallProvider {
       );
     }
     try {
+      const streaming = issueStreamingFields();
+      if (!("stream_url" in streaming)) {
+        throw new Error("no realtime stream session was issued");
+      }
       await this.api.request(`/calls/${input.providerCallId}/actions/streaming_start`, {
         command_id: `openclaw-streaming-${input.callId}`,
         ...streaming,

@@ -756,6 +756,41 @@ describe("processEvent (functional inbound calls)", () => {
     });
   });
 
+  it("lets the provider issue the stream token when it needs it, not before the answer", async () => {
+    const answerCall = vi.fn<(_: AnswerCallInput) => Promise<void>>().mockResolvedValue(undefined);
+    const streamSessionIssuer = vi.fn(() => ({
+      token: "token-xyz",
+      streamUrl: "wss://example.test/voice/stream/realtime/token-xyz",
+    }));
+    const ctx = createContext({
+      config: inboundConfig({
+        provider: "telnyx",
+        telnyx: { apiKey: "KEY123", connectionId: "CONN456" },
+        skipSignatureVerification: true,
+        realtime: { enabled: true },
+      }),
+      provider: createProvider({ name: "telnyx", answerCall }),
+      streamSessionIssuer,
+    });
+
+    await processEvent(ctx, inboundEvent("evt-answer-stream", "call-control-1", "+15552222222"));
+
+    // The token expires 30s after it is issued, so nothing is issued until the provider asks.
+    expect(streamSessionIssuer).not.toHaveBeenCalled();
+    const input = answerCall.mock.calls[0]?.[0];
+    expect(input?.issueStream?.()).toEqual({
+      streamUrl: "wss://example.test/voice/stream/realtime/token-xyz",
+      streamAuthToken: "token-xyz",
+    });
+    expect(streamSessionIssuer).toHaveBeenCalledExactlyOnceWith({
+      providerName: "telnyx",
+      callId: requireFirstActiveCall(ctx).callId,
+      from: "+15552222222",
+      to: expect.any(String),
+      direction: "inbound",
+    });
+  });
+
   it.each([
     ["per-call", undefined],
     ["main", { mainKey: "work" }],

@@ -213,15 +213,17 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     expect(body.stream_auth_token).toBeUndefined();
   });
 
-  it("embeds streaming fields in the answer action when streamUrl is provided", async () => {
+  it("embeds streaming fields in the answer action when a stream is issued", async () => {
     mockResponse();
     const provider = new TelnyxProvider(PROVIDER_CONFIG);
 
     await provider.answerCall({
       callId: "call-1",
       providerCallId: "call-control-1",
-      streamUrl: "wss://example.test/voice/stream/realtime/token-xyz",
-      streamAuthToken: "token-xyz",
+      issueStream: () => ({
+        streamUrl: "wss://example.test/voice/stream/realtime/token-xyz",
+        streamAuthToken: "token-xyz",
+      }),
     });
 
     const body = JSON.parse(requireFetchRequest().init?.body as string) as Record<string, unknown>;
@@ -284,8 +286,7 @@ describe("TelnyxProvider noise suppression", () => {
   const STREAMING_ANSWER = {
     callId: "call-1",
     providerCallId: "call-control-1",
-    streamUrl: STREAM_URL,
-    streamAuthToken: "token-xyz",
+    issueStream: () => ({ streamUrl: STREAM_URL, streamAuthToken: "token-xyz" }),
   };
   const request = (action: string, body: Record<string, unknown>) => ({
     url: `${ACTIONS}/${action}`,
@@ -352,7 +353,55 @@ describe("TelnyxProvider noise suppression", () => {
     expect(readRequests()).toEqual(requests);
   });
 
-  it("waits for suppression_start to settle, bounded inside the stream token lifetime", async () => {
+  it("issues the stream token once, right before the request that carries it", async () => {
+    // The token expires 30s after it is issued, so it must not age while earlier steps run.
+    const order: string[] = [];
+    apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
+      order.push(url.slice(ACTIONS.length + 1));
+      return { response: ok(), finalUrl: url, release: vi.fn(async () => {}) };
+    });
+    const issueStream = vi.fn(() => {
+      order.push("issue stream token");
+      return { streamUrl: STREAM_URL, streamAuthToken: "token-xyz" };
+    });
+    const input = { callId: "call-1", providerCallId: "call-control-1", issueStream };
+
+    await withSuppression({ direction: "outbound" }).answerCall(input);
+    expect(order).toEqual(["answer", "suppression_start", "issue stream token", "streaming_start"]);
+
+    // Without suppression the stream rides on the answer, so that is when it is issued.
+    order.length = 0;
+    await new TelnyxProvider(PROVIDER_CONFIG).answerCall(input);
+    expect(order).toEqual(["issue stream token", "answer"]);
+    expect(issueStream).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { outcome: "throws", message: "realtime handler is closing" },
+    { outcome: "returns nothing", message: "no realtime stream session was issued" },
+  ])(
+    "hangs the answered call up when issuing the stream $outcome",
+    async ({ outcome, message }) => {
+      mockTelnyxApi();
+      const answered = withSuppression({ direction: "outbound" }).answerCall({
+        callId: "call-1",
+        providerCallId: "call-control-1",
+        issueStream: (): undefined => {
+          if (outcome === "throws") {
+            throw new Error(message);
+          }
+        },
+      });
+      await expect(answered).rejects.toThrow(message);
+      expect(readRequests().map((sent) => sent.url.slice(ACTIONS.length + 1))).toEqual([
+        "answer",
+        "suppression_start",
+        "hangup",
+      ]);
+    },
+  );
+
+  it("waits for suppression_start to settle before streaming, bounded at five seconds", async () => {
     const response = createDeferred<Response>();
     const suppressionRequested = createDeferred<void>();
     let settled = false;

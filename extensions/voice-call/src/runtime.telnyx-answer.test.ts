@@ -1,6 +1,7 @@
 // Voice Call tests cover how a running Telnyx runtime answers inbound realtime calls.
 import crypto from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
@@ -95,6 +96,7 @@ describe("voice-call runtime answering inbound Telnyx realtime calls", () => {
     {
       name: "answers with the stream inline when noise suppression is not configured",
       actions: ["answer"],
+      order: ["issue stream token", "answer"],
     },
     {
       name: "starts Krisp suppression between the stream-less answer and streaming_start",
@@ -104,6 +106,7 @@ describe("voice-call runtime answering inbound Telnyx realtime calls", () => {
         engineConfig: { model: "krisp-viva-tel-lite-v1.kef", suppressionLevel: 100 },
       },
       actions: ["answer", "suppression_start", "streaming_start"],
+      order: ["answer", "suppression_start", "issue stream token", "streaming_start"],
       suppressionBody: {
         command_id: expect.stringMatching(/^openclaw-suppression-/),
         direction: "outbound",
@@ -119,13 +122,18 @@ describe("voice-call runtime answering inbound Telnyx realtime calls", () => {
       noiseSuppression: { direction: "outbound", engine: "Krisp" },
       reject: "suppression_start",
       actions: ["answer", "suppression_start", "streaming_start"],
+      order: ["answer", "suppression_start", "issue stream token", "streaming_start"],
       warning: "Noise suppression failed to start",
     },
-  ] as const)("$name", async ({ noiseSuppression, reject, actions, suppressionBody, warning }) => {
+  ] as const)("$name", async (scenario) => {
+    const { noiseSuppression, reject, actions, order, suppressionBody, warning } = scenario;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     // The answer path is done once its last command goes out.
     const lastCommandSent = createDeferred<void>();
+    // Telnyx commands and stream token issuing, in the order they happened.
+    const happened: string[] = [];
     apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
+      happened.push(url.slice(url.lastIndexOf("/") + 1));
       if (url.endsWith(`/${actions.at(-1)}`)) {
         lastCommandSent.resolve();
       }
@@ -139,12 +147,19 @@ describe("voice-call runtime answering inbound Telnyx realtime calls", () => {
       };
     });
     const runtime = await startRuntime(noiseSuppression);
+    const issueStreamSession = runtime.manager.streamSessionIssuer;
+    runtime.manager.streamSessionIssuer = (request) => {
+      happened.push("issue stream token");
+      return expectDefined(issueStreamSession, "realtime stream session issuer")(request);
+    };
     try {
       const callControlId = await deliverInboundCall(runtime);
       await lastCommandSent.promise;
       const commands = readCommands(callControlId);
 
       expect(commands.map((command) => command.action)).toEqual(actions);
+      // The 30s stream token is issued only when the request that carries it is next.
+      expect(happened).toEqual(order);
       // The stream fields ride on the only answer when unset, otherwise on streaming_start.
       expect(commands.at(-1)?.body).toMatchObject(STREAM_FIELDS);
       if (suppressionBody) {
