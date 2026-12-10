@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
+import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-config-runtime";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -12,7 +13,7 @@ import {
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chromeProductRoots,
   installChromeExtensionBootstrap,
@@ -78,6 +79,16 @@ function required<T>(value: T | null | undefined, message: string): T {
   }
   return value;
 }
+
+beforeEach(async () => {
+  const { builtAt }: { builtAt: string } = JSON.parse(
+    await fs.readFile(path.resolve("dist/build-info.json"), "utf8"),
+  );
+  const build = vi.spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt").mockReturnValue(builtAt);
+  cleanups.push(async () => {
+    build.mockRestore();
+  });
+});
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) {

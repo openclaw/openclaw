@@ -1,4 +1,4 @@
-import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
+import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-config-runtime";
 import { beforeEach, expect, it, vi } from "vitest";
 import { relayTestKey } from "../../chrome-extension/relay-key.test-support.js";
 import { buildBrowserExtensionPairing as buildPairing } from "./extension-pairing.js";
@@ -13,7 +13,9 @@ const RELAY_KEY = relayTestKey(5);
 const extensionProfile = (cdpPort: number) => ({ driver: "extension" as const, cdpPort });
 const gatewayTransport = { localTransport: "gateway" as const };
 beforeEach(() => {
-  vi.spyOn(runtimeEnv, "resolveRuntimeServiceBuiltAt").mockReturnValue(new Date().toISOString());
+  vi.spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt").mockReturnValue(
+    new Date().toISOString(),
+  );
   vi.mocked(ensureExtensionRelayToken).mockResolvedValue(RELAY_KEY);
 });
 

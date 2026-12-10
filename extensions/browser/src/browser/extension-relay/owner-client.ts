@@ -1,3 +1,4 @@
+import { extractErrorCode } from "openclaw/plugin-sdk/security-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { ConnectOverCDPTransport } from "playwright-core";
@@ -98,18 +99,17 @@ export class RelayOwnerClient {
     token: string;
     signal: AbortSignal;
   }) {
-    const version = browserRelayMinimumAuthVersion();
     try {
-      return new RelayOwnerClient((await authenticateRelayOwner(params, version)).ws);
+      return new RelayOwnerClient((await authenticateRelayOwner(params, 3)).ws);
     } catch (error) {
       if (
-        version !== 2 ||
+        browserRelayMinimumAuthVersion() !== 2 ||
         !(error instanceof Error) ||
-        error.message !== "Unexpected server response: 426"
+        error.message !== "Unexpected server response: 403"
       ) {
         throw error;
       }
-      return new RelayOwnerClient((await authenticateRelayOwner(params, 3)).ws);
+      return new RelayOwnerClient((await authenticateRelayOwner(params, 2)).ws);
     }
   }
 
@@ -301,5 +301,25 @@ export class RelayOwnerClient {
       this.closed = true;
       this.ws.close();
     }));
+  }
+}
+
+export async function readServingRelayStatus(port: number, profile: string, token: string) {
+  let client: RelayOwnerClient | undefined;
+  try {
+    client = await RelayOwnerClient.connect({
+      port,
+      profile,
+      token,
+      signal: AbortSignal.timeout(5000),
+    });
+    return await client.status();
+  } catch (error) {
+    if (extractErrorCode(error) === "ECONNREFUSED") {
+      return null;
+    }
+    throw error;
+  } finally {
+    await client?.close();
   }
 }

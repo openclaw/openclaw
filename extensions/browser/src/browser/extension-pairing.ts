@@ -14,6 +14,7 @@ import {
 } from "./config.js";
 import { browserRelayMinimumAuthVersion } from "./extension-relay/auth-release.js";
 import { relayKeyIdFromHex } from "./extension-relay/auth-v2-crypto.js";
+import { readServingRelayStatus } from "./extension-relay/owner-client.js";
 import {
   ensureExtensionRelayToken,
   readExtensionRelayToken,
@@ -114,9 +115,13 @@ export async function buildBrowserExtensionPairing(params: {
   ) {
     throw new Error("Gateway TLS pairing requires --gateway-url wss://<certificate-host>[:port]");
   }
+  const nativeGateway = !gateway && !configuredRemote && params.localTransport === "gateway";
+  const nativeTarget =
+    nativeGateway && authVersion === 3 ? await resolveAuthenticatedLocalGatewayTargetV1() : null;
   const gatewayHint =
     gateway ||
     configuredRemote ||
+    nativeTarget?.url ||
     `${params.cfg.gateway?.tls?.enabled ? "wss" : "ws"}://127.0.0.1:${resolveGatewayPort(params.cfg)}`;
   // Native local bootstrap needs the Gateway to wake Browser control. Manual
   // local pairing and browser nodes target an already-running host relay.
@@ -129,8 +134,10 @@ export async function buildBrowserExtensionPairing(params: {
   }
   relayUrl.searchParams.set("gateway", gatewayHint);
   if (authVersion === 3) {
-    let listener = relayListenerAudience("relay", relayPort);
-    if (relayUrl.pathname === GATEWAY_EXTENSION_RELAY_PATH) {
+    let listener = nativeGateway
+      ? relayListenerAudience("gateway", nativeTarget?.port ?? resolveGatewayPort(params.cfg))
+      : relayListenerAudience("relay", relayPort);
+    if (gateway) {
       let rpc = params.gatewayRpc;
       if (!rpc?.port && !rpc?.url) {
         const local = await resolveAuthenticatedLocalGatewayTargetV1();
@@ -166,8 +173,15 @@ export async function buildBrowserExtensionPairing(params: {
       relayUrl.searchParams.set("profile", name);
     }
     relayUrl.searchParams.set("listener", listener);
-    if (params.localTransport === "gateway" && relayUrl.pathname === GATEWAY_EXTENSION_RELAY_PATH) {
-      relayUrl.searchParams.set("relayPort", String(relayPort));
+    if (nativeGateway || relayUrl.pathname === "/extension") {
+      const owner = await readServingRelayStatus(relayPort, name ?? "default", token);
+      const releasedOwner = owner && owner.v2Deadline === undefined;
+      if (releasedOwner && !nativeGateway) {
+        throw new Error("Update the running browser relay before requesting a v3 pairing.");
+      }
+      if (nativeGateway && !releasedOwner) {
+        relayUrl.searchParams.set("relayPort", String(relayPort));
+      }
     }
   }
   return {

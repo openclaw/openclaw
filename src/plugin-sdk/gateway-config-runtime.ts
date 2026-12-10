@@ -35,3 +35,5 @@ export async function resolveAuthenticatedLocalGatewayTargetV1(): Promise<{
     url: status.gateway.probeUrl,
   };
 }
+
+export { resolveRuntimeServiceBuiltAt } from "../version.js";

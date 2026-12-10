@@ -25,6 +25,7 @@ import {
   BROWSER_RELAY_AUTH_LABEL,
   relayKeyIdFromHex,
 } from "../browser/extension-relay/auth-v2-crypto.js";
+import { readServingRelayStatus } from "../browser/extension-relay/owner-client.js";
 import { ensureExtensionRelayToken } from "../browser/extension-relay/relay-auth.js";
 import {
   observeBrowserExtensionSetup,
@@ -42,17 +43,29 @@ function requestedRelayAuthVersion(value: unknown): 2 | 3 {
   throw new Error("--auth-version must be 2 or 3");
 }
 
-async function buildCdpEndpoint(legacyBearer: boolean, authVersion: 2 | 3) {
+async function discoverCdpRelay(profile?: string) {
   const cfg = await captureRuntimeConfigAsyncReader()();
-  const { resolved, name, relayPort } = browserPairingProfile(cfg);
+  const { resolved, name, relayPort } = browserPairingProfile(cfg, profile);
   const token = await ensureExtensionRelayToken();
+  const owner = await readServingRelayStatus(relayPort, name ?? "default", token);
+  return { resolved, name, relayPort, token, owner };
+}
+
+async function buildCdpEndpoint(
+  { resolved, name, relayPort, token, owner }: Awaited<ReturnType<typeof discoverCdpRelay>>,
+  legacyBearer: boolean,
+  requested: unknown,
+) {
+  const minimumAuthVersion = owner?.v2Deadline === 0 ? 3 : browserRelayMinimumAuthVersion();
+  const authVersion =
+    requested === undefined ? minimumAuthVersion : requestedRelayAuthVersion(requested);
   const browserUrl = `http://127.0.0.1:${relayPort}`;
   if (legacyBearer && !resolved.extensionRelay.allowLegacyAuth) {
     throw new Error(
       "Legacy browser relay auth is disabled; remove --legacy-bearer and use Browser Relay Authentication v3.",
     );
   }
-  if (authVersion === 2 && browserRelayMinimumAuthVersion() === 3) {
+  if (authVersion === 2 && minimumAuthVersion === 3) {
     throw new Error(
       "Browser relay authentication v3 is required; update this client and use --auth-version 3.",
     );
@@ -62,7 +75,7 @@ async function buildCdpEndpoint(legacyBearer: boolean, authVersion: 2 | 3) {
       schemaVersion: 1,
       owner: await resolveLocalHostIdentityV1(),
       profile: name ?? "default",
-      minimumAuthVersion: browserRelayMinimumAuthVersion(),
+      minimumAuthVersion,
     }),
     browserUrl,
     wsEndpoint: `ws://127.0.0.1:${relayPort}/cdp`,
@@ -414,10 +427,10 @@ export function registerBrowserExtensionCommands(
       });
     });
 
-  extension
+  let discovery: Awaited<ReturnType<typeof discoverCdpRelay>>;
+  const cdp = extension
     .command("cdp")
     .description("Print non-secret Browser Relay Authentication CDP metadata")
-    .option("--auth-version <version>", "Request versioned relay metadata (2 or 3)")
     .option("--json", "Print the endpoint as JSON")
     .option(
       "--legacy-bearer",
@@ -427,10 +440,7 @@ export function registerBrowserExtensionCommands(
       await runBrowserCliCommand(async () => {
         const json = opts.json === true || parentOpts(command).json === true;
         const legacyBearer = opts.legacyBearer === true;
-        const endpoint = await buildCdpEndpoint(
-          legacyBearer,
-          requestedRelayAuthVersion(opts.authVersion),
-        );
+        const endpoint = await buildCdpEndpoint(discovery, legacyBearer, opts.authVersion);
         if (legacyBearer) {
           defaultRuntime.error(
             theme.warn(
@@ -460,4 +470,16 @@ export function registerBrowserExtensionCommands(
         defaultRuntime.log(lines.join("\n"));
       });
     });
+  extension.hook("preSubcommand", async (parent, command) => {
+    if (command !== cdp) {
+      return;
+    }
+    if (!parent.args.some((arg) => arg === "--help" || arg === "-h")) {
+      discovery = await discoverCdpRelay(parentOpts(command).browserProfile);
+      if (discovery.owner && discovery.owner.v2Deadline === undefined) {
+        return;
+      }
+    }
+    cdp.option("--auth-version <version>", "Request versioned relay metadata (2 or 3)");
+  });
 }

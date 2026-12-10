@@ -5,7 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
+import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-config-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -296,7 +296,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
 
   it("bounds v2 to the 14 days starting at the build timestamp", () => {
     using build = vi
-      .spyOn(runtimeEnv, "resolveRuntimeServiceBuiltAt")
+      .spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt")
       .mockReturnValue("2030-01-01T00:00:00Z");
     const deadline = Date.parse("2030-01-15T00:00:00Z");
     expect(browserRelayV2Deadline(deadline - 1)).toBe(deadline);
@@ -306,7 +306,7 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
   });
 
   it("serves existing v2 extension and CDP sockets until the build deadline", async () => {
-    using built = vi.spyOn(runtimeEnv, "resolveRuntimeServiceBuiltAt");
+    using built = vi.spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt");
     built.mockReturnValue(new Date(Date.now() - 14 * 86_400_000 + 2_000).toISOString());
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     const relayUrl = `ws://127.0.0.1:${handle.port}/extension`;

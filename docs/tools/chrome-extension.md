@@ -546,7 +546,7 @@ release, existing v2 clients also work, independently of `allowLegacyAuth`.
 During that period, `openclaw browser extension cdp --json` returns the
 published v2 discovery format. Capable clients request
 `openclaw browser extension cdp --json --auth-version 3` for schema-1 host and
-listener metadata. After the deadline, the host requires v3.
+listener metadata. When a relay is running, discovery checks which version it serves. A separately installed v2 daemon keeps the unversioned interface until it updates. After the deadline, the host requires v3.
 OpenClaw and an external client can stay connected together. When a client
 enables Runtime, the extension checks current tab access before the relay
 replays existing execution contexts to that new subscriber. This does not

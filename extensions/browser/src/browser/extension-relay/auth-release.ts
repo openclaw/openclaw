@@ -1,5 +1,5 @@
 import type { EventEmitter } from "node:events";
-import { resolveRuntimeServiceBuiltAt } from "openclaw/plugin-sdk/runtime-env";
+import { resolveRuntimeServiceBuiltAt } from "openclaw/plugin-sdk/gateway-config-runtime";
 
 export function browserRelayV2Deadline(now = Date.now()): number {
   const builtAt = Date.parse(resolveRuntimeServiceBuiltAt() ?? "");

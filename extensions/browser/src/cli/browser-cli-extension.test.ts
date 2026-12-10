@@ -1,9 +1,10 @@
 import { Command } from "commander";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
+import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-config-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { installChromeExtensionBootstrap } from "../browser/extension-install.js";
 import { relayKeyIdFromHex } from "../browser/extension-relay/auth-v2-crypto.js";
+import * as relayOwner from "../browser/extension-relay/owner-client.js";
 
 // Metadata output must remain usable without loading browser or agent execution runtimes.
 const rejectRuntimeImport = vi.hoisted(() => () => {
@@ -79,7 +80,9 @@ describe("browser extension pairing Gateway URL", () => {
     expect(output.error).toHaveBeenCalledWith(expect.stringContaining(message));
   }
   beforeEach(async () => {
-    vi.spyOn(runtimeEnv, "resolveRuntimeServiceBuiltAt").mockReturnValue(new Date().toISOString());
+    vi.spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt").mockReturnValue(
+      new Date().toISOString(),
+    );
     configMocks.read.mockReset().mockReturnValue({});
     runtimeCapture = (
       await import("./browser-cli-extension.test-support.js")
@@ -222,7 +225,25 @@ describe("browser extension pairing Gateway URL", () => {
     expect(output.log).not.toHaveBeenCalled();
   });
 
+  const ownerStatus = { ready: false, identity: null, generation: 0, allowLegacyAuth: false };
+
+  it("keeps a released daemon on the unversioned discovery interface", async () => {
+    vi.spyOn(relayOwner, "readServingRelayStatus").mockResolvedValue(ownerStatus);
+    await expect(run(["cdp", "--json", "--auth-version", "3"])).rejects.toMatchObject({
+      code: "commander.unknownOption",
+    });
+    expect(output.json).not.toHaveBeenCalled();
+    await run(["cdp", "--json"]);
+    expect(output.json).toHaveBeenCalledWith(
+      expect.objectContaining({ auth: expect.objectContaining({ version: 2 }) }),
+    );
+  });
+
   it.each([2, 3] as const)("prints the exact v%i discovery contract", async (version) => {
+    vi.spyOn(relayOwner, "readServingRelayStatus").mockResolvedValue({
+      ...ownerStatus,
+      v2Deadline: Date.now() + 60_000,
+    });
     const port = 21117;
     configMocks.read.mockReturnValue({
       browser: { profiles: { custom: { driver: "extension", cdpPort: port, color: "#00AA00" } } },
