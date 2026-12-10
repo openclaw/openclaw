@@ -1,0 +1,195 @@
+FIXED IN LOCAL CANDIDATE; PUBLICATION AWAITS EXACT ISSUE-TEXT APPROVAL
+
+Unpublished candidate: 6ed290a381b86820d7c40671df18019db7ada756
+Implementation base: 02251a454e0d74a275eb3c1922bbc3d6a276cd2e
+Accepted stock-main replay: f92037e5f5356b31a8d707fbc2d4979a3b31e921
+Baseline run: https://crabbox.openclaw.ai/portal/runs/run_f0e11b82032cfc7f0f6d97dc39b48acb
+Final run: https://crabbox.openclaw.ai/portal/runs/run_d5ed6e199cec9f855d2abd04d9bfbd0e
+
+Intent: preserve forced loading and ordinary DM routing from PR #82418. Peter introduced forceInitialHistory in fixup 899f30a65425f4cfe067e0f5bcadc2e3ecc3c9a8 to recover unseen thread context despite an existing/legacy DM session. The later narrow repair authorization permits removing overlap, not forced loading.
+History: https://github.com/openclaw/openclaw/pull/82418
+Fixup: https://github.com/openclaw/openclaw/commit/899f30a65425f4cfe067e0f5bcadc2e3ecc3c9a8
+Maintainer confirmation: https://github.com/openclaw/openclaw/pull/82418#issuecomment-4467247934
+
+ROOT CAUSE AND REPAIR
+Slack reloaded an ordinary DM thread into a rendered Thread history string, outside the shared structured-history completed-answer filter. The first reply was present as an original user turn and injected again on the next reply.
+The repair reuses the existing candidate-ID/text/completed-answer query before Slack renders its window. It removes no forced loading, changes no routing, and adds no config, persistence, IDs, schema, dependency patch, or UI.
+The SDK diff reports one added export, 30 changed reachable declarations and 195 affected export reachability entries, with acknowledgement digest 037c250f. This is not a 195-export addition. One lazy channel-inbound SDK export is added because Slack cannot import private core code. Passing all thread context through the general structured history path would also change its rendering and impose that path's 200-row cap. The existing filter remains the single transcript-policy owner.
+
+REAL BOUNDARY PROOF
+Actual built isolated Gateway, HMAC-signed Slack HTTP event ingress, fake Slack Web API and deterministic recording model HTTP endpoint. Bundled ordinary DM/session/history behavior retained. Not live Slack or real inference.
+
+dm-first-reply:
+  DM_ROOT_MARKER: 1 -> 1
+  DM_REPLY_ONE_MARKER: 1 -> 1
+  Provider request bytes: 48877 -> 48877
+  Ingress-to-provider milliseconds: 2089.03 -> 2312.28
+  Slack history reads: 2 -> 2
+  Model requests: 1 -> 1
+
+dm-second-reply:
+  DM_ROOT_MARKER: 2 -> 2
+  DM_REPLY_ONE_MARKER: 2 -> 1
+  DM_REPLY_TWO_MARKER: 1 -> 1
+  Provider request bytes: 53238 -> 53072
+  Ingress-to-provider milliseconds: 251.22 -> 253.42
+  Slack history reads: 1 -> 1
+  Model requests: 1 -> 1
+
+channel-first-reply:
+  CHANNEL_ROOT_MARKER: 2 -> 2
+  CHANNEL_REPLY_ONE_MARKER: 1 -> 1
+  Provider request bytes: 48808 -> 48808
+  Ingress-to-provider milliseconds: 352.39 -> 326.16
+  Slack history reads: 2 -> 2
+  Model requests: 1 -> 1
+
+channel-second-reply:
+  CHANNEL_ROOT_MARKER: 4 -> 4
+  CHANNEL_REPLY_ONE_MARKER: 1 -> 1
+  CHANNEL_REPLY_TWO_MARKER: 1 -> 1
+  Provider request bytes: 54356 -> 54356
+  Ingress-to-provider milliseconds: 195.92 -> 204.03
+  Slack history reads: 2 -> 2
+  Model requests: 1 -> 1
+
+existing-dm-new-thread-first-reply:
+  DM_ROOT_MARKER: 2 -> 2
+  DM_REPLY_ONE_MARKER: 2 -> 1
+  DM_REPLY_TWO_MARKER: 1 -> 1
+  NEW_DM_THREAD_ROOT_MARKER: 1 -> 1
+  NEW_DM_UNSEEN_REPLY_MARKER: 1 -> 1
+  NEW_DM_THREAD_REPLY_MARKER: 1 -> 1
+  Provider request bytes: 57977 -> 57811
+  Ingress-to-provider milliseconds: 213.19 -> 211.07
+  Slack history reads: 2 -> 2
+  Model requests: 1 -> 1
+
+All five final signed events returned HTTP 200. Replay assertions verified one model request and one correctly threaded answer per event. First-reply root/current marker and unseen-root/unseen-reply controls are preserved.
+Counts and byte lengths come from actual captured requests. Timings are single observations on separate AWS runs (baseline m7a.8xlarge, 126077 MiB; final c7a.8xlarge, 62909 MiB; both 32 CPUs), not an interleaved latency benchmark or evidence of a speedup. The accepted baseline and final implementation base differ; total prompt bytes can also move with unrelated main changes. This is a duplication repair, not a latency-performance claim.
+
+LIMITS
+Only unchanged text with an existing message ID and a completed answer in the bounded active session is omitted. Unseen, edited, unfinished and attachment-bearing rows remain eligible. Fresh/stale-session seeding is retained. The existing reader uses a 10,000-message / 64-MiB physical tail bound and the oldest candidate minus ten-minute clock skew; rows not found remain eligible. It does not introduce another transcript parser or cache.
+History-only roots that were never canonical user turns can still recur. The separately observed channel-root repetition is unchanged and out of scope. Large-tail/compaction/media variants were not separately exercised through the final fake-Slack Gateway replay.
+
+PER-FILE REASONS
+extensions/slack/src/monitor/message-handler/prepare-thread-context.ts: apply existing answered-history filter to forced ordinary DM loads; retain unseen/media rows and avoid reintroducing an omitted root through starter fallback.
+src/channels/inbound-event/session-transcript-context.runtime.ts: return the existing filter result so both structured recent history and Slack use one owner.
+src/plugin-sdk/channel-inbound.ts: expose that owner lazily at the supported plugin boundary; one additive helper, no eager runtime graph.
+extensions/slack/src/monitor/message-handler/prepare.test.ts: extend an existing DM/MPIM regression with a real persisted answered turn and unseen control; runtime config fixture setup/cleanup preserves the production reader contract.
+docs/channels/slack/threads-and-sessions.md: explain preserved forced loading and the overlap rule.
+docs/plugins/sdk-channel-inbound.md: document the supported additive helper and conservative semantics.
+
+SIZE
+1	0	docs/channels/slack/threads-and-sessions.md
+6	0	docs/plugins/sdk-channel-inbound.md
+34	2	extensions/slack/src/monitor/message-handler/prepare-thread-context.ts
+46	5	extensions/slack/src/monitor/message-handler/prepare.test.ts
+13	8	src/channels/inbound-event/session-transcript-context.runtime.ts
+9	0	src/plugin-sdk/channel-inbound.ts
+Total: 6 files, +109/-15. Source: 3 files, +56/-10. Tests: 1 file, +46/-5. Docs: 2 files, +7/-0. Generated: 0.
+This is spread across adapter, shared runtime, SDK and docs for a small bug. The growth is the supported reuse seam, Slack row mapping, and one strengthened existing regression, not a second state owner. It replaces context-bound mutation with a reusable returned filter result and removes duplicate answered prompt context.
+
+VERIFICATION
+Red: corrected regression fixture against old source failed on the duplicate-context not-to-contain assertion. Green: same fixture passes with repair. The temporary runtime-config failure was a fixture omission, fixed without weakening assertions. A prefer-const failure was repaired in source; prior build was intentionally stopped.
+
+tests-green.log:
+ ✓  extension-slack  extensions/slack/src/monitor/message-handler/prepare.test.ts > slack prepareSlackMessage inbound contract > preserves thread context in an existing session (MPIM: false) 1228ms
+ ✓  extension-slack  extensions/slack/src/monitor/message-handler/prepare.test.ts > slack prepareSlackMessage inbound contract > preserves thread context in an existing session (MPIM: true) 66ms
+[2m Test Files [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[32m77 passed[39m[22m[90m (77)[39m
+[2m   Duration [22m 77.88s[2m (transform 85%, tests 9%, import 5%, worker 1%)[22m
+
+types-core.log:
+$ node scripts/run-tsgo.mjs -p tsconfig.core.json --incremental --tsBuildInfoFile .artifacts/tsgo-cache/core.tsbuildinfo
+[dist artifacts] waiting for checkout ownership: /work/crabbox/cbx_8db34e2fb125/openclaw/.artifacts/dist-artifacts.lock
+
+types-extensions.log:
+$ node scripts/run-tsgo.mjs -p tsconfig.extensions.json --incremental --tsBuildInfoFile .artifacts/tsgo-cache/extensions.tsbuildinfo
+
+lint.log:
+[dist artifacts] waiting for checkout ownership: /work/crabbox/cbx_8db34e2fb125/openclaw/.artifacts/dist-artifacts.lock
+[plugin-sdk boundary dts] emitted 15181 files
+✓ No problems in 4 files [10.11s]
+
+format.log:
+Checking formatting...
+
+All matched files use the correct format.
+Finished in 5ms on 6 files using 32 threads.
+
+build.log:
+  - plugin control-ui-locale-modules load (44 calls)
+  - plugin vite:asset load (22 calls)
+  … and 3 more
+See https://rolldown.rs/reference/InputOptions.checks#bundlertimings for more details.
+
+verified 1035 finalized Control UI sidecars
+[build-all] ui:build done in 29.7s
+[build-all] write-build-info
+[build-all] write-build-info done in 224ms
+[build-all] write-cli-startup-metadata
+[build-all] write-cli-startup-metadata done in 5.24s
+[build-all] phase timings: total 4m 2.9s; slowest write-unified-entry-dts 1m 16.6s; tsdown 52.3s; tsdown-packages 30.3s; ui:build 29.7s; check-cli-bootstrap-imports 16.3s; tsdown-ai 9.14s; external-plugins:local-dist 6.54s; runtime-postbuild 6.42s; write-cli-startup-metadata 5.24s; plugins:assets:build 3.94s; runtime:scripts:check 3.07s; plugins:assets:copy 1.80s; write-build-info 224ms; build-stamp 111ms; native-protocol 93ms; runtime-postbuild-stamp 80ms; protocol-validators 68ms
+
+slack-import-memory.log:
+      },
+      "stderrPreview": "__OPENCLAW_IMPORT_COMPLETE__=57a7f1f6-2322-43b6-9bd8-878f3b47cdb1\n__OPENCLAW_IMPORT_RESOURCES__={\"pid\":11191,\"maxRssKb\":107724,\"userCpuUs\":299007,\"systemCpuUs\":54271,\"runtime\":{\"node\":\"v24.22.3\",\"v8\":\"13.6.233.17-node.63\",\"abi\":\"137\",\"platform\":\"linux\",\"arch\":\"x64\"}}",
+      "deltaFromBaselineMb": 59.25
+    }
+  ],
+  "qualification": {
+    "qualified": true,
+    "gaps": [],
+    "scope": "cold-import-snapshot",
+    "temporaryHomeRemoved": true
+  }
+}
+
+sdk-exports.log:
+$ node --import ./scripts/tsx.mjs scripts/sync-plugin-sdk-exports.mts --check
+plugin-sdk registration synced.
+
+sdk-api.log:
+      export declare function filterAnsweredChannelHistory(params: Parameters<typeof filterAnsweredChannelHistory>[0]): Promise<HistoryEntry[]>;
+
+- `filterAnsweredChannelHistory`
+    before:
+      declaration unavailable
+    after:
+      export declare function filterAnsweredChannelHistory(params: {
+          agentId: string;
+          history: HistoryEntry[];
+          sessionKey: string;
+          storePath: string;
+      }): Promise<HistoryEntry[]>;
+
+Retained unchanged-input checks from prior head 62dedf3c59f366905d765fc88dd700aaeda9be73: 20 SQLite transcript-context tests, 6 channel-inbound SDK tests, 27 prompt-prefix stability tests. Those production inputs were unchanged by the fixture and prefer-const amendments; these are reused evidence, not claimed as new-head executions.
+Author/pr-simplify review completed against the full six-file diff and actual owners. Independent local review unavailable: no bound autoreview tool in this scoped session; no host-CLI or credential workaround attempted.
+
+PUBLICATION
+No issue or PR published, no hosted CI or re-review requested, no merge or auto-merge. New issue publication needs word-for-word approval under the personal public-text rule. The exact proposed issue is in issue-draft.md. After approval: create/assign issue to daniel-lxs, publish main-based PR as managed roboclaw-bot, verify body/head, run exact-head CI, and post exactly @clawsweeper re-review. Do not call this ready yet.
+
+WORK SESSIONS
+Original discussion: https://team.openclaw.ai/chat/roboclaw/~key/task-slack-dm-thread-replies-resend-history-s5f591c25
+Implementation and verification: https://team.openclaw.ai/chat/roboclaw/~key/subagent/c04f57d2-858f-4de3-a35a-cc13f00b56d7
+
+Gateway cleanup: {"process": "confirmed-stopped", "errors": []}
+Lease release and current-main comparison are recorded in the completion reply and retained task receipts. Active checkout and meaningful proof are preserved. No automations created.
+Not verified: live Slack, real inference, platform variants beyond this replay, statistical latency, hosted CI, independent/hosted review, or published remote head.
+
+CLOSEOUT RECEIPT
+Final AWS lease cbx_8db34e2fb125 reported released (instance i-0d1db1ce1c6ced305). Stop emitted timeouts for remote hydration-marker and egress-client cleanup before returning the release receipt; no surviving task workload was observed. Prior resumed/superseded leases cbx_3f09bd7c2727, cbx_a3bfd8c9152a and cbx_61fcd639f4a1 also have released receipts. Six matched task-owned failure capsules and two completed sync scratch files were removed. The active checkout, accepted baseline, final wire evidence, red/green logs and retry/recovery receipts remain for approval and publication.
+Last current-main comparison: 9613acfca63852c05649245772ddeef643c9f142; no changes to the six candidate paths since implementation base. No tracked dirty changes. No running task process remained at closeout.
+
+COMMANDS
+Final runner: crabbox run --provider aws --pond openclaw --git-seed-range 02251a454e0d74a275eb3c1922bbc3d6a276cd2e..6ed290a381b86820d7c40671df18019db7ada756 --no-hydrate --min-memory-mib 16384 --timing-json --ttl 90m --stop-after always --label slack-dm-history-verified --script .openclaw/tmp/slack-dm-history-fix/verified-run.sh
+The run also used distinct success/failure download paths for .openclaw/tmp/slack-dm-history-fix/evidence.tgz. Exact controller invocation is in the session tool history and runner log. Script retains the full signed-event fixture.
+Focused: corepack pnpm test extensions/slack/src/monitor/message-handler/prepare.test.ts extensions/slack/src/monitor/message-handler/prepare-thread-context.test.ts --maxWorkers=1
+Types: corepack pnpm tsgo:core; corepack pnpm tsgo:extensions
+Lint: node scripts/run-oxlint.mjs <four changed TypeScript files>
+Format: corepack pnpm exec oxfmt --check <six changed files>
+Build: OPENCLAW_BUILD_PRIVATE_QA=1 corepack pnpm build
+Imports: corepack pnpm test:extensions:memory -- --extension slack --skip-combined --concurrency 1
+SDK: corepack pnpm plugin-sdk:check-exports; corepack pnpm plugin-sdk:api:diff --base 02251a454e0d74a275eb3c1922bbc3d6a276cd2e --head 6ed290a381b86820d7c40671df18019db7ada756 --json <runtime/sdk-api.json>
+Replay: SLACK_REPLAY_SOURCE_SHA=6ed290a381b86820d7c40671df18019db7ada756 node --import ./scripts/tsx.mjs .openclaw/tmp/slack-dm-history-fix/replay.mjs

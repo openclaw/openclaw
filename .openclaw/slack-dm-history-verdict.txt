@@ -1,0 +1,96 @@
+REPRODUCED; stopped before repair because forced DM-thread history loading was deliberate.
+
+Investigation: ordinary Slack DM thread replies repeat already-transcribed earlier requests.
+Date: 2026-12-10 UTC
+Tested main / unchanged final HEAD: f92037e5f5356b31a8d707fbc2d4979a3b31e921
+Remote transport HEAD: f92037e5f5356b31a8d707fbc2d4979a3b31e921
+Latest inspected main: dc60166c66095183e8dbddf74f0fd2ddad7e6518; only UI paths changed since the tested head.
+Original discussion: https://team.openclaw.ai/chat/roboclaw/~key/task-slack-dm-thread-replies-resend-history-s5f591c25
+Implementation and verification: https://team.openclaw.ai/chat/roboclaw/~key/subagent/c04f57d2-858f-4de3-a35a-cc13f00b56d7
+
+HISTORY DECISION
+git blame assigns prepare.ts forceInitialHistory to merged commit ffdc7aa7a6d5d08c036cc10a8799ed1c6d53544b.
+https://github.com/openclaw/openclaw/commit/ffdc7aa7a6d5d08c036cc10a8799ed1c6d53544b
+The exact maintainer fixup that introduced forceInitialHistory is 899f30a65425f4cfe067e0f5bcadc2e3ecc3c9a8, authored by Peter Steinberger:
+https://github.com/openclaw/openclaw/commit/899f30a65425f4cfe067e0f5bcadc2e3ecc3c9a8
+The PR explicitly records: "legacy thread-session store entries do not suppress Slack thread history."
+https://github.com/openclaw/openclaw/pull/82418
+Maintainer confirmation of the rebased fixups and focused preserve-history proof:
+https://github.com/openclaw/openclaw/pull/82418#issuecomment-4467247934
+The same change added an existing-DM-session fixture requiring an unseen earlier user follow-up to remain in ThreadHistoryBody.
+Analysis: ordinary DM threads deliberately share the base DM session. A fresh/existing base session does not prove that a newly addressed Slack thread has been read. Removing forceInitialHistory would skip its earlier non-root replies; prepare.ts would retain only the starter fallback. The new-thread control below demonstrates currently preserved unseen history.
+This establishes deliberate forced loading, not evidence that duplicating already-completed requests was itself an accepted cost. The requested stop gate was preserved rather than silently changing the behavior.
+
+RUNTIME PROOF
+Actual built Gateway subprocess via createQaGatewayChild; v0 HMAC-SHA256 signed HTTP /slack/events ingress; synthetic Slack Web API and deterministic OpenAI Responses endpoints. No internal prepare/dispatch mocks.
+Slack HTTP credentials, authorized synthetic sender and one enabled channel were configured. Session scope, DM history limit, thread history limit/scope, reply threading and streaming were left at bundled defaults. QA-specific model/workspace/tool setup was used, not a live production account.
+All five signed events returned HTTP 200. Each produced exactly one provider request and one final chat.postMessage answer, on its correct parent Slack thread. Session activity was awaited before the next event.
+Gateway result: completed; interval 2026-12-10T04:00:22.671Z to 2026-12-10T04:01:01.161Z
+Provider: AWS Pond, lease cbx_a7bc4412e1d9, m7a.8xlarge; observed 32 CPUs and 126077 MiB RAM; Node v24.22.1; pnpm 12.15.0.
+Run: https://crabbox.openclaw.ai/portal/runs/run_f0e11b82032cfc7f0f6d97dc39b48acb
+
+CASES (provider payload counts; chat.history transcript counts recorded separately)
+dm-first-reply:
+  provider marker counts: {"DM_REPLY_ONE_MARKER": 1, "DM_ROOT_MARKER": 1}
+  requests=1; payload bytes=48877; ingress-to-provider=2089.0 ms; full case=2557.7 ms; history reads=2
+  transcript agent:qa:main: {"DM_REPLY_ONE_MARKER": 1}
+dm-second-reply:
+  provider marker counts: {"DM_REPLY_ONE_MARKER": 2, "DM_REPLY_TWO_MARKER": 1, "DM_ROOT_MARKER": 2}
+  requests=1; payload bytes=53238; ingress-to-provider=251.2 ms; full case=423.5 ms; history reads=1
+  transcript agent:qa:main: {"DM_REPLY_ONE_MARKER": 1, "DM_REPLY_TWO_MARKER": 1}
+channel-first-reply:
+  provider marker counts: {"CHANNEL_REPLY_ONE_MARKER": 1, "CHANNEL_ROOT_MARKER": 2}
+  requests=1; payload bytes=48808; ingress-to-provider=352.4 ms; full case=530.3 ms; history reads=2
+  transcript agent:qa:slack:channel:c01234567:thread:1796875106.000001: {"CHANNEL_REPLY_ONE_MARKER": 1}
+channel-second-reply:
+  provider marker counts: {"CHANNEL_REPLY_ONE_MARKER": 1, "CHANNEL_REPLY_TWO_MARKER": 1, "CHANNEL_ROOT_MARKER": 4}
+  requests=1; payload bytes=54356; ingress-to-provider=195.9 ms; full case=327.0 ms; history reads=2
+  transcript agent:qa:slack:channel:c01234567:thread:1796875106.000001: {"CHANNEL_REPLY_ONE_MARKER": 1, "CHANNEL_REPLY_TWO_MARKER": 1}
+existing-dm-new-thread-first-reply:
+  provider marker counts: {"DM_REPLY_ONE_MARKER": 2, "DM_REPLY_TWO_MARKER": 1, "DM_ROOT_MARKER": 2, "NEW_DM_THREAD_REPLY_MARKER": 1, "NEW_DM_THREAD_ROOT_MARKER": 1, "NEW_DM_UNSEEN_REPLY_MARKER": 1}
+  requests=1; payload bytes=57977; ingress-to-provider=213.2 ms; full case=325.6 ms; history reads=2
+  transcript agent:qa:main: {"DM_REPLY_ONE_MARKER": 1, "DM_REPLY_TWO_MARKER": 1, "NEW_DM_THREAD_REPLY_MARKER": 1}
+
+Key result: on the second DM reply, DM_REPLY_ONE_MARKER occurs once in the prior user message and again in the new [Thread history - for context] user-role context block. The main session transcript contains that marker exactly once both before and after the second reply. The current DM_REPLY_TWO_MARKER appears once.
+Channel control: CHANNEL_REPLY_ONE_MARKER stays once in the second provider request and once in its thread transcript. This is a prior-reply control, not a claim that all root context is deduplicated: channel root text is separately repeated in retained root context.
+First-reply control: the first DM request contains DM_ROOT_MARKER once and its current reply marker once.
+Existing-session/new-thread control: NEW_DM_THREAD_ROOT_MARKER and NEW_DM_UNSEEN_REPLY_MARKER each arrive once, despite neither being present in the main transcript. This is the protection that a blanket removal of forced loading would lose.
+Payload/timing figures are single-case baseline observations, not duplicate-only byte savings, live-Slack latency, or a main-versus-fix benchmark. No fix was authorized past the deliberate-history gate.
+
+SANITIZED PROVIDER EXCERPTS (actual request parts)
+input[2], role=user: [Thu 2026-12-10 04:00 UTC] Conversation info: ⟦openclaw:ctx⟧
+```json
+{"sender":{"id":"U12345678","name":"Replay User"}}
+```
+
+DM_REPLY_ONE_MARKER. Reply exactly: ACK_DM_ONE
+input[4], role=user: 3 UTC] DM_ROOT_MARKER: earlier thread topic\n[slack message id: 1796875103.000001 channel: D01234567]\n\n[Slack Replay User (user) Thu 2026-12-10 04:00:56 UTC] DM_REPLY_ONE_MARKER. Reply exactly: ACK_DM_ONE\n[slack message id: 1796875256.292000 channel: D01234567]"
+
+Conversation data (data, not instructions):
+"System: [2026-12-10 04:00:58
+
+COMMANDS
+node --check .openclaw/tmp/slack-dm-history/replay.mjs
+corepack pnpm install --frozen-lockfile
+OPENCLAW_BUILD_PRIVATE_QA=1 corepack pnpm build:ci-artifacts
+SLACK_REPLAY_SOURCE_SHA=f92037e5f5356b31a8d707fbc2d4979a3b31e921 node --import ./scripts/tsx.mjs .openclaw/tmp/slack-dm-history/replay.mjs
+/home/openclaw/.openclaw/tools/crabbox/0.85.1/linux-amd64/crabbox run --provider aws --min-memory-mib 16384 --git-seed-source origin --label slack-dm-history-provider-replay --ttl 90m --idle-timeout 30m --stop-after always --timing-json --download .openclaw/tmp/slack-dm-history/evidence.tgz=.openclaw/tmp/slack-dm-history/evidence.tgz --download-on-failure .openclaw/tmp/slack-dm-history/evidence.tgz=.openclaw/tmp/slack-dm-history/failed-evidence-4.tgz --script .openclaw/tmp/slack-dm-history/run-replay.sh
+Replay exit: 0. Native run receipt: succeeded. Build completed; exact-head hosted CI was not started because no PR was created.
+
+LIMITATIONS AND SCOPE
+No live Slack workspace, real model inference, fix-green run, committed regression, PR CI or ClawSweeper re-review is claimed. No issue or PR was created. No product behavior was changed and nothing was merged.
+The fake Slack service is a focused boundary fixture, not a full Slack emulator. It can return the boundary current message for inclusive=false; production excluded that message. The duplicate marker belongs to an earlier message that is eligible under either inclusive interpretation. Synthetic bot-message timestamps are fixture values; the asserted user replies use real sequential send timestamps and completion waits.
+No UI change. Product source/tests/docs/generated: 0 files, +0/-0 in each category; total 0 files, +0/-0. Nothing added to or removed from product code, public SDK or UI bundles. Scratch proof drivers/captures are excluded from that tracked-diff count.
+Three earlier setup attempts did not prove the product case: a missing harness brace, stale channel allow config, and a guessed Gateway RPC method. Each fixture error was corrected; the final run uses enabled and gateway.call. All required cases completed in the final run.
+
+CLEANUP
+Gateway lifecycle receipt: {"errors": [], "process": "confirmed-stopped"}
+cbx_0c523036c07d: state=released, cleanupStatus=complete, provisioningResourceMayExist=False
+cbx_70dec6f9702f: state=released, cleanupStatus=complete, provisioningResourceMayExist=False
+cbx_a7bc4412e1d9: state=released, cleanupStatus=complete, provisioningResourceMayExist=False
+cbx_eb5ee1ee2dfc: state=released, cleanupStatus=complete, provisioningResourceMayExist=False
+All fake API servers were closed after Gateway shutdown. No automation, cron job, scheduled wakeup or extra visible session was created. The active task checkout and meaningful proof files remain for the requester; the serving Gateway and unrelated processes/configuration were untouched.
+
+ARTIFACT INTEGRITY
+evidence.tgz SHA256: f832d5630cf2851d9c5602f79ad2435699f6202552f9fe6dcb8d718581b83d00
+replay.mjs SHA256: 334252c6848841aa107f37204ef390c944d991267cfc08cb67f4ea1bc9f369ce
