@@ -76,6 +76,8 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 
 </Tip>
 
+Interactive setup (`openclaw onboard --auth-choice vllm` or a companion app's setup) asks for the base URL, an API key, and a model. Leave the API key blank when your server does not enforce auth; setup saves the provider with `auth: "none"`, stores no new credential, and stops using any key saved earlier. When the server lists its models at `/models`, setup offers the chat models it lists to pick from (embedding and other non-chat rows are skipped), with an option to type a model ID instead.
+
 ## Model discovery (implicit provider)
 
 When `VLLM_API_KEY` is set (or an auth profile exists) and `models.providers.vllm` is **not** defined, OpenClaw queries `GET http://127.0.0.1:8000/v1/models` and converts the returned IDs into model entries.
