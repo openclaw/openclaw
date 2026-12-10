@@ -126,12 +126,13 @@ it("keeps restart preparation free of main-thread lease reads", async () => {
     if (!ownership) {
       throw new Error("Reload did not publish restart ownership");
     }
+    reads.queries.length = 0;
     await ownership.withRestartPreparation(async (current) => {
-      reads.queries.length = 0;
       current.assertInvokerOwned?.();
       await current.checkpoint();
       checkpoints.push(reads.queries.filter((sql) => /from "state_leases"/i.test(sql)).length);
     });
+    expect(reads.queries.filter((sql) => /from "state_leases"/i.test(sql)).length).toBe(0);
     expect(checkpoints).toEqual([0]);
     expect(harness.log.error).not.toHaveBeenCalled();
   } finally {

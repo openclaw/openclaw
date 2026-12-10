@@ -107,13 +107,18 @@ export function createGatewayModelRuntimeReload() {
           reloadServices: () => Promise<void>;
         }) => {
           const supersededSignal = params.publication?.supersededSignal;
+          const isPublicationCurrent = () => currentAttempt === attempt;
           const refresh = withPluginRuntimeRegistryScope(params.pluginRegistry, async () => {
             await pruneRemovedProviderModelCatalogs(baseline.sourceConfig, params.nextSourceConfig);
+            if (!isPublicationCurrent()) {
+              return;
+            }
             await refreshModelRuntimeAfterHotReload({
               config: params.config,
               agentIds,
               ...(preservePluginGenerations ? { preservePluginGenerations: true } : {}),
               pluginMetadataSnapshot: params.getPluginMetadataSnapshot(),
+              isPublicationCurrent,
             });
           });
           let outcome: Awaited<ReturnType<typeof settleUnlessSuperseded>> | undefined;

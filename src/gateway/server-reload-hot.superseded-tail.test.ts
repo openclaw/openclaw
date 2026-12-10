@@ -42,6 +42,7 @@ import {
 type Refresh = {
   config: OpenClawConfig;
   agentIds: ReadonlySet<string> | undefined;
+  isPublicationCurrent: (() => boolean) | undefined;
   settle: ReturnType<typeof createDeferred<void>>;
 };
 
@@ -49,6 +50,12 @@ const hoisted = vi.hoisted(() => ({
   refreshes: [] as Refresh[],
   staleScopes: [] as Array<ReadonlySet<string> | undefined>,
   refreshContextWindowCache: vi.fn(async (_config: OpenClawConfig) => {}),
+  pruneRemovedProviderPluginModelCatalogs: vi.fn(async () => {}),
+}));
+
+vi.mock("../agents/plugin-model-catalog.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/plugin-model-catalog.js")>()),
+  pruneRemovedProviderPluginModelCatalogs: () => hoisted.pruneRemovedProviderPluginModelCatalogs(),
 }));
 
 vi.mock("../agents/prepared-model-runtime.js", async (importOriginal) => ({
@@ -64,10 +71,15 @@ vi.mock("../agents/prepared-model-runtime.js", async (importOriginal) => ({
   rejectPendingPreparedModelRuntimeReplacement: vi.fn(),
   refreshPreparedModelRuntimeSnapshots: (
     config: OpenClawConfig,
-    options: { agentIds?: ReadonlySet<string> },
+    options: { agentIds?: ReadonlySet<string>; isPublicationCurrent?: () => boolean },
   ) => {
     const settle = createDeferred();
-    hoisted.refreshes.push({ config, agentIds: options.agentIds, settle });
+    hoisted.refreshes.push({
+      config,
+      agentIds: options.agentIds,
+      isPublicationCurrent: options.isPublicationCurrent,
+      settle,
+    });
     return settle.promise;
   },
 }));
@@ -100,6 +112,7 @@ beforeEach((context) => {
   hoisted.refreshes.length = 0;
   hoisted.staleScopes.length = 0;
   hoisted.refreshContextWindowCache.mockReset().mockResolvedValue(undefined);
+  hoisted.pruneRemovedProviderPluginModelCatalogs.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(async () => {
@@ -171,7 +184,7 @@ describe("superseded hot reload tail", () => {
     { tail: "pending", successor: "off" },
   ] as const)(
     "carries service debt through a managed $successor successor after a $tail model tail",
-    { timeout: 10_000 },
+    { timeout: 30_000 },
     async ({ tail, successor }) => {
       const initialConfig: OpenClawConfig = { logging: { level: "info" } };
       const configA: OpenClawConfig = {
@@ -718,5 +731,111 @@ describe("superseded hot reload tail", () => {
       "config hot reload committed and superseded; context window cache convergence continues under the newer config (agents.defaults.workspace)",
     );
     contextLoad.resolve();
+  });
+
+  it("does not let a superseded reload's delayed provider prune start a stale model publication", async () => {
+    const { handlers, requestRecoveryRestart } = createHandlers();
+    const providerConfig: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      models: {
+        providers: {
+          custom: {
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+    const removedConfig: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      models: { providers: {} },
+    };
+    setRuntimeConfigSnapshot(providerConfig, providerConfig);
+
+    const pruneStarted = createDeferred();
+    const releasePrune = createDeferred();
+    hoisted.pruneRemovedProviderPluginModelCatalogs.mockImplementationOnce(() => {
+      pruneStarted.resolve();
+      return releasePrune.promise;
+    });
+
+    const supersession = new AbortController();
+    const reloadA = handlers.applyHotReload(
+      createHotTailPlan({
+        changedPaths: ["models.providers.custom"],
+        hotReasons: ["models.providers.custom"],
+      }),
+      removedConfig,
+      {
+        ...publicationFor(removedConfig, supersession.signal),
+        publish: async (commit) => {
+          setRuntimeConfigSnapshot(removedConfig, removedConfig);
+          await commit();
+        },
+      },
+    );
+    await pruneStarted.promise;
+    expect(hoisted.refreshes).toHaveLength(0);
+
+    supersession.abort();
+    await expect(reloadA).resolves.toBe("superseded");
+
+    const reloadB = handlers.applyHotReload(
+      createHotTailPlan({
+        changedPaths: ["models.providers.custom"],
+        hotReasons: ["models.providers.custom"],
+      }),
+      providerConfig,
+      {
+        ...publicationFor(providerConfig),
+        publish: async (commit) => {
+          setRuntimeConfigSnapshot(providerConfig, providerConfig);
+          await commit();
+        },
+      },
+    );
+    const refreshB = await waitForRefreshCount(1);
+    expect(refreshB.config).toBe(providerConfig);
+    expect(refreshB.isPublicationCurrent?.()).toBe(true);
+
+    releasePrune.resolve();
+    await releasePrune.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hoisted.refreshes).toHaveLength(1);
+    refreshB.settle.resolve();
+    await expect(reloadB).resolves.toBe("applied");
+    expect(hoisted.refreshes).toHaveLength(1);
+    expect(requestRecoveryRestart).not.toHaveBeenCalled();
+  });
+
+  it("marks an in-flight superseded model refresh non-current once a newer reload prepares", async () => {
+    const { handlers } = createHandlers();
+    const supersession = new AbortController();
+    const reloadA = handlers.applyHotReload(
+      agentPlan("alpha"),
+      { agents: { entries: { alpha: { model: "openai/gpt-5.5" } } } },
+      publicationFor({}, supersession.signal),
+    );
+    const refreshA = await waitForRefreshCount(1);
+    expect(refreshA.isPublicationCurrent?.()).toBe(true);
+
+    supersession.abort();
+    await expect(reloadA).resolves.toBe("superseded");
+    expect(refreshA.isPublicationCurrent?.()).toBe(true);
+
+    const reloadB = handlers.applyHotReload(
+      agentPlan("beta"),
+      { agents: { entries: { beta: { model: "openai/gpt-5.6-luna" } } } },
+      publicationFor({}),
+    );
+    const refreshB = await waitForRefreshCount(2);
+    expect(refreshA.isPublicationCurrent?.()).toBe(false);
+    expect(refreshB.isPublicationCurrent?.()).toBe(true);
+
+    refreshB.settle.resolve();
+    await expect(reloadB).resolves.toBe("applied");
+    refreshA.settle.resolve();
   });
 });

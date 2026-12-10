@@ -1480,6 +1480,7 @@ describe("managed reload transaction ownership", () => {
       catalogMode: "static",
       joinSupersedingPublication: true,
       allowGatewaySubagentBinding: true,
+      isPublicationCurrent: expect.any(Function),
       pluginMetadataSnapshot,
     });
     expect(config.models?.providers?.fixture?.apiKey).toBe("synthetic-new-provider-key");
@@ -1498,6 +1499,7 @@ describe("gateway hot reload model state", () => {
     expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(config, {
       allowGatewaySubagentBinding: true,
       catalogMode: "static",
+      isPublicationCurrent: expect.any(Function),
       joinSupersedingPublication: true,
       ...(agentIds ? { agentIds } : {}),
     });

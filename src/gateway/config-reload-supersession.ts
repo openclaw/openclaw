@@ -1,6 +1,6 @@
 import {
   runOutsidePluginLifecycleLease,
-  withPluginLifecycleLease,
+  withPluginLifecycleLeaseAsync,
 } from "../plugins/plugin-lifecycle-lease.js";
 import type { GatewayHotReloadApplication } from "./config-reload-status.types.js";
 import type { GatewayConfigReloadTransactionOwnership } from "./config-reload.types.js";
@@ -22,11 +22,14 @@ export function createReloadRestartPreparation(signal: AbortSignal) {
     run: (ownership: GatewayConfigReloadTransactionOwnership) => Promise<T>,
   ): Promise<T> =>
     runOutsidePluginLifecycleLease(() =>
-      withPluginLifecycleLease({ signal, processBound: true }, async (lease) => {
+      withPluginLifecycleLeaseAsync({ signal, processBound: true }, async (lease) => {
         const current = {
           ...ownership,
           assertInvokerOwned: () => lease.assertCurrent(),
-          checkpoint: () => checkpointOwned(() => lease.assertCurrent()),
+          checkpoint: async () => {
+            await lease.assertOwned();
+            await checkpointOwned(() => lease.assertCurrent());
+          },
         };
         await current.checkpoint();
         const result = await run(current);
