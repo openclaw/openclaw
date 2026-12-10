@@ -33,6 +33,19 @@ import type { ModelProvidersViewProps } from "./view-types.ts";
 
 type ProviderRowProps = ModelProvidersViewProps & { card: ModelProviderCard };
 
+export function renderProviderMutationMessage(
+  message: ModelProvidersViewProps["messages"][string] | undefined,
+  card?: ModelProviderCard,
+) {
+  const profile =
+    message?.excludedKeyId &&
+    card?.profiles.find((item) => item.profileId === message.excludedKeyId);
+  return renderMutationMessage(
+    message,
+    card && profile ? profileIdentity(profile, card.profiles) : undefined,
+  );
+}
+
 export function configMutationDisabled(state: ModelProvidersViewProps): boolean {
   return !state.canMutate || state.configBusy;
 }
@@ -642,7 +655,7 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
             />
           </Show>
           <KeyEditor {...props} onCancel={() => summary?.focus()} />
-          {keyRejection() && renderMutationMessage(message())}
+          {keyRejection() && renderProviderMutationMessage(message(), card())}
           <Show when={limits()}>
             {(usage) => (
               <section
@@ -663,7 +676,7 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
           </Show>
           <Show when={!keyRejection()}>
             {renderProbeResult(props.probeResults[card().id])}
-            {renderMutationMessage(message())}
+            {renderProviderMutationMessage(message(), card())}
           </Show>
           <ProviderActions {...props} />
         </div>
@@ -702,7 +715,7 @@ export function UnconnectedProviderRow(props: ProviderRowProps) {
         <ProviderActions {...props} />
       </div>
       <KeyEditor {...props} />
-      {renderMutationMessage(message())}
+      {renderProviderMutationMessage(message(), card())}
     </ProviderListItem>
   );
 }

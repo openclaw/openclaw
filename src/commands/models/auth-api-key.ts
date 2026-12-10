@@ -13,6 +13,7 @@ import {
   listCandidateAuthProfileStores,
   prepareCandidateAuthProfileCredentialRead,
 } from "../../agents/auth-profiles/candidate-stores.js";
+import { describeSavedAuthProfileOrderExclusions } from "../../agents/auth-profiles/order-notice.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
@@ -56,6 +57,7 @@ export async function saveModelProviderApiKey(params: {
 }): Promise<{
   profileId: string;
   warning?: string;
+  profileOrderNotice?: string;
   billingRouteWarnings?: string[];
   modelAccess?: string;
 }> {
@@ -212,7 +214,7 @@ export async function saveModelProviderApiKey(params: {
   );
   let configChanged = false;
   let modelAccess: string | undefined;
-  await updateConfig(
+  const savedConfig = await updateConfig(
     (current) =>
       withCurrentCredentials(() => {
         validateSharedBinding();
@@ -262,14 +264,19 @@ export async function saveModelProviderApiKey(params: {
       { cause: error },
     );
   });
-  // `warning` means the provider settings may not be live yet; billing notices travel separately.
   const warning =
     configChanged && !(application.claimed && (await application.result) === "applied")
       ? "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw gateway restart` to apply them."
       : undefined;
+  const profileOrderNotice = await describeSavedAuthProfileOrderExclusions(
+    savedConfig,
+    params.agentDir,
+    [profileId],
+  );
   return {
     profileId,
     ...(warning ? { warning } : {}),
+    ...(profileOrderNotice ? { profileOrderNotice } : {}),
     ...(billingRouteWarnings.length > 0 ? { billingRouteWarnings } : {}),
     ...(modelAccess ? { modelAccess } : {}),
   };

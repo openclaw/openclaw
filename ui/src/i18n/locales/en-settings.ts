@@ -1331,6 +1331,10 @@ const enSettings = {
       replace: "Replace",
       replaceNamed: "Replace API key",
       saved: "API key saved.",
+      outsideOrder:
+        "OpenClaw won’t use this key automatically until you add it to this provider’s account order.",
+      namedOutsideOrder:
+        "OpenClaw won’t use “{name}” automatically until you add it to this provider’s account order.",
       verified: "API key saved and verified.",
       checking: "Checking…",
       checkFailed: "The provider didn’t accept this key. Enter a different one.",

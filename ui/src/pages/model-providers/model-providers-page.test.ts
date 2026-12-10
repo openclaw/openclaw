@@ -594,7 +594,7 @@ describe("ModelProvidersPage agent scope", () => {
     expect(page.querySelector(".model-providers__provider-list .provider-usage-error")).toBeNull();
   });
 
-  it("shows billing-route notices on a saved key without treating them as a failed apply", async () => {
+  it("shows saved-key notices with the account name and a help link", async () => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
     await waitForProviders(page);
@@ -603,10 +603,20 @@ describe("ModelProvidersPage agent scope", () => {
       "Billing route changed for agents.entries.main.model.primary (agent main): openai/gpt via subscription/OAuth profile openai:account -> openai/gpt via metered API-key profile openai:key.";
     request.mockImplementation(async (method) => {
       if (method === "models.authStatus") {
-        return createApiKeyProviderData().authStatus;
+        const status = createApiKeyProviderData().authStatus!;
+        status.providers[0]!.profiles[0]!.displayName = "Work key";
+        return status;
       }
       if (method === "models.authSetApiKey") {
-        return { provider: "openai", profileId: "openai:key", billingRouteWarnings: [notice] };
+        return {
+          provider: "openai",
+          profileId: "openai:key",
+          billingRouteWarnings: [notice],
+          profileOrderNotice: "openai:key is outside the order. See https://example.invalid/",
+        };
+      }
+      if (method === "models.probe") {
+        return { provider: "openai", status: "unknown", results: [] };
       }
       return originalRequest(method);
     });
@@ -614,13 +624,20 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("success"));
 
     expect(page.view.props.keyEditorProvider).toBeNull();
-    expect(page.view.props.messages.openai).toEqual({
+    expect(page.view.props.messages.openai).toMatchObject({
       kind: "success",
-      text: "API key saved and verified.",
+      text: "API key saved.",
       warning: notice,
     });
     const row = await expandProvider(page, "openai");
     expect(row.textContent).toContain(notice);
+    expect(row.textContent).not.toContain("Access check failed");
+    const alert = row
+      .querySelector("a.learn-more-link[href$='#rotation-order']")
+      ?.closest(".callout");
+    expect(alert?.textContent).toContain("OpenClaw won’t use “Work key” automatically");
+    expect(alert?.querySelector("a")?.textContent?.trim()).toBe("Learn more");
+    expect(alert?.textContent).not.toMatch(/openai:key|https?:/);
   });
 
   it("removes saved provider access only after confirmation and reports the Gateway warning", async () => {

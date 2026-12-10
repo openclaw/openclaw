@@ -147,16 +147,14 @@ internal class ProviderAuthController(
         )
       val saved =
         if (result["warning"] != null) nativeText("API key saved. Tap Refresh to apply it.") else nativeText("API key saved")
-      // Billing-route notices come from the Gateway and describe a successful save.
-      val billingNotices =
-        (result["billingRouteWarnings"] as? JsonArray)
-          .orEmpty()
+      val notices =
+        (listOfNotNull(result["profileOrderNotice"]) + (result["billingRouteWarnings"] as? JsonArray).orEmpty())
           .mapNotNull { notice -> (notice as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let(::verbatimText) }
       publish {
         it.copy(
           wizard = null,
           apiKeySaveRevision = it.apiKeySaveRevision + 1,
-          noticeText = if (billingNotices.isEmpty()) saved else joinedNativeText("\n", listOf(saved) + billingNotices),
+          noticeText = if (notices.isEmpty()) saved else joinedNativeText("\n", listOf(saved) + notices),
         )
       }
       refreshPublishedAuthStatus()

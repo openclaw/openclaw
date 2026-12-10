@@ -1,13 +1,12 @@
 import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { providerUsageAttention } from "../../components/solid/provider-usage.tsx";
-import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
+import { LearnMoreLink, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { hasRoutineOAuthExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { ModelProviderAuthKind, ModelProviderCard } from "./data.ts";
-
 registerEnglishCatalog(registerSettingsEnglish);
 
 /** A failed refresh or a lost grant: only a fresh sign-in recovers the account. */
@@ -218,7 +217,10 @@ export function renderProviderStatus(card: ModelProviderCard, result?: ModelsPro
   );
 }
 
-export function renderMutationMessage(message: ModelProviderRowMessage | undefined) {
+export function renderMutationMessage(
+  message: ModelProviderRowMessage | undefined,
+  keyName?: string,
+) {
   if (!message) {
     return undefined;
   }
@@ -226,10 +228,25 @@ export function renderMutationMessage(message: ModelProviderRowMessage | undefin
     <>
       <InlineAlert
         tone={
-          message.kind === "error" ? "danger" : message.kind === "warning" ? "warning" : "success"
+          message.kind === "error"
+            ? "danger"
+            : message.kind === "warning" || message.excludedKeyId
+              ? "warning"
+              : "success"
         }
       >
         {message.text}
+        {message.excludedKeyId ? (
+          <>
+            {" "}
+            {keyName &&
+            keyName !== message.excludedKeyId &&
+            keyName !== t("modelProviders.profiles.kindApiKey")
+              ? t("modelProviders.apiKey.namedOutsideOrder", { name: keyName })
+              : t("modelProviders.apiKey.outsideOrder")}{" "}
+            <LearnMoreLink url="https://docs.openclaw.ai/concepts/model-failover#rotation-order" />
+          </>
+        ) : undefined}
       </InlineAlert>
       {message.warning ? (
         <InlineAlert tone="warning" role="status">

@@ -395,6 +395,7 @@ final class ChatModelSignInModel {
             let profileId: String
             let warning: String?
             let billingRouteWarnings: [String]?
+            let profileOrderNotice: String?
         }
         guard self.canSetAPIKey, !self.busy, self.sessionID == nil, let key = key.trimmedNonEmpty,
               authStatus?.providerCapabilities?.contains(where: {
@@ -416,8 +417,8 @@ final class ChatModelSignInModel {
             let saved = receipt.warning?.trimmedNonEmpty != nil
                 ? String(localized: "API key saved, but some provider settings couldn’t be updated.")
                 : String(localized: "API key saved.")
-            // Billing-route notices come from the Gateway and describe a successful save.
-            let notices = (receipt.billingRouteWarnings ?? []).compactMap(\.trimmedNonEmpty)
+            let notices = ([receipt.profileOrderNotice] + (receipt.billingRouteWarnings ?? []))
+                .compactMap { $0?.trimmedNonEmpty }
             return ([saved] + notices).joined(separator: "\n")
         } catch {
             return String(localized: "Couldn’t confirm whether the API key was saved. Refresh before trying again.")

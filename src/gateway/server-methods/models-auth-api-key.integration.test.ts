@@ -140,6 +140,17 @@ it("models.authSetApiKey reports a key-first billing move apart from the apply w
           expect.stringContaining(`agents.entries.main.subagents.model (agent main): ${route}`),
         ],
       });
+      const spare = await client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
+        provider: "fixture",
+        apiKey: "synthetic-spare-key",
+        profileId: "fixture:spare",
+      });
+      expect(validateModelsAuthSetApiKeyResult(spare)).toBe(true);
+      expect(spare).toEqual({
+        provider: "fixture",
+        profileId: "fixture:spare",
+        profileOrderNotice: expect.stringContaining("fixture:spare is outside"),
+      });
       // A repeated save leaves billing where it is and reports nothing.
       expect(await save()).toEqual({ provider: "fixture", profileId: "fixture:manual" });
     } finally {

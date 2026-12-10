@@ -301,6 +301,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       const {
         profileId,
         warning: configWarning,
+        profileOrderNotice,
         billingRouteWarnings,
         modelAccess,
       } = await saveModelProviderApiKey({
@@ -322,6 +323,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         profileId,
         ...(warning ? { warning } : {}),
         ...(billingRouteWarnings?.length ? { billingRouteWarnings } : {}),
+        ...(profileOrderNotice ? { profileOrderNotice } : {}),
       };
       respond(true, result, undefined);
     });

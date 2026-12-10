@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { describeAuthProfileOrderExclusions } from "../agents/auth-profiles/order-notice.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
 import {
   loadAuthProfileStoreForRuntime,
@@ -348,6 +349,20 @@ describe("capability factory registration", () => {
         });
         expect(store.runtimeExternalProfileIds).toContain("factory-provider:external");
         expect(loadAuthProfileStoreWithoutExternalProfiles(agentDir).profiles).toEqual({});
+        const provider = "factory-provider";
+        const profileId = provider + ":manual";
+        expect(
+          describeAuthProfileOrderExclusions(
+            options.config ?? {},
+            {
+              version: 1,
+              profiles: { [profileId]: { type: "api_key", provider, key: "fixture-key" } },
+              order: { [provider]: [provider + ":external"] },
+            },
+            agentDir,
+            [profileId],
+          ),
+        ).toContain(profileId + " is outside");
         expect(resolveRuntime).not.toHaveBeenCalled();
       },
       {
