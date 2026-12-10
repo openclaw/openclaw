@@ -625,7 +625,7 @@ describe("keep-warm eligibility", () => {
           if (!source) {
             throw new Error("Missing original reply");
           }
-          promptCacheKeepWarmState.held.set(key, target, {
+          promptCacheKeepWarmState.held.prepare(key, target, source.storePath).hold({
             source,
             route: { provider: "openai", model: "gpt-5.6" },
             expiresAt: replyTs + 30 * 60_000,
