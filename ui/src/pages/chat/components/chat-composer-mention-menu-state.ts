@@ -1,4 +1,8 @@
-import type { UsersMentionableParams, UsersMentionableResult } from "@openclaw/gateway-protocol";
+import type {
+  PluginCatalogEntry,
+  UsersMentionableParams,
+  UsersMentionableResult,
+} from "@openclaw/gateway-protocol";
 import { createStore } from "solid-js";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
@@ -15,8 +19,14 @@ export type HumanMentionDirectory = {
   connectionEpoch?: number;
   params: UsersMentionableParams;
   inviteAccessAvailable?: boolean;
+  /** This owner can invite someone new to the claw from the picker. */
   inviteNew?: boolean;
   members?: readonly { identityId: string }[];
+};
+
+export type MentionPluginSource = {
+  client: GatewayBrowserClient;
+  ownerKey: string;
 };
 
 export type HumanMentionMenuHost = {
@@ -29,11 +39,13 @@ export type HumanMentionMenuHost = {
 
 export type HumanMentionRead = {
   result: UsersMentionableResult;
+  /** False means the scope/entry/editor is no longer eligible; nothing was inserted. */
   insert: (profileId: string) => boolean;
 };
 
 export type HumanMentionAccess = {
   read: (query?: string) => HumanMentionRead | null;
+  /** Explicit interaction only. Rejects on lookup failure; null for a retired scope. */
   request: (query?: string) => Promise<HumanMentionRead | null>;
 };
 
@@ -45,6 +57,9 @@ type MentionSearch =
       kind: "error";
       reason: "unavailable" | "accessDenied" | "profileUnavailable" | "rejected";
     };
+type MentionPluginSearch =
+  | { kind: "loading" }
+  | { kind: "ready"; plugins: readonly PluginCatalogEntry[] };
 
 export function findMentionTarget(value: string, caret: number): MentionTarget | null {
   if (value.trimStart().startsWith("/")) {
@@ -55,6 +70,9 @@ export function findMentionTarget(value: string, caret: number): MentionTarget |
   if (/^\s*>/u.test(line)) {
     return null;
   }
+  // Spaces can separate name parts, but a space immediately after @ ends the
+  // invocation so literal at-signs cannot turn the rest of a prompt into a query.
+  // One more @ inside an unspaced word keeps a typed email address as the query.
   const match =
     /(?:^|[\s([{])@(?! )([\p{L}\p{N}\p{M}_. -]{0,128}|[\p{L}\p{N}\p{M}_.-]+@[\p{L}\p{N}\p{M}_.-]*)$/u.exec(
       beforeCaret,
@@ -64,17 +82,21 @@ export function findMentionTarget(value: string, caret: number): MentionTarget |
     return null;
   }
   const start = caret - query.length - 1;
+  // Unmatched inline backticks are prose, not a fence extending through the draft.
+  // Parse the full value so a closing delimiter after the caret still protects code.
   if (
     findMarkdownCodeRegions(value).some((region) => region.start <= start && start < region.end)
   ) {
     return null;
   }
+  // Replace the rest of the current word, not later words that may be ordinary prose.
   const suffix = /^[\p{L}\p{N}\p{M}_.-]+/u.exec(value.slice(caret))?.[0] ?? "";
   return { start, end: caret + suffix.length, query, value };
 }
 
 export type MentionPerson = UsersMentionableResult["users"][number];
 
+/** Invited people have not joined yet, so they are never shown as online. */
 export function mentionPersonStatus(person: MentionPerson): string | undefined {
   if (person.invitePending) {
     return t("chat.mentions.invitePending");
@@ -86,19 +108,26 @@ export type MentionIntent = "input" | "trigger" | "selection";
 export type MentionMenuState = {
   target: MentionTarget | null;
   search: MentionSearch | null;
+  pluginSearch: MentionPluginSearch | null;
   index: number;
   selectedProfileId: string | undefined;
+  selectedPluginId: string | undefined;
 };
 
+/** One bounded suggestion lifecycle shared by existing- and new-session composers. */
 export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => void) {
   let directory: HumanMentionDirectory | undefined;
+  let pluginSource: MentionPluginSource | undefined;
   let generation = 0;
+  let pluginGeneration = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const [state, setState] = createStore<MentionMenuState>({
     target: null,
     search: null,
+    pluginSearch: null,
     index: 0,
     selectedProfileId: undefined,
+    selectedPluginId: undefined,
   });
   const selectedAvatars = new Map<string, string>();
   const selectedInviteOptions = new Map<
@@ -120,8 +149,14 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
         set directory(next) {
           directory = next;
         },
+        get pluginSource() {
+          return pluginSource;
+        },
         get generation() {
           return generation;
+        },
+        get pluginGeneration() {
+          return pluginGeneration;
         },
         set timer(next: ReturnType<typeof setTimeout> | undefined) {
           timer = next;
@@ -149,7 +184,13 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     );
   }
 
+  function matchesPluginSource(next: MentionPluginSource | undefined) {
+    return pluginSource?.client === next?.client && pluginSource?.ownerKey === next?.ownerKey;
+  }
+
   function syncDirectory(next: HumanMentionDirectory | undefined) {
+    // Results are query snapshots: unrelated session/presence traffic must not cancel typing.
+    // Owner changes fence them here; admission rechecks current recipient visibility.
     if (matchesDirectory(next)) {
       return;
     }
@@ -158,6 +199,26 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     engine?.clear();
     selectedAvatars.clear();
     selectedInviteOptions.clear();
+  }
+
+  function syncPluginSource(next: MentionPluginSource | undefined) {
+    if (matchesPluginSource(next)) {
+      return;
+    }
+    pluginGeneration += 1;
+    engine?.clearPlugins();
+    pluginSource = next ? { ...next } : undefined;
+    setState((draft) => {
+      if (!directory && !pluginSource && draft.target) {
+        close(draft);
+        return;
+      }
+      draft.pluginSearch = null;
+      draft.selectedPluginId = undefined;
+      if (draft.target?.start === 0 && pluginSource) {
+        searchPlugins(draft);
+      }
+    });
   }
 
   function cancelSearch() {
@@ -169,8 +230,16 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   function close(draft: MentionMenuState) {
     const wasOpen = draft.target !== null;
     cancelSearch();
+    pluginGeneration += 1;
     latestInput = undefined;
-    Object.assign(draft, { target: null, search: null, index: 0, selectedProfileId: undefined });
+    Object.assign(draft, {
+      target: null,
+      search: null,
+      pluginSearch: null,
+      index: 0,
+      selectedProfileId: undefined,
+      selectedPluginId: undefined,
+    });
     if (wasOpen) {
       onOpenChange?.(false);
     }
@@ -178,12 +247,29 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
 
   function dispose() {
     cancelSearch();
+    pluginGeneration += 1;
     directory = undefined;
+    pluginSource = undefined;
     latestInput = undefined;
     engineImport.dispose();
     engine?.clear();
+    engine?.clearPlugins();
     selectedAvatars.clear();
     selectedInviteOptions.clear();
+  }
+
+  function eligibleTarget(value: string, caret: number): MentionTarget | null {
+    if (!directory && !pluginSource) {
+      return null;
+    }
+    const target = findMentionTarget(value, caret);
+    if (!target) {
+      return null;
+    }
+    if (!directory && target.start !== 0) {
+      return null;
+    }
+    return target;
   }
 
   function update(
@@ -211,7 +297,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
         return;
       }
     }
-    const target = directory ? findMentionTarget(value, caret) : null;
+    const target = eligibleTarget(value, caret);
     const leftTarget =
       intent === "selection" &&
       previous !== null &&
@@ -223,14 +309,27 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       return;
     }
     if (previous?.start === target.start && intent !== "trigger") {
+      // Keep later name parts in the replacement range when navigating or editing
+      // an earlier part. Input shifts that range; selection never changes its extent.
       target.end = Math.max(target.end, previous.end + value.length - previous.value.length);
     }
     if (previous?.start !== target.start) {
       draft.selectedProfileId = undefined;
+      draft.selectedPluginId = undefined;
     }
     draft.target = target;
     if (previous?.start !== target.start || previous.query !== target.query) {
-      searchPeople(draft);
+      if (directory) {
+        searchPeople(draft);
+      } else {
+        draft.search = null;
+      }
+      if (target.start === 0 && pluginSource) {
+        searchPlugins(draft);
+      } else {
+        draft.pluginSearch = null;
+        draft.selectedPluginId = undefined;
+      }
     }
     if (!previous) {
       onOpenChange?.(true);
@@ -270,6 +369,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
             close(next);
             return;
           }
+          // Import time overlaps the original debounce; never start a second 150 ms wait.
           engine!.searchPeople(next, Math.max(0, deadline - Date.now()));
         });
       },
@@ -283,16 +383,89 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     );
   }
 
-  function activeId(menu: MentionMenuState, paneId: string) {
-    if (menu.search?.kind !== "ready") {
-      return null;
+  function searchPlugins(draft: MentionMenuState) {
+    if (engine) {
+      engine.searchPlugins(draft);
+      return;
     }
-    const users = menu.search.result.users;
-    return users[menu.index]
-      ? paneDomId(paneId, `mention-option-${menu.index}`)
-      : directory?.inviteNew && menu.index === users.length
-        ? paneDomId(paneId, "mention-option-invite")
-        : null;
+    const target = draft.target;
+    const source = pluginSource;
+    if (!target || target.start !== 0 || !source) {
+      return;
+    }
+    pluginGeneration += 1;
+    draft.pluginSearch = { kind: "loading" };
+    const requestGeneration = pluginGeneration;
+    void engineImport.load().then(
+      () => {
+        if (requestGeneration !== pluginGeneration || pluginSource !== source || !latestInput) {
+          return;
+        }
+        const input = latestInput;
+        setState((next) => {
+          const current = eligibleTarget(input.value, input.selectionStart);
+          if (
+            !next.target ||
+            !current ||
+            current.start !== 0 ||
+            current.start !== next.target.start ||
+            current.query !== next.target.query ||
+            input.value !== next.target.value ||
+            input.selectionEnd > next.target.end
+          ) {
+            return;
+          }
+          engine!.searchPlugins(next);
+        });
+      },
+      () => {
+        if (requestGeneration === pluginGeneration && pluginSource === source) {
+          setState((next) => {
+            next.pluginSearch = { kind: "ready", plugins: [] };
+          });
+        }
+      },
+    );
+  }
+
+  function visibleUsers(draft: MentionMenuState, host?: HumanMentionMenuHost) {
+    const limited = host ? host.getMentions().length >= MAX_HUMAN_MENTIONS : false;
+    return !limited && draft.search?.kind === "ready" ? draft.search.result.users : [];
+  }
+
+  function visiblePlugins(draft: MentionMenuState) {
+    return draft.target?.start === 0 && draft.pluginSearch?.kind === "ready"
+      ? draft.pluginSearch.plugins
+      : [];
+  }
+
+  // The invite row follows the people once they load, and never past the mention limit.
+  function canInviteNew(draft: MentionMenuState, host?: HumanMentionMenuHost) {
+    const limited = host ? host.getMentions().length >= MAX_HUMAN_MENTIONS : false;
+    return directory?.inviteNew === true && draft.search?.kind === "ready" && !limited;
+  }
+
+  function optionIdAt(
+    paneId: string,
+    draft: MentionMenuState,
+    index: number,
+    host?: HumanMentionMenuHost,
+  ): string | null {
+    const users = visibleUsers(draft, host);
+    if (index >= 0 && index < users.length) {
+      return paneDomId(paneId, `mention-option-${index}`);
+    }
+    const invites = canInviteNew(draft, host);
+    const inviteOffset = invites ? 1 : 0;
+    if (invites && index === users.length) {
+      return paneDomId(paneId, "mention-option-invite");
+    }
+    const plugins = visiblePlugins(draft);
+    const pluginIndex = index - users.length - inviteOffset;
+    if (pluginIndex >= 0 && pluginIndex < plugins.length) {
+      return paneDomId(paneId, `mention-option-${index}`);
+    }
+    return null;
   }
 
   function handleKeydown(event: KeyboardEvent, host: HumanMentionMenuHost) {
@@ -301,36 +474,43 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       if (!draft.target || event.defaultPrevented || event.isComposing || event.keyCode === 229) {
         return;
       }
-      if (draft.search?.kind === "error" && event.key === "Tab") {
+      const users = visibleUsers(draft, host);
+      const invites = canInviteNew(draft, host);
+      const inviteOffset = invites ? 1 : 0;
+      const plugins = visiblePlugins(draft);
+      if (draft.search?.kind === "error" && plugins.length === 0 && event.key === "Tab") {
         return;
       }
-      const users = draft.search?.kind === "ready" ? draft.search.result.users : [];
-      const invites = canInviteNew(draft, host);
+      const total = users.length + inviteOffset + plugins.length;
       handled = handleComposerMenuKeydown(event, {
-        count: users.length + (invites ? 1 : 0),
+        count: total,
         index: draft.index,
         consumeEmpty: true,
         close: () => close(draft),
         move: (index) => {
           draft.index = index;
+          const pluginIndex = index - users.length - inviteOffset;
           draft.selectedProfileId = users[index]?.profileId;
-          return activeId(draft, host.paneId);
+          draft.selectedPluginId = pluginIndex >= 0 ? plugins[pluginIndex]?.id : undefined;
+          return optionIdAt(host.paneId, draft, index, host);
         },
-        select: () =>
-          users[draft.index]
-            ? engine?.select(draft, users[draft.index]!, host)
-            : engine?.inviteNew(draft, host),
+        select: () => {
+          if (users[draft.index]) {
+            engine?.select(draft, users[draft.index]!, host);
+            return;
+          }
+          if (invites && draft.index === users.length) {
+            engine?.inviteNew(draft, host);
+            return;
+          }
+          const plugin = plugins[draft.index - users.length - inviteOffset];
+          if (plugin) {
+            engine?.selectPlugin(draft, plugin, host);
+          }
+        },
       });
     });
     return handled;
-  }
-
-  function canInviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
-    return (
-      directory?.inviteNew === true &&
-      draft.search?.kind === "ready" &&
-      host.getMentions().length < MAX_HUMAN_MENTIONS
-    );
   }
 
   function externalAccess(
@@ -365,36 +545,61 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     get open() {
       return state.target !== null;
     },
+    get hasDirectory() {
+      return directory !== undefined;
+    },
+    get hasPluginSource() {
+      return pluginSource !== undefined;
+    },
     state,
     selectedAvatarUrls,
     selectedInviteOptions,
     externalAccess,
     syncDirectory,
+    syncPluginSource,
     update: (input: MentionInput, intent: MentionIntent = "selection") =>
       setState((draft) => update(draft, input, intent)),
     close: () => setState(close),
     dispose,
     handleKeydown,
     canInviteNew: (host: HumanMentionMenuHost) => canInviteNew(state, host),
-    activeId: (paneId: string) => activeId(state, paneId),
-    activeLabel: () =>
-      state.search?.kind !== "ready"
-        ? ""
-        : (state.search.result.users[state.index]?.displayName ??
-          (directory?.inviteNew && state.index === state.search.result.users.length
-            ? t("chat.mentions.inviteNew")
-            : "")),
+    pluginBaseIndex: (host?: HumanMentionMenuHost) =>
+      visibleUsers(state, host).length + (canInviteNew(state, host) ? 1 : 0),
+    activeId: (paneId: string, host?: HumanMentionMenuHost) =>
+      optionIdAt(paneId, state, state.index, host),
+    activeLabel: (host?: HumanMentionMenuHost) => {
+      const users = visibleUsers(state, host);
+      if (users[state.index]) {
+        return users[state.index]!.displayName;
+      }
+      const invites = canInviteNew(state, host);
+      const inviteOffset = invites ? 1 : 0;
+      if (invites && state.index === users.length) {
+        return t("chat.mentions.inviteNew");
+      }
+      const plugins = visiblePlugins(state);
+      return plugins[state.index - users.length - inviteOffset]?.name ?? "";
+    },
     inviteNew: (host: HumanMentionMenuHost) => setState((draft) => engine?.inviteNew(draft, host)),
     select: (person: MentionPerson, host: HumanMentionMenuHost) =>
       setState((draft) => engine?.select(draft, person, host)),
+    selectPlugin: (plugin: PluginCatalogEntry, host: HumanMentionMenuHost) =>
+      setState((draft) => engine?.selectPlugin(draft, plugin, host)),
     hover: (index: number, profileId: string) =>
-      setState((draft) => Object.assign(draft, { index, selectedProfileId: profileId })),
-    hoverInvite: () =>
+      setState((draft) =>
+        Object.assign(draft, { index, selectedProfileId: profileId, selectedPluginId: undefined }),
+      ),
+    hoverPlugin: (index: number, pluginId: string) =>
+      setState((draft) =>
+        Object.assign(draft, { index, selectedProfileId: undefined, selectedPluginId: pluginId }),
+      ),
+    hoverInvite: (host?: HumanMentionMenuHost) =>
       setState((draft) => {
-        if (draft.search?.kind === "ready") {
+        if (canInviteNew(draft, host)) {
           Object.assign(draft, {
-            index: draft.search.result.users.length,
+            index: visibleUsers(draft, host).length,
             selectedProfileId: undefined,
+            selectedPluginId: undefined,
           });
         }
       }),

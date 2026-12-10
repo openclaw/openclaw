@@ -45,6 +45,7 @@ import type {
   HumanMentionAccess,
   HumanMentionDirectory,
   HumanMentionMenu,
+  MentionPluginSource,
 } from "./chat-composer-mention-menu-state.ts";
 import type { ChatComposerCapabilityMenuSource } from "./chat-composer-plus-menu.types.ts";
 import type { SkillMenu, SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
@@ -160,6 +161,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   mentions?: readonly HumanMention[];
   getMentions?: () => readonly HumanMention[];
   mentionDirectory?: HumanMentionDirectory;
+  mentionPluginSource?: MentionPluginSource;
   registerHumanMentionAccess?: (access: HumanMentionAccess) => () => void;
   mentionsUnsupported?: boolean;
   modelCatalog: readonly ModelCatalogEntry[];

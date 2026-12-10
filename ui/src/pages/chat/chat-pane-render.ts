@@ -522,6 +522,20 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
               ...this.sessionMentionInvitationProps(),
             }
           : undefined,
+      mentionPluginSource:
+        state.connected &&
+        state.client &&
+        nativeConversation &&
+        !sessionParticipationBlocked &&
+        canCallGatewayMethod(gatewaySnapshot, "plugins.list", "operator.read")
+          ? {
+              client: state.client,
+              ownerKey: JSON.stringify([
+                this.context.gateway.connectionRevision,
+                gatewaySnapshot.pluginCapabilities?.generation ?? null,
+              ]),
+            }
+          : undefined,
       modelCatalog: state.chatModelCatalog,
       modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
       queue: state.chatQueue,
@@ -573,6 +587,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           : undefined,
       sessions: state.sessionsResult,
       ...this.transcriptSessionProps(selectedSession),
+      pluginReferences: this.pluginReferences?.(),
       contextUsage: this.cachedSessionState()?.contextUsage,
       toolOverrides: selectedSession?.toolOverrides,
       incognito: Boolean(selectedSession?.incognito) || isIncognitoSessionKey(state.sessionKey),

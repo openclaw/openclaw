@@ -1,4 +1,6 @@
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
+import PluginArtwork from "../../../components/plugin-artwork.tsx";
+import { PluginArtTile } from "../../plugins/presentation.tsx";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 import {
@@ -38,6 +40,46 @@ export function HumanMentionMenuOptions(props: { args: [HumanMentionMenu, HumanM
           description={mentionPersonStatus(person) ?? null}
         />
       )}
+    </For>
+  );
+}
+
+export function PluginMentionMenuOptions(props: {
+  args: [HumanMentionMenu, HumanMentionMenuHost];
+}) {
+  const menu = () => props.args[0];
+  const host = () => props.args[1];
+  const plugins = () => {
+    const search = menu().state.pluginSearch;
+    return menu().state.target?.start === 0 && search?.kind === "ready" ? search.plugins : [];
+  };
+  const baseIndex = () => menu().pluginBaseIndex(host());
+  return (
+    <For each={plugins()}>
+      {(plugin, offset) => {
+        const optionIndex = () => baseIndex() + offset();
+        const fallback = () => <PluginArtTile slug={plugin.id} name={plugin.name} />;
+        return (
+          <ComposerMenuOption
+            id={paneDomId(host().paneId, `mention-option-${optionIndex()}`)}
+            active={optionIndex() === menu().state.index}
+            select={() => menu().selectPlugin(plugin, host())}
+            hover={() => menu().hoverPlugin(optionIndex(), plugin.id)}
+            icon={
+              <Show when={plugin.hasIcon !== false} fallback={fallback()}>
+                <PluginArtwork
+                  pluginId={plugin.id}
+                  fallback={fallback()}
+                  class="mention-menu__plugin-icon"
+                />
+              </Show>
+            }
+            iconHidden={true}
+            name={plugin.name}
+            description={`@${plugin.id}`}
+          />
+        );
+      }}
     </For>
   );
 }

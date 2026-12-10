@@ -4,6 +4,33 @@
   border-radius: 50%;
 }
 
+.mention-menu__plugin-icon,
+.mention-menu .slash-menu-icon > .plugins-tile {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.mention-menu .slash-menu-icon > .plugins-tile--fallback {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: rgb(255 255 255 / 92%);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+}
+
+.mention-menu .slash-menu-icon > .plugins-tile--fallback svg {
+  width: 11px;
+  height: 11px;
+}
+
 .mention-menu__retry {
   margin: 8px;
 }
