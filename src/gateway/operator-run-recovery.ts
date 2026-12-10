@@ -271,6 +271,11 @@ export async function captureGatewayOperatorContinuation(
     ...restored.authority,
     // One origin keeps one comparable source identity, as completion batches require.
     source: inherited.source,
+    // Only a re-checked channel link keeps the chat account its message was verified from.
+    channelPrincipal:
+      facts.kind === "channel" && restored.authority.profileId === inherited.profileId
+        ? inherited.channelPrincipal
+        : undefined,
     scopes,
     grant: decideTurnGrant(scopes),
   });

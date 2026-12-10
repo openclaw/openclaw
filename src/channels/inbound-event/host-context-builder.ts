@@ -227,7 +227,12 @@ export function createHostChannelInboundEventContextBuilder<
                 (linked &&
                 prepared?.state === "linked" &&
                 links.every((link) => link?.state === "linked" && link.isCurrent(config))
-                  ? { ...prepared.operatorProfile, recoveryReference: prepared.recoveryReference }
+                  ? {
+                      ...prepared.operatorProfile,
+                      recoveryReference: prepared.recoveryReference,
+                      // Only a direct chat's run may own the sender's direct session.
+                      channelPrincipal: scope.conversation.kind === "direct" ? sender : undefined,
+                    }
                   : undefined))
               : undefined;
           const operatorAuthority =
