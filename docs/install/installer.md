@@ -233,7 +233,8 @@ stopped service also requires a CLI that supports file-only refresh.
 When the installed package has a build ID, the installer checks it against the running managed
 Gateway, even if the saved runtime stays in place. If the builds differ, verification fails and the
 Gateway keeps serving its selected release. The installer prints a recovery command for the saved
-launcher when it can identify it.
+launcher when it can identify it. If you set `OPENCLAW_PROFILE`, the recovery commands include
+`--profile` so they select the same Gateway in a new shell.
 After a rollback, the installed CLI still forwards to the restored release. To retry the
 installed build, run `openclaw update --tag "file:/absolute/path/to/the/installed/package"`
 with the package directory shown in the retry message.

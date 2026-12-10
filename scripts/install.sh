@@ -3505,6 +3505,12 @@ refresh_gateway_service_if_loaded() {
     fi
 }
 
+gateway_verification_profile_arg() {
+    if [[ ${OPENCLAW_PROFILE:-} =~ ^[[:space:]]*([A-Za-z0-9][A-Za-z0-9_-]{0,63})[[:space:]]*$ ]]; then
+        printf ' --profile %s' "${BASH_REMATCH[1]}"
+    fi
+}
+
 verify_gateway_release() {
     local runtime=node status
     if [[ "$INSTALL_RUNTIME" == bun ]]; then runtime="$BUN_PATH"; fi
@@ -3574,13 +3580,15 @@ if (!matches) {
     const hasResidentLauncher = target && serving && service?.loaded && service.targetRole !== "diagnostic-only" &&
       typeof runtime === "string" && path.isAbsolute(runtime) && ["node", "bun"].includes(path.basename(runtime)) &&
       typeof launcher === "string" && path.isAbsolute(launcher) && path.basename(launcher) === "openclaw-launcher.mjs";
+    const cli = hasResidentLauncher ? quote(runtime) + " " + quote(launcher) : process.argv[2];
+    const update = "Run " + cli + process.argv[4] + " update";
     const next = hasResidentLauncher
-      ? "Run " + quote(runtime) + " " + quote(launcher) + " update --tag " + quote("file:" + target) + " to try switching."
-      : "Run " + process.argv[2] + " update status to see which installation manages the Gateway.";
+      ? update + " --tag " + quote("file:" + target) + " to try switching."
+      : update + " status to see which installation manages the Gateway.";
     console.error((serving ? "The Gateway is running a different build. " : "The Gateway did not report its build ID. ") + next);
   }
   process.exitCode = 1;
-}' "$2" "$(printf '%q' "$1")" "${3:-}"
+}' "$2" "$(printf '%q' "$1")" "${3:-}" "$(gateway_verification_profile_arg)"
 }
 
 verify_installation() {
@@ -3629,7 +3637,7 @@ verify_installation() {
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_error "Could not verify the running Gateway"
-            ui_info "Run: ${user_claw} gateway status --deep --require-rpc"
+            ui_info "Run: ${user_claw}$(gateway_verification_profile_arg) gateway status --deep --require-rpc"
             return 1
         }
     else

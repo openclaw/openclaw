@@ -6,13 +6,13 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { readStandaloneInstaller } from "../../scripts/lib/standalone-installers.mjs";
-import { splitShellArgs } from "../../src/utils/shell-argv.js";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { makeStoredZip } from "./actions-artifact-zip.test-support.js";
@@ -70,6 +70,7 @@ case "$1" in
     printf 'cli:%s\\n' "$*" >> "$FIXTURE_ROOT/effects"
     case "$1" in
       --version) echo "OpenClaw \${CLI_VERSION:-${version}}" ;;
+      --profile|update) printf '%s\\0' "$HOME/.bun/bin/openclaw" "$@" ;;
       config) echo "$HOME/.openclaw/openclaw.json" ;;
       daemon) printf '{"service":{"command":%s,"loaded":%s,"targetRole":"%s","runtime":{"status":"%s","state":"%s","subState":"%s"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_COMMAND:-null}" "\${SERVICE_LOADED:-false}" "\${SERVICE_ROLE:-target}" "\${SERVICE_STATUS:-unknown}" "\${SERVICE_STATE:-active}" "\${SERVICE_SUBSTATE:-running}" ;;
       onboard) mkdir -p "$HOME/.openclaw"; echo '{}' > "$HOME/.openclaw/openclaw.json" ;;
@@ -458,16 +459,17 @@ describe("install.sh Bun runtime", () => {
       const printDisabled =
         policy === "unreadable" ? "exit 1" : `echo '"ai.openclaw.work" => ${policy}'`;
       executable(join(f.root, "bin/launchctl"), `#!/bin/sh\n${printDisabled}\n`);
-      const resident = join(f.home, "git-install", "openclaw-launcher.mjs");
+      const profile = ["previous", "unknown-owner"].includes(servingBuild) ? "work" : undefined;
+      const prefix = join(f.home, profile ? ".openclaw-work" : ".openclaw", "git-install");
+      const resident = join(prefix, "openclaw-launcher.mjs");
       const run = f.run(["--runtime", "bun", "--no-onboard"], {
         OSTYPE: "darwin",
+        OPENCLAW_PROFILE: profile,
         OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
         SERVICE_COMMAND: JSON.stringify({
           sourcePath: "/Library/LaunchAgents/ai.openclaw.work.plist",
           programArguments:
-            servingBuild === "unknown-owner"
-              ? undefined
-              : ["/usr/bin/node", resident, "gateway", "run"],
+            servingBuild === "unknown-owner" ? undefined : [node, resident, "gateway", "run"],
         }),
         SERVICE_STATUS: unloaded ? "stopped" : after,
         SERVICE_LOADED: String(!unloaded),
@@ -481,14 +483,27 @@ describe("install.sh Bun runtime", () => {
         expect(output(run)).toContain(
           `Installed build: candidate\nServing build: ${servingBuild === "missing" ? "unknown" : servingBuild}`,
         );
-        const hint = output(run).match(
-          /Run (.+) to (?:try switching|see which installation manages the Gateway)\./u,
-        )?.[1];
-        expect(splitShellArgs(hint ?? "")).toEqual(
+        const hint =
+          output(run).match(
+            /Run (.+) to (?:try switching|see which installation manages the Gateway)\./u,
+          )?.[1] ?? "";
+        mkdirSync(prefix, { recursive: true });
+        writeFileSync(resident, 'process.stdout.write(process.argv.join("\\0") + "\\0");');
+        const pasted = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", hint], {
+          encoding: "utf8",
+          env: { HOME: f.home, FIXTURE_ROOT: f.root, PATH: "/usr/bin:/bin" },
+        });
+        expect(pasted.status, pasted.stderr).toBe(0);
+        const update = profile ? ["--profile", profile, "update"] : ["update"];
+        const target = `file:${join(f.home, "package")}`;
+        expect(pasted.stdout.split("\0").slice(0, -1)).toEqual(
           servingBuild === "missing" || servingBuild === "unknown-owner"
-            ? [join(f.home, ".bun/bin/openclaw"), "update", "status"]
-            : ["/usr/bin/node", resident, "update", "--tag", `file:${join(f.home, "package")}`],
+            ? [join(f.home, ".bun/bin/openclaw"), ...update, "status"]
+            : [realpathSync(node), resident, ...update, "--tag", target],
         );
+        if (profile) {
+          expect(output(run)).toContain("--profile work gateway status --deep --require-rpc");
+        }
         return;
       }
       expect(run.status, output(run)).toBe(policy === "unreadable" ? 1 : 0);
