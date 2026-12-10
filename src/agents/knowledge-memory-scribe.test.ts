@@ -33,6 +33,18 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
 
 const savedMemories = { completed: [], lanceDbImported: true };
 
+it("checks this import before accepting an answer about a previous run", async () => {
+  const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
+    .completionCheck!.memoryScribe!;
+  const reply = "The scribe already ran in the previous turn and completed successfully.";
+  const report = work.formatReport(reply);
+  expect(report).toMatch(/^Scribe status: needs attention.*did not check/);
+  expect(work.continueIncomplete(report!)).toContain('"operation":"check"');
+  await work.observe({ files: [{ path: "MEMORY.md", sha256: "a" }], completed: ["MEMORY.md"] });
+  await work.observe(savedMemories);
+  expect(work.formatReport(reply)).toMatch(/^Scribe status: done.*Already imported: 1 file/);
+});
+
 it("requires a workspace check and the selected LanceDB pages, and reports the failed source", async () => {
   const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
     .completionCheck!.memoryScribe!;

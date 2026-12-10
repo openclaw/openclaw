@@ -254,7 +254,7 @@ export class MemoryScribeWork {
 
   formatReport = (text: string): string | undefined => {
     const status = reportedStatus(text) ?? "";
-    if (/^Scribe status\s*:\s*done\b/i.test(status)) {
+    if ((!status && this.sources) || /^Scribe status\s*:\s*done\b/i.test(status)) {
       return this.report();
     }
     const failure =
