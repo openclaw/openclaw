@@ -7,6 +7,7 @@ import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import { resolveSleepDelayMs, RetrySupervisor, sleepWithAbort } from "@openclaw/retry";
+import { GATEWAY_SERVER_CAPS } from "../../gateway-protocol/src/server-capabilities.js";
 import { GatewayEventListeners } from "./event-listeners.js";
 import { GatewayPendingRequests, type GatewayProtocolRequestTiming } from "./pending-request.js";
 import type {
@@ -69,6 +70,7 @@ export class GatewayProtocolClient<TPlan> {
   private socketOpened = false;
   private helloReceived = false;
   private readyForRequests = false;
+  private pipelinedCursorSubscription = false;
   private connectFailure: GatewayProtocolCloseContext["connectFailure"];
   private connectTiming: ConnectTimingState | null = null;
   private stoppedSocket?: { socket: GatewayProtocolSocket; context: CloseSnapshot };
@@ -153,7 +155,26 @@ export class GatewayProtocolClient<TPlan> {
     if (typeof method !== "string" || method.length === 0) {
       return Promise.reject(new Error("invalid request frame: method must be a non-empty string"));
     }
-    return this.requests.request<T>(socket, method, params, options, !this.readyForRequests);
+    // The Gateway admits buffered frames only after authentication and queues
+    // hello before replaying them. Older Gateways keep the normal hello fence.
+    const pipeline =
+      !this.readyForRequests &&
+      !this.helloReceived &&
+      this.connectRequestSent &&
+      !this.pipelinedCursorSubscription &&
+      method === "sessions.messages.subscribe" &&
+      this.serverCapabilities.includes(GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE) &&
+      typeof asRecord(asRecord(params)?.initialHistory)?.cursor === "string";
+    if (pipeline) {
+      this.pipelinedCursorSubscription = true;
+    }
+    return this.requests.request<T>(
+      socket,
+      method,
+      params,
+      options,
+      !this.readyForRequests && !pipeline,
+    );
   }
 
   addEventListener(listener: (event: EventFrame) => void): () => void {
@@ -214,6 +235,7 @@ export class GatewayProtocolClient<TPlan> {
     this.socketOpened = false;
     this.helloReceived = false;
     this.readyForRequests = false;
+    this.pipelinedCursorSubscription = false;
     this.connectFailure = undefined;
     let socket: GatewayProtocolSocket;
     try {

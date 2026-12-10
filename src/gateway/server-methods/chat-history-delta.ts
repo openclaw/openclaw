@@ -63,7 +63,7 @@ export async function readChatHistoryDelta(
   const memory = captureSessionActorTranscriptRead(params.scope, signal);
   if (memory) {
     if (memory.missing) {
-      return { kind: "reset" as const };
+      return { kind: "reset" as const, replaceWindow: true };
     }
     const delta = await memory.read("session.history.delta", {
       options: chatHistoryDeltaLimits(params),
@@ -128,8 +128,12 @@ async function projectChatHistoryDelta(
 ) {
   const maxBytes = Math.min(params.maxBytes ?? Infinity, CHAT_HISTORY_DELTA_MAX_BYTES);
   subagentCoordination.assertCurrent?.();
+  const page = result.kind === "page" ? result : undefined;
   if (!isAppendOnlySessionHistoryDelta(result)) {
-    return { kind: "reset" as const };
+    // A budget-only reset can still reconcile the cached window. A destructive
+    // event in the returned prefix invalidates it even when more events remain.
+    const replaceWindow = !page || !isAppendOnlySessionHistoryDelta({ ...page, hasMore: false });
+    return { kind: "reset" as const, ...(replaceWindow ? { replaceWindow: true as const } : {}) };
   }
   const entryMessages = result.events.map((row) =>
     row.messageSeq === undefined

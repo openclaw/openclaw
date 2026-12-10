@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -79,6 +80,9 @@ import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+// Chat cursors are not portable across Gateway processes, even when SQLite survives.
+const chatHistoryCursorPrefix = `chat-delta:${randomUUID()}:`;
 
 /** Internal callers carry schema-validated fields and their resolved session target. */
 export async function handleChatHistoryRequest({
@@ -444,8 +448,8 @@ export async function handleChatHistoryRequest({
         !resolveClaudeCliHistoryBinding(entry);
       if (deltaCursor !== undefined) {
         return async () => {
-          if (!supportsDelta) {
-            respond(true, { kind: "reset" });
+          if (!supportsDelta || !deltaCursor.startsWith(chatHistoryCursorPrefix)) {
+            respond(true, { kind: "reset", replaceWindow: true });
             return undefined;
           }
           const sessionSnapshot = buildGatewaySessionSnapshot({
@@ -469,7 +473,7 @@ export async function handleChatHistoryRequest({
                 toolResultMaxChars,
                 includePluginSteering: controlUi,
                 agentId: sessionAgentId,
-                cursor: deltaCursor,
+                cursor: deltaCursor.slice(chatHistoryCursorPrefix.length),
                 maxBytes: maxResponseBytes,
                 scope,
                 sessionKey: canonicalKey,
@@ -538,7 +542,7 @@ export async function handleChatHistoryRequest({
               kind: "delta",
               messages: delta.messages,
               ...(delta.activity.length > 0 ? { activity: delta.activity } : {}),
-              deltaCursor: delta.deltaCursor,
+              deltaCursor: chatHistoryCursorPrefix + delta.deltaCursor,
               pendingInputs,
               ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
               sessionInfo,
@@ -592,7 +596,7 @@ export async function handleChatHistoryRequest({
         pendingInputs,
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
         ...(supportsDelta && historyPage.deltaCursor
-          ? { deltaCursor: historyPage.deltaCursor }
+          ? { deltaCursor: chatHistoryCursorPrefix + historyPage.deltaCursor }
           : {}),
         ...(historyPage.windowReset ? { windowReset: true } : {}),
         ...(historyPage.responseOffset !== undefined ? { offset: historyPage.responseOffset } : {}),
