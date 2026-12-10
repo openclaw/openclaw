@@ -191,6 +191,22 @@ Per-minute request limits are separate from the monthly allowance. OpenClaw retr
 
 If your subscription ended or Google finds no eligible plan, check that you signed in with the right account. [Upgrade to Ultra](https://ai.dev/ultra) or use a Gemini API key.
 
+### Gemini permission removed
+
+If Google no longer grants OpenClaw the Gemini permission, sign in again and keep **Use your Google Account to access generative AI capabilities** checked. OpenClaw asks Google to show consent again.
+
+OpenClaw checks each new sign-in with an immediate token renewal. If Google cannot verify the device proof, check the Gateway device's clock and sign in again.
+
+### Google disabled OpenClaw's sign-in
+
+If Google disables Gemini access for OpenClaw's sign-in, signing in again will not help. Use a Gemini API key instead.
+
+### Temporary request failures
+
+After sign-in or a plan upgrade, Google can report that a new permission has not taken effect yet. OpenClaw retries that response up to five times, after 2, 4, 8, 15, and 30 seconds. If it still fails, wait a few minutes before trying again; you do not need to sign in again.
+
+Before a response starts, OpenClaw retries HTTP 503 and 504 failures up to twice, after 2 and 4 seconds. For an expired access token, it renews the token and replays the request once. These HTTP retries apply only before streaming starts. Existing retry limits and request deadlines can stop retries sooner. Configured account or model fallback remains available after same-model retries stop.
+
 ## Sign out or disconnect
 
 In **Models → Providers**, select the account:
