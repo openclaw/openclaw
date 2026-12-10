@@ -209,6 +209,16 @@ it(
               preparation.signers,
               providers,
             );
+            expect(wire[0]).toBe("{");
+            const duplicateKey = `{"v":2,${wire.slice(1)}`;
+            expect(JSON.parse(duplicateKey)).toEqual(JSON.parse(wire));
+            await expect(
+              rpc(client, "identity_upgrade_commit", { statement: duplicateKey }),
+            ).rejects.toMatchObject({
+              code: "INVALID_REQUEST",
+              details: { code: "malformed" },
+            });
+            expect(await status(client)).toEqual(before);
             for (const algorithm of ["ed25519", "ml-dsa-87"] as const) {
               await expect(
                 rpc(client, "identity_upgrade_commit", {

@@ -461,10 +461,13 @@ async function beforeBindingCases() {
       "both signature checks bound to identical bytes": domain,
       "unchanged permission": { before: advanced, after: await status(client) },
     });
+    assert.equal(wire[0], "{");
+    const duplicateKey = `{"v":2,${wire.slice(1)}`;
+    assert.deepEqual(JSON.parse(duplicateKey), parsed);
     const encoding: Record<string, unknown> = {};
     for (const [name, value] of Object.entries({
       noncanonical: JSON.stringify(parsed, null, 2),
-      duplicateKey: wire.replace("{", '{"v":2,'),
+      duplicateKey,
       oversized: " ".repeat(65537),
       wrongLength: canonicalize({
         ...parsed,
