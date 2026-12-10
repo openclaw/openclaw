@@ -219,6 +219,44 @@ it("flushes failed candidate services before closing their shared resources", ()
 
 registerPluginRetainedWorkReloadTests(createRecoveryFixture);
 
+it.each([false, true])(
+  "keeps a file-snapshot predecessor when its candidate fails to register (overlap %s)",
+  async (generationOverlap) => {
+    let bytes = 100;
+    const snapshots: string[] = [];
+    const fixture = await createRecoveryFixture({
+      generationOverlap,
+      abortOnCandidateStart: false,
+      registerFirst() {
+        if (bytes > 16_384) {
+          throw new Error("instruction file 1 could not be loaded");
+        }
+        snapshots.push(`${bytes} bytes`);
+      },
+    });
+    const predecessor = pluginInstance(fixture.registryOwner.registry);
+    bytes = 21_000;
+    const failure = await fixture.reload().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ details: { committed: false } });
+    expect(String(failure)).toContain("instruction file 1 could not be loaded");
+    if (!generationOverlap) {
+      // Serialized recovery re-registers the predecessor, which rereads the same invalid file.
+      expect(String(failure)).toContain("previous instance could not be restored");
+      expect(() => predecessor.run(() => "stale")).toThrow("reloaded or disabled");
+      return;
+    }
+    expect(String(failure)).not.toContain("could not be restored");
+    expect(failure).not.toMatchObject({ details: { runtimeRestorationFailed: true } });
+    expect(pluginInstance(fixture.registryOwner.registry)).toBe(predecessor);
+    expect(predecessor.run(() => "kept")).toBe("kept");
+    expect(snapshots).toEqual(["100 bytes"]);
+    bytes = 200;
+    await fixture.reload();
+    expect(snapshots).toEqual(["100 bytes", "200 bytes"]);
+    expect(pluginInstance(fixture.registryOwner.registry)).not.toBe(predecessor);
+  },
+);
+
 it("settles captured rollback custody but cancels before draining the live plugin", async () => {
   const controller = new AbortController();
   const started = createDeferredCore();
