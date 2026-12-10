@@ -689,11 +689,12 @@ export async function runAcpHarnessAttempt(params: {
     agentHarnessId: params.harnessId,
     runtimeModelSelection: { provider: input.provider, model: input.modelId },
     ...(contextTokens
-      ? {
-          contextTokens,
-          contextTokensSource:
-            input.authoredContextTokenCap === undefined ? "runtime" : "runtime-configured",
-        }
+      ? input.authoredContextTokenCap === undefined
+        ? { contextTokens, contextTokensSource: "runtime" }
+        : {
+            contextTokens: Math.min(contextTokens, input.authoredContextTokenCap),
+            contextTokensSource: "runtime-configured",
+          }
       : {}),
     messagesSnapshot: messages,
     assistantTexts: text ? [text] : [],
