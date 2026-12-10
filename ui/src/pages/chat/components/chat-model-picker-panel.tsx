@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Errored, For, onSettled, Show, useContext } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
 import { providerDisplayLabel as defaultProviderLabel } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
@@ -130,7 +130,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         selectedModelValue: selectedModelValue(),
         selectedAgentRuntime: selectedAgentRuntime(),
       },
-      { keys: favorites.keys(), opening: opening() },
+      { keys: favorites.keys(), savedKeys: favorites.snapshot().keys, opening: opening() },
       modelOrder(),
     ),
   );
@@ -573,6 +573,13 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                 }
                 onKeyDown={handleModelSearchKeydown}
               />
+              <small
+                class={["muted", { "sr-only": !favorites.saving() }]}
+                role="status"
+                style={{ "white-space": "nowrap" }}
+              >
+                {favorites.saving() ? t("chat.modelFavorites.saving") : ""}
+              </small>
             </div>
           ) : undefined}
           <Show when={favorites.snapshot().error}>
@@ -583,11 +590,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
               </button>
             </div>
           </Show>
-          <Show when={!favorites.saving()}>
-            <Errored fallback={(error) => <div role="alert">{String(error())}</div>}>
-              {favorites.outcome()}
-            </Errored>
-          </Show>
+          <Show when={favorites.error()}>{(error) => <div role="alert">{error()}</div>}</Show>
           {!showBrowser() ? <CatalogStatus /> : undefined}
           {showBrowser() ? (
             <>

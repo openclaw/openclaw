@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { createMemo, createSignal, onSettled, refresh } from "solid-js";
+import { createDeferred, createMemo, createSignal, onSettled, refresh } from "solid-js";
 import { invalidateUserPreferences, saveUserPreferences } from "../../../app/user-prefs-cache.ts";
 import { loadUserPreferences } from "../../../app/user-prefs-request.ts";
 import { registerModelFavoritesEnglish } from "../../../i18n/locales/en-model-favorites.ts";
@@ -12,8 +12,17 @@ import { loadModelPickerFavoritesTab } from "./model-provider-order.ts";
 
 registerEnglishCatalog(registerModelFavoritesEnglish);
 
-type FavoriteSnapshot = { keys: readonly string[]; raw: unknown; ready: boolean; error?: string };
-const empty: FavoriteSnapshot = { keys: [], raw: null, ready: false };
+type FavoriteScope = NonNullable<
+  ReturnType<ReturnType<typeof createChatModelFavoritesScope>["scope"]>
+>;
+type FavoriteSnapshot =
+  | { keys: readonly string[]; raw: unknown; ready: true; scope: FavoriteScope; error?: never }
+  | { keys: readonly string[]; ready: false; scope?: FavoriteScope; error?: string };
+type FavoriteAttempt = { scope: FavoriteScope } & (
+  | { phase: "saving"; keys: readonly string[] }
+  | { phase: "reconciling" | "failed"; error: string }
+);
+const empty = { keys: [], ready: false } satisfies FavoriteSnapshot;
 
 /** Favorites live in users.prefs; the picker presents its scoped read and write outcome. */
 export function createChatModelFavoritesScope(sessionKey: () => string) {
@@ -48,9 +57,8 @@ export function createChatModelFavoritesScope(sessionKey: () => string) {
 export function createChatModelFavorites(owner: ReturnType<typeof createChatModelFavoritesScope>) {
   const { context, scope } = owner;
   let disposed = false;
-  let inFlight: ReturnType<typeof scope>;
-  const [pendingScope, setPendingScope] = createSignal<ReturnType<typeof scope>>();
-  const current = (target: NonNullable<ReturnType<typeof scope>>) => {
+  let inFlight: { scope: FavoriteScope; acknowledgedKeys?: readonly string[] } | undefined;
+  const current = (target: FavoriteScope) => {
     const snapshot = context?.gateway.snapshot;
     return (
       !disposed &&
@@ -62,23 +70,34 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
       canCallGatewayMethod(snapshot, "users.prefs.set", "operator.write")
     );
   };
-  const snapshot = createMemo(
-    async (): Promise<FavoriteSnapshot> => {
+  const readPreferences = createDeferred(
+    async (previous?: FavoriteSnapshot): Promise<FavoriteSnapshot> => {
       const target = scope();
       if (!target) {
         return empty;
       }
       const unavailable = t("chat.modelFavorites.unavailable");
+      const failedRead = (error: string): FavoriteSnapshot => {
+        const write = inFlight;
+        return {
+          ready: false,
+          scope: target,
+          keys:
+            (write?.scope === target ? write.acknowledgedKeys : undefined) ??
+            (previous?.scope === target ? previous.keys : empty.keys),
+          error,
+        };
+      };
       try {
         const result = await loadUserPreferences(target.client, target.profileId, {
           keys: [target.key],
         });
         if (result.status !== "ok") {
-          return { ...empty, error: unavailable };
+          return failedRead(unavailable);
         }
         const raw = result.entries[target.key] ?? null;
         if (raw !== null && (!Array.isArray(raw) || !raw.every((key) => typeof key === "string"))) {
-          return { ...empty, error: unavailable };
+          return failedRead(unavailable);
         }
         // Older preferences included the runtime. Preserve raw for compare-and-set;
         // reading only projects membership and never migrates storage on its own.
@@ -97,42 +116,30 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
             }),
           ),
         ];
-        return { keys, raw, ready: true };
+        return { keys, raw, ready: true, scope: target };
       } catch (error) {
-        return { ...empty, error: String(error) };
+        return failedRead(String(error));
       }
     },
     { loadingValue: empty },
   );
-  const [attempt, setAttempt] = createSignal<{
-    scope: ReturnType<typeof scope>;
-    result: Promise<void>;
-  }>();
-  const saving = () => Boolean(pendingScope() && pendingScope() === scope());
-  const outcome = createMemo(
-    () => {
-      const pending = attempt();
-      return pending?.scope === scope() ? pending?.result.then(() => null) : null;
-    },
-    { loadingValue: undefined },
-  );
+  const snapshot = (): FavoriteSnapshot => {
+    const observed = readPreferences();
+    return observed.scope === scope() ? observed : empty;
+  };
+  const [attempt, setAttempt] = createSignal<FavoriteAttempt>();
+  const activeAttempt = createMemo(() => {
+    const write = attempt();
+    return write?.scope === scope() ? write : undefined;
+  });
   async function saveOrder(
-    target: ReturnType<typeof scope>,
-    update: (keys: readonly string[]) => readonly string[],
+    observed: Extract<FavoriteSnapshot, { ready: true }>,
+    keys: readonly string[],
   ) {
-    const observed = snapshot();
-    if (!target || !current(target) || !observed.ready || inFlight === target) {
-      return;
-    }
-    const nextKeys = update(observed.keys);
-    if (nextKeys === observed.keys) {
-      return;
-    }
-    inFlight = target;
-    setPendingScope(target);
+    const target = observed.scope;
     try {
       const result = await saveUserPreferences(target.client, {
-        entries: { [target.key]: nextKeys.length ? nextKeys : null },
+        entries: { [target.key]: keys.length ? keys : null },
         expectedEntries: { [target.key]: observed.raw },
       });
       if (!current(target)) {
@@ -141,23 +148,52 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
       if (result.status !== "ok") {
         throw new Error(t("chat.modelFavorites.changed"));
       }
+      if (inFlight?.scope === target) {
+        inFlight.acknowledgedKeys = keys;
+      }
+    } catch (error) {
+      if (inFlight?.scope === target) {
+        setAttempt({ scope: target, phase: "reconciling", error: String(error) });
+      }
     } finally {
-      if (inFlight === target) {
-        inFlight = undefined;
-      }
-      if (current(target)) {
-        await refresh(snapshot);
-      }
-      if (pendingScope() === target) {
-        setPendingScope(undefined);
+      try {
+        if (current(target)) {
+          await refresh(readPreferences);
+        }
+      } finally {
+        if (inFlight?.scope === target) {
+          inFlight = undefined;
+        }
+        setAttempt((write) => {
+          if (write?.scope !== target) {
+            return write;
+          }
+          return write.phase === "reconciling"
+            ? { scope: target, phase: "failed", error: write.error }
+            : undefined;
+        });
       }
     }
   }
   function change(update: (keys: readonly string[]) => readonly string[]) {
     const target = scope();
-    const result = saveOrder(target, update);
-    void result.catch(() => {});
-    setAttempt({ scope: target, result });
+    const observed = snapshot();
+    if (
+      !target ||
+      !current(target) ||
+      !observed.ready ||
+      observed.scope !== target ||
+      inFlight?.scope === target
+    ) {
+      return;
+    }
+    const keys = update(observed.keys);
+    if (keys === observed.keys) {
+      return;
+    }
+    inFlight = { scope: target };
+    setAttempt({ scope: target, phase: "saving", keys });
+    void saveOrder(observed, keys).catch(() => {});
   }
   onSettled(() => {
     const stop = context?.gateway.subscribeEvents((event) => {
@@ -169,7 +205,7 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
       // Delivery is already scoped to the authenticated profile and its aliases.
       if (target && Array.isArray(payload?.keys) && payload.keys.includes(target.key)) {
         invalidateUserPreferences(target.client);
-        void refresh(snapshot);
+        void refresh(readPreferences);
       }
     });
     return () => {
@@ -179,11 +215,25 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
   });
   return {
     snapshot,
-    keys: () => snapshot().keys,
-    saving,
-    outcome,
+    keys: () => {
+      const write = activeAttempt();
+      return write?.phase === "saving" ? write.keys : snapshot().keys;
+    },
+    saving: () => activeAttempt()?.phase === "saving",
+    error: () => {
+      const write = activeAttempt();
+      return write?.phase === "saving" ? undefined : write?.error;
+    },
     available: () => Boolean(scope()),
-    disabled: () => saving() || !snapshot().ready || !scope() || !current(scope()!),
+    disabled: () => {
+      const observed = snapshot();
+      const write = activeAttempt();
+      return (
+        (write !== undefined && write.phase !== "failed") ||
+        !observed.ready ||
+        !current(observed.scope)
+      );
+    },
     toggle(key: string) {
       change((keys) =>
         keys.includes(key) ? keys.filter((entry) => entry !== key) : [...keys, key],
@@ -212,7 +262,7 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
       if (target) {
         invalidateUserPreferences(target.client);
       }
-      void refresh(snapshot);
+      void refresh(readPreferences);
     },
   };
 }

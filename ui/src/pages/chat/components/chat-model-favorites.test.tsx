@@ -190,6 +190,7 @@ it("uses the same favorite across runtimes while retaining distinct row identiti
     firstKey,
   );
   expect(view.container.querySelector('[data-chat-model-provider-toggle="$favorites"]')).toBeNull();
+  await waitForSolid(() => expect(view.star().disabled).toBe(false));
   view.star().click();
   await waitForSolid(() => expect(Object.hasOwn(view.entries, key)).toBe(false));
 });
@@ -308,6 +309,44 @@ it("returns focus to search when removing the last focused favorite copy", async
   await waitForSolid(() => expect(Object.hasOwn(view.entries, key)).toBe(false));
   expect(document.activeElement).toBe(view.container.querySelector("[data-chat-model-search]"));
   expect(view.params.onModelSelect).not.toHaveBeenCalled();
+});
+
+it("shows a pending last unstar and restores the active Favorites tab on rejection", async () => {
+  const view = await mount({ [key]: [model] });
+  await selectProvider(view.container, "$favorites");
+  await waitForSolid(() => expect(view.star().disabled).toBe(false));
+  const write = createDeferred<unknown>();
+  const readback = createDeferred<unknown>();
+  view.request.mockImplementation((method) =>
+    method === "users.prefs.set" ? write.promise : readback.promise,
+  );
+  view.star().click();
+
+  await waitForSolid(() => expect(view.getByText("Saving favorites…")).toBeTruthy());
+  expect(rowValues(view.container)).toEqual([]);
+  expect(view.entries[key]).toEqual([model]);
+  expect(view.request).toHaveBeenLastCalledWith("users.prefs.set", {
+    entries: { [key]: null },
+    expectedEntries: { [key]: [model] },
+  });
+
+  write.reject(new Error("Favorite save rejected"));
+  await waitForSolid(() =>
+    expect(view.request).toHaveBeenLastCalledWith("users.prefs.get", { keys: [key] }),
+  );
+  await waitForSolid(() =>
+    expect(view.getByRole("alert").textContent).toContain("Favorite save rejected"),
+  );
+  expect(view.getByRole("tab", { name: "Favorites" }).getAttribute("aria-selected")).toBe("true");
+  expect(rowValues(view.container)).toEqual([model]);
+  expect(view.queryByText("Saving favorites…")).toBeNull();
+  expect(view.star().disabled).toBe(true);
+  readback.reject(new Error("Favorite readback failed"));
+  await waitForSolid(() => expect(view.getByText(/Favorite readback failed/)).toBeTruthy());
+  expect(rowValues(view.container)).toEqual([model]);
+  view.request.mockResolvedValue({ status: "ok", entries: view.entries });
+  view.getByRole("button", { name: "Retry" }).click();
+  await waitForSolid(() => expect(view.star().disabled).toBe(false));
 });
 
 it("allows favoriting an unavailable model without enabling selection", async () => {
@@ -457,6 +496,78 @@ it.each(["viewer", "connection", "agent"])(
   },
 );
 
+it("keeps the active agent's pending intent when the previous agent's save fails", async () => {
+  const view = await mount();
+  const previousWrite = createDeferred<unknown>();
+  const nextWrite = createDeferred<unknown>();
+  const nextKey = "ui.modelFavorites:other";
+  view.request.mockImplementation(async (method, params) => {
+    if (method === "users.prefs.set") {
+      const { entries } = params as { entries: Record<string, unknown> };
+      return Object.hasOwn(entries, key) ? previousWrite.promise : nextWrite.promise;
+    }
+    return { status: "ok", entries: view.entries };
+  });
+  await waitForSolid(() => expect(view.star().disabled).toBe(false));
+  view.star().click();
+  await waitForSolid(() => expect(view.star().getAttribute("aria-pressed")).toBe("true"));
+  expect(view.container.querySelector('[data-chat-model-provider-toggle="$favorites"]')).toBeNull();
+
+  view.update({ ...view.params, sessionKey: "agent:other:main" });
+  await waitForSolid(() => expect(view.star().disabled).toBe(false));
+  expect(view.star().getAttribute("aria-pressed")).toBe("false");
+  view.star().click();
+  await waitForSolid(() => expect(view.star().getAttribute("aria-pressed")).toBe("true"));
+  expect(view.request).toHaveBeenLastCalledWith("users.prefs.set", {
+    entries: { [nextKey]: [model] },
+    expectedEntries: { [nextKey]: null },
+  });
+  previousWrite.reject(new Error("Previous agent's save failed"));
+  await previousWrite.promise.catch(() => undefined);
+  await waitForSolid(() => expect(view.getByText("Saving favorites…")).toBeTruthy());
+  expect(view.star().getAttribute("aria-pressed")).toBe("true");
+  expect(view.queryByRole("alert")).toBeNull();
+
+  view.entries[nextKey] = [model];
+  nextWrite.resolve({ status: "ok" });
+  await waitForSolid(() => expect(view.star().disabled).toBe(false));
+  expect(view.star().getAttribute("aria-pressed")).toBe("true");
+  expect(view.getByRole("tab", { name: "Favorites" })).toBeTruthy();
+  expect(view.queryByRole("alert")).toBeNull();
+});
+
+it("keeps an acknowledged favorite visible when reading it back fails", async () => {
+  const view = await mount();
+  const readback = createDeferred<unknown>();
+  await waitForSolid(() => expect(view.star().disabled).toBe(false));
+  view.request.mockImplementation(async (method) =>
+    method === "users.prefs.set" ? { status: "ok" } : readback.promise,
+  );
+  view.star().click();
+  await waitForSolid(() =>
+    expect(view.request).toHaveBeenLastCalledWith("users.prefs.get", { keys: [key] }),
+  );
+  readback.reject(new Error("Favorite readback failed"));
+  await waitForSolid(() => expect(view.getByText(/Favorite readback failed/)).toBeTruthy());
+  expect(view.star().getAttribute("aria-pressed")).toBe("true");
+  expect(view.star().disabled).toBe(true);
+  expect(view.queryByText("Saving favorites…")).toBeNull();
+  view.star().click();
+  expect(view.request.mock.calls.filter(([method]) => method === "users.prefs.set")).toHaveLength(
+    1,
+  );
+
+  const raw = [JSON.stringify([model, "openclaw"])];
+  view.request.mockResolvedValue({ status: "ok", entries: { [key]: raw } });
+  view.getByRole("button", { name: "Retry" }).click();
+  await waitForSolid(() => expect(view.star().disabled).toBe(false));
+  view.star().click();
+  expect(view.request).toHaveBeenLastCalledWith("users.prefs.set", {
+    entries: { [key]: null },
+    expectedEntries: { [key]: raw },
+  });
+});
+
 it("restores the star after a rejected write and retries a failed preference read", async () => {
   const view = await mount();
   await waitForSolid(() => expect(view.star().disabled).toBe(false));
@@ -511,7 +622,8 @@ it("switches agent favorites and retains saved favorites when catalog access cha
   await waitForSolid(() => expect(view.star().getAttribute("aria-pressed")).toBe("true"));
   const otherAgent = { ...view.params, sessionKey: "agent:other:main" };
   view.update(otherAgent);
-  await waitForSolid(() => expect(view.star().getAttribute("aria-pressed")).toBe("false"));
+  await waitForSolid(() => expect(view.star().disabled).toBe(false));
+  expect(view.star().getAttribute("aria-pressed")).toBe("false");
   expect(view.star("openai/large").getAttribute("aria-pressed")).toBe("true");
 
   view.update({

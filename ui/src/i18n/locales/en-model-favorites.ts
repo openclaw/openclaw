@@ -5,6 +5,7 @@ const catalog = {
   chat: {
     modelFavorites: {
       label: "Favorites",
+      saving: "Saving favorites…",
       add: "Add {model} to favorites",
       remove: "Remove {model} from favorites",
       unavailable: "Could not load favorites. Retry.",
