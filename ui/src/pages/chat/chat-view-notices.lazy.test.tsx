@@ -40,7 +40,7 @@ function mountNotices(initial: ChatViewNoticesProps) {
   return { ...view, publish };
 }
 
-it("copies complete redacted diagnostics, retries the notice and recovers a stale failure after auth", async () => {
+it("keeps request failures out of loading diagnostics while preserving redaction and recovery", async () => {
   content.read
     .mockRejectedValueOnce(
       new Error("Chat details could not load\npassword=synthetic-renderer-secret"),
@@ -49,7 +49,8 @@ it("copies complete redacted diagnostics, retries the notice and recovers a stal
     .mockResolvedValueOnce("Recovered notice");
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
-  const message = "Could not load the full prompt. Your draft is unchanged.";
+  const message =
+    "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.";
   const view = mountNotices({
     error: message,
     errorDetail: "Request detail with password=synthetic-request-secret",
@@ -59,11 +60,9 @@ it("copies complete redacted diagnostics, retries the notice and recovers a stal
       "Couldn’t load this panel.",
     ),
   );
-  const expected =
-    message +
-    "\n\nRequest detail with password=[redacted]" +
-    "\n\nChat details could not load\npassword=[redacted]";
+  const expected = "Chat details could not load\npassword=[redacted]";
   expect(view.getByLabelText("Error details").textContent).toBe(expected);
+  expect(view.container.textContent).not.toContain(message);
   expect(view.container.textContent).not.toMatch(
     /synthetic-request-secret|synthetic-renderer-secret/,
   );
@@ -110,14 +109,11 @@ it("retains the recovery card across changed requests and dismisses same-copy su
     onDismissError: second,
   };
   view.publish(next);
-  await waitForSolid(() => {
-    expect(view.getByLabelText("Error details").textContent).toBe(
-      "Second request failed.\n\nReplacement request detail\n\nIndependent renderer failure",
-    );
-    expect(view.container.querySelector(".app-toast")).toBe(card);
-    expect(view.getByRole("button", { name: "Retry", exact: true })).toBe(action);
-    expect(document.activeElement).toBe(action);
-  });
+  flush();
+  expect(view.getByLabelText("Error details").textContent).toBe("Independent renderer failure");
+  expect(view.container.querySelector(".app-toast")).toBe(card);
+  expect(view.getByRole("button", { name: "Retry", exact: true })).toBe(action);
+  expect(document.activeElement).toBe(action);
   card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   const details = view.container.querySelector<HTMLDetailsElement>(
     "details.lazy-view-error__details",
