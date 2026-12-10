@@ -64,18 +64,17 @@ export function prepareApprovalChannelCustody(params: {
     (!params.getCfg || params.getCfg() === params.cfg) &&
     getLoadedChannelPlugin(channel) === plugin;
   if (!authorizeActorAction) {
-    if (
-      params.approvalKind !== "system-agent" ||
-      !isConfiguredCommandOwner(params.cfg, { channel, accountId, senderId })
-    ) {
+    if (!isConfiguredCommandOwner(params.cfg, { channel, accountId, senderId })) {
       return null;
     }
-    return {
-      resolverId: `${channel}:${accountId}`,
-      authorizes: async () => configCurrent(),
-      isCurrent: configCurrent,
-      [Symbol.dispose]() {},
-    };
+    if (params.approvalKind === "system-agent") {
+      return {
+        resolverId: `${channel}:${accountId}`,
+        authorizes: async () => configCurrent(),
+        isCurrent: configCurrent,
+        [Symbol.dispose]() {},
+      };
+    }
   }
   if (!plugin || !plugin.config.listAccountIds(params.cfg).includes(accountId)) {
     return null;
@@ -158,23 +157,31 @@ export function prepareApprovalChannelCustody(params: {
           });
         }
         const accountIds = plugin.config.listAccountIds(params.cfg);
-        const eligibleAccountIds = (
-          await Promise.all(
-            accountIds.map(async (candidateAccountId) => {
-              const result = await authorizeActorAction({
-                cfg: params.cfg,
+        const eligibleAccountIds = authorizeActorAction
+          ? (
+              await Promise.all(
+                accountIds.map(async (candidateAccountId) => {
+                  const result = await authorizeActorAction({
+                    cfg: params.cfg,
+                    accountId: candidateAccountId,
+                    senderId,
+                    action: "approve",
+                    approvalKind: params.approvalKind,
+                    request,
+                    conversationId: params.reviewer.conversationId,
+                    sessionDelivery: delivery,
+                  });
+                  return result.authorized ? candidateAccountId : undefined;
+                }),
+              )
+            ).filter((value): value is string => value !== undefined)
+          : accountIds.filter((candidateAccountId) =>
+              isConfiguredCommandOwner(params.cfg, {
+                channel,
                 accountId: candidateAccountId,
                 senderId,
-                action: "approve",
-                approvalKind: params.approvalKind,
-                request,
-                conversationId: params.reviewer.conversationId,
-                sessionDelivery: delivery,
-              });
-              return result.authorized ? candidateAccountId : undefined;
-            }),
-          )
-        ).filter((value): value is string => value !== undefined);
+              }),
+            );
         assertCurrent();
         const authorized =
           eligibleAccountIds.includes(accountId) &&
