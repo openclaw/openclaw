@@ -109,6 +109,7 @@ export async function resolveSlackThreadContextData(params: {
 
   let threadStarterBody: string | undefined;
   let threadHistoryBody: string | undefined;
+  let threadHistoryBodyForReusedSession: string | undefined;
   const threadHistoryMedia: SlackMediaResult[] = [];
   let threadLabel: string | undefined;
   let threadStarterMedia: SlackMediaResult[] | null = null;
@@ -161,6 +162,7 @@ export async function resolveSlackThreadContextData(params: {
   const readThreadContextData = () => ({
     threadStarterBody,
     threadHistoryBody,
+    threadHistoryBodyForReusedSession,
     threadHistoryMedia,
     shouldSeedInitialThreadContext,
     threadLabel,
@@ -345,15 +347,15 @@ export async function resolveSlackThreadContextData(params: {
                 });
               },
             });
-      let filteredThreadHistory = visibleThreadHistory;
-      if (params.forceInitialHistory && !shouldSeedInitialThreadContext) {
+      let remainingMessageIds: Set<string | undefined> | undefined;
+      if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
         const { filterAnsweredChannelHistory } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
         const remaining = await filterAnsweredChannelHistory({
           agentId: params.agentId,
           sessionKey: params.sessionKey,
           storePath: params.storePath,
-          history: filteredThreadHistory.map((entry) => ({
+          history: visibleThreadHistory.map((entry) => ({
             sender: entry.userId ?? entry.botId ?? "",
             messageId: entry.ts,
             timestamp: resolveSlackTimestampMs(entry.ts),
@@ -361,22 +363,9 @@ export async function resolveSlackThreadContextData(params: {
               entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text,
           })),
         });
-        const remainingIds = new Set(remaining.map((entry) => entry.messageId));
-        const omittedStarter = filteredThreadHistory.some(
-          (entry) =>
-            entry.ts === currentBotRootTs &&
-            !entry.files?.length &&
-            !entry.attachments?.length &&
-            !remainingIds.has(entry.ts),
-        );
-        if (omittedStarter) {
-          threadStarterBody = undefined;
-        }
-        filteredThreadHistory = filteredThreadHistory.filter(
-          (entry) => entry.files?.length || entry.attachments?.length || remainingIds.has(entry.ts),
-        );
+        remainingMessageIds = new Set(remaining.map((entry) => entry.messageId));
       }
-      const userMap = userMapForFilter ?? (await resolveThreadUserMap(filteredThreadHistory));
+      const userMap = userMapForFilter ?? (await resolveThreadUserMap(visibleThreadHistory));
       params.assertHistoryCurrent?.();
       if (omittedHistoryCount > 0 || omittedCurrentBotHistoryCount > 0) {
         logVerbose(
@@ -385,6 +374,7 @@ export async function resolveSlackThreadContextData(params: {
       }
 
       const historyParts: string[] = [];
+      const reusedHistoryParts: string[] = [];
       const resolveHistoryMedia =
         params.historyLimit !== undefined &&
         params.ctx.threadHistoryScope === "thread" &&
@@ -397,7 +387,7 @@ export async function resolveSlackThreadContextData(params: {
               abortSignal: params.abortSignal,
             })
           : undefined;
-      for (const historyMsg of filteredThreadHistory) {
+      for (const historyMsg of visibleThreadHistory) {
         const msgUser = historyMsg.userId ? userMap.get(historyMsg.userId) : null;
         const isCurrentBot = isCurrentBotAuthor(historyMsg);
         const role = isCurrentBot || historyMsg.botId ? "assistant" : "user";
@@ -412,19 +402,30 @@ export async function resolveSlackThreadContextData(params: {
           threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
         }
         const msgWithId = `${historyBody}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`;
-        historyParts.push(
-          formatInboundEnvelope({
-            channel: "Slack",
-            from: `${msgSenderName} (${role})`,
-            timestamp: resolveSlackTimestampMs(historyMsg.ts),
-            body: msgWithId,
-            chatType: "channel",
-            envelope: params.envelopeOptions,
-          }),
-        );
+        const formatted = formatInboundEnvelope({
+          channel: "Slack",
+          from: `${msgSenderName} (${role})`,
+          timestamp: resolveSlackTimestampMs(historyMsg.ts),
+          body: msgWithId,
+          chatType: "channel",
+          envelope: params.envelopeOptions,
+        });
+        historyParts.push(formatted);
+        if (
+          historyMsg.files?.length ||
+          historyMsg.attachments?.length ||
+          remainingMessageIds?.has(historyMsg.ts)
+        ) {
+          reusedHistoryParts.push(formatted);
+        }
       }
       if (historyParts.length > 0) {
         threadHistoryBody = historyParts.join("\n\n");
+        if (remainingMessageIds) {
+          // Core chooses this projection only when it actually reuses the session.
+          // An empty string means the selected window is answered, not missing.
+          threadHistoryBodyForReusedSession = reusedHistoryParts.join("\n\n");
+        }
       }
     }
   }

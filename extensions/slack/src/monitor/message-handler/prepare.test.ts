@@ -1330,9 +1330,14 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     expect(existing.ctxPayload.InboundHistory).toBeUndefined();
   });
 
-  it.each([false, true])(
-    "preserves thread context in an existing session (MPIM: %s)",
-    async (mpim) => {
+  it.each([
+    { mpim: false, history: "unseen" },
+    { mpim: true, history: "unseen" },
+    { mpim: false, history: "answered-window" },
+    { mpim: false, history: "no-usable-history" },
+  ])(
+    "prepares $history context before session reuse is decided (MPIM: $mpim)",
+    async ({ mpim, history: historyKind }) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
       await seedSessionEntries(
@@ -1395,8 +1400,12 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           slackReply([
             root,
             { text: "assistant reply", bot_id: "B1", ts: mpim ? "400.500" : "650.500" },
-            { text: followUpText, user: sender, ts: mpim ? "400.800" : "650.800" },
-            { text: "unseen discussion", user: sender, ts: mpim ? "400.900" : "650.900" },
+            ...(historyKind === "no-usable-history"
+              ? [{ text: "assistant status", bot_id: "B1", ts: "650.800" }]
+              : [{ text: followUpText, user: sender, ts: mpim ? "400.800" : "650.800" }]),
+            historyKind === "unseen"
+              ? { text: "unseen discussion", user: sender, ts: mpim ? "400.900" : "650.900" }
+              : { text: "assistant answer", bot_id: "B1", ts: "650.900" },
             { text: "current message", user: mpim ? "U4" : "U1", ts: mpim ? "401.000" : "651.000" },
           ]),
         );
@@ -1420,6 +1429,10 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       ctx.resolveUserName = async (id) => ({
         name: mpim ? (id === "U4" ? "Evan" : "Owner") : "Alice",
       });
+      const account = createThreadAccount();
+      if (historyKind !== "unseen") {
+        account.config.thread = { ...account.config.thread, initialHistoryLimit: 2 };
+      }
       const prepared = await prepareInbound(
         ctx,
         {
@@ -1430,24 +1443,41 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           ts: mpim ? "401.000" : "651.000",
           thread_ts: rootTs,
         },
-        createThreadAccount(),
+        account,
       );
       assert(prepared);
       const payload = prepared.ctxPayload;
       expect(payload.ThreadStarterBody).toBe(mpim ? "starter from mpim" : undefined);
       const history = payload.ThreadHistoryBody;
-      expect(history).toContain(rootText);
-      expect(history).toContain("unseen discussion");
+      const reused = payload.ChannelContext?.chat?.threadHistoryForReusedSession;
       expect(history).not.toContain("current message");
+      if (historyKind === "answered-window") {
+        expect(history).toContain(followUpText);
+        expect(history).not.toContain(rootText);
+        expect(reused).toEqual({ sessionKey: "agent:main:main", body: "" });
+      } else {
+        expect(history).toContain(rootText);
+        if (historyKind === "unseen") {
+          expect(history).toContain(followUpText);
+          expect(history).toContain("unseen discussion");
+        }
+      }
       if (mpim) {
-        expect(payload.ThreadHistoryBody).toContain(followUpText);
-        expect(payload.ThreadHistoryBody).toContain("assistant reply");
-        expect(payload.ThreadHistoryBody).toContain("Bot (this assistant) (assistant)");
+        expect(history).toContain("assistant reply");
+        expect(history).toContain("Bot (this assistant) (assistant)");
+        expect(reused).toBeUndefined();
       } else {
         expect(payload.SessionKey).toBe("agent:main:main");
         expect(payload.MessageThreadId).toBeUndefined();
-        expect(history).not.toContain(followUpText);
         expect(history).not.toContain("assistant reply");
+        if (historyKind === "unseen") {
+          assert(reused && typeof reused === "object" && "body" in reused);
+          expect(reused.body).toContain(rootText);
+          expect(reused.body).toContain("unseen discussion");
+          expect(reused.body).not.toContain(followUpText);
+        } else if (historyKind === "no-usable-history") {
+          expect(reused).toBeUndefined();
+        }
       }
       expect(replies).toHaveBeenCalledTimes(2);
     },

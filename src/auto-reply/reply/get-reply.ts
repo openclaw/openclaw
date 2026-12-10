@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isImplicitAcpWorkspaceCandidate } from "../../agents/agent-scope-config.js";
 import {
@@ -504,6 +505,16 @@ async function resolveReplyFromConfig(
       triggerBodyNormalized,
       bodyStripped,
     } = sessionState;
+    // Only the initialized session knows whether a reset discarded prior context.
+    const reusedThreadHistory = sessionCtx.ChannelContext?.chat?.threadHistoryForReusedSession;
+    if (
+      !isNewSession &&
+      isRecord(reusedThreadHistory) &&
+      reusedThreadHistory.sessionKey === sessionKey &&
+      typeof reusedThreadHistory.body === "string"
+    ) {
+      sessionCtx.ThreadHistoryBody = reusedThreadHistory.body;
+    }
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
     const replyContext = { ...workspaceContext, ...replySession };
     const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry);

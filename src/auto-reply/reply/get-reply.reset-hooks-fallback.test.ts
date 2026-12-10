@@ -1,6 +1,7 @@
 // Tests reset hook fallback behavior inside the get-reply directive pipeline.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  buildGetReplyCtx,
   buildNativeResetContext,
   createGetReplyContinueDirectivesResult,
   createGetReplySessionState,
@@ -91,5 +92,33 @@ describe("getReplyFromConfig reset-hook fallback", () => {
         sessionKey: "agent:main:telegram:direct:123",
       }),
     );
+  });
+
+  it.each([
+    { turn: "reused", isNewSession: false, resetTriggered: false, reduced: "unseen reply", expected: "unseen reply" },
+    { turn: "answered window", isNewSession: false, resetTriggered: false, reduced: "", expected: "" },
+    { turn: "idle rollover", isNewSession: true, resetTriggered: false, reduced: "unseen reply", expected: "prior reply and unseen reply" },
+    { turn: "explicit reset with prompt", isNewSession: true, resetTriggered: true, reduced: "unseen reply", expected: "prior reply and unseen reply" },
+  ])("keeps the correct thread history for a $turn turn", async ({ isNewSession, resetTriggered, reduced, expected }) => {
+    const sessionKey = "agent:main:main";
+    const ctx = buildGetReplyCtx({
+      Provider: "slack",
+      Surface: "slack",
+      SessionKey: sessionKey,
+      Body: resetTriggered ? "/new continue" : "continue",
+      ThreadHistoryBody: "prior reply and unseen reply",
+      ChannelContext: { chat: { threadHistoryForReusedSession: { sessionKey, body: reduced } } },
+    });
+    mocks.initSessionState.mockResolvedValue(createGetReplySessionState({
+      sessionCtx: ctx,
+      sessionKey,
+      isNewSession,
+      resetTriggered,
+    }));
+    mocks.resolveReplyDirectives.mockResolvedValue({ kind: "reply", reply: { text: "done" } });
+
+    await getReplyFromConfig(ctx, {}, {});
+
+    expect(mocks.resolveReplyDirectives.mock.calls[0]?.[0].sessionCtx.ThreadHistoryBody).toBe(expected);
   });
 });
