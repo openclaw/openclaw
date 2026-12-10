@@ -370,7 +370,15 @@ async function verifyAndActivateCandidate(
           onlyUnset: params.automaticSetup === true,
           workspaceDir: ctx.workspace,
         });
-  const patchOptions = { mergeObjectArraysById: true };
+  const patchOptions = {
+    mergeObjectArraysById: Object.entries(prepared.models?.providers ?? {}).every(
+      ([id, provider]) =>
+        !provider.models ||
+        (cfg.models?.providers?.[id]?.models ?? []).every((row) =>
+          provider.models.some((next) => next.id === row.id),
+        ),
+    ),
+  };
   const providerPatch = createMergePatch(
     cfg,
     stripPendingPluginInstallRecords(prepared),

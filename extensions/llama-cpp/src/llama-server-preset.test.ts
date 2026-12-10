@@ -90,6 +90,14 @@ it("removes or keeps only the managed companion lines it wrote after the model k
   expect(removeManagedLlamaCppDraft(editedThenAppended, "chat")).toMatch(
     /^n-gpu-layers = 40\nn-gpu-layers = all$/mu,
   );
+  const earlierEdit = removeManagedLlamaCppDraft(
+    edited.replace(/^spec-draft-n-max = .*$/mu, "spec-draft-n-max = 3"),
+    "chat",
+  );
+  expect(earlierEdit).toMatch(/^spec-draft-n-max = 3$/mu);
+  expect(earlierEdit).not.toMatch(
+    /spec-type|spec-draft-model|spec-draft-ngl|n-gpu-layers|OpenClaw managed draft companion/u,
+  );
   const spaced = edited.replace(/^(; OpenClaw managed draft companion.*\n)/mu, "$1\n");
   expect(removeManagedLlamaCppDraft(spaced, "chat")).not.toMatch(/spec-|n-gpu-layers/u);
   const kept = buildLlamaServerPreset(edited, {

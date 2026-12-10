@@ -6,6 +6,7 @@ import {
 import { LLAMA_CPP_MODEL_RECIPES, type LlamaCppDraftRecipe } from "./model-catalog.js";
 
 const CATALOG_DRAFT_MARKER = "; OpenClaw managed draft companion";
+const CATALOG_DRAFT_END_MARKER = "; End of OpenClaw managed draft companion";
 
 export type ManagedLlamaModel = {
   id: string;
@@ -190,13 +191,22 @@ function removeManagedDraft(section: string): string {
   );
   const written = new Set(blocks.flat());
   const removed = new Set<string>();
-  let inBlock = true;
+  const end = lines.findIndex(
+    (line, index) => index > marker && text(line) === CATALOG_DRAFT_END_MARKER,
+  );
   return lines
     .filter((line, index) => {
       const setting = text(line);
       const key = setting.split(" = ", 1)[0]!;
-      inBlock &&= index <= marker || !setting || (written.has(setting) && !removed.has(key));
-      if (index < marker || !inBlock || !setting) {
+      if (index === marker || index === end) {
+        return false;
+      }
+      if (
+        index < marker ||
+        (end >= 0 && index > end) ||
+        !written.has(setting) ||
+        removed.has(key)
+      ) {
         return true;
       }
       removed.add(key);
@@ -304,6 +314,7 @@ function updateModelSection(
     contents += [
       `${CATALOG_DRAFT_MARKER}: ${draft["spec-draft-model"]}`,
       ...Object.entries(draft).map(([key, value]) => `${key} = ${value}`),
+      CATALOG_DRAFT_END_MARKER,
     ]
       .map((line) => `${/[\r\n]$/u.test(contents) ? "" : newline}${line}${newline}`)
       .join("");

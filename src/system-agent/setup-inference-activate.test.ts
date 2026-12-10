@@ -965,6 +965,7 @@ describe("saved provider replacement", () => {
     original.headers = {
       "X-Old-Provider-Key": "original-provider-key",
     };
+    original.models.push({ ...original.models[0]!, id: "retired" });
     const unrelatedProvider = {
       ...structuredClone(original),
       baseUrl: "https://unrelated.example/v1",
