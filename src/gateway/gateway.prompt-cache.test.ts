@@ -159,9 +159,11 @@ it("keeps cache identity through operator, WebChat, completion and restart turns
     .slice(requestStart)
     .filter((_body, index) => requestSessionIds[requestStart + index] === parentSessionId);
   expect(turnRequests).toHaveLength(6);
-  const prefixes = turnRequests.map((body) => {
-    const payload = JSON.parse(body) as { prompt_cache_key?: unknown };
-    expect(payload.prompt_cache_key).toBe(`${parentSessionId}:0`);
+  const payloads = turnRequests.map((body) => JSON.parse(body) as { prompt_cache_key?: unknown });
+  const cacheKey = payloads[0]?.prompt_cache_key;
+  expect(cacheKey).toMatch(/^openclaw-[a-f0-9]{32}$/u);
+  const prefixes = payloads.map((payload) => {
+    expect(payload.prompt_cache_key).toBe(cacheKey);
     return snapshotProviderPrefix("openai-responses", payload);
   });
   expect(prefixes[4]!.history.join("\n")).toContain(childReply);
