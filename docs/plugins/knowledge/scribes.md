@@ -22,8 +22,10 @@ guide.
 
 Open **Knowledge** in the Control UI and select the **Scribes** tab. Scribes
 that are starting, on, disabled, failing, or whose session is not found are listed under
-**On**. The rest are under **Available**, including a once scribe that is done,
-which can be started again.
+**On**. Scribes for plugins and skills you installed are under **Suggested for
+what you installed** (see [Suggested scribes](#suggested-scribes)). The rest are
+under **Available**, including a once scribe that is done, which can be started
+again.
 
 Before starting Learn from Memory, Learn from chat history, or Knowledge
 Consolidation, the page checks the viewed agent's configured tool policy against
@@ -513,10 +515,35 @@ mixed-source claims and their page State after reviewing the evidence. The
 upgrade does not automatically remove checkpoint entries, claims, or evidence.
 See [Corrections](/plugins/knowledge/corrections) for what withdrawal retains.
 
+## Suggested scribes
+
+Each time the Scribes tab loads, Knowledge looks at what you installed: enabled
+plugins that don't ship with OpenClaw, with their skills and MCP servers, and
+skills installed from ClawHub. Each one gets a suggested scribe, which
+**Turn on** starts in one tap as an ongoing scribe with its default settings
+and runs right away. Change its schedule or settings from its detail afterwards.
+
+- A plugin that [offers its own scribe](#scribes-from-other-plugins) is
+  suggested with that scribe. When it has settings, **Set up…** next to
+  **Turn on** picks them before the first run.
+- Any other plugin or skill gets a scribe Knowledge drafts for it, named
+  **Learn from** and the plugin's or skill's name. Its runs read what is new
+  through that plugin's skills and MCP server tools, read only, follow the
+  `knowledge-source-ingest` skill so each run starts where the last one
+  stopped, and save what is worth remembering. It runs daily at 7:00 AM. Its
+  detail shows it follows `knowledge-source-ingest` from Knowledge.
+- Plugins a built-in scribe reads (Granola, Composio, Notion, Slack) get no
+  extra suggestion.
+- A plugin or skill without anything to read, such as a plugin that only adds a
+  model provider, gets no suggestion. A drafted scribe for one that holds
+  nothing worth remembering says so in its status line.
+- When the plugin or skill goes away, a scribe you turned on stays and is listed
+  as unavailable, like a scribe from a plugin that is off.
+
 ## Scribes from other plugins
 
-An enabled plugin can offer its own scribe. Knowledge lists it on the Scribes
-tab with the built-in ones, starts it as an ongoing scribe on the plugin's
+An enabled plugin can offer its own scribe. Knowledge suggests it on the
+Scribes tab next to the built-in ones, starts it as an ongoing scribe on the plugin's
 schedule, and manages its automation the same way: Run now, Disable, Change
 schedule, Change settings, and Turn off. Its detail names the plugin whose
 skill it follows.
