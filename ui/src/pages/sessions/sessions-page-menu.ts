@@ -23,7 +23,7 @@ export function createSessionsPageMenu(host: {
   context: ApplicationContext;
   state: Pick<
     SessionsPageState,
-    "result" | "loading" | "error" | "sessionMenu" | "sessionMenuWork"
+    "result" | "loading" | "error" | "sessionMenu" | "sessionMenuWork" | "statusFilter"
   >;
   captureScope: () => SessionsPageRequestScope | null;
   isCurrent: (scope: SessionsPageRequestScope) => boolean;
@@ -228,6 +228,7 @@ export function createSessionsPageMenu(host: {
                 row.sessionId,
                 {
                   sessionScope: true,
+                  previewArchivedRestore: state.statusFilter === "archived",
                 },
               );
             }

@@ -409,7 +409,11 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       allowDeferred: isSessionDeferredPatch(patch),
     }),
     expectedSessionId?: string,
-    options: { onConfirmed?: (result: SessionPatchResult) => void; sessionScope?: boolean } = {},
+    options: {
+      onConfirmed?: (result: SessionPatchResult) => void;
+      sessionScope?: boolean;
+      previewArchivedRestore?: boolean;
+    } = {},
   ): Promise<SessionsPageMutationResult> {
     if (!scope) {
       // Nothing was attempted (e.g. rename dialog submitted after the gateway
@@ -447,6 +451,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
           agentId,
           ...(expectedSessionId ? { expectedSessionId } : {}),
           ...(options.onConfirmed ? { onConfirmed: options.onConfirmed } : {}),
+          ...(options.previewArchivedRestore ? { previewArchivedRestore: true } : {}),
         });
       const patched =
         patch.archived === true

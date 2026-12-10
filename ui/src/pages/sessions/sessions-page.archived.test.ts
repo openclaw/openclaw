@@ -8,12 +8,16 @@ import { sessionRequest as mockSessionRequests } from "../../lib/sessions/hydrat
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { selectMenuValue } from "../../test-helpers/session-menu.ts";
+import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   createContext,
   createLiveSessionContext,
   createGateway,
   createRenderedPage,
   createSessions,
+  openRowMenu,
+  selectRows,
 } from "./sessions-page.test-support.ts";
 
 vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn() }));
@@ -42,6 +46,62 @@ afterEach(() => {
   vi.mocked(showConfirmDialog).mockReset();
   vi.restoreAllMocks();
 });
+it.each(["success", "rejection"] as const)(
+  "hides only the held Archived row before Restore settles (%s)",
+  async (outcome) => {
+    const target = { ...archived("agent:main:notes"), sessionId: "notes-id", label: "Notes" };
+    const sibling = { ...archived("agent:main:review"), sessionId: "review-id", label: "Review" };
+    const response = createDeferred();
+    let rows = [target, sibling];
+    const request = mockSessionRequests({
+      "sessions.patch": () => response.promise,
+      "sessions.list": () => sessionsResult(rows),
+      "sessions.subscribe": () => ({ subscribed: true }),
+    });
+    const { sessions, context } = createLiveSessionContext({
+      request,
+    } as unknown as GatewayBrowserClient);
+    onTestFinished(() => sessions.dispose());
+    onTestFinished(() => response.resolve(undefined));
+    const page = await createRenderedPage(context, sessionsResult(rows), "archived");
+    selectRows(page, target);
+    await selectMenuValue(await openRowMenu(page, target), "toggle-archived");
+
+    const visibleKeys = () => page.result?.sessions.map(({ key }) => key);
+    await waitForFast(() => expect(visibleKeys()).toEqual([sibling.key]));
+    const patches = () => request.mock.calls.filter(([method]) => method === "sessions.patch");
+    await waitForFast(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0]?.[1]).toMatchObject({
+      key: target.key,
+      expectedSessionId: target.sessionId,
+      archived: false,
+    });
+    expect(page.selectedSessions.has(target.key)).toBe(true);
+
+    if (outcome === "success") {
+      rows = [sibling];
+      response.resolve({
+        ok: true,
+        key: target.key,
+        path: "",
+        entry: { ...target, archived: false },
+      });
+      await waitForFast(() => expect(page.selectedSessions.has(target.key)).toBe(false));
+      expect(visibleKeys()).toEqual([sibling.key]);
+    } else {
+      response.reject(new Error("Restore not permitted"));
+      await waitForFast(() => expect(visibleKeys()).toEqual([target.key, sibling.key]));
+      await waitForFast(() =>
+        expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+          "Restore not permitted",
+        ),
+      );
+      expect(page.selectedSessions.get(target.key)?.sessionId).toBe(target.sessionId);
+    }
+    expect(request.mock.calls.some(([method]) => method === "sessions.patchMany")).toBe(false);
+  },
+);
+
 describe("sessions page archived deletion", () => {
   it("optimistically removes a selection and restores the row and checkbox on rejection", async () => {
     const target = {

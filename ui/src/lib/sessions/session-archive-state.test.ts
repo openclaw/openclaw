@@ -73,6 +73,35 @@ it("keeps a successor's archive pending when an older same-key archive confirms"
   expect(archives.visibility(published.key)).toBe("archived");
 });
 
+it("scopes a Restore preview to its Archived incarnation and retires it on reconnect", () => {
+  const row: GatewaySessionRow = {
+    key: "agent:main:restore-replacement",
+    sessionId: "first",
+    kind: "direct",
+    archived: true,
+  };
+  const archives = createSessionArchiveState(
+    () => row,
+    () => {},
+    createSessionRowProvenance(),
+  );
+  const finishFirst = archives.beginPending(row.key, row.sessionId, "restore");
+  expect(archives.visibility(row.key)).toBeUndefined();
+  expect(archives.visibility(row.key, row.sessionId)).toBe("pending");
+  expect(archives.visibility(row.key, "replacement")).toBeUndefined();
+  expect(archives.applyRow(row)).toBe(row);
+  archives.observe(row.key, true, row);
+  expect(archives.visibility(row.key, row.sessionId)).toBe("pending");
+
+  archives.clearAll();
+  expect(archives.visibility(row.key, row.sessionId)).toBeUndefined();
+  const finishReplacement = archives.beginPending(row.key, "replacement", "restore");
+  finishFirst?.();
+  expect(archives.visibility(row.key, "replacement")).toBe("pending");
+  finishReplacement?.();
+  expect(archives.visibility(row.key, "replacement")).toBeUndefined();
+});
+
 it("keeps a confirmed archive until a newer authoritative archive observation", () => {
   const row: GatewaySessionRow = {
     key: "agent:main:confirmed-archive",

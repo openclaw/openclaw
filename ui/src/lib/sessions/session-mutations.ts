@@ -150,6 +150,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     key: string,
     patchParams: SessionPatch,
     options: SessionPatchOptions = {},
+    previewArchivedRestore = false,
   ): Promise<SessionPatchResult | null> => {
     const scope = host.connection.capture();
     if (!scope) {
@@ -182,6 +183,28 @@ export function createSessionMutations(host: SessionMutationsHost) {
       pendingConversation,
       options.expectedSessionId,
     );
+    const restoreTarget =
+      previewArchivedRestore &&
+      patchParams.archived === false &&
+      Object.keys(patchParams).length === 1 &&
+      options.expectedSessionId?.trim() &&
+      !options.waitFor &&
+      !options.canDispatch &&
+      patchSnapshot.phase === "connected" &&
+      !patchSnapshot.deferredIntentCount &&
+      !patchSnapshot.deferredIntentDraining
+        ? pendingTarget
+        : null;
+    const finishRestore =
+      restoreTarget &&
+      host.findRow(
+        (row, agentId) =>
+          row.archived === true &&
+          row.sessionId === restoreTarget.sessionId &&
+          pendingRowIdentity(patchSnapshot, row, agentId) === restoreTarget.identity,
+      )
+        ? archiveState.beginPending(restoreTarget.key, restoreTarget.sessionId, "restore")
+        : null;
     const managesThinkingClaim = Object.hasOwn(patchParams, "thinkingLevel");
     let resumeThinkingClaim = managesThinkingClaim
       ? host.suspendThink(normalizedKey, options.agentId)
@@ -356,7 +379,10 @@ export function createSessionMutations(host: SessionMutationsHost) {
         throw error;
       },
     );
-    return Promise.resolve(execution);
+    const result = Promise.resolve(execution);
+    // Hide rather than rewrite the held row. Release exposes the latest accepted
+    // roster on rejection or uncertainty without claiming either write outcome.
+    return finishRestore ? result.finally(finishRestore) : result;
   };
 
   const patch: SessionPatchRoute = async (key, patchParams, options = {}) =>
@@ -368,7 +394,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       key,
       patchParams,
       options,
-    ) ?? patchNow(key, patchParams, options);
+    ) ?? patchNow(key, patchParams, options, options.previewArchivedRestore);
 
   const patchMany = async (
     targets: SessionsPatchManyParams["targets"],
@@ -520,7 +546,11 @@ export function createSessionMutations(host: SessionMutationsHost) {
     confirmArchiveState: archiveState.confirm,
     reset,
     retireModelOverride: modelOverrides.retire,
-    archiveVisibility(this: void, key: string): SessionArchiveVisibility | undefined {
+    archiveVisibility(
+      this: void,
+      key: string,
+      archivedSessionId?: string,
+    ): SessionArchiveVisibility | undefined {
       const target = optimisticArchive.hasPending()
         ? resolvePendingConversation(host.snapshot(), key)
         : null;
@@ -529,7 +559,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
         ? pending.next.archived
           ? "archived"
           : undefined
-        : archiveState.visibility(key);
+        : archiveState.visibility(key, archivedSessionId);
     },
     beginArchive: archiveState.beginPending,
     isPreparedWorkSession: (key: string) => preparedWorkSessionKeys.has(key.trim()),
