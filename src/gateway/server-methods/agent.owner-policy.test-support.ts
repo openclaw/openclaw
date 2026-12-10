@@ -7,6 +7,7 @@ import { resolveConversationCapabilityProfile } from "../../agents/conversation-
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { createGatewayInstanceRuntime } from "../server-instance-runtime.js";
@@ -27,6 +28,16 @@ import {
 
 export function registerAgentOwnerPolicyCases(): void {
   const mocks = getAgentTestMocks();
+  const toolsFor = (opts: AgentCommandGatewayIngressOpts, config: OpenClawConfig) =>
+    projectConversationToolNames({
+      capabilityProfile: resolveConversationCapabilityProfile({
+        ...opts,
+        workspaceDir: opts.workspaceDir ?? undefined,
+        config,
+      }),
+      toolNames: ["read", "exec"],
+      warn: () => undefined,
+    });
   it.each([
     [
       "restricted denial",
@@ -47,19 +58,6 @@ export function registerAgentOwnerPolicyCases(): void {
       const cfg = { tools: { toolsBySender: { "id:restricted": { deny: ["read"] } } } };
       mocks.loadConfigReturn = cfg;
       primeMainAgentRun({ cfg });
-      let availableTools: string[] | undefined;
-      mocks.agentCommand.mockImplementation(async (opts: AgentCommandGatewayIngressOpts) => {
-        availableTools = projectConversationToolNames({
-          capabilityProfile: resolveConversationCapabilityProfile({
-            ...opts,
-            workspaceDir: opts.workspaceDir ?? undefined,
-            config: cfg,
-          }),
-          toolNames: ["read", "exec"],
-          warn: () => undefined,
-        });
-        return { payloads: [{ text: "ok" }], meta: {} };
-      });
       const context = makeContext();
       const registry = createGatewayMethodRegistry([
         {
@@ -104,7 +102,9 @@ export function registerAgentOwnerPolicyCases(): void {
             ).toBe(true);
           },
         );
-        expect(availableTools).toEqual(canRead ? ["read", "exec"] : ["exec"]);
+        expect(
+          toolsFor(await waitForAgentCommandCall<AgentCommandGatewayIngressOpts>(), cfg),
+        ).toEqual(canRead ? ["read", "exec"] : ["exec"]);
       } finally {
         release();
         runtime.close();
@@ -172,19 +172,17 @@ export function registerAgentOwnerPolicyCases(): void {
     expectedOwner: boolean,
     options: OriginOptions = {},
   ) => ({ name, admin, expectedOwner, ...options });
-  // Owner status is the admitted grant's owner bit, or an asserted channel owner's config match.
-  // Scopes without admission grant nothing.
   it.each([
     row("admitted admin CLI", true, true, { admittedAs: "gateway-owner" }),
     row("admitted write CLI", false, false, { admittedAs: "gateway-owner" }),
     row("unadmitted admin-scoped CLI", true, false),
     row("authenticated operator admin", true, true, { authenticatedProfile: true }),
     row("authenticated operator write", false, false, { authenticatedProfile: true }),
-    row("authenticated operator continuation", true, true, {
+    row("synthetic operator without a parent grant", true, false, {
       authenticatedProfile: true,
       requesterOrigin: origin(),
     }),
-    row("operator admin continuation", true, true, {
+    row("operator admin continuation", true, false, {
       admittedAs: "operator-alice",
       requesterOrigin: operator,
     }),
@@ -192,7 +190,7 @@ export function registerAgentOwnerPolicyCases(): void {
       admittedAs: "operator-alice",
       requesterOrigin: operator,
     }),
-    row("operator admin carrying external origin", true, true, {
+    row("operator admin carrying external origin", true, false, {
       admittedAs: "operator-alice",
       requesterOrigin: { ...operator, messageProvider: "telegram", senderId: "alice" },
       expectedSenderRestriction: true,
@@ -224,22 +222,6 @@ export function registerAgentOwnerPolicyCases(): void {
       };
       mocks.loadConfigReturn = cfg;
       primeMainAgentRun({ cfg });
-      mocks.agentCommand.mockClear();
-      let availableTools: string[] | undefined;
-      let admissionFacts: ReturnType<typeof getAgentCommandAdmissionFacts>;
-      mocks.agentCommand.mockImplementation(async (opts: AgentCommandGatewayIngressOpts) => {
-        admissionFacts = getAgentCommandAdmissionFacts(opts.runContext ?? opts);
-        availableTools = projectConversationToolNames({
-          capabilityProfile: resolveConversationCapabilityProfile({
-            ...opts,
-            workspaceDir: opts.workspaceDir ?? undefined,
-            config: cfg,
-          }),
-          toolNames: ["read", "exec"],
-          warn: () => undefined,
-        });
-        return { payloads: [{ text: "ok" }], meta: {} };
-      });
       const scopes = [admin ? "operator.admin" : "operator.write"];
       const profile = authenticatedProfile
         ? ensureProfileForEmail("owner-policy@example.test")
@@ -280,7 +262,7 @@ export function registerAgentOwnerPolicyCases(): void {
         },
         { reqId: "sender-owner", client },
       );
-      const callArgs = await waitForAgentCommandCall();
+      const callArgs = await waitForAgentCommandCall<AgentCommandGatewayIngressOpts>();
       expect(callArgs).toMatchObject({
         senderIsOwner: expectedOwner,
         ...(requesterOrigin ? { requesterOrigin } : {}),
@@ -289,18 +271,14 @@ export function registerAgentOwnerPolicyCases(): void {
         },
       });
       if (requesterOrigin) {
-        const representedProfileId = profile?.id ?? admittedAs;
-        expect(admissionFacts).toMatchObject({
-          invoker: principal("agent", "main"),
-          ...(representedProfileId
-            ? { representedSubject: principal("person", representedProfileId) }
-            : {}),
-        });
-        if (!representedProfileId) {
-          expect(admissionFacts?.representedSubject).toBeUndefined();
-        }
+        const facts = getAgentCommandAdmissionFacts(callArgs.runContext ?? callArgs);
+        expect(facts?.invoker).toEqual(principal("agent", "main"));
+        expect(facts?.representedSubject).toEqual(
+          admittedAs ? principal("person", admittedAs) : undefined,
+        );
+        expect(callArgs.operatorAuthority?.grant.owner).toBe(admittedAs ? admin : undefined);
       }
-      expect(availableTools).toEqual(
+      expect(toolsFor(callArgs, cfg)).toEqual(
         expectedOwner && !expectedSenderRestriction ? ["read", "exec"] : ["read"],
       );
     },

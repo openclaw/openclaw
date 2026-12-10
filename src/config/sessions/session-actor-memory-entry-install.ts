@@ -8,7 +8,7 @@ import {
   normalizeSessionEntryTimestamp,
 } from "./session-entry-json.js";
 import { preserveSessionDelegationConstraints } from "./session-entry-lineage.js";
-import { preserveCreationStamp } from "./session-entry-provenance.js";
+import { preserveCreationStamp, preserveSessionAssigner } from "./session-entry-provenance.js";
 import { resolveSessionWindowCreatedAt } from "./session-window-created-at.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -26,6 +26,9 @@ export function installSessionActorMemoryEntry(
   let next: SessionEntry = normalizeSessionEntryTimestamp({ ...entry, incognito: true });
   if (!hasValidSessionEntryIdentity(next)) {
     throw new Error("Refusing invalid memory session entry identity");
+  }
+  if (next.owner && previous?.owner) {
+    next.owner = preserveSessionAssigner(next.owner, previous.owner);
   }
   next = preserveCreationStamp(next, previous);
   next = preserveSessionDelegationConstraints(next, previous);

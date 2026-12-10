@@ -5,7 +5,10 @@ import {
   resolveGatewayOwnerOnlyToolDenylist,
   resolveOperatorScopedToolDenylist,
 } from "../../security/dangerous-tools.js";
-import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import {
+  hasCaseAutomationAuthority,
+  type AdmittedRunOperatorAuthority,
+} from "../admitted-run-context.js";
 import {
   bindActiveCronCreatorAuthorityResolver,
   bindCronManagementGrant,
@@ -32,12 +35,14 @@ export function prepareSessionPortalToolAccess(input: {
   sandboxed: boolean;
   runId?: string;
   cronSelfRemoveOnlyJobId?: string;
+  scheduledToolTargets?: import("../../cron/execution-context-registry.js").ScheduledToolTargets;
 }) {
   const cronCreatorAuthorityResolver = bindActiveCronCreatorAuthorityResolver(input.runId);
   // A scheduled run gets its self-scoped tool, not sender/administrator authority.
   // The tool action scope and Gateway admission still validate the current job.
   const hasAutomationGrant = Boolean(
     input.cronSelfRemoveOnlyJobId ||
+    hasCaseAutomationAuthority(input.pluginExecutionAuthority, input.sessionKey) ||
     cronCreatorAuthorityResolver ||
     bindCronRequesterGrant(input.runId) ||
     bindCronManagementGrant(input.runId),
@@ -57,13 +62,16 @@ export function prepareSessionPortalToolAccess(input: {
     name === "sessions" ||
     (name === "portal" && sessionPortalTarget !== undefined) ||
     (name === AUTOMATIONS_TOOL_NAME && hasAutomationGrant);
+  const tainted = input.isTurnTainted?.();
+  const scheduledOwner =
+    !tainted && input.senderIsOwner !== false && input.scheduledToolTargets?.assertOwnerCurrent;
   const ownerOnlyCoreToolDenylist = [
     ...resolveGatewayOwnerOnlyToolDenylist(
-      input.senderIsOwner,
+      operatorAuthority ? input.senderIsOwner : scheduledOwner ? undefined : false,
       operatorAuthority,
-      input.isTurnTainted?.(),
+      tainted,
     ),
-    ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
+    ...resolveOperatorScopedToolDenylist(false, operatorAuthority),
   ].filter((name) => !hasIndependentAuthority(name));
   return {
     sessionPortalTarget,

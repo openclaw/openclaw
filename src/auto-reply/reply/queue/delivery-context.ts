@@ -11,6 +11,7 @@ import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingr
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
+import { getCommandOwnerAuthority } from "../../command-owner-authority.js";
 import { replyCallbackCustody } from "../reply-callback-custody.js";
 import {
   resolveReplyOperatorAuthorityKey,
@@ -79,7 +80,10 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
     stableStringify(execution.conversationToolPolicy ?? null),
     execution.senderE164 ?? "",
     execution.senderIsOwner === true,
-    Boolean(run.createChannelCronAuthority),
+    Boolean(
+      run.operatorAuthority &&
+      getCommandOwnerAuthority(execution)?.operatorAuthority === run.operatorAuthority,
+    ),
     Boolean(run.createPersonalCronEditor),
     execution.execOverrides?.host ?? "",
     execution.execOverrides?.security ?? "",
@@ -408,7 +412,6 @@ export function collectRuntimeMetadata(items: InternalFollowupRun[], abortSignal
   return {
     groupParticipation,
     sourceTurnId: authoritySource?.sourceTurnId,
-    createChannelCronAuthority: authoritySource?.createChannelCronAuthority,
     createPersonalCronEditor: authoritySource?.createPersonalCronEditor,
     readAdmissionConfig: authoritySource?.readAdmissionConfig,
     operatorAuthority: authoritySource?.operatorAuthority,

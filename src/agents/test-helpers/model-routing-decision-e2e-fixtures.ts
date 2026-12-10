@@ -12,9 +12,11 @@ export function createModelRoutingTestAdmission(params: {
   runId: string;
   agentId?: string;
   boundary: string;
+  operatorAuthority?: Parameters<typeof prepareAgentRunAdmission>[0]["operatorAuthority"];
 }) {
   return prepareAgentRunAdmission({
     cfg: params.cfg,
+    operatorAuthority: params.operatorAuthority,
     operationalRunInstance: createOperationalRunInstanceRef(params.runId),
     facts: {
       runId: params.runId,

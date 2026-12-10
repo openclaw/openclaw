@@ -454,10 +454,15 @@ it.each([
           call.method === "sessions.delete",
       ),
     ).toEqual([]);
-    expect(loadSessionEntry({ agentId: "main", sessionKey: OTHER_KEY })).toMatchObject({
+    const entry = loadSessionEntry({ agentId: "main", sessionKey: OTHER_KEY });
+    expect(entry).toMatchObject({
       sessionId: OTHER_ID,
-      owner: { actor: { type: "human", id: member().id }, assignedBy: { type: "agent" } },
+      owner: {
+        actor: { type: "human", id: member().id },
+        assignedBy: { type: "agent", id: "main" },
+      },
     });
+    expect(entry?.owner).not.toHaveProperty("sourceProfileId");
   },
 );
 

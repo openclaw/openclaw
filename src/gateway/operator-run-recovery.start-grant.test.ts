@@ -22,7 +22,11 @@ import {
   restoreTalkConsultOperator,
   restoreWorkerProvisionOperator,
 } from "./operator-run-recovery.js";
-import { recoveryFixture, type RecoveryFixture } from "./operator-run-recovery.test-support.js";
+import {
+  leased,
+  recoveryFixture,
+  type RecoveryFixture,
+} from "./operator-run-recovery.test-support.js";
 
 const scope = (scopes: GatewayOperatorRoleDefinition["scopes"]): GatewayOperatorRoleDefinition => ({
   scopes,
@@ -40,16 +44,16 @@ const roles = {
   },
 } satisfies NonNullable<NonNullable<OpenClawConfig["gateway"]>["roles"]>;
 type Role = keyof typeof roles.definitions;
-type Start = (
-  fixture: RecoveryFixture,
-) => Promise<{ authority: { scopes: readonly string[] }; release: () => void }>;
+type Start = (fixture: RecoveryFixture) => ReturnType<typeof restoreGatewayOperatorSource>;
 
-const queued = (fixture: RecoveryFixture) =>
+const queued = (fixture: RecoveryFixture, liveAuthority?: RecoveryFixture["sourceAuthority"]) =>
   ({
-    source: { kind: "gateway", snapshot: fixture.snapshot },
+    ...(liveAuthority
+      ? { liveAuthority }
+      : { source: { kind: "gateway", snapshot: fixture.snapshot } }),
     agentId: fixture.target.agentId,
     context: fixture.context,
-    assertCurrent: () => {},
+    assertCurrent: fixture.assertCurrent,
   }) as const;
 const chatStart: Start = (fixture) => restoreGatewayQueuedOperatorRecovery(queued(fixture));
 const automationStart: Start = (fixture) => restoreScheduledAutomationOperator(queued(fixture));
@@ -58,12 +62,7 @@ const automationStart: Start = (fixture) => restoreScheduledAutomationOperator(q
 const chatKinds: Array<[string, Start]> = [
   [
     "queued chat, /followup, collected batch and Goal successor",
-    (fixture) =>
-      restoreGatewayQueuedOperatorRecovery({
-        ...queued(fixture),
-        source: captureQueuedOperatorRecoverySource(fixture.sourceAuthority),
-        liveAuthority: fixture.sourceAuthority,
-      }),
+    (fixture) => restoreGatewayQueuedOperatorRecovery(queued(fixture, fixture.sourceAuthority)),
   ],
   ["restart replay of a queued chat input", chatStart],
   [
@@ -111,12 +110,7 @@ describe("saved requester start grant", () => {
 
   it("starts a queued Talk consult for a read and talk creator", () =>
     withRequester("talk-start@example.test", "talker", async (fixture, setRole) => {
-      const start = () =>
-        restoreTalkConsultOperator({
-          ...queued(fixture),
-          source: captureQueuedOperatorRecoverySource(fixture.sourceAuthority),
-          liveAuthority: fixture.sourceAuthority,
-        });
+      const start = () => restoreTalkConsultOperator(queued(fixture, fixture.sourceAuthority));
       const admitted = await start();
       expect(admitted.authority.scopes).toEqual(["operator.read", "operator.talk"]);
       admitted.release();
@@ -126,12 +120,8 @@ describe("saved requester start grant", () => {
 
   it("admits cron agent turn and script for a cron-only creator", () =>
     withRequester("cron-creator@example.test", "scheduler", async (fixture) => {
-      const admitted = await automationStart(fixture);
-      try {
-        expect(admitted.authority.scopes).toEqual(["operator.cron"]);
-      } finally {
-        admitted.release();
-      }
+      using start = leased(await automationStart(fixture));
+      expect(start.authority.scopes).toEqual(["operator.cron"]);
     }));
 
   it("requires the live host-operation grant before a fresh allocation or command", () =>
@@ -159,12 +149,8 @@ describe("saved requester start grant", () => {
         refusal: "automation-host-sandbox-required",
       });
       // Other scheduled work retains its admitted policy for its execution owner.
-      const scheduled = await automationStart(fixture);
-      try {
-        expect(scheduled.authority.scopes).toEqual(["operator.read", "operator.write"]);
-      } finally {
-        scheduled.release();
-      }
+      using scheduled = leased(await automationStart(fixture));
+      expect(scheduled.authority.scopes).toEqual(["operator.read", "operator.write"]);
     }));
 
   it("refuses cron agent turn, command and script after its creator becomes read-only", () =>
@@ -176,49 +162,36 @@ describe("saved requester start grant", () => {
 
   it("keeps the occurrence origin when a queued completion re-admits its requester", () =>
     withRequester("completion@example.test", "writer", async (fixture) => {
-      const scheduled = await restoreScheduledAutomationOperator(queued(fixture));
-      try {
-        const completion = await restoreGatewayQueuedOperatorRecovery({
-          ...queued(fixture),
-          source: captureQueuedOperatorRecoverySource(scheduled.authority),
-          liveAuthority: scheduled.authority,
-        });
-        try {
-          expect(completion.authority.originStartGrant).toBe("operator.cron");
-          expect(completion.authority.scopes).toEqual(scheduled.authority.scopes);
-        } finally {
-          completion.release();
-        }
-        const chat = await restoreGatewayQueuedOperatorRecovery(queued(fixture));
-        try {
-          expect(chat.authority.originStartGrant).toBeUndefined();
-        } finally {
-          chat.release();
-        }
-      } finally {
-        scheduled.release();
-      }
+      using scheduled = leased(await automationStart(fixture));
+      using completion = leased(
+        await restoreGatewayQueuedOperatorRecovery(queued(fixture, scheduled.authority)),
+      );
+      expect(completion.authority.originStartGrant).toBe("operator.cron");
+      expect(completion.authority.scopes).toEqual(scheduled.authority.scopes);
+      using chat = leased(await chatStart(fixture));
+      expect(chat.authority.originStartGrant).toBeUndefined();
     }));
 
   it("keeps an in-run continuation of a requester made read-only", () =>
     withRequester("continuation@example.test", "writer", async (fixture, setRole) => {
-      setRole("reader");
-      const continuation = expectDefined(
-        await captureGatewayOperatorContinuation({
+      const resume = (scopes = fixture.client.connect.scopes) =>
+        captureGatewayOperatorContinuation({
           client: {
             ...fixture.client,
+            connect: { ...fixture.client.connect, scopes },
             internal: { ...fixture.client.internal, operatorRunAuthority: fixture.sourceAuthority },
           },
           context: fixture.context,
           agentId: fixture.target.agentId,
-        }),
-        "in-run continuation",
-      );
-      try {
-        expect(continuation.authority.scopes).toEqual(["operator.read"]);
-      } finally {
-        continuation.release();
-      }
+        });
+      expect(fixture.sourceAuthority.authenticatedHuman).toBe(true);
+      using limited = leased(await resume(["operator.read"]));
+      expect(limited.authority.scopes).toEqual(["operator.read"]);
+      expect(limited.authority.authenticatedHuman).toBeUndefined();
+      setRole("reader");
+      using continuation = leased(await resume());
+      expect(continuation.authority.scopes).toEqual(["operator.read"]);
+      expect(continuation.authority.authenticatedHuman).toBe(true);
     }));
 
   it("keeps a queued message from a read-only channel sender", () =>
@@ -240,16 +213,15 @@ describe("saved requester start grant", () => {
           ?.operatorAuthority,
         "verified channel sender authority",
       );
-      const restored = await restoreGatewayQueuedOperatorRecovery({
-        source: captureQueuedOperatorRecoverySource(original),
-        context: gateway,
-        assertCurrent: () => {},
-      });
-      try {
-        expect(restored.authority.scopes).toEqual(["operator.read"]);
-      } finally {
-        restored.release();
-      }
+      using restored = leased(
+        await restoreGatewayQueuedOperatorRecovery({
+          source: captureQueuedOperatorRecoverySource(original),
+          context: gateway,
+          assertCurrent: () => {},
+        }),
+      );
+      expect(restored.authority.scopes).toEqual(["operator.read"]);
+      expect(restored.authority.authenticatedHuman).toBeUndefined();
     }));
 
   it("admits a linked channel sender only to its allowed agent and sandboxed target", () =>

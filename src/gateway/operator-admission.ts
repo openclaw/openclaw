@@ -38,6 +38,7 @@ import { getCanonicalGatewayContextResolver } from "../plugins/runtime/gateway-r
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
+  roleScopesAllow,
 } from "../shared/operator-scope-compat.js";
 import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
 import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
@@ -156,8 +157,12 @@ type Facts = (
     }
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
   // A session's person with no recorded source: a background turn admits only their role.
-  | { kind: "person"; snapshot: { profileId: string } }
-) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
+  | { kind: "person"; snapshot: { profileId: string }; roleSessionKey?: string }
+) & {
+  agentId?: string;
+  originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"];
+  successorOf?: AdmittedRunOperatorAuthority;
+};
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
   context: OperatorAdmissionContext;
@@ -397,6 +402,17 @@ function intersectOperatorRunModelPolicy(
           original.allows(ref) && current.allows(ref),
       })
     : (current ?? original);
+}
+
+export function coversDelegatingProfile(
+  source: Pick<AdmittedRunOperatorAuthority, "profileId" | "scopes">,
+  roleScopes: readonly string[] | undefined,
+  scopes = source.scopes,
+) {
+  const requestedScopes =
+    roleScopes ??
+    (source.profileId === GATEWAY_OWNER_PROFILE_ID ? ["operator.admin"] : source.scopes);
+  return roleScopesAllow({ role: "operator", requestedScopes, allowedScopes: scopes });
 }
 
 type OperatorAdmissionDecision = {
@@ -681,6 +697,14 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         manifestPlugins: getProcessGatewayPluginMetadataSnapshot() ?? [],
       }),
     );
+    const origin = facts.successorOf?.profileId === profileId ? facts.successorOf : undefined;
+    const delegator =
+      origin &&
+      !origin.participationCeiling &&
+      grant === null &&
+      coversDelegatingProfile(origin, role?.scopes, scopes)
+        ? origin
+        : undefined;
     const authority = createAdmittedRunOperatorAuthority({
       profileId,
       canonicalIdentity: identity ? { profileId } : null,
@@ -696,7 +720,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       gatewayAccessGrant: grant,
       recoverySnapshot: gateway ?? live?.recoverySnapshot,
       recoverySnapshotUnavailableReason: live?.recoverySnapshotUnavailableReason,
-      source: live?.source,
+      source: origin?.source ?? live?.source,
       channelRecoverySource:
         facts.kind === "channel"
           ? { reference: facts.snapshot.reference, modelPolicy: originalModels }
@@ -705,6 +729,8 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       localOwner: facts.kind === "local-owner" ? true : live?.localOwner,
       grant: decideTurnGrant(scopes),
       originStartGrant: facts.originStartGrant,
+      roleSessionKey: facts.kind === "person" ? facts.roleSessionKey : delegator?.roleSessionKey,
+      authenticatedHuman: delegator?.roleSessionKey ? undefined : delegator?.authenticatedHuman,
       modelPolicy,
       rolePolicy: role
         ? {

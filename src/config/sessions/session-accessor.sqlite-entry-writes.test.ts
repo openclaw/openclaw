@@ -105,6 +105,7 @@ it("publishes canonical side metadata through cold, warm, and field-only writes"
       );
     const owner: NonNullable<SessionEntry["owner"]> = {
       actor: { type: "human", id: "cache-owner" },
+      assignedBy: { type: "agent", id: "intake" },
     };
     const assignOwner = (assignment: typeof owner | undefined) =>
       runOpenClawAgentWriteTransaction(
@@ -126,6 +127,11 @@ it("publishes canonical side metadata through cold, warm, and field-only writes"
       expect(assignOwner(owner)).toBe(true);
       readSessionEntryCache(database, { cache: true, projection: "list" });
       expect(current()?.owner).toEqual(owner);
+      expect(assignOwner({ actor: owner.actor })).toBe(true);
+      expect(current()?.owner).toEqual(owner);
+      const replacement = { actor: { type: "human" as const, id: "replacement" } };
+      expect(assignOwner(replacement)).toBe(true);
+      expect(current()?.owner).toEqual(replacement);
       expect(assignOwner(undefined)).toBe(true);
       expectAbsentMetadata(current());
 

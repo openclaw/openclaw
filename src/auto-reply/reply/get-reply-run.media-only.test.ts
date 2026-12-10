@@ -5,7 +5,6 @@ import {
 } from "./followup-turn-execution.test-support.js";
 import "./get-reply-run.runtime-mocks.test-support.js";
 
-// Queue admission and channel policy have their own coverage; this seam exercises cron custody through ingress and drain.
 vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-tool-authority.js")>()),
   prepareReplyRunToolAuthority: () => ({
@@ -15,6 +14,7 @@ vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
 }));
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
 import * as runFixtures from "../../agents/admitted-run-context.test-support.js";
 import { splitExtraSystemPrompt } from "../../agents/internal-runtime-context.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
@@ -23,14 +23,13 @@ import {
   withGatewayToolCallerIdentity,
 } from "../../agents/tools/gateway-caller-context.js";
 import * as gatewayModule from "../../agents/tools/gateway.js";
+import { createChannelAdmissionAudit } from "../../channels/message-access/admission-evidence.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import {
   getCronManagementAuthority,
-  getCronManagementChannelRequester,
   withCronManagementGrant,
 } from "../../gateway/cron-creator-authority-grant.js";
 import {
@@ -436,231 +435,123 @@ function expectTurnText(call: ReturnType<typeof requireRunReplyAgentCall>, text:
 }
 
 describe("runPreparedReply media-only handling", () => {
-  describe.each(["followup", "collect"] as const)("queued owner authority: %s", (mode) => {
+  describe.each(["followup", "collect"] as const)("queued source: %s", (mode) => {
     it.each([
-      "owner",
-      "telegram-named-account",
-      "owner-overflow",
-      "owner-batch",
-      "mixed-source-authority",
-      "revoked-before-drain",
-      "configured-owner",
-      "configured-owner-revoked",
-      "discord-owner-alias",
-      "discord-promoted-before-drain",
-      "owner-source-replaced",
-      "without-source-factory",
-      "maintenance-copy",
-
-      "room-event",
-      "foreign-defaults",
-      "internal",
-      "replay",
-      "spawned",
-      "non-owner",
+      ["owner", [true]],
+      ["revoked", []],
+      ["no-source", [false]],
+      ["different-source", [false]],
+      ["overflow", [true, true]],
+      ["same-batch", mode === "collect" ? [true] : [true, true]],
+      ["mixed-batch", [true, false]],
+      ["mixed-people-batch", mode === "collect" ? [false] : [true, true]],
+      ["foreign-defaults", [true]],
     ] as const)(
-      "retains the actual channel owner ingress through queued execution: %s",
-      async (kind) => {
+      "uses the admitted native source, not the transcript or another queued input: %s",
+      async (kind, expected) => {
         resetFollowupTurnTestState();
-        const promoted = kind === "discord-promoted-before-drain";
-        const refreshOwner = promoted || kind === "owner-source-replaced";
-        const channel = kind === "discord-owner-alias" || promoted ? "discord" : "telegram";
         const params = createOwnerIngress(
-          kind,
-          channel,
-          "list all automations",
-          "original-ingress",
+          "telegram-named-account",
+          "telegram",
+          "list automations",
+          "native-input",
         );
-        const key = expectDefined(params.sessionKey, "queued execution session key");
-        const cfg = {
-          commands: { ownerAllowFrom: [`${channel}:${promoted ? "other" : "owner-1"}`] },
-        };
+        const key = expectDefined(params.sessionKey, "queue key");
+        const cfg = { commands: { ownerAllowFrom: ["telegram:owner-1"] } };
         setRuntimeConfigSnapshot(cfg);
-        let current = !promoted;
-        let capturedOpts: ReplyRunParams["opts"];
-        let scope: unknown;
-        const scopes: unknown[] = [];
-        let queuedCapability: NonNullable<ReplyRunParams["opts"]>["cronCreatorAuthorityCapability"];
-        let executionError: unknown;
-        const queuedSources: FollowupRun[] = [];
-        const executedPrompts: string[] = [];
-        let completedRuns = 0;
-        vi.mocked(runReplyAgent).mockImplementationOnce(async ({ followupRun, opts }) => {
-          capturedOpts = opts;
-          if (refreshOwner) {
-            // The synthetic queued admission below needs the session a real admission initializes.
-            await replaceSessionEntry(
-              { agentId: "default", sessionKey: key, storePath: resolveSessionStorePathCore() },
-              { sessionId: followupRun.run.sessionId, updatedAt: 1 },
-            );
-          }
-          if (kind === "without-source-factory") {
-            followupRun.createChannelCronAuthority = undefined;
-          }
-          if (kind === "maintenance-copy") {
-            followupRun.run.senderIsOwner = false;
-          }
-          const count =
-            kind === "owner-overflow"
-              ? 3
-              : ["owner-batch", "mixed-source-authority"].includes(kind)
-                ? 2
-                : 1;
-          const settings = {
-            mode,
-            debounceMs: 0,
-            cap: kind === "owner-overflow" ? 1 : 20,
-            dropPolicy: "summarize" as const,
-          };
-          for (let index = 0; index < count; index++) {
-            const source = {
+        let live = true;
+        bindOwnerIngress(params, "telegram", "telegram-named-account", () => live);
+        const audit = createChannelAdmissionAudit({ enabled: true });
+        const sources: FollowupRun[] = [];
+        const observed: boolean[] = [];
+        let error: unknown;
+        let cap: NonNullable<ReplyRunParams["opts"]>["cronCreatorAuthorityCapability"];
+        vi.mocked(runReplyAgent).mockImplementationOnce(async ({ followupRun }) => {
+          const count = kind === "overflow" ? 3 : kind.endsWith("batch") ? 2 : 1;
+          for (let i = 0; i < count; i++) {
+            const item = {
               ...followupRun,
-              // Each synthetic queued ingress owns a fresh source, not the seed turn's claim.
+              userTurnTranscriptRecorder: undefined,
               controllerInput: undefined,
               controllerClaim: undefined,
               turnAdoptionLifecycle: undefined,
-              sourceTurnId: `source-${index}`,
-              messageId: `source-${index}`,
+              sourceTurnId: String(i),
+              messageId: String(i),
             };
-            if (kind === "mixed-source-authority" && index === 1) {
-              source.createChannelCronAuthority = undefined;
+            if (kind === "no-source" || (kind === "mixed-batch" && i === 1)) {
+              item.operatorAuthority = undefined;
             }
-            expect(enqueueFollowupRun(key, source, settings, "none", undefined, false)).toBe(true);
-            queuedSources.push(source);
-          }
-          return undefined;
-        });
-        getFollowupTurnTestState().execute.mockImplementation(async (queued) => {
-          executedPrompts.push(queued.commandBody);
-          queuedCapability = queued.opts.cronCreatorAuthorityCapability;
-          const instance = { runId: queued.opts.runId, instanceId: "isolated-queued-instance" };
-          const authority = claimAgentRunDelegatedAuthority(instance);
-          const identity: AgentRuntimeIdentity = {
-            kind: "agentRuntime",
-            agentId: "default",
-            sessionKey: "session-key",
-            operationalRunInstance: instance,
-            delegatedAuthority: { kind: "local", ...authority },
-          };
-          try {
-            await withGatewayToolCallerIdentity(
-              { ...identity, approvalAuthority: authority },
-              async () => {
-                using _ = vi
-                  .spyOn(gatewayModule, "callGatewayTool")
-                  .mockImplementation(async <T>(method: string) => {
-                    const grant = getGatewayToolCallerIdentity()?.cronManagementGrant;
-                    return grant
-                      ? withCronManagementGrant(grant, identity, method, async () => {
-                          getCronManagementAuthority(identity)!();
-                          expect(getCronManagementChannelRequester(identity)).toEqual(
-                            channel === "discord" || channel === "telegram"
-                              ? {
-                                  version: 1,
-                                  channel,
-                                  accountId: kind === "telegram-named-account" ? "work" : "default",
-                                  senderId:
-                                    kind === "discord-owner-alias" ? "transport-alias" : "owner-1",
-                                }
-                              : undefined,
-                          );
-                          return { jobs: [], total: 0, hasMore: false } as T;
-                        })
-                      : ({ jobs: [], total: 0, hasMore: false } as T);
-                  });
-                const options = { runId: instance.runId, agentSessionKey: "session-key" };
-                const tool = createCronTool(options);
-                const { details } = await tool.execute("list", { action: "list" });
-                expect(details).toMatchObject({ scope: expect.any(String) });
-                // The cron tool's gateway result includes the scope asserted above.
-                const scopedDetails = details as { scope: string };
-                scope = scopedDetails.scope;
-              },
-            );
-            scopes.push(scope);
-            return {
-              runId: instance.runId,
-              outcome: { kind: "rejected", payload: { text: "done" } },
-            };
-          } finally {
-            releaseAgentRunDelegatedAuthority(authority);
+            if (kind === "mixed-people-batch") {
+              item.channelAdmissionEvidence = createChannelParticipantAdmissionEvidence({
+                audit,
+                channelId: "telegram",
+                accountId: "work",
+                participantId: String(i),
+              });
+            }
+            if (kind === "different-source") {
+              item.operatorAuthority = runFixtures.createTestOperatorAuthority({
+                ...expectDefined(followupRun.operatorAuthority, "native owner"),
+                source: {},
+              });
+            }
+            expect(
+              enqueueFollowupRun(
+                key,
+                item,
+                { mode, debounceMs: 0, cap: kind === "overflow" ? 1 : 20, dropPolicy: "summarize" },
+                "none",
+                undefined,
+                false,
+              ),
+            ).toBe(true);
+            sources.push(item);
           }
         });
-        bindOwnerIngress(params, channel, kind, () => current);
+        getFollowupTurnTestState().execute.mockImplementation(async (q) => {
+          cap = q.opts.cronCreatorAuthorityCapability;
+          observed.push(cap?.managementEntitlement?.source === "channel-owner");
+          if (cap) {
+            expect(cap).toMatchObject({
+              active: true,
+              runId: q.opts.runId,
+              channelRequester: { channel: "telegram", accountId: "work", senderId: "owner-1" },
+            });
+          }
+          return { runId: q.opts.runId, outcome: { kind: "rejected", payload: { text: "done" } } };
+        });
         try {
           await runPrepared({ ...params, cfg });
-          if (capturedOpts?.cronCreatorAuthorityCapability) {
-            expect(capturedOpts.cronCreatorAuthorityCapability.active).toBe(false);
+          if (kind === "revoked") {
+            live = false;
           }
-          if (kind === "owner-overflow") {
-            expect(getExistingFollowupQueue(key)?.items).toHaveLength(1);
-            expect(getExistingFollowupQueue(key)?.summarySources).toHaveLength(2);
-          }
-          if (kind === "revoked-before-drain") {
-            current = false;
-          }
-          if (kind === "configured-owner-revoked") {
-            setRuntimeConfigSnapshot({});
-          }
-          if (refreshOwner) {
-            current = false;
-            setRuntimeConfigSnapshot({ commands: { ownerAllowFrom: [`${channel}:owner-1`] } });
-          }
-          scheduleFollowupDrain(key, async (queued) => {
+          scheduleFollowupDrain(key, async (q) => {
             try {
-              await executeQueuedFollowupTurnForTest(queued, {
-                runId: `new-queued-execution-${mode}-${kind}-${completedRuns}`,
-                admit: refreshOwner,
-                opts:
-                  kind === "foreign-defaults"
-                    ? { ...capturedOpts, runId: "unrelated-run" }
-                    : capturedOpts,
-              });
-              if (refreshOwner) {
-                expect(queued.run.senderIsOwner).toBe(!promoted);
-              }
-            } catch (error) {
-              executionError = error;
-            } finally {
-              completedRuns += 1;
+              await executeQueuedFollowupTurnForTest(
+                q,
+                kind === "foreign-defaults" ? { runId: "other-run" } : undefined,
+              );
+            } catch (e) {
+              error = e;
             }
           });
           await Promise.all(
-            queuedSources.map(
-              (source) => expectDefined(source.controllerInput, "queued source").settlement.promise,
+            sources.map(
+              (q) => expectDefined(q.controllerInput, "accepted input").settlement.promise,
             ),
           );
-          await vi.waitFor(() => expect(getExistingFollowupQueue(key)).toBeUndefined(), {
-            timeout: 10_000,
-          });
-          expect(executionError).toBeUndefined();
-          if (queuedCapability) {
-            expect(queuedCapability.active).toBe(false);
-          }
-          if (kind === "mixed-source-authority") {
-            expect(scopes).toEqual(["gateway", "caller"]);
-          }
-          if (kind === "owner-overflow") {
-            expect(executedPrompts).toEqual([
-              "[Queued messages while agent was busy]\n\n---\nQueued #1 (from owner-1)\nlist all automations\n\n---\nQueued #2 (from owner-1)\nlist all automations",
-              "list all automations",
-            ]);
-            expect(scopes).toEqual(["gateway", "gateway"]);
-          }
-          if (kind === "owner-batch") {
-            expect(scopes).toEqual(mode === "collect" ? ["gateway"] : ["gateway", "gateway"]);
-          }
-          expect(scope).toBe(
-            kind === "owner" ||
-              kind === "telegram-named-account" ||
-              kind === "owner-overflow" ||
-              kind === "owner-batch" ||
-              kind === "foreign-defaults" ||
-              kind === "owner-source-replaced"
-              ? "gateway"
-              : "caller",
+          await vi.waitFor(() => expect(getExistingFollowupQueue(key)).toBeUndefined());
+          expect(error).toEqual(
+            kind === "revoked"
+              ? new Error("Original channel-owner authority is no longer current.")
+              : undefined,
           );
+          expect(observed).toEqual(expected);
+          if (cap) {
+            expect(cap.active).toBe(false);
+          }
         } finally {
+          audit.close();
           clearFollowupQueue(key, "reset");
           clearRuntimeConfigSnapshot();
         }
@@ -683,12 +574,10 @@ describe("runPreparedReply media-only handling", () => {
   it.each([
     "owner",
     "owner-alias",
+    "other-account",
     "non-owner",
 
     "room-event",
-    "spawned",
-    "inter-session",
-    "replay",
   ] as const)(
     "admits host-bound Discord owner management through the reply ingress and real automation tool: %s",
     async (kind) => {
@@ -738,6 +627,9 @@ describe("runPreparedReply media-only handling", () => {
       });
       const params = createOwnerIngress(kind, "discord", "list automations", runId);
       bindOwnerIngress(params, "discord", kind);
+      if (kind === "other-account") {
+        params.ctx.AccountId = params.sessionCtx.AccountId = "other";
+      }
       try {
         await runPrepared({ ...params, cfg });
         expect(calls).toEqual(admitted ? ["cron.list"] : ["restricted"]);

@@ -31,7 +31,6 @@ export type LiveAdmissionKind =
   | "openai-compatible"
   | "plugin-in-process"
   | "recorded-person"
-  | "recorded-system-turn"
   | LiveCredentialKind
   | "live-remote-ingress"
   | "live-ingress"

@@ -14,6 +14,7 @@ import {
   readRunOperatorAuthority,
   prepareSystemAgentRunAdmission,
 } from "../../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { getAgentToolAvailabilityBinding } from "../../agent-tool-availability.js";
 import { rewrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
 import { runWithAgentRingZeroTools } from "../../agent-tools.ring-zero-context.js";
@@ -94,7 +95,16 @@ async function prepareTools(
   setRuntimeConfigSnapshot(config);
   await using resources = new AsyncDisposableStack();
   const runId = overrides.runId ?? "run";
-  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "test");
+  const admission = prepareSystemAgentRunAdmission(
+    config,
+    runId,
+    "main",
+    "test",
+    undefined,
+    overrides.senderIsOwner === true && overrides.trigger === "user"
+      ? createTestOperatorAuthority({ profileId: "owner", scopes: ["operator.admin"] })
+      : undefined,
+  );
   resources.defer(() => admission.close());
   const attempt = {
     config,

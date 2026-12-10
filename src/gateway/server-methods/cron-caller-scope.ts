@@ -1,3 +1,4 @@
+import { hasCaseAutomationAuthority } from "../../agents/admitted-run-context.js";
 import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -201,6 +202,7 @@ export function resolveCronMutationCommitGuard(
 
 export type CronCallerScope = {
   kind: "agentTool";
+  caseOnly?: true;
   /** Attribution from the existing live creator grant, not management entitlement. */
   creatorProfileId?: string;
   personalProfileId?: string;
@@ -220,6 +222,11 @@ export function readCronCallerScope(
   client: GatewayClient | null | undefined,
 ): CronCallerScope | undefined {
   const identity = client?.internal?.agentRuntimeIdentity;
+  const authority = client?.internal?.operatorRunAuthority;
+  const caseOnly = hasCaseAutomationAuthority(authority, identity?.sessionKey);
+  if (authority?.roleSessionKey && !caseOnly) {
+    throw new TypeError("This run cannot manage automations for this case.");
+  }
   if (!identity?.agentId) {
     return undefined;
   }
@@ -280,7 +287,8 @@ export function readCronCallerScope(
     : authenticatedRequesterProvenance;
   return {
     kind: "agentTool",
-    ...(grantProvenance?.personalProfileId
+    ...(caseOnly ? { caseOnly: true as const } : {}),
+    ...(!caseOnly && grantProvenance?.personalProfileId
       ? { personalProfileId: grantProvenance.personalProfileId }
       : {}),
     ...(grantProvenance?.personalEditsOnly ||
@@ -294,7 +302,7 @@ export function readCronCallerScope(
     sessionKey: identity.sessionKey?.trim() || undefined,
     accountId: normalizeAccountId(identity.turnSourceAccountId),
     currentJobId,
-    manageAll,
+    manageAll: caseOnly ? undefined : manageAll,
     ...(toolsAllowProvenance ? { toolsAllowProvenance } : {}),
     ...(surfaceProvenance && identity.cronExecToolTarget?.host === "gateway"
       ? {
@@ -464,6 +472,12 @@ export function cronJobMatchesCallerScope(params: {
   if (!params.callerScope) {
     return true;
   }
+  if (
+    params.callerScope.caseOnly &&
+    !cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
+  ) {
+    return false;
+  }
   if (params.callerScope.manageAll) {
     params.callerScope.manageAll();
     return true;
@@ -615,10 +629,15 @@ export function cronPatchSessionRefsMatchCaller(
     return true;
   }
   const target = patch.sessionTarget?.trim();
-  return [patch.sessionKey, target?.startsWith("session:") ? target.slice(8) : undefined].every(
-    (ref) => {
-      const agentId = parseAgentIdFromSessionRef(ref, callerScope.agentId);
-      return !agentId || normalizeAgentId(agentId) === callerScope.agentId;
-    },
-  );
+  const refs = [patch.sessionKey, target?.startsWith("session:") ? target.slice(8) : undefined];
+  if (callerScope.caseOnly) {
+    return (
+      (!target || target === "current" || target === `session:${callerScope.sessionKey}`) &&
+      refs.every((ref) => !ref || ref === callerScope.sessionKey)
+    );
+  }
+  return refs.every((ref) => {
+    const agentId = parseAgentIdFromSessionRef(ref, callerScope.agentId);
+    return !agentId || normalizeAgentId(agentId) === callerScope.agentId;
+  });
 }

@@ -2064,6 +2064,7 @@ describe("talk.client.toolCall handler", () => {
         expect(chatInput.params?.idempotencyKey).toMatch(/^talk-[a-f0-9]{64}$/);
       }
       expect(mockCallArg(mocks.chatSend, 0, 2)).toEqual({
+        parentSourceOnly: false,
         toolsAllow: configured
           ? undefined
           : ["read", "web_search", "web_fetch", "x_search", "memory_search", "memory_get"],

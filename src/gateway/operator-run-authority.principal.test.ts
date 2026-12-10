@@ -334,6 +334,7 @@ it.for([
         expect(resolveGatewayToolOperatorSelection().operatorAuthority).toMatchObject({
           profileId: principal.id,
           scopes,
+          grant: { owner },
         });
         if (effects.length) {
           setUserProfileRole(principal.id, "reader");
@@ -368,9 +369,9 @@ it.for([
           return { payloads: [{ text: "Completion processed" }], meta: { durationMs: 1 } };
         });
       const context = principalContext(cfg);
-      using origin = caller === "guest" ? await admit() : undefined;
+      using origin = await admit();
       const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey, {
-        operatorAuthority: origin?.authority,
+        operatorAuthority: origin.authority,
       });
       const receipt = withPluginRuntimeGatewayContextResolver(
         () => context,
@@ -776,13 +777,9 @@ it.each([
   }),
 );
 
-it.for([
-  { source: "device", owner: false },
-  // A host-authored, unattributed event keeps the session person's grant.
-  { source: "node", owner: true },
-] as const)(
-  "a source-less $source event turn runs as owner: $owner",
-  async ({ source, owner }, { signal, onTestFinished }) => {
+it.for(["device", "node"] as const)(
+  "does not give a source-less %s event the destination owner's tools",
+  async (source, { signal, onTestFinished }) => {
     await runEventFixture("event-device-authority", onTestFinished, async (state) => {
       const policy = structuredClone(config);
       policy.gateway.roles.definitions.writer.scopes = ["operator.admin"];
@@ -805,13 +802,10 @@ it.for([
           try {
             // Owner-only tools stay listed; the gate refuses a turn without owner authority.
             const gateway = tools.find((tool) => tool.name === "gateway")!;
-            // An owner turn would reach the Gateway config; only refusal needs an executed call.
-            const result = owner
-              ? undefined
-              : await gateway.execute("owner-only-read", {
-                  action: "config.get",
-                  path: "gateway.auth.mode",
-                });
+            const result = await gateway.execute("owner-only-read", {
+              action: "config.get",
+              path: "gateway.auth.mode",
+            });
             observed.push({
               senderIsOwner: params.senderIsOwner,
               gated: (result?.details as { gated?: unknown } | undefined)?.gated,
@@ -839,7 +833,7 @@ it.for([
         status: "completed",
         executionStarted: true,
       });
-      expect(observed).toEqual([{ senderIsOwner: owner, gated: owner ? undefined : true }]);
+      expect(observed).toEqual([{ senderIsOwner: false, gated: true }]);
     });
   },
 );
@@ -1118,6 +1112,7 @@ it.for([
       const observed: Array<{
         marker: string;
         owner: boolean | undefined;
+        grantOwner: boolean | undefined;
         profileId: string | undefined;
         result: unknown;
       }> = [];
@@ -1157,6 +1152,7 @@ it.for([
             observed.push({
               marker: marker ?? "missing",
               owner: params.senderIsOwner,
+              grantOwner: authority?.grant.owner,
               profileId: authority?.profileId,
               result,
             });
@@ -1377,7 +1373,9 @@ it.for([
         if (kind === "trusted-proxy" && lifecycle === "unchanged") {
           expect(observed.find((entry) => entry.marker === "WAKE-OTHER")).toMatchObject({
             owner: true,
+            grantOwner: true,
             profileId: owner.id,
+            result: { details: expect.not.objectContaining({ gated: true }) },
           });
         }
       } finally {

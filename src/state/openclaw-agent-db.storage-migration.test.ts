@@ -304,7 +304,7 @@ it.each(["UTF-8", "UTF-16le"] as const)(
         session_nodes: select(
           db,
           "session_nodes",
-          "*, 0 AS snapshot_revision, NULL AS session_started_at, 0 AS has_optional_references, NULL AS archive_undo_marker",
+          "*, 0 AS snapshot_revision, NULL AS session_started_at, 0 AS has_optional_references, NULL AS archive_undo_marker, NULL AS authority_source",
         ),
       };
       using reader = new DatabaseSync(pathname, { readOnly: true });
@@ -568,7 +568,7 @@ it.each([45, 46])(
   },
 );
 
-it("finishes a version-only v46 upgrade without scanning unchanged session tables", async () => {
+it("checks only changed tables during a version-only upgrade from v46", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
     const pathname = path("version-only.sqlite");
     using db = new DatabaseSync(pathname);
@@ -598,6 +598,7 @@ it("finishes a version-only v46 upgrade without scanning unchanged session table
         );
         expect(observer.queries.filter((sql) => sql.startsWith("PRAGMA integrity_check"))).toEqual([
           "PRAGMA integrity_check('schema_meta');",
+          "PRAGMA integrity_check('session_nodes');",
         ]);
       } finally {
         observer.restore();

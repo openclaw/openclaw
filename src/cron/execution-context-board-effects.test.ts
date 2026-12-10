@@ -9,8 +9,7 @@ import {
 import { boardStore } from "../gateway/board-store.js";
 import { createBoardHarness } from "../gateway/server-methods/board.test-support.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
-import { makeCronJob } from "./delivery.test-helpers.js";
-import type { CronStoredJob } from "./types.js";
+import { admitScheduledTestRun, scheduledTestJob } from "./execution-context.test-support.js";
 
 vi.mock("../agents/openclaw-plugin-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/openclaw-plugin-tools.js")>()),
@@ -32,25 +31,18 @@ vi.mock("../agents/tools/in-process-gateway.js", async (importOriginal) => ({
 }));
 
 const { createOpenClawTools } = await import("../agents/openclaw-tools.js");
-const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
 const { readScheduledToolTargets } = await import("./execution-context-registry.js");
-const { prepareCronRunAdmission } = await import("./run-admission.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
 
 const PARENT: BoardSessionTarget = { sessionKey: "agent:main:dashboard:parent", agentId: "main" };
 const RUN_KEY = "agent:main:cron:job-1:run:s1";
 const TOOLS = ["dashboard", "show_widget"];
-const LINKED_JOB = {
-  ...makeCronJob({}),
-  agentId: "main",
-  createdAtMs: 0,
-  updatedAtMs: 0,
-  wakeMode: "now",
+const LINKED_JOB = scheduledTestJob({
+  name: "test",
   payload: { kind: "agentTurn", message: "report", toolsAllow: TOOLS },
-  delivery: { mode: "none" },
   owner: { agentId: "main", sessionKey: PARENT.sessionKey, accountId: "default" },
   sourceConversation: { sessionKey: PARENT.sessionKey, sessionId: "parent-session" },
-} as unknown as CronStoredJob;
+});
 
 useWidgetHarness();
 
@@ -102,28 +94,7 @@ function useBoard() {
 }
 
 async function admitChildRun() {
-  const occurrence = await admitScheduledOccurrence({
-    cfg: {},
-    job: LINKED_JOB,
-    agentId: "main",
-    trigger: "cron",
-  });
-  const admission = prepareCronRunAdmission({
-    cfg: {},
-    agentId: "main",
-    runId: "run-1",
-    sessionKey: RUN_KEY,
-    jobId: "job-1",
-    deliveryAttemptFence: null,
-    scheduledExecution: await occurrence.mint({
-      cfg: {},
-      agentId: "main",
-      runId: "run-1",
-      runSessionKey: RUN_KEY,
-      toolsAllow: TOOLS,
-    }),
-  });
-  const admitted = await admission.preparedRunAdmission.admit("embedded");
+  const { admitted, settle } = await admitScheduledTestRun(LINKED_JOB, RUN_KEY, TOOLS);
   const tools = createOpenClawTools({
     agentSessionKey: "agent:main:cron:job-1",
     runSessionKey: RUN_KEY,
@@ -136,10 +107,7 @@ async function admitChildRun() {
     admitted,
     dashboard: tool("dashboard"),
     widget: tool("show_widget"),
-    settle: () => {
-      admission.close();
-      occurrence.release();
-    },
+    settle,
   };
 }
 

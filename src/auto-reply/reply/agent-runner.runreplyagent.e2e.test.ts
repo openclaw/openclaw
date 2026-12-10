@@ -1,12 +1,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 // E2E tests for run-reply-agent execution and generated session artifacts.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createTestAdminAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { sanitizeAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
@@ -2786,79 +2787,65 @@ describe("runReplyAgent typing", () => {
   });
 
   it("does not report an exhausted fallback candidate as a successful winner", async () => {
-    const root = await mkdtemp(join(tmpdir(), "openclaw-exhausted-trace-"));
-    const storePath = join(root, "sessions.json");
-    const sessionFile = join(root, "session.jsonl");
+    const session = await makeSessionFixture({ traceLevel: "raw" });
     const runId = "run-exhausted-trace";
-    const sessionEntry = makeSessionEntry({
-      traceLevel: "raw",
-    });
-    await replaceSessionEntry({ storePath, sessionKey: "main" }, sessionEntry);
-    try {
-      state.runEmbeddedAgentMock.mockResolvedValueOnce({
-        payloads: [{ text: "Terminal tool summary", isError: true }],
-        meta: {
-          error: {
-            kind: "incomplete_turn",
-            message: "Agent ended incomplete",
-            fallbackSafe: true,
-            terminalPresentation: true,
-          },
-          executionTrace: {
-            winnerProvider: "anthropic",
-            winnerModel: "claude",
-            attempts: [{ provider: "anthropic", model: "claude", result: "success" }],
-            fallbackUsed: false,
-            runner: "embedded",
-          },
-          agentMeta: {
-            sessionId: "session",
-            provider: "anthropic",
-            model: "claude",
-            usage: { input: 10, output: 2 },
-          },
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "Terminal tool summary", isError: true }],
+      meta: {
+        error: {
+          kind: "incomplete_turn",
+          message: "Agent ended incomplete",
+          fallbackSafe: true,
+          terminalPresentation: true,
         },
-      });
-      vi.spyOn(modelFallbackModule, "runWithModelFallback").mockImplementationOnce(
-        async (args) => ({
-          outcome: "exhausted",
-          result: await runInitialModelFallbackAttempt(args, "anthropic", "claude"),
+        executionTrace: {
+          winnerProvider: "anthropic",
+          winnerModel: "claude",
+          attempts: [{ provider: "anthropic", model: "claude", result: "success" }],
+          fallbackUsed: false,
+          runner: "embedded",
+        },
+        agentMeta: {
+          sessionId: "session",
           provider: "anthropic",
           model: "claude",
-          attempts: [
-            {
-              provider: "anthropic",
-              model: "claude",
-              error: "Agent ended incomplete",
-              reason: "format",
-            },
-          ],
-        }),
-      );
-
-      const { run } = createMinimalRun({
-        opts: { runId },
-        sessionEntry,
-        sessionStore: { main: sessionEntry },
-        sessionKey: "main",
-        storePath,
-        runOverrides: {
-          sessionFile,
-          traceAuthorized: true,
+          usage: { input: 10, output: 2 },
         },
-      });
-      const result = await run();
-      const text = (Array.isArray(result) ? result : [result])
-        .map((payload) => payload?.text ?? "")
-        .join("\n");
+      },
+    });
+    vi.spyOn(modelFallbackModule, "runWithModelFallback").mockImplementationOnce(async (args) => ({
+      outcome: "exhausted",
+      result: await runInitialModelFallbackAttempt(args, "anthropic", "claude"),
+      provider: "anthropic",
+      model: "claude",
+      attempts: [
+        {
+          provider: "anthropic",
+          model: "claude",
+          error: "Agent ended incomplete",
+          reason: "format",
+        },
+      ],
+    }));
 
-      expect(text).not.toContain("winner=anthropic/claude");
-      expect(text).not.toContain("result=success");
-      expect(text).toContain("Summary: fallback=yes attempts=1");
-      expect(consumeReplyUsageState(runId)?.resolvedRef).toBeUndefined();
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const { followupRun, run } = createMinimalRun({
+      opts: { runId },
+      ...session,
+      runOverrides: {
+        sessionFile: join(dirname(session.storePath), "session.jsonl"),
+        traceAuthorized: true,
+      },
+    });
+    followupRun.operatorAuthority = createTestAdminAuthority();
+    const result = await run();
+    const text = (Array.isArray(result) ? result : [result])
+      .map((payload) => payload?.text ?? "")
+      .join("\n");
+
+    expect(text).not.toContain("winner=anthropic/claude");
+    expect(text).not.toContain("result=success");
+    expect(text).toContain("Summary: fallback=yes attempts=1");
+    expect(consumeReplyUsageState(runId)?.resolvedRef).toBeUndefined();
   });
 
   it("drains pending tool delivery before returning an empty terminal-run failure", async () => {

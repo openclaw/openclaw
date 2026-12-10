@@ -6,10 +6,7 @@ import {
   hasLegacyAutoFallbackWithoutOrigin,
   hasSessionAutoModelFallbackProvenance,
 } from "../../agents/agent-scope.js";
-import {
-  runWithCronCreatorAuthorityCapability,
-  isFreshChannelCronAuthorityTurn,
-} from "../../agents/cron-creator-authority-context.js";
+import { runWithCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
@@ -28,6 +25,7 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
   isSessionPersonalBootstrapTurn,
@@ -45,7 +43,11 @@ import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getCommandSenderAuthority } from "../command-sender-authority.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
-import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
+import {
+  getRequesterProfile,
+  readVerifiedChannelRequester,
+  transferRequesterProfile,
+} from "../requester-profile.js";
 import type { OriginatingChannelType } from "../templating.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
@@ -60,9 +62,9 @@ import {
 import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
   bindQueuedPersonalCronEditor,
-  createReplyCronAuthorityFactory,
+  admitNativeOwnerCron,
+  resolveReplyCronChannelRequester,
   resolveReplyPersonalCronProfileId,
-  logReplyCronOwnerWithoutAuthority,
 } from "./get-reply-run.cron-requester.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
@@ -220,17 +222,23 @@ export async function executePreparedReplyRun(
   const personalProfileId = opts?.scheduledAutomation
     ? undefined
     : resolveReplyPersonalCronProfileId(ctx, opts?.operatorAuthority);
-  const freshChannelCronAuthorityTurn = isFreshChannelCronAuthorityTurn({
-    messageProvider,
+  const channelOwnerAuthority =
+    getCommandOwnerAuthority(sessionCtx) ?? getCommandOwnerAuthority(ctx);
+  const boundOwner = resolveReplyCronChannelRequester(sessionCtx, {
+    channel: messageProvider,
     senderId: sessionCtx.SenderId,
-    scheduledAutomation: Boolean(opts?.scheduledAutomation),
-    isRoomEvent,
-    inputProvenance,
-    spawnedBy: personalProfileId ? undefined : preparedSessionState.sessionEntry?.spawnedBy,
-    suppressNextUserMessagePersistence: opts?.suppressNextUserMessagePersistence,
+    accountId: ctx.AccountId ?? sessionCtx.AccountId,
   });
-  if (freshChannelCronAuthorityTurn && sessionKey) {
-    // A new channel request replaces the pending task, even when its sender is not an owner.
+  const channelRequester =
+    !isRoomEvent &&
+    !ctx.SenderIsBot &&
+    !opts?.internalEventExecution &&
+    !opts?.scheduledAutomation &&
+    (readVerifiedChannelRequester(ctx) || boundOwner);
+  const nativeSource =
+    channelRequester && boundOwner ? channelOwnerAuthority?.operatorAuthority : undefined;
+  const runSource = opts?.operatorAuthority ?? nativeSource;
+  if (channelRequester && sessionKey) {
     revokeRequesterCronAuthority(sessionKey);
   }
   const currentTurnImages = await traceRunPhase("reply.resolve_current_turn_images", () =>
@@ -427,43 +435,31 @@ export async function executePreparedReplyRun(
     InternalTurnSource: ctx.InternalTurnSource ?? sessionCtx.InternalTurnSource,
     InputProvenance: inputProvenance,
   });
-  const channelOwnerAuthority = getCommandOwnerAuthority(ctx);
   const { senderIsOwner } = command;
+  const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
   const authorityRunId =
-    freshChannelCronAuthorityTurn && (command.senderIsOwner || personalProfileId)
+    !inheritedCronCreatorAuthorityCapability &&
+    (opts?.internalEventExecution?.admitCronRequester ||
+      (channelRequester && (channelOwnerAuthority?.isCurrent() || personalProfileId)))
       ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
-  const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
-  const createChannelCronAuthority =
-    !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
-      ? createReplyCronAuthorityFactory(sessionCtx, {
-          personalProfileId,
-          creationSession: preparedSessionState.sessionEntry,
-          channel: messageProvider,
-          senderId: sessionCtx.SenderId,
-          accountId: ctx.AccountId ?? sessionCtx.AccountId,
-        })
-      : undefined;
-  if (authorityRunId && !inheritedCronCreatorAuthorityCapability && !createChannelCronAuthority) {
-    logReplyCronOwnerWithoutAuthority(sessionCtx, {
-      channel: messageProvider,
-      accountId: ctx.AccountId ?? sessionCtx.AccountId,
-    });
-  }
+  const personalEditor = bindQueuedPersonalCronEditor(
+    channelRequester
+      ? personalProfileId
+      : inheritedCronCreatorAuthorityCapability?.personalProfileId,
+    Boolean(
+      channelRequester &&
+      !inheritedCronCreatorAuthorityCapability &&
+      !preparedSessionState.sessionEntry?.incognito &&
+      !isIncognitoSessionKey(sessionKey),
+    ),
+  );
   const replyThreading = isBareSessionReset
     ? { ...sessionCtx.ReplyThreading, implicitCurrentMessage: "deny" as const }
     : sessionCtx.ReplyThreading;
   const followupRun = {
     disableCollectBatching: Boolean(opts?.operatorAuthority?.participationCeiling),
-    createChannelCronAuthority,
-    createPersonalCronEditor: bindQueuedPersonalCronEditor(
-      !isRoomEvent &&
-        !inputProvenance &&
-        !opts?.scheduledAutomation &&
-        !opts?.suppressNextUserMessagePersistence
-        ? (inheritedCronCreatorAuthorityCapability?.personalProfileId ?? personalProfileId)
-        : undefined,
-    ),
+    createPersonalCronEditor: personalEditor,
     groupParticipation:
       groupParticipation && !hasInboundAudio(sessionCtx)
         ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
@@ -477,8 +473,7 @@ export async function executePreparedReplyRun(
     }),
     personalBootstrapEligible,
     providerFailureAudience: resolveProviderFailureAudience(command, messageProvider),
-    operatorAuthority: opts?.operatorAuthority,
-    sessionPrincipalTurn: opts?.sessionPrincipalTurn,
+    operatorAuthority: runSource,
     transcriptPrompt: transcriptCommandBody,
     ...(userTurnTranscriptRecorder ? { userTurnTranscriptRecorder } : {}),
     currentInboundEventKind: inboundEventKind,
@@ -712,7 +707,10 @@ export async function executePreparedReplyRun(
   }
   copyChildSessionPublication(sessionCtx, followupRun.run);
   if (channelOwnerAuthority) {
-    bindCommandOwnerAuthority(followupRun.run, channelOwnerAuthority);
+    bindCommandOwnerAuthority(followupRun.run, {
+      ...channelOwnerAuthority,
+      operatorAuthority: !inheritedCronCreatorAuthorityCapability ? nativeSource : undefined,
+    });
   }
   if (sourceReplyDeliveryRuntimeOptions?.sourceReplyDeliveryModeOrigin || groupParticipation) {
     const sourceReplyDeliveryRuntime = createSourceReplyDeliveryRuntime({
@@ -726,7 +724,9 @@ export async function executePreparedReplyRun(
     bindSourceReplyDeliveryRuntime(followupRun.run, sourceReplyDeliveryRuntime);
   }
   const createdCronCreatorAuthorityCapability = authorityRunId
-    ? createChannelCronAuthority?.(authorityRunId)
+    ? (opts?.internalEventExecution?.admitCronRequester?.(authorityRunId) ??
+      admitNativeOwnerCron(authorityRunId, followupRun.run, runSource) ??
+      personalEditor?.(authorityRunId, runSource))
     : undefined;
   const cronCreatorAuthorityCapability =
     inheritedCronCreatorAuthorityCapability ?? createdCronCreatorAuthorityCapability;

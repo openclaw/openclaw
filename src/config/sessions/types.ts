@@ -376,6 +376,7 @@ type SessionEntryCore = SessionEntryProvenance &
     sandbox?: "required";
     /** Mutable responsibility, projected from SQLite; absent means createdActor owns the session. */
     owner?: SessionOwnerAssignment;
+    legacySourceProfileId?: string;
     /** Retained identities, projected from the participant table before display truncation. */
     participants?: SessionParticipant[];
     /** Raw retained identity count, including the owner, for admission-bound coverage. */

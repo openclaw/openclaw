@@ -62,6 +62,7 @@ import {
   validateCanonicalSessionRow,
 } from "./session-canonical-row.js";
 import { normalizeSessionEntryTimestamp } from "./session-entry-json.js";
+import { sessionOwnerAttribution } from "./session-entry-provenance.js";
 import {
   splitSessionEntrySnapshots,
   writeSessionEntrySnapshots,
@@ -139,6 +140,19 @@ function prepareSessionEntryWrite(
       : options.allowStoredAliases && options.previousEntry !== undefined
         ? (options.previousEntry ?? undefined)
         : canonicalRead?.entry;
+  const retireSource =
+    !canonicalPreviousEntry ||
+    options.retireLegacyAssignment ||
+    normalizedEntry.archivedAt !== undefined ||
+    canonicalPreviousEntry.sessionId !== normalizedEntry.sessionId ||
+    canonicalPreviousEntry.lifecycleRevision !== normalizedEntry.lifecycleRevision;
+  const legacy = retireSource ? undefined : canonicalPreviousEntry.legacySourceProfileId;
+  const previousOwner = canonicalPreviousEntry?.owner;
+  const owner =
+    retireSource && previousOwner?.sourceProfileId
+      ? sessionOwnerAttribution(previousOwner)
+      : previousOwner;
+  normalizedEntry = { ...normalizedEntry, legacySourceProfileId: legacy };
   const canonicalPreviousRow =
     options.canonicalPreviousRow ?? actor?.entryRows.get(sessionKey)?.row ?? canonicalRead?.row;
   const canonicalFacts = canonicalRead && captureSessionEntrySnapshot(canonicalRead);
@@ -248,6 +262,7 @@ function prepareSessionEntryWrite(
       updatedAt,
     }),
     ...legacySources,
+    ...(retireSource ? { authority_source: "none" as const } : {}),
   };
   // Usage sources keep the session facts they are reported under; new sources take them
   // from the entry when the usage writer adds them.
@@ -333,7 +348,11 @@ function prepareSessionEntryWrite(
           ? queries.postgres?.nodeWithWindow
           : undefined;
       const changed =
-        nodeChanged || persisted.snapshotsChanged || window.changed || conversation !== null;
+        nodeChanged ||
+        persisted.snapshotsChanged ||
+        window.changed ||
+        conversation !== null ||
+        Boolean(options.retireLegacyAssignment);
       const write = () =>
         withSqliteDatabaseWriteScope(
           database.db,
@@ -441,7 +460,8 @@ function prepareSessionEntryWrite(
         const sideMetadata =
           changed || actor || options.postimages
             ? structuredClone({
-                owner: canonicalPreviousEntry?.owner,
+                owner,
+                legacySourceProfileId: normalizedEntry.legacySourceProfileId,
                 participants: canonicalPreviousEntry?.participants,
                 participantCount: canonicalPreviousEntry?.participantCount,
               })
@@ -458,7 +478,7 @@ function prepareSessionEntryWrite(
                 !options.allowStoredAliases &&
                 sessionSharingEntriesEqual(canonicalPreviousEntry, {
                   ...normalizedEntry,
-                  owner: canonicalPreviousEntry?.owner,
+                  owner,
                 }),
               entryJson: persisted.entryJson,
               snapshotEntry: canonicalEntry,

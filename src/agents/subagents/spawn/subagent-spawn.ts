@@ -208,6 +208,7 @@ export async function spawnSubagentDirect(
       });
     const initialSession = await runWithAgentToolSourceExecutionScope(assertActive, () =>
       createInitialSubagentSession({
+        spawnMode,
         assertActive,
         signal: ctx.signal,
         onCreated: (session) => {

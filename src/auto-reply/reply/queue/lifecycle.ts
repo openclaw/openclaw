@@ -1,5 +1,4 @@
 import type { OperatorAdmissionContext } from "../../../gateway/operator-admission.js";
-import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
   restoreScheduledAutomationOperator,
@@ -17,7 +16,9 @@ import {
   submitSessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
+import { bindCommandOwnerAuthority } from "../../command-owner-authority.js";
 import type { FollowupQueueDisposition } from "../../get-reply-options.types.js";
+import { getNativeCronManagementOwner } from "../get-reply-run.cron-requester.js";
 import { replyCallbackCustody } from "../reply-callback-custody.js";
 import type { ReplyOperationRunState } from "../reply-operation-run-state.js";
 import {
@@ -183,7 +184,6 @@ export async function prepareFollowupRunOperatorAuthority(
       context,
       requiredQueuedStartScope: run.run.internalEventExecution?.requiredQueuedStartScope,
       agentId: run.run.agentId,
-      source: captureQueuedOperatorRecoverySource(run.operatorAuthority) ?? { kind: "unavailable" },
       liveAuthority: run.operatorAuthority,
       assertCurrent: () => {
         if (context.resolveGatewayContext && !context.resolveGatewayContext()) {
@@ -194,6 +194,11 @@ export async function prepareFollowupRunOperatorAuthority(
         }
       },
     });
+    const owner = getNativeCronManagementOwner(run.run, run.operatorAuthority);
+    if (owner) {
+      run.run = { ...run.run };
+      bindCommandOwnerAuthority(run.run, { ...owner, operatorAuthority: restored.authority });
+    }
     const release = state.releaseAuthority;
     run.operatorAuthority = restored.authority;
     state.releaseAuthority = restored.release;

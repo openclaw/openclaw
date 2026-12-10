@@ -17,6 +17,7 @@ export function clearSqliteSessionEntryPreservingWindows(
   const cleared = {
     current_session_id: params.sessionId,
     entry_json: "{}",
+    authority_source: "none",
     ...deriveSessionPredicateColumns("{}"),
     session_started_at: null,
     entry_valid: -1,

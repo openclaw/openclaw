@@ -23,6 +23,9 @@ export function createTestOperatorAuthority(
   });
 }
 
+export const createTestAdminAuthority = () =>
+  createTestOperatorAuthority({ profileId: "admin", scopes: ["operator.admin"] });
+
 /** Explicit no-audit carrier for fixtures that enter below the admission owner. */
 export function createTestAdmittedRunContext(runId: string): AdmittedRunContext {
   const context = Object.freeze(

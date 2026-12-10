@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { vi } from "vitest";
-import { createReplyOperation } from "../../sessions/session-controller.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import type { FollowupRun } from "./queue/types.js";
 import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
@@ -88,54 +87,19 @@ export function createFollowupTurnTestTurn(
 
 export async function executeQueuedFollowupTurnForTest(
   queued: FollowupRun,
-  params: { runId: string; opts?: InternalGetReplyOptions; admit: boolean },
+  opts?: InternalGetReplyOptions,
 ) {
-  let turn = createFollowupTurnTestTurn({
-    runId: params.runId,
-    queued,
-    config: queued.run.config,
-  });
+  const { prepareReplyAgentTurn } = await import("./reply-agent-turn-preparation.js");
   const defaults = {
     typing: createMockTypingController(),
     typingMode: "never" as const,
     defaultModel: "claude",
-    opts: params.opts,
+    opts,
   };
-  let admittedOperation: AdmittedFollowupTurn["operation"] | undefined;
+  const admission = await prepareReplyAgentTurn({ queued, defaults });
+  assert(admission.kind === "admitted", "Expected queued owner admission");
+  const { turn } = admission;
   try {
-    if (params.admit) {
-      const [{ prepareReplyAgentTurn }, replyAdmission, configuredOwners] = await Promise.all([
-        import("./reply-agent-turn-preparation.js"),
-        import("./reply-turn-admission.js"),
-        import("../../state/user-channel-identity-operations.js"),
-      ]);
-      const lease = vi
-        .spyOn(replyAdmission, "admitReplyTurn")
-        .mockImplementationOnce(async ({ captureRunSelection, mailboxClaim }) => {
-          captureRunSelection?.();
-          assert(mailboxClaim, "Expected the queued source's mailbox claim");
-          admittedOperation = createReplyOperation({
-            sessionKey: queued.run.sessionKey ?? queued.run.sessionId,
-            sessionId: queued.run.sessionId,
-            agentId: queued.run.agentId,
-            resetTriggered: false,
-            turnKind: "queued_followup",
-            mailboxClaim,
-          });
-          return { status: "owned", operation: admittedOperation };
-        });
-      const durableOwner = vi
-        .spyOn(configuredOwners, "prepareConfiguredCommandOwnerAuthority")
-        .mockResolvedValue(undefined);
-      try {
-        const admission = await prepareReplyAgentTurn({ queued, defaults });
-        assert(admission.kind === "admitted", "Expected queued owner admission");
-        turn = admission.turn;
-      } finally {
-        lease.mockRestore();
-        durableOwner.mockRestore();
-      }
-    }
     return await executeFollowupTurn({
       turn,
       defaults,
@@ -146,8 +110,8 @@ export async function executeQueuedFollowupTurnForTest(
     try {
       await turn.releaseSourceAdmission?.();
     } finally {
-      admittedOperation?.complete();
-      await admittedOperation?.ownerSettlement;
+      turn.operation.complete();
+      await turn.operation.ownerSettlement;
     }
   }
 }

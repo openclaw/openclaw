@@ -63,6 +63,7 @@ export function restoreEmptyV21StorageForHistoricalFixture(database: DatabaseSyn
     // Dropping the snapshot table also removes its revision triggers.
     database.exec("ALTER TABLE session_nodes DROP COLUMN snapshot_revision");
     database.exec(`
+      ALTER TABLE session_nodes DROP COLUMN authority_source;
       ALTER TABLE session_nodes DROP COLUMN session_started_at;
       ALTER TABLE session_nodes DROP COLUMN has_optional_references;
       ALTER TABLE session_members DROP COLUMN access;

@@ -55,7 +55,6 @@ import {
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { restoreSessionOperatorSource } from "./session-operator-sources.js";
 import { bindSessionParticipationSource } from "./session-participation-authorization.js";
-import { resolveSessionSystemTurnProfileId } from "./session-principal-run-authority.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
@@ -79,6 +78,7 @@ import { resolveSessionMutationAuthorization } from "./session-sharing.js";
 import { prepareTalkSessionTarget } from "./talk/session-target.js";
 
 type SessionPrincipalRunParams = {
+  assignedRole?: ReturnType<typeof captureSessionEntryView>;
   context: GatewayRequestContext;
   profileId: string;
   agentId: string;
@@ -96,17 +96,16 @@ type SessionPrincipalRunParams = {
   assertCurrent?: () => void;
 };
 
-/**
- * A system turn (restart resume, completion, unattributed event) replays the requester's recorded
- * source when it has one, else the session's person. Turn kind only selects the source; admission
- * decides what the turn may do.
- */
+/** Resume an owed requester first. Only admitted plugin intake can select a stored session source. */
 export async function prepareSessionSystemTurnAuthority(
   params: Omit<
     SessionPrincipalRunParams,
-    "profileId" | "sessionPrincipal" | "restored" | "participationCeiling"
+    "profileId" | "assignedRole" | "sessionPrincipal" | "restored" | "participationCeiling"
   > & {
     operatorSource?: QueuedOperatorRecoverySource;
+    pluginInput?:
+      | import("../auto-reply/reply/session-event-contract.js").AssignedPluginInput
+      | null;
   },
 ) {
   const entry = await readSessionEntryReadOnlyInWorker(
@@ -118,8 +117,8 @@ export async function prepareSessionSystemTurnAuthority(
     },
     params.assertCurrent,
   );
-  // The person's admission below checks the session id it runs in.
-  if (!entry) {
+  const session = captureSessionEntryView(params, ["sessionId"]);
+  if (!entry || entry.archivedAt !== undefined || !session.matches(entry)) {
     throw new Error("System turn session is unavailable.");
   }
   const restored = params.operatorSource
@@ -149,9 +148,29 @@ export async function prepareSessionSystemTurnAuthority(
       restored,
     });
   }
-  const profileId = resolveSessionSystemTurnProfileId(entry);
-  return profileId
-    ? prepareSessionPrincipalRunAuthority({ ...params, profileId, sessionPrincipal: true })
+  const input = params.pluginInput;
+  if (!input) {
+    return undefined;
+  }
+  const assignedRole = captureSessionEntryView(input, ["lifecycleRevision"]);
+  if (
+    input.sessionKey !== params.sessionKey ||
+    !session.matches(input) ||
+    !assignedRole.matches(entry)
+  ) {
+    throw new Error("This plugin input cannot start the assigned role.");
+  }
+  await input.prepare();
+  const profileId = entry.owner?.sourceProfileId;
+  if (profileId) {
+    if (entry.owner?.actor.type !== "agent" || entry.owner.actor.id !== params.agentId) {
+      throw new Error("This plugin input cannot start the assigned role.");
+    }
+    return prepareSessionPrincipalRunAuthority({ ...params, profileId, assignedRole });
+  }
+  const legacy = !entry.incognito && entry.legacySourceProfileId;
+  return legacy
+    ? prepareSessionPrincipalRunAuthority({ ...params, profileId: legacy, sessionPrincipal: true })
     : undefined;
 }
 
@@ -179,7 +198,7 @@ export async function prepareSessionPrincipalRunAuthority(
   };
   try {
     const assertCurrent = () => params.assertCurrent?.();
-    if (!admitted && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
+    if (!admitted && !params.assignedRole && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
       identity = await prepareUserProfileIdentity(params.profileId);
       const subject = operatorRoleSubject(identity.readCurrentProfile());
       admitted = await restoreSessionOperatorSource({
@@ -201,6 +220,7 @@ export async function prepareSessionPrincipalRunAuthority(
         kind: "person",
         snapshot: { profileId: params.profileId },
         agentId: params.agentId,
+        roleSessionKey: params.assignedRole ? params.sessionKey : undefined,
       } as const;
       admitted = decideOperatorAdmission(
         facts,
@@ -272,8 +292,12 @@ export async function prepareSessionPrincipalRunAuthority(
               target,
               resolveAgentWorkspaceDir(getConfig(), params.agentId),
             )) ||
-          (params.sessionPrincipal &&
-            resolveSessionSystemTurnProfileId(target.entry) !== params.profileId) ||
+          (params.assignedRole &&
+            (target.entry.owner?.actor.type !== "agent" ||
+              target.entry.owner.actor.id !== params.agentId ||
+              target.entry.owner?.sourceProfileId !== params.profileId ||
+              !params.assignedRole.matches(target.entry))) ||
+          (params.sessionPrincipal && target.entry.legacySourceProfileId !== params.profileId) ||
           (params.storePath !== undefined &&
             target.storePath !== params.storePath &&
             !sameSessionTranscriptStorePath(params.storePath, target.readSource?.path))
@@ -291,6 +315,9 @@ export async function prepareSessionPrincipalRunAuthority(
       !captureSessionEntryView(params, ["sessionId"]).matches(sharing.admittedTarget)
     ) {
       throw new Error("Session is unavailable for this principal.");
+    }
+    if (params.assignedRole && sharing.participationCeiling) {
+      throw new Error("A participant cannot delegate a session role.");
     }
     const sharingSource = sharing.assertAdmittedInputCurrent ?? sharing.assertCurrent;
     // This synthetic principal's sharing owner has no caller-supplied policy callbacks.

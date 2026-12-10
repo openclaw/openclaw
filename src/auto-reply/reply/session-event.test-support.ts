@@ -1,5 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type { TestContext } from "vitest";
+import { completionConfig } from "../../agents/bash-tools.lifecycle.test-support.js";
+import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import {
   applyEmbeddedAttemptToolsAllow,
   resolveEmbeddedAttemptToolConstructionPlan,
@@ -17,21 +19,12 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { createReplyAgentDefaults } from "./get-reply-config.test-support.js";
 
 export async function configureEventState(
   state: OpenClawTestState,
   overrides: Partial<OpenClawConfig> = {},
 ) {
-  const config: OpenClawConfig = {
-    agents: {
-      entries: { main: { workspace: state.workspaceDir } },
-      defaults: createReplyAgentDefaults(state.workspaceDir),
-    },
-    plugins: { enabled: false },
-    skills: { load: { watch: false } },
-    ...overrides,
-  };
+  const config = { ...completionConfig(state.workspaceDir), ...overrides };
   setRuntimeConfigSnapshot(config);
   await state.writeConfig(config);
   openOpenClawStateDatabase();
@@ -97,63 +90,75 @@ export async function openEventToolHost(
   options: { includeOpenClawTools?: boolean } = {},
 ) {
   const admittedRunContext = await startEmbeddedTurn(params, label);
-  const workspace = await resolveAttemptWorkspaceSandbox({ ...params, admittedRunContext });
-  const host = createAgentHarnessHostCapabilities({
-    attempt: {
+  return withPreparedEmbeddedGatewayTools(
+    {
+      ...params,
       admittedRunContext,
-      runId: params.runId,
-      abortSignal: params.abortSignal,
-      config: params.config,
-      agentId: params.agentId,
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
-      sessionTarget: params.sessionTarget,
-      permissionMode: params.permissionMode,
-      requireWorkspaceOnly: params.requireWorkspaceOnly,
-      sessionRoot: workspace.sessionPermissionRoot,
-      workspaceDir: params.workspaceDir,
-      bootstrapWorkspaceDir: params.bootstrapWorkspaceDir,
-      cwd: params.cwd,
-      sandboxAgentId: params.sandboxAgentId,
-      skillsSnapshot: params.skillsSnapshot,
-      toolExecutionAllow: params.toolExecutionAllow,
-      toolsAllow: params.toolsAllow,
-      runtimePluginToolGrant: params.runtimePluginToolGrant,
-      trigger: params.trigger,
-      senderIsOwner: params.senderIsOwner,
-      messageChannel: params.messageChannel,
-      messageProvider: params.messageProvider,
-      agentAccountId: params.agentAccountId,
+      agentId: expectDefined(params.agentId, "event agent"),
+      sessionKey: expectDefined(params.sessionKey, "event session"),
+      agentHarnessId: "openclaw",
     },
-    pluginId: "openclaw",
-  });
-  const createToolSurface = expectDefined(
-    host.capabilities.createToolSurface,
-    "managed tool surface",
+    async () => {
+      const workspace = await resolveAttemptWorkspaceSandbox({ ...params, admittedRunContext });
+      const host = createAgentHarnessHostCapabilities({
+        attempt: {
+          admittedRunContext,
+          runId: params.runId,
+          abortSignal: params.abortSignal,
+          config: params.config,
+          agentId: params.agentId,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+          sessionTarget: params.sessionTarget,
+          permissionMode: params.permissionMode,
+          requireWorkspaceOnly: params.requireWorkspaceOnly,
+          sessionRoot: workspace.sessionPermissionRoot,
+          workspaceDir: params.workspaceDir,
+          bootstrapWorkspaceDir: params.bootstrapWorkspaceDir,
+          cwd: params.cwd,
+          sandboxAgentId: params.sandboxAgentId,
+          skillsSnapshot: params.skillsSnapshot,
+          toolExecutionAllow: params.toolExecutionAllow,
+          toolsAllow: params.toolsAllow,
+          runtimePluginToolGrant: params.runtimePluginToolGrant,
+          trigger: params.trigger,
+          senderIsOwner: params.senderIsOwner,
+          messageChannel: params.messageChannel,
+          messageProvider: params.messageProvider,
+          agentAccountId: params.agentAccountId,
+        },
+        pluginId: "openclaw",
+      });
+      const createToolSurface = expectDefined(
+        host.capabilities.createToolSurface,
+        "managed tool surface",
+      );
+      const toolRunContext = buildEventToolRunContext(params);
+      const construction = resolveEmbeddedAttemptToolConstructionPlan({
+        toolsAllow: toolRunContext.runtimeToolAllowlist,
+      });
+      const tools = applyEmbeddedAttemptToolsAllow(
+        createToolSurface({
+          ...toolRunContext,
+          runId: params.runId,
+          config: params.config,
+          agentId: params.agentId,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+          workspaceDir: workspace.effectiveWorkspace,
+          cwd: workspace.effectiveCwd,
+          sessionPermissionPolicy: workspace.sessionPermissionPolicy,
+          toolConstructionPlan: {
+            ...construction.codingToolConstructionPlan,
+            includeShellTools: false,
+            includeChannelTools: false,
+            includeOpenClawTools: options.includeOpenClawTools === true,
+            includePluginTools: false,
+          },
+        }),
+        construction.runtimeToolAllowlist,
+      );
+      return { admittedRunContext, tools, close: () => host.close() };
+    },
   );
-  const toolRunContext = buildEventToolRunContext(params);
-  const construction = resolveEmbeddedAttemptToolConstructionPlan({
-    toolsAllow: toolRunContext.runtimeToolAllowlist,
-  });
-  const tools = applyEmbeddedAttemptToolsAllow(
-    createToolSurface({
-      ...toolRunContext,
-      config: params.config,
-      agentId: params.agentId,
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
-      workspaceDir: workspace.effectiveWorkspace,
-      cwd: workspace.effectiveCwd,
-      sessionPermissionPolicy: workspace.sessionPermissionPolicy,
-      toolConstructionPlan: {
-        ...construction.codingToolConstructionPlan,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: options.includeOpenClawTools === true,
-        includePluginTools: false,
-      },
-    }),
-    construction.runtimeToolAllowlist,
-  );
-  return { admittedRunContext, tools, close: () => host.close() };
 }

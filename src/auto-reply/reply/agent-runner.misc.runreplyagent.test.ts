@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createTestAdminAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
 import { modelDefinition, providerConfig } from "../../agents/model-auth.fixtures.test-support.js";
@@ -610,6 +611,7 @@ describe("runReplyAgent Active Memory inline debug", () => {
         return replyResult("Normal reply", {});
       });
       const result = await createBaseRun({
+        followup: { operatorAuthority: createTestAdminAuthority() },
         run: { traceAuthorized: true, traceLevelOverride: override },
         reply,
       }).run();
@@ -623,6 +625,7 @@ describe("runReplyAgent Active Memory inline debug", () => {
     run: (sessionKey, reply) =>
       channelRun("telegram", "chat:1", {
         context: { CommandBody: "/trace raw show me everything" },
+        followup: { operatorAuthority: createTestAdminAuthority() },
         run: {
           agentId: "main",
           sessionKey,
@@ -670,7 +673,11 @@ it("does not leak hook-blocked CLI input in raw trace payloads", async () => {
       BodyForAgent: secret,
       Body: secret,
     },
-    followup: { prompt: secret, summaryLine: secret },
+    followup: {
+      operatorAuthority: createTestAdminAuthority(),
+      prompt: secret,
+      summaryLine: secret,
+    },
     run: {
       agentId: "main",
       traceAuthorized: true,
@@ -679,8 +686,7 @@ it("does not leak hook-blocked CLI input in raw trace payloads", async () => {
     },
     reply: {
       commandBody: secret,
-      sessionEntry,
-      sessionStore: { main: sessionEntry },
+      ...sessionState("main", sessionEntry),
       defaultModel: "claude-cli/opus-4.5",
     },
   }).run();

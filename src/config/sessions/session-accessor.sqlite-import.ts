@@ -127,6 +127,7 @@ function importSqliteSessionRowsInTransaction(
   if (!preserveHistoricalNode) {
     invalidateSessionEntryMaintenanceAgeFact(database.db);
     writeSessionEntry(database, resolved.sessionKey, importedEntry, {
+      retireLegacyAssignment: true,
       allowStoredAliases: true,
       previousEntry: currentEntry ?? null,
     });

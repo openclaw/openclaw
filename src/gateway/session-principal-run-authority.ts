@@ -18,25 +18,6 @@ export function readSessionDelegatedParticipation(entry: SessionEntry | undefine
   return source.snapshot.participationCeiling;
 }
 
-/** An explicit non-human assignment must not fall back to a former human creator. */
-export function resolveSessionSystemTurnProfileId(
-  entry: Pick<SessionEntry, "owner" | "createdActor"> | undefined,
-): string | undefined {
-  const actor = entry?.owner
-    ? entry.owner.actor
-    : entry?.createdActor?.type === "human" && entry.createdActor.source === "profile"
-      ? entry.createdActor
-      : undefined;
-  if (actor?.type !== "human") {
-    return undefined;
-  }
-  const profileId = actor.id?.trim();
-  if (!profileId) {
-    throw new Error("Session owner has no current profile identity");
-  }
-  return profileId;
-}
-
 /** Source admission permits the original return target and independently restricted child rows. */
 export function resolveParticipantRunTarget(
   params: {

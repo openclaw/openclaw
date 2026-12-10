@@ -1,6 +1,6 @@
 import { clearAllCliSessions } from "./cli-session-binding.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
-import { resolveSessionCreatorActor } from "./session-entry-provenance.js";
+import { resolveSessionCreatorActor, sessionOwnerAttribution } from "./session-entry-provenance.js";
 import type { AgentPatchedSessionModelFallback } from "./session-model-fallback.js";
 import {
   SESSION_TOTAL_TOKENS_VERSION,
@@ -49,6 +49,7 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "resumeAfterRestart",
   "pendingShellCalls",
   "operatorSources",
+  "legacySourceProfileId",
   "mainRestartRecovery",
   "pendingProjectGitUrl",
   "pendingWorktree",
@@ -84,6 +85,9 @@ function stripPrivateSessionEntryFields(
     ) {
       Reflect.deleteProperty(projected, key);
     }
+  }
+  if (projected.owner?.sourceProfileId) {
+    projected.owner = sessionOwnerAttribution(projected.owner);
   }
   if (identity === "public") {
     delete projected.delegatedOperatorSource;

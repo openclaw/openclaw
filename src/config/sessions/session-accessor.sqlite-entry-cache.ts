@@ -309,6 +309,7 @@ function publishSqliteSessionEntryCacheUpsert(
     sideMetadata = readSessionEntrySideMetadata(
       database,
       sessionKey,
+      update.entry ?? owner.entries.get(sessionKey),
       retained
         ? { participants: retained.participants, participantCount: retained.participantCount }
         : undefined,

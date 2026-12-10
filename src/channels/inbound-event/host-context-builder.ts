@@ -234,6 +234,12 @@ export function createHostChannelInboundEventContextBuilder<
             admitted &&
             captureChannelOperatorRunAuthority({
               ...admitted,
+              authenticatedHuman:
+                admitted.canonicalIdentity &&
+                admitted.gatewayAccessGrant === null &&
+                binding.inboundEventKind === "user_request"
+                  ? true
+                  : undefined,
               getRuntimeConfig: () => gateway.getRuntimeConfig(),
             });
           if (operatorAuthority?.rolePolicy?.sandboxRequired) {

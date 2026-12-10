@@ -163,6 +163,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
 
     const result = await resolveTools({
       sessionKey: "agent:main:cron:run-1",
+      senderIsOwner: true,
       mediatedToolNames: ["write"],
       excludeToolNames: ["read", "edit", "apply_patch", "exec", "process"],
     });

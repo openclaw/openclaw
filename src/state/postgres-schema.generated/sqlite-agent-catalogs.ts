@@ -297,13 +297,28 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
       "idx_agent_session_nodes_updated_at",
     ],
   ],
+  [
+    "session_nodes",
+    [
+      "idx_agent_session_nodes_active",
+      "idx_agent_session_nodes_archived_at",
+      "idx_agent_session_nodes_current_session_id",
+      "idx_agent_session_nodes_entry_not_valid",
+      "idx_agent_session_nodes_entry_valid_pending",
+      "idx_agent_session_nodes_label",
+      "idx_agent_session_nodes_parent_session_key",
+      "idx_agent_session_nodes_spawned_by",
+      "idx_agent_session_nodes_status",
+      "idx_agent_session_nodes_updated_at",
+    ],
+  ],
   ["state_leases", []],
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
-  // agent, agent-version-45, agent-version-46, agent-version-47
-  "65c1c5835f052dc3b3373ed6ed87208f621976af44b26eda7edcf656f3ca4d55": [
+  // agent, agent-version-48
+  fc9abdc99a0983310d65f6cdb1588f104e16edc43ed4940701f98d549bd23028: [
     "agent",
-    "57b5370fb5d03d95b1bdfb80e33fab0ae9deb514f6a1fd84c6e6d10c1bac1a46",
+    "5bc5a8da13fdde0d5f43021fa3248140c4d8b1fbcb59c319e1bc89dc170872e3",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
@@ -531,6 +546,17 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
+  // agent-version-45, agent-version-46, agent-version-47
+  "65c1c5835f052dc3b3373ed6ed87208f621976af44b26eda7edcf656f3ca4d55": [
+    "agent-version-45",
+    "57b5370fb5d03d95b1bdfb80e33fab0ae9deb514f6a1fd84c6e6d10c1bac1a46",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 29, 89, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+    ],
+    [],
+  ],
   // agent-v14-core
   "067f95cffb76737d9084b726b640bc79b266b19279e6b1a3d2322d0e298c6ab6": [
     "agent-v14-core",
@@ -573,7 +599,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   fdc21b6dc361c491311c11d91fbda296535a9c34dd20f0ab03b949b8a698ded0: [
     "agent-retired-state-leases",
     "6117e088b6b48fe1007de8ef29868981f820404cc3be99040c2bcd899902b7cc",
-    [89],
+    [90],
     [],
   ],
   // agent-legacy-participants

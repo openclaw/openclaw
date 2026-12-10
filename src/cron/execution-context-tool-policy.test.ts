@@ -5,6 +5,11 @@ import { useWidgetHarness } from "../canvas/widget-tool.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  admitScheduledTestRun,
+  scheduledTestProfile,
+  scheduledTestJob as job,
+} from "./execution-context.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
 // Stands in for the Gateway transport under the automations tool's real request
@@ -41,16 +46,7 @@ vi.mock("../agents/tools/gateway.js", async (importOriginal) => ({
 // requester's profile is current, so an owner child gets the owner scope.
 vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: (profileId: string) => ({
-    assertCurrent: () => {},
-    readCurrentFacts: () => ({
-      profileId,
-      emails: [],
-      assignedRole: null,
-      githubLogin: null,
-      openclawIdAccountIds: [],
-    }),
-  }),
+  captureResidentUserProfileAccess: (id: string) => scheduledTestProfile(id, () => {}),
 }));
 
 const { consumeCronNextCheckProposal } = await import("../infra/agent-run-registry.automation.js");
@@ -59,9 +55,6 @@ const { claimAgentRunContext, releaseAgentRunContext } =
 const { resolveAdmittedRunActiveAssertion } = await import("../agents/admitted-run-context.js");
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
-const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
-const { resolveScheduledSenderBit } = await import("./execution-context-registry.js");
-const { prepareCronRunAdmission } = await import("./run-admission.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
 const RUN_KEY = "agent:main:cron:job-1:run:s1";
@@ -69,24 +62,6 @@ const PROFILE = { type: "human", source: "profile", id: "profile-requester" } as
 const CFG: OpenClawConfig = {};
 const SCOPE_ERROR = "Automations tool is restricted to the current automation.";
 const dispatched = () => gateway.dispatches.map((call) => call.method);
-
-function job(overrides: Partial<CronStoredJob>): CronStoredJob {
-  return {
-    id: "job-1",
-    agentId: "main",
-    name: "Tool policy",
-    enabled: true,
-    createdAtMs: 0,
-    updatedAtMs: 0,
-    schedule: { kind: "every", everyMs: 60_000 },
-    sessionTarget: "isolated",
-    wakeMode: "now",
-    payload: { kind: "agentTurn", message: "work" },
-    delivery: { mode: "none" },
-    state: {},
-    ...overrides,
-  } as CronStoredJob;
-}
 
 const linked = { sourceConversation: { sessionKey: PARENT_KEY, sessionId: "parent-session" } };
 
@@ -150,44 +125,9 @@ afterEach(() => {
 
 // Admits an occurrence and its run the way the cron executor does.
 async function admitRun(stored: CronStoredJob, runKey: string, toolsAllow: string[]) {
-  const occurrence = await admitScheduledOccurrence({
-    cfg: CFG,
-    job: stored,
-    agentId: "main",
-    trigger: "cron",
-  });
-  const scheduledExecution = await occurrence.mint({
-    cfg: CFG,
-    agentId: "main",
-    runId: "run-1",
-    runSessionKey: runKey,
-    toolsAllow,
-  });
-  const admission = prepareCronRunAdmission({
-    cfg: CFG,
-    agentId: "main",
-    runId: "run-1",
-    sessionKey: runKey,
-    jobId: stored.id,
-    deliveryAttemptFence: null,
-    scheduledExecution,
-  });
-  const admitted = await admission.preparedRunAdmission.admit("embedded");
-  const result = scheduledExecution.result;
-  if (result.status !== "ready") {
-    throw new Error(`expected a ready context, got ${result.status}`);
-  }
-  settles.push(() => {
-    admission.close();
-    occurrence.release();
-  });
-  return {
-    admitted,
-    runKey,
-    toolsAllow,
-    automationsScope: result.facts.toolPolicy.automations.scope,
-    senderIsOwner: resolveScheduledSenderBit(result)?.senderIsOwner,
-  };
+  const run = await admitScheduledTestRun(stored, runKey, toolsAllow);
+  settles.push(run.settle);
+  return run;
 }
 
 type Run = Awaited<ReturnType<typeof admitRun>>;

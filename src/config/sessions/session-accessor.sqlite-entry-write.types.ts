@@ -16,6 +16,7 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 export type SessionEntryWriteOptions = {
   archiveUndo?: SessionArchiveUndoIntent;
   allowStoredAliases?: boolean;
+  retireLegacyAssignment?: boolean;
   /** Only the personal involvement owner may replace this logical-node state. */
   profileInvolvement?: SessionEntry["profileInvolvement"];
   /** Only the provider review owner may replace a generation-bound pause. */

@@ -130,7 +130,7 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     {
       using database = openNodeSqliteDatabase(pathname);
       database.exec(
-        "DROP TABLE agent_tool_usage; DROP TABLE session_pending_inputs; ALTER TABLE session_nodes DROP COLUMN archive_undo_marker; ALTER TABLE session_members DROP COLUMN access;",
+        "DROP TABLE agent_tool_usage; DROP TABLE session_pending_inputs; ALTER TABLE session_nodes DROP COLUMN archive_undo_marker; ALTER TABLE session_members DROP COLUMN access; ALTER TABLE session_nodes DROP COLUMN authority_source;",
       );
       stampAgentSchemaForTest(database, agentId, 41);
     }

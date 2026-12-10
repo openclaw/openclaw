@@ -632,7 +632,10 @@ it.skipIf(!connection)(
       const preview = {
         ...agentEngineSchema,
         version: 44,
-        postgres: withoutAgentPostgresMemberAccess(agentEngineSchema.postgres),
+        postgres: withoutAgentPostgresMemberAccess(
+          agentEngineSchema.postgresMigrations!.find((step) => step.version === 45)!.schema
+            .postgres,
+        ),
         postgresMigrations: [],
       };
       expect(sha256Hex(preview.postgres)).toBe(

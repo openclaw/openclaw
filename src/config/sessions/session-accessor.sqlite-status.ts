@@ -4,6 +4,7 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contra
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import {
   hasSqliteSessionOwnerColumns,
+  sessionOwnerColumns,
   projectSqliteSessionOwner,
   type SqliteSessionOwnerRow,
 } from "./session-accessor.sqlite-owner-projection.js";
@@ -29,7 +30,7 @@ export function selectSessionEntryRows(
 ) {
   return getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_nodes")
-    .select("session_key")
+    .select(["session_key", "authority_source"])
     .select(entryJson?.as("entry_json") ?? "entry_json")
     .$if(projection !== "list" || fullEntryKeys.length > 0, (query) =>
       query.select(
@@ -38,15 +39,7 @@ export function selectSessionEntryRows(
           : sessionEntrySnapshotColumnsForKeys(undefined, projection),
       ),
     )
-    .$if(hasSqliteSessionOwnerColumns(database.db), (query) =>
-      query.select([
-        "owner_actor_type",
-        "owner_actor_id",
-        "owner_assigned_by_type",
-        "owner_assigned_by_id",
-        "owner_assigned_at",
-      ]),
-    );
+    .$if(hasSqliteSessionOwnerColumns(database.db), (query) => query.select(sessionOwnerColumns));
 }
 
 // Canonical writers persist validated entry identity. Inventory readers need

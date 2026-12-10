@@ -294,6 +294,7 @@ describe("Doctor canonical pending-input repair", () => {
           old.exec("ALTER TABLE schema_meta DROP COLUMN min_reader");
         }
         old.exec(`
+          ALTER TABLE session_nodes DROP COLUMN authority_source;
           ALTER TABLE session_members DROP COLUMN access;
           ALTER TABLE session_pending_inputs DROP COLUMN end_cause;
           ALTER TABLE session_pending_inputs DROP COLUMN origin_source_json;

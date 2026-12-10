@@ -38,6 +38,7 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import {
+  coversDelegatingProfile,
   decideOperatorAdmission,
   decideTurnGrant,
   prepareOperatorAdmission,
@@ -50,6 +51,7 @@ import {
 import { sourceRolePolicy } from "./operator-role-source-policy.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import { captureGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.js";
+import { resolveAuthenticatedGatewayOperatorProfileId } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 
 type OperatorSource = {
@@ -143,6 +145,7 @@ export function captureChannelOperatorRunAuthority(input: {
   canonicalIdentity: AdmittedRunOperatorAuthority["canonicalIdentity"];
   openclawIdAccountIds?: readonly string[];
   recoveryReference?: UserChannelAuthorizationReference;
+  authenticatedHuman?: true;
   channelOwner?: UserChannelIdentity;
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
   assignedRole: string | null;
@@ -174,6 +177,7 @@ export function captureChannelOperatorRunAuthority(input: {
   return createAdmittedRunOperatorAuthority({
     profileId: params.profileId,
     canonicalIdentity: params.canonicalIdentity,
+    authenticatedHuman: params.authenticatedHuman,
     openclawIdPrincipal: params.openclawIdPrincipal,
     channelRecoverySource: params.recoveryReference
       ? { reference: params.recoveryReference, modelPolicy }
@@ -218,6 +222,29 @@ export type PreparedGatewayOperatorRunAuthority = {
   release: () => void;
 };
 
+export function narrowOperatorToClient(
+  inherited: AdmittedRunOperatorAuthority,
+  client: GatewayClient | null,
+) {
+  const ceiling = client?.connect.scopes ?? [];
+  if (
+    roleScopesAllow({ role: "operator", requestedScopes: inherited.scopes, allowedScopes: ceiling })
+  ) {
+    return inherited;
+  }
+  const scopes = intersectOperatorScopes(inherited.scopes, ceiling);
+  return createAdmittedRunOperatorAuthority({
+    ...inherited,
+    scopes,
+    grant: decideTurnGrant(scopes),
+    authenticatedHuman: undefined,
+    roleSessionKey: undefined,
+    get modelPolicy() {
+      return inherited.modelPolicy;
+    },
+  });
+}
+
 /** Admits the initial requester once; accepted work keeps its policy until its lifetime ends. */
 export async function prepareGatewayOperatorRunAuthority(
   input: GatewayOperatorRunAdmissionInput,
@@ -227,21 +254,7 @@ export async function prepareGatewayOperatorRunAuthority(
   if (inherited !== undefined) {
     assertAdmittedRunOperatorAuthority(inherited);
     inherited.signal?.throwIfAborted();
-    const scopes = intersectOperatorScopes(inherited.scopes, params.client?.connect.scopes ?? []);
-    const authority = roleScopesAllow({
-      role: "operator",
-      requestedScopes: inherited.scopes,
-      allowedScopes: scopes,
-    })
-      ? inherited
-      : createAdmittedRunOperatorAuthority({
-          ...inherited,
-          scopes,
-          grant: decideTurnGrant(scopes),
-          get modelPolicy() {
-            return inherited.modelPolicy;
-          },
-        });
+    const authority = narrowOperatorToClient(inherited, params.client);
     return retainGatewayOperatorInvocation(
       { authority, release: inherited.retain?.() ?? (() => {}) },
       params.invocationAuthority,
@@ -503,6 +516,14 @@ export async function prepareGatewayOperatorRunAuthority(
       ...admission,
       grant: decideTurnGrant(scopes),
       canonicalIdentity: { profileId: capturedProfile.profileId },
+      authenticatedHuman:
+        resolveAuthenticatedGatewayOperatorProfileId(client) === profileId &&
+        admission.gatewayAccessGrant === null &&
+        !client.internal?.remoteIngressPrincipal &&
+        client.internal?.openclawIdPrincipal?.kind !== "member" &&
+        coversDelegatingProfile(admission, capturedSourcePolicy?.scopes)
+          ? true
+          : undefined,
       clientId: client.internal?.syntheticClient ? undefined : client.connect.client.id,
       recoverySnapshot,
       recoverySnapshotUnavailableReason,

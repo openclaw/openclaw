@@ -23,6 +23,11 @@ export type GatewayRequestAuthorityV1 = Readonly<{
 }>;
 
 export type PluginRuntimeGatewayRequestScope = {
+  captureRoleInput?: (
+    pluginId: string,
+    agentId: string,
+    key: string,
+  ) => import("../../auto-reply/reply/session-event-contract.js").AssignedPluginInput | undefined;
   /** Delivery facts for one host-private tools.invoke request; not session authority. */
   sessionSendCompletionOwner?: {
     pluginId: string;

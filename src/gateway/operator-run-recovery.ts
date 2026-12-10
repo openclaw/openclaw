@@ -1,23 +1,17 @@
-import {
-  createAdmittedRunOperatorAuthority,
-  type AdmittedRunOperatorAuthority,
-} from "../agents/admitted-run-context.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  intersectOperatorScopes,
-  operatorScopeSatisfied,
-} from "../shared/operator-scope-compat.js";
+import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { retainGatewayDeviceRevocation } from "./device-revocation.js";
 import {
   decideChannelOwnerPrincipal,
   decideOperatorAdmission,
-  decideTurnGrant,
   prepareOperatorAdmission,
   type OperatorAdmissionContext,
 } from "./operator-admission.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import {
   captureChannelOperatorRunAuthority,
+  narrowOperatorToClient,
   prepareGatewayOperatorRunAuthority,
   type GatewayOperatorRunAdmissionInput,
   type PreparedGatewayOperatorRunAuthority,
@@ -40,9 +34,10 @@ export type RestoredGatewayOperatorAuthority = {
 
 type RestoredOperatorAdmission = RestoredGatewayOperatorAuthority & { config: OpenClawConfig };
 
-type QueuedRecoveryParams = {
-  source: unknown;
-  liveAuthority?: AdmittedRunOperatorAuthority;
+type QueuedRecoveryParams = (
+  | { source: unknown; liveAuthority?: AdmittedRunOperatorAuthority }
+  | { source?: never; liveAuthority: AdmittedRunOperatorAuthority }
+) & {
   agentId?: string;
   context: OperatorAdmissionContext;
   assertCurrent: () => void;
@@ -146,7 +141,10 @@ async function admitQueuedSource(
   originStartGrant = params.liveAuthority?.originStartGrant,
 ): Promise<RestoredOperatorAdmission> {
   params.assertCurrent();
-  const captured = decodeQueuedOperatorRecoverySource(params.source);
+  const successorOf = "source" in params ? undefined : params.liveAuthority;
+  const captured =
+    captureQueuedOperatorRecoverySource(successorOf) ??
+    decodeQueuedOperatorRecoverySource(params.source);
   // Same-process work keeps its live facts; a saved channel owner is admitted again from config.
   let live =
     captured.kind === "unavailable" || captured.kind === "channel-owner"
@@ -166,7 +164,7 @@ async function admitQueuedSource(
       action: "run your saved work",
     });
   }
-  const facts = { ...capturedFacts, agentId: params.agentId, originStartGrant };
+  const facts = { ...capturedFacts, agentId: params.agentId, originStartGrant, successorOf };
   const prepared = await prepareOperatorAdmission(facts, params.context);
   try {
     // This producer's custody fence checks the claim/occurrence, not requester policy.
@@ -253,27 +251,15 @@ export async function captureGatewayOperatorContinuation(
   if (!inherited) {
     return prepareGatewayOperatorRunAuthority(input);
   }
-  const facts = captureQueuedOperatorRecoverySource(inherited) ?? { kind: "unavailable" };
   const context = input.context.resolveGatewayContext?.() ?? input.context;
   // In-run continuations re-admit without a start grant: a started run finishes.
   const restored = await admitQueuedSource({
-    source: facts,
     liveAuthority: inherited,
     agentId: input.agentId,
     context,
     assertCurrent: () => {},
   });
-  const scopes = intersectOperatorScopes(
-    restored.authority.scopes,
-    input.client?.connect.scopes ?? [],
-  );
-  const authority = createAdmittedRunOperatorAuthority({
-    ...restored.authority,
-    // One origin keeps one comparable source identity, as completion batches require.
-    source: inherited.source,
-    scopes,
-    grant: decideTurnGrant(scopes),
-  });
+  const authority = narrowOperatorToClient(restored.authority, input.client);
   return retainGatewayOperatorInvocation(
     { authority, release: restored.release },
     input.invocationAuthority,

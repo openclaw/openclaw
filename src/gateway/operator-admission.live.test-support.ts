@@ -49,10 +49,7 @@ import {
   dispatchGatewayMethodInProcess,
 } from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
-import {
-  prepareSessionPrincipalRunAuthority,
-  prepareSessionSystemTurnAuthority,
-} from "./session-sharing-authorization-async.js";
+import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
 
 type Scenario =
   | "before-start"
@@ -293,10 +290,11 @@ async function prepareLiveProducer(
       throw error;
     }
   }
-  const prepared =
-    kind === "recorded-system-turn"
-      ? await prepareSessionSystemTurnAuthority({ context, ...c.target })
-      : await prepareSessionPrincipalRunAuthority({ context, profileId: profile.id, ...c.target });
+  const prepared = await prepareSessionPrincipalRunAuthority({
+    context,
+    profileId: profile.id,
+    ...c.target,
+  });
   assert(prepared, "The real recorded-person owner must admit its current role");
   return {
     client: createSyntheticPluginRuntimeClient({

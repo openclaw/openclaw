@@ -469,6 +469,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           // Hide the generated prompt from chat, but retain it in model history after dispatch
           // so later requests preserve the session prefix (as native consults already do).
           const chatSendResult = handleTrustedInternalChatSend(chatSendOptions, undefined, {
+            parentSourceOnly: false,
             toolsAllow: authority.toolsAllow,
             transcript: { display: false },
             prepareAssistantTranscriptMessage: (assistantMessage, sourceText) =>

@@ -1,5 +1,4 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { intersectParticipationCeilings } from "../agents/participation-ceiling.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
@@ -22,7 +21,6 @@ export async function prepareSessionDelegatedOperatorAuthority(params: {
   if (ceiling.source.agentId !== params.agentId) {
     throw new Error("Delegated session changed its original agent.");
   }
-  intersectParticipationCeilings(ceiling, params.authority?.participationCeiling);
   const scope = getPluginRuntimeGatewayRequestScope();
   const context = params.context ?? scope?.resolveGatewayContext?.() ?? scope?.context;
   if (!context) {

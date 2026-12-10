@@ -33,6 +33,13 @@ export function migrateSessionAccessVersionSteps(
   if (crossesVersion(AGENT_ARCHIVE_UNDO_SCHEMA_VERSION)) {
     migrateSessionArchiveUndoMarker(db);
   }
+  if (
+    crossesVersion(48) &&
+    !ensureColumn(db, "session_nodes", "authority_source TEXT") &&
+    db.prepare("SELECT 1 FROM session_nodes WHERE authority_source IS NOT NULL LIMIT 1").get()
+  ) {
+    throw new SqliteSchemaMismatchError("Cannot adopt a pre-existing session authority source.");
+  }
 }
 
 function migrateSessionArchiveUndoMarker(db: DatabaseSync): void {

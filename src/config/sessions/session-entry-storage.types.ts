@@ -7,6 +7,7 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 type SessionEntryRow = Selectable<DB["session_nodes"]>;
 
 export type SqliteSessionOwnerRow = {
+  authority_source?: string | null;
   owner_actor_type?: string | null;
   owner_actor_id?: string | null;
   owner_assigned_by_type?: string | null;

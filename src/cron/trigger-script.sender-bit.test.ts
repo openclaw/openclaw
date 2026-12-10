@@ -11,7 +11,6 @@ import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { loadSessionEntry, replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureGatewayAuthPolicy } from "../gateway/auth-policy.js";
-import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { prepareGatewayOperatorRunAuthority } from "../gateway/operator-run-authority.js";
 import { resolveGatewayCronCreatorAuthorityAdmission } from "../gateway/server-methods/cron-creator-authority-admission.js";
 import {
@@ -219,7 +218,6 @@ async function createJob(
     resolvedSessionKey: session.sessionKey,
     sessionId: session.sessionId,
     client,
-    grant: decideTurnGrant(client.connect.scopes ?? []),
     operatorAuthority: source.authority,
     request: { message: "Schedule this", idempotencyKey: runId },
     isOneShotModelRun: false,

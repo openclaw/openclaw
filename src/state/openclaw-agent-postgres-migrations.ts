@@ -82,21 +82,26 @@ import {
   AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 
-export function withoutAgentPostgresArchiveUndo(schema: string): string {
-  return schema.replace('  "archive_undo_marker" text COLLATE "C",\n', "");
+export function agentPostgresSessionNodesAtVersion(schema: string, version: number): string {
+  const nodes =
+    version < 48 ? schema.replace('  "authority_source" text COLLATE "C",\n', "") : schema;
+  return version < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION
+    ? nodes.replace('  "archive_undo_marker" text COLLATE "C",\n', "")
+    : nodes;
 }
 
 /** Steps from the oldest supported PostgreSQL schema to `agentPostgresSql`, in version order. */
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
+  const beforeAssignmentSource = agentPostgresSessionNodesAtVersion(agentPostgresSql, 47);
   const transcriptTriggerSchema = {
-    postgres: agentPostgresSql,
+    postgres: beforeAssignmentSource,
     postgresVectorDecoderVersion: 2,
     postgresVectorSearchVersion: 2,
     postgresTextSearchVersion: 2,
   } as const;
-  const agentPostgresV44Sql = withoutAgentPostgresArchiveUndo(agentPostgresSql);
+  const agentPostgresV44Sql = agentPostgresSessionNodesAtVersion(agentPostgresSql, 44);
   const agentPostgresV43Sql = withoutAgentPostgresMemberAccess(agentPostgresV44Sql);
   const agentPostgresV42Sql = withoutAgentPostgresPendingInputEndings(agentPostgresV43Sql);
   const agentPostgresV41Sql = withoutAgentPostgresToolUsage(agentPostgresV42Sql);
@@ -444,6 +449,20 @@ export function createAgentPostgresMigrations(
       sql: `${AGENT_SEARCH_CASE_POSTGRES_SQL}
         UPDATE schema_meta SET schema_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: 48,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: { ...transcriptTriggerSchema, postgresTextSearchVersion: 3 },
+      schema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresSql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `ALTER TABLE session_nodes ADD COLUMN authority_source TEXT COLLATE "C";
+        UPDATE schema_meta SET schema_version = 48, app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,
     },

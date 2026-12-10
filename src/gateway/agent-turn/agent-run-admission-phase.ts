@@ -20,11 +20,7 @@ import type {
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { claimAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
-import { isCronSessionKey } from "../../routing/session-key.js";
-import {
-  isCronExecutionInputProvenance,
-  isSubagentCoordinationInputProvenance,
-} from "../../sessions/input-provenance.js";
+import { isSubagentCoordinationInputProvenance } from "../../sessions/input-provenance.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   getRpcSourceIdentity,
@@ -552,33 +548,10 @@ export async function prepareAgentRunDispatch(
   };
   try {
     assertInputAdmissionCurrent?.();
-    const context = params.context.resolveGatewayContext?.();
-    // Only host System input may resolve a session owner; public provenance never grants it.
-    const systemTurn =
-      context &&
-      params.canUseInternalRuntimeHandoff &&
-      params.client?.internal?.syntheticClient === true &&
-      params.client.internal.operatorRoleActor?.kind === "system" &&
-      !params.client.internal.operatorRunAuthority &&
-      !params.client.authenticatedUserProfile &&
-      params.resolvedSessionKey &&
-      !isCronSessionKey(params.resolvedSessionKey) &&
-      params.inputProvenance?.kind === "internal_system" &&
-      !isCronExecutionInputProvenance(params.inputProvenance)
-        ? {
-            context,
-            agentId: params.activeSessionAgentId,
-            sessionKey: params.resolvedSessionKey,
-            sessionId: params.getAdmittedSessionId(),
-            storePath: lifecycleStorePath,
-            assertCurrent: () => {
-              assertInputOwnerCurrent();
-              activeRunAbort.controller.signal.throwIfAborted();
-            },
-          }
-        : undefined;
-    // Admit before input persistence yields: the recorded turn carries the grant's owner bit.
-    capturedOperator = await retainAgentTurnOperatorRun({ ...operatorRun, systemTurn });
+    capturedOperator = await retainAgentTurnOperatorRun({
+      ...operatorRun,
+      parentSourceOnly: params.canUseInternalRuntimeHandoff,
+    });
   } catch (error) {
     return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.INVALID_REQUEST, error));
   }
@@ -586,7 +559,11 @@ export async function prepareAgentRunDispatch(
     assertInputAdmissionCurrent?.();
     userTurn = await prepareAgentRunUserTurn({
       ...params,
-      senderIsOwner: capturedOperator.authority?.grant.owner === true,
+      senderIsOwner:
+        capturedOperator.authority?.grant.owner === true &&
+        !capturedOperator.authority.roleSessionKey &&
+        !params.canUseInternalRuntimeHandoff &&
+        !params.client?.internal?.syntheticClient,
       assertCurrent: () => {
         assertInputOwnerCurrent();
         activeRunAbort.controller.signal.throwIfAborted();
@@ -703,7 +680,6 @@ export async function prepareAgentRunDispatch(
         sessionId: params.getAdmittedSessionId(),
         spawnedBy: params.sessionEntry?.spawnedBy,
         inputProvenance: userTurn.inputProvenance,
-        grant: capturedOperator.authority?.grant,
         operatorAuthority: capturedOperator.authority,
       },
       activeRunAbort.controller.signal,

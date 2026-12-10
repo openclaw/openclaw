@@ -9,6 +9,7 @@ import {
   type ExecutionIdentityAdmissionToken,
 } from "../audit/execution-identity-admission.js";
 import { executionIdentitySpawnAdmission } from "../audit/execution-identity-spawn-admission.js";
+import type { SessionActor } from "../config/sessions/session-entry-provenance.js";
 import {
   composeSessionSourceAssertion,
   prepareSessionSourceScope,
@@ -66,6 +67,62 @@ const operatorAuthorityIssuers = resolveGlobalSingleton(
   () => new WeakSet<object>(),
 );
 
+function standingProfileId(authority: AdmittedRunOperatorAuthority) {
+  if (authority.participationCeiling) {
+    return undefined;
+  }
+  assertAdmittedRunOperatorAuthority(authority);
+  authority.signal?.throwIfAborted();
+  return authority.profileId;
+}
+
+export function readAuthenticatedHumanSource(authority: AdmittedRunOperatorAuthority | undefined) {
+  return authority?.authenticatedHuman && !authority.roleSessionKey
+    ? standingProfileId(authority)
+    : undefined;
+}
+
+export function readRoleHandoffSource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  requesterSessionKey: string | undefined,
+) {
+  return requesterSessionKey && authority?.roleSessionKey === requesterSessionKey
+    ? standingProfileId(authority)
+    : undefined;
+}
+
+export function childRoleAssignment(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  parentKey: string | undefined,
+  agentId: string,
+  assignedBy: SessionActor | undefined,
+) {
+  const sourceProfileId =
+    parentKey &&
+    (readRoleHandoffSource(authority, parentKey) ?? readAuthenticatedHumanSource(authority));
+  if (!sourceProfileId) {
+    return undefined;
+  }
+  return {
+    actor: { type: "agent" as const, id: agentId },
+    assignedBy,
+    sourceProfileId,
+    assignedAt: Date.now(),
+  };
+}
+
+/** An assigned role has caller-scoped automations only for its own live case. */
+export function hasCaseAutomationAuthority(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  sessionKey: string | undefined,
+) {
+  return Boolean(
+    authority &&
+    authority.grant.automations !== "none" &&
+    readRoleHandoffSource(authority, sessionKey),
+  );
+}
+
 /** Host-only construction; public reply options cannot manufacture a source capability. */
 export function createAdmittedRunOperatorAuthority(
   source: AdmittedRunOperatorAuthority,
@@ -120,6 +177,8 @@ export function createAdmittedRunOperatorAuthority(
     scopes: Object.freeze([...source.scopes]),
     grant: source.grant,
     originStartGrant: source.originStartGrant,
+    roleSessionKey: source.roleSessionKey,
+    authenticatedHuman: source.authenticatedHuman,
     participationCeiling: source.participationCeiling
       ? freezeJsonSnapshot(structuredClone(source.participationCeiling))
       : undefined,

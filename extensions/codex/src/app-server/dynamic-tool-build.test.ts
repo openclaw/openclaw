@@ -265,7 +265,6 @@ it.each([
   async ({ source, config, conversationToolPolicy, sandboxAgentId, denied }) => {
     await fs.mkdir(workspaceDir, { recursive: true });
     const targetPath = path.join(workspaceDir, "policy-write.txt");
-    params.agentId = "main";
     params.sandboxSessionKey = sandboxAgentId ? "global" : undefined;
     params.sandboxAgentId = sandboxAgentId;
     params.conversationToolPolicy = conversationToolPolicy;
@@ -342,7 +341,7 @@ it("removes account-wide app access when native tools are restricted", () => {
 beforeEach(async () => {
   tempDir = await setupDynamicToolBuildFixture();
   workspaceDir = path.join(tempDir, "workspace");
-  params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir);
+  params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir, { agentId: "main" });
 });
 
 afterEach(async () => {
@@ -572,7 +571,11 @@ it.each(["core policy", "Codex excludes", "turn allowlist"])(
     params.config = policy === "core policy" ? { tools: { deny: ["openclaw"] } } : {};
     params.toolsAllow = policy === "turn allowlist" ? ["message"] : ["openclaw", "message"];
     await declareWebChatSource(params);
-    realTools("openclaw", "message");
+    params.senderIsOwner = true;
+    await bindProductionCodexHostCapabilities(params, hostCapabilityClosers, {
+      profileId: "owner",
+      scopes: ["operator.admin"],
+    });
 
     const tools = await buildTools({
       sandbox: null,
@@ -580,7 +583,8 @@ it.each(["core policy", "Codex excludes", "turn allowlist"])(
       pluginConfig: policy === "Codex excludes" ? { codexDynamicToolsExclude: ["openclaw"] } : {},
     });
 
-    expect(tools.map((tool) => tool.name)).toEqual(["message"]);
+    expect(tools.map((tool) => tool.name)).toContain("message");
+    expect(tools.map((tool) => tool.name)).not.toContain("openclaw");
   },
 );
 
@@ -1055,7 +1059,8 @@ it("blocks a previously declared intent callback on the next admitted turn after
   };
   params.config = config;
   params.senderIsOwner = true;
-  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
+  const operator = { profileId: "owner", scopes: ["operator.admin"] };
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers, operator);
   const firstTurn = createBridge(await buildTools({ sandbox: null }));
   const args = { action: "list" };
   const positive = await call(firstTurn, "intent", args, "before-deny");
@@ -1066,7 +1071,7 @@ it("blocks a previously declared intent callback on the next admitted turn after
   expectDefined(hostCapabilityClosers.pop(), "first turn host admission")();
 
   params = { ...params, runId: "after-deny", config: { ...config, tools: { deny: ["intent"] } } };
-  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers, operator);
   const nextTurn = createBridge(await buildTools({ sandbox: null }), {
     registeredSpecs: firstTurn.specs,
   });

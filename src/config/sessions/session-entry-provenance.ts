@@ -138,8 +138,27 @@ export function inheritSessionGitContributorProfileIds(
 export type SessionOwnerAssignment = {
   actor: SessionActor;
   assignedBy?: SessionActor;
+  sourceProfileId?: string;
   assignedAt?: number;
 };
+export function preserveSessionAssigner(
+  owner: SessionOwnerAssignment,
+  previous: SessionOwnerAssignment | undefined,
+): SessionOwnerAssignment {
+  return !owner.assignedBy &&
+    previous?.assignedBy &&
+    owner.actor.type === previous.actor.type &&
+    owner.actor.id === previous.actor.id
+    ? { ...owner, assignedBy: previous.assignedBy }
+    : owner;
+}
+
+export function sessionOwnerAttribution({
+  sourceProfileId: _source,
+  ...attribution
+}: SessionOwnerAssignment) {
+  return attribution;
+}
 /** Personal preferences follow the assigned human, otherwise the authenticated human creator. */
 export function sessionPersonalProfileId(
   entry: { owner?: SessionOwnerAssignment; createdActor?: SessionCreatedActor } | undefined,
@@ -169,35 +188,25 @@ export function inheritSpawnSessionOwner(
   const resolvedOwnerId = !directMatch && owner?.id ? resolveProfileId(owner.id) : owner?.id;
   const resolvedRequesterId =
     !directMatch && requesterProfileId ? resolveProfileId(requesterProfileId) : requesterProfileId;
-  const assignmentActor = resolvedRequesterId
+  const assigner = assignedBy?.id
+    ? {
+        type: assignedBy.type,
+        id: assignedBy.id,
+        ...(assignedBy.label ? { label: assignedBy.label } : {}),
+      }
+    : undefined;
+  const actor = resolvedRequesterId
     ? {
         type: "human" as const,
         id: resolvedRequesterId,
         ...(resolvedOwnerId === resolvedRequesterId && owner?.label ? { label: owner.label } : {}),
       }
-    : assignedBy?.type === "agent" && assignedBy.id
-      ? {
-          type: "agent" as const,
-          id: assignedBy.id,
-          ...(assignedBy.label ? { label: assignedBy.label } : {}),
-        }
+    : assigner?.type === "agent"
+      ? { ...assigner }
       : undefined;
-  if (!assignmentActor) {
-    return undefined;
-  }
-  return {
-    actor: assignmentActor,
-    ...(assignedBy?.id
-      ? {
-          assignedBy: {
-            type: assignedBy.type,
-            id: assignedBy.id,
-            ...(assignedBy.label ? { label: assignedBy.label } : {}),
-          },
-        }
-      : {}),
-    assignedAt: now,
-  };
+  return actor
+    ? { actor, ...(assigner ? { assignedBy: assigner } : {}), assignedAt: now }
+    : undefined;
 }
 
 export type SessionCreatedVia = NonNullable<SessionRow["createdVia"]>;

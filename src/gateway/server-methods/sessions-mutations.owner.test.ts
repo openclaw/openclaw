@@ -18,6 +18,7 @@ import {
   patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { readSessionMembersInWorker } from "../../config/sessions/session-sharing-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
@@ -32,15 +33,21 @@ import {
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
+import { pairedOperator, recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayMethodInProcess } from "../server-plugins.js";
 import { isSessionPermissionChangePending } from "../session-permission-change.js";
-import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
+import {
+  prepareSessionSystemTurnAuthority,
+  resolveSessionMutationAuthorizationAsync,
+} from "../session-sharing-authorization-async.js";
 import {
   createSessionListEntryFilter,
   resolveSessionSharingRole,
   resolveSessionSharingTargetAsync,
 } from "../session-sharing.js";
+import { resolveGatewayScopedTools } from "../tool-resolution.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import { sessionMutationHandlers } from "./sessions-mutations.js";
 import {
@@ -731,27 +738,121 @@ describe("sessions.assignOwner", () => {
       }),
   );
 
-  it("keeps the assignment time when the current owner is assigned again", () =>
-    withSessionMutationState(async (state) => {
-      const sessionKey = "agent:main:same-owner";
-      await seedEntry(state.env, sessionKey, {
-        sessionId: "session-same-owner",
+  it("re-admits one IT to Infra handoff through promotion, demotion and archive", () =>
+    withSessionMutationState(async ({ env, stateDir }) => {
+      const cfg: OpenClawConfig = {
+        agents: {
+          entries: {
+            main: { subagents: { allowAgents: ["research"] } },
+            research: { tools: { allow: ["session_status"] } },
+          },
+        },
+        gateway: {
+          roles: {
+            default: "writer",
+            definitions: {
+              writer: { scopes: ["operator.write"], agents: "*", sessions: { others: "write" } },
+              reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
+              admin: { scopes: ["operator.admin"], agents: "*", sessions: { others: "write" } },
+            },
+          },
+        },
+      };
+      const profile = ensureProfileForEmail("role-source@example.test").id;
+      const ownerId = ensureGatewayOwnerProfile(null).id;
+      const area = { agentId: "main", sessionKey: "agent:main:it-area" };
+      const ticket = { agentId: "research", sessionKey: "agent:research:infra-ticket" };
+      const initial = {
+        sessionId: "case-id",
+        lifecycleRevision: "initial",
         visibility: "shared",
-        createdActor: creator,
+        createdActor: { ...creator, id: ownerId },
+      } as const;
+      const scopes = ["operator.write"];
+      const { client: restricted } = await recoveryFixture(stateDir, ownerId, {
+        config: cfg,
+        device: pairedOperator(scopes),
+        scopes,
       });
-      await invoke({ key: sessionKey, owner: researchAgent() });
-      const assignedAt = readEntry(state.env, sessionKey)?.owner?.assignedAt;
-      expect(assignedAt).toEqual(expect.any(Number));
-      // Hold the clock past the first assignment so a refreshed time would differ.
-      vi.useFakeTimers({ toFake: ["Date"] });
-      try {
-        vi.setSystemTime(assignedAt! + 60_000);
-        const again = await invoke({ key: sessionKey, owner: researchAgent() });
-        expectOwnerResponse(again.responses, { actor: researchAgent(), assignedAt });
-        expect(readEntry(state.env, sessionKey)?.owner?.assignedAt).toBe(assignedAt);
-      } finally {
-        vi.useRealTimers();
+      restricted.internal = { ...restricted.internal, operatorRoleActor: { kind: "system" } };
+      for (const target of [area, ticket]) {
+        await upsertSessionEntryCore({ ...target, env }, initial);
       }
+      const assign = async (target: typeof area, caller: GatewayClient) => {
+        const actor = { type: "agent", id: target.agentId };
+        const result = await invoke({ key: target.sessionKey, owner: actor }, caller, cfg);
+        expect(result.authorization.error).toBeNull();
+        const assignedBy = caller.internal?.agentToolCaller
+          ? mainAgent()
+          : { type: "human", id: caller.authenticatedUserProfile?.profileId };
+        expectOwnerResponse(result.responses, { actor, assignedBy });
+        const stored = (await readSessionEntryReadOnlyInWorker({ ...target, env }))?.owner;
+        expect(stored?.assignedBy).toEqual(assignedBy);
+        return stored?.sourceProfileId;
+      };
+      const wake = (target: typeof area, bound = true) =>
+        prepareSessionSystemTurnAuthority({
+          ...target,
+          sessionId: initial.sessionId,
+          context: context(cfg),
+          pluginInput: bound
+            ? { ...target, ...initial, senderId: "contractor", prepare: async () => {} }
+            : null,
+        });
+      expect(await assign(area, restricted)).toBeUndefined();
+      await expect(wake(area)).resolves.toBeUndefined();
+      for (const [id, authenticatedOperator] of [
+        [profile, false],
+        [ensureProfileForEmail("first-owner@example.test").id, true],
+        [profile, true],
+      ] as const) {
+        const caller = client(id);
+        if (authenticatedOperator) {
+          caller.internal = { authenticatedOperator, operatorAccessAuthority: null };
+        }
+        expect(await assign(area, caller)).toBe(authenticatedOperator ? id : undefined);
+      }
+      expect(await wake(area, false)).toBeUndefined();
+      const itRun = await wake(area);
+      using areaLifetime = new DisposableStack();
+      areaLifetime.defer(() => itRun?.release());
+      expect(itRun?.authority.profileId).toBe(profile);
+      const agent = client(profile);
+      agent.internal = {
+        syntheticClient: true,
+        agentToolCaller: area,
+        operatorRunAuthority: itRun?.authority,
+      };
+      expect(await assign(ticket, agent)).toBe(profile);
+      for (const role of ["writer", "admin", "reader"] as const) {
+        setUserProfileRole(profile, role);
+        if (role === "reader") {
+          await expect(wake(ticket)).rejects.toThrow();
+          continue;
+        }
+        const next = await wake(ticket);
+        using _ = { [Symbol.dispose]: () => next?.release() };
+        expect(next?.authority).toMatchObject({
+          profileId: profile,
+          scopes: [role === "admin" ? "operator.admin" : "operator.write"],
+          roleSessionKey: ticket.sessionKey,
+        });
+        const { tools } = await resolveGatewayScopedTools({
+          cfg,
+          sessionKey: ticket.sessionKey,
+          surface: "http",
+          senderIsOwner: next?.authority.grant.owner,
+        });
+        const names = tools.map((tool) => tool.name);
+        expect(names).toContain("session_status");
+        expect(names).not.toContain("sessions_create");
+      }
+      setUserProfileRole(profile, "writer");
+      await patchSessionEntryCore({ ...ticket, env }, () => ({ archivedAt: Date.now() }));
+      await expect(wake(ticket)).rejects.toThrow();
+      await patchSessionEntryCore({ ...ticket, env }, () => ({ archivedAt: undefined }));
+      delete agent.internal.operatorRunAuthority;
+      expect(await assign(ticket, agent)).toBeUndefined();
     }));
 
   it("assigns an agent-created session to a human without changing its provenance", () =>
@@ -808,7 +909,7 @@ describe("sessions.assignOwner", () => {
           createdActor: creator,
         });
         const cfg = handoffConfig();
-        vi.spyOn(Date, "now").mockReturnValue(4242);
+        const clock = vi.spyOn(Date, "now").mockReturnValue(4242);
 
         const result = await invoke({ key: sessionKey, owner: researchAgent() });
 
@@ -827,14 +928,23 @@ describe("sessions.assignOwner", () => {
           { ok: true, key: sessionKey },
         );
         expect(readEntry(state.env, sessionKey)?.owner).toEqual(assignedOwner);
+        clock.mockReturnValue(4842);
+        const repeated = await invoke({ key: sessionKey, owner: researchAgent() });
+        expectOwnerResponse(repeated.responses, assignedOwner);
+        expect(readEntry(state.env, sessionKey)?.owner).toEqual(assignedOwner);
         const durableOwner = ensureProfileForEmail(`next-owner-${caseNumber}@example.test`);
         using _ = {
           [Symbol.dispose]: (await prepareUserProfileCatalog({ env: state.env })).release,
         };
         const nextOwner = () => ({ type: "human", id: durableOwner.id }) as const;
-        const reassigned = await invoke({ key: sessionKey, owner: nextOwner() });
-        expectOwnerResponse(reassigned.responses, { actor: nextOwner(), assignedBy: viewer });
-        expect(readEntry(state.env, sessionKey)?.owner?.actor).toEqual(nextOwner());
+        const assignedBy = { type: "human", id: "profile-second-caller" } as const;
+        const reassigned = await invoke(
+          { key: sessionKey, owner: nextOwner() },
+          client(assignedBy.id),
+        );
+        const expected = { actor: nextOwner(), assignedBy };
+        expectOwnerResponse(reassigned.responses, expected);
+        expect(readEntry(state.env, sessionKey)?.owner).toMatchObject(expected);
 
         const target = await resolveSessionSharingTargetAsync({ cfg, sessionKey, agentId: "main" });
         if (!target) {

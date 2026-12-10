@@ -78,6 +78,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     incognito: entry.incognito,
     createdActor: entry.createdActor,
     owner: entry.owner,
+    legacySourceProfileId: entry.legacySourceProfileId,
     sandbox: entry.sandbox,
     spawnedBy: entry.spawnedBy,
     spawnDepth: entry.spawnDepth,

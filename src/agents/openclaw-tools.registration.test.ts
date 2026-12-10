@@ -11,7 +11,10 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import * as userProfileList from "../state/user-profile-list.native.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
-import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
+import {
+  createTestAdminAuthority,
+  createTestOperatorAuthority,
+} from "./admitted-run-context.test-support.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { getAgentToolExecutionLocation } from "./agent-tool-metadata.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
@@ -466,9 +469,12 @@ describe("gateway client capability tool filtering", () => {
         return { ok: true } as never;
       });
 
-    const tools = createOpenClawCodingTools({
+    const tools = createOpenClawCodingToolsInternal({
       config: withDefaultRoster(undefined),
       sessionKey: "agent:main:main",
+      senderIsOwner: true,
+      pluginExecutionAuthority: createTestAdminAuthority(),
+      unverifiedExecutionPolicy: true,
       clientCaps: ["ui-commands"],
       gatewayUiCommandTarget,
     });
@@ -525,7 +531,7 @@ describe("gateway client capability tool filtering", () => {
     expect(allowsMove("agent:main:resident")).toBe(true);
   });
 
-  it("refuses session_project at the turn gate unless the sender is owner or an operator was admitted", async () => {
+  it("refuses session_project at the turn gate without an admitted operator", async () => {
     const sessionProject = (options: {
       senderIsOwner: boolean;
       pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
@@ -539,20 +545,21 @@ describe("gateway client capability tool filtering", () => {
         }),
         "session_project",
       );
-    const refused = await sessionProject({ senderIsOwner: false }).execute("guest", {
-      action: "list",
-    });
-    expect(refused.content).toEqual([
-      {
-        type: "text",
-        text: expect.stringContaining(
-          "I did not run session_project. It needs the Gateway owner's authority",
-        ),
-      },
-    ]);
-    // The owner and an admitted non-owner operator reach the tool, which then needs its conversation.
+    for (const senderIsOwner of [false, true]) {
+      const refused = await sessionProject({ senderIsOwner }).execute("unadmitted", {
+        action: "list",
+      });
+      expect(refused.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(
+            "I did not run session_project. It needs the Gateway owner's authority",
+          ),
+        },
+      ]);
+    }
     for (const options of [
-      { senderIsOwner: true },
+      { senderIsOwner: true, pluginExecutionAuthority: createTestAdminAuthority() },
       {
         senderIsOwner: false,
         pluginExecutionAuthority: createTestOperatorAuthority({

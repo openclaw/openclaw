@@ -40,13 +40,13 @@ import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.j
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { cancelAgentRuntimeBoundApprovals } from "./approval-run-cancellation.js";
-import { resolveGatewayChatCronCreatorAuthorityAdmission } from "./cron-creator-authority-admission.js";
 import { createExecApprovalHandlers } from "./exec-approval.js";
 import {
   SESSION,
   SESSION_ID,
   cfg,
   stateDir,
+  admitChatCron,
   admission,
   inRun,
   createCronFixture,
@@ -272,18 +272,10 @@ export async function withStreamApprovalFixture(
     }
     const creatorAdmission = expectDefined(
       options.personalChat
-        ? resolveGatewayChatCronCreatorAuthorityAdmission({
-            runId,
-            resolvedSessionKey: session.sessionKey,
-            client: operator,
+        ? admitChatCron(runId, operator, {
+            sessionKey: session.sessionKey,
             operatorAuthority: liveRequester.authority,
-            grant: liveRequester.authority.grant,
-            hasExplicitOrigin: false,
             hasRestoredCronContinuation: options.personalChat === "edit",
-            isIncognito: false,
-            isSystemGenerated: false,
-            turnKind: "main",
-            isDirectExternalUser: true,
           })
         : admission(runId, operator),
       "local stream admission",

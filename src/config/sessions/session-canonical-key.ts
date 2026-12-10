@@ -56,6 +56,7 @@ import {
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import {
   hasSqliteSessionOwnerColumns,
+  sessionOwnerColumns,
   projectSqliteSessionOwner,
 } from "./session-accessor.sqlite-owner-projection.js";
 import {
@@ -504,15 +505,11 @@ export function canonicalSessionValidationQuery(
       "session_nodes.spawned_by",
       "retained_window.session_id as retained_window_id",
     ])
-    .$if(Boolean(options.metadata), (query) => query.select("session_nodes.updated_at"))
+    .$if(Boolean(options.metadata), (query) =>
+      query.select(["session_nodes.updated_at", "session_nodes.authority_source"]),
+    )
     .$if(Boolean(options.metadata) && hasSqliteSessionOwnerColumns(database.db), (query) =>
-      query.select([
-        "session_nodes.owner_actor_type",
-        "session_nodes.owner_actor_id",
-        "session_nodes.owner_assigned_by_type",
-        "session_nodes.owner_assigned_by_id",
-        "session_nodes.owner_assigned_at",
-      ]),
+      query.select(sessionOwnerColumns),
     )
     .orderBy("session_nodes.session_key");
 }

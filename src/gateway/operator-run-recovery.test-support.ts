@@ -36,17 +36,17 @@ export function recoveryFixture(
   });
 }
 
-export function pairedOperator(): PairedDevice {
+export function pairedOperator(scopes = ["operator.admin"]): PairedDevice {
   return {
     deviceId: "recovery-device",
     publicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     roles: ["operator"],
-    approvedScopes: ["operator.admin"],
+    approvedScopes: scopes,
     tokens: {
       operator: {
         token: "fixture-device-token",
         role: "operator",
-        scopes: ["operator.admin"],
+        scopes,
         createdAtMs: 1,
       },
     },
@@ -245,7 +245,11 @@ export function withRecovery(
   });
 }
 
+export function leased<T extends { release(): void }>(source: T | undefined) {
+  const held = expectDefined(source, "admitted requester");
+  return { ...held, [Symbol.dispose]: () => held.release() };
+}
+
 export async function restoreFixture(fixture: RecoveryFixture) {
-  const source = expectDefined(await fixture.restore(), "restored operator source");
-  return { ...source, [Symbol.dispose]: source.release };
+  return leased(await fixture.restore());
 }

@@ -167,6 +167,9 @@ it.each([
         "SELECT value_json FROM config_machine_state WHERE state_key = 'migration-heartbeat-peer'",
       ),
     ).toEqual({ value_json: "{}" });
+    if (phase === "version" && outcome === "commit") {
+      before.nodes.forEach((node) => Object.assign(node, { authority_source: null }));
+    }
     expect(retained(database)).toEqual(before);
     if (outcome === "commit") {
       expect([migrationFailure, maintenanceFailure]).toEqual([undefined, undefined]);

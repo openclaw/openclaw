@@ -56,7 +56,11 @@ const ADDITIVE_AGENT_TABLES = new Map([
 const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
   Object.entries({
     ...AGENT_JSON_PREDICATE_COLUMNS,
-    session_nodes: [...AGENT_JSON_PREDICATE_COLUMNS.session_nodes, "archive_undo_marker"],
+    session_nodes: [
+      ...AGENT_JSON_PREDICATE_COLUMNS.session_nodes,
+      "archive_undo_marker",
+      "authority_source",
+    ],
     session_windows: ["row_transcript_json", "row_transcript_updated_at"],
     trajectory_runtime_events: ["event_utf8_bytes", "event_payload", "event_codec"],
     session_pending_inputs: ["end_cause", "origin_source_json"],
@@ -332,6 +336,16 @@ function captureTable(
       hashCell(sha256, row[`type_${index}`], row[`value_${index}`]);
       if (registryRowHash) {
         hashCell(registryRowHash, row[`type_${index}`], row[`value_${index}`]);
+      }
+      if (
+        migrationSha256 &&
+        role === "agent" &&
+        table === "session_nodes" &&
+        names[index] === "authority_source" &&
+        row[`value_${index}`] !== null
+      ) {
+        migrationSha256.update("session-source:");
+        hashCell(migrationSha256, row[`type_${index}`], row[`value_${index}`]);
       }
       if (
         migrationSha256 &&

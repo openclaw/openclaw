@@ -4,7 +4,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
+import {
+  readAuthenticatedHumanSource,
+  readRoleHandoffSource,
+  prepareSystemAgentRunAdmission,
+} from "../../agents/admitted-run-context.js";
 import { resolveGitCoauthorAttribution } from "../../agents/git-coauthor-attribution.js";
 import { SANDBOX_DEFAULT_TOOL_ALLOW } from "../../agents/sandbox/types.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
@@ -15,6 +19,10 @@ import {
 import { callInProcessGatewayToolWithCreation } from "../../agents/tools/in-process-gateway.js";
 import { prepareSandboxSessionTools } from "../../agents/tools/sessions-operator-authority.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
+import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
+import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
+import { prepareFollowupRunOperatorAuthority } from "../../auto-reply/reply/queue/lifecycle.js";
+import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import { readReplySourceInput } from "../../auto-reply/reply/reply-source-binding.js";
 import { withVisibleWorkSessionReporter } from "../../auto-reply/reply/visible-work-sessions.js";
 import {
@@ -43,15 +51,18 @@ import {
   captureSessionControllerSettlement,
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { linkEmail, syncGitHubIdentity } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { withOperatorToolGatewayAuthority } from "../server-plugin-in-process-dispatch.js";
+import { prepareSessionSystemTurnAuthority } from "../session-sharing-authorization-async.js";
 import {
   dispatchInboundMessageMock,
   installGatewayTestHooks,
@@ -77,6 +88,39 @@ const temporaryDirs = useAutoCleanupTempDirTracker((cleanup) => {
 const parentKey = "agent:main:parent";
 const childKey = "agent:main:dashboard:accepted-child";
 
+type CaseTarget = { agentId: string; sessionKey: string; storePath: string; sessionId: string };
+
+function setCaseRole(scope: "operator.write" | "operator.admin") {
+  const cfg = getRuntimeConfig();
+  setRuntimeConfigSnapshot({
+    ...cfg,
+    gateway: {
+      ...cfg.gateway,
+      roles: {
+        default: "writer",
+        definitions: { writer: { scopes: [scope], agents: "*", sessions: { others: "write" } } },
+      },
+    },
+  });
+}
+
+function wakeCase(
+  context: Parameters<typeof prepareSessionSystemTurnAuthority>[0]["context"],
+  target: CaseTarget,
+  prepare = async () => {},
+) {
+  return prepareSessionSystemTurnAuthority({
+    ...target,
+    context,
+    pluginInput: {
+      ...target,
+      lifecycleRevision: loadSessionEntry(target)?.lifecycleRevision,
+      senderId: "supplier",
+      prepare,
+    },
+  });
+}
+
 async function createHostedChildFixture({
   system = false,
   toolInvocation = false,
@@ -86,6 +130,10 @@ async function createHostedChildFixture({
   sandboxRequired = false,
   mergedParentCreator = false,
   channelParent = false,
+  roleWork = false,
+  queue,
+  ownerChat = false,
+  oneShot = false,
 }: {
   system?: boolean;
   toolInvocation?: boolean;
@@ -95,6 +143,10 @@ async function createHostedChildFixture({
   sandboxRequired?: boolean;
   mergedParentCreator?: boolean;
   channelParent?: boolean;
+  roleWork?: boolean;
+  queue?: "same-role" | "narrow" | "promoted";
+  ownerChat?: boolean;
+  oneShot?: boolean;
 } = {}) {
   const storePath = path.join(temporaryDirs.make("openclaw-child-custody-"), "sessions.json");
   testState.sessionStorePath = storePath;
@@ -218,13 +270,47 @@ async function createHostedChildFixture({
       ],
       registry,
     );
-  const captured = system
-    ? undefined
-    : await prepareGatewayOperatorRunAuthority({
-        client: identifiedClient(profile.id),
-        context,
-        sourceAuthority: { assertCurrent: guard("source", "original operator source revoked") },
-      });
+  const parentScope = {
+    agentId: "main",
+    sessionKey: parentKey,
+    storePath,
+    sessionId: parentEntry.sessionId,
+  };
+  const originalConfig = getRuntimeConfig();
+  if (roleWork || queue) {
+    setCaseRole(queue === "narrow" ? "operator.admin" : "operator.write");
+  }
+  if (roleWork) {
+    assignSessionOwner(parentScope, {
+      owner: { type: "agent", id: "main" },
+      assignedBy: { type: "human", id: profile.id },
+      sourceProfileId: profile.id,
+    });
+  }
+  const sourceClient = identifiedClient(profile.id);
+  if (ownerChat || queue) {
+    sourceClient.connect.scopes = [queue ? "operator.write" : "operator.admin"];
+    sourceClient.authPolicy = captureGatewayAuthPolicy(getRuntimeConfig(), {
+      role: "operator",
+      authMethod: "token",
+    });
+    sourceClient.internal = { ...sourceClient.internal, authenticatedOperator: true };
+  }
+  const captured = roleWork
+    ? await wakeCase(context, parentScope)
+    : system
+      ? undefined
+      : await prepareGatewayOperatorRunAuthority({
+          client: sourceClient,
+          context,
+          sourceAuthority: {
+            assertCurrent: guard("source", "original operator source revoked"),
+            gatewayAccessGrant: null,
+          },
+        });
+  if (ownerChat && !queue) {
+    expect(captured?.authority.grant.owner).toBe(true);
+  }
   const prepareParent = (
     runId: string,
     authority: Parameters<typeof prepareSystemAgentRunAdmission>[5],
@@ -237,8 +323,62 @@ async function createHostedChildFixture({
       undefined,
       authority,
     );
-  const parent = prepareParent("parent-run", captured?.authority);
+  const queued =
+    queue &&
+    createQueueTestRun(
+      { prompt: "Open the case.", operatorAuthority: captured?.authority },
+      parentScope,
+    );
+  using _ = {
+    [Symbol.dispose]: () => {
+      if (queued?.controllerInput) {
+        clearFollowupQueue(parentKey, "reset", queued.controllerInput.mailbox);
+      }
+    },
+  };
+  if (queued) {
+    if (!roleWork) {
+      expect(captured?.authority.recoverySnapshot?.scopes).toEqual(["operator.write"]);
+      expect(readAuthenticatedHumanSource(captured?.authority)).toBe(
+        queue === "narrow" ? undefined : profile.id,
+      );
+    }
+    const busy = createReplyOperation({
+      ...parentScope,
+      resetTriggered: false,
+      target: captureSessionTarget({
+        storeScope: storePath,
+        agentId: "main",
+        sessionKey: parentKey,
+        incarnation: parentScope.sessionId,
+      }),
+    });
+    try {
+      expect(
+        enqueueFollowupRun(parentKey, queued, { mode: "followup" }, "none", undefined, false, {
+          storePath,
+        }),
+      ).toBe(true);
+      expect(queued.controllerInput?.mailbox.owner.active).toBe(busy);
+      if (queue === "promoted") {
+        setCaseRole("operator.admin");
+      }
+    } finally {
+      busy.complete();
+    }
+    await prepareFollowupRunOperatorAuthority(queued, context);
+    expect(queued.operatorAuthority).not.toBe(captured?.authority);
+    expect(queued.operatorAuthority?.scopes).toEqual(["operator.write"]);
+    if (roleWork) {
+      expect(queued.operatorAuthority?.authenticatedHuman).not.toBe(true);
+      expect(readRoleHandoffSource(queued.operatorAuthority, childKey)).toBeUndefined();
+    }
+  }
+  const parent = prepareParent("parent-run", queued?.operatorAuthority ?? captured?.authority);
   const admitted = await parent.admit("embedded");
+  if (roleWork || queue) {
+    setRuntimeConfigSnapshot(originalConfig);
+  }
   // Only the parent, and later the accepted child, retain the issued source.
   captured?.release();
   bindGatewayContextResolver(admitted, () => (current.gateway ? context : undefined));
@@ -274,7 +414,9 @@ async function createHostedChildFixture({
         key: targetKey,
         parentSessionKey: requesterSessionKey,
         spawnDepth,
-        task: "Continue independently.",
+        task: ownerChat
+          ? "You own procurement. Open the case for this order."
+          : "Continue independently.",
         // Automatic naming has its own lifecycle tests; custody must not await a title model.
         displayName: "Custody fixture",
       },
@@ -282,6 +424,7 @@ async function createHostedChildFixture({
         via: "spawn",
         actor: { type: "agent", id: "main" },
         requesterSessionKey,
+        ...(oneShot ? { completionOwnerSessionKey: parentKey } : {}),
         ...(requesterSessionKey === parentKey
           ? {
               childSessionPublication: readChildSessionPublication(admitted.operationalRunInstance),
@@ -371,8 +514,9 @@ async function createHostedChildFixture({
     },
     send,
     sendNested,
+    context,
     scope,
-    parentScope: { agentId: "main", sessionKey: parentKey, storePath },
+    parentScope,
     profileId: profile.id,
     existingOwnerId,
     beforeInputCommit,
@@ -501,6 +645,51 @@ describe("hosted creation transfers accepted child input", () => {
     await expect(fixture.send()).rejects.toThrow(/non-private child/);
     expect(fixture.provider).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["human", "immediate", true],
+    ["role", "immediate", true],
+    ["system", "immediate", false],
+    ["one-shot", "immediate", false],
+    ["human", "same-role", true],
+    ["role", "same-role", true],
+    ["human", "narrow", false],
+    ["human", "promoted", false],
+  ] as const)(
+    "limits the post-completion procurement wake to a durable %s delegation (queue: %s)",
+    async (source, queue, standing) => {
+      await using fixture = await createHostedChildFixture({
+        queue: queue === "immediate" ? undefined : queue,
+        roleWork: source === "role",
+        system: source === "system",
+        ownerChat: source === "human" || source === "one-shot",
+        oneShot: source === "one-shot",
+      });
+      const accepted = await fixture.send();
+      expect(accepted.entry.owner?.assignedBy).toMatchObject({ type: "agent", id: "main" });
+      expect(accepted.entry.owner).not.toHaveProperty("sourceProfileId");
+      await fixture.finish();
+      fixture.closeParent();
+      const target = fixture.scope();
+      const entry = expectDefined(loadSessionEntry(target), "committed case");
+      const expected = standing ? fixture.profileId : undefined;
+      const prepare = vi.fn(async () => {});
+      expect(entry.owner?.sourceProfileId).toBe(expected);
+      const wake = () => wakeCase(fixture.context, target, prepare);
+      if (expected) {
+        await expect(wake()).rejects.toMatchObject({ refusal: "role-denies" });
+      }
+      setCaseRole("operator.write");
+      const next = await wake();
+      using _ = { [Symbol.dispose]: () => next?.release() };
+      expect(next?.authority.profileId).toBe(expected);
+      expect(next?.authority.scopes).toEqual(expected ? ["operator.write"] : undefined);
+      expect(prepare).toHaveBeenCalledTimes(expected ? 2 : 1);
+      expect(loadSessionEntry(fixture.parentScope)?.owner?.sourceProfileId).toBe(
+        source === "role" ? fixture.profileId : undefined,
+      );
+    },
+  );
 
   it("retains delegated human Git credit without inventing child participation", async () => {
     await using fixture = await createHostedChildFixture();

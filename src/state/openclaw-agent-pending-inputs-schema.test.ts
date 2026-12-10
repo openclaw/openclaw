@@ -67,6 +67,7 @@ async function previousDatabase(filename: string, version?: 42 | 43) {
     database.exec(`
       ALTER TABLE session_members DROP COLUMN access;
       ALTER TABLE session_nodes DROP COLUMN archive_undo_marker;
+      ALTER TABLE session_nodes DROP COLUMN authority_source;
       PRAGMA user_version = ${version};
       UPDATE schema_meta SET schema_version = ${version} WHERE meta_key = 'primary';
     `);

@@ -186,8 +186,13 @@ export function mutateSessionActorMemoryCollaboration(
       if (!entry) {
         return { value: null };
       }
-      const { owner, assignedBy, assignedAt = Date.now() } = command.input.params;
-      const value = { actor: owner, assignedBy, assignedAt };
+      const { owner, assignedBy, sourceProfileId, assignedAt = Date.now() } = command.input.params;
+      const value = {
+        actor: owner,
+        assignedBy,
+        ...(sourceProfileId ? { sourceProfileId } : {}),
+        assignedAt,
+      };
       entry.owner = structuredClone(value);
       return {
         value,

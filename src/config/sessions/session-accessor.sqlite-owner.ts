@@ -15,13 +15,19 @@ import {
   trackSessionEntryCacheWrite,
 } from "./session-accessor.sqlite-entry-cache.js";
 import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
-import { hasSqliteSessionOwnerColumns } from "./session-accessor.sqlite-owner-projection.js";
+import {
+  assignmentSourcePrefix,
+  hasSqliteSessionOwnerColumns,
+} from "./session-accessor.sqlite-owner-projection.js";
 import {
   getSessionKysely,
   resolveSqliteScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
-import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
+import {
+  preserveSessionAssigner,
+  type SessionOwnerAssignment,
+} from "./session-entry-provenance.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import type {
   SessionMetadataExpectedEntry,
@@ -54,18 +60,23 @@ export function sessionMetadataExpectedEntryMatches(
 export function replaceSessionOwnerInTransaction(
   database: OpenClawAgentDatabase,
   sessionKey: string,
-  owner: SessionOwnerAssignment | undefined,
+  proposed: SessionOwnerAssignment | undefined,
   postimages?: SessionEntryWritePostimages,
   expectedSessionId?: string,
 ): boolean {
   if (!hasSqliteSessionOwnerColumns(database.db)) {
-    if (!owner?.actor.id) {
+    if (!proposed?.actor.id) {
       return false;
     }
     for (const { columnName, dataType, tableName } of SESSION_OWNER_COLUMN_DEFINITIONS) {
       ensureColumn(database.db, tableName, `${columnName} ${dataType}`);
     }
   }
+  const current =
+    proposed && (proposed.sourceProfileId || !proposed.assignedBy)
+      ? readExactSessionEntryRow(database, sessionKey, "list")?.entry
+      : undefined;
+  const owner = proposed && preserveSessionAssigner(proposed, current?.owner);
   let updated: { current_session_id: string; metadata_json: string } | undefined;
   const writeGeneration = trackSessionEntryCacheWrite(database, () =>
     withSqliteDatabaseWriteScope(database.db, [sessionKey], () => {
@@ -76,6 +87,10 @@ export function replaceSessionOwnerInTransaction(
           owner_actor_id: owner?.actor.id ?? null,
           owner_assigned_by_type: owner?.assignedBy?.type ?? null,
           owner_assigned_by_id: owner?.assignedBy?.id ?? null,
+          authority_source:
+            current && current.archivedAt === undefined && owner?.sourceProfileId
+              ? assignmentSourcePrefix(current, owner.actor) + owner.sourceProfileId
+              : "none",
           owner_assigned_at: owner?.assignedAt ?? null,
         })
         .where("session_key", "=", sessionKey)
@@ -103,6 +118,7 @@ export function replaceSessionOwnerInTransaction(
   const postimage = postimages?.get(sessionKey);
   if (postimage) {
     postimage.entry = { ...postimage.entry, owner };
+    delete postimage.entry.legacySourceProfileId;
     postimage.changed = true;
   }
   publishSessionEntryCacheInvalidation(
@@ -132,6 +148,7 @@ export function assignSessionOwner(
   const owner: SessionOwnerAssignment = {
     actor: params.owner,
     assignedBy: params.assignedBy,
+    ...(params.sourceProfileId ? { sourceProfileId: params.sourceProfileId } : {}),
     assignedAt: params.assignedAt ?? Date.now(),
   };
   const updated = runOpenClawAgentWriteTransaction(

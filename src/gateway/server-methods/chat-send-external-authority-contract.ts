@@ -1,19 +1,15 @@
-import type {
-  AdmittedRunOperatorAuthority,
-  TurnGrant,
-} from "../../agents/admitted-run-operator-authority.types.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-type ChatSendExternalAdmissionParams = {
+export type ChatSendExternalAdmissionParams = {
   runId: string;
   sessionKey: string;
   spawnedBy?: string;
   isUncontrolledDashboardChild?: boolean;
   client: GatewayRequestHandlerOptions["client"];
   inputProvenance?: InputProvenance;
-  grant?: TurnGrant;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   hasExplicitOrigin: boolean;
   hasRestoredCronContinuation: boolean;
