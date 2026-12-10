@@ -942,12 +942,13 @@ describe("diagnostics-otel service", () => {
     try {
       meterProviderShutdown.mockReturnValueOnce(new Promise(() => {}));
 
-      const stopped = Promise.resolve(service.stop?.(ctx)).catch((error: unknown) => error);
+      const stopped = Promise.resolve(service.stop?.(ctx));
       await vi.advanceTimersByTimeAsync(3_000);
 
-      await expect(stopped).resolves.toMatchObject({
-        message: "diagnostics-otel provider shutdown exceeded 3000ms",
-      });
+      await expect(stopped).resolves.toBeUndefined();
+      expect(ctx.logger.warn).toHaveBeenCalledWith(
+        "diagnostics-otel: stopped waiting for the collector after 3000ms; unsent telemetry may be lost",
+      );
       expect(logShutdown).toHaveBeenCalledOnce();
       expect(traceProviderShutdown).toHaveBeenCalledOnce();
       expect(unhandledRejectionHandlerState.getHandlers()).toEqual([]);

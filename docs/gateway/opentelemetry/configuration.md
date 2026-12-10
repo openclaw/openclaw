@@ -112,8 +112,8 @@ with another host SDK; replacing them while it is running is best effort.
 - **Shutdown:** when the Gateway stops, a hot reload replaces the exporter, or
   a one-shot run ends, the plugin flushes buffered signals and waits at most 3
   seconds for the collector. A collector that is down or slow can't hold
-  shutdown longer than that. Unsent data is dropped and reported as a shutdown
-  warning.
+  shutdown longer than that; the plugin logs a warning that unsent telemetry
+  may be lost and lets shutdown continue.
 - **Logs:** OTLP logs respect `logging.level` (file log level) and use the
   diagnostic log-record redaction path, not console formatting. High-volume
   installs should prefer OTLP collector sampling/filtering over local

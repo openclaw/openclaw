@@ -93,8 +93,8 @@ transport selection and are not rejected by this plugin.
   the run and flushes buffered spans, metrics, and logs before the process exits.
   The CLI waits at most 5 seconds for the diagnostic-event queue to drain, and
   the plugin waits at most 3 seconds for its final flush, so an unreachable or
-  unresponsive collector cannot hold the command open. Telemetry the collector
-  has not accepted by then is dropped and reported as a shutdown warning.
+  unresponsive collector cannot hold the command open. If the collector hasn't
+  answered by then, the plugin logs a warning that unsent telemetry may be lost.
   Plugin registration resources remain open until exporter cleanup finishes,
   even when either wait times out.
   In JSON output mode, these one-shot runs suppress only the stdout JSONL log
