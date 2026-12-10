@@ -9,6 +9,7 @@ import {
 } from "../../../agents/agent-scope.js";
 import { isCliRuntimeModelBackendForProvider } from "../../../agents/cli-backends.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../../agents/defaults.js";
+import { resolveAgentHarnessOwnerPluginIds } from "../../../agents/harness/runtime-plugin-load-plan.js";
 import { parseModelCatalogJson } from "../../../agents/model-catalog-json.js";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
@@ -55,7 +56,7 @@ function providerFromModelRef(ref: string): string | undefined {
 function collectPluginProviderIds(
   cfg: OpenClawConfig,
   options: RepairOptions,
-): { providerIds?: Set<string>; warnings: string[] } {
+): { providerIds?: Set<string>; snapshot?: PluginMetadataSnapshot; warnings: string[] } {
   const defaultAgentId = tryResolveDefaultAgentId(cfg);
   const workspaceDir = defaultAgentId ? resolveAgentWorkspaceDir(cfg, defaultAgentId) : undefined;
   const snapshot =
@@ -96,7 +97,7 @@ function collectPluginProviderIds(
       providerIds.add(providerId);
     }
   }
-  return { providerIds, warnings: [] };
+  return { providerIds, snapshot, warnings: [] };
 }
 
 function collectPersistedProviderIds(params: {
@@ -208,7 +209,7 @@ export function repairStaleAgentModelRefs(
   const configuredModels = asOptionalRecord(cfg.models);
   const replaceMode = configuredModels?.mode === "replace";
   const pluginProviders = replaceMode
-    ? { providerIds: new Set<string>(), warnings: [] }
+    ? { providerIds: new Set<string>(), snapshot: options.pluginMetadataSnapshot, warnings: [] }
     : collectPluginProviderIds(cfg, options);
   if (!pluginProviders.providerIds) {
     return { config: cfg, changes: [], warnings: pluginProviders.warnings };
@@ -286,6 +287,16 @@ export function repairStaleAgentModelRefs(
     ...cfg,
     agents: { defaults: asOptionalRecord(asOptionalRecord(cfg.agents)?.defaults) },
   };
+  const harnessAgentId = tryResolveDefaultAgentId(cfg);
+  const isPluginHarnessRuntime = (runtime: string, provider: string) =>
+    provider === runtime &&
+    resolveAgentHarnessOwnerPluginIds({
+      runtime,
+      provider,
+      config: cfg,
+      workspaceDir: harnessAgentId && resolveAgentWorkspaceDir(cfg, harnessAgentId),
+      metadataSnapshot: pluginProviders.snapshot,
+    }).length > 0;
   const makeStaleChecker = (available: ReadonlySet<string>, agentId?: string) => (ref: string) => {
     const provider = providerFromModelRef(ref);
     if (!provider || available.has(provider)) {
@@ -298,8 +309,9 @@ export function repairStaleAgentModelRefs(
       agentId,
     }).policy?.id;
     return runtime &&
-      isCliProvider(runtime, cfg, options.pluginMetadataSnapshot) &&
-      isCliRuntimeModelBackendForProvider({ provider, runtime, config: cfg })
+      ((isCliProvider(runtime, cfg, options.pluginMetadataSnapshot) &&
+        isCliRuntimeModelBackendForProvider({ provider, runtime, config: cfg })) ||
+        isPluginHarnessRuntime(runtime, provider))
       ? undefined
       : provider;
   };
