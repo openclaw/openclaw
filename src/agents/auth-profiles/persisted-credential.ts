@@ -123,10 +123,15 @@ export function normalizeRawCredentialEntry(
         normalized[field] = value;
       }
     }
-    const { dpop, refreshExpiresAt } = inlineAuthProfileCredentialSchema.options[2].shape;
+    const { dpop, refreshExpiresAt, accessTokenLifetimeMs } =
+      inlineAuthProfileCredentialSchema.options[2].shape;
     const parsedDpop = dpop.safeParse(entry.dpop);
     if (parsedDpop.success && parsedDpop.data !== undefined) {
       normalized.dpop = parsedDpop.data;
+    }
+    const lifetime = accessTokenLifetimeMs.safeParse(entry.accessTokenLifetimeMs);
+    if (lifetime.success && lifetime.data !== undefined) {
+      normalized.accessTokenLifetimeMs = lifetime.data;
     }
     const parsedRefreshExpiresAt = refreshExpiresAt.safeParse(entry.refreshExpiresAt);
     if (parsedRefreshExpiresAt.success && parsedRefreshExpiresAt.data !== undefined) {

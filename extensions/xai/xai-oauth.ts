@@ -166,6 +166,7 @@ function parseXaiOAuthTokenResponse(
   }
   return {
     accessToken,
+    accessTokenLifetimeMs: positiveSecondsToSafeMilliseconds(json.expires_in),
     ...(refreshToken ? { refreshToken } : {}),
     ...(idToken ? { idToken } : {}),
     expires,
@@ -512,6 +513,7 @@ export async function loginXaiDeviceCode(ctx: ProviderAuthContext): Promise<Prov
       profileName: identity.email ?? identity.accountId,
       configPatch: applyXaiOAuthConfig(ctx.credentialOnly ? {} : ctx.config, provider),
       credentialExtra: {
+        accessTokenLifetimeMs: tokens.accessTokenLifetimeMs,
         tokenEndpoint,
         deviceAuthorizationEndpoint,
         issuer: XAI_OAUTH_ISSUER,
@@ -549,6 +551,7 @@ export async function refreshXaiOAuthCredential(
     access: tokens.accessToken,
     refresh: tokens.refreshToken ?? refreshToken,
     expires: tokens.expires,
+    accessTokenLifetimeMs: tokens.accessTokenLifetimeMs,
     ...(tokens.idToken ? { idToken: tokens.idToken } : {}),
     ...identity,
     tokenEndpoint,

@@ -153,21 +153,31 @@ describe("inspectAuthProfileHealth", () => {
   it("does not recommend signing in again for a refreshable access token", async () => {
     useLocalStore(
       createAuthProfileStoreFixture({
-        "xai:work": createOAuthRefreshCredential({ provider: "xai", expires: now + 3_600_000 }),
+        "xai:fresh": createOAuthRefreshCredential({
+          provider: "xai",
+          expires: now + 3_600_000,
+          accessTokenLifetimeMs: 3_600_000,
+        }),
+        "xai:work": createOAuthRefreshCredential({ provider: "xai", expires: now + 3 * 60_000 }),
         "minimax-portal:legacy": createOAuthRefreshCredential({
           provider: "minimax-portal",
           expires: now + 3_600_000,
         }),
       }),
     );
-    const [legacy, finding] = await collectAuthProfileHealthFindings({
+    const findings = await collectAuthProfileHealthFindings({
       cfg: configForAgents("main"),
     });
+    expect(findings.map((finding) => finding.target)).toEqual([
+      "minimax-portal:legacy",
+      "xai:work",
+    ]);
+    const [legacy, finding] = findings;
     expect(legacy).toMatchObject({
       message: "Auth profile minimax-portal:legacy is expiring (1h).",
       fixHint: "Re-authenticate this profile.",
     });
-    expect(finding?.message).toContain("Access token expires in 1h (auto-refresh configured).");
+    expect(finding?.message).toContain("Access token expires in 3m (auto-refresh configured).");
     expect(finding?.fixHint).toBe("No sign-in needed for token expiry.");
   });
 

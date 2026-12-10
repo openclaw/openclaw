@@ -193,7 +193,11 @@ describe("xAI OAuth", () => {
       challenge(),
       jsonResponse({ access_token: "recovered", expires_in: 3600 }),
     );
-    await expect(refresh()).resolves.toMatchObject({ access: "recovered", refresh: "refresh-1" });
+    await expect(refresh()).resolves.toMatchObject({
+      access: "recovered",
+      refresh: "refresh-1",
+      accessTokenLifetimeMs: 3_600_000,
+    });
     expect(fetchImpl).toHaveBeenCalledTimes(3);
     expect(cancelled).toHaveBeenCalledTimes(2);
   });
@@ -659,6 +663,7 @@ describe("xAI OAuth", () => {
     });
 
     expect(result.profiles[0]?.credential).toMatchObject({
+      accessTokenLifetimeMs: 120_000,
       type: "oauth",
       provider: "xai",
       refresh: "refresh-1",

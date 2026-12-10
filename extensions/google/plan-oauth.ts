@@ -191,7 +191,8 @@ async function requestToken(grant: TokenGrant, signal?: AbortSignal) {
     );
   }
   const access = readNonBlankString(payload.access_token);
-  const expires = resolveExpiresAtMsFromDurationSeconds(payload.expires_in, { nowMs: Date.now() });
+  const nowMs = Date.now();
+  const expires = resolveExpiresAtMsFromDurationSeconds(payload.expires_in, { nowMs });
   if (!access || expires === undefined) {
     const message = "Google token response had no usable access_token or expires_in.";
     throw refreshing
@@ -206,6 +207,7 @@ async function requestToken(grant: TokenGrant, signal?: AbortSignal) {
   return {
     access,
     expires,
+    accessTokenLifetimeMs: expires - nowMs,
     refresh: readNonBlankString(payload.refresh_token),
     refreshExpiresAt: resolveExpiresAtMsFromDurationSeconds(payload.refresh_token_expires_in, {
       nowMs: Date.now(),
@@ -305,6 +307,7 @@ async function exchangeCode(
     email,
     profileName: existing ? existing.profileId.slice("google:".length) : sub,
     credentialExtra: {
+      accessTokenLifetimeMs: token.accessTokenLifetimeMs,
       accountId: sub,
       subscriptionType: "google-ai-ultra",
       dpop,
@@ -596,6 +599,7 @@ export async function refreshGooglePlanCredential(
     ...credential,
     access: token.access,
     refresh: token.refresh ?? credential.refresh,
+    accessTokenLifetimeMs: token.accessTokenLifetimeMs,
     expires: token.expires,
     ...(token.refreshExpiresAt ? { refreshExpiresAt: token.refreshExpiresAt } : {}),
     dpop: { jwk: credential.dpop.jwk, ...(token.nonce ? { nonce: token.nonce } : {}) },

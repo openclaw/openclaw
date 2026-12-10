@@ -114,6 +114,7 @@ describe("Google AI Ultra plan refresh", () => {
     ).toBe(true);
     expect(refreshed).toMatchObject({
       access: "new-access",
+      accessTokenLifetimeMs: 3_599_000,
       refresh: "refresh-token",
       dpop: { jwk: credential.dpop?.jwk, nonce: "nonce-2" },
     });
@@ -280,6 +281,7 @@ describe("Sign in with Google (AI Ultra)", () => {
               jwk: expect.objectContaining({ kty: "EC", crv: "P-256", d: expect.any(String) }),
             },
             refreshExpiresAt: expect.any(Number),
+            accessTokenLifetimeMs: 3_599_000,
           }),
         },
       ]);

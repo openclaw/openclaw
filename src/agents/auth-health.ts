@@ -7,7 +7,6 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeSecretInputString } from "../config/types.secrets.js";
 import {
   DEFAULT_OAUTH_REFRESH_MARGIN_MS,
   type AuthCredentialReasonCode,
@@ -150,6 +149,7 @@ export function buildAuthHealthSummary(params: {
   store: AuthProfileStore;
   cfg?: OpenClawConfig;
   warnAfterMs?: number;
+  warnForLongLivedOAuth?: boolean;
   providers?: string[];
   runtimeCredentialsByProvider?: ReadonlyMap<string, AuthProfileCredential>;
   /** Exact prepared metadata for request paths that must not rediscover plugin aliases. */
@@ -257,9 +257,14 @@ export function buildAuthHealthSummary(params: {
         } satisfies Partial<AuthProfileHealth>);
       }
 
+      const shortLived =
+        (effectiveCredential.accessTokenLifetimeMs ?? Infinity) <= DEFAULT_OAUTH_WARN_MS;
+      const autoRefresh = hasRefreshableOAuthGrant(effectiveCredential, now);
       const oauthWarnAfterMs = Math.max(
         profileWarnAfterMs ??
-          (normalizeSecretInputString(effectiveCredential.refresh) ? 0 : DEFAULT_OAUTH_WARN_MS),
+          (autoRefresh && (!params.warnForLongLivedOAuth || shortLived)
+            ? 0
+            : DEFAULT_OAUTH_WARN_MS),
         DEFAULT_OAUTH_REFRESH_MARGIN_MS,
       );
       return expiringProfileHealth(effectiveCredential.expires, oauthWarnAfterMs);

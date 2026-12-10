@@ -12,11 +12,7 @@ import {
   resolveAgentModelFallbacksOverride,
   resolveAgentWorkspaceDir,
 } from "../../agents/agent-scope.js";
-import {
-  buildAuthHealthSummary,
-  DEFAULT_OAUTH_WARN_MS,
-  formatRemainingShort,
-} from "../../agents/auth-health.js";
+import { buildAuthHealthSummary, formatRemainingShort } from "../../agents/auth-health.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths.js";
 import {
@@ -747,7 +743,7 @@ async function runModelsStatusCommand(
       const authHealth = buildAuthHealthSummary({
         store: healthStore,
         cfg,
-        warnAfterMs: DEFAULT_OAUTH_WARN_MS,
+        warnForLongLivedOAuth: true,
         runtimeCredentialsByProvider,
       });
       const authProfileHealthById = new Map(

@@ -78,5 +78,6 @@ export const inlineAuthProfileCredentialSchema = z.discriminatedUnion("type", [
       .optional(),
     /** Absolute epoch milliseconds when the refresh grant ends. */
     refreshExpiresAt: z.number().positive().optional(),
+    accessTokenLifetimeMs: z.number().int().positive().optional(),
   }),
 ]);

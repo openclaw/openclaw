@@ -105,6 +105,31 @@ describe("buildAuthHealthSummary", () => {
     ).toBe("expired");
   });
 
+  it("keeps actionable warnings for tokens with the same remaining access time", () => {
+    const soon = now + 3_600_000;
+    const short = { ...oauth(soon), accessTokenLifetimeMs: 3_600_000 };
+    const summary = health(
+      {
+        short: parseLegacyCredentialEntry(short)!,
+        long: { ...short, accessTokenLifetimeMs: 7 * 86_400_000 },
+        unknownLifetime: oauth(soon),
+        noRefresh: { ...short, refresh: "" },
+        expired: { ...short, refresh: "", expires: now - 1 },
+        manual: { type: "token", provider: "openai", token: "manual-token", expires: soon },
+      },
+      { warnForLongLivedOAuth: true },
+    );
+
+    expect(profileStatuses(summary)).toEqual({
+      short: "ok",
+      long: "expiring",
+      unknownLifetime: "expiring",
+      noRefresh: "expiring",
+      expired: "expired",
+      manual: "expiring",
+    });
+  });
+
   it.each<[string, AuthProfileCredential, string, string?]>([
     [
       "unresolved sidecar",

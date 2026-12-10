@@ -663,18 +663,39 @@ describe("modelsStatusCommand auth overview", () => {
     ]);
   });
 
-  it("distinguishes access-token expiry from losing a refreshable sign-in", async () => {
+  it("reports a fresh one-hour OAuth sign-in as healthy in models status --check", async () => {
     configureStatus({
       primary: "xai/grok-4",
       profiles: {
         "xai:work": createOAuthRefreshCredential({
           provider: "xai",
           expires: Date.now() + 3_600_000,
+          accessTokenLifetimeMs: 3_600_000,
+        }),
+      },
+    });
+
+    const { payload, runtime } = await jsonStatus({ check: true });
+    expect(payload.auth.oauth.profiles).toMatchObject([{ profileId: "xai:work", status: "ok" }]);
+    expect(payload.auth.oauth.providers).toContainEqual(
+      expect.objectContaining({ provider: "xai", status: "ok" }),
+    );
+    expect(runtime.exit).toHaveBeenCalledWith(0);
+  });
+
+  it("distinguishes access-token expiry from losing a refreshable sign-in", async () => {
+    configureStatus({
+      primary: "xai/grok-4",
+      profiles: {
+        "xai:work": createOAuthRefreshCredential({
+          provider: "xai",
+          expires: Date.now() + 3 * 60_000,
+          accessTokenLifetimeMs: 3_600_000,
         }),
       },
     });
     expect((await textStatus()).text).toContain(
-      "xai:work Access token expires in 1h (auto-refresh configured).",
+      "xai:work Access token expires in 3m (auto-refresh configured).",
     );
   });
 

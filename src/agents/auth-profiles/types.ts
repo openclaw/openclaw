@@ -36,7 +36,7 @@ export type OAuthProvider = string;
 export type OAuthCredentials = OAuthCredentialMetadata &
   Pick<
     Extract<InlineAuthProfileCredential, { type: "oauth" }>,
-    "access" | "refresh" | "expires" | "dpop" | "refreshExpiresAt"
+    "access" | "refresh" | "expires" | "dpop" | "refreshExpiresAt" | "accessTokenLifetimeMs"
   > & {
     provider?: OAuthProvider;
     email?: string;

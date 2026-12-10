@@ -1,7 +1,6 @@
 import { listAgentIds, resolveAgentDir } from "../agents/agent-scope.js";
 import {
   buildAuthHealthSummary,
-  DEFAULT_OAUTH_WARN_MS,
   formatAutoRefreshExpiry,
   formatRemainingShort,
   type AuthHealthSummary,
@@ -397,7 +396,7 @@ async function loadAuthProfileHealth(params: {
     summary: buildAuthHealthSummary({
       store: { ...store, profiles },
       cfg: params.cfg,
-      warnAfterMs: DEFAULT_OAUTH_WARN_MS,
+      warnForLongLivedOAuth: true,
     }),
   };
 }
