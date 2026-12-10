@@ -21,6 +21,12 @@ describe("web_search tool schema", () => {
 
     expect(tool?.outputSchema).toBe(WebSearchOutputSchema);
   });
+
+  it("offers Exa people and company search as an optional input", () => {
+    const tool = createWebSearchTool();
+    expect(tool?.parameters).toHaveProperty("properties.category.enum", ["company", "people"]);
+    expect(tool?.parameters.required).toEqual(["query"]);
+  });
 });
 
 const preWrappedText = (text: string) =>

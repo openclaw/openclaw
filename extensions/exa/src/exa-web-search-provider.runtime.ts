@@ -30,6 +30,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { EXA_CATEGORIES } from "./exa-web-search-params.js";
 
 const EXA_SEARCH_ENDPOINT = "https://api.exa.ai/search";
 const EXA_SEARCH_TYPES = ["auto", "neural", "fast", "deep", "deep-reasoning", "instant"] as const;
@@ -120,12 +121,31 @@ export async function executeExaWebSearchProviderTool(
   const query = readStringParam(args, "query", { required: true });
   const rawType = readStringParam(args, "type");
   const type = EXA_SEARCH_TYPES.find((candidate) => candidate === rawType) ?? "auto";
+  const rawCategory = readStringParam(args, "category", { trim: false });
+  const category = EXA_CATEGORIES.find((candidate) => candidate === rawCategory);
+  if (!category && Object.hasOwn(args, "category") && args.category !== undefined) {
+    return {
+      error: "invalid_category",
+      message: 'category must be "company" or "people".',
+      docs: "https://docs.openclaw.ai/tools/exa-search",
+    };
+  }
   const count =
     readPositiveIntegerParam(args, "count", {
       max: EXA_MAX_SEARCH_COUNT,
       message: `count must be an integer from 1 to ${EXA_MAX_SEARCH_COUNT}.`,
     }) ?? searchConfig?.maxResults;
   const rawFreshness = readStringParam(args, "freshness");
+  const rawDateAfter = readStringParam(args, "date_after");
+  const rawDateBefore = readStringParam(args, "date_before");
+  if (category && (rawFreshness || rawDateAfter || rawDateBefore)) {
+    return {
+      error: "unsupported_date_filter",
+      message:
+        'Exa categories "company" and "people" do not support freshness, date_after, or date_before.',
+      docs: "https://docs.openclaw.ai/tools/exa-search",
+    };
+  }
   const normalizedFreshness = normalizeOptionalLowercaseString(rawFreshness);
   const freshness = EXA_FRESHNESS_VALUES.find((value) => value === normalizedFreshness);
   if (rawFreshness && !freshness) {
@@ -136,8 +156,6 @@ export async function executeExaWebSearchProviderTool(
     };
   }
 
-  const rawDateAfter = readStringParam(args, "date_after");
-  const rawDateBefore = readStringParam(args, "date_before");
   if (freshness && (rawDateAfter || rawDateBefore)) {
     return {
       error: "conflicting_time_filters",
@@ -240,6 +258,7 @@ export async function executeExaWebSearchProviderTool(
     sha256Hex(apiKey),
     endpoint,
     type,
+    category,
     query,
     resolvedCount,
     freshness,
@@ -258,6 +277,7 @@ export async function executeExaWebSearchProviderTool(
   const body: Record<string, unknown> = {
     ...nativeWebSearchCodecs["exa.search"].request(endpoint, query, resolvedCount).body,
     type,
+    ...(category ? { category } : {}),
     contents: contents ?? { highlights: true },
   };
 
