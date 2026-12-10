@@ -546,10 +546,11 @@ it.each([false, true])(
 it("refuses the entire PR watch replacement when one requested session is hidden", async () => {
   await withFixture(
     "operator.sessions.read",
-    async ({ client, context, other, seed, subscribe }) => {
+    async (fixture) => {
+      const { client, context, other } = fixture;
       const hidden = "agent:main:foreign-publication";
-      await seed(hidden, other.id, { visibility: "draft" });
-      await subscribe();
+      await fixture.seed(hidden, other.id, { visibility: "draft" });
+      await fixture.subscribe();
       const respond = vi.fn();
       await handleGatewayRequest({
         req: {
