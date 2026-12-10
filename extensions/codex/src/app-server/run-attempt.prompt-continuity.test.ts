@@ -28,6 +28,9 @@ describe("Codex prompt continuity", () => {
     );
     const storePath = path.join(tempDir, "sessions.sqlite");
     await attachSqliteSessionTarget(params, storePath, params.sessionId);
+    if (!params.sessionKey) {
+      throw new Error("expected SQLite session key");
+    }
     const historyText = "synthetic mirror history ";
     const history = Array.from({ length: 300 }, (_, index) => ({
       role: "user" as const,
