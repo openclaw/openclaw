@@ -577,17 +577,18 @@ it("re-arms the pre-execution watchdog when a fallback runner returns to setup (
   const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
     async () => {},
   );
+  const onIsolatedAgentSetupTimeout = vi.fn();
   const { state, advance } = await fixture(job, {
     cleanupTimedOutAgentRun,
     sendCronFailureAlert,
+    onIsolatedAgentSetupTimeout,
     runIsolatedAgentJob: runner.run,
   });
   const timer = onTimer(state);
   const signal = await runner.started.promise;
   await advance(60_100);
   await timer;
-  const diagnostic =
-    "cron: isolated agent run stalled before execution start (last phase: runtime-plugins)";
+  const diagnostic = "cron: agent run stalled before execution start (last phase: runtime-plugins)";
   const result = requireJob(state, job.id);
   expect(signal?.aborted).toBe(true);
   expect(result.state.lastStatus).toBe("error");
@@ -600,4 +601,5 @@ it("re-arms the pre-execution watchdog when a fallback runner returns to setup (
   expect(cleanupTimedOutAgentRun).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain("Cause: timeout");
+  expect(onIsolatedAgentSetupTimeout).not.toHaveBeenCalled();
 });
