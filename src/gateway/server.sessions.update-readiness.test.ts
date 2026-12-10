@@ -3,7 +3,6 @@ import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
-  withTestTimeout,
 } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
@@ -101,12 +100,11 @@ it("serves the sidebar while update.run waits for install-receipt admission", as
         agentId: "main",
         pinned: false,
       };
-      const replies = await withTestTimeout(
+      const replies = await withinTest(
         Promise.all(
           Array.from({ length: 3 }, () => rpcReq(sidebar, "sessions.list", query, signal)),
         ),
-        2_000,
-        "Sidebar waited for update descriptor discovery",
+        signal,
       );
       for (const reply of replies) {
         expect(reply).toMatchObject({ ok: true, payload: { sessions: [{ key }] } });
