@@ -231,20 +231,6 @@ function parseCatalogProvider(value: unknown): CatalogProvider | undefined {
   };
 }
 
-// Older router catalogs omit input. Match exact native OpenAI identities, not a
-// GPT generation prefix: unknown siblings can have different modality contracts.
-// Both routed GPT-6.2 IDs were verified with live images in openclaw/openclaw#200878 (2026-11-18).
-const OPENAI_NATIVE_IMAGE_MODEL_IDS = new Set([
-  "gpt-6.2-sol",
-  "gpt-6.2-astra",
-  "gpt-6.1-sol",
-  "gpt-6-sol",
-  "gpt-6-astra",
-  "gpt-4.1",
-  "gpt-4.1-mini",
-  "gpt-4.1-nano",
-]);
-
 type ResolveNativeModelFacts = Awaited<ReturnType<typeof loadBundledModelIdentityFactsResolver>>;
 
 // Upstream catalogs whose first-party model facts are qualified for routed rows. A row
@@ -451,7 +437,6 @@ function buildRoutedModel(
 
   const providerPrefix = `${provider.id}/`;
   const modelLabel = id.startsWith(providerPrefix) ? id.slice(providerPrefix.length) : id;
-  const qualifiedId = `${provider.id}/${id}`.toLowerCase();
   let thinkingLevelMap: ModelDefinitionConfig["thinkingLevelMap"];
   if (supportedReasoningEfforts) {
     thinkingLevelMap = {};
@@ -497,11 +482,7 @@ function buildRoutedModel(
         : {}),
       chat: true,
     },
-    reasoning:
-      supportedReasoningEfforts !== undefined ||
-      /(?:claude-|gemini-|gpt-5|gpt-oss|deepseek-v|reasoner|glm-5|grok-4|minimax-m)/u.test(
-        qualifiedId,
-      ),
+    reasoning: supportedReasoningEfforts !== undefined || identityFacts?.reasoning === true,
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     ...(Object.keys(compat).length > 0 ? { compat } : {}),
     ...(nativeFacts?.mediaInput ? { mediaInput: nativeFacts.mediaInput } : {}),
@@ -510,10 +491,8 @@ function buildRoutedModel(
     input:
       parseCatalogInput(endpointFacts?.input) ??
       parseCatalogInput(row?.input) ??
-      ((provider.id === "openai" && OPENAI_NATIVE_IMAGE_MODEL_IDS.has(upstream)) ||
-      /(?:claude-|gemini-|gpt-4o|gpt-5)/u.test(qualifiedId)
-        ? ["text", "image"]
-        : ["text"]),
+      identityFacts?.input ??
+      ["text"],
     cost: pricing
       ? {
           input: microsPerMillionToCost(

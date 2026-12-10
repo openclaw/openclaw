@@ -2,6 +2,7 @@ import { canonicalModelKey } from "@openclaw/model-catalog-core";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelDataMediaInputConfig as ModelMediaInputConfig } from "../../packages/llm-core/src/model-data.js";
 import type { ModelApi } from "../config/model-config-vocabulary.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import {
   createBundledStaticCatalogModelResolver,
@@ -13,6 +14,8 @@ import {
  * (endpoint, store, prompt cache, strict tools, tiers) stay with the serving route.
  */
 export type BundledModelIdentityFacts = {
+  reasoning?: boolean;
+  input?: ModelDefinitionConfig["input"];
   compat?: Pick<ModelCompatConfig, "codeMode" | "supportsTemperature">;
   mediaInput?: ModelMediaInputConfig;
   /** Canonical developer lineage the bundled catalog declares for this exact model. */
@@ -53,6 +56,8 @@ export function createBundledModelIdentityFactsResolver(): (
       ...(supportsTemperature !== undefined ? { supportsTemperature } : {}),
     };
     const facts: BundledModelIdentityFacts = {
+      ...(typeof model.reasoning === "boolean" ? { reasoning: model.reasoning } : {}),
+      ...(model.input?.length ? { input: model.input } : {}),
       ...(Object.keys(compat).length > 0 ? { compat } : {}),
       ...(model.mediaInput ? { mediaInput: model.mediaInput } : {}),
       ...(model.family ? { family: model.family } : {}),
