@@ -10,6 +10,8 @@ import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
 function mediaConfig(audio: { enabled?: boolean; maxBytes?: number }): OpenClawConfig {
   return {
+    // These fixtures use mocked transcription or an explicit CLI, not installed providers.
+    plugins: { enabled: false },
     channels: { discord: { token: "test-token", voice: { enabled: true } } },
     commands: { ownerAllowFrom: ["discord:100000000000000001"] },
     tools: { media: { audio } },

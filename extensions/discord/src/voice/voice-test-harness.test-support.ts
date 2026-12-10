@@ -157,7 +157,8 @@ function buildVoiceTestHarness() {
   const createManager = (
     discordConfig: DiscordConfig = { voice: { enabled: true, mode: "stt-tts" } },
     clientOverride?: ReturnType<typeof createClient>,
-    cfgOverride: OpenClawConfig = {},
+    // The harness mocks transcription and provider sessions; don't load installed providers.
+    cfgOverride: OpenClawConfig = { plugins: { enabled: false } },
     accountId = "default",
     botUserId?: string,
   ) => {

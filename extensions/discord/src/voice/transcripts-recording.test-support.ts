@@ -61,7 +61,11 @@ export function createDiscordRecordingFixture({
         },
       },
       client,
-      { ...cfg, commands: { ownerAllowFrom: ["discord:100000000000000001"] } },
+      {
+        plugins: { enabled: false },
+        ...cfg,
+        commands: { ownerAllowFrom: ["discord:100000000000000001"] },
+      },
     );
     if (occupied) {
       await manager.autoJoin();
