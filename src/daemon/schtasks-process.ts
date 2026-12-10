@@ -48,7 +48,6 @@ import {
   type ScheduledTaskSettlement,
 } from "./schtasks-state-probe.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
-import { resolveGatewayServiceRuntimeArgumentVariants } from "./service-layout.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
@@ -346,13 +345,8 @@ export async function readBoundedScheduledTaskProcess(
     return null;
   }
   const gateway = shouldManageGatewayListenerPort(env);
-  const runtimeVariants = gateway
-    ? resolveGatewayServiceRuntimeArgumentVariants(command.programArguments)
-    : [];
   let pid = gateway
-    ? (runtimeVariants
-        .map((args) => findInstalledGatewayChildPid(snapshot, port, args))
-        .find((candidate) => candidate !== null) ?? null)
+    ? findInstalledGatewayChildPid(snapshot, port, command.programArguments)
     : findInstalledProcessPid(snapshot, port, command.programArguments, isNodeHostArgv);
   if (pid === null && gateway && parseTcpPortFromArgs(command.programArguments) === null) {
     // Identical argv can serve different profiles/ports; an environment port needs its scoped owner.
@@ -363,11 +357,8 @@ export async function readBoundedScheduledTaskProcess(
       const argv = parseWindowsNativeCommandLine(entry.CommandLine ?? "");
       return (
         argv !== null &&
-        runtimeVariants.some(
-          (args) =>
-            matchesInstalledProgramArguments(argv, args) ||
-            matchesInstalledGatewayChildArguments(argv, args),
-        )
+        (matchesInstalledProgramArguments(argv, command.programArguments) ||
+          matchesInstalledGatewayChildArguments(argv, command.programArguments))
       );
     });
     if (candidates.length > 0) {
