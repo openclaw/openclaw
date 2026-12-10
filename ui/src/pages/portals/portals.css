@@ -34,6 +34,12 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   padding-inline: var(--settings-header-inline-padding, var(--space-4));
 }
 
+openclaw-portals-page:not([embedded]) > .portals-empty {
+  flex: none;
+  min-height: min(60vh, 520px);
+  padding-block: 0;
+}
+
 /* The preview's own 480px frame floor keeps the layout tall enough to scroll in
    short windows; there is no viewport-offset cap. */
 .portals-layout {

@@ -89,28 +89,32 @@ function EmptyState(props: { model: PortalsModel; mobile?: boolean }) {
                 <Show
                   when={!state().loaded && !state().connected}
                   fallback={
-                    <>
-                      <div class="portals-empty__title">
-                        {t(requested() ? "portalsPage.unavailable" : "portalsPage.emptyHint")}
-                      </div>
-                      <Show when={props.model.presentation().routePortalId}>
-                        <button
-                          type="button"
-                          class="btn"
-                          aria-label={t("portalsPage.restore")}
-                          onClick={() => application.replace("portals", { search: "" })}
-                        >
-                          {t("portalsPage.restore")}
-                        </button>
-                      </Show>
-                      <Show when={!requested()}>
-                        <div class="portals-empty__prompts">
-                          <span>{t("portalsPage.promptShow")}</span>
-                          <span>{t("portalsPage.promptStart")}</span>
-                          <span>{t("portalsPage.promptMakeAvailable")}</span>
-                        </div>
-                      </Show>
-                    </>
+                    <PanelEmptyState
+                      icon={<Icon name="portals" />}
+                      heading={t(requested() ? "portalsPage.unavailable" : "portalsPage.emptyHint")}
+                      description=""
+                      details={
+                        <Show when={!requested()}>
+                          <div class="portals-empty__prompts">
+                            <span>{t("portalsPage.promptShow")}</span>
+                            <span>{t("portalsPage.promptStart")}</span>
+                            <span>{t("portalsPage.promptMakeAvailable")}</span>
+                          </div>
+                        </Show>
+                      }
+                      action={
+                        props.model.presentation().routePortalId ? (
+                          <button
+                            type="button"
+                            class="btn"
+                            aria-label={t("portalsPage.restore")}
+                            onClick={() => application.replace("portals", { search: "" })}
+                          >
+                            {t("portalsPage.restore")}
+                          </button>
+                        ) : undefined
+                      }
+                    />
                   }
                 >
                   <div class="portals-empty__title">{t("portalsPage.loading")}</div>
