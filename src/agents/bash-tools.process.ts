@@ -206,10 +206,7 @@ function finishedSessionText(finished: ProcessSession): string {
   );
 }
 
-export function collectFinishedProcess(
-  finished: ProcessSession,
-  pollScope = currentPollScope(),
-) {
+export function collectFinishedProcess(finished: ProcessSession, pollScope = currentPollScope()) {
   resetPollRetrySuggestion(finished.id);
   const delivery = prepareSessionPoll(finished, pollScope);
   const { output: unreadOutput, outputDropped } = delivery;
