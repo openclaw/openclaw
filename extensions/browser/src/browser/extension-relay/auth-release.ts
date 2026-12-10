@@ -34,8 +34,11 @@ export function browserRelayV2DeadlineDelay(): number | null {
     : Math.min(2_147_483_647, Math.max(0, Date.parse(release.v2ExpiresAt) - browserRelayAuthNow()));
 }
 
-export function browserRelayAuthStatus(): string {
-  const effective = effectiveBrowserRelayAuthRelease();
+export function browserRelayAuthStatus(
+  effective: RelayAuthRelease & {
+    source?: "build" | "serving-owner";
+  } = effectiveBrowserRelayAuthRelease(),
+): string {
   const prefix = effective.rehearsal
     ? "Unreleased browser relay rehearsal; not a public release. "
     : "";
@@ -43,5 +46,9 @@ export function browserRelayAuthStatus(): string {
     effective.minimumAuthVersion === 2
       ? `Browser relay HMAC authentication v2 expires at ${effective.v2ExpiresAt}; update paired extensions and external CDP clients to v3.`
       : "Browser relay HMAC authentication v3 is required. Update paired extensions and external CDP clients.";
-  return `${prefix}${phase} Legacy bearer/Basic admission is controlled separately by browser.extensionRelay.allowLegacyAuth.`;
+  const observation =
+    effective.source === "build"
+      ? "Configured build policy only; no authenticated serving relay was observed. "
+      : "";
+  return `${prefix}${observation}${phase} Legacy bearer/Basic admission is controlled separately by browser.extensionRelay.allowLegacyAuth.`;
 }

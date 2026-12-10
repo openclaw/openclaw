@@ -10,6 +10,7 @@ import {
 } from "../../control-service.js";
 import { authenticateRelayOwner } from "./owner-auth-client.js";
 import * as ownerAuth from "./owner-auth-client.js";
+import { RelayOwnerClient } from "./owner-client.js";
 import { withConnectedDaemon } from "./relay-coexistence.test-support.js";
 
 afterEach(clearRuntimeConfigSnapshot);
@@ -141,4 +142,22 @@ it("recovers browser control on the next use after the borrowed CDP socket drops
   } finally {
     authentication.mockRestore();
   }
+});
+
+it("closes a read-only policy inspection without retiring the serving relay", async () => {
+  const authentication = vi.spyOn(ownerAuth, "authenticateRelayOwner");
+  await withConnectedDaemon(async ({ port, token, extension }) => {
+    await expect(
+      RelayOwnerClient.inspect({
+        port,
+        token,
+        profile: "chrome",
+        signal: AbortSignal.timeout(5_000),
+      }),
+    ).resolves.toMatchObject({ minimumAuthVersion: 3, ready: true });
+    const connection = await authentication.mock.results[0]?.value;
+    expect(connection).toBeDefined();
+    await expect.poll(() => connection?.ws.readyState).toBe(3);
+    expect(extension.readyState).toBe(1);
+  });
 });

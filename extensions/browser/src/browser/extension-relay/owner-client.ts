@@ -101,6 +101,17 @@ export class RelayOwnerClient {
     return new RelayOwnerClient(ws);
   }
 
+  static async inspect(
+    params: Parameters<typeof RelayOwnerClient.connect>[0],
+  ): Promise<RelayOwnerStatus> {
+    const client = await RelayOwnerClient.connect(params);
+    try {
+      return await client.status();
+    } finally {
+      await client.close();
+    }
+  }
+
   static async inspectLegacy(params: {
     port: number;
     profile: string;

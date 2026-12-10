@@ -15,7 +15,10 @@ import {
   uninstallChromeExtensionNativeHosts,
 } from "../browser/extension-install.js";
 import { buildBrowserExtensionPairing } from "../browser/extension-pairing.js";
-import { resolveBrowserRelayDescriptor } from "../browser/extension-relay-descriptor.js";
+import {
+  readBrowserRelayAuthenticationStatus,
+  resolveBrowserRelayDescriptor,
+} from "../browser/extension-relay-descriptor.js";
 import {
   effectiveBrowserRelayAuthRelease,
   browserRelayAuthStatus,
@@ -239,16 +242,20 @@ export function registerBrowserExtensionCommands(
           pluginRoot: resolvedPluginRoot,
           bundledDir,
         });
+        const relayAuthentication = await readBrowserRelayAuthenticationStatus(
+          await captureRuntimeConfigAsyncReader()(),
+          opts.browserProfile ?? parentOpts(command).browserProfile,
+        );
         if (json) {
           defaultRuntime.writeJson({
             ...status,
-            relayAuthentication: effectiveBrowserRelayAuthRelease(),
+            relayAuthentication,
           });
           return;
         }
         defaultRuntime.log(
           [
-            browserRelayAuthStatus(),
+            browserRelayAuthStatus(relayAuthentication),
             `Extension copy: ${status.installedCopy.owned ? "installed" : "bundled fallback"}`,
             `Store request:  ${status.storeInstallRequests.length > 0 ? status.storeInstallRequests.map((entry) => `${entry.browser}: ${entry.state ?? "unknown"}`).join(", ") : "use the Chrome Web Store"}`,
             `Store:          ${status.storeDiscovered.length > 0 ? status.storeDiscovered.map((entry) => `${entry.extensionId} (${entry.browser}/${entry.profile}; ${entry.enabled ? "enabled" : entry.awaitingApproval ? "awaiting approval" : "disabled"})`).join(", ") : "not detected"}`,

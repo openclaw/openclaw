@@ -22,7 +22,7 @@ const relayMocks = vi.hoisted(() => {
   const relayKey = Buffer.from(Array.from({ length: 32 }, (_, i) => (1 + i * 17) & 0xff)).toString(
     "hex",
   );
-  return { relayKey, ensureExtensionRelayToken: vi.fn(() => relayKey) };
+  return { relayKey, ensureExtensionRelayToken: vi.fn(() => relayKey), readToken: vi.fn() };
 });
 const installMocks = vi.hoisted(() => ({
   browserExtensionStatus: vi.fn(),
@@ -41,11 +41,17 @@ vi.mock("openclaw/plugin-sdk/runtime-config-snapshot", async (importOriginal) =>
 vi.mock("../browser/extension-relay/relay-auth.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../browser/extension-relay/relay-auth.js")>()),
   ensureExtensionRelayToken: relayMocks.ensureExtensionRelayToken,
+  readExtensionRelayToken: relayMocks.readToken,
 }));
 
 vi.mock("../browser/extension-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../browser/extension-install.js")>()),
   ...installMocks,
+}));
+
+const ownerInspection = vi.hoisted(() => vi.fn());
+vi.mock("../browser/extension-relay/owner-client.js", () => ({
+  RelayOwnerClient: { inspect: ownerInspection },
 }));
 
 let runtimeCapture: ReturnType<
@@ -92,6 +98,8 @@ describe("browser extension pairing Gateway URL", () => {
     );
     vi.resetModules();
     configMocks.read.mockReset().mockReturnValue({});
+    relayMocks.readToken.mockReset();
+    ownerInspection.mockReset();
     runtimeCapture = (
       await import("./browser-cli-extension.test-support.js")
     ).createBrowserCliCapture();
@@ -281,6 +289,34 @@ describe("browser extension pairing Gateway URL", () => {
     expect(JSON.stringify(output.json.mock.calls[0]?.[0])).not.toContain(relayMocks.relayKey);
     expect(output.log).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [3, null],
+    [2, "2030-01-15T00:00:00.000Z"],
+  ] as const)(
+    "reports actual relay policy in status JSON (%s, %s)",
+    async (minimumAuthVersion, v2ExpiresAt) => {
+      configMocks.read.mockReturnValue({
+        browser: {
+          profiles: {
+            work: { driver: "extension", cdpPort: 21117, color: "#00AA00" },
+          },
+        },
+      });
+      relayMocks.readToken.mockReturnValue(relayMocks.relayKey);
+      ownerInspection.mockResolvedValue({ minimumAuthVersion, v2ExpiresAt });
+      await run(["status", "--browser-profile", "work", "--json"]);
+      expect(output.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          relayAuthentication: expect.objectContaining({
+            source: "serving-owner",
+            minimumAuthVersion,
+            v2ExpiresAt,
+          }),
+        }),
+      );
+    },
+  );
 
   it("preserves the exact published v2 discovery shape", async () => {
     const port = 21117;

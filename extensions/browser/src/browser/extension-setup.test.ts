@@ -6,9 +6,7 @@ const mocks = vi.hoisted(() => ({
   inspect: vi.fn(),
   install: vi.fn(),
   readToken: vi.fn(),
-  connect: vi.fn(),
-  status: vi.fn(),
-  close: vi.fn(),
+  inspectOwner: vi.fn(),
 }));
 vi.mock("./extension-install.js", () => ({
   browserExtensionStatus: mocks.inspect,
@@ -16,7 +14,7 @@ vi.mock("./extension-install.js", () => ({
 }));
 vi.mock("./extension-relay/relay-auth.js", () => ({ readExtensionRelayToken: mocks.readToken }));
 vi.mock("./extension-relay/owner-client.js", () => ({
-  RelayOwnerClient: { connect: mocks.connect },
+  RelayOwnerClient: { inspect: mocks.inspectOwner },
 }));
 
 function registration(overrides: Partial<BrowserExtensionStatus["registrations"][number]> = {}) {
@@ -68,9 +66,7 @@ beforeEach(() => {
   mocks.inspect.mockResolvedValue(installation());
   mocks.install.mockResolvedValue(installation());
   mocks.readToken.mockReturnValue("synthetic-private-relay-key");
-  mocks.connect.mockResolvedValue({ status: mocks.status, close: mocks.close });
-  mocks.status.mockResolvedValue({ ready: true, identity: { extensionVersion: "2.3.0" } });
-  mocks.close.mockResolvedValue(undefined);
+  mocks.inspectOwner.mockResolvedValue({ ready: true, identity: { extensionVersion: "2.3.0" } });
 });
 
 it("does not replace an unavailable saved profile or choose between conflicting registrations", async () => {
@@ -125,7 +121,7 @@ it("does not let sibling browser installations mask an unavailable Chrome helper
       awaitingApproval: true,
     },
   });
-  expect(mocks.connect).not.toHaveBeenCalled();
+  expect(mocks.inspectOwner).not.toHaveBeenCalled();
   expect(mocks.install).not.toHaveBeenCalled();
   expect(mocks.readToken).not.toHaveBeenCalled();
   expectRedacted(result, "/private");
@@ -139,7 +135,7 @@ it("proves the exact local profile even when configured Gateway uses an SSH loop
       browser: { profiles: { work: { driver: "extension", cdpPort: 19444 } } },
     },
   });
-  expect(mocks.connect).toHaveBeenCalledWith(
+  expect(mocks.inspectOwner).toHaveBeenCalledWith(
     expect.objectContaining({ profile: "work", port: 19444 }),
   );
   expect(result).toMatchObject({
@@ -148,7 +144,6 @@ it("proves the exact local profile even when configured Gateway uses an SSH loop
     target: { profile: "work", relayPort: 19444 },
   });
   expect(result).not.toHaveProperty("gatewayLocal");
-  expect(mocks.close).toHaveBeenCalledOnce();
   expectRedacted(result);
 });
 
@@ -157,13 +152,13 @@ it.each([false, true])(
   async (hasKey) => {
     mocks.readToken.mockReturnValue(hasKey ? "synthetic-private-relay-key" : null);
     if (hasKey) {
-      mocks.connect.mockRejectedValue(new Error("synthetic-private-relay-key"));
+      mocks.inspectOwner.mockRejectedValue(new Error("synthetic-private-relay-key"));
     }
     const result = await setup("verify");
     expect(result).toMatchObject({ connection: { state: "unavailable" } });
     expectRedacted(result);
     expect(mocks.install).not.toHaveBeenCalled();
-    expect(mocks.connect).toHaveBeenCalledTimes(hasKey ? 1 : 0);
+    expect(mocks.inspectOwner).toHaveBeenCalledTimes(hasKey ? 1 : 0);
   },
 );
 

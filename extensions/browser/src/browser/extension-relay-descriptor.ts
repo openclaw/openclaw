@@ -10,6 +10,7 @@ import {
   relayListenerAudience,
   type RelayListenerAudience,
 } from "../../chrome-extension/modules/relay-listener.js";
+import type { RelayAuthRelease } from "../../scripts/relay-auth-release.mjs";
 import {
   resolveBrowserConfig,
   resolveFirstExtensionProfileName,
@@ -51,6 +52,45 @@ function resolveRelayProfile(cfg: OpenClawConfig, requestedProfile?: string) {
     profile,
     relayPort: profile?.cdpPort ?? resolved.extensionRelayDefaultPort,
   };
+}
+
+export async function readBrowserRelayAuthenticationStatus(
+  cfg: OpenClawConfig,
+  requestedProfile?: string,
+): Promise<RelayAuthRelease & { source: "build" | "serving-owner" }> {
+  const release = effectiveBrowserRelayAuthRelease();
+  const { profile } = resolveRelayProfile(cfg, requestedProfile);
+  const token = readExtensionRelayToken();
+  if (!token || profile?.driver !== "extension") {
+    return { ...release, source: "build" };
+  }
+  try {
+    const { RelayOwnerClient } = await import("./extension-relay/owner-client.js");
+    const owner = await RelayOwnerClient.inspect({
+      port: profile.cdpPort,
+      profile: profile.name,
+      token,
+      signal: AbortSignal.timeout(5_000),
+    });
+    const minimumAuthVersion =
+      release.minimumAuthVersion === 3 || owner.minimumAuthVersion === 3 ? 3 : 2;
+    const deadlines = [release.v2ExpiresAt, owner.v2ExpiresAt].filter(
+      (value): value is string => value !== null,
+    );
+    const v2ExpiresAt =
+      owner.minimumAuthVersion === 3 && owner.v2ExpiresAt === null
+        ? null
+        : (deadlines.toSorted((left, right) => Date.parse(left) - Date.parse(right))[0] ?? null);
+    return {
+      ...release,
+      minimumAuthVersion,
+      v2ExpiresAt,
+      phase: minimumAuthVersion === 3 ? "strict" : "grace",
+      source: "serving-owner",
+    };
+  } catch {
+    return { ...release, source: "build" };
+  }
 }
 
 export async function projectBrowserGatewayRelayDescriptor(

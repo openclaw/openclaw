@@ -343,7 +343,7 @@ async function verifyBrowserExtensionSetup(
       result.connection = { state: "unavailable" };
     } else {
       const { RelayOwnerClient } = await import("./extension-relay/owner-client.js");
-      const client = await RelayOwnerClient.connect({
+      const connection = await RelayOwnerClient.inspect({
         port: result.target.relayPort,
         profile: result.target.profile,
         token,
@@ -351,15 +351,10 @@ async function verifyBrowserExtensionSetup(
           ? AbortSignal.any([signal, AbortSignal.timeout(5000)])
           : AbortSignal.timeout(5000),
       });
-      try {
-        const connection = await client.status();
-        result.connection =
-          connection.ready && connection.identity
-            ? { state: "connected", extensionVersion: connection.identity.extensionVersion }
-            : { state: "waiting_for_extension" };
-      } finally {
-        await client.close();
-      }
+      result.connection =
+        connection.ready && connection.identity
+          ? { state: "connected", extensionVersion: connection.identity.extensionVersion }
+          : { state: "waiting_for_extension" };
     }
   } catch {
     signal?.throwIfAborted();

@@ -22,6 +22,7 @@ import {
   resolveProfile,
   type ResolvedBrowserConfig,
 } from "./browser/config.js";
+import { readBrowserRelayAuthenticationStatus } from "./browser/extension-relay-descriptor.js";
 import { browserRelayAuthStatus } from "./browser/extension-relay/auth-release.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
 
@@ -35,6 +36,9 @@ const REMOTE_DEBUGGING_PAGES = [
 function collectBrowserDoctorProfiles(cfg: OpenClawConfig, resolved: ResolvedBrowserConfig) {
   const browser = asNullableRecord(cfg.browser);
   const names = new Set(Object.keys(asNullableRecord(browser?.profiles) ?? {}));
+  if (resolveProfile(resolved, resolved.defaultProfile)?.driver === "extension") {
+    names.add(resolved.defaultProfile);
+  }
   const defaultProfile = normalizeOptionalString(browser?.defaultProfile);
   if (defaultProfile) {
     names.add(defaultProfile);
@@ -47,6 +51,7 @@ function collectBrowserDoctorProfiles(cfg: OpenClawConfig, resolved: ResolvedBro
     .toSorted((left, right) => left.name.localeCompare(right.name));
   return {
     managed: profiles.filter(isLocalManagedProfile),
+    extension: profiles.filter((profile) => profile.driver === "extension"),
     chromeMcp: profiles.filter(
       (profile) => getBrowserProfileCapabilities(profile).usesChromeMcp && !profile.cdpUrl,
     ),
@@ -75,23 +80,28 @@ export async function collectBrowserReadinessFindings(
   };
   const platform = process.platform;
   const resolved = resolveBrowserConfig(cfg.browser, cfg);
-  const { managed: managedProfiles, chromeMcp: profiles } = collectBrowserDoctorProfiles(
-    cfg,
-    resolved,
-  );
+  const {
+    managed: managedProfiles,
+    chromeMcp: profiles,
+    extension: extensionProfiles,
+  } = collectBrowserDoctorProfiles(cfg, resolved);
   const managedProfileLabel = managedProfiles.map((profile) => profile.name).join(", ");
-  if (
-    resolved.enabled &&
-    (resolveProfile(resolved, resolved.defaultProfile)?.driver === "extension" ||
-      Object.values(cfg.browser?.profiles ?? {}).some((profile) => profile.driver === "extension"))
-  ) {
-    report(
-      browserRelayAuthStatus(),
-      "recommended",
-      "Update paired extensions and external CDP clients before the reported v2 deadline.",
-      "https://docs.openclaw.ai/tools/chrome-extension#relay-authentication-migration",
-      "info",
+  if (resolved.enabled) {
+    const policies = await Promise.all(
+      extensionProfiles.map(async (profile) => ({
+        name: profile.name,
+        policy: await readBrowserRelayAuthenticationStatus(cfg, profile.name),
+      })),
     );
+    for (const { name, policy } of policies) {
+      report(
+        `Browser profile "${name}": ${browserRelayAuthStatus(policy)}`,
+        "recommended",
+        "Update paired extensions and external CDP clients before the reported v2 deadline.",
+        "https://docs.openclaw.ai/tools/chrome-extension#relay-authentication-migration",
+        "info",
+      );
+    }
   }
   if (resolved.enabled && resolved.extensionRelay.allowLegacyAuth) {
     report(

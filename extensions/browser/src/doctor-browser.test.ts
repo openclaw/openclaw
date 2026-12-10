@@ -13,6 +13,15 @@ import * as install from "./browser/extension-install-fixture.test-support.js";
 import { useExtensionInstallFixture } from "./browser/extension-install.test-support.js";
 import { collectBrowserReadinessFindings } from "./doctor-browser.js";
 
+const relayInspection = vi.hoisted(() => ({ readToken: vi.fn(), inspect: vi.fn() }));
+vi.mock("./browser/extension-relay/relay-auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./browser/extension-relay/relay-auth.js")>()),
+  readExtensionRelayToken: relayInspection.readToken,
+}));
+vi.mock("./browser/extension-relay/owner-client.js", () => ({
+  RelayOwnerClient: { inspect: relayInspection.inspect },
+}));
+
 vi.mock("./browser/chrome.executables.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./browser/chrome.executables.js")>()),
   resolveBrowserExecutableForPlatform: vi.fn(),
@@ -44,6 +53,8 @@ afterEach(() => {
     Reflect.deleteProperty(process, "getuid");
   }
   vi.restoreAllMocks();
+  relayInspection.readToken.mockReset();
+  relayInspection.inspect.mockReset();
   vi.unstubAllEnvs();
 });
 
@@ -349,3 +360,41 @@ it("reports native-host repair as skipped without discovering profiles or claimi
   expect(result.warnings.join("\n")).toContain("native-host repair skipped");
   expect(result.warnings.join("\n")).toContain("openclaw browser extension install");
 });
+
+it.each([
+  [3, null, "v3 is required"],
+  [2, "2030-01-15T00:00:00.000Z", "v2 expires at 2030-01-15T00:00:00.000Z"],
+] as const)(
+  "reports the serving relay policy (%s, %s)",
+  async (minimumAuthVersion, v2ExpiresAt, expected) => {
+    vi.stubGlobal("BROWSER_RELAY_AUTH_RELEASE", {
+      minimumAuthVersion: 2,
+      phase: "grace",
+      rehearsal: true,
+      clockAt: "2030-01-01T00:00:00.000Z",
+      v2ExpiresAt: "2030-02-01T00:00:00.000Z",
+    });
+    relayInspection.readToken.mockReturnValue("a".repeat(64));
+    relayInspection.inspect.mockResolvedValue({ minimumAuthVersion, v2ExpiresAt });
+    vi.resetModules();
+    const { collectBrowserReadinessFindings: collect } = await import("./doctor-browser.js");
+    try {
+      const findings = await collect({
+        browser: { profiles: { work: { driver: "extension", cdpPort: 20123 } } },
+      });
+      const text = findings.map((finding) => finding.message).join("\n");
+      expect(text).toContain(expected);
+      expect(text).not.toContain("v2 expires at 2030-02-01");
+      expect(relayInspection.inspect).toHaveBeenCalledWith(
+        expect.objectContaining({
+          port: 20123,
+          profile: "work",
+          token: "a".repeat(64),
+        }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  },
+);

@@ -311,8 +311,8 @@ or accepted request does not prove app publication. Extended-stable excludes app
 
 ### Browser relay authentication rollout
 
-Unstamped builds require relay authentication v3. The release owner approves
-compatible client bytes and commits the single canonical
+Unstamped enforcing builds require relay authentication v3. The release owner
+approves compatible client bytes and commits the single canonical
 `scripts/lib/browser-relay-auth-rollout.json` selection: `phase`,
 `extension: { version, crxSha256 }`,
 `mcporter: { version, integrity }`, and an absolute UTC `v2ExpiresAt`. SHA-256
@@ -344,16 +344,20 @@ at the absolute deadline without an upgrade or restart.
 
 The package builder authenticates the existing admission and exact publish
 intent, then consumes its retained availability evidence; it does not query the
-public stores again. Missing input remains strict, and no rollout selection,
-publication, or availability receipt is manufactured by this source change.
+public stores again. The verifier still reads authenticated GitHub admission
+artifacts using `actions: read` and `contents: read`; it needs no write credential.
+Without a rollout selection, the enforcing runtime defaults to strict. No rollout
+selection, publication, or availability receipt is manufactured by this source
+change.
 
 For an unpublished controlled-clock proof, private runtime builds may set
 `OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` to a JSON object
 with `phase: "rehearsal"`, `effectivePhase`, `clockAt`, and (for grace)
 `v2ExpiresAt`, then run `pnpm build:runtime`. This does not enable unrelated
 private-QA entrypoints. Release builds reject this input; package rehearsals only
-through the canonical private `--runtime-only` lifecycle. The runtime’s deadline-delay function caps each timer interval;
-callers recheck the effective phase and rearm until the absolute deadline.
+through the canonical private `--runtime-only` lifecycle. The runtime’s
+deadline-delay function caps each timer interval; callers recheck the effective
+phase and rearm until the absolute deadline.
 
 ## Release notes and verification
 

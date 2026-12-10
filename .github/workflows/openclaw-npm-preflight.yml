@@ -415,6 +415,7 @@ jobs:
       - name: Build
         if: steps.dist_build_cache.outputs.cache-hit != 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
         run: pnpm build:package
 

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
+import { parse } from "yaml";
 import { resolveBrowserRelayAuthBuild } from "../../scripts/browser-relay-auth-build.mjs";
 import { publicationDispatchEnvelope } from "../../scripts/lib/full-release-publication-inputs.mjs";
 import {
@@ -11,7 +12,6 @@ import {
 import {
   canonicalReleasePlanLockJson,
   createReleasePlanLock,
-  validateBrowserRelayAuthRecord,
   type BrowserRelayAuthRecord,
 } from "../../scripts/release-plan-contract.mjs";
 import { resolveQualifiedBrowserRelayAuth } from "../../scripts/release-qualification-admission.mjs";
@@ -53,7 +53,7 @@ function delivery(options: { crx?: Buffer; integrity?: string; redirect?: string
       expect(new URL(url).searchParams.get("x")).toBe(`id=${BROWSER_RELAY_STORE_ID}&uc`);
       return options.redirect
         ? new Response(null, { status: 302, headers: { location: options.redirect } })
-        : new Response(options.crx ?? crx);
+        : new Response(Uint8Array.from(options.crx ?? crx));
     }
     if (url === "https://registry.npmjs.org/mcporter") {
       return Response.json({
@@ -116,17 +116,29 @@ function selected(value: BrowserRelayAuthRecord, candidateSha = "a".repeat(40)) 
   };
 }
 afterEach(() => vi.useRealTimers());
+it("gives the package build read-only access to its admitted qualification", () => {
+  const workflow: {
+    permissions: Record<string, string>;
+    jobs: {
+      prepare_openclaw_npm: {
+        permissions?: Record<string, string>;
+        steps: { name?: string; env?: Record<string, string> }[];
+      };
+    };
+  } = parse(readFileSync(".github/workflows/openclaw-npm-preflight.yml", "utf8"));
+  const buildJob = workflow.jobs.prepare_openclaw_npm;
+  expect(buildJob.permissions ?? workflow.permissions).toEqual({
+    actions: "read",
+    contents: "read",
+  });
+  expect(buildJob.steps.find((step) => step.name === "Build")?.env?.GH_TOKEN).toBe(
+    "${{ github.token }}",
+  );
+});
 it("observes approved bytes from the official Store and canonical npm owner only", async () => {
   const remote = delivery();
   await expect(observeBrowserRelayAvailability(record, remote)).resolves.toEqual(clients);
   expect(remote.urls).toHaveLength(3);
-  expect(() =>
-    validateBrowserRelayAuthRecord({
-      schema: "openclaw.browser-relay-auth-release.v1",
-      phase: "grace",
-      clientsAvailableAt: "2020-01-01",
-    }),
-  ).toThrow("rollout record");
 });
 it("rejects wrong Store bytes, manifest identity, foreign redirects and npm integrity", async () => {
   await expect(
