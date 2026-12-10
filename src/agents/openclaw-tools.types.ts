@@ -1,3 +1,4 @@
+import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
@@ -51,6 +52,7 @@ export type OpenClawSharedToolsOptions = {
   toolBindings?: Readonly<Record<string, unknown>>;
   /** Trusted runtime-only authorization for one bounded cross-conversation recall pass. */
   conversationRecall?: ConversationRecallContext;
+  getCurrentUserMessages?: () => readonly AgentMessage[];
   /** Host-resolved memory partition shared by plugin tools for this turn. */
   memoryAudience?: MemoryAudience;
   /** Stable mutation identity supplied only for a provider-owned memory flush. */

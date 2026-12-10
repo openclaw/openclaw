@@ -10,6 +10,7 @@ import type { DelegationCapability } from "../agents/delegation-capability.js";
 import type { ExecPolicyOverrides, ExecSessionDefaults } from "../agents/exec-defaults.js";
 import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
+import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "../agents/subagents/announce/subagent-announce-handoff.js";
@@ -218,6 +219,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   activeCaptureKey?: string;
   /** The local user entry committed for this execution attempt. */
   userTurnEntryId?: string;
+  getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   /** Effective attempt authority, including plugin-owned timeout and cancellation. */
   assertCaptureCurrent?: () => void;
   toolAuth?: McpLoopbackToolAuth;
@@ -429,6 +431,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   runtimeOwnerToken: string;
   captureKey: string;
   userTurnEntryId?: string;
+  getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   assertCurrent?: () => void;
 }): false | { captureNativeToolAuthority: (toolNames: readonly string[] | null) => boolean } {
   const captureKey = params.captureKey.trim();
@@ -443,6 +446,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
     ...grant,
     activeCaptureKey: captureKey,
     userTurnEntryId: params.userTurnEntryId,
+    getCurrentUserMessages: params.getCurrentUserMessages,
     assertCaptureCurrent: params.assertCurrent,
     context: {
       ...grant.context,
@@ -497,6 +501,7 @@ export function deactivateMcpLoopbackClientGrantCapture(params: {
   const {
     activeCaptureKey: _activeCaptureKey,
     userTurnEntryId: _userTurnEntryId,
+    getCurrentUserMessages: _getCurrentUserMessages,
     assertCaptureCurrent: _assertCaptureCurrent,
     ...inactiveGrant
   } = grant;
@@ -560,6 +565,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       toolPolicyConfig: OpenClawConfig;
       captureKey: string;
       userTurnEntryId?: string;
+      getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
       sessionEventSourcePolicy?: SessionEventSourcePolicy;
       admittedRunContext: AdmittedRunContext;
       personalToolParticipants?: ReplyTurnParticipants;
@@ -613,6 +619,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     toolPolicyConfig: grant.toolPolicyConfig,
     captureKey: grant.activeCaptureKey,
     userTurnEntryId: grant.userTurnEntryId,
+    getCurrentUserMessages: grant.getCurrentUserMessages,
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,

@@ -313,6 +313,7 @@ async function runEmbeddedAttemptOwned(
         codeModeSkills,
         installedSkills,
         reviewTranscript: sessionResources.reviewTranscript,
+        getCurrentUserMessages: sessionResources.getCurrentUserMessages,
         toolSearchCatalogExecutor: (toolParams) => executeCatalogTool(toolParams, "Tool Search"),
       }),
     );

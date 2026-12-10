@@ -59,6 +59,7 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   await writeFile(file, "The garden club meets on Monday.");
   await utimes(file, 1, 1);
   const text = "The garden club meets on Tuesday.";
+  f.tool.tool.hasUserMessageExcerpt = (quote: string) => text === quote;
   const saved = await f.service.remember(
     { attribution: "Owner", excerpt: text, items: [{ kind: "fact", text }] },
     f.tool,
@@ -104,6 +105,7 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   expect(single).not.toContain(workspaceRead);
   expect(await hint(event, "read")).toBe(single);
   const prior = "The garden club meets on Monday.";
+  f.tool.tool.hasUserMessageExcerpt = (quote: string) => prior === quote;
   const repeated = await f.service.remember(
     { attribution: "Owner", excerpt: prior, items: [{ kind: "fact", text: prior }] },
     f.tool,

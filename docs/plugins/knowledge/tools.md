@@ -167,9 +167,11 @@ most 16 KiB), and 1–20 `items`. Each item has `text`, a claim `kind`, an
 optional `subject`, an optional `about`, an `origin` of `source` (default) or
 `user_belief`, and optional dates. Agent inference is rejected.
 
-For a user-attributed save, copy the excerpt from the user's message that started
-this turn. A request such as “please remember that” needs to repeat the words
-to save. During a pre-compaction flush, the excerpt can come from any user
+The optional `sourceKind` defaults to `user`. Copy a user excerpt from the
+active input, including a correction received and consumed while the agent works.
+Use `document` for a passage from another source. Attribution is the display
+label. An item marked `user_belief` always needs the user's own words. A new
+turn asking “please remember that” needs to repeat the passage. During a pre-compaction flush, the excerpt can come from any user
 message in the prepared conversation. Put separate claims supported by the same
 passage in `items`.
 

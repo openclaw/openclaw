@@ -43,6 +43,7 @@ async function fixture() {
     service.remember(
       {
         requestId: randomUUID(),
+        sourceKind: "document",
         attribution: "Planning notes, 2026-10-19",
         excerpt: "User: we picked option B because it ships sooner.\nUser: I prefer short replies.",
         items,
@@ -259,7 +260,9 @@ it("remember preserves different assertion dates and origins within calls and ag
     { text: "Default source origin.", kind: "fact" },
     { text: "default SOURCE origin.", kind: "fact", origin: "source" },
   );
-  const saved = await f.remember(items);
+  const source = { excerpt: "I prefer short replies.", sourceKind: "user" };
+  f.owner.tool.hasUserMessageExcerpt = (excerpt: string) => excerpt === source.excerpt;
+  const saved = await f.remember(items, source);
   for (let n = 0; n < pairs.length * 2; n++) {
     expect(saved.items[n]!.status).toBe("inserted");
     const metadata = (await f.record(saved.items[n]!.id)).record!.metadata!;
@@ -279,7 +282,7 @@ it("remember preserves different assertion dates and origins within calls and ag
   expect(same.items.map((i) => i.status)).toEqual(["inserted", "duplicate"]);
   expect(same.items[1]!.id).toBe(same.items[0]!.id);
 
-  const repeated = await f.remember(items);
+  const repeated = await f.remember(items, source);
   expect(repeated.receipt).toBe(null);
   expect(repeated.items.map((i) => i.status)).toStrictEqual(items.map(() => "duplicate"));
   expect(repeated.items.map((i) => i.id)).toStrictEqual(saved.items.map((i) => i.id));
@@ -295,6 +298,7 @@ it("remember rejects agent inference and oversized excerpts and replays a host f
   ).rejects.toThrow();
   const flush = { ...f.owner, tool: { ...f.owner.tool, memoryFlush: { flushId: "flush-1" } } };
   const input: RememberInput = {
+    sourceKind: "document",
     attribution: "flush",
     excerpt: "User: keep it.",
     items: [{ text: "Keep it.", kind: "preference" }],
@@ -378,7 +382,12 @@ it("requires explicit receipt recovery when a legacy batch omitted an assertion"
   await expect(f.retry({ ...input, requestId: undefined }, flushId)).rejects.toThrow(
     receipt.requestId,
   );
-  const fresh = await f.retry({ ...input, requestId: randomUUID(), items: changedDates });
+  const fresh = await f.retry({
+    ...input,
+    sourceKind: "document",
+    requestId: randomUUID(),
+    items: changedDates,
+  });
   expect(fresh.items.map((item) => item.status)).toEqual(["duplicate", "inserted"]);
   expect((await f.record(fresh.items[1]!.id)).record?.metadata?.occurred_at).toBe("2026-11-03");
   await f.withdraw(receipt, "Original withdrawn.");
@@ -455,11 +464,12 @@ it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush",
       "interrupted",
     );
     const before = duplicate ? f.files() : undefined;
-    const retry = (changes = {}) => f.retry({ ...input, ...changes });
+    const document = { ...input, sourceKind: "document" as const };
+    const retry = (changes = {}) => f.retry({ ...document, ...changes });
     await expect(retry({ attribution: "Another speaker" })).rejects.toThrow(/different metadata/);
     await expect(retry({ excerpt: "Other bytes." })).rejects.toThrow(/differs/);
     const saved = flushId
-      ? await f.retry({ ...input, requestId: undefined }, flushId)
+      ? await f.retry({ ...document, requestId: undefined }, flushId)
       : await retry();
     if (duplicate) {
       expect(saved.items[0]?.status).toBe("duplicate");
@@ -656,6 +666,7 @@ it("returns the winning duplicate when another writer accepts a planned insert",
   let originalFiles: string[] = [];
   writer.run = async (access, operation) => {
     const planned = await scan(access, operation);
+    f.owner.tool.hasUserMessageExcerpt = (excerpt: string) => excerpt === text;
     await f.service.remember({ ...input, requestId: randomUUID() }, f.owner);
     winner = await f.retry(input);
     originalFiles = f.files();

@@ -90,6 +90,7 @@ const remember = (service: any, context: any, text: any) =>
   service.remember(
     {
       requestId: randomUUID(),
+      sourceKind: "document",
       attribution: "test",
       excerpt: `User: ${text}`,
       items: [{ text, kind: "fact", infer_subject: false }],

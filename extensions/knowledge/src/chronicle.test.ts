@@ -145,6 +145,7 @@ it.each(["2025", "2025-01"])(
     expect((await f.service.timeline({ since: "2025-01-01" }, f.owner)).total).toBe(0);
     const input = {
       requestId: randomUUID(),
+      sourceKind: "document" as const,
       attribution: "Workshop",
       excerpt: "Launch review evidence and an additional note.",
       items: [

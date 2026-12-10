@@ -7,11 +7,11 @@ export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 /** Most claims one remember call may save. */
 const REMEMBER_ITEMS_MAX = 20;
 
-const excerptGuidance = "Copy one continuous passage word for word, preserving its punctuation.";
+const excerptGuidance = "Copy one continuous passage verbatim, including punctuation.";
 const userQuoteSource =
-  "For a user quote, use the message that started this turn, or one user message from the prepared conversation during pre-compaction.";
+  "Quote the current user message, including steering, or a user message in the prepared flush.";
 const claimGrouping =
-  "When one sentence supports several facts, quote the whole sentence once in excerpt and put each fact in items[].text in the same call.";
+  "If a sentence supports several facts, quote it whole once and put each fact in items[].text.";
 export const UNVERIFIED_USER_EXCERPT = `Nothing was saved. The excerpt must match the user's words. ${excerptGuidance} ${userQuoteSource} ${claimGrouping}`;
 
 export const RememberItem = Type.Object(
@@ -66,19 +66,24 @@ export const RememberInput = Type.Object(
       Type.String({
         ...requestId,
         description:
-          "Omit for a new save. For exact recovery across calls or Code Mode cell executions, retain a fresh UUID before saving and reuse it with identical input.",
+          "Omit for a new save. To recover across calls or Code Mode replays, keep a fresh UUID before saving and reuse it with identical input.",
       }),
     ),
     expectedVaultId: Type.Optional(requestId),
+    sourceKind: Type.Optional(
+      Type.Union([Type.Literal("user"), Type.Literal("document")], {
+        description: "Default user. Use document for another source.",
+      }),
+    ),
     attribution: Type.String({
       minLength: 1,
       maxLength: 1000,
-      description: `Short provenance: who said it, where and when, e.g. "user in openclaw session 8f3a, 2026-10-19". ${userQuoteSource}`,
+      description: "Who said or wrote it, where and when.",
     }),
     excerpt: Type.String({
       minLength: 1,
       maxLength: REMEMBER_EXCERPT_MAX_BYTES,
-      description: excerptGuidance,
+      description: `${excerptGuidance} ${userQuoteSource}`,
     }),
     items: Type.Array(RememberItem, {
       minItems: 1,

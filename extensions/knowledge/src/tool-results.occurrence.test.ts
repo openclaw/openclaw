@@ -48,6 +48,7 @@ it.each(["same", "copy", "shadowed", "unkeyed", "incomplete", "stale digest"] as
     const through = 1_800_000_000_000;
     const input = {
       requestId: randomUUID(),
+      sourceKind: "document",
       attribution: sessionKey + " through " + new Date(through).toISOString(),
       excerpt:
         (citation === "same" ? "\uFEFF" : "") +
@@ -239,6 +240,7 @@ it.each(["agent read", "oversize passage"])(
       return;
     }
     const originalInput = {
+      sourceKind: "document",
       attribution: assertion.attribution,
       excerpt,
       items: [{ kind: "event", text: assertion.body, occurred_at: "2025-01" }],
@@ -304,6 +306,7 @@ it.each(["retained", "forwarded"] as const)(
     const text = `The workshop opened. [Garden plan](${href}) <!-- authored note -->`;
     const links = async (id: string) => (await ui("record_detail", { id })).links;
     const input = {
+      sourceKind: "document",
       attribution: "Workshop minutes",
       excerpt: "The workshop opened in January.",
       items: [{ text, kind: "event", occurred_at: "2025-01" }],

@@ -10,6 +10,8 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
+  activatePluginForTest,
+  loadUserTurnTranscriptRecorderFactoryForTest,
   createMockPluginRegistry,
   createOutboundTestPlugin,
   createTestRegistry,
@@ -21,7 +23,8 @@ import {
   withAdmittedSessionTurnForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { prependCodexOpenClawPromptContext } from "./attempt-context.js";
 import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
 import { registerCodexCompletionCommandTest } from "./dynamic-tool-build.completion.test-support.js";
 import {
@@ -45,6 +48,7 @@ import {
 } from "./protocol.js";
 import { resolveCodexDynamicToolDirectNames } from "./run-attempt-tools.js";
 import { createCodexTestModel } from "./test-support.js";
+import { mirrorPromptAtTurnStartBestEffort } from "./transcript-mirror.js";
 
 const {
   bindProductionCodexHostCapabilities,
@@ -358,6 +362,77 @@ it.each([
   ["native with a sandbox", sandboxEnvironment, true, [sandboxEnvironment]],
 ] as const)("selects the explicit run environment: %s", (_name, environment, native, expected) => {
   expect(resolveCodexSandboxEnvironmentSelection(environment, native)).toEqual(expected);
+});
+
+it("checks authored text through a registered native Codex tool", async () => {
+  const plugin = path.join(tempDir, "quote-probe");
+  const name = "quote_probe";
+  await fs.mkdir(plugin);
+  await fs.writeFile(
+    path.join(plugin, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: "quote-probe",
+      contracts: { tools: [name] },
+      configSchema: { type: "object", properties: {} },
+    }),
+  );
+  await fs.writeFile(
+    path.join(plugin, "index.js"),
+    `module.exports = {
+    id: "quote-probe", register(api) {
+      api.registerTool(ctx => ({
+        name: "quote_probe", label: "Quote", description: "Check a quote",
+        parameters: { type: "object", properties: { text: {type: "string"} }, required: ["text"] },
+        execute: async (_, {text}) => ({content: [{type: "text", text: String(await ctx.hasUserMessageExcerpt(text))}]})
+      }), {name: "quote_probe"});
+    }
+  };`,
+  );
+  const storePath = path.join(tempDir, "openclaw-agent.sqlite");
+  params.config = {
+    session: { store: storePath },
+    plugins: { allow: ["quote-probe"], load: { paths: [plugin] } },
+  };
+  await declareWebChatSource(params);
+  const authored = "Meet in York.";
+  const decoration = "The workspace says London.";
+  params.prompt = prependCodexOpenClawPromptContext(authored, decoration);
+  params.transcriptPrompt = authored;
+  const target = {
+    agentId: "main",
+    sessionKey: expectDefined(params.sessionKey, "native session"),
+    sessionId: params.sessionId,
+    storePath,
+  };
+  params.agentId = target.agentId;
+  params.sessionTarget = target;
+  const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+  const recorder = createRecorder({
+    input: { text: authored, provenance: { kind: "external_user" } },
+    target: { ...target, sessionEntry: undefined },
+  });
+  await recorder.persistApproved();
+  params.userTurnTranscriptRecorder = recorder;
+  onTestFinished(await activatePluginForTest({ config: params.config, pluginId: "quote-probe" }));
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
+  await mirrorPromptAtTurnStartBestEffort({
+    params,
+    ...target,
+    cwd: workspaceDir,
+    threadId: "thread-1",
+    turnId: "turn-1",
+    upstreamUserText: params.prompt,
+    notifyUserMessagePersisted() {},
+  });
+  expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.upstreamUserText).toContain(decoration);
+  const bridge = createBridge(await buildTools({ sandbox: null }));
+  for (const [text, expected] of [
+    [authored, "true"],
+    [decoration, "false"],
+  ] as const) {
+    const result = await call(bridge, name, { text }, text);
+    expect(result.contentItems).toContainEqual({ type: "inputText", text: expected });
+  }
 });
 
 it("maps sandbox exec-server cwd through the remote workspace mapping", () => {

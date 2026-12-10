@@ -282,8 +282,8 @@ turn or when the channel uses Gateway-owned delivery. OpenClaw binds the route,
 account, thread, and media access policy; the capability expires when the turn
 ends.
 
-A tool can check a literal quote with `await toolContext.hasUserMessageExcerpt?.(excerpt)`.
-A true result means the text occurs in the authored message that started the turn.
+A tool can check a literal quote with `toolContext.hasUserMessageExcerpt?.(excerpt)`.
+A true result means the text occurs in the authored input for the active model step, including a correction consumed during the run.
 During a tools-based memory flush, the check uses the user messages from the
 prepared conversation.
 

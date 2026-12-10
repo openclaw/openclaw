@@ -326,8 +326,9 @@ export function createKnowledgeService(
         try {
           return await use(context, "write", async (runtime, access) => {
             const recoverOnly =
-              /^\s*(?:the\s+)?user\b/iu.test(input.attribution) &&
-              !(await context.tool.hasUserMessageExcerpt?.(input.excerpt).catch(() => false));
+              (input.sourceKind !== "document" ||
+                input.items.some((item) => item.origin === "user_belief")) &&
+              context.tool.hasUserMessageExcerpt?.(input.excerpt) !== true;
             return runtime.client.call("remember", access, { ...request, recoverOnly });
           });
         } catch (error) {

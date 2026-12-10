@@ -401,6 +401,14 @@ export function activateCodexAttemptTurn(
         },
       };
     },
+    onConsumed: (items) => {
+      attemptTools.toolState.consumedUserMessages = items.flatMap((item) => {
+        const message = item.userTurnTranscriptRecorder?.getPersistedMessage?.();
+        return message && (item.isInboundUserReply ?? item.isInboundUserMessage) !== false
+          ? [message]
+          : [];
+      });
+    },
     beforeSubmit: async (items) => {
       // User input owns transcript custody before dispatch. Internal guidance
       // is recorded only once Codex accepts it, so a rejected steer cannot replay.

@@ -27,6 +27,7 @@ import {
   createSwarmCollectorWriteAuthority,
   resolveSwarmCollectorToolContext,
 } from "../agents/openclaw-tools.swarm.js";
+import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import { resolveSandboxRuntimeStatusAsync } from "../agents/sandbox/runtime-status.js";
 import { createScheduledMessageInvocationAdmission } from "../agents/scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
@@ -98,6 +99,7 @@ export async function resolveGatewayScopedTools(
     messageActionTurnCapability?: string;
     /** Host-minted audience from a run-bound loopback grant; ignored on other surfaces. */
     memoryAudience?: MemoryAudience;
+    getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
     authProfileStore?: AuthProfileStore;
     agentDir?: string;
     onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
@@ -415,6 +417,7 @@ export async function resolveGatewayScopedTools(
     assertInputCommitAllowed: params.assertInputCommitAllowed,
     assertInvocationCurrent,
     memoryAudience: surface === "loopback" ? params.memoryAudience : undefined,
+    getCurrentUserMessages: surface === "loopback" ? params.getCurrentUserMessages : undefined,
     ...(swarmCollectorContext
       ? {
           swarmCollector: true,

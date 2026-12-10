@@ -19,8 +19,6 @@ import { buildDynamicTools } from "./dynamic-tool-build.js";
 import { createCodexTestHostCapabilities } from "./host-capability.test-support.js";
 import { createCodexTestModel } from "./test-support.js";
 
-export { prependCodexOpenClawPromptContext } from "./attempt-context.js";
-export { mirrorPromptAtTurnStartBestEffort } from "./transcript-mirror.js";
 export { createCodexRuntimePlanFixture } from "./test-support.js";
 
 const hoisted = vi.hoisted(() => ({

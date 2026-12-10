@@ -10,7 +10,7 @@ import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
-import { callingUserMessageHasExcerpt } from "./tools/user-message-excerpt.js";
+import { captureUserMessageExcerptMatcher } from "./tools/user-message-excerpt.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export type OpenClawPluginToolOptions = Pick<
@@ -41,6 +41,7 @@ export type OpenClawPluginToolOptions = Pick<
   | "senderIsOwner"
   | "memoryAudience"
   | "memoryFlush"
+  | "getCurrentUserMessages"
   | "conversationReadOrigin"
   | "requesterAgentIdOverride"
   | "sessionId"
@@ -116,6 +117,7 @@ export function resolveOpenClawPluginToolInputs(params: {
     threadId: options?.agentThreadId,
   });
 
+  const getCurrentUserMessages = options?.getCurrentUserMessages;
   const forkSource = readSessionForkSource(options?.inputProvenance);
   return {
     context: {
@@ -170,16 +172,11 @@ export function resolveOpenClawPluginToolInputs(params: {
       senderIsOwner: options?.senderIsOwner,
       memoryAudience: options?.memoryAudience,
       memoryFlush: options?.memoryFlush && { flushId: options.memoryFlush.flushId },
-      hasUserMessageExcerpt: async (excerpt: string) =>
-        options?.memoryFlush
-          ? options.memoryFlush.hasUserMessageExcerpt?.(excerpt) === true
-          : callingUserMessageHasExcerpt(
-              sessionAgentId,
-              sessionKey,
-              options?.sessionId,
-              resolvedConfig,
-              excerpt,
-            ),
+      hasUserMessageExcerpt: options?.memoryFlush
+        ? options.memoryFlush.hasUserMessageExcerpt
+        : getCurrentUserMessages &&
+          ((excerpt: string) =>
+            captureUserMessageExcerptMatcher(getCurrentUserMessages())(excerpt)),
       assertMemoryAudienceCurrent: options?.memoryAudience
         ? () => assertMemoryAudienceCurrent(options.memoryAudience!)
         : undefined,

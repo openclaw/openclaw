@@ -16,6 +16,44 @@ import {
 
 const registered = createToolResultsFixture();
 
+it("checks the excerpt source independently of its display attribution and replays an accepted save", async () => {
+  const { context, tool } = await registered();
+  const excerpt = "We meet on Thursday, in York.";
+  context.hasUserMessageExcerpt = (text: string) => text === excerpt;
+  const input = {
+    attribution: "Ada in this conversation",
+    excerpt,
+    items: [
+      { kind: "fact", text: "We meet on Thursday." },
+      { kind: "fact", text: "We meet in York." },
+    ],
+  };
+  const save = (extra: Record<string, unknown>) =>
+    tool("knowledge_remember", { ...input, ...extra });
+  await expect(save({ excerpt: "We meet on Tuesday." })).rejects.toThrow(/nothing was saved/i);
+  await expect(
+    save({
+      sourceKind: "document",
+      attribution: "Owner",
+      excerpt: "Tuesday",
+      items: [{ kind: "belief", origin: "user_belief", text: "We meet on Tuesday." }],
+    }),
+  ).rejects.toThrow(/nothing was saved/i);
+  const request = { sourceKind: "user", requestId: randomUUID() };
+  const accepted = await save(request);
+  expect(accepted.items).toMatchObject([{ status: "inserted" }, { status: "inserted" }]);
+  context.hasUserMessageExcerpt = () => false;
+  expect(await save(request)).toEqual(accepted);
+  await expect(
+    save({
+      sourceKind: "document",
+      attribution: "User Guide",
+      excerpt: "The guide lists Tuesday.",
+      items: [{ kind: "fact", text: "The guide lists Tuesday." }],
+    }),
+  ).resolves.toMatchObject({ items: [{ status: "inserted" }] });
+});
+
 it("exposes Scribe tools directly without changing ordinary tool placement", async () => {
   const t = await registered();
   const mode = (name: string) =>
@@ -93,6 +131,7 @@ it("keeps scribe progress in the private store's database, not the vault", async
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
   const { call, tool, context } = await registered();
   const input = {
+    sourceKind: "document",
     attribution: "Planning",
     excerpt: "Meet Tuesday.",
     items: [{ kind: "fact", text: "Meet Tuesday." }],
@@ -156,6 +195,7 @@ it("recovers a hold retirement submitted with the lift's already-published reque
   const save = async (text: string) =>
     (
       await tool("knowledge_remember", {
+        sourceKind: "document",
         attribution: "Packing coordinator",
         excerpt: text,
         items: [{ kind: "decision", text, subject: page.id }],
@@ -191,6 +231,7 @@ it.each(["flush replay", "interrupted date save", "first date save"] as const)(
     const text = "The workshop opened.";
     const input = {
       requestId,
+      sourceKind: "document",
       attribution: "Minutes",
       excerpt: text,
       items: [
@@ -241,6 +282,7 @@ it.each(["page", "dated claim", "excerpt", "attribution"] as const)(
     const { tool } = await registered({ flushId: "compaction-1" });
     const text = "Meet Tuesday.";
     const original = {
+      sourceKind: "document",
       attribution: "Meeting notes",
       excerpt: text,
       items: [{ text, kind: "event", occurred_at: "2026-11-03" }],

@@ -316,7 +316,9 @@ export async function executePluginOwnedProcess(params: {
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
     registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt | undefined) => void;
     waitForTurnInterrupt?: () => Promise<void>;
-    onInputSubmitted?: () => void;
+    onInputSubmitted?: (
+      recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
+    ) => void;
   };
   liveSession?: {
     requiredGeneration?: string;
@@ -412,7 +414,7 @@ export async function executePluginOwnedProcess(params: {
               recorder && getUserTurnTranscriptAdmissionOwner(recorder),
             );
           }
-          params.mcpCapture?.onInputSubmitted?.();
+          params.mcpCapture?.onInputSubmitted?.(recorder);
         },
       }),
     },

@@ -76,6 +76,8 @@ type CliLoopbackCall = Deadline.CliLoopbackCall;
 export function createCliToolTracking(context: PreparedCliRunContext) {
   // A retired attempt's callbacks never acquire the replacement process's capture.
   const { mcpClientGrantCapture } = context.preparedBackend;
+  let activeInput =
+    context.params.promptOrigin === "host" ? undefined : context.params.userTurnTranscriptRecorder;
   let gatewayCaptureKey: string | undefined;
   let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;
@@ -343,7 +345,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     if (gatewayCaptureKey) {
       throw new Error("CLI MCP capture key changed during an active attempt");
     }
-    mcpClientGrantCapture?.activate(captureKey, assertCurrent);
+    mcpClientGrantCapture?.activate(captureKey, assertCurrent, () => {
+      const message = activeInput?.getPersistedMessage?.();
+      return message ? [message] : [];
+    });
     gatewayCaptureKey = captureKey;
     const isPotentialDelivery = (toolName: string) =>
       isMessagingTool(stripOpenClawMcpToolPrefix(toolName));
@@ -704,7 +709,12 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         terminalSourceReply = { mirrorKey: terminalSourceReply.mirrorKey };
       }
     },
-    onInputSubmitted: () => yieldTurnEnd.beginInput(),
+    onInputSubmitted: (
+      recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
+    ) => {
+      activeInput = recorder;
+      yieldTurnEnd.beginInput();
+    },
     shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
     setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,
