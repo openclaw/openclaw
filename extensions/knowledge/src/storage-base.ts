@@ -504,7 +504,7 @@ export class StorageBase {
           records,
           key,
           (relative, hash) => prior.get(relative) === hash,
-          (file) => evidence.inspect(file).size,
+          (original) => evidence.inspect(original).size,
         )) {
           changes.push({ path: file, raw: null, fileHash });
         }

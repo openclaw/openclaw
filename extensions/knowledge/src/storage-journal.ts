@@ -148,7 +148,10 @@ export class StorageJournal extends StorageBase {
         serializedReceipt = JSON.stringify(receipt);
       // The publication hands its bounded excerpt to the exact-byte Git outbox.
       const excerptPath = plan.rememberPlan && `${plan.scope}/artifacts/${requestId}/excerpt.txt`;
-      const gitChanges: GitChange[] = [...gitFiles].map(([path, raw]) => ({ path, raw }));
+      const gitChanges: GitChange[] = [...gitFiles].map(([relative, raw]) => ({
+        path: relative,
+        raw,
+      }));
       const records = plan.records ?? [plan.record];
       if (receipt.state === "published") {
         const tracked = db.prepare("SELECT hash FROM git_files WHERE scope=? AND path=?");

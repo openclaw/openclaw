@@ -477,9 +477,9 @@ export class StorageIngestion extends StorageLifecycle {
       access,
       async (vault) => {
         let document;
-        let attribution: string;
+        let sourceLabel: string;
         if (typeof input.attribution === "string") {
-          attribution = input.attribution;
+          sourceLabel = input.attribution;
         } else {
           const { retainRememberDocument } = await import("./remember-document.js");
           document = await retainRememberDocument(
@@ -490,21 +490,21 @@ export class StorageIngestion extends StorageLifecycle {
             access.assertCurrent,
             (chunk) => this.attach(chunk, access),
           );
-          attribution = document.evidence.attribution;
+          sourceLabel = document.evidence.attribution;
         }
         const data = await vault.scan(),
           withdrawn = this.store.withDatabase((db) =>
             withdrawnIds(db, this.retrievalBinding(access)),
           );
         return {
-          attribution,
+          attribution: sourceLabel,
           documentEvidence: document?.evidence,
           plan: planRemember(
             data,
             eligible(data, withdrawn, false),
             {
               items: input.items,
-              attribution,
+              attribution: sourceLabel,
               excerpt: document ? document.passage : input.excerpt,
             },
             withdrawn,
