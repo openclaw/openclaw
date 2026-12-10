@@ -177,6 +177,8 @@ function TextDisclosure(props: {
         <DisclosureToggle
           expanded={expanded()}
           buttonRef={(element) => {
+            // Reserve no toggle space until the overflow measurement confirms it is needed.
+            element.hidden = true;
             toggle = element;
           }}
           onToggle={() => props.options.onToggleUserMessageExpanded?.(disclosureId())}
