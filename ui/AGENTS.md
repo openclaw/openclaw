@@ -56,7 +56,7 @@ imports inside their route's `component` loader.
 - `src/shared/control-ui-locale.ts` owns supported locales, ordered browser-language matching, and direction for UI and public reader; UI registry owns only lazy imports.
 - Register lazy English synchronously at each consumer, including Settings search before page load. Keep startup/shared copy eager; preserve shared `en` + sibling namespaces. Retain empty subtree anchors when extraction changes flattened order/grouped memory aliases. Never import host catalog owner into runtime.
 - Source PRs: update English/adapters/wiring, run keyless `pnpm ui:i18n:baseline`, commit changed raw-copy baseline. Exclude fallback/locale metadata + translation memory: CI rejects mixed diffs except canonical `release/YYYY.M.PATCH` branches or detected complete canonical-memory migrations.
-- Deterministic keyless `pnpm ui:i18n:verify`: English shape, runtime wiring, raw-copy drift in lint/changed-check UI. Foreign parity: post-merge bot + strict generated-output gate.
+- Deterministic keyless `pnpm ui:i18n:verify`: English shape, runtime wiring, raw-copy drift in lint/changed-check UI. Foreign parity: daily refresh bot + strict generated-output gate.
 - Foreign drift: the `control-ui-locale-refresh` workflow or release prep fixes it; never translate by hand or merge generated locale output.
 
 ## CSS / Template Linting
