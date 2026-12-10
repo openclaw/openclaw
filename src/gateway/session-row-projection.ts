@@ -690,6 +690,15 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       needsRowFactsPreparation: rowFacts.needsPreparation,
       prepareRowFacts: rowFacts.prepare,
     });
+  const candidatesForKeys = (keys?: ReadonlyMap<string, ReadonlySet<string>>) =>
+    keys &&
+    function* () {
+      for (const [agentId, agentKeys] of keys) {
+        for (const key of agentKeys) {
+          yield* byKey.get(records.logicalSessionRowIdentity(agentId, key)) ?? [];
+        }
+      }
+    };
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
     readLinkedWorkParents: (row: records.EntryRow) =>
@@ -798,9 +807,15 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       state: () => ({ cfg, modelCatalog: catalog.current, rowContext: metadata.current }),
     }),
     ensureMaterialized,
-    prepareSelection,
+    prepareSelection: (
+      options?: Parameters<typeof prepareSelection>[0],
+      keys?: ReadonlyMap<string, ReadonlySet<string>>,
+    ) => prepareSelection(options, candidatesForKeys(keys)),
     withSelectionPreparation,
-    needsSelectionPreparation: selectionNeedsPreparation,
+    needsSelectionPreparation: (
+      options?: Parameters<typeof selectionNeedsPreparation>[0],
+      keys?: ReadonlyMap<string, ReadonlySet<string>>,
+    ) => selectionNeedsPreparation(options, candidatesForKeys(keys)),
     ...membershipRead,
     get materializedCount() {
       return materializedCount;

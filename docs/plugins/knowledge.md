@@ -245,7 +245,7 @@ Knowledge keeps all state under the Gateway state directory
   registry.sqlite       # store identities, agent bindings, maintenance schedule
   registry.id           # registry sentinel
   stores/<vaultId>/
-    state.sqlite        # journal, history, search index, Git queue
+    state.sqlite        # journal, history, search index, Git queue, scribe progress
     vault/              # Markdown records, retained evidence, local .git
 ```
 
@@ -295,7 +295,7 @@ scoped to the caller's store and partition.
 | Automatic recall      | `knowledge_recall`                                                                                                                                                               |
 | History and recovery  | `knowledge_history`, `knowledge_mutation`, `knowledge_resume`                                                                                                                    |
 
-[Scribes](/plugins/knowledge/scribes) add only their own tools: `knowledge_plan_conversations` and `knowledge_finish_conversation` for chat history, or `knowledge_memory_import_progress` for Memory imports. See [Tools](/plugins/knowledge/tools) for inputs and limits.
+[Scribes](/plugins/knowledge/scribes) add only their own tools: `knowledge_plan_conversations` and `knowledge_finish_conversation` for chat history, or `knowledge_memory_import_progress` for Memory imports. `knowledge_scribe_checkpoint` keeps the other scribes' progress in the store's database, outside its pages. See [Tools](/plugins/knowledge/tools) for inputs and limits.
 
 ## Bundled skills
 
