@@ -514,7 +514,9 @@ describe("startup retained deletion", () => {
       }
       {
         using state = new DatabaseSync(statePath);
-        const version = OPENCLAW_STATE_SCHEMA_VERSION - Number(upgradeShared);
+        // The historical v41 reader-floor upgrade runs the shared-auth Doctor owner.
+        // The additive v42-to-v43 step intentionally does not replay that migration.
+        const version = upgradeShared ? 41 : OPENCLAW_STATE_SCHEMA_VERSION;
         state.exec(
           upgradeShared ? getOpenClawStatePredecessorSchema(version) : OPENCLAW_STATE_SCHEMA_SQL,
         );

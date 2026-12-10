@@ -53,6 +53,13 @@ patch(
   `export const OPENCLAW_STATE_SCHEMA_VERSION = ${previous.schema};`,
   `export const OPENCLAW_STATE_SCHEMA_VERSION = ${schema};`,
 );
+// This fixture rewrites existing shared-state rows, so its successor is
+// deliberately incompatible. The real startup owner must image it for rollback.
+patch(
+  "src/state/openclaw-schema-versions.ts",
+  /^export const STATE_DEFAULT_READER_FLOOR = \d+;$/mu,
+  `export const STATE_DEFAULT_READER_FLOOR = ${schema};`,
+);
 fs.appendFileSync(path.join(tree, "src/state/openclaw-state-schema.sql"), `\n${ddl}`);
 fs.writeFileSync(
   path.join(tree, "src/state/openclaw-state-db-schema-fixture.ts"),
