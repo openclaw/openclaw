@@ -251,8 +251,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26062
   },
   "openClawBaseInstructions": {
-    "chars": 6280,
-    "roughTokens": 1570
+    "chars": 6157,
+    "roughTokens": 1540
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11813,
-    "roughTokens": 2954
+    "chars": 11690,
+    "roughTokens": 2923
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116062,
-    "roughTokens": 29016
+    "chars": 115939,
+    "roughTokens": 28985
   },
   "userInputText": {
     "chars": 879,
@@ -300,7 +300,6 @@ Follow each spawn's accepted completion mode: collectors need explicit result co
 Treat subagent outputs as reports to synthesize.
 
 ## Tool Call Style
-- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").
 - Prefer first-class tools over asking the user to run equivalent CLI/slash commands.
 - `/approve` is user-only (never via shell/tool); `allow-once` covers only that exact command. Keep exact full command previews (chains/multiline included) apart from `/approve`; never use a script as an approval id.
 
