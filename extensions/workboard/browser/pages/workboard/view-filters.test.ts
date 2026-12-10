@@ -226,6 +226,48 @@ describe("WorkboardView", () => {
     expect(state.statusFilter).toEqual(new Set(["ready"]));
   });
 
+  it("explains cards hidden by the agent scope and offers to clear it", () => {
+    const onClearAgentScope = vi.fn();
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope,
+    });
+    state.cards = [
+      createWorkboardCard({ id: "main-card", title: "Main card", agentId: "main" }),
+      createWorkboardCard({ id: "unassigned-card", title: "Unassigned card" }),
+    ];
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("No cards match this view");
+    expect(empty.textContent).toContain("2 cards hidden by the current agent scope.");
+    requireButton(empty, "Show all agents").click();
+    expect(onClearAgentScope).toHaveBeenCalledOnce();
+    // With the scope cleared the same cards render normally and the hint is gone.
+    renderView({ scopeAgentId: null });
+    expect(container.querySelector(".workboard-empty-state")).toBeNull();
+    expect(container.querySelector(".workboard-board")?.textContent).toContain("Main card");
+    expect(container.querySelector(".workboard-board")?.textContent).toContain("Unassigned card");
+  });
+
+  it("does not attribute cards hidden by other filters to the agent scope", () => {
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.cards = [
+      createWorkboardCard({ id: "main-card", title: "Main card", agentId: "main" }),
+      createWorkboardCard({ id: "writer-card", title: "Writer card", agentId: "writer" }),
+    ];
+    // The search excludes the writer card; only the scope-hidden main card is counted.
+    state.query = "main";
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
+    expect(empty.textContent).not.toContain("2 cards hidden");
+  });
+
   it("keeps list group actions independent of its disclosure while collapsed", () => {
     const { state, container, renderView } = createWorkboardView({ canWrite: true });
     state.viewMode = "list";

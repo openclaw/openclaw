@@ -431,6 +431,8 @@ export default {
     emptyColumnTitle: "No cards yet",
     emptyFilteredTitle: "No cards match this view",
     emptyFilteredHint: "Try fewer filters or a different search.",
+    emptyScopeHiddenHint: "{count} cards hidden by the current agent scope.",
+    emptyScopeShowAllAgents: "Show all agents",
     lifecycleUnlinked: "No session",
     lifecycleUnlinkedDetail: "Start or link a session",
     lifecycleUnknown: "Session state unknown",

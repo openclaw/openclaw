@@ -21,8 +21,17 @@ import {
   type WorkboardCard,
   type WorkboardStatus,
 } from "../../lib/workboard/types.ts";
-import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
-import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
+import {
+  agentDisplayName,
+  buildAgentFilterOptions,
+  matchesAgentFilter,
+  matchesAgentScope,
+} from "./agent-filter.ts";
+import {
+  buildBoardFilterOptions,
+  matchesBoardFilter,
+  WORKBOARD_ALL_BOARDS_FILTER,
+} from "./board-filter.ts";
 import { CardDetailsPanel, getVisibleDetailCard } from "./view-card-details.tsx";
 import { WorkboardCardMenus } from "./view-card-menu.tsx";
 import { openCreateModal, CardModal, workboardCardModalId } from "./view-card-modal.tsx";
@@ -160,6 +169,22 @@ export function WorkboardView(
       .filter((card) => matchesWorkboardArchiveFilter(current, card))
       .filter((card) => matchesWorkboardCardScope(props, card))
       .filter((card) => matchesCardQuery(card, current.query));
+    // Cards every other filter would keep but the agent scope hides. Surfaced in
+    // the empty state so "No cards match this view" does not read as missing data.
+    const hiddenByAgentScope = props.scopeAgentId
+      ? unfilteredCards.filter(
+          (card) =>
+            matchesWorkboardArchiveFilter(current, card) &&
+            matchesCardQuery(card, current.query) &&
+            matchesBoardFilter(card, current.boardFilter) &&
+            (props.showAgentFilter === false || matchesAgentFilter(card, current.agentFilter)) &&
+            !matchesAgentScope(
+              card,
+              props.agentsList?.defaultId ?? props.defaultAgentId,
+              props.scopeAgentId,
+            ),
+        ).length
+      : 0;
     const now = Date.now();
     const cardsForFilters = (ignore?: "status" | "priority" | "attention") => {
       const sessions = props.sessions;
@@ -323,6 +348,7 @@ export function WorkboardView(
       unfilteredCards,
       activeBoardFilter,
       filtered,
+      hiddenByAgentScope,
       cardsKnown,
       statusCards: () => (cardsKnown ? cardsForFilters("status") : null),
       selectedCards,
@@ -658,6 +684,18 @@ export function WorkboardView(
                 <div class="workboard-empty-state" role="status">
                   <strong>{t("workboard.emptyFilteredTitle")}</strong>
                   <span>{t("workboard.emptyFilteredHint")}</span>
+                  {view().hiddenByAgentScope > 0 ? (
+                    <span>
+                      {t("workboard.emptyScopeHiddenHint", {
+                        count: view().hiddenByAgentScope,
+                      })}
+                    </span>
+                  ) : null}
+                  {view().hiddenByAgentScope > 0 && props.onClearAgentScope ? (
+                    <button class="btn" type="button" onClick={() => props.onClearAgentScope?.()}>
+                      {t("workboard.emptyScopeShowAllAgents")}
+                    </button>
+                  ) : null}
                   {view().hasActiveFilters ? (
                     <button
                       class="btn"
