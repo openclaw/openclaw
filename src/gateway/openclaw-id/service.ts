@@ -627,11 +627,11 @@ export function createOpenClawIdService(params: {
     if (!channel) {
       return refusal("not_direct", "invites are registered from an owner device on this claw");
     }
-    const config = params.getConfig();
-    const issuer =
-      !closed && input.returning === "invite_token" && isOpenClawIdEnabled(config)
-        ? config?.issuerUrl
-        : undefined;
+    const currentIssuer = () => {
+      const config = params.getConfig();
+      return !closed && isOpenClawIdEnabled(config) ? config?.issuerUrl : undefined;
+    };
+    const issuer = input.returning === "invite_token" ? currentIssuer() : undefined;
     const owner = admittedOwner ?? (await getAuthority());
     const result = await owner.registerInvite(input, channel);
     if (!result.ok) {
@@ -641,7 +641,13 @@ export function createOpenClawIdService(params: {
     await applyEvents(result.events);
     const inviteToken =
       cap.audience.kind === "email"
-        ? await requestInviteComparison(issuer, cap.audience.value, cap.expires_at, signal)
+        ? await requestInviteComparison(
+            issuer,
+            cap.audience.value,
+            cap.expires_at,
+            signal,
+            () => currentIssuer() === issuer,
+          )
         : undefined;
     return { ...accepted, inviteToken };
   }

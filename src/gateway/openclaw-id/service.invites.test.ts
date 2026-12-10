@@ -85,31 +85,43 @@ it("requests an opaque comparison only for a registered email invitation", async
   }
 });
 
-it("does not send the invited address if remote access stops during discovery", async () => {
-  const claw = await linkedClaw();
-  const issuerUrl = "https://id.example.test/api/auth";
-  const { service } = serviceFor(claw.authority, { enabled: true, issuerUrl });
-  const invite = await ownerInvite(claw, { email: "bob@example.com" });
-  const request = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
-    await service.stop();
-    return Response.json({
-      issuer: issuerUrl,
-      openclaw_invite_comparison_endpoint: issuerUrl + "/invite-comparison",
+it.each(["stopped", "disabled", "reconfigured"])(
+  "does not disclose the invite email when the service is %s during discovery",
+  async (change) => {
+    const claw = await linkedClaw();
+    const issuerUrl = "https://id.example.test/api/auth";
+    const config = { enabled: true, issuerUrl };
+    const { service } = serviceFor(claw.authority, config);
+    const invite = await ownerInvite(claw, { email: "bob@example.com" });
+    const request = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+      if (change === "stopped") {
+        await service.stop();
+      }
+      if (change === "disabled") {
+        config.enabled = false;
+      }
+      if (change === "reconfigured") {
+        config.issuerUrl = "https://another.example.test/api/auth";
+      }
+      return Response.json({
+        issuer: issuerUrl,
+        openclaw_invite_comparison_endpoint: issuerUrl + "/invite-comparison",
+      });
     });
-  });
-  try {
-    expect(
-      await service.registerInvite("local_operator", {
-        returning: "invite_token",
-        cap: invite.cap,
-        proofKey: invite.proofKey,
-      }),
-    ).toMatchObject({ ok: true, inviteToken: undefined });
-    expect(request).toHaveBeenCalledTimes(1);
-  } finally {
-    request.mockRestore();
-  }
-});
+    try {
+      expect(
+        await service.registerInvite("local_operator", {
+          returning: "invite_token",
+          cap: invite.cap,
+          proofKey: invite.proofKey,
+        }),
+      ).toMatchObject({ ok: true, inviteToken: undefined });
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      request.mockRestore();
+    }
+  },
+);
 
 async function invitedClaw() {
   const claw = await linkedClaw();

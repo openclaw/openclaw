@@ -17,6 +17,7 @@ export async function requestInviteComparison(
   email: string,
   expiresAt: number,
   lifecycle: AbortSignal,
+  canDisclose: () => boolean,
 ): Promise<string | undefined> {
   if (!issuer) {
     return undefined;
@@ -44,7 +45,8 @@ export async function requestInviteComparison(
       metadata.issuer.replace(/\/+$/, "") !== base ||
       !("openclaw_invite_comparison_endpoint" in metadata) ||
       typeof metadata.openclaw_invite_comparison_endpoint !== "string" ||
-      new URL(metadata.openclaw_invite_comparison_endpoint).href !== new URL(endpoint).href
+      new URL(metadata.openclaw_invite_comparison_endpoint).href !== new URL(endpoint).href ||
+      !canDisclose()
     ) {
       return undefined;
     }
