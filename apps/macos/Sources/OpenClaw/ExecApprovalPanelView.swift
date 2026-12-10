@@ -20,7 +20,7 @@ struct ExecApprovalPanelView: View {
                 self.commandCard
                 if let explanation = self.request.explanation {
                     ScrollView {
-                        OpenClawApprovalExplanationView(explanation: explanation, isPending: true, font: .caption)
+                        OpenClawApprovalExplanationView(explanation: explanation, isPending: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(maxHeight: 160)

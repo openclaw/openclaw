@@ -140,8 +140,7 @@ struct ApprovalReviewSheet: View {
                 Section {
                     OpenClawApprovalExplanationView(
                         explanation: explanation,
-                        isPending: !self.isSelected || self.appModel.pendingExecApprovalPromptOutcome == nil,
-                        font: OpenClawType.footnote)
+                        isPending: !self.isSelected || self.appModel.pendingExecApprovalPromptOutcome == nil)
                 }
             }
             let origin = self.origin
