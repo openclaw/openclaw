@@ -504,7 +504,6 @@ it("stops admission typing through the real reply-operation clear registry", asy
   });
   const turn = admitted(queued, operation, "real-clear-registry").turn;
 
-  // The runner owns execution, so its own finally block has not run yet.
   const releaseRunner = operation.retainExecution();
   operation.registerTerminalProducerFence(async () => true);
   try {
@@ -517,8 +516,6 @@ it("stops admission typing through the real reply-operation clear registry", asy
     expect(typing.isActive()).toBe(true);
 
     expect(await operation.retireAdmissionAfterFencing()).toBe(true);
-    // Cleared while execution is still retained: the operation's clear registry,
-    // not the runner's finally block, must stop the channel indicator.
     expect(events).toEqual(["tick", "stopped"]);
     expect(typing.isActive()).toBe(false);
   } finally {
@@ -546,7 +543,6 @@ it("leaves typing running when admission never bound it to the operation", async
     },
   });
 
-  // origin/main shape: typing starts with no operation binding.
   const releaseRunner = operation.retainExecution();
   operation.registerTerminalProducerFence(async () => true);
   try {
