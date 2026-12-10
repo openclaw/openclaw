@@ -61,7 +61,6 @@ export function sessionViewerPresenceForGateway(
     if (
       snapshot.phase !== "connected" ||
       client === null ||
-      isGatewayMethodAdvertised(snapshot, SESSION_VIEWERS_FOCUSED_METHOD) !== true ||
       (typeof document !== "undefined" && document.visibilityState === "hidden")
     ) {
       return;
@@ -71,14 +70,18 @@ export function sessionViewerPresenceForGateway(
       return;
     }
     const agentId = agentIdFor(sessionKeys);
+    const hello = snapshot.hello;
     void client
       .request(
         SESSION_VIEWERS_FOCUSED_METHOD,
         { ...(agentId ? { agentId } : {}), sessionKeys },
         { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
       )
-      .catch(() => {
-        // Only the model's preload is lost; the next focus or Send loads it.
+      .catch((error: unknown) => {
+        const current = gateway.snapshot;
+        if (current.client === client && current.hello === hello && current.phase === "connected") {
+          console.error(`[sessions] ${SESSION_VIEWERS_FOCUSED_METHOD} failed:`, error);
+        }
       });
   }
 

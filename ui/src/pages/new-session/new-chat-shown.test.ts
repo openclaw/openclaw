@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
@@ -12,8 +13,14 @@ afterEach(() => {
   for (const dispose of disposals.splice(0)) {
     dispose();
   }
+  vi.restoreAllMocks();
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
 });
+
+async function settle() {
+  await Promise.resolve();
+  await Promise.resolve();
+}
 
 function hello(methods = [NEW_CHAT_SHOWN]): GatewayHelloOk {
   return {
@@ -181,16 +188,45 @@ it.each(HIDES)("withdraws nothing from an earlier connection when %s", (_name, h
   expect(next).not.toHaveBeenCalled();
 });
 
+it("reports the page to a Gateway whose hello does not list the request and logs a failed report", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { page, signal, request, sent } = setup();
+  page.snapshot.hello = hello([]);
+  const failure = new Error("unknown method: sessions.newChat.shown");
+  request.mockRejectedValueOnce(failure);
+
+  signal.synchronize();
+  await settle();
+
+  expect(sent()).toEqual([SHOWN]);
+  expect(logged.mock.calls).toEqual([["[sessions] sessions.newChat.shown failed:", failure]]);
+
+  const dropped = createDeferred<never>();
+  request.mockReturnValueOnce(dropped.promise);
+  window.dispatchEvent(new Event("focus"));
+  page.snapshot.phase = "reconnecting";
+  dropped.reject(new Error("connection closed"));
+  await settle();
+
+  expect(sent()).toEqual([SHOWN, SHOWN]);
+  expect(logged).toHaveBeenCalledOnce();
+});
+
 it.each(HIDES)(
-  "withdraws nothing when %s once the Gateway no longer lists the request",
-  (_name, hide) => {
-    const { page, signal, sent } = setup();
-    signal.synchronize();
+  "withdraws the page when %s although the hello does not list the request, and logs a failed withdrawal",
+  async (_name, hide) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { page, signal, request, sent } = setup();
     page.snapshot.hello = hello([]);
+    signal.synchronize();
+    const failure = new Error("unknown method: sessions.newChat.shown");
+    request.mockRejectedValueOnce(failure);
 
     hide(page, signal);
+    await settle();
 
-    expect(sent()).toEqual([SHOWN]);
+    expect(sent()).toEqual([SHOWN, WITHDRAWN]);
+    expect(logged.mock.calls).toEqual([["[sessions] sessions.newChat.shown failed:", failure]]);
   },
 );
 
@@ -218,7 +254,6 @@ it.each<[string, (page: Page) => void]>([
     (page) => void (page.hostedEnvironment = { id: "env" }),
   ],
   ["no agent is chosen", (page) => void (page.agentId = "")],
-  ["the Gateway does not list the request", (page) => void (page.snapshot.hello = hello([]))],
   ["the Gateway is not connected", (page) => void (page.snapshot.phase = "reconnecting")],
 ])("reports nothing while %s", (_name, edit) => {
   const { page, signal, request } = setup();

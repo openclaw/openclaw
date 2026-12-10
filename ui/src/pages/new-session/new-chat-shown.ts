@@ -70,16 +70,29 @@ export function createNewChatShownSignal(
     const snapshot = read().context?.gateway.snapshot;
     if (
       reported.client === snapshot?.client &&
-      canCallGatewayMethod(snapshot, NEW_CHAT_SHOWN_METHOD, "operator.read")
+      canCallGatewayMethod(snapshot, NEW_CHAT_SHOWN_METHOD, "operator.read", {
+        requireAdvertisement: false,
+      })
     ) {
       send(reported.client, { agentId: reported.agentId, shown: false });
     }
   }
 
   function send(client: ShownNewChat["client"], params: Record<string, unknown>) {
+    const gateway = read().context?.gateway;
+    const hello = gateway?.snapshot.hello;
     void client
       .request(NEW_CHAT_SHOWN_METHOD, params, { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        const current = gateway?.snapshot;
+        if (
+          current?.client === client &&
+          current.hello === hello &&
+          current.phase === "connected"
+        ) {
+          console.error(`[sessions] ${NEW_CHAT_SHOWN_METHOD} failed:`, error);
+        }
+      });
   }
 
   function readShown(): ShownNewChat | null {
@@ -93,7 +106,9 @@ export function createNewChatShownSignal(
       !place.agentId ||
       place.remotePlacement ||
       place.hostedEnvironment ||
-      !canCallGatewayMethod(snapshot, NEW_CHAT_SHOWN_METHOD, "operator.read") ||
+      !canCallGatewayMethod(snapshot, NEW_CHAT_SHOWN_METHOD, "operator.read", {
+        requireAdvertisement: false,
+      }) ||
       !snapshot?.client
     ) {
       return null;

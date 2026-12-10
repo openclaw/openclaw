@@ -243,7 +243,7 @@ it("threads the selected owner for a bare global viewer identity", async () => {
   await flushSync();
 });
 
-it("reports each window focus on the chats on screen to a Gateway that lists the request", async () => {
+it("reports each window focus on the chats on screen", async () => {
   const harness = createGatewayHarness();
   harness.setSnapshot({
     ...harness.gateway.snapshot,
@@ -305,16 +305,36 @@ it.each([
   await flushSync();
 });
 
-it("reports no focus to a Gateway that does not list the request", async () => {
+it("reports a window focus to a Gateway whose hello does not list the request and logs a failed report", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   const harness = createGatewayHarness();
   const { store, owner } = harness;
   store.watch(owner, ["agent:main:visible"]);
   await flushSync();
   harness.request.mockClear();
+  const failure = new Error("unknown method: sessions.viewers.focused");
+  harness.request.mockRejectedValueOnce(failure);
 
   window.dispatchEvent(new Event("focus"));
+  await flushSync();
 
-  expect(harness.request).not.toHaveBeenCalled();
+  const focused = [
+    SESSION_VIEWERS_FOCUSED_METHOD,
+    { sessionKeys: ["agent:main:visible"] },
+    expect.anything(),
+  ];
+  expect(harness.request.mock.calls).toEqual([focused]);
+  expect(logged.mock.calls).toEqual([["[sessions] sessions.viewers.focused failed:", failure]]);
+
+  const dropped = createDeferred<never>();
+  harness.request.mockReturnValueOnce(dropped.promise);
+  window.dispatchEvent(new Event("focus"));
+  harness.setSnapshot({ ...harness.gateway.snapshot, phase: "reconnecting" });
+  dropped.reject(new Error("connection closed"));
+  await flushSync();
+
+  expect(harness.request.mock.calls).toEqual([focused, focused]);
+  expect(logged).toHaveBeenCalledOnce();
   store.unwatch(owner);
   await flushSync();
 });
