@@ -213,9 +213,15 @@ export async function prepareExecApprovalsCurrentRead(
 
 /** Capture the policy owner before yielding; reads never initialize or migrate state. */
 export async function loadExecApprovalsReadOnlyAsync(
-  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
+  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & { requireAvailable?: boolean } = {},
 ): Promise<ExecApprovalsFile> {
-  return (await readExecApprovalsPolicyReadOnlyAsync(options)).file;
+  const policy = await readExecApprovalsPolicyReadOnlyAsync(options);
+  if (options.requireAvailable && !policy.revision) {
+    throw new ExecApprovalsStoreUnavailableError(
+      new Error("Exec policy is unavailable or malformed"),
+    );
+  }
+  return policy.file;
 }
 
 /** The revision includes the physical policy owner; unavailable reads cannot seed caches. */
@@ -237,7 +243,12 @@ export async function readExecApprovalsPolicyReadOnlyAsync(
             owner.env,
           )
         : await readPreparedExecApprovals(captureOpenClawStateWorkerContext(owner));
-    return { file: snapshot.file, revision: JSON.stringify([stateDbPath, snapshot.hash]) };
+    return {
+      file: snapshot.file,
+      ...(!snapshot.policyUnavailable
+        ? { revision: JSON.stringify([stateDbPath, snapshot.hash]) }
+        : {}),
+    };
   } catch (error) {
     if (error instanceof ExecApprovalsMigrationRequiredError) {
       throw error;
@@ -645,6 +656,11 @@ export async function ensureExecApprovalsSnapshot(
   assertPreparationCurrent?.();
   let snapshot = await readExecApprovalsSnapshotAsync(context);
   assertPreparationCurrent?.();
+  if (snapshot.policyUnavailable) {
+    throw new ExecApprovalsStoreUnavailableError(
+      new Error("Exec policy is unavailable or malformed"),
+    );
+  }
   const normalized = stripExecApprovalsSocketCredentials(
     normalizeExecApprovalsInternal(snapshot.file),
   );

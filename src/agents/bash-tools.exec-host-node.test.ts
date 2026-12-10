@@ -1171,6 +1171,7 @@ describe("executeNodeHostCommand", () => {
       expect(result.details?.status).toBe(detached ? "approval-pending" : "completed");
       expect(autoReviewer).not.toHaveBeenCalled();
       expect(requireRegisteredApprovalRequest().unavailableDecisions).toEqual(["allow-always"]);
+      expect(requireRegisteredApprovalRequest().ask).toBe("always");
       if (detached) {
         expect(registerApprovalMock).toHaveBeenCalledTimes(1);
         expectCall(pendingResultMock, { allowedDecisions: ["allow-once", "deny"] });

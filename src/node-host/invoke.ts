@@ -34,6 +34,7 @@ import {
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
+import { evaluateExecCommandRules } from "../infra/exec-command-rules.js";
 import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
@@ -61,6 +62,7 @@ import { boundMcpToolResultPayload } from "./invoke-mcp-result.js";
 import { decodeNodeInvokeParams as decodeParams } from "./invoke-payload.js";
 import { withNodeHostPluginInvocation } from "./invoke-plugin-context.js";
 import { runCommand } from "./invoke-run-command.js";
+import { evaluateSystemRunAllowlist } from "./invoke-system-run-allowlist.js";
 import {
   buildSystemRunApprovalPlan,
   buildSystemRunPrepareCoverageEnv,
@@ -98,6 +100,7 @@ type McpToolsCallParams = ReturnType<typeof decodeMcpToolsCallParams>;
 type SystemExecApprovalsSetParams = {
   file: ExecApprovalsFile;
   baseHash?: string | null;
+  commandRulesVersion?: 1;
 };
 
 type SystemRunPrepareParams = Parameters<typeof buildSystemRunApprovalPlan>[0] & {
@@ -408,7 +411,12 @@ export async function handleInvoke(
           {
             baseHash: snapshot.hash,
             assertCurrent,
-            update: { kind: "replace", file: normalized, preserveSocket: true },
+            update: {
+              kind: "replace",
+              file: normalized,
+              preserveSocket: true,
+              commandRulesVersion: params.commandRulesVersion,
+            },
           },
           context,
         );
@@ -556,9 +564,18 @@ export async function handleInvoke(
           agentId: normalizeOptionalString(params.agentId),
           requireSocket: preferMacAppExecHost,
         });
+        const hasCommandRules = execPolicy.commandRules.length > 0;
+        if (hasCommandRules && preferMacAppExecHost) {
+          await response.error(
+            "UNAVAILABLE",
+            "SYSTEM_RUN_DENIED: macOS app exec host does not support command rules",
+          );
+          return;
+        }
         // Omitted caller policy retains the approval-preparation contract. A caller can
         // narrow local policy, but cannot turn a restrictive node into an ordinary launch.
         const bindApproval =
+          hasCommandRules ||
           params.security === undefined ||
           params.ask === undefined ||
           minSecurity(execPolicy.security, resolveExecSecurity(params.security)) !== "full" ||
@@ -584,6 +601,40 @@ export async function handleInvoke(
           await response.error("INVALID_REQUEST", prepareEnv.message);
           return;
         }
+        let requiresHumanApproval = false;
+        if (hasCommandRules) {
+          const shellWrapper = extractShellWrapperCommand(
+            prepared.plan.argv,
+            typeof params.rawCommand === "string" ? params.rawCommand : null,
+          );
+          const analysis = await evaluateSystemRunAllowlist({
+            shellCommand: shellWrapper.command,
+            argv: prepared.plan.argv,
+            approvals: execPolicy.approvals,
+            security: execPolicy.security,
+            safeBins: new Set(),
+            safeBinProfiles: {},
+            trustedSafeBinDirs: new Set(),
+            cwd: prepared.plan.cwd ?? undefined,
+            env: prepareEnv.env,
+            skillBins: [],
+            autoAllowSkills: false,
+            preserveLiteralArgv: true,
+          });
+          const evaluation = evaluateExecCommandRules({
+            rules: execPolicy.commandRules,
+            segments: analysis.segments,
+            analysisOk: analysis.analysisOk,
+          });
+          if (evaluation.action === "deny") {
+            await response.error(
+              "SYSTEM_RUN_DENIED",
+              "SYSTEM_RUN_DENIED: command rule denied execution",
+            );
+            return;
+          }
+          requiresHumanApproval = evaluation.action === "require-human-approval";
+        }
         const plan = {
           ...prepared.plan,
           policySnapshot: createExecApprovalPolicySnapshot({
@@ -595,17 +646,18 @@ export async function handleInvoke(
           plan,
           execPolicy: {
             security: execPolicy.security,
-            ask: execPolicy.ask,
+            ask: requiresHumanApproval ? "always" : execPolicy.ask,
           },
-          allowAlwaysCoverage: bindApproval
-            ? await buildSystemRunAllowAlwaysCoverage({
-                argv: prepared.plan.argv,
-                rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
-                cwd: prepared.plan.cwd,
-                env: prepareEnv.env,
-                strictInlineEval: params.strictInlineEval === true,
-              })
-            : { complete: false, patterns: [] },
+          allowAlwaysCoverage:
+            bindApproval && !requiresHumanApproval
+              ? await buildSystemRunAllowAlwaysCoverage({
+                  argv: prepared.plan.argv,
+                  rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
+                  cwd: prepared.plan.cwd,
+                  env: prepareEnv.env,
+                  strictInlineEval: params.strictInlineEval === true,
+                })
+              : { complete: false, patterns: [] },
         });
       } catch (err) {
         logWarn(

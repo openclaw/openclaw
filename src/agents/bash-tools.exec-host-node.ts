@@ -153,7 +153,7 @@ export async function executeNodeHostCommand(
       trigger: params.trigger,
       toolCallId: params.toolCallId,
       security: hostSecurity,
-      ask: hostAsk,
+      ask: approvalDecisionAsk,
       ...unavailableDecisionRequestParams,
       commandHighlighting: params.commandHighlighting,
       agentId: prepared.agentId,

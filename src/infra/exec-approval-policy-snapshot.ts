@@ -1,6 +1,8 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 // Canonicalizes the portable policy snapshot carried with delayed exec approvals.
 import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
+import { canonicalizeExecCommandRules, type ExecCommandRulePolicy } from "./exec-command-rules.js";
 
 type PolicySnapshot = SchemaContract<
   NonNullable<NonNullable<ExecApprovalRequestParams["systemRunPlan"]>["policySnapshot"]>
@@ -110,11 +112,40 @@ export function normalizeExecApprovalPolicySnapshot(
       ...(rule.source === "allow-always" ? { source: rule.source } : {}),
     });
   }
+  const commandRules: ExecCommandRulePolicy[] = [];
+  if (candidate.commandRules !== undefined) {
+    if (!Array.isArray(candidate.commandRules)) {
+      return null;
+    }
+    for (const entry of candidate.commandRules) {
+      if (!isRecord(entry)) {
+        return null;
+      }
+      const rule = entry;
+      const argvPrefix = rule.argvPrefix;
+      if (
+        typeof rule.pattern !== "string" ||
+        !rule.pattern.trim() ||
+        (rule.action !== "deny" && rule.action !== "require-human-approval") ||
+        (argvPrefix !== undefined &&
+          (!Array.isArray(argvPrefix) ||
+            !argvPrefix.every((token): token is string => typeof token === "string")))
+      ) {
+        return null;
+      }
+      commandRules.push({
+        pattern: rule.pattern,
+        action: rule.action,
+        ...(argvPrefix !== undefined ? { argvPrefix } : {}),
+      });
+    }
+  }
   return {
     security,
     ask,
     askFallback,
     autoAllowSkills,
     allowlistRules: canonicalizeExecApprovalPolicyRules(normalizedRules),
+    ...(commandRules.length ? { commandRules: canonicalizeExecCommandRules(commandRules) } : {}),
   };
 }

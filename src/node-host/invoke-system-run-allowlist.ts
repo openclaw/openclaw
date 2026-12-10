@@ -4,6 +4,7 @@ import {
   evaluateExecAllowlist,
   evaluateShellAllowlistWithAuthorization,
   resolvePlannedSegmentArgv,
+  resolveCommandResolutionFromArgv,
   type ExecAllowlistAnalysis,
   type ExecApprovalsResolved,
   type ExecCommandSegment,
@@ -44,6 +45,7 @@ export async function evaluateSystemRunAllowlist(params: {
   env: Record<string, string> | undefined;
   skillBins: SkillBinTrustEntry[];
   autoAllowSkills: boolean;
+  preserveLiteralArgv?: boolean;
 }): Promise<SystemRunAllowlistAnalysis> {
   const context = {
     allowlist: params.approvals.allowlist,
@@ -68,6 +70,18 @@ export async function evaluateSystemRunAllowlist(params: {
       cwd: params.cwd,
       env: params.env,
     });
+    if (params.preserveLiteralArgv) {
+      for (const segment of analysis.segments) {
+        if (segment.sourceArgv && segment.sourceArgv.length !== segment.argv.length) {
+          segment.argv = segment.sourceArgv;
+          segment.resolution = await resolveCommandResolutionFromArgv(
+            segment.argv,
+            params.cwd,
+            params.env,
+          );
+        }
+      }
+    }
     evaluation = {
       ...(await evaluateExecAllowlist({ ...context, analysis })),
       analysisOk: analysis.ok,

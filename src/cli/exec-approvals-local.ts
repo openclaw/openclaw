@@ -44,11 +44,12 @@ export function loadSnapshotLocal(): Promise<LocalExecApprovalsSnapshot> {
 export function saveSnapshotLocal(
   file: ExecApprovalsFile,
   baseHash: string,
+  commandRulesVersion?: 1,
 ): Promise<LocalExecApprovalsSnapshot> {
   const normalized = normalizeExecApprovals(file);
   return runWithLocalStateOwner({
     method: "exec.approvals.set",
-    params: { file: normalized, baseHash },
+    params: { file: normalized, baseHash, ...(commandRulesVersion ? { commandRulesVersion } : {}) },
     target: "default exec approvals",
     databaseEngine: "configured",
     requiredCapabilities: [GATEWAY_SERVER_CAPS.EXEC_APPROVALS_SET_OWNER],
@@ -60,7 +61,7 @@ export function saveSnapshotLocal(
         {
           baseHash,
           assertCurrent,
-          update: { kind: "replace", file: normalized, preserveSocket: true },
+          update: { kind: "replace", file: normalized, preserveSocket: true, commandRulesVersion },
         },
         context,
       );

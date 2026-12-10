@@ -36,6 +36,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withRestoredMocks } from "../test-utils/vitest-spies.js";
+import { runCommand as runNodeCommand } from "./invoke-run-command.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import { handleSystemRunInvoke } from "./invoke-system-run.js";
 import {
@@ -500,6 +501,170 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   async function runMac(params: Omit<SystemInvokeFixtureParams, "preferMacAppExecHost"> = {}) {
     return await runInvoke({ ...params, preferMacAppExecHost: true });
   }
+
+  it.each([
+    { security: "full", approvalDecision: undefined },
+    { security: "allowlist", approvalDecision: undefined },
+    { security: "full", approvalDecision: "allow-once" },
+    { security: "full", approvalDecision: "allow-always" },
+  ] as const)(
+    "denies command rules before $security and $approvalDecision authorization",
+    async ({ security, approvalDecision }) => {
+      const executablePath = executable(fixtureDir("command-rule-deny-"), "publish-client");
+      approvalsStore.saveExecApprovals({
+        ...policy(security, "off", "full", {
+          main: { allowlist: [{ pattern: executablePath, source: "allow-always" }] },
+        }),
+        version: 2,
+        commandRules: [
+          { id: "no-publish", pattern: executablePath, argvPrefix: ["publish"], action: "deny" },
+        ],
+      });
+      const result = await runLocal({ command: [executablePath, "publish"], approvalDecision });
+      expectError(result.sendInvokeResult, "command rule denied execution");
+      expect(result.runCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {},
+    { approved: true },
+    { approvalDecision: "allow-always" },
+    { approvalSource: "auto-review" },
+    { approvalSource: "ask-fallback" },
+  ] as const)(
+    "requires an exact human allow-once decision for command rules: %j",
+    async (decision) => {
+      const tmp = fixtureDir("command-rule-human-");
+      const executablePath = executable(tmp, "publish-client");
+      approvalsStore.saveExecApprovals({
+        ...policy("full", "off", "full"),
+        version: 2,
+        agents: {
+          "*": {
+            commandRules: [
+              {
+                id: "review-publish",
+                pattern: executablePath,
+                argvPrefix: ["publish"],
+                action: "require-human-approval",
+              },
+            ],
+          },
+          main: { allowlist: [{ pattern: executablePath, source: "allow-always" }] },
+        },
+      });
+      const prepared = await prepareCwdSession([executablePath, "publish"], tmp, "agent:main:main");
+      requireApprovalPlan(prepared);
+      const result = await runLocal({ preparedPlan: prepared.plan, ...decision });
+      expectError(result.sendInvokeResult, "command rule requires one-shot human approval");
+      expect(result.runCommand).not.toHaveBeenCalled();
+      expect(loadExecApprovals().agents?.main?.allowlist).toHaveLength(1);
+    },
+  );
+
+  it("does not ask auto-review to satisfy a human command rule", async () => {
+    const executablePath = executable(fixtureDir("command-rule-auto-"), "publish-client");
+    approvalsStore.saveExecApprovals({
+      ...policy("full", "off", "full"),
+      version: 2,
+      agents: {
+        main: {
+          commandRules: [
+            { id: "review-publish", pattern: executablePath, action: "require-human-approval" },
+          ],
+        },
+      },
+    });
+    setRuntimeConfigSnapshot({ tools: { exec: { mode: "auto" } } });
+    const autoReviewer = vi.fn<ExecAutoReviewer>(() => ({
+      decision: "allow-once",
+      rationale: "reads fixture metadata only",
+      risk: "low",
+    }));
+    const result = await runLocal({ command: [executablePath], autoReviewer });
+    expectError(result.sendInvokeResult, "command rule requires one-shot human approval");
+    expect(autoReviewer).not.toHaveBeenCalled();
+    expect(result.runCommand).not.toHaveBeenCalled();
+  });
+
+  it("executes a human rule once without creating a reusable approval", async () => {
+    const tmp = fixtureDir("command-rule-once-");
+    const script = path.join(tmp, "marker.cjs");
+    const marker = path.join(tmp, "executed");
+    fs.writeFileSync(script, 'require("node:fs").writeFileSync(process.argv[2], "ran");\n');
+    const command = [process.execPath, script, marker];
+    approvalsStore.saveExecApprovals({
+      ...policy("full", "off", "full"),
+      version: 2,
+      commandRules: [
+        {
+          id: "review-marker",
+          pattern: fs.realpathSync(process.execPath),
+          argvPrefix: [script],
+          action: "require-human-approval",
+        },
+      ],
+    });
+    const allowed = await runLocal({
+      command,
+      cwd: tmp,
+      approvalDecision: "allow-once",
+      runCommand: runNodeCommand,
+    });
+    expectOk(allowed.sendInvokeResult);
+    expect(fs.readFileSync(marker, "utf8")).toBe("ran");
+    expect(loadExecApprovals().agents?.main?.allowlist ?? []).toEqual([]);
+    fs.unlinkSync(marker);
+    const denied = await runLocal({ command, cwd: tmp, runCommand: runNodeCommand });
+    expectError(denied.sendInvokeResult, "command rule requires one-shot human approval");
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it.each(["", "  "])(
+    "preserves literal %j argv tokens in rule-governed allowlist launches",
+    async (literal) => {
+      const executablePath = executable(fixtureDir("command-rule-literal-"), "publish-client");
+      approvalsStore.saveExecApprovals({
+        ...policy("allowlist", "off", "deny", {
+          main: { allowlist: [{ pattern: executablePath }] },
+        }),
+        version: 2,
+        commandRules: [
+          { id: "no-publish", pattern: executablePath, argvPrefix: ["publish"], action: "deny" },
+        ],
+      });
+      const result = await runLocal({ command: [executablePath, literal, "publish"] });
+      expectOk(result.sendInvokeResult);
+      expect(runArgv(result.runCommand)).toEqual([executablePath, literal, "publish"]);
+    },
+  );
+
+  it("requires human review when active command rules cannot resolve the executable", async () => {
+    approvalsStore.saveExecApprovals({
+      ...policy("full", "off", "full"),
+      version: 2,
+      commandRules: [{ id: "no-publish", pattern: "/missing/publish-client", action: "deny" }],
+    });
+    const result = await runLocal({ command: ["openclaw-unresolvable-rule-fixture", "publish"] });
+    expectError(result.sendInvokeResult, "command rule requires one-shot human approval");
+    expect(result.runCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses any active command rules before forwarding to the legacy Mac socket", async () => {
+    approvalsStore.saveExecApprovals({
+      ...policy("full", "off", "full"),
+      version: 2,
+      commandRules: [{ id: "no-publish", pattern: "/missing/publish-client", action: "deny" }],
+    });
+    const result = await runMac({
+      command: [process.execPath, "--version"],
+      runViaResponse: macSuccess(),
+    });
+    expectError(result.sendInvokeResult, "macOS app exec host does not support command rules");
+    expect(result.requestExecHost).not.toHaveBeenCalled();
+    expect(result.runCommand).not.toHaveBeenCalled();
+  });
 
   it("refuses execution context when the companion relay cannot preserve it", async () => {
     const result = await runMac({ executionContext: { subagent: true } });
@@ -1363,6 +1528,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       ask: "always",
       allowlistSatisfied: true,
       policySnapshot: expectedPolicySnapshot,
+      commandAnalysis: {
+        analysisOk: true,
+        segments: [
+          expect.objectContaining({
+            argv: [executablePath],
+            sourceArgv: [executablePath],
+            resolution: expect.objectContaining({
+              execution: expect.objectContaining({ resolvedPath: executablePath }),
+            }),
+          }),
+        ],
+      },
       requireAutoAllowSkills: false,
       requireExactCommandApproval: false,
       requireDurableAllowlistApproval: false,

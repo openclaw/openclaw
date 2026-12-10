@@ -45,7 +45,7 @@ export {
 export function redactExecApprovals(
   snapshot: Omit<ExecApprovalsSnapshot, "raw"> & { raw?: ExecApprovalsSnapshot["raw"] },
 ): Omit<ExecApprovalsSnapshot, "raw"> {
-  const { raw: _raw, ...rest } = snapshot;
+  const { raw: _raw, policyUnavailable: _policyUnavailable, ...rest } = snapshot;
   const socketPath = snapshot.file.socket?.path?.trim();
   // Socket connection material is runtime-only; presentation boundaries need only its path.
   return {

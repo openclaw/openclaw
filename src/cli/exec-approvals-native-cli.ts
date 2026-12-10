@@ -31,7 +31,7 @@ export function registerNativeExecApprovalsCli(approvals: Command): void {
           if (!policy.ok) {
             throw new Error(`Invalid native exec approval policy: ${policy.error}`);
           }
-          result = await saveSnapshotLocal(policy.value, input.baseHash);
+          result = await saveSnapshotLocal(policy.value, input.baseHash, input.commandRulesVersion);
         } else {
           const { operation: _operation, ...authorization } = input;
           result = await commitNativeExecLocal(authorization);

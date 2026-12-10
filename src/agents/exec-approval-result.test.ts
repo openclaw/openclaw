@@ -116,6 +116,10 @@ describe("formatExecDeniedUserMessage", () => {
       "Exec denied (gateway id=req-1, approval-request-failed): uname -a",
       "Command did not run: approval request failed.",
     ],
+    [
+      "Exec denied (gateway id=req-1, command-rule-denied): tool send",
+      "Command did not run: a configured command rule blocks it. Use a policy-permitted alternative or ask an operator to review the restriction.",
+    ],
     ["Exec denied (gateway id=req-1, spawn-failed): uname -a", "Command did not run."],
   ] as const)("maps denied metadata to safe copy", (input, expected) => {
     expect(formatExecDeniedUserMessage(input)).toBe(expected);

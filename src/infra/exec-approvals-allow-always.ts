@@ -14,6 +14,7 @@ import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import type { ExecAuthorizationPlan } from "./exec-authorization-plan.js";
 import { isCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
+import { canonicalizeExecCommandRules, execCommandRuleKey } from "./exec-command-rules.js";
 import {
   extractBindableShellWrapperInlineCommand,
   isShellWrapperInvocation,
@@ -124,6 +125,9 @@ export function createExecApprovalPolicySnapshot(params: {
     ask: resolved.agent.ask,
     askFallback: resolved.agent.askFallback,
     autoAllowSkills: resolved.agent.autoAllowSkills,
+    ...(resolved.commandRules?.length
+      ? { commandRules: canonicalizeExecCommandRules(resolved.commandRules) }
+      : {}),
     allowlistRules: canonicalizeExecApprovalPolicyRules(
       resolved.allowlist.map((entry) => {
         const rule: ExecApprovalPolicySnapshot["allowlistRules"][number] = {
@@ -146,7 +150,11 @@ export function isExecApprovalPolicySnapshotCurrent(
   current: ExecApprovalPolicySnapshot,
 ): boolean {
   const currentRuleKeys = new Set(current.allowlistRules.map(buildExecApprovalPolicyRuleKey));
+  const expectedCommands = new Set((expected.commandRules ?? []).map(execCommandRuleKey));
+  const currentCommands = new Set((current.commandRules ?? []).map(execCommandRuleKey));
   return (
+    expectedCommands.size === currentCommands.size &&
+    [...expectedCommands].every((key) => currentCommands.has(key)) &&
     expected.security === current.security &&
     expected.ask === current.ask &&
     expected.askFallback === current.askFallback &&

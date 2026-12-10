@@ -480,6 +480,48 @@ describe("node host invoke", () => {
     });
   });
 
+  it("requires and forwards the command-rule writer acknowledgment on node policy edits", async () => {
+    const state = await createOpenClawTestState({ label: "node-command-rule-writer" });
+    try {
+      await state.writeConfig({});
+      setRuntimeConfigSnapshot({});
+      saveExecApprovals({
+        version: 2,
+        commandRules: [{ id: "no-publish", pattern: "/tools/publish-client", action: "deny" }],
+      });
+      const initial = await invokeExecApprovals("system.execApprovals.get");
+      expect(initial.ok).toBe(true);
+      const snapshot = JSON.parse(initial.payloadJSON ?? "{}") as ExecApprovalsSnapshot;
+      const params = {
+        baseHash: snapshot.hash,
+        file: {
+          ...snapshot.file,
+          commandRules: [
+            {
+              id: "no-publish",
+              pattern: "/tools/publish-client",
+              action: "deny" as const,
+              reason: "operator-edited",
+            },
+          ],
+        },
+      };
+      const rejected = await invokeExecApprovals("system.execApprovals.set", params);
+      expect(rejected.ok).toBe(false);
+      const accepted = await invokeExecApprovals("system.execApprovals.set", {
+        ...params,
+        commandRulesVersion: 1,
+      });
+      expect(accepted.ok).toBe(true);
+      const readback = await invokeExecApprovals("system.execApprovals.get");
+      expect(JSON.parse(readback.payloadJSON ?? "{}").file.commandRules).toEqual(
+        params.file.commandRules,
+      );
+    } finally {
+      await state.cleanup();
+    }
+  });
+
   it("rejects an exec approvals update when the locked CAS loses its race", async () => {
     execApprovalsStoreMock.hasReadResult = true;
     execApprovalsStoreMock.readResult = createExecApprovalsSnapshot();
@@ -875,6 +917,109 @@ describe("node host invoke", () => {
       await state.cleanup();
     }
   });
+
+  it
+    .skipIf(process.platform === "win32" || !fs.existsSync("/usr/bin/printf"))
+    .each(["deny", "require-human-approval"] as const)(
+    "applies inherited %s command rules during full/off preparation",
+    async (action) => {
+      const state = await createOpenClawTestState({ label: "node-command-rule-prepare" });
+      try {
+        await state.writeConfig({});
+        setRuntimeConfigSnapshot({});
+        const rule = {
+          id: "version-check",
+          pattern: fs.realpathSync("/usr/bin/printf"),
+          argvPrefix: ["%s"],
+          action,
+        };
+        saveExecApprovals({
+          version: 2,
+          defaults: { security: "full", ask: "off", askFallback: "full" },
+          agents: { "*": { commandRules: [rule] } },
+        });
+        const { result } = await invokeCommand("system.run.prepare", {
+          command: ["/usr/bin/printf", "%s", "ok"],
+          security: "full",
+          ask: "off",
+          agentId: "main",
+        });
+        if (action === "deny") {
+          expect(result).toMatchObject({
+            ok: false,
+            error: {
+              code: "SYSTEM_RUN_DENIED",
+              message: expect.stringContaining("command rule denied execution"),
+            },
+          });
+        } else {
+          expect(result).toMatchObject({ ok: true });
+          expect(JSON.parse(result.payloadJSON ?? "{}")).toMatchObject({
+            execPolicy: { security: "full", ask: "always" },
+            plan: {
+              policySnapshot: {
+                commandRules: [
+                  expect.objectContaining({
+                    pattern: rule.pattern,
+                    argvPrefix: rule.argvPrefix,
+                    action,
+                  }),
+                ],
+              },
+            },
+            allowAlwaysCoverage: { complete: false, patterns: [] },
+          });
+        }
+      } finally {
+        await state.cleanup();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || !fs.existsSync("/usr/bin/printf"))(
+    "retains full/off preparation when command rules do not match",
+    async () => {
+      const state = await createOpenClawTestState({ label: "node-command-rule-nonmatch" });
+      try {
+        await state.writeConfig({});
+        setRuntimeConfigSnapshot({});
+        saveExecApprovals({
+          version: 2,
+          defaults: { security: "full", ask: "off" },
+          commandRules: [
+            {
+              id: "publish-only",
+              pattern: fs.realpathSync("/usr/bin/printf"),
+              argvPrefix: ["--publish"],
+              action: "require-human-approval",
+            },
+          ],
+        });
+        const { result } = await invokeCommand("system.run.prepare", {
+          command: ["/usr/bin/printf", "%s", "ok"],
+          security: "full",
+          ask: "off",
+        });
+        expect(result).toMatchObject({ ok: true });
+        expect(JSON.parse(result.payloadJSON ?? "{}")).toMatchObject({
+          execPolicy: { security: "full", ask: "off" },
+          plan: {
+            policySnapshot: {
+              commandRules: [
+                expect.objectContaining({
+                  pattern: fs.realpathSync("/usr/bin/printf"),
+                  argvPrefix: ["--publish"],
+                  action: "require-human-approval",
+                }),
+              ],
+            },
+          },
+        });
+      } finally {
+        await state.cleanup();
+      }
+    },
+  );
 
   it("includes effective exec policy in system.run.prepare responses", async () => {
     const { result } = await invokeCommand("system.run.prepare", {

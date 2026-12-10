@@ -132,6 +132,7 @@ export function snapshotFromExecApprovalsRow(params: {
     exists: true,
     raw,
     file: parsed ?? createFailClosedExecApprovalsFallback(),
+    ...(!parsed ? { policyUnavailable: true as const } : {}),
     hash: hashExecApprovalsRaw(raw),
   };
 }

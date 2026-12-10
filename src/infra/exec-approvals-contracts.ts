@@ -1,6 +1,7 @@
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { ExecAsk, ExecSecurity } from "./exec-approvals-core.js";
 import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
+import type { ExecCommandSegment } from "./exec-command-analysis-types.js";
 
 export type ExecApprovalsDefaultOverrides = {
   security?: ExecSecurity;
@@ -28,6 +29,7 @@ export type ExecApprovalUsageAuthorization = {
   bypassHostApprovalFloors?: boolean;
   allowlistSatisfied: boolean;
   policySnapshot?: ExecApprovalPolicySnapshot;
+  commandAnalysis?: { analysisOk: boolean; segments: readonly ExecCommandSegment[] };
   requireAutoAllowSkills?: boolean;
   requireExactCommandApproval?: boolean;
   requireDurableAllowlistApproval?: boolean;

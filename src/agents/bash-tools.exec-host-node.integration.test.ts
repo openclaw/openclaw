@@ -63,7 +63,7 @@ let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
 let afterPrepare: () => Promise<void>;
 let request: ExecuteNodeHostCommandParams & { workdir: string };
-let resolveDecision: (result: { decision: string }) => void;
+let resolveDecision: (result: { decision: string | null }) => void;
 let decisionEntered: Deferred;
 beforeEach(async ({ onTestFinished }) => {
   vi.stubEnv("BASH_ENV", undefined);
@@ -103,7 +103,7 @@ beforeEach(async ({ onTestFinished }) => {
     warnings: [],
     turnSourceChannel: "webchat",
   };
-  const decision = new Promise<{ decision: string }>((resolve) => {
+  const decision = new Promise<{ decision: string | null }>((resolve) => {
     resolveDecision = resolve;
   });
   decisionEntered = createDeferred();
@@ -799,6 +799,46 @@ it.each([
       aggregated: "node-policy-proof",
     });
     expect(invokeCount).toBe(1);
+  },
+);
+
+it.each(["allow-once", null] as const)(
+  "preserves a node command rule through approval registration and decision %s",
+  async (decision) => {
+    saveExecApprovals({
+      version: 2,
+      defaults: { security: "full", ask: "off", askFallback: "full" },
+      commandRules: [
+        {
+          id: "review-fixture",
+          pattern: printfRealPath,
+          argvPrefix: ["node-policy-proof"],
+          action: "require-human-approval",
+        },
+      ],
+    });
+    const autoReviewer = makeAutoReviewer();
+    resolveDecision({ decision });
+    const result = await execute({
+      autoReview: decision !== null,
+      autoReviewer,
+    });
+    const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    expect(approval).toMatchObject({ ask: "always", unavailableDecisions: ["allow-always"] });
+    expect(autoReviewer).not.toHaveBeenCalled();
+    if (decision === "allow-once") {
+      expect(result.details).toMatchObject({
+        status: "completed",
+        aggregated: "node-policy-proof",
+      });
+    } else {
+      expect(result.details).toMatchObject({ status: "failed", failureKind: "policy-denied" });
+      expect(result.content).toEqual([
+        expect.objectContaining({
+          text: expect.stringContaining("command rule requires one-shot human approval"),
+        }),
+      ]);
+    }
   },
 );
 
