@@ -590,6 +590,14 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.mutations.retireDrafts();
     }
     this.ownerCounts.dispose();
+    this.otherAgentUnread.clear();
+    if (this.sessionsAgentId) {
+      const activeAgentId = normalizeAgentId(this.sessionsAgentId);
+      const activeResult = this.sessionResultsByAgent[activeAgentId];
+      this.sessionResultsByAgent = activeResult ? { [activeAgentId]: activeResult } : {};
+    } else {
+      this.sessionResultsByAgent = {};
+    }
     this.resetChildSessionState(true);
     this.gatewaySource = gateway;
     this.gatewayConnectionRevision = gateway.connectionRevision;
@@ -607,7 +615,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       // Session rows belong to the logical Gateway, not one replaceable socket client.
       if (sessionSourceChanged) {
         this.clearSessionCache();
-        this.otherAgentUnread.clear();
       }
       resetSessionCatalogConnection(this);
     } else {

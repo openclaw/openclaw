@@ -1,7 +1,7 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import type { GatewayAgentRow } from "../api/types.ts";
+import type { GatewayAgentRow, GatewaySessionRow } from "../api/types.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import "../test-helpers/load-styles.ts";
 import "../styles/sidebar-menus.css";
@@ -304,7 +304,7 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar agent menu layout", 
     const { createTestSessionCapability, sessionsResult } =
       await import("../lib/sessions/session-capability.test-support.ts");
 
-    const rows = new Map([
+    const rows = new Map<string, GatewaySessionRow>([
       [
         "agent:main:main",
         {

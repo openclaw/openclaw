@@ -33,7 +33,7 @@ export class SidebarOtherAgentUnread {
     const normalized = normalizeAgentId(agentId);
     const next = new Map<string, GatewaySessionRow>();
     for (const row of result.sessions) {
-      if (row.key) {
+      if (row.key && !row.isDock) {
         next.set(row.key, row);
       }
     }
@@ -68,7 +68,16 @@ export class SidebarOtherAgentUnread {
         continue;
       }
       const nextRow = reconciled.row ?? reconciled.admittedRow;
-      if (!nextRow || nextRow === existing) {
+      if (!nextRow) {
+        continue;
+      }
+      if (nextRow.isDock) {
+        if (agentRows?.delete(nextRow.key) || agentRows?.delete(info.key)) {
+          changed = true;
+        }
+        continue;
+      }
+      if (nextRow === existing) {
         continue;
       }
       let target = agentRows;

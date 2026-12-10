@@ -251,3 +251,95 @@ it("retains an inactive agent's already-unread session across agent switches", a
     sessions.dispose();
   }
 });
+
+it("ignores Dock sessions when tracking inactive agent unread rows", async () => {
+  const rowsByKey = new Map<string, GatewaySessionRow>([
+    ["agent:main:main", homeRow("main", { updatedAt: 100, unread: false })],
+  ]);
+
+  const gateway = createGatewayHarness(createTestGatewayClient(createAgentRequestMock(rowsByKey)));
+  const sessions = createTestSessionCapability(gateway.gateway);
+  const { sidebar } = await mountSidebar(gateway.gateway, sessions, "panel", AGENTS);
+  const find = <T extends Element = Element>(selector: string) =>
+    sidebar.querySelector<T>(selector);
+  try {
+    sidebar.sessionKey = "agent:main:main";
+    sidebar.connected = true;
+    await sessions.refresh({ agentId: "main", force: true });
+    await sidebar.updateComplete;
+
+    // A Dock session for an inactive agent must not trigger closed or open picker unread dots.
+    const dockScoutRow: GatewaySessionRow = {
+      key: "agent:scout:dock:1",
+      agentId: "scout",
+      sessionId: "session:scout:dock:1",
+      kind: "direct",
+      isDock: true,
+      updatedAt: 250,
+      unread: true,
+      lastMessagePreview: "Dock-only reply",
+    };
+    gateway.publishEvent("sessions.changed", {
+      sessionKey: dockScoutRow.key,
+      agentId: "scout",
+      phase: "end",
+      ts: 250,
+      session: dockScoutRow,
+      ancestorSessions: [],
+    });
+    await sidebar.updateComplete;
+
+    expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).toBeNull();
+    find<HTMLButtonElement>(".sidebar-agent-card__main")?.click();
+    await sidebar.updateComplete;
+    expect(
+      find<HTMLElement>('[data-value="agent:scout"]')?.querySelector(
+        ".sidebar-agent-menu__agent-status .session-unread-dot",
+      ),
+    ).toBeNull();
+  } finally {
+    sessions.dispose();
+  }
+});
+
+it("clears cached inactive agent unread rows across a same-client disconnect and reconnect", async () => {
+  const rowsByKey = new Map<string, GatewaySessionRow>([
+    ["agent:main:main", homeRow("main", { updatedAt: 100, unread: false })],
+    ["agent:scout:main", homeRow("scout", { updatedAt: 110, unread: true })],
+  ]);
+
+  const gateway = createGatewayHarness(createTestGatewayClient(createAgentRequestMock(rowsByKey)));
+  const sessions = createTestSessionCapability(gateway.gateway);
+  const { sidebar, context } = await mountSidebar(gateway.gateway, sessions, "panel", AGENTS);
+  const find = <T extends Element = Element>(selector: string) =>
+    sidebar.querySelector<T>(selector);
+  try {
+    context.agentSelection.set("scout");
+    sidebar.sessionKey = "agent:scout:main";
+    sidebar.connected = true;
+    await sessions.refresh({ agentId: "scout", force: true });
+    await sidebar.updateComplete;
+
+    context.agentSelection.set("main");
+    sidebar.sessionKey = "agent:main:main";
+    await sessions.refresh({ agentId: "main", force: true });
+    await sidebar.updateComplete;
+
+    await vi.waitFor(() => {
+      expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
+    });
+
+    // Simulate Scout being read on another client while this client disconnects and reconnects.
+    rowsByKey.set("agent:scout:main", homeRow("scout", { updatedAt: 300, unread: false }));
+    gateway.publish({ phase: "reconnecting" });
+    await sidebar.updateComplete;
+    gateway.publish({ phase: "connected" });
+    await sidebar.updateComplete;
+
+    await vi.waitFor(() => {
+      expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).toBeNull();
+    });
+  } finally {
+    sessions.dispose();
+  }
+});
