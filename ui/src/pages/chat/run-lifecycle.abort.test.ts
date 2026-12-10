@@ -26,7 +26,7 @@ function makeSessionsResult(rows: (Pick<GatewaySessionRow, "key"> & Partial<Gate
 }
 
 describe("hasAbortableSessionRun", () => {
-  it("reads the target once and visits each row once per abortability check", () => {
+  it("only resolves keys for rows with abortable work", () => {
     const target = vi.fn(() => "Agent:Main:Target");
     const keys = ["agent:main:other", "agent:main:target"].map((key) => vi.fn(() => key));
     const host = {
@@ -49,7 +49,10 @@ describe("hasAbortableSessionRun", () => {
       expect(hasAbortableSessionRun(host)).toBe(true);
     }
     expect(target).toHaveBeenCalledTimes(3);
-    keys.forEach((key) => expect(key).toHaveBeenCalledTimes(3));
+    expect(keys[0]).not.toHaveBeenCalled();
+    expect(keys[1]).toHaveBeenCalledTimes(3);
+    expect(hasDirectSessionRun(host)).toBe(false);
+    expect(keys[1]).toHaveBeenCalledTimes(3);
   });
 
   it("recognizes the canonical main row while chat uses its main alias", () => {
@@ -105,7 +108,6 @@ describe("handleAbortChat", () => {
     expect(request).toHaveBeenCalledWith("sessions.abort", {
       userInitiated: true,
       key: "agent:main",
-      clearQueued: true,
     });
     expect(host.chatMessage).toBe("");
     expect(host.chatMentions).toEqual([]);

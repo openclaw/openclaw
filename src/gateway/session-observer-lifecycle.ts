@@ -2,7 +2,6 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { createSessionActivityNoteState } from "../agents/session-activity-notes.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/observer-digest.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
@@ -26,7 +25,11 @@ import type {
 } from "./session-observer-model.js";
 import { onGatewaySessionReset } from "./session-reset-notifications.js";
 import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
-import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
+import {
+  prepareSessionUtilityRoute,
+  projectSessionUtilitySelection,
+  resolveSessionUtilityPrimary,
+} from "./session-utility-route.js";
 
 export function createSessionObserverLifecycle(params: {
   getConfig: SessionObserverDeps["getConfig"];
@@ -53,18 +56,20 @@ export function createSessionObserverLifecycle(params: {
     state.consecutiveFailures = 0;
   };
   const modelSlots = createSessionObserverModelSlots({ states, demote: demoteModel });
-  const resolveModel = ({
-    agentId,
-    sessionPrimary,
-  }: Pick<SessionObserverState, "agentId" | "sessionPrimary">) =>
-    resolveUtilityModelRefForAgent({ cfg: params.getConfig(), agentId, ...sessionPrimary });
+  const resolveModel = (state: SessionObserverState) =>
+    prepareSessionUtilityRoute(params.getConfig(), state.agentId, state.sessionSelection, state)
+      .ref;
   const claimModel = (modelRef: string | undefined, current?: SessionObserverState) =>
     modelRef && modelSlots.claim(current) ? modelRef : undefined;
   // No observer state or notes for a provider with no utility route. Keep only the
   // session's routing inputs so config and catalog changes can make it eligible.
   const unoffered = new Map<
     string,
-    { agentId: string; store?: string; selection: Partial<SessionEntry> }
+    {
+      agentId: string;
+      store?: string;
+      selection: ReturnType<typeof projectSessionUtilitySelection>;
+    }
   >();
   const unsubscribeRows = sessionChanges.subscribeFacts((change) => {
     if (
@@ -98,12 +103,7 @@ export function createSessionObserverLifecycle(params: {
     ) {
       return true;
     }
-    return Boolean(
-      resolveModel({
-        agentId,
-        sessionPrimary: resolveSessionUtilityPrimary(cfg, agentId, miss.selection),
-      }),
-    );
+    return Boolean(prepareSessionUtilityRoute(cfg, agentId, miss.selection).ref);
   };
   const admissionRoute = (
     scopeKey: string,
@@ -113,25 +113,21 @@ export function createSessionObserverLifecycle(params: {
     isPreamble: boolean,
   ) => {
     const cfg = params.getConfig();
-    const sessionPrimary = resolveSessionUtilityPrimary(cfg, agentId, session);
-    const modelRef = watchesModel ? resolveModel({ agentId, sessionPrimary }) : undefined;
+    const route = watchesModel ? prepareSessionUtilityRoute(cfg, agentId, session) : undefined;
+    const modelRef = route?.ref;
     const utilityModelRef = claimModel(modelRef, states.get(scopeKey));
+    const sessionSelection = projectSessionUtilitySelection(session);
     if (utilityModelRef || isPreamble) {
-      return { sessionPrimary, utilityModelRef };
+      const sessionPrimary = route
+        ? route.primary
+        : resolveSessionUtilityPrimary(cfg, agentId, session);
+      return { sessionPrimary, sessionSelection, utilityModelRef };
     }
     if (!modelRef && watchesModel) {
       unoffered.set(scopeKey, {
         agentId,
         store: cfg.session?.store,
-        selection: {
-          authProfileOverride: session.authProfileOverride,
-          modelOverride: session.modelOverride,
-          modelOverrideSource: session.modelOverrideSource,
-          providerOverride: session.providerOverride,
-          modelOverrideRouteResolution: session.modelOverrideRouteResolution,
-          modelOverrideFallbackOriginModel: session.modelOverrideFallbackOriginModel,
-          modelOverrideFallbackOriginProvider: session.modelOverrideFallbackOriginProvider,
-        },
+        selection: sessionSelection,
       });
       pruneMapToMaxSize(unoffered, 256);
     }

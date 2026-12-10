@@ -1,5 +1,6 @@
 import { normalizeSortedUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { EnvironmentSummary } from "../../../packages/gateway-protocol/src/schema/environments.js";
+import { deviceUnavailableText } from "./device-provider.js";
 import type { WorkerEnvironmentServiceRecord } from "./service-contract.js";
 import type { WorkerEnvironmentState } from "./state.js";
 
@@ -21,7 +22,7 @@ const WORKER_STATUS: Record<WorkerEnvironmentState, EnvironmentSummary["status"]
 export function summarizeWorkerEnvironment(
   record: WorkerEnvironmentServiceRecord,
   now = Date.now(),
-  options: { includePreparedDetails?: boolean } = {},
+  options: { includePreparedDetails?: boolean; nodeConnected?: boolean } = {},
 ): EnvironmentSummary {
   const cleanupPending =
     record.destroyRequestedAtMs !== null &&
@@ -31,10 +32,27 @@ export function summarizeWorkerEnvironment(
     record.state === "failed" || record.state === "orphaned" || cleanupPending
       ? record.error
       : undefined;
+  const unavailable =
+    !cleanupPending &&
+    record.state === "ready" &&
+    record.preparation?.consumedAtMs === null &&
+    record.nodeDeviceId &&
+    options.nodeConnected === false
+      ? deviceUnavailableText(record.nodeDeviceId, {
+          available: false,
+          unavailableReason: "disconnected",
+        })
+      : undefined;
   return {
     id: record.environmentId,
     type: "worker",
-    status: error ? "error" : cleanupPending ? "stopping" : WORKER_STATUS[record.state],
+    status: error
+      ? "error"
+      : cleanupPending
+        ? "stopping"
+        : unavailable
+          ? "unavailable"
+          : WORKER_STATUS[record.state],
     ...(record.sharedHost === null
       ? {}
       : { trust: record.sharedHost ? "persistent" : "disposable" }),
@@ -81,7 +99,7 @@ export function summarizeWorkerEnvironment(
         : {}),
       attachedSessionIds: normalizeSortedUniqueTrimmedStringList(record.attachedSessionIds),
       tunnelStatus: record.tunnelStatus,
-      ...(error ? { error } : {}),
+      ...(error || unavailable ? { error: error ?? unavailable } : {}),
       ...(record.desktopAvailable ? { desktop: true } : {}),
       ...(record.desktopApps.length > 0 ? { desktopApps: [...record.desktopApps] } : {}),
     },

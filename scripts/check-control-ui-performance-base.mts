@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createControlUiPrecompressedAssetVariants } from "../ui/vite.config.ts";
 import { createControlUiBuildInputs } from "./lib/control-ui-build-inputs.mts";
+import { copyWorkerNativeArchiveCache } from "./lib/fs-safe-worker-native-assets.mts";
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -125,6 +126,18 @@ async function main(): Promise<void> {
       [repoRoot, candidateEnv],
       [baseRoot, baseEnv],
     ] as const) {
+      if (sourceRoot === baseRoot) {
+        // Candidate preparation produces the pinned archives excluded by git archive.
+        // Missing historical cache inputs still leave qualification to the real build.
+        await copyWorkerNativeArchiveCache(
+          repoRoot,
+          baseRoot,
+          path.join(baseRoot, "node_modules/@openclaw/fs-safe/package.json"),
+          {
+            optional: true,
+          },
+        );
+      }
       const prepared = run(
         process.execPath,
         [

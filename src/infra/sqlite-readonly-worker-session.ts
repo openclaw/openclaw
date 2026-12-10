@@ -43,18 +43,27 @@ import type {
   SqliteReadOnlyWorkerSession,
 } from "./sqlite-readonly-worker-session-types.js";
 
-export function isSameSqliteReadOnlyWorkerLaunch(
+export function isSameSqliteReadOnlyWorkerHost(
   captured: SqliteReadOnlyWorkerLaunch,
   requested: SqliteReadOnlyWorkerLaunch,
 ): boolean {
-  const keys = Object.keys(requested.env);
   return (
     captured.runtimeGeneration === requested.runtimeGeneration &&
     captured.transport.kind === requested.transport.kind &&
     (captured.transport.kind === "native" ||
       (requested.transport.kind === "broker" &&
         captured.transport.owner === requested.transport.owner)) &&
-    requested.cwd === captured.cwd &&
+    requested.cwd === captured.cwd
+  );
+}
+
+export function isSameSqliteReadOnlyWorkerLaunch(
+  captured: SqliteReadOnlyWorkerLaunch,
+  requested: SqliteReadOnlyWorkerLaunch,
+): boolean {
+  const keys = Object.keys(requested.env);
+  return (
+    isSameSqliteReadOnlyWorkerHost(captured, requested) &&
     keys.length === Object.keys(captured.env).length &&
     keys.every((key) => requested.env[key] === captured.env[key])
   );

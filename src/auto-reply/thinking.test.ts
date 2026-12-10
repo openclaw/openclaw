@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveCatalogOwnedModelCompat } from "../agents/model-compat-catalog.js";
 import {
   prepareProfileOwnedThinkingRow,
   prepareThinkingProfileFixture,
 } from "../agents/model-profile-thinking.test-support.js";
 import { prepareOpenClawModelProfiles } from "../agents/model-profile.js";
+import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
 import type { ThinkingCatalogEntry, ThinkLevel } from "./thinking.shared.js";
 

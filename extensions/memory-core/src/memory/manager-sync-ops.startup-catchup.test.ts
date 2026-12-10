@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import * as memoryFoundation from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import * as memorySessions from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   captureRuntimeConfigAsyncReader,
   clearConfigCache,
@@ -28,7 +27,7 @@ import {
 import * as cpuRuntime from "./manager-cpu-worker-runtime.js";
 import {
   SessionStartupCatchupHarness as Harness,
-  startupHarnessDatabases,
+  cleanupSessionStartupCatchupFixtures,
 } from "./manager-sync-ops.startup-catchup.test-support.js";
 
 describe("session startup catch-up", () => {
@@ -44,19 +43,7 @@ describe("session startup catch-up", () => {
     stateDir = testState.stateDir;
   });
 
-  afterEach(async () => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    for (const database of startupHarnessDatabases) {
-      await database.closeShadow();
-    }
-    startupHarnessDatabases.clear();
-    await testState.restoreEnv();
-    clearRuntimeConfigSnapshot();
-    clearConfigCache();
-    resetPluginStateStoreForTests();
-    await testState.cleanup();
-  });
+  afterEach(() => cleanupSessionStartupCatchupFixtures(testState));
 
   async function writeSessionFile(
     name: string,

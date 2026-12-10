@@ -2,7 +2,7 @@
  * Hosts the local OpenClaw sandbox exec-server that Codex app-server native
  * execution can register as an external environment.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { isIP } from "node:net";
@@ -79,14 +79,44 @@ export async function ensureCodexSandboxExecServerEnvironment(params: {
     params.requireProcessAuthority && !("node" in execServer)
       ? getCodexNativeProcessClient(params.client)
       : undefined;
-  if (processAuthority && !("node" in execServer)) {
-    const authorities = (execServer.processAuthorities ??= new Map());
-    if (!authorities.has(processAuthority.authPath)) {
-      const unsubscribe = params.client.addCloseHandler(() => {
-        unsubscribe();
-        authorities.delete(processAuthority.authPath);
+  // A released listener's URL can still be dialed by Codex. Its capability
+  // must not authorize requests on another listener owned by the same client.
+  const processAuthorityPath = processAuthority
+    ? `${execServer.authPath}${processAuthority.authPath}`
+    : undefined;
+  if (!("node" in execServer)) {
+    let retained = execServer.clients.get(params.client);
+    if (!retained) {
+      retained = { unsubscribe: () => {} };
+      execServer.clients.set(params.client, retained);
+      const ownership = retained;
+      // Codex can retain selected environments and background processes after a
+      // turn ends, including when environment/add's response was lost. Keep
+      // their endpoint until the physical client transport has exited.
+      const externalProcess =
+        params.appServerStartOptions?.transport === "websocket" ||
+        params.appServerStartOptions?.transport === "unix";
+      ownership.unsubscribe = params.client.addTransportExitHandler(() => {
+        ownership.unsubscribe();
+        // External Codex processes retain their environment registry across
+        // connection loss. Only our registry shutdown can retire this endpoint.
+        if (externalProcess) {
+          return;
+        }
+        execServer.clients.delete(params.client);
+        if (ownership.authorityPath) {
+          execServer.processAuthorities?.delete(ownership.authorityPath);
+        }
+        void closeOpenClawExecServerIfUnused(execServer).catch((error: unknown) => {
+          embeddedAgentLog.warn("codex sandbox exec-server client cleanup failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
       });
-      authorities.set(processAuthority.authPath, { authority: processAuthority, unsubscribe });
+    }
+    if (processAuthority && processAuthorityPath) {
+      retained.authorityPath = processAuthorityPath;
+      (execServer.processAuthorities ??= new Map()).set(processAuthorityPath, processAuthority);
     }
   }
   const environmentId = nodeLease
@@ -97,8 +127,8 @@ export async function ensureCodexSandboxExecServerEnvironment(params: {
   try {
     const execServerUrl = nodeLease
       ? `${execServer.url}?lease=${nodeLease.id}`
-      : processAuthority
-        ? new URL(processAuthority.authPath, execServer.url).href
+      : processAuthorityPath
+        ? new URL(processAuthorityPath, execServer.url).href
         : execServer.url;
     await params.client.request(
       "environment/add",
@@ -133,7 +163,7 @@ export async function releaseCodexSandboxExecServerEnvironment(
     return;
   }
   const server = await sandboxExecServerRegistry.servers
-    .get(sandbox.runtimeId)
+    .get(readCodexPlacementNodeId(sandbox) ? sandbox.runtimeId : sandbox)
     ?.catch(() => undefined);
   if (server) {
     const nodeLease = environment && codexNodeExecServerLeases.get(environment);
@@ -173,16 +203,18 @@ async function acquireOpenClawExecServer(params: {
   onExecutionDisconnect?: (error: Error) => void;
 }): Promise<{ server: OpenClawLeasedExecServer; nodeLease?: CodexNodeExecServerLease }> {
   const { sandbox, runtime, signal, onExecutionDisconnect } = params;
-  const key = sandbox.runtimeId;
+  // Local backend/filesystem handles and the listener's async context belong
+  // to this admitted sandbox context. A later turn on the same runtime needs
+  // its own environment; retained processes keep their original endpoint.
+  const key = readCodexPlacementNodeId(sandbox) ? sandbox.runtimeId : sandbox;
   while (true) {
     let promise = sandboxExecServerRegistry.servers.get(key);
     if (!promise) {
       const created = startOpenClawExecServer(sandbox);
-      const createdKey = sandbox.runtimeId;
-      sandboxExecServerRegistry.servers.set(createdKey, created);
+      sandboxExecServerRegistry.servers.set(key, created);
       void created.catch(() => {
-        if (sandboxExecServerRegistry.servers.get(createdKey) === created) {
-          sandboxExecServerRegistry.servers.delete(createdKey);
+        if (sandboxExecServerRegistry.servers.get(key) === created) {
+          sandboxExecServerRegistry.servers.delete(key);
         }
       });
       promise = created;
@@ -294,10 +326,9 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
   if (!address || typeof address === "string") {
     throw new Error("OpenClaw Codex exec-server did not bind to a TCP port.");
   }
-  const environmentId = `openclaw-sandbox-${createHash("sha256")
-    .update(sandbox.runtimeId)
-    .digest("hex")
-    .slice(0, 16)}`;
+  // Codex retains an environment while its selected ID and cwd stay equal.
+  // A replacement listener must select a new instance with its own live URL.
+  const environmentId = `openclaw-sandbox-${randomUUID()}`;
   const authPath = `/openclaw-${randomUUID()}`;
   const url = `ws://127.0.0.1:${address.port}${authPath}`;
   const common = {
@@ -316,6 +347,7 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
       ? { ...common, node: { id: connection.id, leases: new Map() } }
       : {
           ...common,
+          clients: new Map(),
           backend: connection.backend,
           fsBridge: connection.fsBridge,
           // Bind isolation to this provisioned runtime, not mutable config or request claims.
@@ -338,11 +370,7 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
       handleNodeConnection(execServer, socket, requestUrl);
       return;
     }
-    handleConnection(
-      execServer,
-      socket,
-      execServer.processAuthorities?.get(requestUrl.pathname)?.authority,
-    );
+    handleConnection(execServer, socket, execServer.processAuthorities?.get(requestUrl.pathname));
   });
   embeddedAgentLog.info("codex sandbox exec-server started", {
     environmentId,
@@ -367,17 +395,26 @@ async function releaseOpenClawExecServer(execServer: OpenClawLeasedExecServer): 
     return;
   }
   execServer.refCount = Math.max(0, execServer.refCount - 1);
-  if (execServer.refCount > 0) {
+  await closeOpenClawExecServerIfUnused(execServer);
+}
+
+async function closeOpenClawExecServerIfUnused(
+  execServer: OpenClawLeasedExecServer,
+): Promise<void> {
+  if (execServer.refCount > 0 || (!("node" in execServer) && execServer.clients.size > 0)) {
     return;
   }
-  const current = await sandboxExecServerRegistry.servers
-    .get(execServer.sandbox.runtimeId)
-    ?.catch(() => undefined);
-  if (execServer.refCount > 0 || execServer.closed) {
+  const key = "node" in execServer ? execServer.sandbox.runtimeId : execServer.sandbox;
+  const current = await sandboxExecServerRegistry.servers.get(key)?.catch(() => undefined);
+  if (
+    execServer.refCount > 0 ||
+    execServer.closed ||
+    (!("node" in execServer) && execServer.clients.size > 0)
+  ) {
     return;
   }
   if (current === execServer) {
-    sandboxExecServerRegistry.servers.delete(execServer.sandbox.runtimeId);
+    sandboxExecServerRegistry.servers.delete(key);
   }
   await sandboxExecServerRegistry.close(execServer);
 }

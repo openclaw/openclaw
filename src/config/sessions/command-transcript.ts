@@ -103,6 +103,11 @@ export async function prepareCommandTranscriptInput(
   return redactCommandTranscriptText(commandText, await redactConfigCommandInput(commandText));
 }
 
+/** The shared, stored form of delivered command output. */
+export function prepareCommandTranscriptReply(rawCommandText: string, replyText: string): string {
+  return redactCommandTranscriptText(normalizeCommandTranscriptText(rawCommandText), replyText);
+}
+
 type CommandExchangeParams = Pick<
   Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
   | "agentId"

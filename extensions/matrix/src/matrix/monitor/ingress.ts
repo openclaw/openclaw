@@ -40,6 +40,7 @@ export function createMatrixIngressMonitor(params: {
   accountId: string;
   client: Pick<MatrixClient, "hydrateEvents" | "crypto">;
   startupMs: number;
+  shouldAwaitDecryption: (roomId: string, event: MatrixRawEvent) => Promise<boolean>;
   dispatch: (
     roomId: string,
     event: MatrixRawEvent,
@@ -94,6 +95,11 @@ export function createMatrixIngressMonitor(params: {
         hydrated.type === EventType.RoomMessageEncrypted ||
         getMatrixEventProjection(hydrated)?.decryptionFailure
       ) {
+        // A rejected sender must not hold the room's ordered lane while waiting
+        // for a key. Admission uses the readable room and sender envelope.
+        if (!(await params.shouldAwaitDecryption(roomId, event))) {
+          return;
+        }
         throw new Error("Matrix ingress event is waiting for decryption");
       }
       return await params.dispatch(roomId, hydrated, lifecycle);

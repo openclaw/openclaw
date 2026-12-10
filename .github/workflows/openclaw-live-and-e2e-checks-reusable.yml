@@ -1468,19 +1468,6 @@ jobs:
           cache-mode: restore
           node-version: ${{ env.NODE_VERSION }}
           install-bun: "true"
-          build-all-cache-scope: full
-
-      - name: Build dist for special E2E
-        if: |
-          (
-            (inputs.include_repo_e2e && matrix.requires_repo_e2e) ||
-            (inputs.include_live_suites && matrix.requires_live_suites)
-          ) &&
-          (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id)
-        env:
-          NODE_OPTIONS: --max-old-space-size=8192
-          OPENCLAW_BUILD_PRIVATE_QA: "1"
-        run: pnpm build
 
       - *download_test_bun
       - *activate_test_bun

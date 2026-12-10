@@ -103,10 +103,11 @@ struct NativeUsageScreen: View {
                     self.usage
                 }
             } else {
-                ContentUnavailableView {
-                    Label { Text("Gateway disconnected").font(OpenClawType.title3) }
-                        icon: { Image(systemName: "wifi.slash") }
-                } description: { Text("Connect to OpenClaw to see usage.").font(OpenClawType.body) }
+                GatewayUnavailableView(
+                    systemImage: "gauge.with.dots.needle.33percent",
+                    purpose: String(localized: "Usage shows tokens and cost for each model."),
+                    reload: { self.refresh += 1 })
+                    .listRowBackground(Color.clear)
             }
         }
         .tint(Color.primary)

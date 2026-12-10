@@ -231,6 +231,7 @@ describe("command gating", () => {
       cfg: { commands: { bash } },
       sessionKey: "agent:main:main",
       runtimePolicySessionKey: "agent:main:main",
+      workspaceDir: "/tmp/openclaw-test-workspace",
       isGroup: false,
       elevated: {
         enabled: true,

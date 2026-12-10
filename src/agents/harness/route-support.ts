@@ -69,7 +69,7 @@ export function resolveAgentHarnessRouteRejection(
 
 /** Older harnesses and execution contexts continue through scoped support admission. */
 export function resolveAgentHarnessSupport(
-  harness: AgentHarness,
+  harness: Pick<AgentHarness, "routeSupport" | "supports">,
   context: AgentHarnessSupportContext,
   projection: boolean,
 ) {

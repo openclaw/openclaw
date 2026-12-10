@@ -281,6 +281,7 @@ describe("cron service timer seam coverage", () => {
       );
       const job = {
         ...createDueScriptJob({ now, sessionTarget: target }),
+        scheduledToolPolicy: { version: 1, mode: "trusted" } as const,
         agentId: undefined,
         sessionKey,
       };

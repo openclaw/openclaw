@@ -2,6 +2,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { validateMentionsListResult } from "../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -24,6 +25,7 @@ import {
 } from "./mention-inbox-store.worker.js";
 import * as mentionWorker from "./mention-inbox-worker.js";
 import {
+  SESSION_ID,
   SESSION_KEY,
   expectMentionError,
   withMentionInbox as withInbox,
@@ -81,6 +83,31 @@ it("recovers the same authenticated reader after the profile catalog becomes rea
     {},
     { retainProfileCatalog: false },
   ));
+
+it.each(["writer", "visibility"] as const)(
+  "records a prepared mention across a %s change only if sharing is unchanged",
+  (change) =>
+    withInbox(async (f) => {
+      const commit = mentionWorker.commitMentionChanges;
+      let changed = false;
+      vi.spyOn(mentionWorker, "commitMentionChanges").mockImplementationOnce(async (...args) => {
+        const entry = await applySessionEntryOperation(
+          { agentId: "main", sessionKey: SESSION_KEY },
+          change === "writer"
+            ? { kind: "writer-claim", expected: { sessionId: SESSION_ID }, runId: "seed" }
+            : { kind: "fields", patch: { visibility: "draft" } },
+        );
+        changed =
+          change === "writer" ? entry?.activeWriterRunId === "seed" : entry?.visibility === "draft";
+        return commit(...args);
+      });
+      await f.post("followup");
+      expect(changed).toBe(true);
+      expect(storedSnapshot()?.sources.map((source) => source.message?.content.messageId)).toEqual(
+        change === "writer" ? ["message-followup"] : [],
+      );
+    }),
+);
 
 it("dismisses an absent mention while an unrelated session is published", () =>
   withInbox(async (f) => {

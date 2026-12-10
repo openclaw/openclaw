@@ -74,26 +74,16 @@ beforeEach(async () => {
     application: await applyRuntime!(firstInstall),
   }));
 });
-async function requestInstall(
+async function requestCard(
   f: Fixture,
-  sessionKey?: string,
-  agentId?: string,
+  method: "plugins.install" | "mcp.authLogin",
+  params: Record<string, string>,
   client = f.client,
 ) {
   const respond = vi.fn<RespondFn>();
   f.context.applyPluginLifecycleChange ??= async () => application;
   await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: "install-click",
-      method: "plugins.install",
-      params: {
-        source: "clawhub",
-        packageName: "@fixture/workboard",
-        ...(sessionKey ? { sessionKey } : {}),
-        ...(agentId ? { agentId } : {}),
-      },
-    },
+    req: { type: "req", id: "card-click", method, params },
     context: f.context,
     client,
     respond,
@@ -101,6 +91,20 @@ async function requestInstall(
     extraHandlers: pluginMutationHandlers,
   });
   return respond.mock.calls[0];
+}
+
+function requestInstall(f: Fixture, sessionKey?: string, agentId?: string, client = f.client) {
+  return requestCard(
+    f,
+    "plugins.install",
+    {
+      source: "clawhub",
+      packageName: "@fixture/workboard",
+      ...(sessionKey ? { sessionKey } : {}),
+      ...(agentId ? { agentId } : {}),
+    },
+    client,
+  );
 }
 
 async function seedGlobalConversations(f: Fixture) {
@@ -329,7 +333,7 @@ describe("plugin install from a chat card", () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   });
 
-  it("refuses an install targeting an agent outside the admin's named role", async () => {
+  it("refuses card actions targeting an agent outside the admin's named role", async () => {
     await using f = await createFixture({ active: false });
     await seedGlobalConversations(f);
     const admin = roleClient("write", "card-installer");
@@ -347,6 +351,23 @@ describe("plugin install from a chat card", () => {
       },
     ]);
     expect(await requestInstall(f, "global", "research", admin)).toMatchObject([
+      false,
+      undefined,
+      { code: "FORBIDDEN", message: expect.stringContaining("agent") },
+    ]);
+    expect(
+      await requestCard(
+        f,
+        "mcp.authLogin",
+        {
+          serverName: "docs",
+          sessionId: "card-sign-in",
+          sessionKey: "global",
+          agentId: "research",
+        },
+        admin,
+      ),
+    ).toMatchObject([
       false,
       undefined,
       { code: "FORBIDDEN", message: expect.stringContaining("agent") },

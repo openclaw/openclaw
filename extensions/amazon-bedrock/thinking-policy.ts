@@ -10,6 +10,10 @@ import type {
   ProviderRuntimeModel,
   ProviderThinkingProfile,
 } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  supportsClaudeNativeXhighEffort,
+  usesClaude5RequestContract,
+} from "openclaw/plugin-sdk/provider-model-shared";
 
 const BASE_CLAUDE_THINKING_LEVELS = [
   { id: "off" },
@@ -30,12 +34,7 @@ export function isAmazonErgoModel(model: Pick<ProviderRuntimeModel, "id" | "para
 }
 
 export function isClaude5BedrockModel(model: Pick<ProviderRuntimeModel, "id" | "params">): boolean {
-  return Boolean(
-    resolveClaudeFable5ModelIdentity(model) ||
-    resolveClaudeMythos5ModelIdentity(model) ||
-    resolveClaudeOpus5ModelIdentity(model) ||
-    resolveClaudeSonnet5ModelIdentity(model),
-  );
+  return usesClaude5RequestContract(model);
 }
 
 function isOpus47Or48BedrockModelRef(modelRef: string): boolean {
@@ -50,7 +49,7 @@ function isOpus46BedrockModelRef(modelRef: string): boolean {
   );
 }
 
-export function isOpus47OrNewerBedrockModelRef(modelRef: string): boolean {
+function isOpus47OrNewerBedrockModelRef(modelRef: string): boolean {
   return (
     /(?:^|[/.:])(?:(?:us|eu|ap|apac|au|jp|global)\.)?(?:anthropic\.)?claude-opus-5(?:$|[-.:/])/i.test(
       modelRef,
@@ -61,21 +60,6 @@ export function isOpus47OrNewerBedrockModelRef(modelRef: string): boolean {
 function isMythosPreviewBedrockModelRef(modelRef: string): boolean {
   return /(?:^|[/.:])(?:(?:us|eu|ap|apac|au|jp|global)\.)?(?:anthropic\.)?claude-mythos-preview(?:$|[-.:/])/i.test(
     modelRef,
-  );
-}
-
-export function isLatestAdaptiveBedrockModelRef(
-  modelId: string,
-  params?: Record<string, unknown>,
-): boolean {
-  const modelRef = { id: modelId, params };
-  const canonicalModelId = resolveClaudeModelIdentity(modelRef);
-  return (
-    isClaude5BedrockModel(modelRef) ||
-    [modelId, canonicalModelId].some(
-      (candidate) =>
-        isOpus47OrNewerBedrockModelRef(candidate) || isMythosPreviewBedrockModelRef(candidate),
-    )
   );
 }
 
@@ -112,9 +96,8 @@ export function resolveBedrockNativeThinkingLevelMap(
   if (!supportsBedrockNativeMaxEffort(modelId, params)) {
     return undefined;
   }
-  const canonicalModelId = resolveClaudeModelIdentity(modelRef);
   return {
-    xhigh: [modelId, canonicalModelId].some(isOpus47OrNewerBedrockModelRef) ? "xhigh" : null,
+    xhigh: supportsClaudeNativeXhighEffort(modelRef) ? "xhigh" : null,
     max: "max",
   };
 }
@@ -131,26 +114,14 @@ export function resolveBedrockThinkingProfile(
     };
   }
   const trimmed = modelId.trim();
-  const canonicalModelId = resolveClaudeModelIdentity({ id: trimmed, params });
-  const modelRefs = [trimmed, canonicalModelId];
-  const fableModelId = resolveClaudeFable5ModelIdentity({ id: trimmed, params });
-  const preserveWhenCatalogReasoningFalse = Boolean(
-    fableModelId ||
-    resolveClaudeMythos5ModelIdentity({ id: trimmed, params }) ||
-    resolveClaudeSonnet5ModelIdentity({ id: trimmed, params }),
-  );
-  const claude5 =
-    preserveWhenCatalogReasoningFalse ||
-    resolveClaudeOpus5ModelIdentity({ id: trimmed, params }) !== undefined;
-  if (claude5 || modelRefs.some(isOpus47Or48BedrockModelRef)) {
+  if (isClaude5BedrockModel({ id: trimmed, params })) {
+    return resolveClaudeThinkingProfile(trimmed, params, { includeNativeMax: true });
+  }
+  const modelRefs = [trimmed, resolveClaudeModelIdentity({ id: trimmed, params })];
+  if (modelRefs.some(isOpus47Or48BedrockModelRef)) {
     return {
       levels: [...BASE_CLAUDE_THINKING_LEVELS, { id: "xhigh" }, { id: "adaptive" }, { id: "max" }],
-      defaultLevel: fableModelId
-        ? resolveClaudeThinkingProfile(fableModelId).defaultLevel
-        : claude5
-          ? "high"
-          : "off",
-      ...(preserveWhenCatalogReasoningFalse ? { preserveWhenCatalogReasoningFalse } : {}),
+      defaultLevel: "off",
     };
   }
   if (modelRefs.some(isOpus46BedrockModelRef)) {
