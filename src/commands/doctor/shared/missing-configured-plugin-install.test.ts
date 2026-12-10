@@ -901,6 +901,60 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(result.warnings).toStrictEqual([]);
   });
 
+  it.each([undefined, "1"])(
+    "installs missing plugins only outside Nix mode and keeps recorded repairs (OPENCLAW_NIX_MODE=%s)",
+    async (nixMode) => {
+      const records = installedRecords("discord", {
+        spec: "@openclaw/discord",
+        installPath: "/missing/discord",
+      });
+      mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
+      mocks.updateNpmInstalledPlugins.mockResolvedValue({
+        changed: false,
+        config: { plugins: { installs: records } },
+        outcomes: [{ pluginId: "discord", status: "skipped", message: "unchanged" }],
+      });
+      installNpm.mockImplementation(
+        async ({ expectedPluginId, spec }: { expectedPluginId: string; spec: string }) =>
+          successfulInstall({ pluginId: expectedPluginId, npmSpec: spec }),
+      );
+      mocks.listChannelPluginCatalogEntries.mockReturnValue([
+        {
+          id: "discord",
+          pluginId: "discord",
+          meta: { label: "Discord" },
+          install: { npmSpec: "@openclaw/discord" },
+        },
+        {
+          id: "matrix",
+          pluginId: "matrix",
+          meta: { label: "Matrix" },
+          install: { npmSpec: "@openclaw/plugin-matrix" },
+          trustedSourceLinkedOfficialInstall: true,
+        },
+      ]);
+
+      await repairConfiguredPlugins(
+        {
+          plugins: { entries: { discord: { enabled: true }, matrix: { enabled: true } } },
+          channels: {
+            discord: { enabled: true, token: "secret" },
+            matrix: { enabled: true, homeserver: "https://matrix.example.org" },
+          },
+        },
+        { OPENCLAW_NIX_MODE: nixMode },
+      );
+
+      expect(mocks.updateNpmInstalledPlugins).toHaveBeenCalledWith(
+        expect.objectContaining({ pluginIds: ["discord"] }),
+      );
+      // Outside Nix mode, the candidate loop also replaces the unrepaired recorded payload.
+      expect(installNpm.mock.calls.map(([request]) => request.expectedPluginId).toSorted()).toEqual(
+        nixMode ? [] : ["discord", "matrix"],
+      );
+    },
+  );
+
   it.each([
     { installed: false, expectedVersion: "2026.9.3" },
     { installed: true, expectedVersion: "2026.8.1" },
