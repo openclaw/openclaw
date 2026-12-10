@@ -444,7 +444,7 @@ export function createKnowledgeService(
         let observedFile: CheckedMemorySource | undefined;
         let requestedFiles = check?.files;
         if (check && target && target.path !== "workspace") {
-          requestedFiles = dbCheck ? undefined : [target];
+          requestedFiles = dbCheck ? undefined : [{ path: target.path }];
         }
         let dailyInventory: Promise<string[] | undefined> | undefined;
         const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
