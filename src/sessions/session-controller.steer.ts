@@ -297,7 +297,7 @@ export async function sendSessionControllerSteer(
     return steer.result;
   }
   if (input.injection) {
-    return input.steerNow ? { status: "accepted" } : queued("busy");
+    return input.injection.accepted ? { status: "accepted" } : queued("busy");
   }
   if (input.phase !== "waiting" || !input.custody.enqueued || input.withdrawalHolds) {
     return queued("busy");

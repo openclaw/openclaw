@@ -587,6 +587,7 @@ export type SessionControllerInput = {
     settled: Promise<boolean>;
     settle(accepted: boolean): void;
     admitted?: boolean;
+    accepted?: boolean;
   };
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
   steer?: {

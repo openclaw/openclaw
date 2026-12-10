@@ -217,6 +217,7 @@ export function beginSessionControllerSourceInjection(
         // Native acceptance releases successors; final settlement alone decides replay custody.
         // Native commits can depend on later input, e.g. an answer to a pending question.
         settleSessionControllerSourceInjectionOrder(input, true);
+        pending.accepted = true;
         input.steerNow = steerNow ?? input.steerNow;
         // Accepted input changes the chat's pending rows without a transcript append.
         emitSessionLifecycleEvent({

@@ -14,7 +14,7 @@ const reason = {
 
 const catalog = {
   chat: {
-    queue: {
+    pendingInputs: {
       steerRefused: {
         no_active_run: "There’s no active reply to steer. This message will stay queued.",
         target_ended:
@@ -26,8 +26,6 @@ const catalog = {
           "This message uses different settings from the current reply. It will stay queued.",
         busy: "This message is already being handled. Its position will update shortly.",
       },
-    },
-    pendingInputs: {
       steerLoadFailed: "Couldn’t load Steer. Your message is still queued. Reload and try again.",
       reason,
       endCause: {

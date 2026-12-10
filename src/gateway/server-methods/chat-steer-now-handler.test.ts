@@ -34,6 +34,7 @@ import {
   captureReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
 import {
+  beginSessionControllerSourceInjection,
   bindSessionControllerSource,
   reserveSessionControllerSource,
   retireSessionControllerInput,
@@ -500,6 +501,12 @@ it("reconciles proven queued retry withdrawal after its admission ACK", async ({
     const row = expectDefined(buildPendingInputQueueItems(page.items)[0], "original queue row");
     expect(row.sendError).toMatch(/reply.*ended|reply.*finished/i);
     expect(row.sendError).not.toMatch(/different settings/i);
+    const sendNow = beginSessionControllerSourceInjection(f.input, { retryWithdrawnSteer: true });
+    expect(await f.send(f.client, { retryQueued: true })).toEqual([
+      true,
+      { status: "queued", reason: "busy" },
+    ]);
+    sendNow.finish(false);
     expect(f.requests).toHaveLength(1);
     expect(f.dispatch).not.toHaveBeenCalled();
   });
