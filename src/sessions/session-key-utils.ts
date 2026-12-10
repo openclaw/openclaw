@@ -131,6 +131,10 @@ export function getSubagentDepth(sessionKey: string | undefined | null): number 
   return matches?.length ?? 0;
 }
 
+export function isDashboardSessionKey(sessionKey: string): boolean {
+  return parseAgentSessionKey(sessionKey)?.rest.startsWith("dashboard:") === true;
+}
+
 export function isAcpSessionKey(sessionKey: string | undefined | null): boolean {
   return hasSessionKeyPrefix(sessionKey, "acp:");
 }

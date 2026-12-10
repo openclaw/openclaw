@@ -18,6 +18,7 @@ import {
   parseAgentSessionKey,
 } from "../../../routing/session-key.js";
 import type { InputProvenance } from "../../../sessions/input-provenance.js";
+import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { readDelegatedToolPolicy, type DelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import {
   normalizeInheritedToolAllowlist,
@@ -68,10 +69,6 @@ function shouldInspectStoredSubagentEnvelope(sessionKey: string): boolean {
   // ACP session keys can represent resumed subagents only when their persisted
   // envelope carries subagent metadata or points back to a subagent parent.
   return isSubagentSessionKey(sessionKey) || isAcpSessionKey(sessionKey);
-}
-
-function isDashboardSessionKey(sessionKey: string): boolean {
-  return parseAgentSessionKey(sessionKey)?.rest.startsWith("dashboard:") === true;
 }
 
 function isSameAgentSessionStore(leftSessionKey: string, rightSessionKey: string): boolean {

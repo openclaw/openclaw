@@ -11,6 +11,7 @@ import {
   type RpcSourceRef,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
+import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
@@ -155,6 +156,9 @@ function hasRetainedControllerExecution(entry: SubagentRunRecord): boolean {
 
 /** A hidden subagent chat whose task ended: its scope keys and when it ended; undefined while it can still take a turn. */
 function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
+  if (isDashboardSessionKey(childSessionKey)) {
+    return undefined;
+  }
   const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
   if (
     runs.length === 0 ||
@@ -163,7 +167,6 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
         !hasSubagentRunEnded(run) ||
         isYieldedSubagentRun(run) ||
         run.suppressAnnounceReason === "steer-restart" ||
-        // A visible spawned session is a chat: reset, delete and archive end it.
         run.spawnMode === "session",
     )
   ) {
