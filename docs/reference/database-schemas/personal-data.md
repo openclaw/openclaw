@@ -88,8 +88,10 @@ recent IDs. v2026.12.7 clears both blobs on import, so a subsequent downgrade to
 v2026.8.2 loses those IDs.
 
 Forget imports the queue and stages removal before clearing Access. A failed
-Access cleanup cancels the stage. Bootstrap pairing replaces the old route
-while keeping disputed text and its reserved ID. A queue written before
+Access cleanup cancels the stage. If the app stops after staging bootstrap
+pairing, a still-registered connection keeps its queued work and drafts on
+restart. Committing the replacement clears the old route and preserves the
+disputed original and its reserved ID in the same SQLite transaction. A queue written before
 irreversible removal is imported before cleanup resumes. Full onboarding reset
 clears both preference keys and the client databases.
 

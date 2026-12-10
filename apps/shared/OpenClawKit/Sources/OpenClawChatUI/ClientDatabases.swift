@@ -170,7 +170,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     }
 
     /// Stages the cross-owner Forget before pairing metadata is removed.
-    public func stageGatewayRemoval(gatewayID: String, replacingPairing: Bool = false) throws {
+    public func stageGatewayRemoval(gatewayID: String) throws {
         let gatewayHash = Self.gatewayIdentityHash(gatewayID)
         let existingPhase = try self.gatewayRemovalPhase(gatewayHash: gatewayHash)
         if existingPhase == GatewayRemovalPhase.committing.rawValue {
@@ -205,46 +205,12 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                     Date().timeIntervalSince1970,
                     GatewayRemovalPhase.staged.rawValue,
                 ])
-            if replacingPairing {
-                let preserved = try String.fetchAll(
-                    db,
-                    sql: """
-                    UPDATE watch_message_journal SET gateway_id = NULL WHERE gateway_id = ?
-                      AND (kind = 'legacyOriginal' OR kind GLOB 'legacyReservation:*')
-                    RETURNING command_id
-                    """,
-                    arguments: [gatewayID])
-                if !preserved.isEmpty {
-                    try self.beginGatewayErasure(db, gatewayID: gatewayID, gatewayHash: gatewayHash)
-                    for id in preserved {
-                        try db.execute(
-                            sql: "UPDATE watch_message_journal SET gateway_id = ? WHERE command_id = ?",
-                            arguments: [gatewayID, id])
-                    }
-                }
-            }
         }
-    }
-
-    private func beginGatewayErasure(_ db: Database, gatewayID: String, gatewayHash: String) throws {
-        guard !self.hasQueuedWatchMessages()
-        else { throw DatabaseError(message: "Older Watch messages need importing.") }
-        try db.execute(
-            sql: """
-            UPDATE forgotten_gateways SET cleanup_phase = ?
-            WHERE gateway_hash = ? AND gateway_id = ? AND cleanup_phase = ?
-            """,
-            arguments: [
-                GatewayRemovalPhase.committing.rawValue,
-                gatewayHash,
-                gatewayID,
-                GatewayRemovalPhase.staged.rawValue,
-            ])
     }
 
     /// Commits a staged forget after the registry owner has removed pairing
     /// metadata. A failed commit remains staged for startup reconciliation.
-    public func commitGatewayRemoval(gatewayID: String) throws {
+    public func commitGatewayRemoval(gatewayID: String, replacingPairing: Bool = false) throws {
         let gatewayHash = Self.gatewayIdentityHash(gatewayID)
         let existingPhase = try self.gatewayRemovalPhase(gatewayHash: gatewayHash)
         if existingPhase == GatewayRemovalPhase.scrubbing.rawValue {
@@ -268,7 +234,36 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 throw DatabaseError(message: "gateway removal was not staged")
             }
             if phase == GatewayRemovalPhase.staged.rawValue {
-                try self.beginGatewayErasure(db, gatewayID: gatewayID, gatewayHash: gatewayHash)
+                guard !self.hasQueuedWatchMessages()
+                else { throw DatabaseError(message: "Older Watch messages need importing.") }
+                let preserved: [String] = if replacingPairing {
+                    try String.fetchAll(
+                        db,
+                        sql: """
+                        UPDATE watch_message_journal SET gateway_id = NULL WHERE gateway_id = ?
+                          AND (kind = 'legacyOriginal' OR kind GLOB 'legacyReservation:*')
+                        RETURNING command_id
+                        """,
+                        arguments: [gatewayID])
+                } else {
+                    []
+                }
+                try db.execute(
+                    sql: """
+                    UPDATE forgotten_gateways SET cleanup_phase = ?
+                    WHERE gateway_hash = ? AND gateway_id = ? AND cleanup_phase = ?
+                    """,
+                    arguments: [
+                        GatewayRemovalPhase.committing.rawValue,
+                        gatewayHash,
+                        gatewayID,
+                        GatewayRemovalPhase.staged.rawValue,
+                    ])
+                for id in preserved {
+                    try db.execute(
+                        sql: "UPDATE watch_message_journal SET gateway_id = ? WHERE command_id = ?",
+                        arguments: [gatewayID, id])
+                }
             }
             try db.execute(sql: "DELETE FROM outbox_commands WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM composer_drafts WHERE gateway_id = ?", arguments: [gatewayID])

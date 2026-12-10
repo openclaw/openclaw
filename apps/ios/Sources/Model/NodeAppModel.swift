@@ -1160,7 +1160,7 @@ final class NodeAppModel {
             guard self.clientDatabases === clientDatabases else { throw CancellationError() }
             guard !self.activeChatOfflineRemovals.contains(gatewayKey),
                   replacingPairing || !self.hasHeldWatchMessages(for: gatewayID) else { return false }
-            try clientDatabases.stageGatewayRemoval(gatewayID: gatewayID, replacingPairing: replacingPairing)
+            try clientDatabases.stageGatewayRemoval(gatewayID: gatewayID)
             self.activeChatOfflineRemovals.insert(gatewayKey)
             if GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID) == gatewayKey {
                 self.invalidateChatSessionRoutingRestore()
@@ -1175,13 +1175,13 @@ final class NodeAppModel {
         }
     }
 
-    func commitChatOfflineDataRemoval(gatewayID: String) -> Bool {
+    func commitChatOfflineDataRemoval(gatewayID: String, replacingPairing: Bool = false) -> Bool {
         guard let gatewayKey = GatewayStableIdentifier.key(gatewayID),
               let clientDatabases
         else { return false }
         defer { self.activeChatOfflineRemovals.remove(gatewayKey) }
         do {
-            try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID)
+            try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID, replacingPairing: replacingPairing)
             self.quarantinedChatOfflineGatewayIDs.remove(gatewayKey)
             self.chatTranscriptCachesByGatewayID.removeValue(forKey: gatewayKey)
             self.chatTranscriptCacheGeneration &+= 1
@@ -1227,7 +1227,7 @@ final class NodeAppModel {
         if let gatewayID, !gatewayID.isEmpty {
             guard await self.stageChatOfflineDataRemoval(gatewayID: gatewayID, replacingPairing: true)
             else { return false }
-            return self.commitChatOfflineDataRemoval(gatewayID: gatewayID)
+            return self.commitChatOfflineDataRemoval(gatewayID: gatewayID, replacingPairing: true)
         }
 
         guard !self.isResettingClientDatabases else { return false }

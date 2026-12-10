@@ -7457,6 +7457,48 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(defaults.object(forKey: queueKey) == nil)
     }
 
+    @Test @MainActor func `interrupted bootstrap preserves offline work for a registered gateway`() async throws {
+        let registry = await GatewayRegistryTestIsolation()
+        defer { registry.restore() }
+        let gatewayID = "staged-bootstrap-\(UUID())"
+        try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(.init(
+            stableID: gatewayID,
+            kind: .manual,
+            name: "Bootstrap",
+            host: "localhost",
+            port: 443,
+            useTLS: true,
+            lastConnectedAtMs: nil)))
+        let model = NodeAppModel()
+        let databases = try #require(await model.prepareClientDatabases())
+        defer {
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+            model.disconnectGateway()
+        }
+        let journal = try await model.watchMessageJournal()
+        let legacyID = UUID().uuidString
+        let changed = "Changed \(legacyID)"
+        let notes = ["Original", changed].map {
+            OpenClawWatchMessageLegacyImport.Message(
+                id: legacyID, gatewayStableID: gatewayID, text: $0, submittedAtMs: 1)
+        }
+        let copies = try await journal.importLegacy(.init(messages: notes, recentMessageIDs: []), nowMs: 2)
+        let held = try #require(copies.first { $0.displayText == changed })
+        let target = OpenClawChatSessionTarget(sessionKey: "main", agentID: nil)
+        let store = databases.store(gatewayID: gatewayID)
+        store.saveQuickChatDraft("Offline draft", for: target) { _ in }
+        try #require(await store.quickChatDraft(for: target) == "Offline draft")
+
+        try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID, replacingPairing: true))
+        #expect(await store.quickChatDraft(for: target) == "Offline draft")
+        let relaunched = NodeAppModel()
+        defer { relaunched.disconnectGateway() }
+        let reopened = try #require(await relaunched.prepareClientDatabases())
+        #expect(!reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
+        #expect(await reopened.store(gatewayID: gatewayID).quickChatDraft(for: target) == "Offline draft")
+        _ = try await journal.discard(id: held.commandId, exactOwner: held.owner)
+    }
+
     @Test @MainActor func `a disputed Watch copy only blocks Forget for its connection`() async throws {
         let isolation = await GatewayRegistryTestIsolation()
         defer { isolation.restore() }
@@ -7527,8 +7569,11 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let object = try #require(try JSONSerialization.jsonObject(with: cleaned) as? [String: Any])
         #expect(object["promptRoutes"] as? [[String: String]] == [])
         #expect(!model.hasHeldWatchMessages(for: other))
-        let original = try #require(try await journal.entries()
-            .first { $0.displayText == "Saved" && $0.owner?.gatewayStableID == owner })
+        let savedEntries = try await journal.entries()
+        let original = try #require(savedEntries.first {
+            $0.displayText == "Saved" && $0.owner?.gatewayStableID == owner
+        })
+        let reservation = try #require(savedEntries.first { $0.commandId == id })
         let paired = await GatewayOnboardingReset.prepareForBootstrapPairing(
             appModel: model,
             instanceId: GatewaySettingsStore.currentInstanceID(),
@@ -7536,7 +7581,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             disconnectGateway: false)
         #expect(paired)
         let recovered = try await journal.entries()
-        #expect(recovered.contains(original) && recovered.contains(held))
+        #expect(recovered.contains(original) && recovered.contains(reservation) && recovered.contains(held))
         #expect(try await model.discardWatchMessage(held, in: journal) == .applied)
         #expect(try WatchMessageLegacyDefaults.prepare(defaults).legacyImport.recentMessageIDs == ["retired"])
         #expect(await controller.forgetGateway(stableID: owner) == false)
