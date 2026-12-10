@@ -54,6 +54,7 @@ import {
   createAgentRunRestartAbortError,
   resolveAgentRunErrorLifecycleFields,
 } from "./run-termination.js";
+import { prepareAuthFixture } from "./runtime-plan/prepare-auth.test-support.js";
 import * as sessionSuspension from "./session-suspension.js";
 import {
   makeModelFallbackCfg,
@@ -409,6 +410,49 @@ describe("runWithModelFallback", () => {
       },
     ]);
   });
+
+  it.each<[string, string[], string[] | undefined, string[]]>([
+    ["runtime-only fallback", [], ["backup/model-b"], ["model-a", "model-b"]],
+    ["empty override", ["backup/model-b"], [], ["model-a"]],
+    ["deduplicated fallback", ["primary/model-a"], undefined, ["model-a"]],
+    ["last same-provider candidate", ["primary/model-b"], undefined, ["model-a", "model-b"]],
+  ])(
+    "classifies the locked credential on the actual chain: %s",
+    async (_label, configured, override, expected) => {
+      const primary = configuredFallback("primary/model-a", configured);
+      const profileId = "primary:pinned";
+      const run = vi.fn(async (provider: string, model: string) => {
+        if (provider === "primary") {
+          prepareAuthFixture({
+            provider,
+            modelId: model,
+            config: primary.cfg,
+            env: {},
+            sessionAuthProfileId: profileId,
+            sessionAuthProfileSource: "user",
+            authProfileStore: {
+              version: 1,
+              profiles: { [profileId]: { ...oauthCredential(provider), refreshExpiresAt: 1 } },
+            },
+          });
+        }
+        return model;
+      });
+      const result = runWithModelFallback({ ...primary, fallbacksOverride: override, run });
+      if (override?.includes("backup/model-b")) {
+        await expect(result).resolves.toMatchObject({
+          result: "model-b",
+          attempts: [{ reason: "auth", code: "selected_auth_profile_unavailable" }],
+        });
+      } else {
+        await expect(result).rejects.toMatchObject({
+          name: "Error",
+          message: `Auth profile "${profileId}" is not configured for primary.`,
+        });
+      }
+      expect(run.mock.calls.map(([, model]) => model)).toEqual(expected);
+    },
+  );
 
   it("preserves local profile absence without provider reauthentication", async () => {
     const status = 401;

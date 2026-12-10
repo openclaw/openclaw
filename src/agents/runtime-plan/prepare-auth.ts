@@ -16,7 +16,10 @@ import {
   resolveAuthProfileOrderWithMetadata,
 } from "../auth-profiles/order.js";
 import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/read-only-availability.js";
-import { createSelectedAuthProfileUnavailableError } from "../auth-profiles/selection-error.js";
+import {
+  AuthProfileNotConfiguredError,
+  createSelectedAuthProfileUnavailableError,
+} from "../auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
   getStoredRateLimitReset,
@@ -37,7 +40,6 @@ import {
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { prepareNativeCommandAuth } from "../model-native-command-auth.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
-import { resolveConfiguredModelFallbacks } from "../model-selection-resolve.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import {
   buildProviderModelAuthDirectSource,
@@ -347,23 +349,26 @@ export function prepareAgentRuntimeAuth(
         })
       : { eligible: false, reasonCode: "profile_missing" };
     if (!eligible) {
+      const error = new AuthProfileNotConfiguredError(
+        lockedProfileId,
+        authProfileSelectionProvider,
+      );
       if (
-        reasonCode === "profile_missing"
-          ? params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
-          : reasonCode !== "provider_mismatch" &&
-            reasonCode !== "mode_mismatch" &&
-            resolveConfiguredModelFallbacks({ cfg: params.config ?? {}, agentId: params.agentId })
-              .length > 0
+        params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk" &&
+        (reasonCode === "profile_missing" ||
+          reasonCode === "refresh_failed" ||
+          reasonCode === "expired" ||
+          reasonCode === "missing_credential" ||
+          reasonCode === "unresolved_ref")
       ) {
         throw createSelectedAuthProfileUnavailableError({
           profileId: lockedProfileId,
           provider: authProfileSelectionProvider,
           modelId: params.modelId,
+          cause: reasonCode === "profile_missing" ? undefined : error,
         });
       }
-      throw new Error(
-        `Auth profile "${lockedProfileId}" is not configured for ${authProfileSelectionProvider}.`,
-      );
+      throw error;
     }
   }
 
