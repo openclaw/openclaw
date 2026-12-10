@@ -62,8 +62,6 @@ for (const [name, command, PATHEXT, searchDir, childDir, expected] of resolution
 }
 
 windowsIt("resolves commands under a cwd containing a semicolon", async ({ cwd }) => {
-  // Semicolons are legal in Windows directory names, so prepared search
-  // directories must not be re-joined into one PATH string before probing.
   const childCwd = path.join(cwd, "project;literal");
   await mkdir(path.join(childCwd, "bin"), { recursive: true });
   await writeFile(path.join(childCwd, "bin", "tool.exe"), "");
