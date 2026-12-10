@@ -153,6 +153,7 @@ export async function inspectOwnGitHubPullRequest(params: {
   ownPublication: boolean;
   identity: Awaited<ReturnType<typeof prepareCurrentGitHubPublicationIdentity>>;
   publishedHeadCommit?: string;
+  publishedWorktreeId?: string;
   requirePublicRepositories: boolean;
 }> {
   const authority = captureGitHubPublicationActionAuthority(params.requester);
@@ -232,6 +233,9 @@ export async function inspectOwnGitHubPullRequest(params: {
     assertCurrent: inspected.assertCurrent,
     ownPublication: inspected.ownPublication,
     requirePublicRepositories: inspected.requirePublicRepositories,
+    ...(inspected.ownPublication && published && "worktree_id" in published
+      ? { publishedWorktreeId: published.worktree_id }
+      : {}),
     ...(inspected.ownPublication && published?.head_commit
       ? { publishedHeadCommit: published.head_commit }
       : {}),
@@ -505,7 +509,15 @@ export async function performSelectedGitHubPullRequestAction(
   });
   inspected.assertCurrent();
   if (params.action === "rebase") {
-    options.respond(true, await requestGitHubBranchRebase(inspected, params.expectedHeadCommit));
+    options.respond(
+      true,
+      await requestGitHubBranchRebase(
+        inspected,
+        params,
+        { ...session, sessionId: loaded.entry.sessionId },
+        admitted.requester,
+      ),
+    );
     return;
   }
   options.respond(true, inspected.result);

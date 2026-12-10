@@ -15,6 +15,7 @@ import {
 import {
   captureGitHubPublicationWorkspaceSnapshot,
   githubPublicationApiArgs,
+  githubPublicationPushArgs,
   hasGitHubPublicationMessageFooter,
   readGitHubPublicationBaseSha,
   runPublicationCommand,
@@ -312,22 +313,7 @@ export async function publishGitHubWorktree(params: {
   if (published !== headCommit) {
     const lease = published && !fastForward ? (params.lastPublishedHead ?? "") : published;
     const pushed = await run(
-      [
-        "git",
-        ...CREDENTIAL_ARGS,
-        "-c",
-        `core.hooksPath=${os.devNull}`,
-        "-c",
-        "push.pushOption=",
-        "push",
-        "--no-signed",
-        "--no-follow-tags",
-        "--recurse-submodules=no",
-        `--force-with-lease=refs/heads/${target.branch}:${lease}`,
-        "--",
-        pushRemote,
-        `${headCommit}:refs/heads/${target.branch}`,
-      ],
+      githubPublicationPushArgs(pushRemote, headCommit, target.branch, lease),
       "push_rejected",
       { env: transportEnv, allowFailure: true },
     );

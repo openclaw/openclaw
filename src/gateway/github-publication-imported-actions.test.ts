@@ -1,6 +1,8 @@
 // oxfmt-ignore
 import { createPublicationActionFixture, createPublicationActionInvoker, publicationCheckpoint as checkpoint } from "./github-publication-actions.test-support.js";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { SessionGitHubActionResultSchema } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
@@ -35,26 +37,30 @@ const repository = (id: number, full_name: string, type: string, push: boolean) 
   full_name,
   private: false,
   archived: false,
+  default_branch: "main",
   owner: { type },
   permissions: { push },
 });
 
-async function fixture(previousPublication = false, prepared = true, bound = true) {
-  const f = previousPublication
-    ? await createPublicationActionFixture()
-    : await createRequesterPublicationFixture(checkpoint, "local", {
-        sessionId: SESSION_ID,
-        sessionKey: SESSION_KEY,
-      });
-  await syncCanonicalGitHubIdentity({
-    identity: { accountId: 101, login: "contributor" },
-    authenticationAlias: { kind: "email", email: "publication-guest@example.test" },
-  });
+async function fixture(prior: boolean | "own" = false, prepared = true, bound = true) {
+  const original = prior ? await createPublicationActionFixture() : undefined;
+  const f =
+    original ??
+    (await createRequesterPublicationFixture(checkpoint, "local", {
+      sessionId: SESSION_ID,
+      sessionKey: SESSION_KEY,
+    }));
+  if (prior !== "own") {
+    await syncCanonicalGitHubIdentity({
+      identity: { accountId: 101, login: "contributor" },
+      authenticationAlias: { kind: "email", email: "publication-guest@example.test" },
+    });
+  }
   const base = repository(10, "example/repository", "Organization", true);
   const head = repository(20, "contributor/repository", "User", false);
   const scope = {
     agentId: "main",
-    sessionKey: !bound && !previousPublication ? "agent:main:explicit-metadata" : SESSION_KEY,
+    sessionKey: !bound && !prior ? "agent:main:explicit-metadata" : SESSION_KEY,
   };
   if (scope.sessionKey !== SESSION_KEY) {
     await upsertSessionEntryCore(scope, {
@@ -116,6 +122,15 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
     body: "Original contributor description",
     assignees: [{ login: "existing" }],
   };
+  if (original && prior === "own") {
+    const { publication } = original;
+    base.full_name = publication.repository;
+    state.html_url = publication.url;
+    state.number = Number(publication.url.split("/").at(-1));
+    state.user = { id: 42, login: "publisher" };
+    state.body = original.state.body;
+    state.head = { repo: base, ref: publication.branch, sha: publication.headCommit };
+  }
   const writes: { endpoint: string; input: Record<string, unknown> }[] = [];
   const previous = mocks.runCommand.getMockImplementation()!;
   let onRead: ((endpoint: string) => Promise<void>) | undefined;
@@ -138,9 +153,9 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
           ? base
           : endpoint === `repos/${head.full_name}`
             ? head
-            : endpoint.endsWith("/branches/topic")
-              ? { name: "topic", commit: { sha: state.head.sha }, protected: protectedHead }
-              : endpoint.endsWith("/pulls/7")
+            : endpoint.endsWith("/branches/" + encodeURIComponent(state.head.ref))
+              ? { name: state.head.ref, commit: { sha: state.head.sha }, protected: protectedHead }
+              : endpoint.endsWith("/pulls/" + state.number)
                 ? state
                 : endpoint === "user/101"
                   ? { id: 101, login: "contributor" }
@@ -181,7 +196,7 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
         state.assignees.push({ login: "Contributor" });
         throw new Error("Connection lost after GitHub accepted the assignment");
       }
-    } else if (endpoint.endsWith("/pulls/7")) {
+    } else if (endpoint.endsWith("/pulls/" + state.number)) {
       Object.assign(state, input);
       if (loseEditResponse) {
         throw new Error("Connection lost after GitHub accepted the metadata edit");
@@ -250,7 +265,7 @@ describe("actions on the imported original PR", () => {
     f.setPermission("write");
     expect(
       (await f.invoke("guest", { action: "rebase", pullRequestUrl: url })).details,
-    ).toMatchObject({ status: "inspected", headCommit, url });
+    ).toMatchObject({ status: "inspected", headCommit, baseCommit: f.state.base.sha, url });
     expect(f.writes).toEqual([]);
     expect((await f.invoke("guest", args)).details).toMatchObject({ status: "requested", url });
     expect(f.writes).toEqual([
@@ -263,6 +278,139 @@ describe("actions on the imported original PR", () => {
       },
     ]);
   });
+
+  it.each(["imported", "own publication without a linked account", "concurrent writer"])(
+    "publishes the tested conflict resolution only if its source lease holds: %s",
+    async (scenario) => {
+      const race = scenario === "concurrent writer";
+      const own = scenario === "own publication without a linked account";
+      const f = own ? await fixture("own", false, false) : await fixture();
+      const ref = `refs/heads/${f.state.head.ref}`;
+      const prUrl = f.state.html_url;
+      const { git, cwd, local } = f.local!;
+      const branch = await git("branch", "--show-current");
+      if (!own) {
+        await git("commit", "-am", "topic edits");
+      }
+      const old = await git("rev-parse", "HEAD");
+      if (own) {
+        expect(old).toBe(f.state.head.sha);
+      }
+      const remote = path.join(path.dirname(cwd), "remote.git");
+      await git("init", "--bare", remote);
+      await git("push", remote, `${old}:${ref}`);
+      await git("checkout", "main");
+      await fs.writeFile(path.join(cwd, "artifact.txt"), "base change\n");
+      await git("commit", "-am", "base edits");
+      const base = await git("rev-parse", "HEAD");
+      await git("checkout", branch);
+      expect((await local(["git", "rebase", "main"])).code).toBe(1);
+      await fs.writeFile(path.join(cwd, "artifact.txt"), "base and topic resolution\n");
+      await git("add", "artifact.txt");
+      await git("-c", "core.editor=true", "rebase", "--continue");
+      const resolved = await git("rev-parse", "HEAD");
+      expect(await git("show", `${resolved}:artifact.txt`)).toBe("base and topic resolution");
+      expect(await git("rev-parse", `${resolved}^`)).toBe(base);
+      Object.assign(f.state.head, { sha: old });
+      Object.assign(f.state.base, { sha: base });
+      const entry = loadSessionEntryReadOnly(f.scope)!;
+      const binding = {
+        ...f.binding,
+        head: { ...f.binding.head, commit: old },
+        base: { ...f.binding.base, commit: base },
+        preparedHeadCommit: old,
+      };
+      if (!own) {
+        await upsertSessionEntryCore(f.scope, {
+          worktree: { ...entry.worktree!, githubPullRequest: binding },
+        });
+      }
+      const inspect = () => f.invoke("guest", { action: "rebase", pullRequestUrl: prUrl });
+      expect((await inspect()).details).toMatchObject({
+        headCommit: old,
+        baseCommit: base,
+        url: prUrl,
+      });
+      const prev = mocks.runCommand.getMockImplementation()!;
+      let pushes = 0;
+      mocks.runCommand.mockImplementation(async (argv, opts) => {
+        if (argv[0] !== "git" || !argv.includes("push")) {
+          return await prev(argv, opts);
+        }
+        pushes++;
+        expect(opts?.cwd).not.toBe(cwd);
+        expect(argv.at(-2)).toBe(`https://github.com/${f.state.head.repo!.full_name}.git`);
+        expect(argv).toContain(`--force-with-lease=${ref}:${old}`);
+        if (race) {
+          await git("push", `--force-with-lease=${ref}:${old}`, remote, `${base}:${ref}`);
+        }
+        const result = await local([...argv.slice(0, -2), remote, argv.at(-1)!], opts);
+        f.state.head.sha = await git("--git-dir=" + remote, "rev-parse", ref);
+        return result;
+      });
+      const args = {
+        action: "rebase",
+        pullRequestUrl: prUrl,
+        expectedHeadCommit: old,
+        expectedBaseCommit: base,
+        resolvedHeadCommit: resolved,
+      };
+      expect(Value.Check(createGitHubPublishTool().parameters, args)).toBe(true);
+      await expect(f.invoke("guest", { ...args, resolvedHeadCommit: undefined })).rejects.toThrow(
+        /together/i,
+      );
+      if (!race && !own) {
+        const remoteHead = () => git("--git-dir=" + remote, "rev-parse", ref);
+        const author = f.state.user;
+        f.state.user = { id: 999, login: "unrelated" };
+        await expect(f.invoke("guest", args)).rejects.toThrow(
+          /no linked account has write access/i,
+        );
+        expect(await remoteHead()).toBe(old);
+        f.state.user = author;
+        f.state.maintainer_can_modify = false;
+        await expect(f.invoke("guest", args)).rejects.toThrow(
+          /publisher has no observed write permission/i,
+        );
+        expect(await remoteHead()).toBe(old);
+        f.state.maintainer_can_modify = true;
+        expect(pushes).toBe(0);
+        f.state.base.ref = "different-base";
+        await expect(f.invoke("guest", args)).rejects.toThrow(/target changed/i);
+        f.state.base.ref = binding.base.branch;
+        f.head.default_branch = binding.head.branch;
+        await expect(f.invoke("guest", args)).rejects.toThrow(/verified topic branch/i);
+        f.head.default_branch = "main";
+        await git("checkout", "-B", branch, old);
+        await expect(f.invoke("guest", { ...args, resolvedHeadCommit: old })).rejects.toThrow(
+          /pinned base/i,
+        );
+        await git("checkout", "-B", branch, base);
+        await expect(f.invoke("guest", { ...args, resolvedHeadCommit: base })).rejects.toThrow(
+          /non-empty/i,
+        );
+        await git("checkout", "-B", branch, resolved);
+      }
+      await expect(f.invoke("guest", { ...args, expectedBaseCommit: old })).rejects.toThrow(
+        /current base/i,
+      );
+      await expect(f.invoke("guest", { ...args, resolvedHeadCommit: old })).rejects.toThrow(
+        /tested local commit/i,
+      );
+      if (race) {
+        await expect(f.invoke("guest", args)).rejects.toThrow(/not confirmed/i);
+      } else {
+        expect((await f.invoke("guest", args)).details).toMatchObject({
+          status: "published",
+          headCommit: resolved,
+          url: prUrl,
+        });
+        expect((await inspect()).details).toMatchObject({ headCommit: resolved, url: prUrl });
+      }
+      expect(pushes).toBe(1);
+      expect(await git("--git-dir=" + remote, "rev-parse", ref)).toBe(race ? base : resolved);
+    },
+  );
 
   it("lets the verified personal fork owner rebase with maintainer edits, not just the bot's access", async () => {
     const f = await fixture(false, false, false);

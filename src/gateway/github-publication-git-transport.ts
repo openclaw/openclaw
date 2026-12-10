@@ -567,6 +567,30 @@ export const GITHUB_CREDENTIAL_ARGS = [
   "credential.helper=!gh auth git-credential",
 ] as const;
 
+export function githubPublicationPushArgs(
+  remote: string,
+  commit: string,
+  branch: string,
+  lease: string,
+): string[] {
+  const ref = `refs/heads/${branch}`;
+  return [
+    ...GITHUB_CREDENTIAL_ARGS,
+    "-c",
+    `core.hooksPath=${os.devNull}`,
+    "-c",
+    "push.pushOption=",
+    "push",
+    "--no-signed",
+    "--no-follow-tags",
+    "--recurse-submodules=no",
+    `--force-with-lease=${ref}:${lease}`,
+    "--",
+    remote,
+    `${commit}:${ref}`,
+  ];
+}
+
 export function appendGitHubPublicationMessage(base: string, lines: readonly string[]): string {
   const footer = [...new Set(lines)].join("\n");
   return footer ? `${base.trimEnd()}\n\n${footer}` : base.trimEnd();

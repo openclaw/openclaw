@@ -94,6 +94,7 @@ export function createPublicationRepositories(fork = false) {
   const baseRepo = {
     id: 10,
     full_name: "openclaw/openclaw",
+    default_branch: "main",
     private: false,
     archived: false,
     owner: { type: "Organization" },
