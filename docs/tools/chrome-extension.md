@@ -330,7 +330,10 @@ connection, and other CDP clients running. Gateway-first automatic setup through
 `/browser/extension` remains supported.
 
 Both the daemon and the Gateway must implement the owner-access protocol.
-An older standalone daemon can continue serving during the grace period. If its installation is kept separately, upgrade or restart it before the deadline. The Gateway refuses a relay with a broader authentication policy or a later v2 deadline.
+An older standalone daemon can continue serving v2 during the grace period.
+If it comes from a separate installation, replace that installation with an
+updated version before the deadline. Restarting the old binary still serves v2.
+The Gateway refuses a relay with a broader authentication policy or a later v2 deadline.
 
 ### Choose tab access
 
