@@ -7,6 +7,7 @@ import type { DecisionModelEntry } from "../../components/solid/decision-model-p
 import type { ModelPickerOption } from "../../components/solid/model-picker.tsx";
 import { ModelSettingsRows } from "../../components/solid/model-settings-rows.tsx";
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
+import { modelChainEntryFromRef, type ModelChainEntry } from "../../lib/agents/model-chain.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   canonicalModelAuthProviderId,
@@ -33,6 +34,7 @@ import {
   type DefaultModelSelection,
   type ModelPickerEntry,
 } from "./data.ts";
+import { DefaultModelChainEditor } from "./model-chain-view.tsx";
 import { UtilityOverrides } from "./utility-overrides.tsx";
 import { renderMutationMessage } from "./view-status.tsx";
 
@@ -69,6 +71,8 @@ export type DefaultModelsViewProps = {
   onFallbackChange: (model: string | null, runtime?: ModelRuntimePick) => void;
   onUtilityChange: (model: string | null) => void;
   onUtilityFallbackChange: (model: string | null) => void;
+  /** The ordered chat fallback chain: one writer for the whole list, per-entry metadata kept. */
+  onFallbackChainChange: (entries: ModelChainEntry[]) => void;
   onDecisionChange: (model: string | null) => void;
   onSubagentChange: (model: string | null) => void;
   onThinkingChange: (level: string) => void;
@@ -363,6 +367,22 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           options: chatOptions(),
           disabled: modelControlsDisabled() || saving() || !props.selection.primary,
           title: title(),
+          chainEditor: () => (
+            <DefaultModelChainEditor
+              primary={props.selection.primary}
+              primaryThinking={props.selection.primaryThinking ?? ""}
+              fallbacks={
+                props.selection.fallbackChain ??
+                props.selection.fallbacks.map(modelChainEntryFromRef)
+              }
+              options={options()}
+              authStatus={props.authStatus}
+              models={distinctModels()}
+              thinkingLevels={primaryModel()?.thinkingLevels}
+              disabled={modelControlsDisabled() || saving()}
+              onChange={props.onFallbackChainChange}
+            />
+          ),
           onChange: (value) =>
             value ? selectChatChoice(value, props.onFallbackChange) : props.onFallbackChange(null),
         }}

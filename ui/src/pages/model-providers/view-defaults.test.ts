@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
+import { flush } from "../../test-helpers/solid-settle.ts";
 import { mount, openMoreSettings, props, settingsRow } from "./view.test-support.tsx";
 
 const trigger = (container: Element, setting: string) =>
@@ -278,4 +279,70 @@ it("keeps the global decision model reachable for a new user without a chat mode
   ]);
   openMoreSettings(container);
   expect(trigger(container, "decision")).not.toBeNull();
+});
+
+it("restores the ordered global fallback chain editor with a profile per entry and no fixed cap", async () => {
+  const onFallbackChainChange = vi.fn();
+  const container = mount(
+    props({
+      configuredModels: [
+        { provider: "openai", id: "first", name: "First", available: true },
+        { provider: "anthropic", id: "second", name: "Second", available: true },
+        { provider: "google", id: "third", name: "Third", available: true },
+        { provider: "google", id: "fourth", name: "Fourth", available: true },
+      ],
+      authStatus: {
+        ts: 1,
+        providers: [
+          {
+            provider: "anthropic",
+            displayName: "Anthropic",
+            status: "ok",
+            profiles: [{ profileId: "anthropic:work", type: "oauth", status: "ok" }],
+          },
+        ],
+      },
+      defaultModels: {
+        primary: "openai/first",
+        fallbacks: ["anthropic/second@anthropic:work", "google/third"],
+        utilityModel: null,
+      },
+      onFallbackChainChange,
+    }),
+  );
+  openMoreSettings(container);
+  const toggle = settingsRow(container, "Fallback model").querySelector<HTMLButtonElement>(
+    ".model-settings__edit-chain",
+  );
+  assert(toggle, "the global fallback row exposes the ordered chain editor");
+  toggle.click();
+  flush();
+  const chain = container.querySelector<HTMLElement>(".model-chain");
+  assert(chain, "Missing fallback chain editor");
+  await updatePickers(container);
+  // The list has no fixed cap: every authored entry keeps its own editable row, and the
+  // second account of a model is a first-class entry with its own auth profile.
+  const rows = [...chain.querySelectorAll<HTMLElement>(".model-chain__row")];
+  expect(rows.length).toBe(2);
+  expect(rows[0].querySelector(".picker-select__trigger")?.getAttribute("title")).toBe(
+    "anthropic/second",
+  );
+  expect(rows[0].querySelector<HTMLSelectElement>(".model-chain__profile")?.value).toBe(
+    "anthropic:work",
+  );
+  // Adding an entry stages the whole ordered chain through the single defaults writer.
+  chain.querySelector<HTMLButtonElement>(".model-chain__add")!.click();
+  flush();
+  await updatePickers(container);
+  const pending = chain.querySelector<HTMLElement>(".model-chain__row--pending");
+  assert(pending, "Missing pending chain row");
+  await choosePickerValue(
+    pending.querySelector<HTMLElement>("openclaw-select-picker")!,
+    "google/fourth",
+  );
+  expect(onFallbackChainChange).toHaveBeenLastCalledWith([
+    { model: "anthropic/second", profile: "anthropic:work", thinking: "" },
+    { model: "google/third", profile: "", thinking: "" },
+    { model: "google/fourth", profile: "", thinking: "" },
+  ]);
 });

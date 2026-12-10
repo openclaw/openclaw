@@ -3,6 +3,12 @@ import type { FastMode, ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import {
+  modelChainEntryFromRef,
+  modelChainEntryToRef,
+  readModelChainFallbacks,
+  type ModelChainEntry,
+} from "../../lib/agents/model-chain.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -19,8 +25,39 @@ import type { DefaultModelSelection, DefaultsDraft, ModelBehaviorConfig } from "
 export type ModelDefaultsSaveField = "thinking" | "fastMode" | "defaults";
 export type ModelRuntimePick = { id: string; base: string };
 
+/** Replaces the head of a plain fallback ref list, the utility chain's shape. */
 function replaceFirstFallback(fallbacks: string[], model: string | null): string[] {
   return model ? [model, ...fallbacks.slice(1).filter((fallback) => fallback !== model)] : [];
+}
+
+/** The draft's ordered chat fallback entries; a legacy ref list projects to entries. */
+function chatChainOf(defaults: DefaultModelSelection): ModelChainEntry[] {
+  return defaults.fallbackChain ?? readModelChainFallbacks({ fallbacks: defaults.fallbacks });
+}
+
+/** Keeps the ref projection and the ordered chain in lockstep for the one chat-model writer. */
+function chatChainPatch(entries: readonly ModelChainEntry[]): Partial<DefaultsDraft> {
+  return { fallbacks: entries.map(modelChainEntryToRef), fallbackChain: [...entries] };
+}
+
+/** The global chat model setting: the bare ref when nothing is authored beyond it, else the chain. */
+function defaultsModelSetting(params: DefaultsDraft): unknown {
+  const primaryThinking = params.primaryThinking?.trim();
+  const entries = (params.fallbackChain ?? readModelChainFallbacks({ fallbacks: params.fallbacks }))
+    .filter((entry) => entry.model.trim())
+    .map((entry) => {
+      const ref = modelChainEntryToRef(entry);
+      const thinking = entry.thinking.trim();
+      return thinking ? { model: ref, thinking } : ref;
+    });
+  if (entries.length === 0 && !primaryThinking) {
+    return params.primary;
+  }
+  return {
+    primary: params.primary,
+    ...(primaryThinking ? { primaryThinking } : {}),
+    fallbacks: entries,
+  };
 }
 
 export function modelDefaultsActions(
@@ -52,15 +89,26 @@ export function modelDefaultsActions(
       stageDefaults({
         ...runtimePatch(model, runtime),
         primary: model,
-        fallbacks: getDefaults().fallbacks.filter((fallback) => fallback !== model),
+        // Promoting a model to primary drops it from the chain with its chain metadata.
+        ...chatChainPatch(
+          chatChainOf(getDefaults()).filter((entry) => modelChainEntryToRef(entry) !== model),
+        ),
       });
     },
     onFallbackChange: (model: string | null, runtime?: ModelRuntimePick) => {
+      // The head picker replaces the chain's first entry; the tail keeps its own metadata.
+      const tail = chatChainOf(getDefaults())
+        .slice(1)
+        .filter((entry) => modelChainEntryToRef(entry) !== model);
       stageDefaults({
         ...(model ? runtimePatch(model, runtime) : {}),
-        fallbacks: replaceFirstFallback(getDefaults().fallbacks, model),
+        ...chatChainPatch(model ? [modelChainEntryFromRef(model), ...tail] : []),
       });
     },
+    // The ordered chain editor is the single writer of the chat fallback list: each entry
+    // keeps its own auth profile and reasoning level, and the list has no cap.
+    onFallbackChainChange: (entries: readonly ModelChainEntry[]) =>
+      stageDefaults(chatChainPatch(entries)),
     onUtilityChange: (model: string | null) =>
       stageDefaults({ utilityModel: withModelSettingPrimary(getDefaults().utilityModel, model) }),
     onUtilityFallbackChange: (model: string | null) => {
@@ -229,14 +277,7 @@ export function runModelProviderDefaultsMutation(
                   },
                 }
               : {}),
-            ...(params.primary
-              ? {
-                  model:
-                    params.fallbacks.length > 0
-                      ? { primary: params.primary, fallbacks: [...params.fallbacks] }
-                      : params.primary,
-                }
-              : {}),
+            ...(params.primary ? { model: defaultsModelSetting(params) } : {}),
             utilityModel: modelSettingPatch(params.utilityModel),
             ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
             // Untouched and unset stays out of the patch, so no empty subagents object is written.
