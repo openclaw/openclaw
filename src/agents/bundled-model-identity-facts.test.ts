@@ -6,14 +6,18 @@ import {
 
 const resolve = createVendorModelFactsResolver();
 
-it("projects the bundled Qwen reasoning boolean only for its exact model and API", () => {
+it("projects the bundled Qwen reasoning and input only for its exact model and API", () => {
   const facts = createBundledModelIdentityFactsResolver();
   const exact = {
     provider: "opencode-go",
     modelId: "qwen3.8-max",
     api: "anthropic-messages" as const,
   };
-  expect(facts(exact)).toEqual({ reasoning: true, compat: { codeMode: "capable" } });
+  expect(facts(exact)).toEqual({
+    reasoning: true,
+    input: ["text", "image"],
+    compat: { codeMode: "capable" },
+  });
   for (const patch of [
     { provider: "opencode" },
     { modelId: "Qwen3.8-Max" },

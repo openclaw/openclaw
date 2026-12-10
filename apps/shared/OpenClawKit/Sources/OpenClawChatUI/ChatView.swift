@@ -527,7 +527,10 @@ extension OpenClawChatView {
         let isWaitingForTranscript = self.showsCleanLoadingPlaceholder(hasVisibleContent: hasVisibleContent)
         return ZStack {
             self.messageListScrollContent(transcript: transcript)
-                .chatTranscriptReveal(isWaiting: isWaitingForTranscript)
+                .chatTranscriptReveal(
+                    isWaiting: isWaitingForTranscript,
+                    session: self.viewModel.currentSessionTarget,
+                    isCached: self.viewModel.isShowingCachedTranscript)
                 .accessibilityIdentifier("chat-transcript")
                 #if !os(macOS)
                 .scrollDismissesKeyboard(.interactively)

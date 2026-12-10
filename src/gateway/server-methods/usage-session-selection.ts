@@ -169,17 +169,6 @@ type UsageSessionVisibility = (
   target?: UsageSessionTarget,
 ) => boolean;
 
-/** Whether private sessions of `agentId` (or any agent) live in process memory. */
-export function hasIncognitoUsageSessions(agentId?: string): boolean {
-  return listMemorySessionStoreTargets().some(
-    (target) =>
-      (!agentId || target.agentId === agentId) &&
-      (captureMemoryExactSessionReader(target)?.entries("list") ?? []).some(
-        ({ sessionKey, entry }) => isIncognitoSessionKey(sessionKey) && entry.incognito === true,
-      ),
-  );
-}
-
 /** Keys of the stored sessions the operator's boundary shows, by agent. */
 export async function listVisibleUsageSessionKeys(params: {
   projection: SessionRowProjection;
