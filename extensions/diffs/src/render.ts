@@ -21,6 +21,7 @@ const MAX_PATCH_FILE_COUNT = 128;
 const MAX_PATCH_TOTAL_LINES = 120_000;
 const VIEWER_LOADER_DOCUMENT_PATH = "../../assets/viewer.js";
 const LANGUAGE_PACK_VIEWER_LOADER_DOCUMENT_PATH = "../../../diffs-language-pack/assets/viewer.js";
+const LINE_EXPAND_BUTTON_PATTERN = /<button\b[^>]*\sdata-expand-line(?=[\s=>])/u;
 
 export class DiffInputError extends Error {
   constructor(message: string) {
@@ -247,12 +248,11 @@ async function renderSection(
   languagePackAvailable: boolean,
   anchorId?: string,
 ) {
-  const [prerenderedHTML, imagePrerenderedHTML] = await Promise.all([
-    preloadDiffHTMLWithFallback({ ...input, options: preloadOptions }),
-    viewerOptions && imageOptions
-      ? preloadDiffHTMLWithFallback({ ...input, options: imageOptions })
-      : undefined,
-  ]);
+  const prerenderedHTML = await preloadDiffHTMLWithFallback({ ...input, options: preloadOptions });
+  const imagePrerenderedHTML =
+    viewerOptions && imageOptions && LINE_EXPAND_BUTTON_PATTERN.test(prerenderedHTML)
+      ? await preloadDiffHTMLWithFallback({ ...input, options: imageOptions })
+      : prerenderedHTML;
   const payload = await normalizeDiffViewerPayloadLanguages(
     {
       prerenderedHTML,
@@ -270,7 +270,7 @@ async function renderSection(
             {
               ...payload,
               options: imageOptions,
-              prerenderedHTML: imagePrerenderedHTML ?? prerenderedHTML,
+              prerenderedHTML: imagePrerenderedHTML,
             },
             anchorId,
           ),
