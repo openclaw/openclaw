@@ -364,6 +364,7 @@ jobs:
         env:
           ATTEMPT: "2"
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DEPENDENCY_SHA: ${{ steps.locale_memory.outputs.sha }}
           OPENAI_API_KEY: ${{ secrets.OPENCLAW_DOCS_I18N_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
           OPENCLAW_CONTROL_UI_I18N_PROVIDER: openai
           OPENCLAW_CONTROL_UI_I18N_MODEL: ${{ secrets.OPENCLAW_I18N_MODEL }}
@@ -376,6 +377,7 @@ jobs:
           : "${RUNNER_TEMP:?}"
           : "${DEFAULT_BRANCH:?}"
           : "${ATTEMPT:?}"
+          : "${DEPENDENCY_SHA:?}"
           is_generated() {
             [[ "$1" =~ ^ui/src/i18n/\.i18n/([^/]+\.tm\.jsonl|[^/]+\.meta\.json|catalog-fallbacks\.json)$ \
               || "$1" =~ ^extensions/.*/i18n/\.i18n/[^/]+$ \
@@ -395,13 +397,27 @@ jobs:
           git fetch --no-tags origin \
             "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
           git checkout --detach --force "refs/remotes/origin/${DEFAULT_BRANCH}"
+          # Node was installed for DEPENDENCY_SHA. A later main can change the
+          # lockfile after that. Do not run the generator on the old tree.
+          if ! git diff --quiet "${DEPENDENCY_SHA}" HEAD -- \
+            package.json \
+            pnpm-lock.yaml \
+            pnpm-workspace.yaml \
+            .npmrc \
+            patches; then
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            echo "Dependency inputs moved since Node was installed. Leaving this candidate for the next full run."
+            exit 0
+          fi
           if [[ -n "${base_sha}" ]]; then
             files=()
             while IFS= read -r -d '' path; do
               files+=("$path")
             done < <(find "${RUNNER_TEMP}/locale-catchup" -type f -printf '%P\0')
             if [[ ${#files[@]} -gt 0 ]] && git diff --quiet "${base_sha}" HEAD -- "${files[@]}"; then
-              cp -a "${RUNNER_TEMP}/locale-catchup/." .
+              if node --import tsx scripts/control-ui-locale-artifacts.ts admission "${base_sha}"; then
+                cp -a "${RUNNER_TEMP}/locale-catchup/." .
+              fi
             fi
           fi
           if [[ -z "${OPENAI_API_KEY}" || -z "${OPENCLAW_CONTROL_UI_I18N_MODEL}" || -z "${OPENCLAW_I18N_FALLBACK_MODEL}" ]]; then
@@ -422,7 +438,7 @@ jobs:
 
       - name: Replace generated locale pull request 2
         id: publish_2
-        if: "success() && steps.publish.outputs.result == 'deferred'"
+        if: "success() && steps.publish.outputs.result == 'deferred' && steps.attempt_2.outputs.skipped != 'true'"
         uses: ./.github/actions/publish-generated-pr
         with:
           mode: publish
@@ -461,6 +477,7 @@ jobs:
         env:
           ATTEMPT: "3"
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DEPENDENCY_SHA: ${{ steps.locale_memory.outputs.sha }}
           OPENAI_API_KEY: ${{ secrets.OPENCLAW_DOCS_I18N_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
           OPENCLAW_CONTROL_UI_I18N_PROVIDER: openai
           OPENCLAW_CONTROL_UI_I18N_MODEL: ${{ secrets.OPENCLAW_I18N_MODEL }}
@@ -472,7 +489,7 @@ jobs:
 
       - name: Replace generated locale pull request 3
         id: publish_3
-        if: "success() && steps.publish_2.outputs.result == 'deferred'"
+        if: "success() && steps.publish_2.outputs.result == 'deferred' && steps.attempt_3.outputs.skipped != 'true'"
         uses: ./.github/actions/publish-generated-pr
         with:
           mode: publish
@@ -511,6 +528,7 @@ jobs:
         env:
           ATTEMPT: "4"
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DEPENDENCY_SHA: ${{ steps.locale_memory.outputs.sha }}
           OPENAI_API_KEY: ${{ secrets.OPENCLAW_DOCS_I18N_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
           OPENCLAW_CONTROL_UI_I18N_PROVIDER: openai
           OPENCLAW_CONTROL_UI_I18N_MODEL: ${{ secrets.OPENCLAW_I18N_MODEL }}
@@ -522,7 +540,7 @@ jobs:
 
       - name: Replace generated locale pull request 4
         id: publish_4
-        if: "success() && steps.publish_3.outputs.result == 'deferred'"
+        if: "success() && steps.publish_3.outputs.result == 'deferred' && steps.attempt_4.outputs.skipped != 'true'"
         uses: ./.github/actions/publish-generated-pr
         with:
           mode: publish

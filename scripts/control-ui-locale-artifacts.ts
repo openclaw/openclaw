@@ -18,6 +18,33 @@ const POLICY_PATHS = new Set([
   "scripts/lib/control-ui-plugin-i18n-catalog.ts",
   ".github/workflows/control-ui-locale-refresh.yml",
 ]);
+
+function localeAdmissionInput(file: string): boolean {
+  if (POLICY_PATHS.has(file)) {
+    return true;
+  }
+  const parts = file.split("/");
+  return (
+    parts.length === 3 &&
+    parts[0] === "extensions" &&
+    (parts[2] === "package.json" || parts[2] === "openclaw.plugin.json")
+  );
+}
+
+/** Same-run memory is stale when generator policy or catalog ownership moved. */
+export function controlUiLocaleAdmissionChanged(
+  root: string,
+  base: string,
+  head = "HEAD",
+): boolean {
+  if (!/^[a-f0-9]{40}$/u.test(base)) {
+    throw new Error("Locale admission base must be a commit");
+  }
+  return git(root, ["diff", "--name-only", "-z", base, head, "--"])
+    .split("\0")
+    .filter(Boolean)
+    .some(localeAdmissionInput);
+}
 const identitySchema = z.object({
   sourceCommit: z.string().regex(/^[a-f0-9]{40}$/u),
   runId: z.string().regex(/^[1-9][0-9]*$/u),
@@ -224,6 +251,18 @@ export async function restoreControlUiLocaleArtifacts(params: {
 
 async function main() {
   const [command, directory, locale] = process.argv.slice(2);
+  if (command === "admission") {
+    if (!directory || locale) {
+      throw new Error("Usage: control-ui-locale-artifacts.ts admission <base-sha>");
+    }
+    if (controlUiLocaleAdmissionChanged(process.cwd(), directory)) {
+      console.error(
+        "Locale generator policy or catalog ownership changed. Not restoring same-run memory.",
+      );
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (!directory || (command !== "pack" && command !== "restore")) {
     throw new Error(
       "Usage: control-ui-locale-artifacts.ts pack <directory> <locale> | restore <directory>",

@@ -131,6 +131,24 @@ it("propagates failed publisher admission before effects", async () => {
   noEffects(r);
 });
 
+it("does not restore same-run memory when generator policy moves", async () => {
+  const r = await harness.run({ publish: true, advancePolicy: true });
+  validated(r);
+  expect(r.steps.attempt_2?.outputs.skipped).not.toBe("true");
+  expect(r.steps.publish_2?.outputs.result).toBe("published");
+  expect(translated(r, "keep")).not.toBe("worker::Keep locale proof");
+});
+
+it("stops a locale retry when dependency inputs move", async () => {
+  const r = await harness.run({ publish: true, advanceDependency: true });
+  validated(r);
+  expect(r.steps.attempt_2?.outputs.skipped).toBe("true");
+  expect(
+    r.trace.find((entry) => entry.step === "Replace generated locale pull request 2")?.status,
+  ).toBe("skipped");
+  expect(r.providerRequests).toHaveLength(22);
+});
+
 it("reuses generated memory when only extension source moves", async () => {
   const r = await harness.run({ publish: true, advanceExtension: true });
   validated(r);

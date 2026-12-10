@@ -42,6 +42,8 @@ export type FinalizerScenario = {
   advanceAfterCatchup?: boolean;
   advanceEveryPublish?: boolean;
   advanceExtension?: boolean;
+  advancePolicy?: boolean;
+  advanceDependency?: boolean;
   unsetRunnerTemp?: boolean;
 };
 
@@ -207,13 +209,14 @@ export const readControlUiSourceCatalog = () =>
           step.uses === "./.github/actions/publish-generated-pr" &&
           (step.with?.mode === "publish" || step.with?.mode === undefined),
       );
-      if (!publisherStep?.with?.["head-branch"]) {
+      const headBranch = publisherStep?.with?.["head-branch"];
+      if (typeof headBranch !== "string") {
         throw new Error("missing control ui locale publisher");
       }
       const fixture = prepareGeneratedPublisherFixture(directory, null, {
         noGeneratedChange: true,
         autoMerge: false,
-        headBranch: String(publisherStep.with["head-branch"]),
+        headBranch,
       });
       const root = fixture.worktree;
       const at = (...parts: string[]) => path.join(root, ...parts);
@@ -236,6 +239,8 @@ export const readControlUiSourceCatalog = () =>
       let replacedCandidate = "";
       let advancedAfterCatchup = false;
       let advancedExtension = false;
+      let advancedPolicy = false;
+      let advancedDependency = false;
       let englishMarker = "Latest locale proof";
       let publishAdvances = 0;
       const laterMarkers = [
@@ -271,6 +276,19 @@ export const readControlUiSourceCatalog = () =>
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, 'export const panel = "moved";\n');
         const revision = commit(checkout, "extension source advances");
+        runGit(checkout, ["push", "--quiet", "origin", "main"]);
+        return revision;
+      };
+      const advanceTrackedFile = (
+        relative: string,
+        next: (text: string) => string,
+        message: string,
+      ) => {
+        const checkout = ensureUpdater();
+        const file = path.join(checkout, relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, next(fs.existsSync(file) ? read(file) : ""));
+        const revision = commit(checkout, message);
         runGit(checkout, ["push", "--quiet", "origin", "main"]);
         return revision;
       };
@@ -412,7 +430,7 @@ export const readControlUiSourceCatalog = () =>
           PUBLISH_ACTION_PATH: at(".github/actions/publish-generated-pr"),
         });
         trace.push({ step: step.name!, status: run.status ?? 1 });
-        const outputs = readWorkflowOutputs(String(baseEnv.GITHUB_OUTPUT ?? ""));
+        const outputs = readWorkflowOutputs(baseEnv.GITHUB_OUTPUT ?? "");
         if (step.id) {
           context.steps![step.id] = {
             outputs: { ...outputs },
@@ -461,7 +479,7 @@ export const readControlUiSourceCatalog = () =>
             ],
             { encoding: "utf8" },
           ).status === 0,
-        catchupFiles: walkGeneratedCatchup(String(fixture.env.RUNNER_TEMP)),
+        catchupFiles: walkGeneratedCatchup(fixture.env.RUNNER_TEMP),
         publishedMemory(locale: string) {
           const ref = `refs/heads/${fixture.env.HEAD_BRANCH}:${memoryPath(locale)}`;
           return parseMemory(
@@ -625,6 +643,22 @@ export const readControlUiSourceCatalog = () =>
           if (scenario.advanceExtension && !advancedExtension) {
             later = advanceExtension();
             advancedExtension = true;
+          }
+          if (scenario.advancePolicy && !advancedPolicy) {
+            later = advanceTrackedFile(
+              "scripts/control-ui-i18n.ts",
+              (text) => text + "\n// generator policy moved\n",
+              "generator policy advances",
+            );
+            advancedPolicy = true;
+          }
+          if (scenario.advanceDependency && !advancedDependency) {
+            later = advanceTrackedFile(
+              "pnpm-lock.yaml",
+              (text) => text + "\n# dependency moved\n",
+              "dependency inputs advance",
+            );
+            advancedDependency = true;
           }
           const run = runPublisher(step);
           expect(run.status, run.stdout + run.stderr).toBe(0);
