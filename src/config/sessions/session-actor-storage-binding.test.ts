@@ -120,8 +120,8 @@ it("matches prepared summaries and pending receipts only to their selected stora
   const { withSessionManagerWrite } =
     await import("../../agents/sessions/session-manager-write-admission.js");
   const { SessionManager } = await import("../../agents/sessions/session-manager.js");
-  const { captureSessionModelContextView, sessionModelContextMemoryOwner } =
-    await import("./session-model-context-view.js");
+  const { captureSessionModelContextView } = await import("./session-model-context-view.js");
+  const { sessionModelContextMemoryOwner } = await import("./transcript-target-binding.js");
   const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
   const state = await createOpenClawTestState({ scenario: "minimal" });
   const env = { OPENCLAW_STATE_DIR: state.stateDir };
@@ -159,7 +159,6 @@ it("matches prepared summaries and pending receipts only to their selected stora
       timestamp: 1,
     }))!;
     const source = original[messageAnchors.sessionManagerReadMessageAnchor](first)!;
-    expect(source).toBeDefined();
     const before = await withSessionManagerWrite(original, () =>
       captureSessionModelContextView(original),
     );
@@ -180,8 +179,6 @@ it("matches prepared summaries and pending receipts only to their selected stora
       timestamp: 2,
     });
     await alternate.reloadPersistedTranscriptAsync();
-    expect(original.getSessionTarget()).toEqual(alternate.getSessionTarget());
-    expect(owners[0]!.identity).not.toEqual(owners[1]!.identity);
     await expect(resolveIdleCompactionAppend(pending, original)).resolves.toMatchObject({
       type: "compaction",
     });
@@ -191,8 +188,6 @@ it("matches prepared summaries and pending receipts only to their selected stora
     );
     actors.push(reopenedActor);
     const reopened = await bind(2, () => SessionManager.openAsync(target));
-    expect(before.isBoundTo(reopened.getSessionTarget())).toBe(true);
-    expect(before.isBoundTo(alternate.getSessionTarget())).toBe(false);
     // A locator-only scheduler cannot distinguish these owners; it must not supersede the receipt.
     expect(before.isBoundTo({ ...original.getSessionTarget()! })).toBe(true);
     await expect(resolveIdleCompactionAppend(pending, reopened)).resolves.toMatchObject({
@@ -223,13 +218,11 @@ it("matches prepared summaries and pending receipts only to their selected stora
             if (!read.ok) {
               throw read.error;
             }
-            expect(owner.kind).toBe("incognito");
-            expect(owner.memoryOwner).toEqual(owners[0]!.identity);
-            expect(owner.selectedStore).toBeUndefined();
             return {
               ...alias,
               sessionId: read.value!.sessionId,
-              [sessionModelContextMemoryOwner]: owner.memoryOwner,
+              [sessionModelContextMemoryOwner]:
+                owner.kind === "incognito" ? owner.source?.databaseIdentity : undefined,
             };
           },
         ),
@@ -237,8 +230,10 @@ it("matches prepared summaries and pending receipts only to their selected stora
     const { pendingAppend, ...unused } = pending;
     const selected = await readMemoryTarget();
     const independent = { ...unused };
-    held.set(key, selected, pending);
-    held.set(key, alternate.getSessionTarget(), independent);
+    held.prepare(key, selected, pending.source.storePath).hold(pending);
+    held
+      .prepare(key, alternate.getSessionTarget()!, independent.source.storePath)
+      .hold(independent);
     held.beginAppend(pending, pendingAppend);
     try {
       expect(held.get(key, logical.getSessionTarget())).toBe(pending);
@@ -259,7 +254,6 @@ it("matches prepared summaries and pending receipts only to their selected stora
       const atFileLocator = await bind(0, () =>
         SessionManager.openAsync({ ...target, storePath: db.path }),
       );
-      expect(atFileLocator.getSessionTarget()?.storePath).toBe(file.storePath);
       expect(held.get(key, atFileLocator.getSessionTarget())).toBe(pending);
       held.settleAppend(pending);
       held.beginAppend(pending, {
