@@ -221,11 +221,6 @@ export type SessionCatalogProvider = {
     /** Agent whose model/runtime policy must authorize the catalog target. */
     agentId?: string;
   }) => SessionCatalogCreateTarget | undefined;
-  sessionEntryScope?: {
-    pluginOwnerId?: string;
-    pluginFields?: { pluginId: string; fields: readonly string[] };
-    cliBackend?: string;
-  };
   list: (params: SessionCatalogListProviderParams) => Promise<SessionCatalogHost[]>;
   /** Optional inert factory; each settled step leaves no foreground work running. */
   createListOperation?: (params: SessionCatalogListProviderParams) => {

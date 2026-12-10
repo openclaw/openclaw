@@ -39,6 +39,7 @@ export type ProviderReplayPolicy = {
   validateGeminiTurns?: boolean;
   validateAnthropicTurns?: boolean;
   allowSyntheticToolResults?: boolean;
+  supportsTurnInstructionReferences?: boolean;
 };
 
 /**

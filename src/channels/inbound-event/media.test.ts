@@ -115,27 +115,35 @@ const stagedMediaMergeMatrix: Array<
 ];
 
 describe("channel inbound media facts", () => {
-  it("probes local audio and video facts without probing images or URL-only media", async () => {
+  it("probes local media with missing image dimensions without reading URL-only media", async () => {
     const videoMetadata = { durationMs: 2500, width: 1280, height: 720 };
-    probeMediaFilesWithinBudget.mockResolvedValueOnce([{ durationMs: 1500 }, { ...videoMetadata }]);
+    const imageMetadata = { width: 120, height: 240 };
+    probeMediaFilesWithinBudget.mockResolvedValueOnce([
+      { durationMs: 1500 },
+      videoMetadata,
+      imageMetadata,
+    ]);
 
     await expect(
       toInboundMediaFactsWithMetadata([
+        { path: "/tmp/photo.png", contentType: "image/png" },
         { path: "/tmp/voice.ogg", contentType: "audio/ogg" },
         { path: "/tmp/clip.mp4", kind: "video" },
-        { path: "/tmp/photo.png", contentType: "image/png" },
+        { path: "/tmp/sized.png", contentType: "image/png", ...imageMetadata },
         { url: "https://example.test/remote.mp3", contentType: "audio/mpeg" },
       ]),
     ).resolves.toMatchObject([
+      { path: "/tmp/photo.png", ...imageMetadata },
       { path: "/tmp/voice.ogg", durationMs: 1500 },
       { path: "/tmp/clip.mp4", ...videoMetadata },
-      { path: "/tmp/photo.png" },
+      { path: "/tmp/sized.png", ...imageMetadata },
       { url: "https://example.test/remote.mp3" },
     ]);
     expect(probeMediaFilesWithinBudget).toHaveBeenCalledWith(
       [
         { filePath: path.resolve("/tmp/voice.ogg"), kind: "audio" },
         { filePath: path.resolve("/tmp/clip.mp4"), kind: "video" },
+        { filePath: path.resolve("/tmp/photo.png"), kind: "image" },
       ],
       { budgetMs: 3000, concurrency: 2, maxProbes: 8 },
     );

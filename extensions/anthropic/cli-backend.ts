@@ -84,8 +84,8 @@ function projectClaudeNativeToolAuthority(nativeTools: readonly string[]): reado
 
 // Agent and Workflow descendants inherit the parent's tool list, so they confer no
 // capability of their own. WebSearch runs on Anthropic's servers and confers web_search,
-// which core keeps only while the turn's OpenClaw policy allows it and no configured
-// OpenClaw search provider already serves it. Order is canonical:
+// which core keeps only while the turn's OpenClaw policy allows it and no OpenClaw search
+// provider is pinned; it then replaces the managed web_search. Order is canonical:
 // equivalent selections launch one argv.
 const CLAUDE_MANAGED_NATIVE_TOOLS = ["Agent", "Workflow", "WebSearch"] as const;
 // Used when the operator sets no `default` list; an explicit list (even []) replaces it.

@@ -98,7 +98,9 @@ export function selectSessionEntries(
     !params.opts.includePeople &&
     !params.opts.involvingProfileId;
   const rank =
-    (params.opts.sortBy ?? "updatedAt") === "updatedAt" ? params.personalPinRank : undefined;
+    (params.opts.sortBy ?? "updatedAt") === "updatedAt"
+      ? (params.personalPinRank ?? params.sharedPinRank)
+      : undefined;
   let filteredResult: SessionListFilteredEntries;
   if (incremental) {
     retainCurrentSessionListPartitions(params.retained!, params.partitions!, params.invited);
@@ -351,6 +353,8 @@ export function prepareSessionRowSelection(
     partitions: retained ? selected.partitions : undefined,
     configuredAgentIds: selected.configuredAgentIds,
     involvementKeys: selected.involvementKeys,
+    sharedPinRank: selected.sharedPinRank,
+    agentScoped: selectedScope.agentId !== undefined,
     storePath: selectedScope.path,
     userProfileIdentityById: rowContext.userProfileIdentityById,
     getRowContext: () => rowContext,
@@ -452,8 +456,10 @@ export function prepareProjectedSessionList(params: {
       : undefined,
   });
   const identity = gatewayClientSessionCreator(client ?? null)?.id;
-  // Invitations can change without replacing the entry retained across yields.
-  const visibility = presentation.sharing.sessionCap === "invited" ? undefined : params.visibility;
+  const disclose = client === undefined ? undefined : presentation.sharing.entryFilter;
+  const invited = presentation.sharing.sessionCap === "invited";
+  const invitee = invited ? presentation.sharing.identity?.id : undefined;
+  const visibility = disclose && !invited ? params.visibility : undefined;
   const filters: SessionListFilterParams = {
     ...prepared,
     subagentViewFor: opts.subagentView
@@ -505,34 +511,26 @@ export function prepareProjectedSessionList(params: {
       ? (key) => presentation.active(prepared.getTarget(key)!)!
       : undefined,
     entryFilter:
-      (client === undefined || !presentation.sharing.entryFilter) &&
-      opts.hasBoard === undefined &&
-      !opts.activeOnly
+      !disclose && opts.hasBoard === undefined && !opts.activeOnly
         ? undefined
         : (key, entry, row) => {
-            const storeKey = row.storeKey ?? key;
             let visible = visibility?.get(entry);
-            if (visible === undefined) {
-              visible =
-                client === undefined ||
-                (presentation.sharing.entryFilter?.(
-                  storeKey,
-                  entry,
-                  Boolean(
-                    presentation.sharing.sessionCap === "invited" &&
-                    presentation.sharing.identity &&
-                    projection.hasMembership(
-                      prepared.getTarget(key)!.storeTarget.storePath,
-                      storeKey,
-                      presentation.sharing.identity.id,
-                    ),
+            if (visible === undefined && disclose) {
+              const storeKey = row.storeKey ?? key;
+              visible = disclose(
+                storeKey,
+                entry,
+                invitee !== undefined &&
+                  projection.hasMembership(
+                    prepared.getTarget(key)!.storeTarget.storePath,
+                    storeKey,
+                    invitee,
                   ),
-                ) ??
-                  true);
+              );
               visibility?.set(entry, visible);
             }
             return (
-              visible &&
+              visible !== false &&
               (opts.hasBoard === undefined || row.hasBoard === opts.hasBoard) &&
               (!opts.activeOnly || Boolean(presentation.active(prepared.getTarget(key)!)?.active))
             );
@@ -574,9 +572,19 @@ export async function listProjectedSessions(params: {
   const { projection, opts, key: exactKey, context, client, diagnostics } = params;
   const search = opts.search?.trim();
   // Search and Board filters inspect full row facts; ordinary paging selects from metadata.
+  const metadataOnly = !search && opts.hasBoard === undefined;
   const selectionPreparation = {
-    metadataOnly: !search && opts.hasBoard === undefined,
+    metadataOnly,
     includeCatalog: true,
+    scope:
+      metadataOnly &&
+      opts.rowMode === "sidebar" &&
+      (opts.agentId || opts.configuredAgentsOnly) &&
+      !opts.includeOwnerSessionCounts &&
+      !opts.activeOnly &&
+      !opts.subagentView
+        ? { agentId: opts.agentId, configuredAgentsOnly: opts.configuredAgentsOnly }
+        : undefined,
   };
   return projection.withSelectionPreparation(async () => {
     const dirtyRowCount = projection.dirtyRowCount;
