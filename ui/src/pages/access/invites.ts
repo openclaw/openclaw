@@ -50,6 +50,7 @@ export async function createInvite(
     "openclawId.authority",
     {
       action: "register_invite",
+      returning: "invite_token",
       cap,
       proofKey: bytesToBase64url(proofKey),
       ...profile,

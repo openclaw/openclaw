@@ -11,6 +11,7 @@ const log = createSubsystemLogger("gateway/openclaw-id");
 /** An owner-signed InviteCap, its proof key, and the unsigned local profile choice. */
 export type InviteRegistration = {
   cap: unknown;
+  returning?: "invite_token";
   proofKey: Uint8Array;
   existingProfileId?: string;
   placeholder?: true;

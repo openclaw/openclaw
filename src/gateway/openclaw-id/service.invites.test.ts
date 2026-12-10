@@ -45,11 +45,20 @@ it("requests an opaque comparison only for a registered email invitation", async
     .mockResolvedValueOnce(Response.json({ token: "opaque-fixture" }));
   try {
     await service.registerInvite("local_operator", {
+      returning: "invite_token",
       cap: invite.cap,
       proofKey: new Uint8Array(32),
     });
+    const legacy = await ownerInvite(claw, { email: "legacy@example.test" });
+    expect(
+      await service.registerInvite("local_operator", {
+        cap: legacy.cap,
+        proofKey: legacy.proofKey,
+      }),
+    ).toMatchObject({ ok: true, inviteToken: undefined });
     expect(issuer).not.toHaveBeenCalled();
     const result = await service.registerInvite("local_operator", {
+      returning: "invite_token",
       cap: invite.cap,
       proofKey: invite.proofKey,
     });
@@ -64,7 +73,11 @@ it("requests an opaque comparison only for a registered email invitation", async
     issuer.mockResolvedValueOnce(Response.json({ issuer: "https://id.example.test/api/auth" }));
     const retry = await ownerInvite(claw, { email: "another@example.test" });
     expect(
-      await service.registerInvite("local_operator", { cap: retry.cap, proofKey: retry.proofKey }),
+      await service.registerInvite("local_operator", {
+        returning: "invite_token",
+        cap: retry.cap,
+        proofKey: retry.proofKey,
+      }),
     ).toMatchObject({ ok: true, inviteToken: undefined });
     expect(claw.authority.current()?.authority?.invites[retry.inviteId]?.status).toBe("open");
     expect(issuer).toHaveBeenCalledTimes(3);
@@ -88,6 +101,7 @@ it("does not send the invited address if remote access stops during discovery", 
   try {
     expect(
       await service.registerInvite("local_operator", {
+        returning: "invite_token",
         cap: invite.cap,
         proofKey: invite.proofKey,
       }),

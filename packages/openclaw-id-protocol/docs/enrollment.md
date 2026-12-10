@@ -154,7 +154,8 @@ Not modeled here (Gateway work): pending-redemption expiry after 7 days, and per
    InviteCap with `secret_hash = SHA-256(proof key)`, and registers cap + proof key
    **directly** at the Gateway. Discovery never sees the secret or the proof key.
 2. Link: `https://<host>/join#i=<invite_id>.<base64url secret>&r=<fp(R) hex>`. Email invitations append an opaque
-   `invite_token`. After checking and recording the owner's invite, the Gateway confirms its issuer advertises
+   `invite_token`. The owner client requests it with `returning: "invite_token"` on invite
+   registration; clients omitting this field keep email-only invitations. After checking and recording the owner's invite, the Gateway confirms its issuer advertises
    `openclaw_invite_comparison_endpoint` in OIDC discovery, then posts only the invite's
    email audience and expiry to the configured issuer's `/invite-comparison` endpoint under
    its auth API. The issuer returns a fresh, expiring comparison token. The link contains no

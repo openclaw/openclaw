@@ -31,6 +31,7 @@ export type TunnelApiOwner = {
   submit: (statement: unknown) => Promise<AuthorityAccepted | AuthorityRefusal>;
   /** Registers an owner-signed InviteCap with its proof key. */
   registerInvite: (input: {
+    returning?: "invite_token";
     cap: unknown;
     proofKey: Uint8Array;
     existingProfileId?: string;
@@ -219,6 +220,11 @@ export async function handleTunnelApiRequest(
   await answerWrite(
     res,
     owner,
-    await owner.registerInvite({ cap: body.cap, proofKey, ...profile }),
+    await owner.registerInvite({
+      cap: body.cap,
+      proofKey,
+      ...profile,
+      ...(body.returning === "invite_token" ? { returning: "invite_token" } : {}),
+    }),
   );
 }

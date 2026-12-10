@@ -4,7 +4,7 @@ import { en } from "./en.ts";
 const enAccess = {
   accessPage: {
     inviteEmailNotice:
-      "For GitHub sign-in, OpenClaw ID may receive this email address and when the invite expires.",
+      "Creating this link may send the invited email and expiry time to this claw’s sign-in service.",
     role: "Role",
     administrator: "Administrator access",
     noAdministrator: "No administrator access",

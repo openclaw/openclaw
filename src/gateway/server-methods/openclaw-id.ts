@@ -697,7 +697,14 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       if ("ok" in profile) {
         return refuse(opts, profile);
       }
-      const input = { cap: params.cap, proofKey, ...profile };
+      const input = {
+        cap: params.cap,
+        proofKey,
+        ...profile,
+        ...(isMemberInvite && params.returning === "invite_token"
+          ? { returning: "invite_token" as const }
+          : {}),
+      };
       const result = isMemberInvite
         ? await service.registerInvite(channel, input)
         : await service.registerNodeInvite(channel, input);

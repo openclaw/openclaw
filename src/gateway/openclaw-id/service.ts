@@ -619,13 +619,20 @@ export function createOpenClawIdService(params: {
   };
 
   async function registerMemberInvite(
-    owner: OpenClawIdAuthority,
-    channel: Channel,
+    channel: Channel | undefined,
     input: InviteRegistration,
+    signal: AbortSignal,
+    admittedOwner?: OpenClawIdAuthority,
   ) {
-    const signal = lifecycle.signal;
+    if (!channel) {
+      return refusal("not_direct", "invites are registered from an owner device on this claw");
+    }
     const config = params.getConfig();
-    const issuer = isOpenClawIdEnabled(config) ? config?.issuerUrl : undefined;
+    const issuer =
+      !closed && input.returning === "invite_token" && isOpenClawIdEnabled(config)
+        ? config?.issuerUrl
+        : undefined;
+    const owner = admittedOwner ?? (await getAuthority());
     const result = await owner.registerInvite(input, channel);
     if (!result.ok) {
       return result;
@@ -641,6 +648,7 @@ export function createOpenClawIdService(params: {
 
   // Serves the tunnel API (owner devices behind the loader) over the authority.
   const handleTunnelApi: TunnelApiHandler = async (req, res, peerKey) => {
+    const signal = lifecycle.signal;
     const { handleTunnelApiRequest } = await import("./tunnel-api.js");
     const owner = await getAuthority();
     await handleTunnelApiRequest(req, res, peerKey, {
@@ -648,7 +656,7 @@ export function createOpenClawIdService(params: {
       membership: async (key) => (await owner.memberView(key)) ?? (await owner.ownerView(key)),
       prepareOwnerCheck: (key) => owner.prepareOwnerPeerCheck(key),
       submit: async (statement) => applyResult(await owner.submit(statement, "tunnel")),
-      registerInvite: (input) => registerMemberInvite(owner, "tunnel", input),
+      registerInvite: (input) => registerMemberInvite("tunnel", input, signal, owner),
       seq: async () => (await owner.load())?.authority?.seq ?? 0,
       registerNodeInvite: async (input, isCallerOwner) => {
         const result = await owner.registerNodeInvite(input, "tunnel", isCallerOwner);
@@ -848,12 +856,8 @@ export function createOpenClawIdService(params: {
      * Registers an owner-signed InviteCap with its proof key. Only directly from an
      * owner device (tunnel or loopback); Discovery never sees the proof key.
      */
-    async registerInvite(channel: Channel | undefined, input: InviteRegistration) {
-      if (!channel) {
-        return refusal("not_direct", "invites are registered from an owner device on this claw");
-      }
-      return registerMemberInvite(await getAuthority(), channel, input);
-    },
+    registerInvite: (channel: Channel | undefined, input: InviteRegistration) =>
+      registerMemberInvite(channel, input, lifecycle.signal),
 
     /** Registers a signed, single-use node invitation without generating or signing credentials. */
     async registerNodeInvite(
