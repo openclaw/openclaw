@@ -10,11 +10,11 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
 import {
   decodeSessionNodeUsageFacts,
   ensureSessionUsageTables,
+  sessionNodeUsageFactsQuery,
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
-import { overviewEntryFactsQuery } from "./session-cost-usage-overview-sql.worker.js";
 import { collectSqliteSchemaIssues } from "./sqlite-schema-contract.js";
 
 function agentDatabase() {
@@ -98,7 +98,9 @@ it("reads the overview's session facts from the index as the entry parser does",
     db,
     kysely
       .selectFrom(
-        sql`(${overviewEntryFactsQuery([...Object.keys(entries), "not-json", "moved"])})`.as("q"),
+        sql`(${sessionNodeUsageFactsQuery([...Object.keys(entries), "not-json", "moved"])})`.as(
+          "q",
+        ),
       )
       .selectAll(),
   ).rows as Array<{ session_key: string; facts: string | null }>;
@@ -134,7 +136,10 @@ it("reads the overview's session facts from the index as the entry parser does",
 it("reads the facts only through the covering index, which older readers accept", () => {
   const db = agentDatabase();
   const kysely = getNodeSqliteKysely(db);
-  for (const query of [overviewEntryFactsQuery("history"), overviewEntryFactsQuery(["a", "b"])]) {
+  for (const query of [
+    sessionNodeUsageFactsQuery("history"),
+    sessionNodeUsageFactsQuery(["a", "b"]),
+  ]) {
     const compiled = kysely
       .selectFrom(sql`(${query})`.as("q"))
       .selectAll()

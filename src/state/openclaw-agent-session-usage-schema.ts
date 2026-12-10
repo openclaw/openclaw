@@ -1,6 +1,11 @@
-import { sql, type RawBuilder } from "kysely";
-import { getNodeSqliteKysely, executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import { sql } from "kysely";
+import {
+  getNodeSqliteKysely,
+  executeSqliteQuerySync,
+  sqliteStringSet,
+} from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
 import type { DB } from "./openclaw-agent-db.generated.js";
 import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
@@ -34,7 +39,7 @@ export const SESSION_NODE_USAGE_FACT_FIELDS = [
  * identity is unreadable (as `parseSqliteSessionEntryRecord` refuses it). The index below
  * stores it, so the overview reads it without the entry; a reader must use this exact text.
  */
-export const SESSION_NODE_USAGE_FACTS_SQL = `CASE WHEN json_valid(entry_json) AND json_type(entry_json, '$.sessionId') = 'text' AND json_type(entry_json, '$.updatedAt') IN ('integer', 'real') AND entry_json ->> '$.sessionId' = current_session_id AND entry_json ->> '$.updatedAt' = updated_at THEN json_array(${SESSION_NODE_USAGE_FACT_FIELDS.map((field) => `entry_json -> '$.${field}'`).join(", ")}) END`;
+const SESSION_NODE_USAGE_FACTS_SQL = `CASE WHEN json_valid(entry_json) AND json_type(entry_json, '$.sessionId') = 'text' AND json_type(entry_json, '$.updatedAt') IN ('integer', 'real') AND entry_json ->> '$.sessionId' = current_session_id AND entry_json ->> '$.updatedAt' = updated_at THEN json_array(${SESSION_NODE_USAGE_FACT_FIELDS.map((field) => `entry_json -> '$.${field}'`).join(", ")}) END`;
 
 /** The entry record of one `SESSION_NODE_USAGE_FACTS_SQL` value, before canonical admission. */
 export function decodeSessionNodeUsageFacts(
@@ -49,6 +54,26 @@ export function decodeSessionNodeUsageFacts(
   }
   // SAFETY: SESSION_NODE_USAGE_FACTS_SQL is NULL unless sessionId is text and updatedAt a number.
   return record as Record<string, unknown> & { sessionId: string; updatedAt: number };
+}
+
+// SAFETY: built from every field of SESSION_NODE_USAGE_FACT_FIELDS, so each field has its index.
+const FACT_INDEX = Object.fromEntries(
+  SESSION_NODE_USAGE_FACT_FIELDS.map((field, index) => [field, index]),
+) as Record<(typeof SESSION_NODE_USAGE_FACT_FIELDS)[number], number>;
+
+/**
+ * Session rows' usage facts from `session_nodes_usage_creator` alone: the rows recording
+ * history (`"history"`), or the rows whose current session is one of `sessionIds`.
+ */
+export function sessionNodeUsageFactsQuery(sessionIds: "history" | readonly string[]) {
+  const where =
+    sessionIds === "history"
+      ? sql`json_type(facts, ${`$[${FACT_INDEX.usageFamilySessionIds}]`}) = 'array'`
+      : sql`facts ->> ${`$[${FACT_INDEX.sessionId}]`} IN ${sqliteStringSet(sessionIds)}`;
+  /* kysely-allow-raw: the indexed facts expression is a schema constant. */
+  return sql<{ session_key: string; facts: string | null }>`SELECT session_key, facts
+    FROM (SELECT session_key, ${sql.raw(SESSION_NODE_USAGE_FACTS_SQL)} AS facts FROM session_nodes)
+    WHERE ${where}`;
 }
 
 const SESSION_USAGE_TABLES_SQL = `
@@ -172,17 +197,17 @@ export function readSessionUsageIndexInputs(db: EngineConnection): void {
     return;
   }
   warmedStores.add(db);
-  const kysely = getNodeSqliteKysely<DB>(db);
-  /* kysely-allow-raw: schema lookup and the indexed facts expression are constants. */
-  const read = (statement: RawBuilder<unknown>) =>
-    executeSqliteQuerySync(db, kysely.selectFrom(statement.as("q")).selectAll()).rows;
   if (
-    read(
-      sql`(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'session_nodes_usage_creator')`,
-    ).length === 0
+    readSqliteSchemaObjects(db).some(
+      (row) => row.type === "index" && row.name === "session_nodes_usage_creator",
+    )
   ) {
-    read(sql`(SELECT count(${sql.raw(SESSION_NODE_USAGE_FACTS_SQL)}) FROM session_nodes)`);
+    return;
   }
+  const kysely = getNodeSqliteKysely<DB>(db);
+  /* kysely-allow-raw: the indexed facts expression is a schema constant. */
+  const facts = sql`(SELECT count(${sql.raw(SESSION_NODE_USAGE_FACTS_SQL)}) FROM session_nodes)`;
+  executeSqliteQuerySync(db, kysely.selectFrom(facts.as("q")).selectAll());
 }
 
 /**

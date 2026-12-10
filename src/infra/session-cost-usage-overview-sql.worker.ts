@@ -13,7 +13,7 @@ import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   decodeSessionNodeUsageFacts,
   SESSION_NODE_USAGE_FACT_FIELDS,
-  SESSION_NODE_USAGE_FACTS_SQL,
+  sessionNodeUsageFactsQuery,
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
@@ -211,26 +211,6 @@ type ReportRow = {
 
 type OverviewEntry = Pick<SessionEntry, (typeof SESSION_NODE_USAGE_FACT_FIELDS)[number]>;
 
-// SAFETY: built from every field of SESSION_NODE_USAGE_FACT_FIELDS, so each field has its index.
-const FACT_INDEX = Object.fromEntries(
-  SESSION_NODE_USAGE_FACT_FIELDS.map((field, index) => [field, index]),
-) as Record<(typeof SESSION_NODE_USAGE_FACT_FIELDS)[number], number>;
-
-/**
- * Session rows' usage facts from `session_nodes_usage_creator` alone: the rows recording
- * history (`"history"`), or the rows whose current session is one of `sessionIds`.
- */
-export function overviewEntryFactsQuery(sessionIds: "history" | readonly string[]) {
-  const where =
-    sessionIds === "history"
-      ? sql`json_type(facts, ${`$[${FACT_INDEX.usageFamilySessionIds}]`}) = 'array'`
-      : sql`facts ->> ${`$[${FACT_INDEX.sessionId}]`} IN ${sqliteStringSet(sessionIds)}`;
-  /* kysely-allow-raw: the indexed facts expression is a schema constant. */
-  return sql<{ session_key: string; facts: string | null }>`SELECT session_key, facts
-    FROM (SELECT session_key, ${sql.raw(SESSION_NODE_USAGE_FACTS_SQL)} AS facts FROM session_nodes)
-    WHERE ${where}`;
-}
-
 /**
  * The stored sessions that can own a transcript of `sessionIds`, keyed by session key, or
  * `undefined` when one needs migration. Ownership of those ids over these rows equals ownership
@@ -243,7 +223,7 @@ function readOverviewEntries(
   sessionIds: Iterable<string>,
 ): Map<string, OverviewEntry> | undefined {
   const entries = new Map<string, OverviewEntry>();
-  const decode = (query: ReturnType<typeof overviewEntryFactsQuery>) => {
+  const decode = (query: ReturnType<typeof sessionNodeUsageFactsQuery>) => {
     for (const row of runStatement(db, query)) {
       if (row.facts === null) {
         continue;
@@ -260,7 +240,7 @@ function readOverviewEntries(
     }
     return true;
   };
-  if (!decode(overviewEntryFactsQuery("history"))) {
+  if (!decode(sessionNodeUsageFactsQuery("history"))) {
     return undefined;
   }
   const ids = new Set(sessionIds);
@@ -269,7 +249,7 @@ function readOverviewEntries(
       ids.add(id);
     }
   }
-  return decode(overviewEntryFactsQuery([...ids])) ? entries : undefined;
+  return decode(sessionNodeUsageFactsQuery([...ids])) ? entries : undefined;
 }
 
 /**
