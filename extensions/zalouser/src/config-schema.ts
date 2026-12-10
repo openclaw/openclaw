@@ -24,12 +24,18 @@ export const ZalouserAccountSchema = z.object({
   allowFrom: AllowFromListSchema,
   historyLimit: z.number().int().min(0).optional(),
   groupAllowFrom: AllowFromListSchema,
-  groupPolicy: GroupPolicySchema.optional().default("allowlist"),
+  groupPolicy: GroupPolicySchema.optional(),
   groups: z.object({}).catchall(ZalouserGroupConfigSchema).optional(),
   messagePrefix: z.string().optional(),
   responsePrefix: z.string().optional(),
 });
 
-export const ZalouserConfigSchema = buildMultiAccountChannelSchema(ZalouserAccountSchema, {
-  accountsMode: "catchall",
-});
+export const ZalouserConfigSchema = buildMultiAccountChannelSchema(
+  ZalouserAccountSchema.extend({
+    groupPolicy: GroupPolicySchema.optional().default("allowlist"),
+  }),
+  {
+    accountSchema: ZalouserAccountSchema,
+    accountsMode: "catchall",
+  },
+);

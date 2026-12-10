@@ -25,24 +25,31 @@ export const SmsAccountConfigSchema = z
     webhookPath: z.string().optional(),
     publicWebhookUrl: z.string().optional(),
     dangerouslyDisableSignatureValidation: z.boolean().optional(),
-    dmPolicy: DmPolicySchema.optional().default("pairing"),
+    dmPolicy: DmPolicySchema.optional(),
     allowFrom: AllowFromListSchema,
     textChunkLimit: z.number().int().positive().optional(),
   })
   .strict();
 
-export const SmsConfigSchema = buildMultiAccountChannelSchema(SmsAccountConfigSchema, {
-  optionalAccount: true,
-  refine: (value, ctx) => {
-    requireChannelOpenAllowFrom({
-      channel: "sms",
-      policy: value.dmPolicy,
-      allowFrom: value.allowFrom,
-      ctx,
-      requireOpenAllowFrom,
-    });
+function validateSmsDmPolicy(value: z.output<typeof SmsAccountConfigSchema>, ctx: z.RefinementCtx) {
+  requireChannelOpenAllowFrom({
+    channel: "sms",
+    policy: value.dmPolicy,
+    allowFrom: value.allowFrom,
+    ctx,
+    requireOpenAllowFrom,
+  });
+}
+
+export const SmsConfigSchema = buildMultiAccountChannelSchema(
+  SmsAccountConfigSchema.extend({
+    dmPolicy: SmsAccountConfigSchema.shape.dmPolicy.default("pairing"),
+  }),
+  {
+    accountSchema: SmsAccountConfigSchema.superRefine(validateSmsDmPolicy),
+    optionalAccount: true,
   },
-});
+).superRefine(validateSmsDmPolicy);
 
 export const SmsChannelConfigSchema = buildChannelConfigSchema(SmsConfigSchema, {
   uiHints: {

@@ -38,7 +38,7 @@ export const NextcloudTalkAccountSchemaBase = z
     apiUser: z.string().optional(),
     apiPassword: buildSecretInputSchema().optional(),
     apiPasswordFile: z.string().optional(),
-    dmPolicy: DmPolicySchema.optional().default("pairing"),
+    dmPolicy: DmPolicySchema.optional(),
     legacyWebhook: z
       .union([
         z.literal(false),
@@ -55,7 +55,7 @@ export const NextcloudTalkAccountSchemaBase = z
     allowFrom: z.array(z.string()).optional(),
     mediaAllowFrom: z.array(z.string()).optional(),
     groupAllowFrom: z.array(z.string()).optional(),
-    groupPolicy: GroupPolicySchema.optional().default("allowlist"),
+    groupPolicy: GroupPolicySchema.optional(),
     rooms: z.record(z.string(), NextcloudTalkRoomSchema.optional()).optional(),
     /** Network policy overrides for self-hosted Nextcloud Talk on trusted private/internal hosts. */
     network: NextcloudTalkNetworkSchema,
@@ -63,21 +63,29 @@ export const NextcloudTalkAccountSchemaBase = z
   })
   .strict();
 
+function validateNextcloudTalkDmPolicy(
+  value: z.output<typeof NextcloudTalkAccountSchemaBase>,
+  ctx: z.RefinementCtx,
+) {
+  requireChannelOpenAllowFrom({
+    channel: "nextcloud-talk",
+    policy: value.dmPolicy,
+    allowFrom: value.allowFrom,
+    ctx,
+    requireOpenAllowFrom,
+  });
+}
+
 export const NextcloudTalkConfigSchema = buildMultiAccountChannelSchema(
-  NextcloudTalkAccountSchemaBase,
+  NextcloudTalkAccountSchemaBase.extend({
+    dmPolicy: NextcloudTalkAccountSchemaBase.shape.dmPolicy.default("pairing"),
+    groupPolicy: NextcloudTalkAccountSchemaBase.shape.groupPolicy.default("allowlist"),
+  }),
   {
+    accountSchema: NextcloudTalkAccountSchemaBase.superRefine(validateNextcloudTalkDmPolicy),
     optionalAccount: true,
-    refine: (value, ctx) => {
-      requireChannelOpenAllowFrom({
-        channel: "nextcloud-talk",
-        policy: value.dmPolicy,
-        allowFrom: value.allowFrom,
-        ctx,
-        requireOpenAllowFrom,
-      });
-    },
   },
-);
+).superRefine(validateNextcloudTalkDmPolicy);
 
 export const NextcloudTalkChannelConfigSchema = buildChannelConfigSchema(
   NextcloudTalkConfigSchema,

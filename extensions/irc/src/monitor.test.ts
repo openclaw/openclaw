@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { readConfigFileSnapshot } from "openclaw/plugin-sdk/health";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -21,6 +22,7 @@ import type { CoreConfig } from "./types.js";
 type IrcIngressQueue = ReturnType<typeof createChannelIngressQueueForTests>;
 
 type IrcResources = {
+  stateDir: string;
   server: <T extends { close(): Promise<void> }>(pending: Promise<T>) => Promise<T>;
   monitor: typeof monitorIrcProvider;
   queue: (accountId: string) => IrcIngressQueue;
@@ -51,6 +53,7 @@ async function withIngressQueue<T>(
   };
   try {
     return await fn(queue, {
+      stateDir,
       server: (pending) => track(pending, (server) => server.close()),
       monitor: (options) => {
         vi.mocked(getIrcRuntime().state.openChannelIngressQueue).mockImplementation(
@@ -534,6 +537,55 @@ describe("irc monitor reconnect", () => {
 });
 
 describe("irc monitor inbound target", () => {
+  it.for(["disabled", "open"] as const)(
+    "enforces inherited DM allowlist and %s group policy on a named account",
+    async (groupPolicy, { signal }) => {
+      await withIngressQueue(async (ingressQueue, resources) => {
+        const core = installMonitorRuntime();
+        const dispatch = core.channel.reply.dispatchReplyWithBufferedBlockDispatcher;
+        const server = await resources.server(startMonitorServer());
+        const configPath = path.join(resources.stateDir, "openclaw.json");
+        const config: CoreConfig = {
+          channels: {
+            irc: {
+              dmPolicy: "allowlist",
+              allowFrom: ["operator"],
+              groupPolicy,
+              groupAllowFrom: groupPolicy === "disabled" ? ["*"] : [],
+              groups: { "*": { requireMention: false } },
+              accounts: {
+                work: { host: "127.0.0.1", port: server.port, tls: false, nick: "bot" },
+              },
+            },
+          },
+        };
+        await fs.writeFile(configPath, JSON.stringify(config));
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+        const snapshot = await readConfigFileSnapshot({ observe: false });
+        expect(snapshot.valid).toBe(true);
+        const work = snapshot.runtimeConfig.channels?.irc?.accounts?.work;
+        expect(work).toBeDefined();
+        expect(work).not.toHaveProperty("dmPolicy");
+        expect(work).not.toHaveProperty("groupPolicy");
+        await resources.monitor({ config: snapshot.runtimeConfig, accountId: "work" });
+
+        const dm = observeIngressCompletion(ingressQueue);
+        server.sendInbound();
+        await withinTest(dm, signal);
+        expect(core.channel.pairing.upsertPairingRequest).not.toHaveBeenCalled();
+        expect(dispatch).not.toHaveBeenCalled();
+
+        const group = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#other");
+        await withinTest(group, signal);
+        expect(dispatch).toHaveBeenCalledTimes(groupPolicy === "open" ? 1 : 0);
+      }, "work");
+    },
+  );
+
   it.for(["allowlist", "open"] as const)(
     "honors an empty channel sender list over wildcard and account senders with %s group policy",
     async (groupPolicy, { signal }) => {
