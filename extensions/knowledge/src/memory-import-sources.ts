@@ -235,9 +235,10 @@ export function nextMemoryImportRead(file: { path: string; sha256?: string }, of
   return `Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "read", file, offset })}.`;
 }
 
-export type MemoryImportRead =
-  | { sha256: string; nextOffset: number; digest: ReturnType<typeof createHash> }
-  | { sha256: string; nextOffset: null };
+export type MemoryImportRead = { sha256: string; nextAction: string } & (
+  | { nextOffset: number; digest: ReturnType<typeof createHash> }
+  | { nextOffset: null }
+);
 
 export async function readMemoryImportPage(
   tool: OpenClawPluginToolContext,
@@ -283,12 +284,10 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
     if (!workspace || tool.sandboxed) {
       const canQuote =
         hasMemorySourceSelection(tool.toolBindings?.knowledge_scribe) && file.path !== "DREAMS.md";
-      return {
-        completed: [],
-        nextAction: canQuote
-          ? `Read ${file.path} with the workspace file tool. To complete the file, pass its entire contents as result.excerpt with its items and observed hash. If the whole file does not fit, save individual passages without a hash and report the file as unfinished.`
-          : `Read ${file.path} with the workspace file tool and save its findings. Report the file as unfinished if this workspace cannot confirm its full contents.`,
-      };
+      const nextAction = canQuote
+        ? `Read ${file.path} with the workspace file tool. To complete the file, pass its entire contents as result.excerpt with its items and observed hash. If the whole file does not fit, save individual passages without a hash and report the file as unfinished.`
+        : `Read ${file.path} with the workspace file tool and save its findings. Report the file as unfinished if this workspace cannot confirm its full contents.`;
+      return { completed: [], nextAction };
     }
     const opened = await openMemoryFile(workspace, file.path);
     if (!opened) {
@@ -319,11 +318,15 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
   let length = Math.min(PAGE_BYTES, bytes.length);
   for (;;) {
     const more = length < bytes.length;
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-      bytes.subarray(0, length),
-      { stream: more },
-    );
-    const delivered = Buffer.byteLength(text);
+    const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+    const text = decoder.decode(bytes.subarray(0, length), { stream: more });
+    let delivered = length;
+    const endsInsideCharacter = more && decoder.decode() !== "";
+    if (endsInsideCharacter) {
+      do {
+        delivered--;
+      } while ((bytes[delivered]! & 0xc0) === 0x80);
+    }
     const nextOffset = offset + delivered;
     const nextAction = more
       ? `${save} ${nextMemoryImportRead(file, nextOffset)}`
@@ -331,7 +334,7 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
         ? `End of file. ${save} Then call knowledge_memory_import_progress with operation "complete" and file ${wholeFile}.`
         : `End of file. Call knowledge_memory_import_progress with {"operation":"complete","file":${wholeFile},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Include facts already saved. If the whole file has no durable facts, give result.noDurableFacts explaining why.`;
     const result = { completed: [], text, ...(more ? { nextOffset } : {}), nextAction };
-    if (!toolResultFitsBudget(JSON.stringify(result), budget)) {
+    if ((more && delivered === 0) || !toolResultFitsBudget(JSON.stringify(result), budget)) {
       if (length <= 4) {
         throw new Error("The Memory import page cannot fit in this session.");
       }
@@ -346,8 +349,8 @@ tail -c "+$2" "$1" | head -c "$3" | base64`,
     reads.set(
       key,
       more
-        ? { sha256: file.sha256, nextOffset, digest }
-        : { sha256: file.sha256, nextOffset: null },
+        ? { sha256: file.sha256, nextOffset, digest, nextAction }
+        : { sha256: file.sha256, nextOffset: null, nextAction },
     );
     return result;
   }

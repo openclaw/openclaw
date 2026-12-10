@@ -391,6 +391,7 @@ export function createKnowledgeService(
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
         let requestedFiles = check?.files;
+        let readAction: (() => string | undefined) | undefined;
         let dailyInventory: Promise<string[] | undefined> | undefined;
         const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
         assertMemoryImportPathsSelected(
@@ -436,12 +437,18 @@ export function createKnowledgeService(
                   reads = new Map();
                   memoryReads.set(run, reads);
                 }
+                const sourceKey = key(input.file.path);
+                const sha256 = input.file.sha256;
+                readAction = () => {
+                  const state = reads.get(sourceKey);
+                  return state?.sha256 === sha256 ? state.nextAction : undefined;
+                };
                 return readMemoryImportPage(
                   tool,
                   input.file,
                   input.offset ?? 0,
                   reads,
-                  key(input.file.path),
+                  sourceKey,
                   context.signal,
                 );
               }
@@ -465,11 +472,11 @@ export function createKnowledgeService(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
                 }
-                const read = memoryReads.get(run)?.get(sourceKey);
-                const offset = read && read.sha256 === sha256 ? read.nextOffset : 0;
+                const priorRead = memoryReads.get(run)?.get(sourceKey);
+                const read = priorRead && priorRead.sha256 === sha256 ? priorRead : undefined;
                 const nextRead =
-                  sha256 && offset !== null
-                    ? nextMemoryImportRead(finishing.file, offset)
+                  sha256 && read?.nextOffset !== null
+                    ? nextMemoryImportRead(finishing.file, read?.nextOffset ?? 0)
                     : undefined;
                 if (finishing.operation === "complete" && nextRead && !wholeFileQuoted) {
                   throw new Error(`The scribe has not read all of ${path}. ${nextRead}`);
@@ -494,6 +501,9 @@ export function createKnowledgeService(
                   counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                 }
                 if (finishing.operation === "save") {
+                  if (nextRead && read) {
+                    read.nextAction = nextRead;
+                  }
                   return {
                     completed: [],
                     ...counts,
@@ -543,6 +553,7 @@ export function createKnowledgeService(
             input.operation === "check" ? undefined : input.file,
             requestedFiles?.map((file) => file.path),
             listDaily,
+            readAction,
           );
           if (typeof nextAction === "string" && !("nextAction" in result)) {
             return { ...result, nextAction };

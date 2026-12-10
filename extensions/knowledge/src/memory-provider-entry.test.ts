@@ -364,7 +364,11 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   const f = await memoryFixture(tempDirs);
   const workspace = tempDirs.make("knowledge-daily-notes-");
   const text = "Orchidglass release notes require two signatures.";
-  const contents = text + "\r\n" + "☕".repeat(4750);
+  const contents = Buffer.concat([
+    Buffer.from(text + "\r\n"),
+    Buffer.from([0xff]),
+    Buffer.from("☕".repeat(4750)),
+  ]);
   const file = {
     path: "memory/2026-12-07.md",
     sha256: createHash("sha256").update(contents).digest("hex"),
@@ -381,9 +385,23 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       register: checkpoints.set.bind(checkpoints),
     }),
   });
+  let activeRead: (() => string | undefined) | undefined;
   Object.assign(f.tool.tool, {
     workspaceDir: workspace,
-    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
+      knowledge_memory_import_progress(
+        _progress: unknown,
+        _file: unknown,
+        _paths: unknown,
+        _list: unknown,
+        action?: () => string | undefined,
+      ) {
+        if (action) {
+          activeRead = action;
+        }
+      },
+    },
   });
   const check = { operation: "check" } as const;
   expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
@@ -422,7 +440,15 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   ).rejects.toThrow(/not read all/);
   await expect(read(first.nextOffset! + 1)).rejects.toThrow(/in order/);
   expect(checkpoints.size).toBe(0);
-  expect(first.text! + (await read(first.nextOffset!)).text).toBe(contents);
+  expect(activeRead?.()).toBe(first.nextAction);
+  await writeFile(path.join(workspace, file.path), text);
+  await expect(read(first.nextOffset!)).rejects.toThrow(/has changed/);
+  expect(activeRead?.()).toBeUndefined();
+  await writeFile(path.join(workspace, file.path), contents);
+  const restarted = await read();
+  expect(restarted.text! + (await read(restarted.nextOffset!)).text).toBe(
+    contents.toString("utf8"),
+  );
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [file.path], saved: 1 });
@@ -443,7 +469,11 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   );
   await expect(
     f.service.memory_import_progress(
-      { ...complete, result: { ...result, excerpt: contents } },
+      {
+        ...complete,
+        file: { ...file, sha256: createHash("sha256").update(text).digest("hex") },
+        result,
+      },
       f.tool,
     ),
   ).resolves.toMatchObject({ completed: [file.path] });

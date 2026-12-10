@@ -23,7 +23,7 @@ export class MemoryScribeWork {
     {
       sha256?: string;
       state: "unverified" | "skipped" | "processed" | "reviewed";
-      nextAction?: string;
+      readAction?: () => string | undefined;
     }
   >();
   private workspaceChecked = false;
@@ -48,6 +48,7 @@ export class MemoryScribeWork {
     sourceFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
+    readAction?: () => string | undefined,
   ): Promise<string | undefined> => {
     if (sourceFile) {
       const checked = this.files.get(sourceFile.path);
@@ -57,14 +58,14 @@ export class MemoryScribeWork {
         checked.sha256 === sourceFile.sha256
       ) {
         if (progress.completed.includes(sourceFile.path)) {
-          delete checked.nextAction;
+          delete checked.readAction;
           checked.state = progress.unchanged
             ? "skipped"
             : progress.noDurableFacts
               ? "reviewed"
               : "processed";
-        } else if (progress.nextAction) {
-          checked.nextAction = progress.nextAction;
+        } else if (readAction) {
+          checked.readAction = readAction;
         }
       }
     } else if (progress.files) {
@@ -111,17 +112,23 @@ export class MemoryScribeWork {
     if (!this.sources) {
       return undefined;
     }
+    let first: ImportFile | undefined;
     for (const [path, file] of this.files) {
       if (file.state !== "unverified") {
         continue;
       }
-      if (file.nextAction) {
-        return file.nextAction;
+      const action = file.readAction?.();
+      if (action) {
+        return action;
       }
-      if (!file.sha256) {
+      first ??= { path, sha256: file.sha256 };
+    }
+    if (first) {
+      const { path, sha256 } = first;
+      if (!sha256) {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
-      return `Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "read", file: { path, sha256: file.sha256 } })}. Follow the returned nextAction.`;
+      return `Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "read", file: first })}. Follow the returned nextAction.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
