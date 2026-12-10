@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseJsonOutputValues } from "./lib/json-output.mjs";
@@ -61,6 +61,48 @@ try {
   run(cli, ["config", "set", "agents.defaults.sandbox.docker.network", network]);
   run(cli, ["config", "validate"]);
   assert.equal(get("agents.defaults.sandbox.docker.network"), network);
+  const candidatePrefix = path.join(root, "candidate");
+  const candidateRoot = path.join(candidatePrefix, "node_modules/openclaw");
+  const candidateState = path.join(root, "candidate-state");
+  mkdirSync(candidateState, { mode: 0o700 });
+  run("npm", [
+    "install",
+    "--prefix",
+    candidatePrefix,
+    "--no-audit",
+    "--no-fund",
+    ...(npmMajor >= 12 ? ["--allow-scripts=openclaw"] : []),
+    target,
+  ]);
+  assert.deepEqual(
+    JSON.parse(readFileSync(path.join(candidateRoot, "dist/build-info.json"), "utf8")),
+    expected,
+  );
+  copyFileSync(env.OPENCLAW_CONFIG_PATH, path.join(candidateState, "openclaw.json"));
+  const validation = spawnSync(
+    path.join(candidateRoot, "openclaw.mjs"),
+    ["config", "validate", "--json"],
+    {
+      env: {
+        ...env,
+        OPENCLAW_STATE_DIR: candidateState,
+        OPENCLAW_CONFIG_PATH: path.join(candidateState, "openclaw.json"),
+      },
+      cwd: candidateRoot,
+      encoding: "utf8",
+    },
+  );
+  assert.equal(validation.status, 1);
+  const invalid = parseJsonOutputValues(validation.stdout).find((value) => value?.valid === false);
+  assert.ok(
+    invalid?.issues?.some(
+      (issue) =>
+        issue.path === "agents.defaults.sandbox.docker.network" &&
+        issue.message.includes(network) &&
+        issue.message.includes("sandbox.dangerous_network_mode=true"),
+    ),
+    "candidate validation must explain the exact Podman refusal",
+  );
   let refusal;
   try {
     execFileSync(
@@ -89,19 +131,27 @@ try {
   assert.ok(refusal, "unsafe upgrade unexpectedly succeeded without explicit consent");
   assert.equal(refusal.signal, null);
   assert.equal(refusal.status, 1);
-  const report = parseJsonOutputValues(String(refusal.stdout ?? "")).find(
-    (value) => value?.status === "error",
+  const report = parseJsonOutputValues(String(refusal.stdout ?? "")).find((value) =>
+    ["error", "failed", "rolled-back"].includes(value?.status),
   );
   assert.ok(report, "updater did not return its structured failure report");
   console.log(
     JSON.stringify({ baseline, refusedReason: report.reason, failedStep: report.failedStep }),
   );
-  const diagnostic = JSON.stringify(report.failedStep ?? report.error ?? report.reason);
-  assert.ok(diagnostic.includes(network), "refusal must name the blocked network");
+  const diagnostic = JSON.stringify({
+    reason: report.reason,
+    failedStep: report.failedStep,
+    steps: report.steps,
+    error: report.error,
+  });
   assert.match(
     diagnostic,
-    /dangerous_network_mode/,
-    "refusal must name the required acknowledgement",
+    /invalid-config|config-invalid/,
+    "updater must classify the config refusal",
+  );
+  assert.ok(
+    diagnostic.includes("agents.defaults.sandbox.docker.network"),
+    "updater refusal must identify the network field",
   );
   assert.equal(
     get("agents.defaults.sandbox.docker.network"),
