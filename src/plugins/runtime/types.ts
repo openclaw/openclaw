@@ -1,6 +1,7 @@
 // Plugin runtime types describe activated plugin capabilities exposed to core execution.
 // Owner schema module import keeps the ProtocolSchemas registry out of the
 // public plugin-sdk dts graph (check-plugin-sdk-exports guards this).
+import type { ChatInputReceipts } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { NodePluginToolDescriptor } from "../../../packages/gateway-protocol/src/schema/nodes.js";
 import type { AgentWaitResult } from "../../agents/run-wait.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -133,10 +134,12 @@ type SubagentWaitParams = {
 type SubagentGetSessionMessagesParams = {
   sessionKey: string;
   limit?: number;
+  inputRunIds?: string[];
 };
 
 type SubagentGetSessionMessagesResult = {
   messages: unknown[];
+  inputReceipts?: ChatInputReceipts;
 };
 
 type SubagentDeleteSessionParams = {

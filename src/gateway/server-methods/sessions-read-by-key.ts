@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   ErrorCodes,
   errorShape,
+  validateChatHistoryParams,
   validateSessionsDescribeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { NativeSubagentsSnapshot } from "../../../packages/gateway-protocol/src/schema/native-subagents.js";
@@ -20,6 +21,8 @@ import {
   createSessionListEntryFilter,
 } from "../session-sharing.js";
 import { readRecentSessionMessagesWithStatsAsync } from "../session-transcript-readers.js";
+import { readChatInputReceipts } from "./chat-history-pending-inputs.js";
+import { captureQueuedChatInputRunIds } from "./chat-pending-inputs.js";
 import { createVisibleActiveSessionRunProjector } from "./session-active-runs.js";
 import { prepareSessionPinRead } from "./session-pin-requester.js";
 import { requireSessionKey } from "./sessions-shared.js";
@@ -237,6 +240,15 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       return;
     }
     const limit = resolveIntegerOption(p.limit, 200, { min: 1 });
+    let inputRunIds: string[] | undefined;
+    if (p.inputRunIds !== undefined) {
+      const query = { sessionKey: key, inputRunIds: p.inputRunIds };
+      if (!assertValidParams(query, validateChatHistoryParams, "sessions.get", respond)) {
+        return;
+      }
+      inputRunIds = query.inputRunIds;
+    }
+    const empty = { messages: [], ...(inputRunIds ? { inputReceipts: [] } : {}) };
 
     const projection = requireSessionRowProjection(context);
     const requestedAgent = () =>
@@ -267,7 +279,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
           })
         : undefined;
       if (!record?.entry.sessionId || boundaryFilter?.(record.key, record.entry) === false) {
-        respond(true, { messages: [] }, undefined);
+        respond(true, empty, undefined);
         return undefined;
       }
       return record;
@@ -296,6 +308,17 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
             { kind: "recent", params: { target, ...limits } },
             signal,
           );
+    const inputReceipts = inputRunIds
+      ? await readChatInputReceipts(
+          target,
+          inputRunIds,
+          captureQueuedChatInputRunIds({
+            ...target,
+            physicalPaths: projection.physicalPaths,
+            resolveGatewayContext: context.resolveGatewayContext,
+          }),
+        )
+      : undefined;
     await withReadySessionRows(projection, queries, (read) => {
       sessionMutationAuthorization?.assertCurrent();
       const requested = requestedAgent();
@@ -318,12 +341,15 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         current.entry.sessionId !== target.sessionId ||
         boundaryFilter?.(current.key, current.entry) === false
       ) {
-        respond(true, { messages: [] }, undefined);
+        respond(true, empty, undefined);
         return;
       }
       respond(
         true,
-        projectOperatorModelRead({ context, client, agentId: current.agentId }, { messages }),
+        projectOperatorModelRead(
+          { context, client, agentId: current.agentId },
+          { messages, ...(inputReceipts ? { inputReceipts } : {}) },
+        ),
         undefined,
       );
     });
