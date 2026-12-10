@@ -114,12 +114,12 @@ function createSessionWorkerOperationContext(
       );
     },
     writeTransaction(operationLabel, owner, write, diagnosticContext) {
+      context.admit("transaction");
       return runOpenClawAgentWriteTransaction(
         (current) => {
           if (current.db !== native) {
             throw new Error(`${owner} lost its canonical database owner`);
           }
-          context.admit("transaction");
           return write(current);
         },
         options,

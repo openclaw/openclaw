@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -59,6 +61,7 @@ import {
 } from "./openclaw-agent-execution-authority.js";
 import { createAgentDatabaseNativeGeneration } from "./openclaw-agent-execution-native.js";
 import { captureOpenClawAgentDatabaseExecution as captureExecution } from "./openclaw-agent-execution.js";
+import { runOpenClawAgentWorkerWrite } from "./openclaw-agent-write-admission.js";
 import { expectRow, readRow } from "./openclaw-state-db-fixtures.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -761,3 +764,75 @@ it("refuses worker preparation retired while filesystem identity lookup is stall
     syncBuiltinESMExports();
   }
 });
+
+it.each(["none", "transaction", "commit"] as const)(
+  "obtains initial transaction admission before BEGIN IMMEDIATE and holds the lock through commit (refuseAt=%s)",
+  async (refuseAt) => {
+    const options = executionOptions("execution-write-admission-");
+    const execution = captureExecution(options);
+    await execution.prepare(executionSource());
+    const stages: string[] = [];
+    const observations: unknown[] = [];
+    const diagnostics = channel("openclaw.agent-database.reservation");
+    const observe = (message: unknown) => observations.push(message);
+    diagnostics.subscribe(observe);
+    using competitor = new DatabaseSync(options.path);
+    competitor.exec("PRAGMA busy_timeout = 0");
+    const requestSource = executionSource({
+      beforeAuthorize(request) {
+        if (request.stage === "transaction") {
+          stages.push(request.stage);
+          competitor.exec("BEGIN IMMEDIATE");
+          competitor.prepare("INSERT INTO auth_profile_state VALUES ('competing', '{}', 1)").run();
+          competitor.exec("COMMIT");
+          if (refuseAt === "transaction") {
+            throw new Error("Fixture transaction admission refused");
+          }
+        } else if (request.stage === "commit") {
+          stages.push(request.stage);
+          expect(() => competitor.exec("BEGIN IMMEDIATE")).toThrow("database is locked");
+          if (refuseAt === "commit") {
+            throw new Error("Fixture commit admission refused");
+          }
+        }
+      },
+    });
+    try {
+      const work = runOpenClawAgentWorkerWrite(options, () =>
+        execution.runExisting(requestSource, (scope) =>
+          scope.execute({
+            type: "session.transcript.initialize",
+            input: { sessionKey: "agent:main:admitted", sessionId: "admitted" },
+          }),
+        ),
+      );
+      if (refuseAt === "none") {
+        await expect(work).resolves.toMatchObject({ kind: "session-transcript-initialized" });
+      } else {
+        await expect(work).rejects.toThrow(`Fixture ${refuseAt} admission refused`);
+      }
+      expect(stages).toEqual(
+        refuseAt === "transaction" ? ["transaction"] : ["transaction", "commit"],
+      );
+      expect(observations).toEqual([
+        expect.objectContaining({ transactionCount: refuseAt === "transaction" ? 0 : 1 }),
+      ]);
+      expectRow(
+        competitor,
+        "SELECT state_json FROM auth_profile_state WHERE state_key='competing'",
+        { state_json: "{}" },
+      );
+      expect(
+        readRow(
+          competitor,
+          "SELECT session_key FROM session_nodes WHERE session_key='agent:main:admitted'",
+        ),
+      ).toEqual(refuseAt === "none" ? { session_key: "agent:main:admitted" } : undefined);
+      competitor.exec("BEGIN IMMEDIATE");
+      competitor.exec("ROLLBACK");
+    } finally {
+      diagnostics.unsubscribe(observe);
+      await execution.release();
+    }
+  },
+);

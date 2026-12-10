@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import type { SQLInputValue } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
@@ -612,6 +612,8 @@ describe("typed Goal operation persistence", () => {
         goalId: goal.id,
       };
       let admitted = false;
+      using competitor = new DatabaseSync(database().path);
+      competitor.exec("PRAGMA busy_timeout = 0");
       const clock = vi.spyOn(Date, "now");
       const assertCurrent = () => {
         if (admitted) {
@@ -630,6 +632,12 @@ describe("typed Goal operation persistence", () => {
             : isRecord(request.facts.publication) &&
               request.facts.publication.kind === "session-entry-patch-committed")
         ) {
+          if (stage === "transaction") {
+            competitor.exec("BEGIN IMMEDIATE");
+            competitor.exec("ROLLBACK");
+          } else {
+            expect(() => competitor.exec("BEGIN IMMEDIATE")).toThrow("database is locked");
+          }
           admitted = true;
         }
         callback(request, grant);
