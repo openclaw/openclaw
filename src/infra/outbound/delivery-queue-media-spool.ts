@@ -118,12 +118,10 @@ export function omitOversizedPayloadMedia(
   });
   const receipt = appendReplyMediaFailures(undefined, failures);
   if (payload.presentation && payload.presentationTextMode === "fallback" && receipt) {
-    // Fallback text is dropped for native rendering, so the receipt must also be a block.
     next.presentation = {
       ...payload.presentation,
       blocks: [...payload.presentation.blocks, { type: "text", text: receipt }],
     };
-    // Without authored fallback text the blocks stay the plain-text source; keep it that way.
     if (!payload.text?.trim()) {
       return next;
     }

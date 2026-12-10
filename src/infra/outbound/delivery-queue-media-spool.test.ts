@@ -465,10 +465,8 @@ it("keeps reply routing metadata and a visible receipt beside a native presentat
   expect(rendered.text).toBe(receipt);
   expect(payload.presentation).toBe(presentation);
   expect(presentation.blocks).toHaveLength(1);
-  // No native renderer: the authored fallback text carries the receipt once.
   expect((await renderPresentationForDelivery({}, reduced)).text).toBe(`Pick one\n${receipt}`);
 
-  // No authored fallback text: block labels stay the plain-text source, receipt included once.
   const unlabeled = omitOversizedPayloadMedia(
     { mediaUrl: oversized, presentation, presentationTextMode: "fallback" },
     new Set([oversized]),
@@ -478,7 +476,6 @@ it("keeps reply routing metadata and a visible receipt beside a native presentat
   expect(plain).toContain("Open");
   expect(plain.split(receipt)).toHaveLength(2);
 
-  // Text beside a presentation that is not fallback text keeps the receipt in the text.
   const authored = omitOversizedPayloadMedia(
     { text: "Report", mediaUrl: oversized, presentation },
     new Set([oversized]),
