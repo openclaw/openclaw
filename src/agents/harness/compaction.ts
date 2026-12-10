@@ -43,7 +43,10 @@ import type {
   PreparedAgentRuntimeAuthAttempt,
   AgentRuntimeAuthPlan,
 } from "../runtime-plan/types.js";
-import { prepareAgentHarnessNativeToolPolicyRestricted } from "./execution-environment.js";
+import {
+  assertAgentHarnessExecutionEnvironment,
+  prepareAgentHarnessNativeToolPolicyRestricted,
+} from "./execution-environment.js";
 import {
   assertCompactionSource,
   type AgentHarnessCompactionSourceAuthority,
@@ -529,7 +532,7 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     assertSourceCurrent();
     harness = resolved.harness;
     assertParticipationRuntime(sourceAuthority.operatorAuthority?.participationCeiling, harness.id);
-    const nativeToolPolicyRestricted = await prepareAgentHarnessNativeToolPolicyRestricted(
+    const policyRestricted = await prepareAgentHarnessNativeToolPolicyRestricted(
       {
         ...params,
         agentId: compactIdentity.agentId,
@@ -539,8 +542,6 @@ async function maybeCompactAgentHarnessSessionInGeneration(
       },
       harness,
     );
-    compactParams.nativeToolSurface = nativeToolPolicyRestricted ? "host-isolated" : "unrestricted";
-    const resolvedRuntimeAuthPlan = resolved.runtimeAuthPlan ?? runtimeAuthPlan;
     const nativeCompaction = resolveCodexAgentHarnessNativeCompaction(harness);
     if (options.nativeCompactionRequest === "after_context_engine" && !nativeCompaction) {
       return undefined;
@@ -548,11 +549,21 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     if (!options.nativeCompactionRequest && !harness.compact) {
       return unsupportedHarnessCompaction(harness.id);
     }
-    if (
-      nativeToolPolicyRestricted &&
-      harness.id !== "openclaw" &&
-      harness.conversationToolPolicySupport !== "exact"
-    ) {
+    const hostCannotEnforce =
+      harness.id !== "openclaw" && harness.conversationToolPolicySupport !== "exact";
+    const nativeToolPolicyRestricted =
+      policyRestricted &&
+      !(
+        hostCannotEnforce &&
+        (await assertAgentHarnessExecutionEnvironment(harness, {
+          ...params,
+          agentId: compactIdentity.agentId,
+          sandboxAgentId: runtimePolicyAgentId,
+        }))
+      );
+    compactParams.nativeToolSurface = nativeToolPolicyRestricted ? "host-isolated" : "unrestricted";
+    const resolvedRuntimeAuthPlan = resolved.runtimeAuthPlan ?? runtimeAuthPlan;
+    if (nativeToolPolicyRestricted && hostCannotEnforce) {
       throw new Error(
         `Agent harness ${harness.id} cannot enforce the host-isolated tool policy required for compaction`,
       );

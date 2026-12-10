@@ -32,6 +32,7 @@ type GatewaySessionCompactionParams = {
   sessionKey: string;
   sessionStoreKey: string;
   storePath: string;
+  senderIsOwner?: boolean;
 };
 
 /** Prepare eligibility and owner metadata without materializing a host transcript. */
@@ -225,6 +226,7 @@ export async function runGatewaySessionCompaction(
         defaultLevel: "off",
       },
       trigger: "manual",
+      senderIsOwner: params.senderIsOwner,
     },
     host,
   );

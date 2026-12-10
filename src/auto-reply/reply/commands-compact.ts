@@ -365,6 +365,7 @@ export async function handleCompactCommand(
             },
             customInstructions,
             trigger: "manual",
+            senderIsOwner: params.command.senderIsOwner,
             ownerNumbers: resolveOwnerPromptNumbers({
               ownerNumbers: params.command.ownerList,
               senderId: params.command.senderId,

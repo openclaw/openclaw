@@ -1,4 +1,6 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import {
   assertProviderAuthAuthority,
   attachProviderAuthAuthority,
@@ -380,4 +382,54 @@ describe("harness compaction cancellation", () => {
       await Promise.all([firstWork.drain(), secondWork.drain()]);
     }
   });
+});
+
+describe("harness compaction tool policy", () => {
+  it.each([
+    { consent: [], owner: true, ok: false },
+    { consent: ["copilot"], owner: false, ok: false },
+    { consent: ["copilot"], owner: true, ok: true },
+  ])(
+    "follows native runtime consent like turns do (consent=$consent owner=$owner)",
+    async ({ consent, owner, ok }) => {
+      const compact = vi.fn<Compact>(async () => ({ ...compacted }));
+      registerAgentHarness(
+        {
+          id: "copilot",
+          label: "Host-only fixture",
+          executionEnvironment: "host-only",
+          supports: () => ({ supported: true, priority: 100 }),
+          runAttempt: async () => {
+            throw new Error("unused");
+          },
+          compact,
+        },
+        { ownerPluginId: "copilot" },
+      );
+      const store = state.path("sessions.json");
+      await replaceSessionEntry(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          storePath: resolveSessionStorePathCore(store, { agentId: "main" }),
+        },
+        { sessionId: "session-1", updatedAt: 1 },
+      );
+      const operation = compactSession({
+        senderIsOwner: owner,
+        config: {
+          session: { store },
+          tools: { deny: ["exec"] },
+          agents: { entries: { main: { nativeRuntimeConsent: consent } } },
+        },
+      });
+      if (ok) {
+        await expect(operation).resolves.toMatchObject(compacted);
+        expect(compact.mock.calls[0]?.[0]).toMatchObject({ nativeToolSurface: "unrestricted" });
+      } else {
+        await expect(operation).rejects.toThrow("cannot enforce the host-isolated tool policy");
+        expect(compact).not.toHaveBeenCalled();
+      }
+    },
+  );
 });

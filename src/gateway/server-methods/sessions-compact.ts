@@ -25,6 +25,7 @@ import {
   SessionMutationPreemptTimeoutError,
 } from "../../sessions/session-controller.lifecycle.js";
 import { recordSessionCompacted } from "../../sessions/session-state-events.js";
+import { readGatewayRequestAdmission } from "../operator-admission.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
@@ -339,6 +340,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                 sessionKey: target.canonicalKey,
                 sessionStoreKey: compactPrimaryKey,
                 storePath,
+                senderIsOwner: readGatewayRequestAdmission(client).grant.owner,
               },
               {
                 assertActive,

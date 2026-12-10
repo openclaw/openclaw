@@ -130,7 +130,7 @@ describe("handleCompactCommand", () => {
     expect(call.abortSignal).toBe(abortController.signal);
     expect(call.ownerNumbers).toHaveLength(16);
     expect(call.ownerNumbers?.at(-1)).toBe("owner");
-    expect(call).not.toHaveProperty("senderIsOwner");
+    expect(call.senderIsOwner).toBe(true);
     expect(params.command.ownerList).toEqual(ownerIds);
     expect(result?.reply?.text).toBe("⚙️ Compaction skipped: no reason reported • Context 12.1k");
   });

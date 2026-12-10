@@ -13,7 +13,7 @@ import "./server-methods/sessions-compact.js";
 
 const { createSessionStoreDir, openClient } = setupGatewaySessionsTestHarness();
 
-test("sessions.compact uses the model a child session inherits from its parent", async () => {
+test("sessions.compact passes the inherited model and the caller's owner status", async () => {
   const parentKey = "agent:main:dashboard:parent";
   const childKey = "agent:main:dashboard:child";
   const { storePath } = await createSessionStoreDir();
@@ -54,6 +54,7 @@ test("sessions.compact uses the model a child session inherits from its parent",
         provider: "openai",
         model: "gpt-5.4",
         authProfileId: "openai:personal",
+        senderIsOwner: true,
       }),
       expect.anything(),
     );
