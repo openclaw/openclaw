@@ -7718,6 +7718,9 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             defaults.set(later, forKey: queueKey)
             if replay {
                 #expect(model.commitChatOfflineDataRemoval(gatewayID: gatewayID) == false)
+                try #require(await waitForMainActorWork { !databases.hasPendingGatewayRemoval(gatewayID: gatewayID) })
+                #expect(defaults.object(forKey: queueKey) == nil)
+                return
             }
             #expect(databases.hasPendingGatewayRemoval(gatewayID: gatewayID))
             let (_, relaunched) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
@@ -7728,12 +7731,10 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             relaunched.connectedGatewayID = gatewayID
             #expect(relaunched.makeChatOfflineStore() != nil)
             let restored = try await relaunched.watchMessageJournal()
-            if !replay {
-                let held = try #require(relaunched.heldWatchMessages
-                    .first { $0.needsRecovery(beforeForgetting: gatewayID) })
-                #expect(held.displayText == "Written before Forget")
-                #expect(try await restored.entries().contains(held))
-            }
+            let held = try #require(relaunched.heldWatchMessages
+                .first { $0.needsRecovery(beforeForgetting: gatewayID) })
+            #expect(held.displayText == "Written before Forget")
+            #expect(try await restored.entries().contains(held))
         }
     }
 
