@@ -7,6 +7,8 @@ export const AGENT_MEMBER_ACCESS_SCHEMA_VERSION = 44;
 export const AGENT_ARCHIVE_UNDO_SCHEMA_VERSION = 45;
 export const AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION = 46;
 export const AGENT_SEARCH_CASE_SCHEMA_VERSION = 47;
+// Same-version additive index; older stores lack the coalesced transcript read-byte expression.
+export const AGENT_TRANSCRIPT_METADATA_INDEX_SCHEMA_VERSION = 47;
 
 // v47 indexes PostgreSQL keywords independently of the database case locale.
 // v46 keeps transcripts when PostgreSQL cannot represent their search vector.
