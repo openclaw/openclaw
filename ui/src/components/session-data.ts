@@ -65,6 +65,7 @@ import {
 } from "./session-data-events.ts";
 import { SessionLineageOwner } from "./session-lineage.ts";
 import { SessionMutationOwner } from "./session-mutation-scope.ts";
+import { SidebarOtherAgentUnread } from "./sidebar-other-agent-unread.ts";
 import { SidebarOwnerSessionCounts } from "./sidebar-owner-session-counts.ts";
 
 /** Gateway-backed session-list and external-catalog data ownership. */
@@ -89,6 +90,21 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   presencePayload: PresencePayload | undefined;
   presenceInstanceId?: string;
   readonly ownerCounts = new SidebarOwnerSessionCounts(() => this.requestSessionDataUpdate());
+  private readonly otherAgentUnread = new SidebarOtherAgentUnread(() =>
+    this.requestSessionDataUpdate(),
+  );
+
+  otherAgentUnreadRows(agentId: string): readonly GatewaySessionRow[] | null {
+    return hasSidebarListFilter(this.inputs) ? null : this.otherAgentUnread.rowsForAgent(agentId);
+  }
+
+  observeOtherAgentSessionEvent(payload: unknown): void {
+    if (!this.active || !this.inputs.connected || hasSidebarListFilter(this.inputs)) {
+      return;
+    }
+    const defaultAgentId = this.context.agents.state.agentsList?.defaultId ?? null;
+    this.otherAgentUnread.observeEvent(payload, defaultAgentId);
+  }
 
   sessionResultsByAgent: Record<string, SessionsListResult> = {};
 
@@ -160,7 +176,15 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     stops.push(
       sessions.subscribeCreated((key) => this.inputs.promoteCreatedSession(key)),
       subscribeSessionDataGatewayEvents(gateway, this),
-      subscribeSidebarAgentSessionCaches(agents, this, this.requestSessionDataUpdate),
+      subscribeSidebarAgentSessionCaches(agents, this, () => {
+        const roster = agents.state.agentsList;
+        if (roster) {
+          this.otherAgentUnread.pruneAgents(
+            new Set(roster.agents.map((agent) => normalizeAgentId(agent.id))),
+          );
+        }
+        this.requestSessionDataUpdate();
+      }),
       agentSelection.subscribe(() => this.synchronizeSessionScope()),
       subscribeSessionCatalogBrowserEvents((event) => {
         const { detail } = event as CustomEvent<CatalogSessionContinuedDetail>;
@@ -334,6 +358,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       return;
     }
     this.ownerCounts.dispose();
+    this.otherAgentUnread.clear();
     this.resetChildSessionState();
     this.retireFilteredSessions();
     this.sessionsSource = null;
@@ -500,8 +525,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const presentation = sessions.presentation;
     if (!sessions.presentation.result && this.sessionsResult) {
       this.clearSessionCache();
+      this.otherAgentUnread.clear();
     }
     publishSidebarSessionList(this, { ...snapshot, ...presentation });
+    if (presentation.agentId && presentation.result) {
+      this.otherAgentUnread.observeAgentList(presentation.agentId, presentation.result);
+    }
     if (listErrorChanged) {
       this.sessionListError = listError;
     }
@@ -515,6 +544,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.mutations.retireDrafts();
       this.retireFilteredSessions();
       this.clearSessionCache();
+      this.otherAgentUnread.clear();
       this.sessionsSource = sessions;
       this.observedCanonicalListError = undefined;
     }
@@ -577,6 +607,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       // Session rows belong to the logical Gateway, not one replaceable socket client.
       if (sessionSourceChanged) {
         this.clearSessionCache();
+        this.otherAgentUnread.clear();
       }
       resetSessionCatalogConnection(this);
     } else {
@@ -749,6 +780,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     // pending request from the retired view can repopulate its cleared rows.
     this.resetChildSessionState();
     this.sessionResultsByAgent = {};
+    this.otherAgentUnread.clear();
     if (!hasSidebarListFilter(this.inputs)) {
       const presentation = this.context.sessions.presentation;
       this.sessionsResult = presentation.resultCached ? null : presentation.result;

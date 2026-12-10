@@ -1,0 +1,253 @@
+/* @vitest-environment jsdom */
+import { afterEach, expect, it, vi } from "vitest";
+import type { AgentsListResult, GatewaySessionRow } from "../api/types.ts";
+import {
+  createTestSessionCapability,
+  sessionsResult,
+} from "../lib/sessions/session-capability.test-support.ts";
+import { createGatewayHarness, mountSidebar } from "../test-helpers/app-sidebar.ts";
+import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import "./app-sidebar.tsx";
+
+const AGENTS: AgentsListResult = {
+  defaultId: "main",
+  mainKey: "main",
+  scope: "per-sender",
+  agents: [
+    { id: "main", name: "Harbor" },
+    { id: "scout", name: "Scout" },
+  ],
+};
+
+function homeRow(agentId: string, overrides: Partial<GatewaySessionRow> = {}): GatewaySessionRow {
+  return {
+    key: `agent:${agentId}:main`,
+    agentId,
+    sessionId: `session:${agentId}:main`,
+    kind: "direct",
+    updatedAt: 100,
+    unread: false,
+    ...overrides,
+  };
+}
+
+function createAgentRequestMock(rowsByKey: Map<string, GatewaySessionRow>) {
+  return vi.fn(async (method: string, params?: unknown) => {
+    const query =
+      params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+    if (method === "sessions.subscribe") {
+      return { subscribed: true };
+    }
+    if (method === "sessions.groups.list") {
+      return { names: [], groups: [], sectionOrder: [] };
+    }
+    if (method === "sessions.list") {
+      const requestedAgent = typeof query?.agentId === "string" ? query.agentId : undefined;
+      const rows = [...rowsByKey.values()].filter(
+        (row) => !requestedAgent || row.agentId === requestedAgent,
+      );
+      return sessionsResult(rows, Date.now());
+    }
+    if (method === "agent.identity.get") {
+      const id = typeof query?.agentId === "string" ? query.agentId : "main";
+      return { agentId: id, name: id === "scout" ? "Scout" : "Harbor" };
+    }
+    throw new Error(`Unexpected Gateway request: ${method}`);
+  });
+}
+
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+
+it("flags an inactive agent's unread Home reply on closed and open pickers after switching agents", async () => {
+  const rowsByKey = new Map<string, GatewaySessionRow>([
+    ["agent:main:main", homeRow("main", { updatedAt: 100, unread: false })],
+    [
+      "agent:scout:main",
+      homeRow("scout", { updatedAt: 110, status: "running", hasActiveRun: true, unread: false }),
+    ],
+  ]);
+
+  const gateway = createGatewayHarness(createTestGatewayClient(createAgentRequestMock(rowsByKey)));
+  const sessions = createTestSessionCapability(gateway.gateway);
+  const { sidebar, context } = await mountSidebar(gateway.gateway, sessions, "panel", AGENTS);
+  const find = <T extends Element = Element>(selector: string) =>
+    sidebar.querySelector<T>(selector);
+  try {
+    // 1. Start on Scout's Home while a reply is in flight.
+    context.agentSelection.set("scout");
+    sidebar.sessionKey = "agent:scout:main";
+    sidebar.connected = true;
+    await sessions.refresh({ agentId: "scout", force: true });
+    await sidebar.updateComplete;
+
+    // 2. Switch back to Harbor (triggers clearSessionCache on agent switch).
+    context.agentSelection.set("main");
+    sidebar.sessionKey = "agent:main:main";
+    await sessions.refresh({ agentId: "main", force: true });
+    await sidebar.updateComplete;
+
+    expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).toBeNull();
+
+    // 3. Scout's Home reply finishes in the background while the picker stays closed.
+    const completedScoutHome = homeRow("scout", {
+      updatedAt: 200,
+      status: "done",
+      hasActiveRun: false,
+      unread: true,
+      lastMessagePreview: "Background reply from Scout",
+    });
+    rowsByKey.set(completedScoutHome.key, completedScoutHome);
+    gateway.publishEvent("sessions.changed", {
+      sessionKey: completedScoutHome.key,
+      agentId: "scout",
+      phase: "end",
+      ts: 200,
+      session: completedScoutHome,
+      ancestorSessions: [],
+    });
+
+    // Closed picker avatar must show the other-agent unread dot.
+    await vi.waitFor(() => {
+      expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
+    });
+
+    // Active agent's flat list must stay scoped to Harbor (no Scout rows leaked into chip list).
+    expect(sidebar.querySelectorAll(".sidebar-recent-session")).toHaveLength(0);
+
+    // 4. Open the picker and verify Scout's entry shows an unread dot.
+    find<HTMLButtonElement>(".sidebar-agent-card__main")?.click();
+    await sidebar.updateComplete;
+    const scoutEntry = find<HTMLElement>('[data-value="agent:scout"]');
+    const harborEntry = find<HTMLElement>('[data-value="agent:main"]');
+    expect(
+      scoutEntry?.querySelector(".sidebar-agent-menu__agent-status .session-unread-dot"),
+    ).not.toBeNull();
+    expect(
+      harborEntry?.querySelector(".sidebar-agent-menu__agent-status .session-unread-dot"),
+    ).toBeNull();
+
+    // 5. Once Scout's Home is read, both open and closed picker dots clear.
+    const readScoutHome = { ...completedScoutHome, updatedAt: 300, unread: false, lastReadAt: 300 };
+    rowsByKey.set(readScoutHome.key, readScoutHome);
+    gateway.publishEvent("sessions.changed", {
+      sessionKey: readScoutHome.key,
+      agentId: "scout",
+      reason: "patch",
+      ts: 300,
+      session: readScoutHome,
+      ancestorSessions: [],
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        find<HTMLElement>('[data-value="agent:scout"]')?.querySelector(
+          ".sidebar-agent-menu__agent-status .session-unread-dot",
+        ),
+      ).toBeNull();
+    });
+    find<HTMLButtonElement>(".sidebar-agent-card__main")?.click();
+    await sidebar.updateComplete;
+    expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).toBeNull();
+  } finally {
+    sessions.dispose();
+  }
+});
+
+it("flags an unvisited inactive agent on background completion and clears on delete", async () => {
+  const rowsByKey = new Map<string, GatewaySessionRow>([
+    ["agent:main:main", homeRow("main", { updatedAt: 100, unread: false })],
+  ]);
+
+  const gateway = createGatewayHarness(createTestGatewayClient(createAgentRequestMock(rowsByKey)));
+  const sessions = createTestSessionCapability(gateway.gateway);
+  const { sidebar } = await mountSidebar(gateway.gateway, sessions, "panel", AGENTS);
+  const find = <T extends Element = Element>(selector: string) =>
+    sidebar.querySelector<T>(selector);
+  try {
+    sidebar.sessionKey = "agent:main:main";
+    sidebar.connected = true;
+    await sessions.refresh({ agentId: "main", force: true });
+    await sidebar.updateComplete;
+
+    expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).toBeNull();
+
+    const scoutReply = homeRow("scout", {
+      updatedAt: 250,
+      unread: true,
+      lastMessagePreview: "Unvisited Scout reply",
+    });
+    gateway.publishEvent("sessions.changed", {
+      sessionKey: scoutReply.key,
+      agentId: "scout",
+      phase: "end",
+      ts: 250,
+      session: scoutReply,
+    });
+
+    await vi.waitFor(() => {
+      expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
+    });
+
+    // Deleting the unread session clears the indicator.
+    gateway.publishEvent("sessions.changed", {
+      sessionKey: scoutReply.key,
+      sessionId: scoutReply.sessionId,
+      agentId: "scout",
+      reason: "delete",
+      ts: 300,
+    });
+
+    await vi.waitFor(() => {
+      expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).toBeNull();
+    });
+  } finally {
+    sessions.dispose();
+  }
+});
+
+it("retains an inactive agent's already-unread session across agent switches", async () => {
+  const rowsByKey = new Map<string, GatewaySessionRow>([
+    ["agent:main:main", homeRow("main", { updatedAt: 100, unread: false })],
+    ["agent:scout:main", homeRow("scout", { updatedAt: 110, unread: false })],
+    [
+      "agent:scout:work",
+      {
+        key: "agent:scout:work",
+        agentId: "scout",
+        sessionId: "session:scout:work",
+        kind: "direct",
+        label: "Scout task",
+        updatedAt: 120,
+        unread: true,
+      },
+    ],
+  ]);
+
+  const gateway = createGatewayHarness(createTestGatewayClient(createAgentRequestMock(rowsByKey)));
+  const sessions = createTestSessionCapability(gateway.gateway);
+  const { sidebar, context } = await mountSidebar(gateway.gateway, sessions, "panel", AGENTS);
+  const find = <T extends Element = Element>(selector: string) =>
+    sidebar.querySelector<T>(selector);
+  try {
+    context.agentSelection.set("scout");
+    sidebar.sessionKey = "agent:scout:main";
+    sidebar.connected = true;
+    await sessions.refresh({ agentId: "scout", force: true });
+    await sidebar.updateComplete;
+
+    // Switching away clears sessionResultsByAgent, but Scout's unread session stays flagged.
+    context.agentSelection.set("main");
+    sidebar.sessionKey = "agent:main:main";
+    await sessions.refresh({ agentId: "main", force: true });
+    await sidebar.updateComplete;
+
+    await vi.waitFor(() => {
+      expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
+    });
+  } finally {
+    sessions.dispose();
+  }
+});

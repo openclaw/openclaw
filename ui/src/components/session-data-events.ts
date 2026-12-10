@@ -232,6 +232,7 @@ export function refreshSidebarSessionList(
 type SessionGatewayEventOwner = {
   publishPresence(payload: unknown): void;
   handleSessionCatalogHostEvent(payload: unknown): void;
+  observeOtherAgentSessionEvent(payload: unknown): void;
 };
 
 export function subscribeSessionDataGatewayEvents(
@@ -247,6 +248,14 @@ export function subscribeSessionDataGatewayEvents(
     }
     if (event.event === "presence") {
       owner.publishPresence(event.payload);
+      return;
+    }
+    if (event.event === "sessions.changed" || event.event === "session.message") {
+      const payload = event.payload as { reason?: unknown } | null;
+      if (event.event === "sessions.changed" && payload?.reason === "activity-summary") {
+        return;
+      }
+      owner.observeOtherAgentSessionEvent(event.payload);
     }
   });
 }
