@@ -382,8 +382,20 @@ export function Logbook(props: LogbookProps) {
           >
             ›
           </ActionButton>
-          <Show when={!isToday()}>
-            <ActionButton onClick={() => void load({ today: true })}>
+          <Show when={!isToday() || state().todayPending}>
+            <ActionButton
+              onClick={() => void load({ today: true })}
+              disabled={state().todayPending}
+              aria-busy={state().todayPending ? "true" : undefined}
+            >
+              <span
+                class="btn__spinner"
+                aria-hidden="true"
+                style={{
+                  visibility: state().todayPending ? "visible" : "hidden",
+                  "animation-play-state": state().todayPending ? "running" : "paused",
+                }}
+              />
               {t("logbook.nav.today")}
             </ActionButton>
           </Show>

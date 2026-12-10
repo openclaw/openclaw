@@ -14,6 +14,7 @@ function heldCompletion() {
 const workRequest = { method: "chat.send" };
 const subscribeRequest = { method: "sessions.messages.subscribe", params: { key: "session" } };
 const independentReads = [
+  "health",
   "chat.history",
   "board.get",
   "sessions.resolve",
