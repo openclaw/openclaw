@@ -137,6 +137,51 @@ it("keeps the reader when history lands above it during an overscroll bounce tha
   expect(reader.getBoundingClientRect().top).toBe(top);
 });
 
+it("holds a shrink above the reader during a top bounce that drops writes", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  rows[0]!.style.height = "80px";
+  position.capture();
+  rows[0]!.parentElement!.parentElement!.style.transform = "translateY(40px)";
+  Object.defineProperties(viewport, {
+    scrollTop: { configurable: true, get: () => -40, set: () => {} },
+    scrollTo: { configurable: true, value: () => {} },
+  });
+  position.onScroll();
+  const reader = rows[1]!;
+  const top = reader.getBoundingClientRect().top;
+  rows[0]!.style.height = "25px";
+  position.reconcile();
+  expect(reader.getBoundingClientRect().top).toBe(top);
+  position.settle();
+  expect(reader.getBoundingClientRect().top).toBe(top);
+  position.reset();
+});
+
+it("keeps the message being read in range when a prepend regroups its row", () => {
+  const { rows, position } = readingPosition(200);
+  const bubble = rows[2]!.appendChild(document.createElement("div"));
+  bubble.dataset.messageId = "read";
+  bubble.style.height = "120px";
+  position.capture();
+  position.remap(new Map([["read", "regrouped"]]));
+  const range = { startIndex: 0, endIndex: 2, overscan: 0, count: 50 };
+  expect(position.extractRange(range, new Map([["regrouped", 42]]))).toContain(42);
+});
+
+it("retires a held correction after its row unmounts", () => {
+  const { rows, position } = readingPosition(200);
+  const { layout, offsetState, virtualizer } = position["host"];
+  offsetState.touching = true;
+  rows[0]!.parentElement!.style.paddingTop = "45px";
+  position.reconcile();
+  expect(layout.rowShift).toBe(45);
+  rows[2]!.remove();
+  offsetState.touching = false;
+  position.reset();
+  expect(layout.rowShift).toBe(0);
+  expect(virtualizer.options.scrollMargin).toBe(0);
+});
+
 it("keeps a reader scroll that lands between a correction and the next reconcile", async () => {
   const { viewport, rows, position } = readingPosition(200);
   rows[0]!.style.height = "160.375px";

@@ -84,7 +84,6 @@ function readingContent(container: Element, edge: number): Element | null {
 
 export class TranscriptReadingPosition {
   focusedRowKey: string | null = null;
-  generation = 0;
   readonly handleFocusIn = (event: FocusEvent): void => {
     this.focusedRowKey = focusedTranscriptRowKey(this.host.scrollElement, event.target);
   };
@@ -180,14 +179,20 @@ export class TranscriptReadingPosition {
     this.reconcile();
   };
 
+  private overscrolled(): boolean {
+    const element = this.host.scrollElement;
+    return (
+      element !== null &&
+      (element.scrollTop < 0 || element.scrollTop > (maxTranscriptScrollOffset(element) ?? 0))
+    );
+  }
+
   private holdsNativeOffset(): boolean {
     const { nativeInputActive, inputAwaitingScroll, touchActive } = this.host.offsetState;
-    const element = this.host.scrollElement;
     return (
       (nativeInputActive && (this.host.virtualizer.isScrolling || !inputAwaitingScroll)) ||
       touchActive ||
-      (element !== null &&
-        (element.scrollTop < 0 || element.scrollTop > (maxTranscriptScrollOffset(element) ?? 0)))
+      this.overscrolled()
     );
   }
 
@@ -257,6 +262,13 @@ export class TranscriptReadingPosition {
       pinned: "message",
     };
     this.queueReconcile();
+  }
+
+  remap(rows: ReadonlyMap<string, string>): void {
+    const rowKey = this.anchor?.messageKey ? rows.get(this.anchor.messageKey) : undefined;
+    if (this.anchor && rowKey) {
+      this.anchor.rowKey = rowKey;
+    }
   }
 
   release(): void {
@@ -382,7 +394,10 @@ export class TranscriptReadingPosition {
       return;
     }
     const logical = this.logicalOffset(element);
-    if (this.holdsNativeOffset() && !(drift < 0 && element.scrollTop + drift <= 0)) {
+    if (
+      this.overscrolled() ||
+      (this.holdsNativeOffset() && !(drift < 0 && element.scrollTop + drift <= 0))
+    ) {
       this.columnShift += drift;
       this.syncColumn();
       this.syncVirtual();
@@ -397,7 +412,7 @@ export class TranscriptReadingPosition {
     }
   };
 
-  syncVirtual(): void {
+  syncVirtual(retire = false): void {
     const { virtualizer, layout } = this.host;
     const key = this.anchor?.rowKey;
     const row = key ? virtualizer.elementsCache.get(key) : undefined;
@@ -414,6 +429,9 @@ export class TranscriptReadingPosition {
       }
     }
     if (!inFlow(row) || !item || !first || !firstItem) {
+      if (retire) {
+        this.shiftVirtual(-layout.rowShift);
+      }
       return;
     }
     const unlanded =
@@ -444,7 +462,7 @@ export class TranscriptReadingPosition {
     const element = this.host.scrollElement;
     const offset = element?.scrollTop ?? 0;
     const reachesStart = shift < 0 && offset + shift <= 0;
-    if (!force && this.holdsNativeOffset() && !reachesStart) {
+    if (!force && (this.overscrolled() || (this.holdsNativeOffset() && !reachesStart))) {
       if (
         !this.host.virtualizer.isScrolling &&
         !this.host.offsetState.touchActive &&
@@ -459,7 +477,7 @@ export class TranscriptReadingPosition {
     }
     this.columnShift = 0;
     this.syncColumn();
-    this.syncVirtual();
+    this.syncVirtual(true);
     if (shift < 0 || offset > 0 || !this.host.offsetState.inputTargetsStart) {
       this.scrollBy(shift);
     }

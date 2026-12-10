@@ -532,6 +532,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         );
         this.#acceptedRows = rows;
         this.#messageReveal.committed = { byId: messageRows, byKey: renderKeyRows };
+        this.#position.remap(renderKeyRows);
         this.layout.rows = rows;
         this.#renderPreviousRows = () => this.#renderCommittedRows(snapshot, false);
         if (capturePrepend) {
