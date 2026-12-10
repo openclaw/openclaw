@@ -153,9 +153,18 @@ describe("memory manager reads", () => {
   it("limits targeted archive cleanup to indexed live paths without pruning unrelated sources", async () => {
     const activeId = "active-read-target";
     const archivedId = "archived-read-target";
+    const cronId = "excluded-cron-target";
+    const cronKey = "agent:main:cron:synthetic-cleanup";
     for (const sessionId of [activeId, archivedId]) {
       await seedSession(sessionId, `${sessionId} violet memory.`);
     }
+    await fixture.seedSessionTranscript({
+      sessionId: cronId,
+      sessionKey: cronKey,
+      messages: [
+        { role: "user", timestamp: Date.now(), content: "Violet cron note.", senderIsOwner: true },
+      ],
+    });
     const manager = await fixture.getFreshManager(sessionConfig(), "cli");
     await manager.sync({ reason: "cli", force: true });
     await expect(
@@ -163,6 +172,14 @@ describe("memory manager reads", () => {
         agentId: "main",
         sessionKey: `agent:main:memory:${archivedId}`,
         expectedSessionId: archivedId,
+        archiveTranscript: true,
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      deleteSessionEntry({
+        agentId: "main",
+        sessionKey: cronKey,
+        expectedSessionId: cronId,
         archiveTranscript: true,
       }),
     ).resolves.toBe(true);
@@ -177,10 +194,13 @@ describe("memory manager reads", () => {
         message: { role: "user", content: "Archived cobalt note." },
       }) + "\n",
     );
-    const archive = (await listSessionTranscriptCorpusEntriesForAgent("main")).find(
-      (entry) => entry.sessionId === archivedId,
-    );
+    const entries = await listSessionTranscriptCorpusEntriesForAgent("main");
+    const archive = entries.find((entry) => entry.sessionId === archivedId);
+    const cronArchive = entries.find((entry) => entry.sessionId === cronId);
     expect(archive?.artifactKind).toBe("archive-artifact");
+    if (cronArchive?.artifactKind !== "archive-artifact") {
+      throw new Error("Expected the deleted cron fixture's archive");
+    }
     const database = Reflect.get(manager, "db") as DatabaseSync;
     {
       const writer = memoryIndexFixtureWriter(manager);
@@ -191,9 +211,11 @@ describe("memory manager reads", () => {
       for (let index = 0; index < 2_000; index += 1) {
         insert.run(`sessions/main/unrelated-${index}.jsonl`, "sessions");
       }
-      for (const sessionId of [activeId, archivedId]) {
+      for (const sessionId of [activeId, archivedId, cronId]) {
         insert.run(`sessions/main/${sessionId}`, "sessions");
       }
+      // A previous version could also have published the excluded archive itself.
+      insert.run(sessionPathForFile(cronArchive.sessionFile), "sessions");
       insert.run(`sessions/main/${archivedId}`, "memory");
       writer.exec("COMMIT");
     }
@@ -205,13 +227,25 @@ describe("memory manager reads", () => {
       sessionPathForSessionIdentity("main", archivedId),
       `sessions/main/${activeId}`,
       `sessions/main/${archivedId}`,
+      sessionPathForSessionIdentity("main", cronId),
+      `sessions/main/${cronId}`,
+      sessionPathForFile(cronArchive.sessionFile),
     ]);
+    const staleRows = before.filter(
+      (row) => row.source === "sessions" && stalePaths.has(String(row.path)),
+    );
+    expect(staleRows).toHaveLength(stalePaths.size);
     const observation = observeDatabaseReads(database);
     try {
       await manager.sync({
         reason: "targeted-read-budget",
         sessions: [archivedId, archivedId].map((sessionId) => ({ agentId: "main", sessionId })),
-        archiveFiles: [activeArchiveFile, archive!.sessionFile, archive!.sessionFile],
+        archiveFiles: [
+          activeArchiveFile,
+          archive!.sessionFile,
+          archive!.sessionFile,
+          cronArchive.sessionFile,
+        ],
       });
     } finally {
       observation.restore();
