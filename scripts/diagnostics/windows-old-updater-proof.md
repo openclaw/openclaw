@@ -32,3 +32,9 @@ the successful native build job and the exact artifact metadata before any
 Windows cell is allocated. A failed consumer run stays failed; no overall
 Package Acceptance or workflow success is manufactured. Candidate bytes, source
 and build identity are checked again after download.
+
+Every installed CLI invocation passes the supported `--profile` flag explicitly.
+The historical root CLI only projects canonical state/config paths from that flag,
+not from `OPENCLAW_PROFILE` alone. The fixture requires the config file at the
+selected profile and tracks the initially absent default profile in cleanup too.
+Only shared supported seed fields are used; no retired heartbeat setting is added.

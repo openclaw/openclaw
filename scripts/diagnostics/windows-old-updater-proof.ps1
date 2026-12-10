@@ -14,6 +14,7 @@ $profile = 'windows-upgrade-' + $Baseline.Replace('.','-')
 $root = Join-Path $env:USERPROFILE "native-old-updater-$Baseline"
 $state = Join-Path $env:USERPROFILE ".openclaw-$profile"
 $buildState = Join-Path $env:USERPROFILE '.openclaw-windows-upgrade-build'
+$defaultState = Join-Path $env:USERPROFILE '.openclaw'
 $prefix = Join-Path $root 'prefix'
 $nodePrefix = Join-Path $root 'node'
 $cli = Join-Path $prefix 'openclaw.cmd'
@@ -86,7 +87,7 @@ function Cmd([string]$label,[string]$file,[string[]]$arguments,[int]$seconds=180
     $command = (Quote $file) + ' ' + (($arguments | ForEach-Object { Quote $_ }) -join ' ')
     Run $label $env:ComSpec @('/d','/s','/c',('"' + $command + '"')) $seconds
 }
-function Invoke-InstalledCli([string]$label,[string[]]$arguments,[int]$seconds=180) { Cmd $label $cli $arguments $seconds }
+function Invoke-InstalledCli([string]$label,[string[]]$arguments,[int]$seconds=180) { Cmd $label $cli (@('--profile',$env:OPENCLAW_PROFILE) + $arguments) $seconds }
 function Json([string]$label) {
     $raw = [IO.File]::ReadAllText((Join-Path $Evidence "$label.stdout.txt")).Trim()
     try { return ($raw | ConvertFrom-Json) } catch {}
@@ -200,7 +201,7 @@ function Cleanup {
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     while (@(OwnedProcesses).Count -gt 0 -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Seconds 1 }
-    foreach ($path in @($state,$buildState,$root)) {
+    foreach ($path in @($state,$buildState,$defaultState,$root)) {
         try { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force } } catch { Save "cleanup-$([IO.Path]::GetFileName($path)).txt" ($_ | Out-String) }
     }
 }
@@ -215,7 +216,7 @@ if ($CleanupOnly) {
     }
     try { Capture 'interrupt' } catch { Save 'interrupt-capture-error.txt' ($_ | Out-String) }
     Cleanup
-    $clean = -not (NativeTask) -and @(OwnedProcesses).Count -eq 0 -and @(Listeners).Count -eq 0 -and -not (Test-Path $state) -and -not (Test-Path $buildState) -and -not (Test-Path $root)
+    $clean = -not (NativeTask) -and @(OwnedProcesses).Count -eq 0 -and @(Listeners).Count -eq 0 -and -not (Test-Path $state) -and -not (Test-Path $buildState) -and -not (Test-Path $defaultState) -and -not (Test-Path $root)
     Save 'emergency-cleanup.json' (@{passed=$clean;productOutcomeUnchanged=$true} | ConvertTo-Json)
     if (-not $clean) { exit 4 }
     exit 0
@@ -235,7 +236,7 @@ try {
     $os = Get-CimInstance Win32_OperatingSystem
     $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     Require ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and $os.BuildNumber -eq '26100' -and $os.Caption -like '*Windows Server 2025*') 'Expected elevated native Windows Server 2025'
-    Require (-not (Test-Path $root) -and -not (Test-Path $state) -and -not (NativeTask) -and @(Listeners).Count -eq 0) 'Proof root, task, profile or port already occupied'
+    Require (-not (Test-Path $root) -and -not (Test-Path $state) -and -not (Test-Path $buildState) -and -not (Test-Path $defaultState) -and -not (NativeTask) -and @(Listeners).Count -eq 0) 'Proof root, task, profile or port already occupied'
     New-Item -ItemType Directory -Path $root | Out-Null
     $owned = $true
     Save 'ownership.json' (@{root=$root;state=$state;taskName=$taskName;baseline=$Baseline} | ConvertTo-Json)
@@ -250,6 +251,7 @@ try {
     $npm = Join-Path $nodePrefix 'npm.cmd'
     Require ((& $nodeExe --version) -ceq 'v24.22.1') 'Wrong private Node version'
     Require ((& $nodeExe -p "require('os').homedir()") -ieq $env:USERPROFILE) 'Node native home differs'
+    Require ((& $nodeExe -p "require('os').userInfo().homedir") -ieq $env:USERPROFILE) 'Native account home differs'
     Require ((Cmd 'npm-root' $npm @('root','-g')) -eq 0) 'npm root failed'
     Require ([IO.File]::ReadAllText((Join-Path $Evidence 'npm-root.stdout.txt')).Trim() -ieq (Join-Path $prefix 'node_modules')) 'npm root -g differs from independent prefix'
     $latest = Invoke-RestMethod -Uri 'https://registry.npmjs.org/openclaw/latest' -TimeoutSec 30
@@ -278,10 +280,11 @@ try {
     Require (-not (Test-Path $state)) 'Build preparation contaminated the proof profile'
     $env:OPENCLAW_PROFILE = $profile
     $phase = 'baseline-service-and-seed'
-    $seed = @{gateway=@{mode='local';port=$port;bind='loopback';auth=@{mode='token';token=$token}};agents=@{defaults=@{workspace=$workspace;heartbeat=@{every='0m'}}};logging=@{file=(Join-Path $state 'logs\gateway.log')}}
+    $seed = @{gateway=@{mode='local';port=$port;bind='loopback';auth=@{mode='token';token=$token}};agents=@{defaults=@{workspace=$workspace}};logging=@{file=(Join-Path $state 'logs\gateway.log')}}
     $seedPath = Join-Path $root 'seed.json'
     [IO.File]::WriteAllText($seedPath,($seed | ConvertTo-Json -Depth 8),$utf8)
     Require ((Invoke-InstalledCli 'baseline-config' @('config','patch','--file',$seedPath)) -eq 0) 'Baseline config API failed'
+    Require (Test-Path (Join-Path $state 'openclaw.json')) 'Baseline config was not written to the selected canonical profile'
     Require ((Invoke-InstalledCli 'baseline-install-service' @('gateway','install','--force','--port',"$port")) -eq 0) 'Baseline service installation failed'
     $task = NativeTask
     Require ($null -ne $task) 'Baseline did not create its native task'
@@ -345,7 +348,7 @@ try {
     Save 'upgrade-passed-before-doctor.json' ($result | ConvertTo-Json -Depth 12)
     $phase = 'candidate-doctor'
     $doctorEntry = Join-Path $after.packageRoot 'openclaw.mjs'
-    $doctorCode = Run 'doctor' $nodeExe @((Quote $doctorEntry),'doctor','--fix','--non-interactive') 360
+    $doctorCode = Run 'doctor' $nodeExe @((Quote $doctorEntry),'--profile',$profile,'doctor','--fix','--non-interactive') 360
     Assert 'doctor.exitZero' ($doctorCode -eq 0) "exit=$doctorCode boundSeconds=360"
     $null = Healthy 'doctor' $candidateIdentity
     Preserved 'doctor'
@@ -364,8 +367,8 @@ try {
     }
     Restore-NativeProofPath $pathSnapshot
     $env:PATH = $originalPath
-    $clean = @{taskPresent=($null -ne (NativeTask));processCount=@(OwnedProcesses).Count;listenerCount=@(Listeners).Count;profilePresent=(Test-Path $state);buildProfilePresent=(Test-Path $buildState);rootPresent=(Test-Path $root);pathUnchanged=(Test-NativeProofPath $pathSnapshot);tempUnchanged=($env:TMP -eq $originalTmp -and $env:TEMP -eq $originalTemp)}
-    $clean.passed = $owned -and -not $clean.taskPresent -and $clean.processCount -eq 0 -and $clean.listenerCount -eq 0 -and -not $clean.profilePresent -and -not $clean.buildProfilePresent -and -not $clean.rootPresent -and $clean.pathUnchanged -and $clean.tempUnchanged
+    $clean = @{taskPresent=($null -ne (NativeTask));processCount=@(OwnedProcesses).Count;listenerCount=@(Listeners).Count;profilePresent=(Test-Path $state);buildProfilePresent=(Test-Path $buildState);defaultProfilePresent=(Test-Path $defaultState);rootPresent=(Test-Path $root);pathUnchanged=(Test-NativeProofPath $pathSnapshot);tempUnchanged=($env:TMP -eq $originalTmp -and $env:TEMP -eq $originalTemp)}
+    $clean.passed = $owned -and -not $clean.taskPresent -and $clean.processCount -eq 0 -and $clean.listenerCount -eq 0 -and -not $clean.profilePresent -and -not $clean.buildProfilePresent -and -not $clean.defaultProfilePresent -and -not $clean.rootPresent -and $clean.pathUnchanged -and $clean.tempUnchanged
     $result.cleanup = $clean
     if (-not $clean.passed) { $result.status = 'failed'; $exitCode = 4 }
     Save 'cleanup.json' ($clean | ConvertTo-Json)
