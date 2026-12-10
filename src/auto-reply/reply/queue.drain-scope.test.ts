@@ -178,7 +178,7 @@ it("retains successful history reads and matched edits when later reads fail", (
     },
   );
   const row = context.pendingGroupHistory!.own[0]!;
-  const edit = (messageId: string, sender: string, next: string) =>
+  const applyEdit = (messageId: string, sender: string, next: string) =>
     row.edit?.({ messageId, senderIds: [sender], body: next });
   body = "Friday";
   expect(row.renderLine()).toContain("Friday");
@@ -186,21 +186,31 @@ it("retains successful history reads and matched edits when later reads fail", (
     readFailure = failure;
     expect(row.renderLine()).toContain("Friday");
     expect(row.renderLine()).not.toContain("Thursday");
-    expect(edit("other", "alice", "wrong message")).toBe(false);
-    expect(edit("delivery", "mallory", "wrong sender")).toBe(false);
-    expect(row.renderLine()).toContain("Friday");
   }
-  expect(edit("delivery", "alice", "")).toBe(true);
+  expect(applyEdit("other", "alice", "wrong message")).toBe(false);
+  expect(applyEdit("delivery", "mallory", "wrong sender")).toBe(false);
+  expect(row.renderLine()).toContain("Friday");
+  readFailure = undefined;
+  body = "";
+  const emptyRead = row.renderLine();
+  expect(emptyRead).not.toMatch(/Thursday|Friday/);
+  readFailure = "throw";
+  expect(row.renderLine()).toBe(emptyRead);
+  readFailure = undefined;
+  body = "Friday";
+  expect(row.renderLine()).toContain("Friday");
+  readFailure = "throw";
+  expect(applyEdit("delivery", "alice", "")).toBe(true);
   const empty = row.renderLine();
   expect(empty).not.toMatch(/Thursday|Friday/);
   readFailure = "missing";
   expect(row.renderLine()).toBe(empty);
   matchedBody = "Unchanged batch item\nSaturday";
-  expect(edit("delivery", "alice", "Saturday")).toBe(true);
+  expect(applyEdit("delivery", "alice", "Saturday")).toBe(true);
   readFailure = "throw";
   expect(row.renderLine()).toContain("Unchanged batch item");
   expect(row.renderLine()).toContain("Saturday");
-  expect(() => edit("delivery", "alice", "throw edit")).toThrow("edit failure");
+  expect(() => applyEdit("delivery", "alice", "throw edit")).toThrow("edit failure");
   expect(row.renderLine()).toContain("Saturday");
 });
 
