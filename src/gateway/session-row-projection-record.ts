@@ -93,6 +93,7 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   agentId: string;
   storeTarget: SessionStoreTarget;
   storedEntry?: SessionEntry;
+  catalogOrder?: number;
   /** Committed archive metadata awaits the lineage registry before entry acquisition. */
   entryAcquisitionPending?: true;
   /** Accepted under retained database custody; presentation consumes the whole snapshot. */
@@ -204,9 +205,7 @@ export type Query = {
 export type Inputs = Parameters<typeof rowProjection.readSessionRowInputs>[0];
 export type SnapshotOptions = Pick<Inputs, "now" | "excludedChildKeys"> & {
   childActivity?: SessionChildActivity;
-  backgroundProcessActivity?: Parameters<
-    typeof rowProjection.presentSessionRow
-  >[1]["backgroundProcessActivity"];
+  yieldWait?: Parameters<typeof rowProjection.presentSessionRow>[1]["yieldWait"];
   includeDerivedTitles?: boolean;
   includeLastMessage?: boolean;
   active?: boolean;
@@ -507,7 +506,7 @@ export function present(
     activeModel: active ? (live ?? undefined) : record.fallbackModel,
     excludedChildKeys: options.excludedChildKeys,
     childActivity: options.childActivity,
-    backgroundProcessActivity: options.backgroundProcessActivity,
+    yieldWait: options.yieldWait,
     preparedRunState: options.preparedRunState,
   });
   Object.assign(row, options.preparedFacts ?? record.facts?.present());
@@ -668,6 +667,7 @@ export function readSessionRowLineage(
     parents,
     // Agent and cron classification depend only on the unchanged row key.
     selection:
+      selection.pinnedAt === previous.pinnedAt &&
       selection.isDock === previous.isDock &&
       selection.isSystem === previous.isSystem &&
       selection.isSubagent === previous.isSubagent &&

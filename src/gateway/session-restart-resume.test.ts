@@ -941,6 +941,7 @@ it("refuses recent source-less legacy cycles once and settles crash inputs", () 
       ["legacy", 1, "interrupted", true, undefined],
       ["stale", 7, "interrupted", true, undefined],
       ["done", 1, "done", true, undefined],
+      ["completed-marker", 1, "done", false, undefined],
       ["killed", 1, "killed", true, undefined],
       ["future", -1, "interrupted", true, undefined],
       ["settled", 1, "interrupted", false, undefined],
@@ -951,7 +952,9 @@ it("refuses recent source-less legacy cycles once and settles crash inputs", () 
         updatedAt: Math.floor(performance.timeOrigin) - hoursAgo * 60 * 60 * 1000,
         status,
         abortedLastRun,
-        mainRestartRecovery: { cycleId: name, revision: 1, chargedAttempts: 0, tombstone },
+        ...(name === "completed-marker"
+          ? { lastRunId: "completed-run", resumeAfterRestart: { sourceRunId: "completed-run" } }
+          : { mainRestartRecovery: { cycleId: name, revision: 1, chargedAttempts: 0, tombstone } }),
       };
       database.db
         .prepare(
@@ -1010,11 +1013,21 @@ it("refuses recent source-less legacy cycles once and settles crash inputs", () 
         ["run-failed-before-reply"],
       );
       expect(report.ok && report.value?.content).toContain(MISSING_REQUESTER_REASON);
-      for (const name of ["legacy", "stale", "done", "killed", "future", "settled"]) {
+      for (const name of [
+        "legacy",
+        "stale",
+        "done",
+        "completed-marker",
+        "killed",
+        "future",
+        "settled",
+      ]) {
         const persisted = database.db
           .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
           .get(`agent:main:${name}`);
-        expect(JSON.parse(String(persisted?.entry_json))).not.toHaveProperty("mainRestartRecovery");
+        const entry = JSON.parse(String(persisted?.entry_json));
+        expect(entry).not.toHaveProperty("mainRestartRecovery");
+        expect(entry).not.toHaveProperty("resumeAfterRestart");
       }
       expect(dispatch).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledExactlyOnceWith(

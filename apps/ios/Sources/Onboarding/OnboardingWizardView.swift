@@ -1,4 +1,3 @@
-import Combine
 import OpenClawKit
 import PhotosUI
 import SwiftUI
@@ -45,7 +44,7 @@ struct OnboardingWizardView: View {
     @State private var pendingTargetSuppression = GatewayPendingTargetSuppression()
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showGatewayProblemDetails: Bool = false
-    @State private var lastPairingAutoResumeAttemptAt: Date?
+    @State private var lastPairingAutoResumeAttemptAt: ContinuousClock.Instant?
     @State private var stagedGatewaySetupLink: GatewayConnectDeepLink?
     @State private var qrCodeCompletion = OnboardingQRCodeCompletion()
     @State private var setupCode: String = ""
@@ -53,7 +52,6 @@ struct OnboardingWizardView: View {
     @State private var setupAttemptID: GatewaySetupAttempt?
     @State private var manualConnectGeneration: UInt64 = 0
     @FocusState private var focusedField: OnboardingFocusedField?
-    private static let pairingAutoResumeTicker = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
 
     @State private var showNewUserGuide: Bool = false
     let allowSkip: Bool
@@ -123,14 +121,16 @@ struct OnboardingWizardView: View {
     }
 
     var body: some View {
+        let pairingRetry = self.pairingRetrySchedule
         self.lifecycleContent
             .onChange(of: self.scenePhase) { _, newValue in
                 guard newValue == ScenePhase.active else { return }
                 self.applyPendingGatewaySetupLinkIfNeeded()
-                self.attemptAutomaticPairingResumeIfNeeded()
             }
-            .onReceive(Self.pairingAutoResumeTicker) { _ in
-                self.attemptAutomaticPairingResumeIfNeeded()
+            .task(id: pairingRetry) {
+                if let pairingRetry {
+                    await self.runPairingRetry(pairingRetry)
+                }
             }
     }
 
@@ -1097,36 +1097,47 @@ extension OnboardingWizardView {
         self.showQRScanner = true
     }
 
-    private func resumeAfterPairingApproval(silent: Bool = false) {
-        // We intentionally stop reconnect churn while unpaired to avoid generating multiple pending requests.
-        // The forced reconnect below leaves the pause and allows reconnects when it commits; resuming
-        // here too would let the waiting loops attempt first and send a second pairing request.
-        // Pairing state is sticky to prevent UI flip-flop during reconnect churn.
-        // Once the user explicitly resumes after approving, clear the sticky issue
-        // so new status/auth errors can surface instead of being masked as pairing.
-        if !silent {
-            self.issue = .none
-            self.connectMessage = "Retrying after approval…"
-            self.statusLine = "Retrying after approval…"
-        }
-        Task { await self.retryLastAttempt(silent: silent) }
+    private func resumeAfterPairingApproval() {
+        self.issue = .none
+        self.connectMessage = "Retrying after approval…"
+        self.statusLine = "Retrying after approval…"
+        Task { await self.retryLastAttempt() }
     }
 
-    private func attemptAutomaticPairingResumeIfNeeded() {
-        guard self.scenePhase == .active else { return }
-        guard self.step == .auth else { return }
-        guard self.issue.needsPairing else { return }
-        guard self.connectingGateway == nil else { return }
-        // The view's pairing issue is sticky; retry automatically only while every live pause is a
-        // pairing approval, never alongside a rate limit or rejected credential.
-        guard self.appModel.connection.isPausedOnlyForPairing else { return }
+    private var pairingRetrySchedule: OnboardingPairingRetrySchedule? {
+        guard self.scenePhase == .active, self.step == .auth, self.issue.needsPairing,
+              self.connectingGateway == nil, self.appModel.connection.isPausedOnlyForPairing
+        else { return nil }
 
-        let now = Date()
-        if let last = lastPairingAutoResumeAttemptAt, now.timeIntervalSince(last) < 6 {
+        let activeEntry = GatewaySettingsStore.activeGatewayEntry()
+        let target: OnboardingPairingRetrySchedule.Target
+        switch self.gatewayController.pendingGatewayRetryKind ?? activeEntry?.kind {
+        case .discovered:
+            target = .discovered(stableID: activeEntry?.stableID)
+        case .manual, .none:
+            guard let stableID = self.currentManualGatewayStableID else { return nil }
+            target = .manual(stableID: stableID, useTLS: self.manualTLS)
+        }
+        return OnboardingPairingRetrySchedule(
+            target: target,
+            gatewayGeneration: self.appModel.gatewayConnectGeneration,
+            lastAttempt: self.lastPairingAutoResumeAttemptAt)
+    }
+
+    private func runPairingRetry(_ schedule: OnboardingPairingRetrySchedule) async {
+        let clock = ContinuousClock()
+        do {
+            try await clock.sleep(until: schedule.deadline(startingAt: clock.now))
+        } catch {
             return
         }
-        self.lastPairingAutoResumeAttemptAt = now
-        self.resumeAfterPairingApproval(silent: true)
+        guard !Task.isCancelled, self.pairingRetrySchedule == schedule else { return }
+
+        Task { @MainActor in
+            guard self.pairingRetrySchedule == schedule else { return }
+            self.lastPairingAutoResumeAttemptAt = clock.now
+            await self.retryLastAttempt(silent: true)
+        }
     }
 
     private func updateConnectionIssue(problem: GatewayConnectionProblem?, statusText: String) {
@@ -1568,5 +1579,20 @@ extension OnboardingWizardView {
         }
         guard problem.retryable else { return }
         await self.retryLastAttempt()
+    }
+}
+
+struct OnboardingPairingRetrySchedule: Equatable {
+    enum Target: Equatable {
+        case discovered(stableID: String?)
+        case manual(stableID: String, useTLS: Bool)
+    }
+
+    let target: Target
+    let gatewayGeneration: UInt64
+    let lastAttempt: ContinuousClock.Instant?
+
+    func deadline(startingAt now: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        self.lastAttempt?.advanced(by: .seconds(6)) ?? now.advanced(by: .seconds(2))
     }
 }

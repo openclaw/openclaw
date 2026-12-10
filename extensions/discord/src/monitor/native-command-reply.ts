@@ -261,9 +261,13 @@ export async function deliverDiscordInteractionReply(params: {
   const loadedFiles = await Promise.all(
     reply.mediaUrls.map(async (url, index) => {
       try {
+        const attachmentSizeLimit = interaction.rawData.attachment_size_limit;
         // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
         const loaded = await loadWebMedia(url, {
-          maxBytes: params.mediaMaxBytes,
+          maxBytes:
+            attachmentSizeLimit === undefined
+              ? params.mediaMaxBytes
+              : Math.min(params.mediaMaxBytes ?? attachmentSizeLimit, attachmentSizeLimit),
           localRoots: params.mediaLocalRoots,
           ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess: params.mediaAccess }).ssrfPolicy,
         });

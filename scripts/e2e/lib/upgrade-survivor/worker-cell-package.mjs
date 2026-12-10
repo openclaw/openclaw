@@ -254,13 +254,6 @@ async function main() {
       throw new Error("Candidate tarball changed: cannot read the frozen tarball", { cause });
     }
     assert.equal(tarballSha256, expected.sha256, "Candidate tarball changed");
-    const expectedFiles = { ...expected.files };
-    if (mode === "installed-resident") {
-      const manifest = residentPackageManifestBytes(
-        execFileSync("tar", ["-xOf", candidateTarball, "package/package.json"]),
-      );
-      expectedFiles["package.json"] = { sha256: hash(manifest), size: manifest.byteLength };
-    }
     let actual;
     try {
       actual = readWorkerCellPackageIdentity(packageRoot);
@@ -269,6 +262,16 @@ async function main() {
         "Installed application payload differs from the frozen tarball: cannot read the installed package",
         { cause },
       );
+    }
+    const expectedFiles = { ...expected.files };
+    if (
+      mode === "installed-resident" &&
+      actual.files["package.json"].sha256 !== expectedFiles["package.json"].sha256
+    ) {
+      const manifest = residentPackageManifestBytes(
+        execFileSync("tar", ["-xOf", candidateTarball, "package/package.json"]),
+      );
+      expectedFiles["package.json"] = { sha256: hash(manifest), size: manifest.byteLength };
     }
     assertWorkerCellPackageIdentity(actual, {
       version: expected.version,

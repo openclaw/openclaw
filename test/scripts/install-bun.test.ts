@@ -69,7 +69,7 @@ case "$1" in
     case "$1" in
       --version) echo "OpenClaw \${CLI_VERSION:-${version}}" ;;
       config) echo "$HOME/.openclaw/openclaw.json" ;;
-      daemon) printf '{"service":{"command":%s,"loaded":%s,"runtime":{"status":"%s","state":"%s","subState":"%s"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_COMMAND:-null}" "\${SERVICE_LOADED:-false}" "\${SERVICE_STATUS:-unknown}" "\${SERVICE_STATE:-active}" "\${SERVICE_SUBSTATE:-running}" ;;
+      daemon) printf '{"service":{"command":%s,"loaded":%s,"targetRole":"%s","runtime":{"status":"%s","state":"%s","subState":"%s"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_COMMAND:-null}" "\${SERVICE_LOADED:-false}" "\${SERVICE_ROLE:-target}" "\${SERVICE_STATUS:-unknown}" "\${SERVICE_STATE:-active}" "\${SERVICE_SUBSTATE:-running}" ;;
       onboard) mkdir -p "$HOME/.openclaw"; echo '{}' > "$HOME/.openclaw/openclaw.json" ;;
       gateway)
         case "$*" in
@@ -352,11 +352,16 @@ describe("install.sh Bun runtime", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "offers setup without probing or activating an unconfigured restart loop",
-    () => {
+  it.each(process.platform === "linux" ? ["target", "diagnostic-only"] : ["diagnostic-only"])(
+    "offers setup without probing or activating a %s service in a restart loop",
+    (role) => {
       const f = fixture("home with spaces");
       const result = f.run(["--runtime", "bun", "--verify"], {
+        OSTYPE: role === "diagnostic-only" ? "darwin" : "linux-gnu",
+        OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
+        SERVICE_COMMAND: '{"programArguments":["node"]}',
+        SERVICE_LOADED: String(role === "diagnostic-only"),
+        SERVICE_ROLE: role,
         SERVICE_STATE: "activating",
         SERVICE_SUBSTATE: "auto-restart",
       });
@@ -413,6 +418,8 @@ describe("install.sh Bun runtime", () => {
   it.each([
     ["running", "running", "yes", "installed", "restart --preserve-definition"],
     ["running", "unloaded", "yes", "installed", "start"],
+    ["running", "disabled", "yes", "installed", ""],
+    ["running", "unreadable", "no", "", ""],
     ["running", "running", "yes", "already-installed", ""],
     ["running", "unloaded", "linux", "", "start"],
     ["stopped", "stopped", "yes", "installed", ""],
@@ -429,16 +436,21 @@ describe("install.sh Bun runtime", () => {
           `#!/bin/sh\necho '{"service":{"loaded":${before === "running"},"runtime":{"status":"${before}"}}}'\n`,
         );
       }
+      const policy = after === "disabled" || after === "unreadable" ? after : "enabled";
+      const unloaded = after === "unloaded" || policy !== "enabled";
+      const printDisabled =
+        policy === "unreadable" ? "exit 1" : `echo '"ai.openclaw.work" => ${policy}'`;
+      executable(join(f.root, "bin/launchctl"), `#!/bin/sh\n${printDisabled}\n`);
       const run = f.run(["--runtime", "bun", "--no-onboard"], {
         OSTYPE: "darwin",
         OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
-        SERVICE_COMMAND: '{"programArguments":["node"]}',
-        SERVICE_STATUS: after === "unloaded" ? "stopped" : after,
-        SERVICE_LOADED: String(after !== "unloaded"),
+        SERVICE_COMMAND: '{"sourcePath":"/Library/LaunchAgents/ai.openclaw.work.plist"}',
+        SERVICE_STATUS: unloaded ? "stopped" : after,
+        SERVICE_LOADED: String(!unloaded),
         STAGE_SUPPORTED: support,
         STAGE_RESULT: result,
       });
-      expect(run.status, output(run)).toBe(0);
+      expect(run.status, output(run)).toBe(policy === "unreadable" ? 1 : 0);
       const calls = readFileSync(join(f.root, "effects"), "utf8")
         .split("\n")
         .filter(
@@ -451,7 +463,9 @@ describe("install.sh Bun runtime", () => {
             ]
           : []),
         ...(resume ? [`cli:gateway ${resume}`] : []),
-        ...(before === "running" ? ["cli:gateway status --deep --require-rpc"] : []),
+        ...(before === "running" && policy === "enabled"
+          ? ["cli:gateway status --deep --require-rpc"]
+          : []),
       ]);
     },
   );
