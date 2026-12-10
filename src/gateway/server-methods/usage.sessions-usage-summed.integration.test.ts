@@ -302,10 +302,12 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
             results.filter((result) => result.kind === "overview-sql" && "report" in result),
             label,
           ).toHaveLength(2);
-          // Rows load for the table page, the selection, and the rows the dates match only.
+          // Rows load for the table page and the selection only; a date selection with a
+          // session selection also loads the rows the dates match.
           expect(loaded.flat().length, label).toBeLessThanOrEqual(
-            (order.selectedDays ? summed.overview!.tableSessionCount : summed.sessions.length) +
-              (order.selectedSessions?.length ?? 0),
+            (order.selectedDays && order.selectedSessions
+              ? summed.overview!.tableSessionCount
+              : summed.sessions.length) + (order.selectedSessions?.length ?? 0),
           );
           expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
         }

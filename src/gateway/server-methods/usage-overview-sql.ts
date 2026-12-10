@@ -50,9 +50,14 @@ export type UsageOverviewSqlSummary = {
   refreshedAt: number;
   /**
    * Session keys of the table page (`offset` to `offset + limit`), in table order; with a
-   * date selection, every row it matches.
+   * date and a session selection, every row the dates match.
    */
   pageKeys: string[];
+  /** Sums and groups over the rows a date selection matches, without a session selection. */
+  matched?: Pick<
+    UsageOverviewSqlSummary,
+    "usage" | "attribution" | "population" | "tableTotals" | "durationMs" | "durationCount"
+  >;
 };
 
 /**
@@ -69,9 +74,9 @@ function usageOverviewSqlPageKeys(
       rows.set(row.sessionKey, row);
     }
   }
-  // A date selection returns every row it matches; the overview pages them by their usage
-  // on the selected days.
-  if (page.days) {
+  // A date and a session selection return every row the dates match; the overview pages them
+  // by their usage on the selected days.
+  if (page.days && page.selected.length > 0) {
     return [...rows.keys()];
   }
   const direction = page.ascending ? -1 : 1;
@@ -352,5 +357,25 @@ export function summarizeUsageOverviewSql(params: {
     model: Object.fromEntries(counts.model),
     tool: Object.fromEntries(counts.tool),
   };
+  const { days, ...wholePage } = params.page;
+  if (days && params.page.selected.length === 0) {
+    const matched = summarizeUsageOverviewSql({
+      ...params,
+      page: wholePage,
+      agents: params.agents.map(({ matchedAggregate, aggregate: _aggregate, ...agent }) => ({
+        ...agent,
+        ...(matchedAggregate ? { aggregate: matchedAggregate } : {}),
+        report: { ...agent.report, ...agent.report.matched },
+      })),
+    });
+    summary.matched = {
+      usage: matched.usage,
+      attribution: matched.attribution,
+      population: matched.population,
+      tableTotals: matched.tableTotals,
+      durationMs: matched.durationMs,
+      durationCount: matched.durationCount,
+    };
+  }
   return summary;
 }

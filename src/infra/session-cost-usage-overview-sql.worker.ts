@@ -151,6 +151,8 @@ type UsageOverviewSqlReport = {
   filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
   /** Sessions through the page end in table order (`usageOverviewPage`). */
   page: UsageOverviewSqlPageRow[];
+  /** The rows a date selection matches: their sums and groups. */
+  matched?: UsageOverviewSqlMatched;
   /**
    * Recorded history of page rows that the agent's whole store gives to another owner, or
    * to none: the page selection sees only page keys and cannot decide that itself.
@@ -161,6 +163,21 @@ type UsageOverviewSqlReport = {
   /** Transcript files without usage rows, for the usage refresh. */
   refreshFiles: string[];
 };
+
+/** The report's sums and groups over the rows a date selection matches. */
+type UsageOverviewSqlMatched = Pick<
+  UsageOverviewSqlReport,
+  | "population"
+  | "counted"
+  | "longestDurationMs"
+  | "durationMs"
+  | "durationCount"
+  | "tableTotals"
+  | "channels"
+  | "creators"
+  | "creatorDays"
+  | "creatorActivity"
+>;
 
 /** Why a store keeps the per-session overview path. */
 type UsageOverviewSqlRefusal =
@@ -291,6 +308,8 @@ function readUsageOverviewSqlInDatabase(
       report: UsageOverviewSqlReport;
       tools: SessionUsageGroupedRows["tools"];
       sources?: SessionUsageSourceSelection;
+      /** A date selection's rows: their sources and tools. */
+      selection?: { sources: SessionUsageSourceSelection; tools: SessionUsageGroupedRows["tools"] };
     }
   | UsageOverviewSqlRefusal {
   // A store no usage refresh has written yet has no rows to count: the statement reads empty
@@ -569,19 +588,102 @@ function readUsageOverviewSqlInDatabase(
   }[params.page.sort];
   const pageOrder = params.page.ascending ? sql`ASC` : sql`DESC`;
   const pageThrough = params.page.ascending ? sql`<=` : sql`>=`;
-  // Rows of the table page through its end, or every row a date selection matches.
+  // Rows of the table page through its end. A date selection orders its matching rows by their
+  // usage on the selected days; with a session selection too, every matching row returns.
   const selectedDays =
     params.selectedDays &&
     sql`(${sql.join(params.selectedDays.length > 0 ? params.selectedDays : [-1])})`;
-  const pageRows = selectedDays
-    ? sql`SELECT ps.row_id, ${pageMetric} AS metric, ps.updated_at FROM ps
-    WHERE ${live} AND (EXISTS (SELECT 1 FROM rdays d WHERE d.row_id = ps.row_id AND d.day IN ${selectedDays})
-      OR (ps.active_days = '' AND ${reported(sql`ps.updated_at`)} AND ${dayOf(sql`ps.updated_at`)} IN ${selectedDays})
-      OR ps.row_id IN ${sqliteStringSet(selectedRows)})`
-    : sql`SELECT ps.row_id, ${pageMetric} AS metric, ps.updated_at FROM ps JOIN tie t ON t.row_id = ps.row_id LEFT JOIN bound ON 1
+  const matched =
+    selectedDays &&
+    sql`${live} AND (EXISTS (SELECT 1 FROM rdays d WHERE d.row_id = ps.row_id AND d.day IN ${selectedDays})
+      OR (ps.active_days = '' AND ${reported(sql`ps.updated_at`)} AND ${dayOf(sql`ps.updated_at`)} IN ${selectedDays}))`;
+  const daySum = (column: "total_tokens" | "total_cost") =>
+    sql`coalesce((SELECT sum(${ref(column, "rdays")}) FROM rdays WHERE rdays.row_id = ps.row_id AND rdays.day IN ${selectedDays}), 0)`;
+  const dayMetric =
+    params.page.sort === "tokens"
+      ? daySum("total_tokens")
+      : params.page.sort === "cost"
+        ? daySum("total_cost")
+        : pageMetric;
+  const pageRows = !matched
+    ? sql`SELECT ps.row_id, ${pageMetric} AS metric, ps.updated_at FROM ps JOIN tie t ON t.row_id = ps.row_id LEFT JOIN bound ON 1
     WHERE ${live} AND (bound.metric IS NULL
       OR (${pageMetric}, ps.updated_at, t.tie) ${pageThrough} (bound.metric, bound.updated_at, bound.tie)
-      OR ps.row_id IN ${sqliteStringSet(selectedRows)})`;
+      OR ps.row_id IN ${sqliteStringSet(selectedRows)})`
+    : params.page.selected.length > 0
+      ? sql`SELECT ps.row_id, ${dayMetric} AS metric, ps.updated_at FROM ps
+    WHERE (${matched}) OR ps.row_id IN ${sqliteStringSet(selectedRows)}`
+      : sql`SELECT row_id, metric, updated_at FROM (
+    SELECT ps.row_id, ${dayMetric} AS metric, ps.updated_at FROM ps JOIN tie t ON t.row_id = ps.row_id
+    WHERE ${matched} ORDER BY 2 ${pageOrder}, 3 ${pageOrder}, t.tie ${pageOrder} LIMIT ${params.page.size})`;
+  // The channel and creator groups of the rows `rows` admits, under kinds prefixed `prefix`.
+  const attributionGroups = (prefix: string, rows: RawBuilder<unknown>) => sql`
+UNION ALL SELECT ${columns({
+    kind: `${prefix}channel`,
+    k1: sql`ps.channel`,
+    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, 0 AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+    totals: totals("ps"),
+  })} FROM ps WHERE ${rows} AND ps.channel IS NOT NULL GROUP BY ps.channel
+UNION ALL SELECT ${columns({
+    kind: `${prefix}creator`,
+    k1: creator,
+    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+    totals: totals("ps"),
+  })} FROM ps WHERE ${rows} GROUP BY ${creator}
+UNION ALL SELECT ${columns({
+    kind: `${prefix}creator-day`,
+    k1: creator,
+    num: sql`rdays.day`,
+    totals: totals("rdays"),
+  })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id WHERE ${rows} GROUP BY ${creator}, rdays.day
+UNION ALL SELECT ${columns({
+    kind: `${prefix}creator-activity`,
+    k1: creator,
+    num: sql`ps.active_days`,
+  })} FROM ps WHERE ${rows} AND ${counted} GROUP BY ${creator}, ps.active_days
+UNION ALL SELECT ${columns({ kind: `${prefix}channel-missing`, k1: sql`ps.channel`, k4: sql`miss.label`, rest: missingCount })}
+  FROM miss JOIN ps ON ps.row_id = miss.row_id WHERE ${rows} AND ps.channel IS NOT NULL GROUP BY ps.channel, miss.label
+UNION ALL SELECT ${columns({
+    kind: `${prefix}creator-missing`,
+    k1: creator,
+    k4: sql`miss.label`,
+    rest: missingCount,
+  })} FROM miss JOIN ps ON ps.row_id = miss.row_id WHERE ${rows} GROUP BY ${creator}, miss.label
+UNION ALL SELECT ${columns({
+    kind: `${prefix}creator-day-missing`,
+    k1: creator,
+    k4: sql`miss.label`,
+    num: dayOf(sql`miss.quarter_time`),
+    rest: missingCount,
+  })} FROM miss JOIN ps ON ps.row_id = miss.row_id WHERE ${rows}
+  GROUP BY ${creator}, ${dayStarts.length > 1 ? sql`${dayOf(sql`miss.quarter_time`)}, ` : sql``}miss.label`;
+  const summaryRest = sql`sum(CASE WHEN ps.state < 2 THEN ps.messages END) AS messages,
+      sum(CASE WHEN ps.state < 2 THEN ps.errors END) AS errors,
+      max(CASE WHEN ps.state < 2 THEN ${duration} END) AS longest,
+      coalesce(sum(CASE WHEN ps.state < 2 AND ${duration} > 0 THEN ${duration} END), 0) AS duration,
+      count(CASE WHEN ps.state < 2 AND ${duration} > 0 THEN 1 END) AS duration_count`;
+  // A date selection's rows: their sums over the whole range, their sums on the selected days,
+  // their groups, tools, and sources. A session selection too keeps per-session rows.
+  const summedMatch = params.page.selected.length === 0 ? matched : undefined;
+  const inSel = sql`ps.row_id IN (SELECT row_id FROM sel)`;
+  const matchedGroups = summedMatch
+    ? sql`
+UNION ALL SELECT ${columns({
+        kind: "sel-summary",
+        rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted, 0 AS pending, NULL AS latest, ${summaryRest}`,
+        totals: totals("ps"),
+      })} FROM ps WHERE ${inSel}
+UNION ALL SELECT ${columns({ kind: "sel-days", totals: totals("rdays") })}
+  FROM rdays WHERE rdays.row_id IN (SELECT row_id FROM sel) AND rdays.day IN ${selectedDays}${attributionGroups("sel-", inSel)}
+UNION ALL SELECT ${columns({
+        kind: "sel-tool",
+        k1: sql`tq.tool`,
+        rest: sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, min(tq.quarter_time) AS latest, sum(tq.calls) AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+      })} FROM tq WHERE tq.source_id IN (SELECT pop.source_id FROM pop
+    WHERE pop.state < 2 AND pop.row_id IN (SELECT row_id FROM sel)) GROUP BY tq.tool
+UNION ALL SELECT ${columns({ kind: "sel-source", num: sql`pop.source_id` })}
+  FROM pop WHERE pop.state < 2 AND pop.row_id IN (SELECT row_id FROM sel) GROUP BY pop.source_id`
+    : sql``;
   const noRows = (names: readonly string[]) =>
     sql`SELECT ${sql.join(
       names.map(
@@ -706,7 +808,12 @@ bound AS MATERIALIZED (
   SELECT ${pageMetric} AS metric, ps.updated_at, t.tie FROM ps JOIN tie t ON t.row_id = ps.row_id
   WHERE ${live} ORDER BY 1 ${pageOrder}, 2 ${pageOrder}, 3 ${pageOrder}
   LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
-),
+),${
+    summedMatch
+      ? sql`
+sel AS MATERIALIZED (SELECT ps.row_id FROM ps WHERE ${summedMatch}),`
+      : sql``
+  }
 -- CROSS JOIN keeps the population outer: each source seeks its model rows by primary key,
 -- never a scan of every stored model row.
 models AS MATERIALIZED (
@@ -761,52 +868,9 @@ SELECT ${columns({
     rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted,
       (SELECT coalesce(sum(state = 2), 0) FROM ps) AS pending,
       max(CASE WHEN ps.state < 2 THEN ps.scanned_at END) AS latest,
-      sum(CASE WHEN ps.state < 2 THEN ps.messages END) AS messages,
-      sum(CASE WHEN ps.state < 2 THEN ps.errors END) AS errors,
-      max(CASE WHEN ps.state < 2 THEN ${duration} END) AS longest,
-      coalesce(sum(CASE WHEN ps.state < 2 AND ${duration} > 0 THEN ${duration} END), 0) AS duration,
-      count(CASE WHEN ps.state < 2 AND ${duration} > 0 THEN 1 END) AS duration_count`,
+      ${summaryRest}`,
     totals: totals("ps"),
-  })} FROM ps WHERE ${live}
-UNION ALL SELECT ${columns({
-    kind: "channel",
-    k1: sql`ps.channel`,
-    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, 0 AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
-    totals: totals("ps"),
-  })} FROM ps WHERE ps.channel IS NOT NULL GROUP BY ps.channel
-UNION ALL SELECT ${columns({
-    kind: "creator",
-    k1: creator,
-    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
-    totals: totals("ps"),
-  })} FROM ps GROUP BY ${creator}
-UNION ALL SELECT ${columns({
-    kind: "creator-day",
-    k1: creator,
-    num: sql`rdays.day`,
-    totals: totals("rdays"),
-  })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id GROUP BY ${creator}, rdays.day
-UNION ALL SELECT ${columns({
-    kind: "creator-activity",
-    k1: creator,
-    num: sql`ps.active_days`,
-  })} FROM ps WHERE ${counted} GROUP BY ${creator}, ps.active_days
-UNION ALL SELECT ${columns({ kind: "channel-missing", k1: sql`ps.channel`, k4: sql`miss.label`, rest: missingCount })}
-  FROM miss JOIN ps ON ps.row_id = miss.row_id WHERE ps.channel IS NOT NULL GROUP BY ps.channel, miss.label
-UNION ALL SELECT ${columns({
-    kind: "creator-missing",
-    k1: creator,
-    k4: sql`miss.label`,
-    rest: missingCount,
-  })} FROM miss JOIN ps ON ps.row_id = miss.row_id GROUP BY ${creator}, miss.label
-UNION ALL SELECT ${columns({
-    kind: "creator-day-missing",
-    k1: creator,
-    k4: sql`miss.label`,
-    num: dayOf(sql`miss.quarter_time`),
-    rest: missingCount,
-  })} FROM miss JOIN ps ON ps.row_id = miss.row_id
-  GROUP BY ${creator}, ${dayStarts.length > 1 ? sql`${dayOf(sql`miss.quarter_time`)}, ` : sql``}miss.label
+  })} FROM ps WHERE ${live}${attributionGroups("", sql`1`)}${matchedGroups}
 UNION ALL SELECT ${columns({ kind: "provider", k1: sql`value` })} FROM (
     SELECT row_id, value FROM filt WHERE kind = 'p'
     UNION SELECT row_id, provider FROM models WHERE provider != '' AND row_id < ${keptStart}
@@ -867,11 +931,48 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
     of(kind).flatMap((row) =>
       row.sessions > 0 ? [{ value: row.k1!, sessions: row.sessions }] : [],
     );
-  const tools = of("tool").map((row) => ({
-    quarter_time: row.latest!,
-    tool: row.k1!,
-    calls: row.messages!,
-  }));
+  const toolsOf = (kind: string) =>
+    of(kind).map((row) => ({
+      quarter_time: row.latest!,
+      tool: row.k1!,
+      calls: row.messages!,
+    }));
+  const tools = toolsOf("tool");
+  const groupsOf = (prefix: string) => ({
+    channels: of(`${prefix}channel`).map((row) => ({
+      channel: channelNames[Number(row.k1)]!,
+      sessions: row.sessions,
+      latest: row.latest ?? 0,
+      totals: (row.cached ?? 0) > 0 ? totalsOf(row) : null,
+      missing: missingOf(`${prefix}channel`, row),
+    })),
+    creators: of(`${prefix}creator`)
+      .toSorted((left, right) => (right.latest ?? 0) - (left.latest ?? 0))
+      .map((row) =>
+        Object.assign({}, creatorOf(row), {
+          sessions: row.sessions,
+          counted: row.counted ?? 0,
+          latest: row.latest ?? 0,
+          totals: (row.cached ?? 0) > 0 ? totalsOf(row) : null,
+          missing: missingOf(`${prefix}creator`, row),
+        }),
+      ),
+    creatorDays: of(`${prefix}creator-day`).map((row) =>
+      Object.assign({}, creatorOf(row), {
+        day: Number(row.num),
+        totals: totalsOf(row),
+        missing: missingOf(`${prefix}creator-day`, row),
+      }),
+    ),
+    creatorActivity: of(`${prefix}creator-activity`).map((row) =>
+      Object.assign({}, creatorOf(row), {
+        days: String(row.num ?? ""),
+        sessions: row.sessions,
+      }),
+    ),
+  });
+  const selSummary = rows.find((row) => row.kind === "sel-summary");
+  const selDays = rows.find((row) => row.kind === "sel-days");
   const report: UsageOverviewSqlReport = {
     population: summary?.sessions ?? 0,
     instances: Number(summary?.num ?? 0),
@@ -886,37 +987,24 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
       cost: summary?.total_cost ?? 0,
       errors: summary?.errors ?? 0,
     },
-    channels: of("channel").map((row) => ({
-      channel: channelNames[Number(row.k1)]!,
-      sessions: row.sessions,
-      latest: row.latest ?? 0,
-      totals: (row.cached ?? 0) > 0 ? totalsOf(row) : null,
-      missing: missingOf("channel", row),
-    })),
-    creators: of("creator")
-      .toSorted((left, right) => (right.latest ?? 0) - (left.latest ?? 0))
-      .map((row) =>
-        Object.assign({}, creatorOf(row), {
-          sessions: row.sessions,
-          counted: row.counted ?? 0,
-          latest: row.latest ?? 0,
-          totals: (row.cached ?? 0) > 0 ? totalsOf(row) : null,
-          missing: missingOf("creator", row),
-        }),
-      ),
-    creatorDays: of("creator-day").map((row) =>
-      Object.assign({}, creatorOf(row), {
-        day: Number(row.num),
-        totals: totalsOf(row),
-        missing: missingOf("creator-day", row),
-      }),
-    ),
-    creatorActivity: of("creator-activity").map((row) =>
-      Object.assign({}, creatorOf(row), {
-        days: String(row.num ?? ""),
-        sessions: row.sessions,
-      }),
-    ),
+    ...groupsOf(""),
+    ...(summedMatch
+      ? {
+          matched: {
+            population: selSummary?.sessions ?? 0,
+            counted: selSummary?.counted ?? 0,
+            longestDurationMs: Math.max(0, selSummary?.longest ?? 0),
+            durationMs: selSummary?.duration ?? 0,
+            durationCount: selSummary?.duration_count ?? 0,
+            tableTotals: {
+              tokens: selDays?.total_tokens ?? 0,
+              cost: selDays?.total_cost ?? 0,
+              errors: selSummary?.errors ?? 0,
+            },
+            ...groupsOf("sel-"),
+          },
+        }
+      : {}),
     filters: { provider: filter("provider"), model: filter("model"), tool: filter("tool") },
     page: of("page").map((row) => {
       const file = row.k3 === null ? undefined : files[Number(row.k3)]!;
@@ -947,6 +1035,15 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
       }
     }
   }
+  const selection =
+    summedMatch && hasRows
+      ? {
+          selection: {
+            sources: { include: of("sel-source").map((row) => Number(row.num)) },
+            tools: toolsOf("sel-tool"),
+          },
+        }
+      : {};
   if (!hasRows) {
     return { report, tools };
   }
@@ -956,6 +1053,7 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
       report,
       tools,
       sources: { include: of("source").map((row) => Number(row.num)) },
+      ...selection,
     };
   }
   // The sums cover every stored source but internal effect sessions and archives whose
@@ -968,7 +1066,7 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
         OR s.session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal})
         OR s.rollup_key IN ${sqliteStringSet(coveredFiles)}`,
   ).map((row) => row.source_id);
-  return { report, tools, sources: { exclude: excluded } };
+  return { report, tools, sources: { exclude: excluded }, ...selection };
 }
 
 /** `isInternalSessionEffectsKey` over `w.session_key`: the segment right after `agent:<id>:`. */
@@ -1126,6 +1224,8 @@ export type UsageOverviewSqlResult =
       report: UsageOverviewSqlReport;
       /** One packed row with the usage of every summed session; absent without any. */
       aggregate?: UsageOverviewBatch;
+      /** The same over the rows a date selection matches. */
+      matchedAggregate?: UsageOverviewBatch;
       /** Report day dates by day index. */
       dates: string[];
       /** Transcripts of sessions without usage rows, for the usage refresh. */
@@ -1190,35 +1290,48 @@ export async function readUsageOverviewSqlInWorker(params: {
           startMs: operation.startMs,
           endMs: operation.endMs,
         });
-      return { report: overview.report, grouped, tools: overview.tools };
+      const matched =
+        overview.selection &&
+        readSessionUsageGroupedRowsInDatabase(db, {
+          sources: overview.selection.sources,
+          startMs: operation.startMs,
+          endMs: operation.endMs,
+        });
+      return {
+        report: overview.report,
+        grouped: grouped && { ...grouped, tools: overview.tools },
+        matched: matched && { ...matched, tools: overview.selection!.tools },
+      };
     },
     () => "busy" as const,
   );
   if (typeof read === "string") {
     return { kind: "overview-sql", refusal: read };
   }
-  let aggregate: UsageOverviewBatch | undefined;
-  if (read.grouped && read.grouped.quarters.length > 0) {
+  // Every summed source's rows folded into one packed usage row.
+  const foldAll = (grouped: SessionUsageGroupedRows | undefined) => {
+    if (!grouped || grouped.quarters.length === 0) {
+      return undefined;
+    }
     const fold = createUsageOverviewFold(range);
     fold.addInstance({ computedAt: read.report.refreshedAt });
-    const rows: Parameters<typeof fold.addSourceRows>[0] = {
+    fold.addSourceRows({
       // Whole-quarter ranges give every quarter in range a report slot.
-      quarters: read.grouped.quarters.map((row) => ({
-        row,
-        slot: range.slotAt(row.quarter_time)!,
-      })),
-      models: read.grouped.models,
-      tools: read.tools,
-    };
-    fold.addSourceRows(rows);
+      quarters: grouped.quarters.map((row) => ({ row, slot: range.slotAt(row.quarter_time)! })),
+      models: grouped.models,
+      tools: grouped.tools,
+    });
     const builder = createUsageOverviewBatchBuilder();
     fold.finishInto(builder);
-    aggregate = builder.finish();
-  }
+    return builder.finish();
+  };
+  const aggregate = foldAll(read.grouped);
+  const matchedAggregate = foldAll(read.matched);
   return {
     kind: "overview-sql",
     report: read.report,
     ...(aggregate ? { aggregate } : {}),
+    ...(matchedAggregate ? { matchedAggregate } : {}),
     dates,
     staleSessionFiles: [
       ...read.report.refresh.map(params.sessionFileOf),
