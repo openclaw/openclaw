@@ -44,6 +44,7 @@ import {
   formatSchemaMigrationFailure,
   SCHEMA_RECOVERY,
 } from "../infra/schema-migration-diagnostics.js";
+import { sqliteErrorCode } from "../infra/sqlite-error-diagnostics.js";
 import { runSqliteIntegrityOperationSync } from "../infra/sqlite-integrity.js";
 import {
   autoMigrateLegacyState,
@@ -497,6 +498,9 @@ export async function upgradeStateDirectory(params: {
                           );
                         }
                       } catch (error) {
+                        if (sqliteErrorCode(error) === undefined) {
+                          throw error;
+                        }
                         throw new Error(
                           `${formatSchemaMigrationFailure("Failed migrating agent database schema", target.path, error)} ${SCHEMA_RECOVERY}`,
                           { cause: error },
