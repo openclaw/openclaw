@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -135,6 +137,54 @@ describe("Gateway install resident entrypoint", () => {
 });
 
 describe("Gateway install PATH preservation", () => {
+  it.skipIf(process.platform !== "linux")(
+    "selects the active runtime for Linux children across repeated installs",
+    async () => {
+      const root = fs.realpathSync(dirs.make("daemon-runtime-path-", "/tmp"));
+      const serviceTmp = path.join(root, "tmp");
+      vi.spyOn(os, "tmpdir").mockReturnValue(serviceTmp);
+      const active = path.join(root, "active", "bin");
+      const retired = path.join(root, "retired", "bin");
+      const missing = path.join(root, "removed", "bin");
+      const custom = path.join(root, "tools");
+      for (const dir of [active, retired, custom]) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      for (const [dir, value] of [
+        [active, "active"],
+        [retired, "retired"],
+      ] as const) {
+        fs.writeFileSync(path.join(dir, "node"), `#!/bin/sh\necho ${value}\n`, { mode: 0o755 });
+      }
+      const programArguments = [
+        path.join(active, "node"),
+        "/opt/openclaw/dist/index.js",
+        "gateway",
+      ];
+      mocks.resolveGatewayProgramArguments.mockResolvedValue({ programArguments });
+      mocks.buildServiceEnvironment.mockReturnValue({
+        PATH: `${active}:/usr/bin`,
+        TMPDIR: serviceTmp,
+      });
+      let installedPath = [missing, retired, custom, active, "/usr/bin"].join(":");
+      for (let install = 0; install < 2; install++) {
+        const existingCommand = { programArguments, environment: { PATH: installedPath } };
+        const plan = await buildPlan({
+          existingCommand,
+          existingEnvironment: existingCommand.environment,
+        });
+        const findings: ServiceDefinitionDrift[] = [];
+        auditGatewayInstallPreservation(existingCommand, plan, "linux", findings);
+        expect(findings).toEqual([]);
+        installedPath = plan.environment.PATH!;
+        expect(
+          execFileSync("node", { env: { PATH: installedPath }, encoding: "utf8" }).trim(),
+        ).toBe("active");
+        expect(installedPath).toBe([active, missing, retired, custom, "/usr/bin"].join(":"));
+      }
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "keeps the installed macOS CLI directory ahead of an unchanged Homebrew Node through audit",
     async () => {
@@ -366,7 +416,7 @@ describe("Gateway install PATH preservation", () => {
       existingPath: "/opt/node/bin:/opt/openclaw-a/bin:/usr/local/bin:/usr/bin:/bin",
       nextPath: "/opt/node/bin:/opt/openclaw-b/bin:/usr/local/bin:/usr/bin:/bin",
       expectedPath:
-        "/opt/openclaw-b/bin:/opt/node/bin:/opt/openclaw-a/bin:/usr/local/bin:/usr/bin:/bin",
+        "/opt/node/bin:/opt/openclaw-b/bin:/opt/openclaw-a/bin:/usr/local/bin:/usr/bin:/bin",
     },
     {
       name: "regenerated HOME tools beneath the service temporary root",

@@ -4,6 +4,7 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { matchesVersionManagerPath } from "../shared/version-manager-path.js";
+import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 
 /** Normalize launcher paths for platform-aware identity comparison. */
 export function normalizeServicePathForCompare(
@@ -40,11 +41,36 @@ export function isNonMinimalServicePathEntry(entry: string, platform: NodeJS.Pla
   );
 }
 
+export function prioritizeLinuxRuntimeDir(
+  entries: string[],
+  executable: string | undefined,
+  leadingDir: string | undefined,
+): void {
+  if (
+    !executable ||
+    !path.posix.isAbsolute(executable) ||
+    !(isNodeRuntime(executable) || isBunRuntime(executable))
+  ) {
+    return;
+  }
+  const runtimeDir = path.posix.dirname(path.posix.normalize(executable));
+  const matches = (entry: string) =>
+    path.posix.isAbsolute(entry) && path.posix.resolve(entry) === runtimeDir;
+  if (!leadingDir || !matches(leadingDir)) {
+    return;
+  }
+  const index = entries.findIndex(matches);
+  if (index > 0) {
+    entries.unshift(...entries.splice(index, 1));
+  }
+}
+
 export function mergeServicePath(
   nextPath: string | undefined,
   existingPath: string | undefined,
   tmpDir: string | undefined,
   platform: NodeJS.Platform,
+  executable: string | undefined,
 ): string | undefined {
   const segments: string[] = [];
   const seen = new Set<string>();
@@ -139,6 +165,7 @@ export function mergeServicePath(
     );
     return ordered.length > 0 ? ordered.join(path.delimiter) : undefined;
   }
+  const generatedFirst = segments[0];
   addPath(existingPath, { preserve: true });
   // Regenerated entries are already admitted even when existing-only filters reject them.
   const admitted = new Map(segments.map((segment) => [normalizeOrderEntry(segment), segment]));
@@ -158,5 +185,8 @@ export function mergeServicePath(
     ...segments.filter((segment) => !existing.has(normalizeOrderEntry(segment))),
     ...preserved,
   ];
+  if (platform === "linux") {
+    prioritizeLinuxRuntimeDir(ordered, executable, generatedFirst);
+  }
   return ordered.length > 0 ? ordered.join(path.delimiter) : undefined;
 }
