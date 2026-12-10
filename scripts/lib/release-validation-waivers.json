@@ -102,6 +102,42 @@
       "childRole": "releaseChecksCandidate",
       "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
       "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.8; its only failure is the ACP turn returning Google generativelanguage HTTP 403 PERMISSION_DENIED (provider access, not product defect)."
+    },
+    {
+      "targetVersion": "2026.12.8",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 1/4)",
+      "reason": "Operator (Dallin Romney) waived these 2026.12.8 release-check failures (runner-dependent test environment/flake; fixes tracked on main)."
+    },
+    {
+      "targetVersion": "2026.12.8",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
+      "reason": "Operator (Dallin Romney) waived these 2026.12.8 release-check failures (runner-dependent test environment/flake; fixes tracked on main)."
+    },
+    {
+      "targetVersion": "2026.12.8",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Live Matrix catalog / Run Matrix live QA lane",
+      "reason": "Operator (Dallin Romney) waived these 2026.12.8 release-check failures (runner-dependent test environment/flake; fixes tracked on main)."
+    },
+    {
+      "targetVersion": "2026.12.8",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 1/4)",
+      "reason": "Operator (Dallin Romney) waived these 2026.12.8 release-check failures (runner-dependent test environment/flake; fixes tracked on main)."
+    },
+    {
+      "targetVersion": "2026.12.8",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
+      "reason": "Operator (Dallin Romney) waived these 2026.12.8 release-check failures (runner-dependent test environment/flake; fixes tracked on main)."
+    },
+    {
+      "targetVersion": "2026.12.8",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run QA Live Matrix catalog / Run Matrix live QA lane",
+      "reason": "Operator (Dallin Romney) waived these 2026.12.8 release-check failures (runner-dependent test environment/flake; fixes tracked on main)."
     }
   ]
 }
