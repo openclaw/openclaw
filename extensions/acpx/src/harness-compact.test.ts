@@ -82,7 +82,7 @@ beforeEach(async () => {
     prompts.push(params.turn.text);
     await params.onPromptStarted?.({ authoritative: true });
     const compact = params.turn.text === "/compact";
-    await params.onEvent?.(usage(compact ? 30_000 : 154_000));
+    await params.onEvent?.(usage(154_000));
     if (!compact) {
       await params.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: "done" });
     }
@@ -176,7 +176,7 @@ function afterCompact(): CompleteAcpRuntime {
 }
 
 describe("ACP native compaction", () => {
-  it("sends the agent's own /compact and reports the context before and after it", async () => {
+  it("sends the agent's own /compact and reports the agent's size at that moment as the size before", async () => {
     const result = await compactSession(makeRuntime("user-entry-1:acp:r1"));
 
     expect(prompts).toEqual(["/compact"]);
@@ -185,8 +185,9 @@ describe("ACP native compaction", () => {
     expect(result).toMatchObject({
       ok: true,
       compacted: true,
-      result: { tokensBefore: 120_000, tokensAfter: 30_000 },
+      result: { tokensBefore: 154_000 },
     });
+    expect(result.result?.tokensAfter).toBeUndefined();
   });
 
   it("refuses tool permissions and does not claim a compact that needed one", async () => {
