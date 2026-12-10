@@ -562,7 +562,7 @@ function readUsageOverviewSqlInDatabase(
     sql`(${column} BETWEEN ${params.startMs} AND ${params.endMs})`;
   // Generic report row: kind, three keys, a number, and every sum the groups need.
   const columns = (parts: {
-    kind: string;
+    kind: string | RawBuilder<unknown>;
     k1?: RawBuilder<unknown>;
     k2?: RawBuilder<unknown>;
     k3?: RawBuilder<unknown>;
@@ -595,10 +595,10 @@ function readUsageOverviewSqlInDatabase(
     sql`(${sql.join(params.selectedDays.length > 0 ? params.selectedDays : [-1])})`;
   const matched =
     selectedDays &&
-    sql`${live} AND (EXISTS (SELECT 1 FROM rdays d WHERE d.row_id = ps.row_id AND d.day IN ${selectedDays})
+    sql`${live} AND (ps.sel_day
       OR (ps.active_days = '' AND ${reported(sql`ps.updated_at`)} AND ${dayOf(sql`ps.updated_at`)} IN ${selectedDays}))`;
   const daySum = (column: "total_tokens" | "total_cost") =>
-    sql`coalesce((SELECT sum(${ref(column, "rdays")}) FROM rdays WHERE rdays.row_id = ps.row_id AND rdays.day IN ${selectedDays}), 0)`;
+    column === "total_tokens" ? sql`ps.day_tokens` : sql`ps.day_cost`;
   const dayMetric =
     params.page.sort === "tokens"
       ? daySum("total_tokens")
@@ -616,74 +616,78 @@ function readUsageOverviewSqlInDatabase(
       : sql`SELECT row_id, metric, updated_at FROM (
     SELECT ps.row_id, ${dayMetric} AS metric, ps.updated_at FROM ps JOIN tie t ON t.row_id = ps.row_id
     WHERE ${matched} ORDER BY 2 ${pageOrder}, 3 ${pageOrder}, t.tie ${pageOrder} LIMIT ${params.page.size})`;
-  // The channel and creator groups of the rows `rows` admits, under kinds prefixed `prefix`.
-  const attributionGroups = (prefix: string, rows: RawBuilder<unknown>) => sql`
+  // A date selection's rows: their sums over the whole range, their sums on the selected days,
+  // their groups, tools, and sources. A session selection too keeps per-session rows.
+  const summedMatch = params.page.selected.length === 0 ? matched : undefined;
+  // Each reference to a CTE expands its body again, and SQLite refuses a statement whose
+  // expansions reach 1000 cursors. The selection's groups therefore share the scans of the
+  // whole-range groups: prefix `k.p` is '' for every row and 'sel-' for the selection's.
+  const prefixed = (kind: string | RawBuilder<unknown>) =>
+    summedMatch ? sql`k.p || ${kind}` : kind;
+  const prefixes = summedMatch
+    ? sql` CROSS JOIN (SELECT '' AS p UNION ALL SELECT 'sel-' AS p) k`
+    : sql``;
+  const admitted = summedMatch ? sql`(k.p = '' OR (${summedMatch}))` : sql`1`;
+  const byPrefix = summedMatch ? sql`k.p, ` : sql``;
+  const grain = (kinds: readonly string[]) =>
+    sql` CROSS JOIN (${sql.join(
+      kinds.map((kind) => sql`SELECT ${kind} AS kind`),
+      sql` UNION ALL `,
+    )}) g`;
+  const attributionGroups = sql`
 UNION ALL SELECT ${columns({
-    kind: `${prefix}channel`,
-    k1: sql`ps.channel`,
-    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, 0 AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+    kind: prefixed(sql`g.kind`),
+    k1: sql`CASE g.kind WHEN 'channel' THEN ps.channel ELSE ${creator} END`,
+    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, CASE g.kind WHEN 'creator' THEN sum(${counted}) ELSE 0 END AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
     totals: totals("ps"),
-  })} FROM ps WHERE ${rows} AND ps.channel IS NOT NULL GROUP BY ps.channel
+  })} FROM ps${prefixes}${grain(["channel", "creator"])}
+  WHERE ${admitted} AND (g.kind = 'creator' OR ps.channel IS NOT NULL)
+  GROUP BY ${byPrefix}g.kind, 2
 UNION ALL SELECT ${columns({
-    kind: `${prefix}creator`,
-    k1: creator,
-    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
-    totals: totals("ps"),
-  })} FROM ps WHERE ${rows} GROUP BY ${creator}
-UNION ALL SELECT ${columns({
-    kind: `${prefix}creator-day`,
+    kind: prefixed("creator-day"),
     k1: creator,
     num: sql`rdays.day`,
     totals: totals("rdays"),
-  })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id WHERE ${rows} GROUP BY ${creator}, rdays.day
+  })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id${prefixes} WHERE ${admitted} GROUP BY ${byPrefix}${creator}, rdays.day
 UNION ALL SELECT ${columns({
-    kind: `${prefix}creator-activity`,
+    kind: prefixed("creator-activity"),
     k1: creator,
     num: sql`ps.active_days`,
-  })} FROM ps WHERE ${rows} AND ${counted} GROUP BY ${creator}, ps.active_days
-UNION ALL SELECT ${columns({ kind: `${prefix}channel-missing`, k1: sql`ps.channel`, k4: sql`miss.label`, rest: missingCount })}
-  FROM miss JOIN ps ON ps.row_id = miss.row_id WHERE ${rows} AND ps.channel IS NOT NULL GROUP BY ps.channel, miss.label
+  })} FROM ps${prefixes} WHERE ${admitted} AND ${counted} GROUP BY ${byPrefix}${creator}, ps.active_days
 UNION ALL SELECT ${columns({
-    kind: `${prefix}creator-missing`,
-    k1: creator,
+    kind: prefixed(sql`g.kind`),
+    k1: sql`CASE g.kind WHEN 'channel-missing' THEN ps.channel ELSE ${creator} END`,
     k4: sql`miss.label`,
+    num: sql`CASE g.kind WHEN 'creator-day-missing' THEN ${dayOf(sql`miss.quarter_time`)} END`,
     rest: missingCount,
-  })} FROM miss JOIN ps ON ps.row_id = miss.row_id WHERE ${rows} GROUP BY ${creator}, miss.label
-UNION ALL SELECT ${columns({
-    kind: `${prefix}creator-day-missing`,
-    k1: creator,
-    k4: sql`miss.label`,
-    num: dayOf(sql`miss.quarter_time`),
-    rest: missingCount,
-  })} FROM miss JOIN ps ON ps.row_id = miss.row_id WHERE ${rows}
-  GROUP BY ${creator}, ${dayStarts.length > 1 ? sql`${dayOf(sql`miss.quarter_time`)}, ` : sql``}miss.label`;
+  })} FROM miss JOIN ps ON ps.row_id = miss.row_id${prefixes}${grain(["channel-missing", "creator-missing", "creator-day-missing"])}
+  WHERE ${admitted} AND (g.kind <> 'channel-missing' OR ps.channel IS NOT NULL)
+  GROUP BY ${byPrefix}g.kind, 2, 6, miss.label`;
   const summaryRest = sql`sum(CASE WHEN ps.state < 2 THEN ps.messages END) AS messages,
       sum(CASE WHEN ps.state < 2 THEN ps.errors END) AS errors,
       max(CASE WHEN ps.state < 2 THEN ${duration} END) AS longest,
       coalesce(sum(CASE WHEN ps.state < 2 AND ${duration} > 0 THEN ${duration} END), 0) AS duration,
       count(CASE WHEN ps.state < 2 AND ${duration} > 0 THEN 1 END) AS duration_count`;
-  // A date selection's rows: their sums over the whole range, their sums on the selected days,
-  // their groups, tools, and sources. A session selection too keeps per-session rows.
-  const summedMatch = params.page.selected.length === 0 ? matched : undefined;
-  const inSel = sql`ps.row_id IN (SELECT row_id FROM sel)`;
-  const matchedGroups = summedMatch
-    ? sql`
+  const selRows = summedMatch && sql`(SELECT ps.row_id FROM ps WHERE ${summedMatch})`;
+  const matchedGroups =
+    summedMatch && selRows
+      ? sql`
 UNION ALL SELECT ${columns({
-        kind: "sel-summary",
-        rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted, 0 AS pending, NULL AS latest, ${summaryRest}`,
-        totals: totals("ps"),
-      })} FROM ps WHERE ${inSel}
+          kind: "sel-summary",
+          rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted, 0 AS pending, NULL AS latest, ${summaryRest}`,
+          totals: totals("ps"),
+        })} FROM ps WHERE ${summedMatch}
 UNION ALL SELECT ${columns({ kind: "sel-days", totals: totals("rdays") })}
-  FROM rdays WHERE rdays.row_id IN (SELECT row_id FROM sel) AND rdays.day IN ${selectedDays}${attributionGroups("sel-", inSel)}
+  FROM rdays JOIN ps ON ps.row_id = rdays.row_id WHERE ${summedMatch} AND rdays.day IN ${selectedDays}
 UNION ALL SELECT ${columns({
-        kind: "sel-tool",
-        k1: sql`tq.tool`,
-        rest: sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, min(tq.quarter_time) AS latest, sum(tq.calls) AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
-      })} FROM tq WHERE tq.source_id IN (SELECT pop.source_id FROM pop
-    WHERE pop.state < 2 AND pop.row_id IN (SELECT row_id FROM sel)) GROUP BY tq.tool
+          kind: "sel-tool",
+          k1: sql`tq.tool`,
+          rest: sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, min(tq.quarter_time) AS latest, sum(tq.calls) AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+        })} FROM tq WHERE tq.source_id IN (SELECT pop.source_id FROM pop
+    WHERE pop.state < 2 AND pop.row_id IN ${selRows}) GROUP BY tq.tool
 UNION ALL SELECT ${columns({ kind: "sel-source", num: sql`pop.source_id` })}
-  FROM pop WHERE pop.state < 2 AND pop.row_id IN (SELECT row_id FROM sel) GROUP BY pop.source_id`
-    : sql``;
+  FROM pop WHERE pop.state < 2 AND pop.row_id IN ${selRows} GROUP BY pop.source_id`
+      : sql``;
   const noRows = (names: readonly string[]) =>
     sql`SELECT ${sql.join(
       names.map(
@@ -787,7 +791,14 @@ ps AS MATERIALIZED (
     max(state) AS state, max(scanned_at) AS scanned_at, ${totals("u")},
     coalesce(sum(u.messages), 0) AS messages, coalesce(sum(u.errors), 0) AS errors,
     min(u.first_at) AS first_at, max(u.last_at) AS last_at,
-    coalesce(group_concat(u.day, ',' ORDER BY u.day), '') AS active_days
+    coalesce(group_concat(u.day, ',' ORDER BY u.day), '') AS active_days${
+      selectedDays
+        ? sql`,
+    coalesce(max(u.day IN ${selectedDays}), 0) AS sel_day,
+    coalesce(sum(CASE WHEN u.day IN ${selectedDays} THEN u.total_tokens END), 0) AS day_tokens,
+    coalesce(sum(CASE WHEN u.day IN ${selectedDays} THEN u.total_cost END), 0) AS day_cost`
+        : sql``
+    }
   FROM (
     SELECT row_id, day, ${sql.join(TOTAL_COLUMNS.map((name) => ref(name)))}, messages, errors, first_at, last_at,
       NULL AS updated_at, NULL AS channel, NULL AS creator_id, NULL AS state, NULL AS scanned_at
@@ -808,12 +819,7 @@ bound AS MATERIALIZED (
   SELECT ${pageMetric} AS metric, ps.updated_at, t.tie FROM ps JOIN tie t ON t.row_id = ps.row_id
   WHERE ${live} ORDER BY 1 ${pageOrder}, 2 ${pageOrder}, 3 ${pageOrder}
   LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
-),${
-    summedMatch
-      ? sql`
-sel AS MATERIALIZED (SELECT ps.row_id FROM ps WHERE ${summedMatch}),`
-      : sql``
-  }
+),
 -- CROSS JOIN keeps the population outer: each source seeks its model rows by primary key,
 -- never a scan of every stored model row.
 models AS MATERIALIZED (
@@ -870,7 +876,7 @@ SELECT ${columns({
       max(CASE WHEN ps.state < 2 THEN ps.scanned_at END) AS latest,
       ${summaryRest}`,
     totals: totals("ps"),
-  })} FROM ps WHERE ${live}${attributionGroups("", sql`1`)}${matchedGroups}
+  })} FROM ps WHERE ${live}${attributionGroups}${matchedGroups}
 UNION ALL SELECT ${columns({ kind: "provider", k1: sql`value` })} FROM (
     SELECT row_id, value FROM filt WHERE kind = 'p'
     UNION SELECT row_id, provider FROM models WHERE provider != '' AND row_id < ${keptStart}
