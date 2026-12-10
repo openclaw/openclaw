@@ -123,13 +123,13 @@ async function prepareFilePage(page: Page, content: string, options: FileOptions
 }
 
 suite.define(() => {
-  it("wraps long workspace and file paths without widening the phone editor", async () => {
+  it("wraps long file paths and keeps the actions at the trailing edge", async () => {
     const workspace = "/worktrees/" + "0123456789abcdef".repeat(4) + "/review";
     const content = "# Example file";
     const file = { name: "AGENTS.md", path: workspace + "/AGENTS.md", missing: false };
     await withFilePage(
       content,
-      async ({ page, editor }) => {
+      async ({ page, editor, save }) => {
         await page.setViewportSize({ width: 390, height: 844 });
         await expect.poll(() => editor.inputValue()).toBe(content);
         for (const [selector, expected] of [
@@ -155,6 +155,11 @@ suite.define(() => {
             return element.getBoundingClientRect().right <= card.right;
           }),
         ).toBe(true);
+        const editorBounds = (await editor.boundingBox())!;
+        const saveBounds = (await save.boundingBox())!;
+        expect(
+          Math.abs(saveBounds.x + saveBounds.width - editorBounds.x - editorBounds.width),
+        ).toBeLessThanOrEqual(1);
       },
       {
         methodResponses: {
