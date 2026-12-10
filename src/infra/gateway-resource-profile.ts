@@ -5,9 +5,6 @@ import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { readEffectiveMemoryLimit } from "./host-memory.js";
 
 const LEAN_PROFILE_MEMORY_THRESHOLD_BYTES = 8 * 1024 ** 3;
-// Nominal 8 GiB VMs report slightly under 8 GiB to the guest OS after firmware
-// and kernel reservations (e.g. ~7.68 GiB on Linux). Allow a 512 MiB margin for
-// host-reported RAM while keeping the exact 8 GiB threshold for explicit cgroup-v2 limits.
 const LEAN_PROFILE_HOST_MEMORY_THRESHOLD_BYTES = 7.5 * 1024 ** 3;
 
 export type ResourceProfile = "standard" | "lean";
