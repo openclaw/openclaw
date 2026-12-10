@@ -66,6 +66,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [llmman (local + hybrid local/hosted models)](/providers/llmman)
 - [LM Studio (local models)](/providers/lmstudio)
 - [LongCat](/providers/longcat)
+- [Malibu](/providers/malibu)
 - [MiniMax](/providers/minimax)
 - [Mistral](/providers/mistral)
 - [Moonshot AI (Kimi + Kimi Coding)](/providers/moonshot)

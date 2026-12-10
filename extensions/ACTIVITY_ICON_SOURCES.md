@@ -46,6 +46,7 @@ The following defaults reuse the corresponding files in [`ui/public/provider-ico
 | `llama-cpp`             | `ProviderIcon-llamacpp.svg`     |
 | `lmstudio`              | `ProviderIcon-lmstudio.svg`     |
 | `longcat`               | `ProviderIcon-longcat.svg`      |
+| `malibu`                | `ProviderIcon-malibu.svg`       |
 | `meta`                  | `ProviderIcon-meta.svg`         |
 | `microsoft`             | `ProviderIcon-microsoft.svg`    |
 | `microsoft-foundry`     | `ProviderIcon-microsoft.svg`    |

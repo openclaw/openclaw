@@ -30,6 +30,29 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "kimi/k3.1-pro-highspeed": kimiK3(false),
   "kimi/k3.2-flash": kimiK3(false),
   "kimi/kimi-for-coding": kimiK3(false),
+  "malibu/Solstice-AI/GLM-5.3-Flash-UNCENSORED-mlx-oQ4e-DFlash2": {
+    levels: ["off", "low", "medium", "high", "max"],
+    defaultLevel: "medium",
+  },
+  "malibu/anthropic/claude-opus-5.5": malibuLowMediumHigh(),
+  "malibu/anthropic/claude-sonnet-5.5": malibuLowMediumHigh(),
+  "malibu/deepseek/deepseek-v4.1-flash": malibuLowMediumHigh(),
+  "malibu/deepseek/deepseek-v4.1-flash-uncensored": malibuLowMediumHigh(),
+  "malibu/deepseek/deepseek-v4.1-flash-uncensored-tee": malibuLowMediumHigh(),
+  "malibu/google/gemini-4-neon": malibuLowMediumHigh(),
+  "malibu/moonshotai/kimi-k3.1-pro-uncensored": {
+    levels: ["low", "high", "max"],
+    defaultLevel: "high",
+  },
+  "malibu/openai/gpt-6.2-astra": {
+    levels: ["off", "low", "medium", "high", "xhigh"],
+    defaultLevel: "medium",
+  },
+  "malibu/qwen/qwen-4-35b-a3b-uncensored": {
+    levels: ["off", "low", "high", "xhigh", "max"],
+    defaultLevel: "high",
+  },
+  "malibu/zai-org/glm-5.3-uncensored": malibuLowMediumHigh(),
   "mistral/mistral-5-0-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-0-nano": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
@@ -125,6 +148,13 @@ function deepSeekV4() {
   return {
     levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "high",
+  };
+}
+
+function malibuLowMediumHigh() {
+  return {
+    levels: ["low", "medium", "high"],
+    defaultLevel: "medium",
   };
 }
 
