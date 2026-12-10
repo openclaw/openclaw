@@ -298,9 +298,7 @@ type ChannelTurnContext = {
 };
 
 export type AssembledChannelTurn = ChannelTurnContext & {
-  /** Local Gateway ingress time; never a timestamp supplied by the remote platform. */
   receivedAtMs?: number;
-  /** Timer shared with visible sends made directly by the inbound adapter (ack or preview). */
   onFirstVisibleReply?: () => void;
   cfg: OpenClawConfig;
   agentId: string;

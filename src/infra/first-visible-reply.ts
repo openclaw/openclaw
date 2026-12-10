@@ -1,10 +1,11 @@
 import { emitDiagnosticEvent } from "./diagnostic-events.js";
 
-/** One timer per human input, shared by every send path that can publish its first visible reply. */
 export function createFirstVisibleReplyTimer(
   channel: string,
-  receivedAtMs = Date.now(),
+  receivedAtMs?: number,
+  now: () => number = Date.now,
 ): () => void {
+  const start = receivedAtMs ?? now();
   let recorded = false;
   return () => {
     if (recorded) {
@@ -14,7 +15,7 @@ export function createFirstVisibleReplyTimer(
     emitDiagnosticEvent({
       type: "message.first_visible_reply",
       channel,
-      durationMs: Math.max(0, Date.now() - receivedAtMs),
+      durationMs: Math.max(0, now() - start),
     });
   };
 }

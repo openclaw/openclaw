@@ -35,9 +35,8 @@ export function prepareWebchatFirstVisibleReply({
   ) {
     return undefined;
   }
-  const record = createFirstVisibleReplyTimer(
-    "webchat",
-    performance.timeOrigin + request.chatSendReceivedAtMs,
+  const record = createFirstVisibleReplyTimer("webchat", request.chatSendReceivedAtMs, () =>
+    performance.now(),
   );
   let observed = false;
   return (recipient, payload) => {

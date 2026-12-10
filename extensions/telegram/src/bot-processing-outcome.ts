@@ -78,7 +78,6 @@ export function getTelegramFirstVisibleReply(
   return message && firstVisibleReplyTimers.get(message);
 }
 
-/** Records the durable spool receipt time so replayed updates keep their original arrival time. */
 export function recordTelegramUpdateReceivedAt(update: object, receivedAtMs: number): void {
   telegramUpdateReceivedAtMs.set(update, receivedAtMs);
 }

@@ -66,7 +66,6 @@ export async function runTelegramDispatchTurn(turn: Turn) {
       {
         outboundTo: context.historyKey || String(context.chatId),
         outboundAccountId: context.route.accountId,
-        // A message action identifies its session and target, not the input it answered.
         markInboundEventDelivered: turn.deliveryState.markDelivered,
       },
       { inboundEventKind: context.ctxPayload.InboundEventKind },
@@ -257,7 +256,6 @@ function createTelegramDispatchReplyOptions(
     queuedDeliveryCorrelations: isRoomEvent ? [{ begin: beginDeliveryCorrelation }] : undefined,
     suppressTyping: isRoomEvent,
     onObservedReplyDelivery: async () => {
-      // A queued follow-up can inherit this observer; only settle delivery UI here.
       turn.previewLifecycle.beginFinalDelivery();
       await turn.draftEventQueue;
       turn.deliveryState.markDelivered();

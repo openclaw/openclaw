@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
-import { expect, it, vi } from "vitest";
-import * as timing from "../infra/first-visible-reply.js";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { onDiagnosticEvent, waitForDiagnosticEventsDrained } from "../infra/diagnostic-events.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import { makeClient } from "./server-broadcast.test-helpers.js";
 import { createChatRunState } from "./server-chat-state.js";
@@ -20,13 +20,24 @@ function webchatClient() {
 }
 
 it.each(["delta", "final"] as const)(
-  "records the first delivered %s, not the ACK or an empty final",
-  (first) => {
+  "times the first delivered %s on the monotonic clock despite a two-hour wall-clock step",
+  async (first) => {
     const peer = webchatClient();
     const other = makeClient("other", "operator", ["operator.read"]);
-    const record = vi.fn();
-    using timer = vi.spyOn(timing, "createFirstVisibleReplyTimer").mockReturnValue(record);
-    const request = { chatSendReceivedAtMs: 123 };
+    const samples: number[] = [];
+    onTestFinished(
+      onDiagnosticEvent((event) => {
+        if (event.type === "message.first_visible_reply" && event.channel === "webchat") {
+          samples.push(event.durationMs);
+        }
+      }),
+    );
+    using monotonic = vi.spyOn(performance, "now");
+    using wall = vi.spyOn(Date, "now");
+    const received = 123;
+    monotonic.mockReturnValue(received);
+    wall.mockReturnValue(performance.timeOrigin + received);
+    const request = { chatSendReceivedAtMs: performance.now() };
     const onChatFrameSent = prepareWebchatFirstVisibleReply({
       client: peer.client,
       request,
@@ -55,22 +66,26 @@ it.each(["delta", "final"] as const)(
       deliver = callback;
     });
     other.socket.send.mockImplementation((_frame, _options, callback: () => void) => callback());
-    expect(timer).toHaveBeenCalledWith("webchat", performance.timeOrigin + 123);
+    monotonic.mockReturnValue(received + 25);
+    wall.mockReturnValue(performance.timeOrigin + received + 25 + 2 * 60 * 60 * 1_000);
     for (const message of [undefined, text("  "), text("NO_REPLY")]) {
       broadcastChatFinal({ ...params, message });
       deliver?.();
     }
-    expect(record).not.toHaveBeenCalled();
+    await waitForDiagnosticEventsDrained();
+    expect(samples).toEqual([]);
     if (first === "delta") {
       broadcastChatDelta({ ...params, text: "hello", isCurrent: () => true });
     } else {
       broadcastChatFinal({ ...params, message: text("hello") });
     }
-    expect(record).not.toHaveBeenCalled();
+    await waitForDiagnosticEventsDrained();
+    expect(samples).toEqual([]);
     deliver?.();
     broadcastChatFinal({ ...params, message: text("done") });
     deliver?.();
-    expect(record).toHaveBeenCalledExactlyOnceWith();
+    await waitForDiagnosticEventsDrained();
+    expect(samples).toEqual([25]);
   },
 );
 
