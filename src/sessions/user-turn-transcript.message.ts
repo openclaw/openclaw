@@ -32,6 +32,7 @@ export function applyUserTurnReplacementText(
   const metadata = { ...candidate["__openclaw"] };
   if (candidate.content !== replacementText) {
     delete metadata.humanMentions;
+    delete metadata.agentMentions;
     delete metadata.workContext;
     delete metadata.appContext;
   }
@@ -295,6 +296,7 @@ export function buildLateResolvedMediaMessage(params: {
     lateMedia: true,
   };
   delete metadata.humanMentions;
+  delete metadata.agentMentions;
   delete metadata.modelPromptProjection;
   return {
     ...params.resolvedMessage,

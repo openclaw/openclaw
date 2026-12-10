@@ -101,6 +101,7 @@ export function compareChatSendSubmittedInput(
     | "requestIdentity"
     | "rawMessage"
     | "mentions"
+    | "agentMentions"
     | "workContext"
     | "appContext"
     | "activeSteer"
@@ -128,6 +129,7 @@ export function compareChatSendSubmittedInput(
   if (!submitted) {
     return request.activeSteer ||
       request.mentions?.length ||
+      request.agentMentions?.length ||
       request.workContext ||
       request.appContext
       ? "unverifiable"
@@ -149,6 +151,7 @@ export function compareChatSendSubmittedInput(
     return storedIdentity !== request.requestIdentity;
   }
   const storedMentions = submitted["__openclaw"]?.humanMentions;
+  const storedAgentMentions = submitted["__openclaw"]?.agentMentions;
   const storedContext = submitted["__openclaw"]?.workContext;
   const storedText =
     extractTextFromChatContent(submitted.content, {
@@ -161,6 +164,8 @@ export function compareChatSendSubmittedInput(
   if (
     !request.mentions?.length &&
     !storedMentions?.length &&
+    !request.agentMentions?.length &&
+    !storedAgentMentions?.length &&
     !request.workContext &&
     !storedContext &&
     !request.appContext &&
@@ -171,6 +176,7 @@ export function compareChatSendSubmittedInput(
   return (
     storedText !== request.rawMessage ||
     !isDeepStrictEqual(storedMentions ?? [], request.mentions ?? []) ||
+    !isDeepStrictEqual(storedAgentMentions ?? [], request.agentMentions ?? []) ||
     !isDeepStrictEqual(storedContext, request.workContext) ||
     !isDeepStrictEqual(submitted["__openclaw"]?.appContext, request.appContext)
   );
