@@ -218,10 +218,10 @@ export function createRequesterWakeSettlement(params: {
           }).some((child) => hasRequesterWakeForRun(child, runId))
         ) {
           const completion = getFollowupForCohort(batch);
-          if (outcome && completion?.ownsExecution(runId)) {
+          if (completion?.ownsExecution(runId)) {
             await completion.settle(runId, {
               status: "error",
-              error: outcome.error ?? "Requester continuation failed before execution.",
+              error: outcome?.error ?? "Requester continuation failed before execution.",
             });
             completion.finishExecution(runId);
           }

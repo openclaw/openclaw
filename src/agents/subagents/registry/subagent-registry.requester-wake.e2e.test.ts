@@ -201,7 +201,9 @@ describe("requester settle wake product flow", () => {
   let previousFastTestEnv: string | undefined;
   let testState: OpenClawTestState;
   let settleRootWork: ReturnType<typeof observeRootWork>;
-  const { flushAsync, waitForDeliveredCleanup } = createLifecycleWaits(MAIN_REQUESTER_SESSION_KEY);
+  const { flushAsync, waitForRun, waitForDeliveredCleanup } = createLifecycleWaits(
+    MAIN_REQUESTER_SESSION_KEY,
+  );
   const flushOwnedWork = async () => {
     await flushAsync();
     await settleRootWork(true);
@@ -780,7 +782,7 @@ describe("requester settle wake product flow", () => {
     },
   );
 
-  it.each(["missed", "retired"] as const)("settles after its last %s wake", async (outcome) => {
+  it.each(["missed", "quiet", "retired"] as const)("settles its last %s wake", async (outcome) => {
     const context = createGatewayContext();
     await registry.initSubagentRegistry();
     await registry.activateSubagentRegistry(() => context);
@@ -820,6 +822,14 @@ describe("requester settle wake product flow", () => {
       lifecycleRunId: runId,
       endedAt: Date.now(),
     });
+    if (outcome === "quiet") {
+      vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockImplementation(
+        async ({ settledEntry, completeBatch }) => {
+          await completeBatch([settledEntry], settledEntry.requesterSettleWake?.rearmGeneration);
+          return false;
+        },
+      );
+    }
     for (const child of [first, last]) {
       if (outcome === "retired") {
         await registry.markSubagentRunTerminated({
@@ -849,9 +859,13 @@ describe("requester settle wake product flow", () => {
         );
         expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toBeUndefined();
       } else {
-        rejectNextRequesterWake = true;
+        rejectNextRequesterWake = outcome === "missed";
         emitCompleted(child.runId, child.childSessionKey, child.runId);
-        await waitForDeliveredCleanup(child.runId);
+        if (outcome === "quiet") {
+          await waitForRun(child.runId, (run) => !run.requesterSettleWake);
+        } else {
+          await waitForDeliveredCleanup(child.runId);
+        }
       }
       await flushOwnedWork();
       if (outcome === "missed") {
