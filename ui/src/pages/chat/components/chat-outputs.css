@@ -4,8 +4,7 @@
   font-size: 13px;
 }
 
-.chat-outputs__row,
-.chat-outputs__status button {
+.chat-outputs button {
   border: 0;
   background: transparent;
   color: var(--text);
@@ -30,8 +29,7 @@
   background: var(--surface-hover);
 }
 
-.chat-outputs__row:focus-visible,
-.chat-outputs__status button:focus-visible {
+.chat-outputs button:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
@@ -118,22 +116,22 @@
   min-height: 44px;
   padding: 8px 12px;
   border-radius: 0;
-}
 
-.chat-outputs--mobile .chat-outputs__row + .chat-outputs__row::before {
-  position: absolute;
-  inset: 0 12px auto 42px;
-  height: 1px;
-  background: var(--mobile-list-separator, var(--border-strong));
-  content: "";
-}
+  & + .chat-outputs__row::before {
+    position: absolute;
+    inset: 0 12px auto 42px;
+    height: 1px;
+    background: var(--mobile-list-separator, var(--border-strong));
+    content: "";
+  }
 
-.chat-outputs--mobile .chat-outputs__row:active {
-  background: var(--secondary);
-}
+  &:active {
+    background: var(--secondary);
+  }
 
-.chat-outputs--mobile .chat-outputs__row:focus-visible {
-  outline-offset: -2px;
+  &:focus-visible {
+    outline-offset: -2px;
+  }
 }
 
 .chat-outputs__chevron {
