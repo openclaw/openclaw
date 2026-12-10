@@ -59,11 +59,9 @@ import {
   withResolvedClawHubSource,
 } from "./clawhub-source.js";
 import {
-  packageName,
   personalPackageName,
   version,
   archiveBytes,
-  digest,
   artifact,
   release,
   matchingSecurity,
@@ -74,6 +72,8 @@ import {
 } from "./clawhub-source.test-fixtures.js";
 import type { TemplateManifest } from "./types.js";
 
+const { name: packageName } = matchingSecurity.package;
+const { artifactSha256: digest } = matchingSecurity.release;
 const tempDirs = createTrackedTempDirs();
 let fixtureRoot: string;
 let fixtureStateDir: string;

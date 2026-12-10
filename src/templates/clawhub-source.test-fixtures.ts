@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import type { TemplateManifest } from "./types.js";
 
-export const packageName = "@openclaw/research-briefing";
+const packageName = "@openclaw/research-briefing";
 export const personalPackageName = "@alice/research-briefing";
 export const version = "1.0.0";
 export const archiveBytes = Buffer.alloc(321);
-export const digest = createHash("sha256").update(archiveBytes).digest("hex");
+const digest = createHash("sha256").update(archiveBytes).digest("hex");
 
 export const artifact = (selectedVersion = version, name = packageName) => ({
   package: { name, family: "template" },

@@ -814,7 +814,11 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect(await featured.count()).toBe(0);
     } else {
       await featured.getByRole("heading", { name: "Workflow Operator" }).waitFor();
-      expect(await featured.locator("img").evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
+      expect(
+        await featured
+          .locator("img")
+          .evaluate((img) => img instanceof HTMLImageElement && img.naturalWidth > 0),
+      ).toBe(true);
     }
     expect(await gateway.getRequests("templates.catalog.search")).toHaveLength(2);
     await gateway.resolveDeferred("templates.catalog.search", {
