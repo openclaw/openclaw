@@ -59,6 +59,14 @@ const CHAT_HISTORY_PROSE_BLOCK = `${markInboundContextLabel("Chat history since 
 #1002 lee.chen: yeah it was wild`;
 
 describe("stripInboundMetadata", () => {
+  const streamProjection = () =>
+    createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
   it.each([
     ["Context header text", "\nContext: my project uses TypeScript\n"],
     ["mid-line Context mention", "\nSee the Context: section below\n"],
@@ -230,6 +238,57 @@ describe("stripInboundMetadata", () => {
 
     expect(result.text).toBe(stripInboundMetadata(`${source}x`));
     expect(result.text).toContain("secret");
+  });
+
+  it("strips a channel context suffix like canonical stripping at every prefix", () => {
+    const header = markInboundContextLabel("Context:");
+    const sources = [
+      `${header}\nprivate context\n\nAnswer`,
+      `Hello.\n\n${header}\nprivate context\n\nAnswer`,
+    ];
+
+    for (const source of sources) {
+      for (const chunkSize of [1, 4]) {
+        const projection = streamProjection();
+        for (let offset = 0; offset < source.length; offset += chunkSize) {
+          const prefix = source.slice(0, offset + chunkSize);
+
+          expect(projection.append(source.slice(offset, offset + chunkSize)).text).toBe(
+            stripInboundMetadata(prefix),
+          );
+        }
+        expect(projection.append("").text).toBe(stripInboundMetadata(source));
+      }
+    }
+  });
+
+  it("restores a rejected header candidate instead of dropping its bytes", () => {
+    const source = `${markInboundContextLabel("Conversation info:")} please ignore`;
+    const projection = streamProjection();
+    let previous = "";
+
+    for (let offset = 0; offset < source.length; offset += 1) {
+      const result = projection.append(source.slice(offset, offset + 1));
+
+      expect(result.text).toBe(stripInboundMetadata(source.slice(0, offset + 1)));
+      expect(result.delta === null || previous + result.delta === result.text).toBe(true);
+      previous = result.text;
+    }
+    expect(previous).toBe(source);
+  });
+
+  it("reports a delta only when it extends the published text", () => {
+    for (const source of ["\nContext:A", `\n>${MESSAGE_TOOL_ONLY_DELIVERY_HINT}`]) {
+      const projection = streamProjection();
+      let previous = "";
+
+      for (let offset = 0; offset < source.length; offset += 1) {
+        const result = projection.append(source.slice(offset, offset + 1));
+
+        expect(result.delta === null || previous + result.delta === result.text).toBe(true);
+        previous = result.text;
+      }
+    }
   });
 
   it("preserves the published baseline when an invalidated active-memory closer reparses", () => {

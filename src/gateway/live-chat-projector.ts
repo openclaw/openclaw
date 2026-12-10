@@ -124,7 +124,8 @@ function createLiveAssistantTextFilters(options?: {
     ...assistantVisibleTextFilters("live-chat", streaming),
     inboundMetadataTextFilter(streaming, {
       preserveBoundaryWhitespace: true,
-      withholdUnclosedActiveMemory: streaming,
+      // The terminal event must not republish a block the stream already withheld.
+      withholdUnclosedActiveMemory: true,
     }),
     ...(streaming ? [pendingLiveAssistantTailFilter] : []),
     ...(managedMediaUrls.length

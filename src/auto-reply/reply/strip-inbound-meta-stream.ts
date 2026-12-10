@@ -354,8 +354,11 @@ export function createInboundMetadataStreamProjector(options?: {
       removedMetadata = true;
       appendOnly = false;
       discardSuffix = true;
+      // Canonical stripping removes the header and every following byte, including the
+      // separator before the header. No passthrough span may own later appends.
+      body = body.replace(/(?:\r?\n)+$/u, "");
+      passthroughStart = null;
       cursor = text.length;
-      resumePassthrough(cursor);
       return false;
     }
     if (isInboundContextHeaderLine(trimmed)) {
@@ -440,11 +443,17 @@ export function createInboundMetadataStreamProjector(options?: {
       !lineStartCandidate &&
       markerStart < 0 &&
       markerTail === 0 &&
+      // Trailing whitespace still leaves a header-shaped line canonical metadata.
+      !isInboundContextHeaderLine(text.slice(lineStart).trim()) &&
       !hasPotentialLeadingTimestamp(text.slice(lineStart))
     ) {
-      // Rejected candidates are ordinary prose; retain their bytes and append raw deltas.
+      // Rejected candidates are ordinary prose. The earlier canonical hold replaced the
+      // candidate line with its canonical projection, so restore the line's own bytes
+      // before appending the settled suffix.
       holdLine = false;
       holdLineMayBeRejected = false;
+      body = body.slice(0, lineBodyStart);
+      cursor = lineStart;
     }
     if (holdLine || markerStart >= 0 || lineStartCandidate || markerTail > 0) {
       // The mutable candidate is bounded by one line. Canonicalizing that line keeps
@@ -531,7 +540,7 @@ export function createInboundMetadataStreamProjector(options?: {
     const nextDelta =
       delta === null
         ? null
-        : appendOnly && text.length >= previous.length
+        : appendOnly && text.length >= previous.length && text.startsWith(previous)
           ? text.slice(previous.length)
           : text.startsWith(previous)
             ? text.slice(previous.length)
@@ -606,16 +615,39 @@ export function createInboundMetadataStreamProjector(options?: {
   return projector;
 }
 
+/** Drops an active-memory block whose closing line never arrived. */
+export function stripUnclosedActiveMemorySuffix(text: string): string {
+  if (!text.includes(ACTIVE_MEMORY_OPEN_TAG)) {
+    return text;
+  }
+  let header = findTextLine(text, ACTIVE_MEMORY_CONTEXT_HEADER);
+  while (header) {
+    const open = readTextLine(text, header.next);
+    if (open?.trimmed === ACTIVE_MEMORY_OPEN_TAG) {
+      const close = findTextLine(text, ACTIVE_MEMORY_CLOSE_TAG, open.next);
+      if (!close) {
+        // The block never settled, so no later byte can prove the tail is authored text.
+        return text.slice(0, header.start);
+      }
+    }
+    header = findTextLine(text, ACTIVE_MEMORY_CONTEXT_HEADER, header.next);
+  }
+  return text;
+}
+
 /** Probe appended bytes only until canonical metadata can affect the visible text. */
 export function inboundMetadataTextFilter(
   streaming = false,
   options?: Parameters<typeof createInboundMetadataStreamProjector>[0],
 ): TextFilter {
+  const transform = options?.withholdUnclosedActiveMemory
+    ? (text: string) => stripUnclosedActiveMemorySuffix(stripInboundMetadata(text))
+    : stripInboundMetadata;
   return {
-    transform: stripInboundMetadata,
+    transform,
     create: streaming
       ? () => createInboundMetadataStreamProjector(options)
-      : () => createConditionalTextProjector(stripInboundMetadata, createInboundMetadataProbe()),
+      : () => createConditionalTextProjector(transform, createInboundMetadataProbe()),
   };
 }
 
