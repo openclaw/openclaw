@@ -1063,12 +1063,12 @@ openclaw-pending-session-create {
   animation: fade-in 150ms var(--ease-out);
 }
 
-.context-usage__header,
 .context-usage__actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  margin-top: 3.7px;
 }
 /* The panel's own gutter already insets the heading. */
 .oc-menu-heading.context-usage__header {
@@ -1077,9 +1077,6 @@ openclaw-pending-session-create {
   > * {
     line-height: 14px;
   }
-}
-.context-usage__actions {
-  margin-top: 3.7px;
 }
 .context-usage__open {
   display: flex;
@@ -1174,11 +1171,7 @@ openclaw-pending-session-create {
 }
 .context-usage__usage-head > * {
   padding-bottom: 1.64px;
-  font-size: var(--control-ui-text-xs);
-  font-weight: 600;
   line-height: 14px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   &:not(:first-child) {
     font-weight: 500;
     margin-inline-end: -0.06em;
@@ -1327,7 +1320,7 @@ openclaw-pending-session-create {
 }
 .context-usage__skeleton-row {
   grid-template-columns: 8px minmax(0, 1fr) auto;
-  column-gap: 8px;
+  gap: 8px;
   height: 24px;
   :is(i, span, b) {
     height: 8px;

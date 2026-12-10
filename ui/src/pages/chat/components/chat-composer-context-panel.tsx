@@ -224,11 +224,14 @@ export function ChatComposerContextPanel(
         style={{ "grid-template-columns": `1fr repeat(${columns().length}, auto)` }}
       >
         <div class="context-usage__usage-row context-usage__usage-head" role="row">
-          <span role="columnheader">{t("chat.composer.contextUsage.usage")}</span>
+          <span role="columnheader" class="oc-menu-heading__label">
+            {t("chat.composer.contextUsage.usage")}
+          </span>
           <For each={columns()}>
             {(column) => (
               <span
                 role="columnheader"
+                class="oc-menu-heading__label"
                 title={
                   column === "cache" ? t("chat.composer.contextUsage.cacheHitRate") : undefined
                 }
