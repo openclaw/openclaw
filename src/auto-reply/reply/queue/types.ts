@@ -1,6 +1,6 @@
 import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
 import type { PreparedCandidateModelProfile } from "../../../agents/model-profile.types.js";
-import type { SessionSendPolicyDecision } from "../../../sessions/send-policy.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type {
   FollowupRun,
   ReplyOperationRunState,
@@ -67,7 +67,7 @@ export function bindQueuedGroupHistory(
 
 /** Admission-owned image facts stay out of the public FollowupRun contract. */
 export type InternalFollowupRun = FollowupRun & {
-  sourceReplySendPolicy?: SessionSendPolicyDecision;
+  sourceReplySendPolicy?: SessionEntry["sendPolicy"];
   pendingGroupHistory?: QueuedGroupHistory;
   /** Prepared policy callbacks are process-local and never part of the queued wire payload. */
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
