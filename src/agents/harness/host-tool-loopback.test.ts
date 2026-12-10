@@ -13,11 +13,15 @@ const state = vi.hoisted(() => ({
   revoked: 0,
   runPolicyDenied: [] as string[],
   idle: true,
+  deactivateThrows: false,
+  duringDrain: undefined as undefined | (() => Promise<unknown>),
   cleared: 0,
   deactivated: 0,
   grantToolsAllow: undefined as string[] | undefined,
   contextRun: undefined as Record<string, unknown> | undefined,
-  mintOptions: undefined as { bindQuestionAnswerAuthority?: () => unknown } | undefined,
+  mintOptions: undefined as
+    | { bindQuestionAnswerAuthority?: () => unknown; toolAuth?: unknown }
+    | undefined,
 }));
 
 // mock-isolation: the real module starts a Gateway MCP loopback server.
@@ -56,7 +60,9 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
 vi.mock("../cli-runner/mcp-grant-context.js", () => ({
   buildCliMcpGrantContext: (params: { run: Record<string, unknown> }) => {
     state.contextRun = params.run;
-    return { sessionKey: "agent:main:main", runId: "run-1" };
+    // Like the real helper, the main alias canonicalizes to the agent's main session.
+    const sessionKey = params.run.sessionKey === "main" ? "agent:main:main" : params.run.sessionKey;
+    return { sessionKey, runId: "run-1" };
   },
 }));
 // mock-isolation: the real module leases memory-search state for the session.
@@ -85,6 +91,9 @@ vi.mock("../../gateway/mcp-grant-store.js", () => ({
   activateMcpLoopbackClientGrantCapture: () => ({}),
   deactivateMcpLoopbackClientGrantCapture: () => {
     state.deactivated += 1;
+    if (state.deactivateThrows) {
+      throw new Error("deactivate failed");
+    }
     return true;
   },
 }));
@@ -93,7 +102,10 @@ vi.mock("../../gateway/mcp-http.loopback-runtime.js", () => ({
   beginMcpLoopbackToolCallCapture: (capture: NonNullable<typeof state.capture>) => {
     state.capture = capture;
   },
-  waitForMcpLoopbackToolCallCaptureIdle: async () => state.idle,
+  waitForMcpLoopbackToolCallCaptureIdle: async () => {
+    await state.duringDrain?.();
+    return state.idle;
+  },
   clearMcpLoopbackToolCallCapture: () => {
     state.cleared += 1;
   },
@@ -134,6 +146,8 @@ describe("openHarnessToolLoopback", () => {
     state.revoked = 0;
     state.runPolicyDenied = [];
     state.idle = true;
+    state.deactivateThrows = false;
+    state.duringDrain = undefined;
     state.cleared = 0;
     state.deactivated = 0;
   });
@@ -145,21 +159,58 @@ describe("openHarnessToolLoopback", () => {
     expect(loopback.url).toBe("http://127.0.0.1:4321/mcp");
     expect(loopback.headers.Authorization).toBe(`Bearer ${bearer}`);
     expect(loopback.headers["x-openclaw-cli-capture-key"]).toMatch(/^[0-9a-f]{64}$/u);
-    expect(loopback.toolNames).toEqual(["message", "exec"]);
+    // With the shell off, the exact grant must not serve the Gateway's own exec.
+    expect(loopback.toolNames).toEqual(["message"]);
+    expect(state.grantToolsAllow).toEqual(["message"]);
+    await open({ bearer, hostOwnedTools: ["exec"], excludedTools: ["sessions_yield"] });
     expect(state.grantToolsAllow).toEqual(["message", "exec"]);
-    await open({ bearer });
     expect(state.transfers).toEqual([
       expect.objectContaining({ sourceToken: "minted", targetToken: bearer }),
       expect.objectContaining({ sourceToken: "minted", targetToken: bearer }),
     ]);
   });
 
-  it("refuses a bearer core did not issue to this session", async () => {
+  it("serves a fresh bearer for one core did not issue to this session", async () => {
     const { loopback } = await open();
-    await expect(
-      open({ bearer: loopback.bearer }, { sessionKey: "agent:main:other" }),
-    ).rejects.toThrow(/not issued to this session/u);
-    await expect(open({ bearer: "b".repeat(64) })).rejects.toThrow(/not issued/u);
+    const other = await open({ bearer: loopback.bearer }, { sessionKey: "agent:main:other" });
+    expect(other.loopback.bearer).not.toBe(loopback.bearer);
+    const alias = await open({ bearer: loopback.bearer }, { sessionKey: "main" });
+    expect(alias.loopback.bearer).toBe(loopback.bearer);
+    expect((await open({ bearer: "short" })).loopback.bearer).toMatch(/^[0-9a-f]{64}$/u);
+  });
+
+  it("waits for a closing turn's drain before reusing its bearer", async () => {
+    const first = await open();
+    let drained!: () => void;
+    state.idle = false;
+    state.duringDrain = () =>
+      new Promise<void>((resolve) => {
+        drained = resolve;
+      });
+    const closing = first.loopback.close();
+    const next = open({ bearer: first.loopback.bearer });
+    await vi.waitFor(() => expect(drained).toBeDefined());
+    expect(state.transfers).toHaveLength(1);
+    drained();
+    await closing;
+    // The drain timed out, so the old bearer is retired and the next turn gets a new one.
+    expect((await next).loopback.bearer).not.toBe(first.loopback.bearer);
+  });
+
+  it("serves no message tool to a run whose own delivery owns the reply", async () => {
+    const { loopback } = await open({}, { disableMessageTool: true });
+    expect(loopback.toolNames).not.toContain("message");
+  });
+
+  it("keeps a host-owned coding tool named by an alias", async () => {
+    await open({ hostOwnedTools: ["bash"] });
+    expect(state.grantToolsAllow).toContain("exec");
+  });
+
+  it("gives the grant the attempt's tool auth profiles", async () => {
+    const store = { profiles: {} };
+    await open({}, { authProfileStore: { profiles: { model: {} } }, toolAuthProfileStore: store });
+    expect(state.mintOptions?.toolAuth).toEqual(expect.objectContaining({ store }));
   });
 
   it("leaves tools the run policy denies out of the grant", async () => {
@@ -179,10 +230,6 @@ describe("openHarnessToolLoopback", () => {
       senderId: undefined,
     });
     expect(state.mintOptions?.bindQuestionAnswerAuthority?.()).toBe(QUESTION_AUTHORITY);
-  });
-
-  it("refuses a bearer that is not 64 hex characters", async () => {
-    await expect(open({ bearer: "short" })).rejects.toThrow(/64 lowercase hex/u);
   });
 
   it("returns message, spawn and cron facts from the captured calls, then revokes", async () => {
@@ -299,7 +346,9 @@ describe("openHarnessToolLoopback", () => {
         details: { media: { mediaUrl: "/tmp/reply.opus", trustedLocalMedia: true } },
       },
     });
-    expect((await loopback.close()).toolMediaUrls).toEqual(["/tmp/reply.opus"]);
+    const facts = await loopback.close();
+    expect(facts.toolMediaUrls).toEqual(["/tmp/reply.opus"]);
+    expect(facts.toolTrustedLocalMedia).toBe(true);
   });
 
   it("leaves a later turn's capture alone when an earlier turn closes late", async () => {
@@ -311,6 +360,9 @@ describe("openHarnessToolLoopback", () => {
     await second.loopback.close();
     expect(state.cleared).toBe(1);
     expect(state.deactivated).toBe(1);
+    expect((await open({ bearer: first.loopback.bearer })).loopback.bearer).toBe(
+      first.loopback.bearer,
+    );
   });
 
   it("counts a send still in flight at close as sent, so a retry cannot repeat it", async () => {
@@ -318,6 +370,27 @@ describe("openHarnessToolLoopback", () => {
     capture.onToolCallStart?.({ toolName: "message", args: { action: "send", message: "hi" } });
     state.idle = false;
     expect((await loopback.close()).didSendViaMessagingTool).toBe(true);
+  });
+
+  it("retires the bearer when a call outlives the drain", async () => {
+    const { loopback } = await open();
+    state.idle = false;
+    await loopback.close();
+    expect((await open({ bearer: loopback.bearer })).loopback.bearer).not.toBe(loopback.bearer);
+  });
+
+  it("still revokes the grant when fencing the capture fails", async () => {
+    const { loopback } = await open();
+    state.deactivateThrows = true;
+    await expect(loopback.close()).rejects.toThrow("deactivate failed");
+    expect(state.revoked).toBe(1);
+  });
+
+  it("revokes the grant at once when the host aborted during the open", async () => {
+    const abort = new AbortController();
+    abort.abort();
+    await open({}, {}, abort.signal);
+    await vi.waitFor(() => expect(state.revoked).toBe(1));
   });
 
   it("counts a request still unparsed at close as a possible send", async () => {

@@ -287,6 +287,37 @@ describe("agent harness workspace readiness and boundaries", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+  it("opens the tool loopback on the attempt and options as they were handed over", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-loopback-snapshot-"));
+    const { attempt } = await admittedAttempt("loopback-snapshot", {
+      workspaceDir: root,
+      cwd: root,
+      toolsAllow: ["exec"],
+    });
+    const sessionKey = attempt.sessionKey;
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "acpx" });
+    try {
+      attempt.toolsAllow?.push("message");
+      attempt.sessionKey = "agent:main:other";
+      const options = { bearer: "a".repeat(64), excludedTools: ["sessions_yield"] };
+      const opening = host.capabilities.openToolLoopback?.(options);
+      options.bearer = "b".repeat(64);
+      options.excludedTools.push("message");
+      await opening;
+      expect(openLoopback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attempt: expect.objectContaining({ sessionKey, toolsAllow: ["exec"] }),
+          options: expect.objectContaining({
+            bearer: "a".repeat(64),
+            excludedTools: ["sessions_yield"],
+          }),
+        }),
+      );
+    } finally {
+      host.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
   it("retains callable prepared sandbox handles in a required-root surface", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-rooted-sandbox-"));
     const bridge = createHostSandboxFsBridge(root);

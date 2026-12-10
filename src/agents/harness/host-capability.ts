@@ -109,6 +109,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
+  // The tool loopback's grant inputs, fixed before the plugin can change the attempt.
+  const loopbackAttempt = Object.freeze({
+    ...attempt,
+    toolsAllow: attempt.toolsAllow && [...attempt.toolsAllow],
+  });
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
@@ -561,8 +566,15 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       );
       return bindCreatedTools(sourceTools, bindingOptions);
     },
-    openToolLoopback: async (options) => {
+    openToolLoopback: async (requested) => {
       assertActive();
+      // Read the runtime's options once: it may change them while the host waits.
+      const { bearer, hostOwnedTools, excludedTools } = requested ?? {};
+      const options = {
+        bearer,
+        hostOwnedTools: hostOwnedTools && [...hostOwnedTools],
+        excludedTools: excludedTools && [...excludedTools],
+      };
       // The loopback cannot apply a required workspace floor to its tools: serve none.
       if (denyToolCalls || requiredWorkspace) {
         return undefined;
@@ -570,7 +582,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       await workspaceReadiness.capability?.waitUntilReady();
       return await withCaller(() =>
         openHarnessToolLoopback({
-          attempt,
+          attempt: loopbackAttempt,
           config,
           assertActive,
           signal: lifetime.bindAbortSignal(attemptSignal),

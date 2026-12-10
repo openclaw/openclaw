@@ -23,6 +23,7 @@ import {
   type AcceptedSessionSpawn,
 } from "../accepted-session-spawn.js";
 import { isAgentToolRunPolicyDenied } from "../agent-tool-availability.js";
+import { resolveRuntimeAuthProfileAgentDir } from "../auth-profiles/store.js";
 import { CLI_MCP_DELIVERY_DRAIN_GRACE_MS } from "../cli-runner/execute-tool-tracking.js";
 import { mintCliMcpClientGrant } from "../cli-runner/mcp-client-grant.js";
 import { buildCliMcpGrantContext } from "../cli-runner/mcp-grant-context.js";
@@ -33,6 +34,7 @@ import {
   startCliMcpLoopbackRuntime,
 } from "../cli-runner/prepare-mcp.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
+import { isCoreCodingSurfaceToolName } from "../core-tool-facts.js";
 import { classifyMessagingToolResult } from "../embedded-agent-message-tool-result.js";
 import {
   extractMessagingToolSend,
@@ -40,6 +42,7 @@ import {
 } from "../embedded-agent-messaging-extraction.js";
 import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
+import { normalizeToolPolicyName } from "../tool-policy.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
 import type { resolveAgentQuestionAnswerAuthority } from "./host-private-capabilities.js";
@@ -63,16 +66,18 @@ const NULLABLE_RUN_FIELDS = [
   "groupChannel",
   "groupSpace",
 ] as const;
-const BEARER_PATTERN = /^[0-9a-f]{64}$/u;
 // The open loopback that owns each capture key; a stable bearer reuses the key across turns.
 const captureOwners = new Map<string, object>();
 // Each agent session's current core-minted bearer: a bearer serves only that session.
 const sessionBearers = new Map<string, string>();
+// Each agent session's last closing turn (one per session): the next turn waits for its drain.
+const sessionClosing = new Map<string, Promise<unknown>>();
 
 /** Delivery evidence from the turn's loopback tool calls, for the harness attempt result. */
 type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
   AgentHarnessToolMediaFacts & {
     latestMcpConnectAction?: McpConnectAction;
+    toolTrustedLocalMedia?: true;
     toolCallCount: number;
     acceptedSessionSpawns: AcceptedSessionSpawn[];
     successfulCronAdds: number;
@@ -82,8 +87,10 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
 
 export type HarnessToolLoopbackOptions = Readonly<{
   /**
-   * A stable 64-hex bearer the native runtime keeps across turns (its MCP config is
-   * fixed at launch). Each turn's grant moves onto it; omit for a fresh one.
+   * The bearer core gave this session last turn, which the native runtime keeps (its MCP
+   * config is fixed at launch). Each turn's grant moves onto it. Core serves a fresh one
+   * instead when it retired that bearer or never issued it to this session; the runtime
+   * must then reconnect with the new one.
    */
   bearer?: string;
   /** OpenClaw coding tools (such as exec and process) the loopback serves instead of the runtime. */
@@ -96,6 +103,7 @@ export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
   bearer: string;
+  /** The tools this turn's grant allows; the Gateway also lists others as refused. */
   toolNames: readonly string[];
   /** Changes when the served tool catalog changes; a runtime that caches tools must reconnect. */
   catalogFingerprint: string;
@@ -119,17 +127,11 @@ export async function openHarnessToolLoopback(params: {
   userTurnEntryId?: string;
   options?: HarnessToolLoopbackOptions;
 }): Promise<HarnessToolLoopback | undefined> {
-  const { attempt, assertActive, options = {} } = params;
+  const { attempt, assertActive } = params;
+  const { bearer: issuedBearer, hostOwnedTools, excludedTools } = params.options ?? {};
   const agentId = attempt.agentId?.trim();
   if (attempt.disableTools === true || !agentId || !attempt.sessionKey || !params.config) {
     return undefined;
-  }
-  if (options.bearer !== undefined && !BEARER_PATTERN.test(options.bearer)) {
-    throw new Error("Harness tool loopback bearer must be 64 lowercase hex characters");
-  }
-  const bearerSession = `${agentId}\0${attempt.sessionKey}`;
-  if (options.bearer !== undefined && sessionBearers.get(bearerSession) !== options.bearer) {
-    throw new Error("Harness tool loopback bearer was not issued to this session");
   }
   const runtime = await startCliMcpLoopbackRuntime();
   assertActive();
@@ -156,9 +158,20 @@ export async function openHarnessToolLoopback(params: {
     modelProvider: attempt.provider ?? "",
     modelId: attempt.modelId ?? "",
   });
-  if (options.excludedTools?.length) {
-    context.excludedToolNames = [...options.excludedTools];
+  // Keyed by the canonical session, so an alias of the same session shares its bearer.
+  const bearerSession = `${agentId}\0${context.sessionKey}`;
+  // As the in-process tool surface does, a run whose own delivery owns the reply gets no message.
+  const excluded = [...(excludedTools ?? []), ...(attempt.disableMessageTool ? ["message"] : [])];
+  if (excluded.length) {
+    context.excludedToolNames = excluded;
   }
+  const hostOwned = new Set(hostOwnedTools?.map(normalizeToolPolicyName));
+  // The tool auth the CLI runner gives its loopback grant, so tools see the same profiles.
+  const store = attempt.toolAuthProfileStore ?? attempt.authProfileStore;
+  const toolAuth = store && {
+    agentDir: resolveRuntimeAuthProfileAgentDir(attempt.agentDir),
+    store,
+  };
   const releases: Array<() => void> = [];
   const forGrant = async (sessionKey: string) => {
     const { memoryAudience, release } = await resolveCliMcpMemoryAudience(run, {
@@ -175,21 +188,29 @@ export async function openHarnessToolLoopback(params: {
       agentId,
       context,
       runtimeToolsAllowPolicy: attempt.toolsAllow ? [...attempt.toolsAllow] : undefined,
-      defaultMediatedToolNames: options.hostOwnedTools,
-      scope: { cfg: params.config },
+      defaultMediatedToolNames: hostOwnedTools,
+      scope: {
+        cfg: params.config,
+        ...(toolAuth && { authProfileStore: store, authProfileStoreAgentDir: toolAuth.agentDir }),
+      },
       forGrant,
       resolvePolicyTools: resolveMcpLoopbackPolicyTools,
       resolveScopedTools: resolveMcpLoopbackScopedTools,
     });
     assertActive();
     // As on the CLI runner: a tool the run policy denies is not authority. The rest are this
-    // grant's exact allowlist, host-owned coding tools included.
-    const tools = projection.tools.filter((tool) => !isAgentToolRunPolicyDenied(tool));
+    // grant's exact allowlist; an exact grant serves a coding tool as the Gateway's own, so
+    // only the host-owned ones stay.
+    const tools = projection.tools.filter(
+      (tool) =>
+        !isAgentToolRunPolicyDenied(tool) &&
+        (!isCoreCodingSurfaceToolName(tool.name) || hostOwned.has(tool.name)),
+    );
     const { mcpGrant } = prepareCliMcpGrant(projection.params, {
       context,
       tools,
       promptBuildRestrictsTools: false,
-      hostOwnedTools: options.hostOwnedTools ?? [],
+      hostOwnedTools: hostOwnedTools ?? [],
       nativeAuthorityAllowed: false,
       projectNativeToolAuthority: undefined,
     });
@@ -204,8 +225,10 @@ export async function openHarnessToolLoopback(params: {
       ...(params.questionAnswerAuthority
         ? { bindQuestionAnswerAuthority: () => params.questionAnswerAuthority! }
         : {}),
+      ...(toolAuth && { toolAuth }),
     });
     cleanup = minted.cleanup;
+    assertActive();
     const { admittedRunContext } = projection.params;
     if (
       !bindMcpLoopbackClientGrantAdmission({
@@ -219,7 +242,14 @@ export async function openHarnessToolLoopback(params: {
     ) {
       throw new Error("Harness MCP grant is no longer valid for this admitted run");
     }
-    const bearer = options.bearer ?? randomBytes(32).toString("hex");
+    // A closing turn's drain decides whether its bearer lives on: wait for it.
+    await sessionClosing.get(bearerSession)?.catch(() => undefined);
+    assertActive();
+    // No await from here to the transfer: a retired or foreign bearer is never reused.
+    const bearer =
+      issuedBearer !== undefined && sessionBearers.get(bearerSession) === issuedBearer
+        ? issuedBearer
+        : randomBytes(32).toString("hex");
     if (
       !transferMcpLoopbackClientGrant({
         sourceToken: minted.grant.token,
@@ -274,8 +304,11 @@ export async function openHarnessToolLoopback(params: {
         if (isMessagingToolDeliveryAction(toolName, args)) {
           recordMessagingResult(facts, messagingContext, attempt, call, result, isError);
         }
-        if (!isError) {
-          recordAgentHarnessToolResultMedia({ facts, toolName, result });
+        const media = isError
+          ? undefined
+          : recordAgentHarnessToolResultMedia({ facts, toolName, result });
+        if (media?.mediaUrls.length && media.trustedLocalMedia === true) {
+          facts.toolTrustedLocalMedia = true;
         }
         if (!isError && toolName === "sessions_spawn") {
           const spawn = normalizeAcceptedSessionSpawnResult(result);
@@ -304,10 +337,6 @@ export async function openHarnessToolLoopback(params: {
     }
     const turnCleanup = cleanup;
     let closed: Promise<HarnessToolLoopbackFacts> | undefined;
-    // An aborted or closed host revokes the grant even if the runtime never calls close().
-    params.signal?.addEventListener("abort", () => void loopback.close().catch(() => {}), {
-      once: true,
-    });
     const loopback: HarnessToolLoopback = Object.freeze({
       url: `http://127.0.0.1:${runtime.port}/mcp`,
       headers: Object.freeze({
@@ -317,8 +346,11 @@ export async function openHarnessToolLoopback(params: {
       bearer,
       toolNames: toolSchema.map((tool) => tool.name),
       catalogFingerprint: createHash("sha256").update(JSON.stringify(toolSchema)).digest("hex"),
-      close: () =>
-        (closed ??= (async () => {
+      close: () => {
+        if (closed) {
+          return closed;
+        }
+        const closing = (closed = (async () => {
           try {
             // A later turn on the same bearer owns the key now: its calls are not ours to wait on.
             const idle =
@@ -326,38 +358,65 @@ export async function openHarnessToolLoopback(params: {
               (await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
                 timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
               }));
+            // A call that outlived the drain must not finish under the next turn's grant.
+            if (
+              !idle &&
+              captureOwners.get(captureKey) === owner &&
+              sessionBearers.get(bearerSession) === bearer
+            ) {
+              sessionBearers.delete(bearerSession);
+            }
             // As on the CLI runner: a send still in flight may have reached the channel, so a
             // retry must not repeat it.
             if (!idle && possibleSends > 0) {
               facts.didSendViaMessagingTool = true;
             }
           } finally {
-            // A later turn on the same bearer owns the key now: leave its capture alone.
-            if (captureOwners.get(captureKey) === owner) {
-              captureOwners.delete(captureKey);
-              // Fence the grant before dropping the observers, as the CLI runner does.
+            try {
+              // A later turn on the same bearer owns the key now: leave its capture alone.
+              if (captureOwners.get(captureKey) === owner) {
+                captureOwners.delete(captureKey);
+                // Fence the grant before dropping the observers, as the CLI runner does.
+                try {
+                  deactivateMcpLoopbackClientGrantCapture({
+                    token: bearer,
+                    runtimeOwnerToken: runtime.ownerToken,
+                    captureKey,
+                  });
+                } finally {
+                  clearMcpLoopbackToolCallCapture(captureKey);
+                }
+              }
+            } finally {
               try {
-                deactivateMcpLoopbackClientGrantCapture({
-                  token: bearer,
-                  runtimeOwnerToken: runtime.ownerToken,
-                  captureKey,
-                });
+                await turnCleanup();
               } finally {
-                clearMcpLoopbackToolCallCapture(captureKey);
+                releaseAll();
               }
             }
-            await turnCleanup();
-            releaseAll();
           }
           // The capture is cleared, so nothing writes these lists any more. Never
           // structuredClone them: reply dedupe reads a symbol key on each target.
           return facts;
-        })()),
+        })());
+        sessionClosing.set(bearerSession, closing);
+        return closing;
+      },
     });
+    // An aborted or closed host revokes the grant even if the runtime never calls close().
+    params.signal?.addEventListener("abort", () => void loopback.close().catch(() => {}), {
+      once: true,
+    });
+    if (params.signal?.aborted) {
+      void loopback.close().catch(() => {});
+    }
     return loopback;
   } catch (error) {
-    await cleanup?.();
-    releaseAll();
+    try {
+      await cleanup?.();
+    } finally {
+      releaseAll();
+    }
     throw error;
   }
 }
