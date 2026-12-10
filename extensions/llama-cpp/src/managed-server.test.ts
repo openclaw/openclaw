@@ -225,6 +225,7 @@ it("prepares an isolated candidate without changing the active restart preset", 
     isolated: true,
     port: 19_435,
   });
+  expect(candidate.args).toEqual(expect.arrayContaining(["--cors-origins", "localhost"]));
   const candidatePreset = candidate.args[candidate.args.indexOf("--models-preset") + 1]!;
   expect(candidatePreset).not.toBe(presetPath);
   expect(await fs.readFile(presetPath, "utf8")).toBe(active);

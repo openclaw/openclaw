@@ -283,6 +283,19 @@ leaves it unchanged. Move any chat routes to another provider and remove those
 model entries before retrying. An existing external llama.cpp server config
 must also be removed before OpenClaw can manage embeddings.
 
+### Refresh an older managed runtime
+
+An OpenClaw update does not replace the executable saved by a previous managed
+setup. On the Gateway host, rerun the managed setup you originally used, with
+the same OpenClaw profile:
+
+- Chat or local embeddings: `openclaw models auth login --provider llama-cpp --method local`.
+- Managed OCR and vision: `openclaw models auth login --provider llama-cpp --method local-media`.
+
+Use the guided prompts to install and verify the replacement before selecting
+it. Keep the existing embedding model selection to preserve its vector index.
+Externally managed or self-built servers follow their own upgrade procedure.
+
 ### Use your own llama-server build
 
 Guided setup checks the verified installation, not the path in `localService.command`.

@@ -140,6 +140,8 @@ it("isolates media verification and pins both model and projector to none", asyn
     candidatePreset,
     "--models-max",
     "1",
+    "--cors-origins",
+    "localhost",
   ]);
   expect(await fs.readFile(presetPath, "utf8")).toBe(active);
   const prepared = await fs.readFile(candidatePreset, "utf8");
