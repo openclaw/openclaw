@@ -255,7 +255,7 @@ extension OpenClawChatViewModel {
     /// while the live requests are in flight (or failing while offline).
     /// Live history replaces the painted rows wholesale via the normal
     /// applyHistoryPayload reconciliation path.
-    func paintFromCacheIfNeeded(session: SessionSnapshot) {
+    func paintFromCacheIfNeeded(session: SessionSnapshot, transcriptAlreadyRead: Bool = false) {
         guard let transcriptCache else { return }
         if sessions.isEmpty, !hasAppliedLiveSessions {
             let rosterRead = self.sidebarData?.beginRead()
@@ -297,7 +297,7 @@ extension OpenClawChatViewModel {
                 }
             }
         }
-        guard messages.isEmpty, !hasAppliedLiveHistory else { return }
+        guard !transcriptAlreadyRead, messages.isEmpty, !hasAppliedLiveHistory else { return }
         let agentID = Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID)
         self.transcriptCacheReadTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard !Task.isCancelled else { return }
@@ -312,7 +312,7 @@ extension OpenClawChatViewModel {
         self.transcriptCacheReadTask = nil
     }
 
-    private func paintCachedTranscript(_ cached: [OpenClawChatMessage], session: SessionSnapshot) {
+    func paintCachedTranscript(_ cached: [OpenClawChatMessage], session: SessionSnapshot) {
         guard self.isCurrentSession(session), !self.hasAppliedLiveHistory, self.messages.isEmpty else { return }
         self.replaceMessages(cached)
         self.isShowingCachedTranscript = true
