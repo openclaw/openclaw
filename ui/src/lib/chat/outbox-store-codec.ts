@@ -15,6 +15,7 @@ import {
 } from "../sessions/session-key.ts";
 import type { ChatAttachment, ChatReplyTarget, ChatQueueItem, HumanMention } from "./chat-types.ts";
 import { isChatGoalDraftMode, readPreviousInput, type StoredGoalDraft } from "./goal-draft.ts";
+import { readAgentMentionSpans } from "./agent-references.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
@@ -79,6 +80,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     JSON.stringify(left.workContext) === JSON.stringify(right.workContext) &&
     stableStringify(left.appContext) === stableStringify(right.appContext) &&
     JSON.stringify(left.mentions ?? []) === JSON.stringify(right.mentions ?? []) &&
+    JSON.stringify(left.agentMentions ?? []) === JSON.stringify(right.agentMentions ?? []) &&
     left.sendRunId === right.sendRunId &&
     left.retryAbortedAttempt === right.retryAbortedAttempt &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
@@ -197,6 +199,10 @@ export function normalizeStoredQueueItem(
   const mentions = readHumanMentions(text, entry.mentions);
   if (mentions) {
     item.mentions = mentions;
+  }
+  const agentMentions = readAgentMentionSpans(text.trim(), entry.agentMentions);
+  if (agentMentions) {
+    item.agentMentions = agentMentions;
   }
   if (entry.attachmentPayload !== undefined) {
     const payload = entry.attachmentPayload;

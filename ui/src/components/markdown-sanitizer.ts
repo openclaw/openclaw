@@ -25,6 +25,7 @@ const allowedTags = [
   "input",
   "li",
   "ol",
+  "openclaw-agent-reference",
   "openclaw-person-reference",
   "openclaw-markdown-math",
   "openclaw-template-artwork",
@@ -46,6 +47,7 @@ const allowedTags = [
 
 const allowedAttrs = [
   "checked",
+  "agent-id",
   "profile-id",
   "label",
   "class",

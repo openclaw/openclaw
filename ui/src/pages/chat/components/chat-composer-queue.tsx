@@ -596,7 +596,12 @@ function ChatQueueItem(rowProps: {
         />
       ) : (
         <span class="chat-queue__copy">
-          <QueueMessageText raw={item().text} text={text()} mentions={item().mentions} />
+          <QueueMessageText
+            raw={item().text}
+            text={text()}
+            mentions={item().mentions}
+            agentMentions={item().agentMentions}
+          />
           <span class="chat-queue__states">
             {paused() ? (
               <span class="chat-queue__state">{t("chat.queue.states.paused")}</span>
