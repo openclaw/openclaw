@@ -549,6 +549,7 @@ suite.define(() => {
         suite.withPage({ locale: "en-US", serviceWorkers: "block", viewport }, async ({ page }) => {
           await openProfile(page, null, themeMode);
           await settleRows(page, layout === "desktop");
+          await page.locator(".session-row__unread").waitFor();
           await page.mouse.move(2, 2);
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
@@ -677,6 +678,9 @@ suite.define(() => {
             async ({ page }) => {
               await openProfile(page, person.id, themeMode);
               await settleRows(page, layout === "desktop");
+              if (person === maya) {
+                await page.locator(".session-row__unread").waitFor();
+              }
               await settleUsage(page);
               if (layout === "phone") {
                 expect(
