@@ -16,6 +16,11 @@ import {
 } from "../../hooks/message-hook-mappers.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import {
+  getPluginExecutionFrame,
+  runWithPluginExecutionFrame,
+} from "../../plugins/plugin-instance-invocation.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
 import type { OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import type { QueuedReplyPayloadSendingHook } from "./delivery-queue-storage.js";
@@ -44,30 +49,37 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
 ): ReplyDispatchBeforeDeliver {
   const finalized = finalizeInboundContext(ctx);
   const hookCtx = deriveInboundMessageHookContext(finalized);
-  return markReplyDispatchBeforeDeliverDeadlineOwned(async (payload, info) => {
-    const group = getGroupThreadDispatchContext();
-    const deliveryContext = group?.ctx ?? finalized;
-    const deliveryHookContext = group ? deriveInboundMessageHookContext(group.ctx) : hookCtx;
-    const runId = group ? group.runState.runId : runState.runId;
-    const hookedPayload = await runReplyPayloadSendingHook({
-      payload,
-      kind: info.kind,
-      channel: deliveryContext.Surface ?? deliveryContext.Provider,
-      sessionKey: deliveryContext.SessionKey,
-      runId,
-      usageState: consumeReplyUsageState(runId),
-      context: { ...toPluginMessageContext(deliveryHookContext), runId },
-    });
-    if (!hookedPayload) {
-      await onSuppressed?.(payload, info, "cancelled_by_reply_payload_sending_hook");
-      return null;
-    }
-    if (!hasOutboundReplyContent(hookedPayload)) {
-      await onSuppressed?.(hookedPayload, info, "empty_after_reply_payload_sending_hook");
-      return null;
-    }
-    return hookedPayload;
-  });
+  const inboundPluginFrame = getPluginExecutionFrame();
+  const beforeDeliver: ReplyDispatchBeforeDeliver = (payload, info) => {
+    const run = async () => {
+      const group = getGroupThreadDispatchContext();
+      const deliveryContext = group?.ctx ?? finalized;
+      const deliveryHookContext = group ? deriveInboundMessageHookContext(group.ctx) : hookCtx;
+      const runId = group ? group.runState.runId : runState.runId;
+      const hookedPayload = await runReplyPayloadSendingHook({
+        payload,
+        kind: info.kind,
+        channel: deliveryContext.Surface ?? deliveryContext.Provider,
+        sessionKey: deliveryContext.SessionKey,
+        runId,
+        usageState: consumeReplyUsageState(runId),
+        context: { ...toPluginMessageContext(deliveryHookContext), runId },
+      });
+      if (!hookedPayload) {
+        await onSuppressed?.(payload, info, "cancelled_by_reply_payload_sending_hook");
+        return null;
+      }
+      if (!hasOutboundReplyContent(hookedPayload)) {
+        await onSuppressed?.(hookedPayload, info, "empty_after_reply_payload_sending_hook");
+        return null;
+      }
+      return hookedPayload;
+    };
+    return inboundPluginFrame
+      ? runWithPluginExecutionFrame(inboundPluginFrame, run)
+      : runOutsidePluginRuntimeGenerationScope(run);
+  };
+  return markReplyDispatchBeforeDeliverDeadlineOwned(beforeDeliver);
 }
 
 /** Legacy dispatcher-owned `message_sending` stage retained for low-level SDK compatibility. */
