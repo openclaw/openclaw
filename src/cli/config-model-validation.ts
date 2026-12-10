@@ -353,7 +353,10 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
       return `Unknown model: ${ref.value}`;
     }
     // CLI backends validate their own ids and do not require a roster-owned catalog.
-    if (modelSelection.isCliProvider(resolvedRef.provider, config)) {
+    if (
+      modelSelection.isCliProvider(resolvedRef.provider, config) ||
+      modelSelection.isAgentHarnessProvider(resolvedRef.provider, config)
+    ) {
       return undefined;
     }
     const targetAgentId =
