@@ -235,6 +235,65 @@ describe("google-interactions provider", () => {
     expect(result.retryAfterMs).toBeUndefined();
   });
 
+  it.each([
+    { quotaValue: 0, quotaId: "PlanTokensPerMonth" },
+    { quotaValue: "0", quotaId: "GenerateRequestsPerMinutePerUser" },
+  ])("keeps zero quota distinct from spent allowance: %j", async ({ quotaValue, quotaId }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          {
+            error: {
+              code: 429,
+              message: "Request cannot be served.",
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                  metadata: { quota_limit: "PlanTokensPerMonth" },
+                },
+                {
+                  "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                  violations: [{ quotaId: "PlanTokensPerMonth" }, { quotaId, quotaValue }],
+                },
+              ],
+            },
+          },
+          { status: 429 },
+        ),
+      ),
+    );
+    for (const perUserQuota of [true, false]) {
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "synthetic-token",
+        perUserQuota,
+      }).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorCode).toBe(perUserQuota ? "google_plan_not_on_plan" : "429");
+      expect(result.errorType).toBeUndefined();
+    }
+  });
+
+  it.each([
+    {
+      code: "invalid_request",
+      message: "Model gemini-3-flash-preview is not supported for per-user quota requests.",
+    },
+    { code: "failed_precondition", message: "User location is not supported for the API use." },
+    { code: "invalid_request", message: "Unknown request parameter." },
+  ])("does not relabel API-key errors as plan refusals: %j", async (error) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error }, { status: 400 })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-api-key",
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorCode).toBe("400");
+    expect(result.errorType).toBeUndefined();
+  });
+
   it.each(
     (["direct", "simple"] as const).flatMap((adapter) => [
       { adapter, options: {}, processing: undefined },

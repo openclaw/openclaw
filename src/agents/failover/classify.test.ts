@@ -33,7 +33,7 @@ const validationError = {
 };
 
 describe("failover classification", () => {
-  it.each([400, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
+  it.each([400, 429, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
     const signal = { status, message: "Upstream service unavailable; try again later" };
     const classification = classifyFailoverSignal(signal, {
       providerPlugin: { id: "prepared-owner", classifyFailoverReason: () => "route_unavailable" },
