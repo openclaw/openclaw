@@ -14,21 +14,14 @@ type ShownNewChat = {
   client: Pick<GatewayBrowserClient, "request">;
   agentId: string;
   model: string;
-  /** The harness picked with the model: a chat started now runs its turns there. */
   agentRuntime: string | undefined;
 };
 
-/**
- * Tells the Gateway that this New chat page is on screen, so it can load the model a new chat
- * would start with: when the page shows or becomes visible again, when its agent, picked model or
- * harness changes, and on each window focus.
- */
 export function createNewChatShownSignal(
   read: () => {
     context: ApplicationContext | undefined;
     data: NewSessionRouteData | undefined;
     place: DraftPlaceState;
-    /** False while saved choices restore, a chat is being started, or the page is not mounted. */
     ready: boolean;
   },
 ) {
@@ -38,7 +31,7 @@ export function createNewChatShownSignal(
   const stops = [
     listen(document, "visibilitychange", () => {
       if (document.visibilityState === "hidden") {
-        sent = null;
+        withdraw();
       } else {
         report();
       }
@@ -48,37 +41,50 @@ export function createNewChatShownSignal(
 
   function synchronize(force = false) {
     const next = readShown();
+    if (!next) {
+      withdraw();
+      return;
+    }
     if (
-      !next ||
-      (!force &&
-        sent?.client === next.client &&
-        sent.agentId === next.agentId &&
-        sent.model === next.model &&
-        sent.agentRuntime === next.agentRuntime)
+      !force &&
+      sent?.client === next.client &&
+      sent.agentId === next.agentId &&
+      sent.model === next.model &&
+      sent.agentRuntime === next.agentRuntime
     ) {
       return;
     }
     sent = next;
-    // As sessions.create takes them: a harness only together with a picked model.
     const pick = next.model
       ? { model: next.model, ...(next.agentRuntime ? { agentRuntime: next.agentRuntime } : {}) }
       : {};
-    void next.client
-      .request(
-        NEW_CHAT_SHOWN_METHOD,
-        { agentId: next.agentId, ...pick },
-        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
-      )
-      .catch(() => {
-        // Only the preload is lost; the chat's first message still loads its model.
-      });
+    send(next.client, { agentId: next.agentId, ...pick });
+  }
+
+  function withdraw() {
+    const reported = sent;
+    if (!reported) {
+      return;
+    }
+    sent = null;
+    const snapshot = read().context?.gateway.snapshot;
+    if (
+      reported.client === snapshot?.client &&
+      canCallGatewayMethod(snapshot, NEW_CHAT_SHOWN_METHOD, "operator.read")
+    ) {
+      send(reported.client, { agentId: reported.agentId, shown: false });
+    }
+  }
+
+  function send(client: ShownNewChat["client"], params: Record<string, unknown>) {
+    void client
+      .request(NEW_CHAT_SHOWN_METHOD, params, { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS })
+      .catch(() => {});
   }
 
   function readShown(): ShownNewChat | null {
     const { context, data, place, ready } = read();
     const snapshot = context?.gateway.snapshot;
-    // A chat placed on another computer or in a hosted environment, or a terminal CLI, does not
-    // use this Gateway's local models.
     if (
       disposed ||
       !ready ||
@@ -103,6 +109,7 @@ export function createNewChatShownSignal(
   return {
     synchronize: () => synchronize(),
     dispose() {
+      withdraw();
       disposed = true;
       for (const stop of stops.splice(0)) {
         stop();

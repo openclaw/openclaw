@@ -187,7 +187,9 @@ The preload's health checks and its requests to the router follow no redirect,
 and a redirect counts as a failure. A running server that fails its health
 check keeps running, and the preload loads nothing into it. One preload
 runs at a time; the newest chat shown meanwhile is preloaded after it if a
-client still shows it then, and the chats shown before that one are skipped. A chat that waits for its preload uses
+client still shows it then, and the chats shown before that one are skipped.
+If you leave the New chat page or hide its tab while its preload waits, that
+preload is skipped; one that has already started keeps running. A chat that waits for its preload uses
 the settings of the moment its preload starts, so turning `preloadOnChatOpen`
 off meanwhile skips it. A preload stops when the Gateway starts to close. A
 server that is already running restarts its unload countdown, and the router is

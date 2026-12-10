@@ -36,6 +36,7 @@ export const SessionsNewChatShownParamsSchema = closedObject({
   model: Type.Optional(NonEmptyString),
   /** The harness picked with that model, as sessions.create takes it. */
   agentRuntime: Type.Optional(NonEmptyString),
+  shown: Type.Optional(Type.Boolean()),
 });
 
 export const SessionsNewChatShownResultSchema = closedObject({});

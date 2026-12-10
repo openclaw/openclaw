@@ -24,6 +24,7 @@ import { retainSessionScopedRead } from "./session-scoped-read.js";
 import { sessionsListHandler } from "./sessions-read.js";
 import { requireSessionKey } from "./sessions-shared.js";
 import type {
+  GatewayClient,
   GatewayRequestHandlerOptions,
   GatewayRequestHandlers,
   PreparedSessionApprovalReplay,
@@ -36,12 +37,12 @@ type ShownChatTarget = {
   sessionKey?: string;
   model?: string;
   agentRuntime?: string;
-  /** The key a viewer declaration shows the chat under: it preloads only while that still holds. */
   shownKey?: string;
 };
 
 let shownChatRequests = 0;
 let newestQueuingRequest = 0;
+const hiddenNewChatPages = new WeakSet<GatewayClient>();
 
 async function preloadShownChats(
   {
@@ -51,12 +52,10 @@ async function preloadShownChats(
   }: Pick<GatewayRequestHandlerOptions, "client" | "context" | "hasCurrentClientAuthority">,
   chats: readonly ShownChatTarget[],
 ): Promise<void> {
-  // Only a provider's managed local server is ever preloaded; without one, nothing is admitted.
   const providers = Object.values(context.getRuntimeConfig().models?.providers ?? {});
   if (chats.length === 0 || !providers.some((provider) => provider?.localService)) {
     return;
   }
-  // Taken before the admission, which can end after a newer request's admission does.
   const request = ++shownChatRequests;
   let operator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
   try {
@@ -66,27 +65,24 @@ async function preloadShownChats(
       hasCurrentClientAuthority,
     });
   } catch {
-    // A role that can't be read now preloads nothing; the chat's Send reads it again.
     return;
   }
   try {
-    // A newer request queued preloads meanwhile: its chats are the ones on screen now.
     if (request < newestQueuingRequest) {
       return;
     }
     const connId = client?.connId?.trim();
-    const isConnectionOpen = connId
-      ? () => context.isConnectionActive?.(connId) !== false
-      : undefined;
+    const isNewChatShown =
+      client && connId
+        ? () => !hiddenNewChatPages.has(client) && context.isConnectionActive?.(connId) !== false
+        : undefined;
     for (const { shownKey, ...chat } of chats) {
-      // Whether the connection still shows the chat; its preload asks again when it starts.
       const isShown = shownKey
         ? () => Boolean(connId && context.sessionViewerPresence?.isViewedBy(connId, shownKey))
-        : isConnectionOpen;
+        : isNewChatShown;
       if (isShown && !isShown()) {
         continue;
       }
-      // Only a request that queues a chat still on screen supersedes the requests before it.
       newestQueuingRequest = request;
       void preloadShownChatModel({
         ...chat,
@@ -204,7 +200,6 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
           trimmed,
           parseAgentSessionKey(trimmed) ? undefined : params.agentId,
         );
-        // A key this connection does not show starts nothing, and the presence stays as it is.
         if (requested.ok) {
           const { agentId, sessionKey } = requested.value;
           const canonicalKey = sessionObserverScopeKey(sessionKey, agentId);
@@ -222,6 +217,16 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
     validateSessionsNewChatShownParams,
     async (options) => {
       const { params, client, context, respond } = options;
+      if (params.shown === false) {
+        if (client) {
+          hiddenNewChatPages.add(client);
+        }
+        respond(true, {}, undefined);
+        return;
+      }
+      if (client) {
+        hiddenNewChatPages.delete(client);
+      }
       const cfg = context.getRuntimeConfig();
       const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
       if (!agentId) {

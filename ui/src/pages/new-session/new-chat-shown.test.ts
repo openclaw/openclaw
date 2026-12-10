@@ -57,11 +57,27 @@ function setup() {
 }
 
 type Page = ReturnType<typeof setup>["page"];
+type Signal = ReturnType<typeof setup>["signal"];
+
+const SHOWN = [NEW_CHAT_SHOWN, { agentId: "main" }];
+const WITHDRAWN = [NEW_CHAT_SHOWN, { agentId: "main", shown: false }];
 
 function setVisibility(value: DocumentVisibilityState) {
   Object.defineProperty(document, "visibilityState", { configurable: true, value });
   document.dispatchEvent(new Event("visibilitychange"));
 }
+
+const HIDES: Array<[string, (page: Page, signal: Signal) => void]> = [
+  [
+    "the page hides",
+    (page, signal) => {
+      page.ready = false;
+      signal.synchronize();
+    },
+  ],
+  ["the page unmounts", (_page, signal) => signal.dispose()],
+  ["the tab is hidden", () => setVisibility("hidden")],
+];
 
 it("reports the page when it shows and when its model or agent changes", () => {
   const { page, signal, sent } = setup();
@@ -111,19 +127,19 @@ it("reports the page again when it becomes visible and on each window focus", ()
   setVisibility("hidden");
   window.dispatchEvent(new Event("focus"));
   signal.synchronize();
-  expect(sent()).toHaveLength(1);
+  expect(sent()).toEqual([SHOWN, WITHDRAWN]);
 
   setVisibility("visible");
   window.dispatchEvent(new Event("focus"));
   window.dispatchEvent(new Event("focus"));
-  expect(sent()).toEqual(Array.from({ length: 4 }, () => [NEW_CHAT_SHOWN, { agentId: "main" }]));
+  expect(sent()).toEqual([SHOWN, WITHDRAWN, SHOWN, SHOWN, SHOWN]);
 
   signal.dispose();
   window.dispatchEvent(new Event("focus"));
   setVisibility("visible");
   page.model = "local/qwen";
   signal.synchronize();
-  expect(sent()).toHaveLength(4);
+  expect(sent()).toEqual([SHOWN, WITHDRAWN, SHOWN, SHOWN, SHOWN, WITHDRAWN]);
 });
 
 it("reports the page once it is ready after it became visible again", () => {
@@ -136,11 +152,47 @@ it("reports the page once it is ready after it became visible again", () => {
 
   signal.synchronize();
 
-  expect(sent()).toEqual([
-    [NEW_CHAT_SHOWN, { agentId: "main" }],
-    [NEW_CHAT_SHOWN, { agentId: "main" }],
-  ]);
+  expect(sent()).toEqual([SHOWN, WITHDRAWN, SHOWN]);
 });
+
+it.each(HIDES)(
+  "withdraws the page once from the connection it reported to when %s",
+  (_name, hide) => {
+    const { page, signal, sent } = setup();
+    page.model = "local/qwen";
+    signal.synchronize();
+
+    hide(page, signal);
+    hide(page, signal);
+
+    expect(sent()).toEqual([[NEW_CHAT_SHOWN, { agentId: "main", model: "local/qwen" }], WITHDRAWN]);
+  },
+);
+
+it.each(HIDES)("withdraws nothing from an earlier connection when %s", (_name, hide) => {
+  const { page, signal, sent } = setup();
+  signal.synchronize();
+  const next = vi.fn<GatewayBrowserClient["request"]>().mockResolvedValue({});
+  page.snapshot.client = { request: next } as unknown as GatewayBrowserClient;
+
+  hide(page, signal);
+
+  expect(sent()).toEqual([SHOWN]);
+  expect(next).not.toHaveBeenCalled();
+});
+
+it.each(HIDES)(
+  "withdraws nothing when %s once the Gateway no longer lists the request",
+  (_name, hide) => {
+    const { page, signal, sent } = setup();
+    signal.synchronize();
+    page.snapshot.hello = hello([]);
+
+    hide(page, signal);
+
+    expect(sent()).toEqual([SHOWN]);
+  },
+);
 
 it("reports the page again to a new connection", () => {
   const { page, signal, request } = setup();
@@ -174,6 +226,8 @@ it.each<[string, (page: Page) => void]>([
 
   signal.synchronize();
   window.dispatchEvent(new Event("focus"));
+  setVisibility("hidden");
+  signal.dispose();
 
   expect(request).not.toHaveBeenCalled();
 });

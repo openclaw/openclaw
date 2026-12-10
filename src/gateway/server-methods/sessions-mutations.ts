@@ -243,7 +243,6 @@ function createSessionPatchHandler(
           : result,
         undefined,
       );
-      // Choosing a chat's model while a client shows the chat loads it, as opening the chat does.
       const viewerKey = sessionObserverScopeKey(sessionKey, agentId);
       const isShown = () => Boolean(context.sessionViewerPresence?.isViewed(viewerKey));
       if (patch.model !== undefined && isShown()) {
@@ -252,7 +251,6 @@ function createSessionPatchHandler(
           agentId,
           sessionKey,
           isShown,
-          // The role this patch admitted: the preload loads only a model it may use.
           operator: (await preparingOperator)?.authority,
           signal: context.requestEntryLifetime?.signal,
         });

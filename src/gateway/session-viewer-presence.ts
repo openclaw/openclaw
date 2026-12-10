@@ -76,7 +76,6 @@ export function createSessionViewerPresenceDeclarations(
     return false;
   };
 
-  /** True while this open connection currently renders the session. */
   const isViewedBy = (connId: string, sessionKey: string): boolean => {
     if (stopped) {
       return false;
@@ -90,7 +89,6 @@ export function createSessionViewerPresenceDeclarations(
     );
   };
 
-  /** True while any open connection currently renders the session. */
   const isViewed = (sessionKey: string): boolean => {
     for (const client of deps.clients) {
       if (

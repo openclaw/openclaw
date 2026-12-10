@@ -39,25 +39,18 @@ import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils-store.js";
 const log = createSubsystemLogger("gateway/local-model-preload");
 
 type ShownChat = {
-  /** Read when the chat's preload starts, so a queued chat follows the settings of that moment. */
   getConfig: () => OpenClawConfig;
   agentId: string;
   sessionKey?: string;
-  /** The model a New chat page picked, as its client names it. */
   model?: string;
-  /** The harness the New chat page picked with that model. */
   agentRuntime?: string;
-  /** The caller's admitted operator role: the preload loads only a model the role may use. */
   operator?: AdmittedRunOperatorAuthority;
-  /** Whether a client still shows the chat; read again when its preload starts. */
   isShown?: () => boolean;
-  /** Aborts when the Gateway starts to close. */
   signal?: AbortSignal;
 };
 
 type QueuedChat = ShownChat & { releaseOperator: () => void };
 
-// One preload runs at a time. The newest chat shown meanwhile waits in `next` and runs after it.
 let running: Promise<void> | undefined;
 let next: QueuedChat | undefined;
 
@@ -91,7 +84,6 @@ async function runPreloads(chat: QueuedChat): Promise<void> {
     current = next;
     next = undefined;
   }
-  // In the same step that found no queued chat, so a chat queued later starts a new run.
   running = undefined;
 }
 
@@ -106,9 +98,10 @@ async function preload({
   signal,
 }: ShownChat): Promise<void> {
   const skip = (reason: string) => log.debug(`Local model preload skipped: ${reason}`);
-  // A chat queued behind another preload can leave the screen while it waits.
   if (isShown && !isShown()) {
-    return skip("the chat is no longer on screen");
+    return skip(
+      sessionKey ? "the chat is no longer on screen" : "the New chat page is no longer on screen",
+    );
   }
   const cfg = getConfig();
   if (!(await isPreloadOn(cfg))) {
@@ -128,7 +121,6 @@ async function preload({
       cfg,
     );
     sessionEntry = entry;
-    // As chat admission asks: ACP's own records can own a chat whose row says nothing of it.
     if (
       resolveSessionDispatchKind(canonicalKey, entry) === "acp" ||
       (await readAcpSessionMetaForEntryAsync({ cfg, agentId, sessionKey: canonicalKey, entry }))
@@ -145,7 +137,6 @@ async function preload({
       entry,
       store: {},
     });
-    // The chat's own pick, else its parent's, else the agent's default: as its next turn reads it.
     const selected = resolveSessionSelectedModelRef({
       cfg,
       agentId,
@@ -159,7 +150,6 @@ async function preload({
     ) {
       return skip("the chat's model was chosen automatically");
     }
-    // A Send from an app runs on the chat's delivery channel, else on the app's own channel.
     routeChannel = selected?.storedOverrideSource
       ? undefined
       : (sessionDeliveryChannel(entry) ?? INTERNAL_MESSAGE_CHANNEL);
@@ -172,7 +162,6 @@ async function preload({
   if (!model || !provider?.localService) {
     return skip("the model has no managed local server");
   }
-  // A turn checks the caller's role before it holds its model, and never runs one it refuses.
   if (!isAllowedForOperator(operator, model)) {
     return skip("the caller's operator role cannot use the model");
   }
@@ -182,13 +171,11 @@ async function preload({
     modelId: model.model,
     agentId,
     sessionKey,
-    // A new chat keeps the harness its page picked with the model; its turns run there.
     sessionEntry: sessionEntry ?? pick?.entry,
   });
   if (runtime !== OPENCLAW_AGENT_RUNTIME_ID) {
     return skip(`the chat's turns run in the ${runtime} harness`);
   }
-  // Turns use the provider as its config entries merge, and the model's row as its ids normalize.
   const effective = resolveMergedModelProviderConfig(cfg, model.provider);
   if (
     !effective ||
@@ -197,11 +184,9 @@ async function preload({
   ) {
     return skip("another entry for the provider changes its server");
   }
-  // The health check Send's start runs: the configured healthUrl, else the server's /models.
   if (!isLoopbackGatewayUrl(resolveHealthUrl(provider.localService, provider.baseUrl))) {
     return skip("the local server's health check is not on this computer");
   }
-  // Send's model requests then trust no local origin, so the chat cannot use this server.
   if (effective.request?.allowPrivateNetwork === false) {
     return skip("the provider's requests may not reach this computer");
   }
@@ -210,13 +195,11 @@ async function preload({
     !hasSyntheticLocalProviderAuthConfig({ cfg, provider: model.provider }) ||
     effective.apiKey ||
     effective.headers ||
-    // Request headers, auth, client TLS or a proxy; allowPrivateNetwork changes no request.
     Object.keys(effective.request ?? {}).some((option) => option !== "allowPrivateNetwork") ||
     row?.headers
   ) {
     return skip("the provider sets credentials, headers or request options");
   }
-  // A model row's own baseUrl takes precedence over the provider's, and a lease admits only that.
   if (row?.baseUrl && row.baseUrl !== provider.baseUrl) {
     return skip("the model has its own endpoint");
   }
@@ -229,17 +212,14 @@ async function preload({
     return skip("the local server did not pass its health check");
   }
   try {
-    // The llama.cpp router (--models-preset) starts without a model; it loads one on request.
     const router = provider.localService.args?.some(
       (arg) => arg.split("=")[0] === "--models-preset",
     );
-    // The lease is held until the model is loaded, so its unload time starts after the load.
     if (
       router &&
       isLoopbackGatewayUrl(provider.baseUrl) &&
       !(await loadRouterModel(provider, model.model, signal))
     ) {
-      // A preload never edits the router's preset: the model's first message adds it and loads it.
       return skip(`the router does not list ${model.model} yet; it loads with its first message`);
     }
   } finally {
@@ -248,13 +228,11 @@ async function preload({
   log.debug(`Local model preload finished: ${model.provider}/${model.model}`);
 }
 
-/** The setting for the power source this computer is on now. */
 async function isPreloadOn(cfg: OpenClawConfig): Promise<boolean> {
   const pluggedIn = resolveLocalModelPolicy(cfg, "ac").preloadOnChatOpen;
   if (pluggedIn === resolveLocalModelPolicy(cfg, "battery").preloadOnChatOpen) {
     return pluggedIn;
   }
-  // Read now: on macOS and Windows the cached reading is "ac" until their command returns.
   return resolveLocalModelPolicy(cfg, await readCurrentHostPowerSource()).preloadOnChatOpen;
 }
 
@@ -281,7 +259,6 @@ function readPickedModel(
     : undefined;
 }
 
-/** Whether the caller's admitted operator role may run the model, as a turn asks it. */
 function isAllowedForOperator(
   operator: AdmittedRunOperatorAuthority | undefined,
   model: { provider: string; model: string },
@@ -294,17 +271,11 @@ function isAllowedForOperator(
   }
 }
 
-/**
- * Asks the router to load a model. It answers once the model's process starts. False when the
- * router's preset has no section for the model yet: the llama.cpp plugin writes that section, and
- * reloads the router, when the chat's first message goes out.
- */
 async function loadRouterModel(
   provider: ModelProviderConfig,
   modelId: string,
   signal: AbortSignal | undefined,
 ): Promise<boolean> {
-  // The start's budget: a router that never answers cannot hold the lease or later preloads.
   const budgetMs = provider.localService?.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   const deadline = new AbortController();
   const timer = setTimeout(() => {
@@ -332,15 +303,12 @@ async function loadRouterModel(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: modelId }),
     });
-    // llama.cpp's router answers 404 (not_found_error) for a model its preset has no section for.
     if (load.status === 404) {
       return false;
     }
-    // 400: the model is already running, loaded or still loading.
     if (!load.ok && load.status !== 400) {
       throw new Error(`the router answered HTTP ${load.status} to load ${modelId}`);
     }
-    // The router answers once the model is loaded, and with an error when its load fails.
     const ready = await call(`/props?model=${encodeURIComponent(modelId)}`);
     if (!ready.ok) {
       throw new Error(`the router answered HTTP ${ready.status} while ${modelId} loaded`);

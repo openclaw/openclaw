@@ -168,20 +168,25 @@ async function mountSessionDraft(
   return { context, page, recent, pin, describe, defaults, pet, shown };
 }
 
-it("tells the Gateway the page is shown, and again on each window focus while it is", async () => {
+it("tells the Gateway the page is shown, again on each window focus while it is, and once when it leaves", async () => {
   const { page, shown } = await mountSessionDraft();
   await waitForSolid(() => expect(shown).toEqual([{ agentId: "main" }]));
 
   window.dispatchEvent(new Event("focus"));
   expect(shown).toHaveLength(2);
 
-  // A page off screen reports nothing, before its removal settles and after, when it lets go.
   page.remove();
+  await waitForSolid(() =>
+    expect(shown).toEqual([
+      { agentId: "main" },
+      { agentId: "main" },
+      { agentId: "main", shown: false },
+    ]),
+  );
+
   window.dispatchEvent(new Event("focus"));
   await page.updateComplete;
-  await page.updateComplete;
-  window.dispatchEvent(new Event("focus"));
-  expect(shown).toHaveLength(2);
+  expect(shown).toHaveLength(3);
 });
 
 it("tells the Gateway the model a New chat page picks", async () => {

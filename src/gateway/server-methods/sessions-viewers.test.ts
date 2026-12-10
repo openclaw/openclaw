@@ -502,6 +502,19 @@ describe("sessions.newChat.shown", () => {
     expectError(await show({ agentId: "ghost" }), "INVALID_REQUEST");
     expect(preloadShownChatModel).not.toHaveBeenCalled();
   });
+
+  it("answers a withdrawal and starts nothing, also for a caller without a connection", async () => {
+    const { context, show } = createContext();
+    expectReply(await show({ agentId: "work", shown: false }), true, {}, undefined);
+    expectReply(
+      await request("sessions.newChat.shown", { agentId: "work", shown: false }, context, null),
+      true,
+      {},
+      undefined,
+    );
+    expect(admit).not.toHaveBeenCalled();
+    expect(preloadShownChatModel).not.toHaveBeenCalled();
+  });
 });
 
 describe("sessions.subscribe", () => {

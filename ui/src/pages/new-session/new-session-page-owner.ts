@@ -166,11 +166,9 @@ export class NewSessionPageOwner {
   dictationError: string | null = null;
   titlePreparation?: ReturnType<typeof createNewSessionTitle>;
   newChatShown?: ReturnType<typeof createNewChatShownSignal>;
-  /** The page is on screen with its saved agent, model and placement restored, and not starting. */
   readyToShowNewChat(): boolean {
     const { submission, place } = this;
     return (
-      // The page element, not the owner: the owner lets go only once the removal settles.
       this.host.isConnected &&
       !this.retainedForHandoff &&
       !submission.submitting &&

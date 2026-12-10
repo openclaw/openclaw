@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { clearAgentHarnesses, registerAgentHarness } from "../../agents/harness/registry.js";
 import type { ProviderLocalServiceLease } from "../../agents/provider-local-service-target.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -33,8 +34,16 @@ vi.mock("../chat-open-preload.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../chat-open-preload.js")>();
   return { ...actual, preloadShownChatModel: vi.fn(actual.preloadShownChatModel) };
 });
+vi.mock("../operator-run-authority.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../operator-run-authority.js")>();
+  return {
+    ...actual,
+    prepareGatewayOperatorRunAuthority: vi.fn(actual.prepareGatewayOperatorRunAuthority),
+  };
+});
 
 import { preloadShownChatModel } from "../chat-open-preload.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { callAgentHandler } from "./agents-mutate.test-support.js";
 import { setupSessionMutationState } from "./sessions-mutations.state.test-support.js";
 import { sessionSubscriptionHandlers } from "./sessions-subscriptions.js";
@@ -42,6 +51,7 @@ import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 const withState = setupSessionMutationState();
 const preload = vi.mocked(preloadShownChatModel);
+const admit = vi.mocked(prepareGatewayOperatorRunAuthority);
 const CHAT = "agent:main:dashboard:preload-role";
 const CONN = "conn-preload-role";
 const closing = new AbortController().signal;
@@ -155,6 +165,8 @@ const SHOWS_EVERY_CHAT = {
   isViewedBy: () => true,
 };
 
+const connectionClients = new WeakMap<object, GatewayClient>();
+
 /** A request from the person's Control UI connection. */
 function request(
   method: "sessions.viewers.set" | "sessions.viewers.focused" | "sessions.newChat.shown",
@@ -163,11 +175,12 @@ function request(
   presence: ReturnType<typeof viewerPresence> = SHOWS_EVERY_CHAT,
   connection = { connId: CONN, open: true },
 ) {
-  const client: GatewayClient = {
+  const client: GatewayClient = connectionClients.get(connection) ?? {
     connId: connection.connId,
     connect: gatewayConnect(["operator.write"]),
     authenticatedUserProfile: gatewayProfile(profileId, "Preload Role Person"),
   };
+  connectionClients.set(connection, client);
   const context = {
     getRuntimeConfig: () => live.config,
     getClientConnIds: (filter?: (candidate: GatewayClient) => boolean) =>
@@ -351,8 +364,76 @@ describe("a chat queued behind another preload", () => {
       secondWindow.open = false;
       started.resolve({ release: vi.fn() });
 
-      await preloadLine("skipped: the chat is no longer on screen");
+      await preloadLine("skipped: the New chat page is no longer on screen");
       expect(acquire.mock.calls.map(([target]) => target.providerId)).toEqual(["local"]);
+    }));
+
+  function newChatPage(live: Live) {
+    const page = { connId: CONN, open: true };
+    return (params: Record<string, unknown> = {}) =>
+      request(
+        "sessions.newChat.shown",
+        { agentId: "main", ...params },
+        live,
+        SHOWS_EVERY_CHAT,
+        page,
+      );
+  }
+
+  function countedRole() {
+    const holds = { count: 0 };
+    const authority = createTestOperatorAuthority({
+      profileId: "preload-page",
+      scopes: ["operator.write"],
+      retain: () => {
+        holds.count++;
+        return () => void holds.count--;
+      },
+    });
+    return { authority, holds };
+  }
+
+  it("starts nothing for a New chat page that left the screen while it waited, and lets its role go", () =>
+    withState(async () => {
+      const live = { config: withSpareServer(config(["local/big", "spare/small"], "local/big")) };
+      const show = newChatPage(live);
+      const started = createDeferredCore<ProviderLocalServiceLease>();
+      acquire.mockReturnValueOnce(started.promise);
+      await show();
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+
+      const role = countedRole();
+      admit.mockResolvedValueOnce({ authority: role.authority, release: vi.fn() });
+      await show({ model: "spare/small" });
+      await preloadLine("queued: another preload is running");
+      expect(role.holds.count).toBe(1);
+
+      expectAnswered(await show({ shown: false }));
+      started.resolve({ release: vi.fn() });
+
+      await preloadLine("finished: local/big");
+      await preloadLine("skipped: the New chat page is no longer on screen");
+      expect(acquire.mock.calls.map(([target]) => target.providerId)).toEqual(["local"]);
+      expect(role.holds.count).toBe(0);
+    }));
+
+  it("loads the model of a New chat page shown again before the preload ahead of it ends", () =>
+    withState(async () => {
+      const live = { config: withSpareServer(config(["local/big", "spare/small"], "local/big")) };
+      const show = newChatPage(live);
+      const started = createDeferredCore<ProviderLocalServiceLease>();
+      acquire.mockReturnValueOnce(started.promise);
+      await show();
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+
+      await show({ model: "spare/small" });
+      await preloadLine("queued: another preload is running");
+      await show({ shown: false });
+      await show({ model: "spare/small" });
+      started.resolve({ release: vi.fn() });
+
+      await preloadLine("finished: spare/small");
+      expect(acquire.mock.calls.map(([target]) => target.providerId)).toEqual(["local", "spare"]);
     }));
 });
 
