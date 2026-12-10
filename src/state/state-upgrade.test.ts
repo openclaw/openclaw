@@ -669,6 +669,82 @@ describe("startup retained deletion", () => {
 });
 
 describe("canonical in-place migration", () => {
+  it("retains the additive v43 shared store and its writes through a real trial rollback", async () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-additive-floor-"));
+    dirs.push(stateDir);
+    const env = {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+    };
+    for (const [key, value] of Object.entries(env)) {
+      vi.stubEnv(key, value);
+    }
+    openClientCredentialCustody(env, { createIfMissing: true })?.close();
+    fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, '{"gateway":{"mode":"local"}}\n');
+    const statePath = path.join(stateDir, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    {
+      using state = new DatabaseSync(statePath);
+      state.exec(getOpenClawStatePredecessorSchema(42));
+      state.exec(`PRAGMA user_version = 42;
+        INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+          VALUES ('primary', 'global', 42, 1, 1);
+        INSERT INTO config_machine_state VALUES ('state.schema.contentVersion', '42', 1);
+        INSERT INTO config_machine_state VALUES ('plugins.bundledDiscovery', '"all"', 1);`);
+      runSqliteImmediateTransactionSync(state, () =>
+        bindFreshClientCredentialStore(state, { env, path: statePath }),
+      );
+    }
+    const prefix = resolvePrefix(env);
+    const target = path.join(prefix, "releases", "additive-candidate", "openclaw");
+    fs.mkdirSync(target, { recursive: true });
+    const pending = await createTrialPending(
+      { runId: "additive-floor", target, previous: stateDir, version: "synthetic" },
+      prefix,
+    );
+    await writeTrial({ ...pending, phase: "trial" }, prefix);
+    const lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
+    try {
+      await expect(
+        withLiveStateReads(() =>
+          lock?.run(() => upgradeStateDirectory({ env, log: { info() {}, warn() {} } })),
+        ),
+      ).resolves.toEqual({ status: "upgraded" });
+    } finally {
+      await lock?.release();
+    }
+    await closeOpenClawStateDatabaseAsync();
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8"),
+    ) as { files: Array<{ live: string; preimage: string | null }> };
+    expect(manifest.files.some((file) => file.live.startsWith(statePath))).toBe(false);
+    {
+      using state = new DatabaseSync(statePath);
+      expect(state.prepare("PRAGMA user_version").get()).toEqual({ user_version: 43 });
+      expect(
+        state
+          .prepare("SELECT min_reader FROM config_machine_state WHERE state_key = ?")
+          .get("state.schema.contentVersion"),
+      ).toEqual({ min_reader: 42 });
+      state
+        .prepare("UPDATE config_machine_state SET value_json = ? WHERE state_key = ?")
+        .run('"allowlist"', "plugins.bundledDiscovery");
+    }
+    const generation = resolveRuntimeServiceBuildId() ?? VERSION;
+    runInNewContext(
+      `${LEGACY_ROLLBACK_SOURCE}\nconst files=collectPreserved(stateDir,suffix,0,4,[]); retirePlans(stateDir,generation); restoreState(files,suffix);`,
+      { fs, path, stateDir, generation, suffix: `.pre-${generation}` },
+    );
+    using retained = new DatabaseSync(statePath, { readOnly: true });
+    expect(retained.prepare("PRAGMA user_version").get()).toEqual({ user_version: 43 });
+    expect(
+      retained
+        .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
+        .get("plugins.bundledDiscovery"),
+    ).toEqual({ value_json: '"allowlist"' });
+    expect(retained.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+  });
+
   it.each([false, true])(
     "preserves live inodes and images only a rising reader floor (trial: %s)",
     async (trial) => {

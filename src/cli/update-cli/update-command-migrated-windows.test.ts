@@ -172,6 +172,11 @@ it.each([
       await closeStateDatabaseForTest();
       const database = new DatabaseSync(resolveOpenClawStateSqlitePath());
       database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+      database
+        .prepare(
+          "UPDATE config_machine_state SET min_reader = ? WHERE state_key = 'state.schema.contentVersion'",
+        )
+        .run(OPENCLAW_STATE_SCHEMA_VERSION + 1);
       database.close();
       expect(() => getUpdateRun(runId)).toThrow(/newer schema version/);
       let enabledAtWorkerStart: boolean | undefined;

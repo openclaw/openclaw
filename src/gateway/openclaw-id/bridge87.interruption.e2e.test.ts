@@ -67,8 +67,8 @@ it.runIf(process.env.PQC_COMMAND_ID === "bridge87-first-proof")(
     });
     const identity = {
       deviceId: sha(ed.publicKey),
-      privateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-      publicKeyPem: createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString(),
+      privateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }),
+      publicKeyPem: createPublicKey(privateKey).export({ type: "spki", format: "pem" }),
     };
     parameters.push("core:openclaw-id", "@retained.claw", `identity-key-set:${devicePub}`);
     const ml = generateKeyPairSync("ml-dsa-87");

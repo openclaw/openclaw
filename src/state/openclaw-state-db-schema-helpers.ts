@@ -205,7 +205,8 @@ export function tableExists(db: EngineConnection, tableName: string): boolean {
     [tableName],
     (statement) => statement.get(tableName),
   );
-  return row?.ok === 1;
+  // Port and backup connections preserve SQLite integers as bigint.
+  return row?.ok === 1 || row?.ok === 1n;
 }
 
 export function ensureColumn(db: EngineConnection, tableName: string, columnSql: string): boolean {

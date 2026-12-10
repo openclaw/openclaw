@@ -18,9 +18,9 @@ export function ephemeralMlDsa87() {
   return { ...keys, publicKey };
 }
 
-export async function signedBridge87<B extends JsonValue>(params: {
+export async function signedBridge87(params: {
   type: string;
-  body: B;
+  body: JsonValue;
   ed: StatementSigner;
   ml: KeyObject;
   mlPublicKey: Uint8Array;

@@ -73,7 +73,11 @@ import {
 } from "./artifact-preserving-state-reads.js";
 import { readAgentDatabasePreflightTargets } from "./openclaw-agent-db-registry.read.js";
 import { readExistingAgentSchemaMeta } from "./openclaw-agent-db-schema-read.js";
-import { agentReaderFloor, OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  agentReaderFloor,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  STATE_DEFAULT_READER_FLOOR,
+} from "./openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
@@ -430,7 +434,7 @@ export function floorRaisingDatabases(targets: readonly DatabaseTarget[]): Datab
     const floor =
       target.kind === "agent"
         ? agentReaderFloor({ version: target.version, minReader: target.minReader }, supported)
-        : supported;
+        : Math.max(STATE_DEFAULT_READER_FLOOR, target.minReader);
     return target.version < supported && floor > target.minReader;
   });
 }

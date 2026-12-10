@@ -149,9 +149,9 @@ export async function bridge87Signers(
   ];
   return entries.toSorted((a, b) => (a.kid < b.kid ? -1 : a.kid > b.kid ? 1 : 0));
 }
-export function bridge87SigningInput<B extends JsonValue>(
+export function bridge87SigningInput(
   type: string,
-  body: B,
+  body: JsonValue,
   signers: Bridge87Signer[],
   version: 2 | 4 = 2,
 ): Bytes {
@@ -161,9 +161,9 @@ export function bridge87SigningInput<B extends JsonValue>(
   );
 }
 /** Both explicit providers sign identical bytes. This package never creates or stores a key. */
-export async function signBridge87Envelope<B extends JsonValue>(
+export async function signBridge87Envelope(
   type: string,
-  body: B,
+  body: JsonValue,
   signers: Bridge87Signer[],
   providers: Bridge87SigningProviders,
   v: 2 | 4 = 2,
@@ -199,10 +199,7 @@ export function bridge87PlanDigest(input: {
   );
 }
 /** Canonical wire text preserves duplicate-key rejection across the outer RPC JSON decoder. */
-export function parseBridge87Envelope(
-  input: unknown,
-  expectedType: string,
-): Bridge87Envelope<JsonValue, 2>;
+export function parseBridge87Envelope(input: unknown, expectedType: string): Bridge87Envelope;
 export function parseBridge87Envelope<V extends 2 | 4>(
   input: unknown,
   expectedType: string,

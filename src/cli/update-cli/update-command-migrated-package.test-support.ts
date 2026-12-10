@@ -219,11 +219,19 @@ export async function expectMigratedPackageFinalization(
         await closeStateDatabaseForTest();
         const migrated = new DatabaseSync(databasePath);
         migrated.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
-        migrated
-          .prepare(
-            "UPDATE config_machine_state SET min_reader = ? WHERE state_key = 'state.schema.contentVersion'",
-          )
-          .run(OPENCLAW_STATE_SCHEMA_VERSION + 1);
+        if (
+          migrated
+            .prepare(
+              "SELECT 1 FROM pragma_table_info('config_machine_state') WHERE name = 'min_reader'",
+            )
+            .get()
+        ) {
+          migrated
+            .prepare(
+              "UPDATE config_machine_state SET min_reader = ? WHERE state_key = 'state.schema.contentVersion'",
+            )
+            .run(OPENCLAW_STATE_SCHEMA_VERSION + 1);
+        }
         migrated.close();
         observeMigratedStateOpens(databasePath, oldRuntimeOpens);
       }

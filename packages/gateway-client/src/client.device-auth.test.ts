@@ -200,7 +200,9 @@ describe("GatewayClient host token storage", () => {
   it("preserves synchronous legacy connect assembly", () => {
     const { socket } = connect({});
     expect(socket.send).toHaveBeenCalledOnce();
-    expect(JSON.parse(socket.send.mock.calls[0]![0]).params.device.bridge87).toBeUndefined();
+    const sent = socket.send.mock.calls[0];
+    assert(sent);
+    expect(JSON.parse(sent[0]).params.device.bridge87).toBeUndefined();
   });
 
   it("waits for the selected bridge87 proof before sending connect", async () => {
@@ -212,9 +214,9 @@ describe("GatewayClient host token storage", () => {
     proof.resolve("selected-bridge87-proof");
     await vi.advanceTimersByTimeAsync(0);
     expect(socket.send).toHaveBeenCalledOnce();
-    expect(JSON.parse(socket.send.mock.calls[0]![0]).params.device.bridge87).toBe(
-      "selected-bridge87-proof",
-    );
+    const sent = socket.send.mock.calls[0];
+    assert(sent);
+    expect(JSON.parse(sent[0]).params.device.bridge87).toBe("selected-bridge87-proof");
   });
 
   it("does not retry without bridge87 when its selected provider fails", async () => {

@@ -441,6 +441,9 @@ it.for([
       if (scenario === "schema-newer") {
         const db = new DatabaseSync(resolveOpenClawStateSqlitePath(state.env));
         db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        db.prepare(
+          "UPDATE config_machine_state SET min_reader = ? WHERE state_key = 'state.schema.contentVersion'",
+        ).run(OPENCLAW_STATE_SCHEMA_VERSION + 1);
         db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
         db.close();
         newerSharedBytes = await fs.readFile(resolveOpenClawStateSqlitePath(state.env));
@@ -656,6 +659,9 @@ it("refuses B ledger admission independently from compatible service A state", a
     expect(original?.verified).toBe(true);
     const db = new DatabaseSync(resolveOpenClawStateSqlitePath(parentEnv));
     db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+    db.prepare(
+      "UPDATE config_machine_state SET min_reader = ? WHERE state_key = 'state.schema.contentVersion'",
+    ).run(OPENCLAW_STATE_SCHEMA_VERSION + 1);
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     db.close();
     const parentBytes = await fs.readFile(resolveOpenClawStateSqlitePath(parentEnv));
