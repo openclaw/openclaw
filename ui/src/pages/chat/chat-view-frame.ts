@@ -135,7 +135,7 @@ export type ChatProps = Omit<
     chatMessageMaxWidth?: string | null;
     showNewMessages?: boolean;
     onScrollToBottom?: (options?: { smooth?: boolean }) => void;
-    onRefresh: () => void;
+    onRefresh: () => void | Promise<unknown>;
     onDismissError?: () => void;
     agentsList: {
       agents: Array<{

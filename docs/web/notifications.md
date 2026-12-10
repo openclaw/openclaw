@@ -171,7 +171,7 @@ Fixed the redirect loop and pushed the branch. Nothing is needed from you.
 https://claw.example/chat/research/login-fix
 ```
 
-Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail once per notification; OpenClaw does not retry them.
+Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, a Discord user must share a server with the bot, and Matrix or Google Chat need an existing direct message. Those sends fail once per notification; OpenClaw does not retry them.
 
 When a linked account can't be reached, its row under **Chat apps** says why, for example **Not delivered: Telegram won't let this bot message you until you open it in Telegram and press Start.** The Gateway logs the reason once, when it first appears, and clears it when a later message to that account succeeds. A reason that comes from a refused send is kept in Gateway memory, so after a restart it shows again only once the next send is refused. A link the channel can never reach, such as a Telegram username instead of the numeric user ID, shows its reason right away.
 
@@ -284,6 +284,14 @@ The reason comes from the chat app. For Telegram:
 - **Use the numeric user ID**: the account was linked by username. Telegram bots can't open a DM by username; link the numeric user ID instead.
 
 In a [multi-account Telegram setup](/channels/telegram#multi-agent-account-ownership), each bot is a separate account: starting one bot does not let another message you.
+
+For Discord:
+
+- **Allow direct messages from members of a server you share with the bot, or unblock it**: your Discord privacy settings or a block stop the bot. In the server you share with the bot, open **Privacy settings** and turn on **Direct Messages**, or unblock the bot.
+- **You don't share a server with it**: Discord bots can only message people in a server with them. Join a server the bot is in.
+- **Discord has no user with this ID** or **link the numeric Discord user ID**: the link is wrong or uses a username. Link your numeric Discord user ID instead.
+
+[Set up Discord notifications](/channels/discord/messaging#receive-openclaw-notifications) covers linking.
 
 ### Tests arrive but approval requests do not
 

@@ -465,11 +465,16 @@ const COMPACT_HOSTED_MAIN_MAX_FILES = new Map([
   ["agentic-commands-status-tools", 64],
   ["agentic-commands-doctor", 64],
 ]);
+const COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES = new Map([
+  ["agentic-control-plane-runtime-state", 32],
+  ["agentic-control-plane-http-plugin-ws", 32],
+]);
 const HOSTED_MAIN_UPDATE_TEST = "src/cli/update-cli.test.ts";
 // Trusted forks can use the GitHub profile on Blacksmith. Every compact
 // profile must fit the same runner-registration allowance.
 const COMPACT_NODE_TEST_JOB_CAP = 90;
 const COMPACT_GITHUB_NODE_TEST_JOB_CAP = 96;
+const COMPACT_GITHUB_FULL_NODE_TEST_JOB_CAP = 112;
 const COMPACT_NODE_TEST_JOB_GROUPS = 10;
 const COMPACT_TOOLING_NODE_TEST_GROUPS = 16;
 const COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES = 120;
@@ -3727,6 +3732,9 @@ function splitOversizedCompactGroup(
     (usesHostedFileBounds && (fullInventory || group.shard_name === "agentic-gateway-methods"))
       ? COMPACT_HOSTED_MAIN_MAX_FILES.get(group.shard_name)
       : undefined) ??
+    (runnerBackend === "github" && fullInventory
+      ? COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES.get(group.shard_name)
+      : undefined) ??
     (usesHostedFileBounds && group.shard_name === "core-runtime-infra-storage-state"
       ? COMPACT_HOSTED_STORAGE_STATE_MAX_FILES
       : undefined);
@@ -4999,8 +5007,11 @@ function createCompactNodeTestShardBundles(
       options.compactNodeJobCap ?? COMPACT_NODE_TEST_JOB_CAP,
     );
   }
-  const profileJobCap =
-    options.runnerBackend === "github"
+  const fullHostedInventory =
+    options.runnerBackend === "github" && options.includeReleaseOnlyRuntimeTests === true;
+  const profileJobCap = fullHostedInventory
+    ? COMPACT_GITHUB_FULL_NODE_TEST_JOB_CAP
+    : options.runnerBackend === "github"
       ? COMPACT_GITHUB_NODE_TEST_JOB_CAP
       : COMPACT_NODE_TEST_JOB_CAP;
   const hostedTimeScale = usesExpandedRunnerProfile(options.runnerBackend)
@@ -5236,6 +5247,10 @@ function createCompactNodeTestShardBundles(
         (((compactMode === "push" || !options.mainValidation) &&
           /^agentic-gateway-methods(?:-hosted-\d+)?$/u.test(planned.group.shard_name) &&
           (planned.group.includePatterns?.length ?? 0) > 32) ||
+          (fullHostedInventory &&
+            (COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES.has(group.shard_name) ||
+              group.shard_name === "agentic-control-plane-agent-chat" ||
+              group.shard_name === "agentic-commands-doctor-sessions-cron")) ||
           (compactMode === "push" &&
             (/^agentic-control-plane-agent-chat(?:-hosted-\d+)?$/u.test(planned.group.shard_name) ||
               planned.group.includePatterns?.includes(HOSTED_MAIN_UPDATE_TEST))));

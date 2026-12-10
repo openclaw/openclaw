@@ -56,6 +56,7 @@ function startPromptCacheKeepWarm(signal: AbortSignal) {
   // import because config and available memory can change while it is loading.
   if (getRuntimeConfig().agents?.defaults?.promptCacheKeepWarm === false) {
     promptCacheKeepWarmState.candidates.clear();
+    promptCacheKeepWarmState.held.clear();
     return;
   }
   if (isMemoryPressureHigh()) {

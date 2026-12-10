@@ -40,7 +40,6 @@ import { readSessionActorTranscriptAnchors } from "./session-actor-transcript-an
 import {
   advanceSessionActorTranscriptReplica,
   rewriteSessionActorTranscriptReplica,
-  sameSessionActorTranscriptVersion,
   type SessionActorTranscriptReplica,
 } from "./session-actor-transcript-replica.js";
 import { isSessionEntryPublicationSourceCurrent } from "./session-entry-publication-source.js";
@@ -48,6 +47,7 @@ import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js"
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import { readPreparedSessionTranscriptChange } from "./session-transcript-authority.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts.types.js";
 
 const MAX_SNAPSHOTS = 128;
@@ -213,7 +213,7 @@ export function ensureReplicaSubscription(): void {
           if (
             previousTranscript &&
             previousTranscript.sessionId === prepared.actorPostimage.entry?.sessionId &&
-            sameSessionActorTranscriptVersion(
+            sameSessionTranscriptContextVersion(
               previousTranscript.version,
               prepared.actorPostimage.transcript.version,
             )
@@ -317,7 +317,7 @@ function retainSnapshot(
   if (
     previousTranscript &&
     previousTranscript.sessionId === state.entry?.sessionId &&
-    sameSessionActorTranscriptVersion(previousTranscript.version, state.transcript.version)
+    sameSessionTranscriptContextVersion(previousTranscript.version, state.transcript.version)
   ) {
     retainTranscript(cell, previousTranscript);
   }

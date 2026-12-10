@@ -601,29 +601,31 @@ describe("prepareEmbeddedRunTerminal", () => {
       },
     );
     it.each([
-      {
+      ...["exec", "node_exec", "gateway_exec", "sandbox_exec"].map((toolName) => ({
+        toolName,
         errorCode: "SYSTEM_RUN_DENIED",
         error: "SYSTEM_RUN_DENIED: approval required",
         fatal: true,
-      },
+      })),
       {
+        toolName: "exec",
         errorCode: undefined,
         error: "The fetched page says SYSTEM_RUN_DENIED in its troubleshooting section.",
         fatal: false,
       },
     ])(
       "classifies typed cron denial without trusting fetched prose ($fatal)",
-      async ({ errorCode, error, fatal }) => {
+      async ({ toolName, errorCode, error, fatal }) => {
         const prepared = await prepareAttempt({
           runParams: { trigger: "cron" },
-          attempt: attemptResult({ lastToolError: { toolName: "exec", errorCode, error } }),
+          attempt: attemptResult({ lastToolError: { toolName, errorCode, error } }),
         });
         expect(prepared.failureSignal).toEqual(
           fatal
             ? {
                 kind: "execution_denied",
                 source: "tool",
-                toolName: "exec",
+                toolName,
                 code: errorCode,
                 message: error,
                 fatalForCron: true,

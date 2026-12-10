@@ -109,6 +109,18 @@ until they are ready. Send remains disabled during preparation. **Queuing messag
 covers local send admission; the message's outbox status then shows delivery or
 any failure. Offline messages still use the durable queue.
 
+Choose attachments within these Android composer limits (sizes are decoded bytes):
+
+- Documents and audio: up to 8 MiB per file.
+- Video: up to 20 MiB per file.
+- Each message: up to 8 attachments, with at most 20 MiB combined. All non-video
+  attachments, including images, share an 8 MiB combined budget within that message.
+
+The per-Gateway offline queue budget does not raise these per-message limits.
+If a file cannot be staged, try a smaller file or split the
+attachments across messages. A file within the size limit must still be a supported
+type, and Gateway transport limits can reject it separately.
+
 ## Wear OS companion
 
 After a Gateway outage, the watch can return to the chat it had open even when the phone has a different chat open. If the watch loses contact with its phone, it reopens that chat when the same phone confirms it on the same Gateway. Older phones that cannot identify the Gateway use the phone’s active chat on reconnect. If a refresh fails, the next chat event can retry it. A chat identifier is never used to look up that chat on a different Gateway. Update both apps if you need the watch to reopen a chat outside the recent list. They negotiate an optional Gateway-scoped lookup on wire version 1. Without it, the watch can fall back to the phone’s active chat. Reading a listed chat and sending a reply do not require that capability.

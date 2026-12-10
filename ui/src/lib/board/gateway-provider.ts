@@ -272,6 +272,10 @@ export class GatewayBoardProvider implements BoardProvider {
     );
   }
 
+  retrySnapshot(): Promise<void> {
+    return this.requestRefresh(undefined, true);
+  }
+
   refreshWidgetFrame(name: string): Promise<void> {
     return this.requestRefresh(name, true);
   }

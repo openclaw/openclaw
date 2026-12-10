@@ -116,6 +116,13 @@ export function startLinkReaderRouting(
     if (!target) {
       return;
     }
+    const activation = event.isTrusted
+      ? event instanceof PointerEvent && event.pointerType === "touch"
+        ? "touch"
+        : event.detail === 0
+          ? "keyboard"
+          : undefined
+      : undefined;
     // Prevent navigation only after the shell accepts the request. Unmounted
     // shells and unavailable surfaces must leave the ordinary link working.
     const request = new CustomEvent<LinkReaderPanelToggleDetail>(LINK_READER_PANEL_TOGGLE_EVENT, {
@@ -124,6 +131,7 @@ export function startLinkReaderRouting(
         url: target.href,
         open: true,
         trigger: anchor,
+        ...(activation ? { activation } : {}),
       },
     });
     if (!window.dispatchEvent(request)) {

@@ -473,14 +473,18 @@ extension OpenClawChatViewModel {
     }
 
     #if os(iOS)
+    var composerInlineModelMarkAsset: String? {
+        self.composerInlineModelRef.flatMap { ChatProviderMarks.assetName(for: $0.provider) }
+    }
+
     /// The chip's visible name. Beside the maker's mark it drops the family word ("6.2 Astra"); VoiceOver
     /// keeps `composerInlineModelLabel`.
     public var composerInlineModelChipName: String {
         let label = self.composerInlineModelLabel
-        guard let ref = self.composerInlineModelRef,
-              let mark = ChatProviderMarks.markProviderID(provider: ref.provider, modelID: ref.modelID)
-        else { return label }
-        return ChatModelCompactName.name(label, modelID: ref.modelID, maker: mark)
+        guard let ref = self.composerInlineModelRef, ChatProviderMarks.iconName(for: ref.provider) != nil else {
+            return label
+        }
+        return ChatModelCompactName.name(label, modelID: ref.modelID, maker: ref.provider)
     }
     #endif
 

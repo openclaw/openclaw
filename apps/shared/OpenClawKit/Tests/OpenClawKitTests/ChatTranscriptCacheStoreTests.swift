@@ -704,37 +704,59 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(await store.loadTranscript(sessionKey: "main").isEmpty)
     }
 
-    @Test func `malformed cache partitions are discarded atomically`() async throws {
-        await store.storeSessions([
-            cacheSessionEntry(key: "global", updatedAt: 1, agentID: "agent-a"),
-        ], agentID: "agent-a")
-        await store.storeSessions([
-            cacheSessionEntry(key: "global", updatedAt: 2, agentID: "agent-b"),
-        ], agentID: "agent-b")
-        await store.storeTestTranscript(
-            sessionKey: "main",
-            messages: [cacheMessage(role: "assistant", text: "cached", timestamp: 1)])
+    @Test func `malformed transcript row preserves neighboring messages`() async throws {
+        await store.storeTestTranscript(sessionKey: "main", messages: [
+            cacheMessage(role: "assistant", text: "first", timestamp: 1),
+            cacheMessage(role: "user", text: "middle", timestamp: 2),
+            cacheMessage(role: "assistant", text: "last", timestamp: 3),
+        ])
         try await databases.cacheQueue.write { db in
-            try db.execute(
-                sql: """
-                UPDATE cached_agent_sessions SET payload_json = 'not-json'
-                WHERE gateway_id = 'gw-a' AND agent_id = 'agent-a'
-                """)
-            try db.execute(
-                sql: "UPDATE cached_messages SET payload_json = 'not-json' WHERE gateway_id = 'gw-a'")
+            try db.execute(sql: """
+            UPDATE cached_messages SET payload_json = 'not-json'
+            WHERE gateway_id = 'gw-a' AND session_key = 'main' AND timestamp_ms = 2
+            """)
         }
 
-        #expect(await store.loadSessions(agentID: "agent-a").isEmpty)
-        #expect(await store.loadSessions(agentID: "agent-b").map(\.agentId) == ["agent-b"])
-        #expect(await store.loadTranscript(sessionKey: "main").isEmpty)
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == ["first", "last"])
         #expect(try await databases.cacheQueue.read { db in
-            try Int.fetchOne(db, sql: """
-            SELECT COUNT(*) FROM cached_agent_sessions
-            WHERE gateway_id = 'gw-a' AND agent_id = 'agent-a'
-            """)
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_messages WHERE payload_json = 'not-json'")
         } == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func `malformed session row preserves neighboring sessions`(sidebar: Bool) async throws {
+        let rows = [
+            cacheSessionEntry(key: "agent:agent-a:first", updatedAt: 3),
+            cacheSessionEntry(key: "agent:agent-a:middle", updatedAt: 2),
+            cacheSessionEntry(key: "agent:agent-a:last", updatedAt: 1),
+        ]
+        let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "profile", credentialBinding: "binding", pinKeys: [rows[0].key])
+        if sidebar {
+            await store.storeSidebarSessions(rows, agentID: "agent-a", roster: roster)
+        } else {
+            await store.storeSessions(rows, agentID: "agent-a")
+        }
+        await store.storeSessions([cacheSessionEntry(key: "global", updatedAt: 4)], agentID: "agent-b")
+        try await databases.cacheQueue.write { db in
+            try db.execute(sql: """
+            UPDATE cached_agent_sessions SET payload_json = 'not-json'
+            WHERE gateway_id = 'gw-a' AND agent_id = 'agent-a' AND session_key = 'agent:agent-a:middle'
+            """)
+        }
+
+        let expected = [rows[0].key, rows[2].key]
+        if sidebar {
+            let cached = await store.loadSidebarSessions(
+                agentID: "agent-a", credentialBinding: roster.credentialBinding, profileID: roster.profileID)
+            #expect(cached?.rows.map(\.key) == expected)
+            #expect(cached?.roster.pinKeys == roster.pinKeys)
+        } else {
+            #expect(await store.loadSessions(agentID: "agent-a").map(\.key) == expected)
+        }
+        #expect(await store.loadSessions(agentID: "agent-b").map(\.key) == ["global"])
         #expect(try await databases.cacheQueue.read { db in
-            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_transcripts WHERE gateway_id = 'gw-a'")
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_agent_sessions WHERE payload_json = 'not-json'")
         } == 0)
     }
 

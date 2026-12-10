@@ -19,6 +19,7 @@ import {
   type AdmittedRunContext,
   type AdmittedRunOperatorAuthority,
 } from "../admitted-run-context.js";
+import type { BeforeToolCallMetadataScope } from "../before-tool-call-metadata.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { requiresOperatorModelExecutionPolicy } from "../operator-access-program.js";
 import type { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
@@ -280,8 +281,10 @@ export function retainAgentHarnessCompactionSource(
 /** The MCP store witness and work already admitted by the host expire together. */
 export function createHarnessHostLifetime(storeAdmission: object | undefined) {
   const controller = new AbortController();
+  const toolMetadata: BeforeToolCallMetadataScope = { entries: new WeakMap() };
   return {
     signal: controller.signal,
+    toolMetadata,
     bindAbortSignal(signal: AbortSignal | undefined) {
       return signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     },
@@ -290,6 +293,7 @@ export function createHarnessHostLifetime(storeAdmission: object | undefined) {
       return () => {
         bindSessionMcpStoreOwner(capabilities, undefined);
         controller.abort();
+        toolMetadata.entries = undefined;
       };
     },
   };

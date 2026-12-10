@@ -370,6 +370,10 @@
   min-width: 0;
 }
 
+.ocid-access__node-invite-info {
+  overflow-wrap: anywhere;
+}
+
 .ocid-access__node-details {
   overflow: hidden;
   text-overflow: ellipsis;

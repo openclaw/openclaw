@@ -200,6 +200,60 @@ suite.define(() => {
     expect(await modal.locator(".exec-approval-source").count()).toBe(0);
   });
 
+  it.each([false, true])(
+    "keeps focus on the selected pending request (touch: %s)",
+    async (mobile) => {
+      const other = {
+        key: "agent:main:violet-review",
+        label: "Violet Survey Review",
+        kind: "direct",
+        updatedAt: 2_000,
+      };
+      const { page, gateway, request } = await openChat(
+        {
+          sessionKey: activeSessionKey,
+          sessions: [{ key: activeSessionKey, kind: "direct", updatedAt: 1_000 }, other],
+        },
+        mobile,
+      );
+      await request("amber", "Preview amber star chart", 1_000);
+      await request("violet", "Preview violet survey notes", 2_000, other.key);
+      const inline = mobile
+        ? page.locator('.agent-chat__mobile-approval [data-approval-id="amber"]')
+        : inlineApproval(page, "amber");
+      const opener = inline.getByRole("button", { name: "1 more pending", exact: true });
+      if (mobile) {
+        await opener.tap();
+      } else {
+        await opener.press("Enter");
+      }
+      const dialog = page.locator("openclaw-exec-approval").getByRole("dialog");
+      const pending = dialog.getByRole("button", { name: /: Preview violet survey notes$/ });
+      if (mobile) {
+        await pending.tap();
+      } else {
+        await pending.press("Enter");
+      }
+      const selectedHeading = dialog.locator(".exec-approval-heading");
+      const isFocused = (element: Element) => element === element.ownerDocument.activeElement;
+      await expect.poll(() => selectedHeading.textContent()).toContain(other.label);
+      await expect
+        .poll(() => dialog.locator(".exec-approval-command").textContent())
+        .toBe("Preview violet survey notes");
+      await expect.poll(() => selectedHeading.evaluate(isFocused)).toBe(true);
+      await page.keyboard.press("Tab");
+      const details = dialog.getByRole("button", { name: "Request details", exact: true });
+      await expect.poll(() => details.evaluate(isFocused)).toBe(true);
+      await page.keyboard.press("Shift+Tab");
+      const remaining = dialog.getByRole("button", { name: /: Preview amber star chart$/ });
+      await expect.poll(() => remaining.evaluate(isFocused)).toBe(true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      await expect.poll(() => opener.evaluate(isFocused)).toBe(true);
+      expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
+    },
+  );
+
   it("keeps the selected command and decisions available while scrolling a dense phone queue", async () => {
     const { page, gateway, request } = await openChat({}, true, { width: 390, height: 844 });
     const command = "preview selected report";

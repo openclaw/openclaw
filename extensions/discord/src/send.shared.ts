@@ -148,7 +148,7 @@ async function buildDiscordSendError(
   if (code === DISCORD_CANNOT_DM) {
     return new DiscordSendError(
       `discord dm failed: user blocks dms or privacy settings disallow it (code=${code})`,
-      { status: err.status },
+      { status: err.status, discordCode: code },
     );
   }
   if (code !== DISCORD_MISSING_PERMISSIONS) {

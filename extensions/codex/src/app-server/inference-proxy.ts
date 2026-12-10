@@ -713,13 +713,16 @@ export async function createCodexInferenceProxy(
     wss.close();
   };
   try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
-      });
-    });
+    await runInDetachedAsyncContext(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(0, "127.0.0.1", () => {
+            server.off("error", reject);
+            resolve();
+          });
+        }),
+    );
     assertCurrent();
     server.on("error", close);
     const address = server.address();

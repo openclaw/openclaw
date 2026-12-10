@@ -13,7 +13,6 @@ import {
   matchesPersistedClientRunId,
   samePersistedSessionRun,
 } from "../config/sessions/terminal-status.js";
-import type { SessionCatalogProvider } from "../plugins/session-catalog.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import {
@@ -234,61 +233,6 @@ export function createSessionRowCapabilityReader(owner: {
   };
 }
 
-type CatalogScope = NonNullable<SessionCatalogProvider["sessionEntryScope"]>;
-const noCatalogIndexes = new Set<string>();
-
-function catalogIndexes(entry: Row["entry"]) {
-  if (!entry?.pluginOwnerId && !entry?.cliSessionBindings && !entry?.pluginExtensions) {
-    return noCatalogIndexes;
-  }
-  return new Set([
-    ...(entry.pluginOwnerId ? [`catalog-owner:${entry.pluginOwnerId}`] : []),
-    ...Object.keys(entry.cliSessionBindings ?? {}).map((key) => `catalog-cli:${key}`),
-    ...Object.entries(entry.pluginExtensions ?? {}).flatMap(([pluginId, fields]) =>
-      Object.keys(fields ?? {}).map((field) => `catalog-field:${pluginId}:${field}`),
-    ),
-  ]);
-}
-
-export function readSessionCatalogCandidateKeys(
-  rows: ReadonlyMap<string, Row>,
-  byKey: ReadonlyMap<string, ReadonlySet<string>>,
-  scopes: readonly CatalogScope[],
-) {
-  const ids = new Set<string>();
-  const add = (index: string) => {
-    for (const id of byKey.get(index) ?? []) {
-      ids.add(id);
-    }
-  };
-  for (const { pluginOwnerId, pluginFields, cliBackend } of scopes) {
-    if (pluginOwnerId) {
-      add(`catalog-owner:${pluginOwnerId}`);
-    }
-    if (cliBackend) {
-      add(`catalog-cli:${cliBackend}`);
-    }
-    if (pluginFields) {
-      for (const field of pluginFields.fields) {
-        add(`catalog-field:${pluginFields.pluginId}:${field}`);
-      }
-    }
-  }
-  const candidates = Array.from(ids, (id) => rows.get(id)!).toSorted(
-    (left, right) => left.catalogOrder! - right.catalogOrder!,
-  );
-  const keysByAgent = new Map<string, Set<string>>();
-  for (const { agentId, key } of candidates) {
-    const keys = keysByAgent.get(agentId);
-    if (keys) {
-      keys.add(key);
-    } else {
-      keysByAgent.set(agentId, new Set([key]));
-    }
-  }
-  return keysByAgent;
-}
-
 export function indexSessionRow(
   row: Row,
   indexes: {
@@ -355,22 +299,6 @@ export function indexSessionRow(
     row.entry && `id:${row.entry.sessionId}`,
     previous?.entry && `id:${previous.entry.sessionId}`,
   );
-  const before = deleting ? row.entry : previous?.entry;
-  const after = deleting ? undefined : row.entry;
-  if (before !== after) {
-    const oldKeys = catalogIndexes(before);
-    const newKeys = catalogIndexes(after);
-    for (const key of oldKeys) {
-      if (!newKeys.has(key)) {
-        updateIndex(byKey, key, true);
-      }
-    }
-    for (const key of newKeys) {
-      if (!oldKeys.has(key)) {
-        updateIndex(byKey, key);
-      }
-    }
-  }
   const uuid = parseAgentSessionKey(row.key)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
   if (uuid) {
     if (!previous) {

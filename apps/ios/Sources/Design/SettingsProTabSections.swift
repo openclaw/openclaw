@@ -33,7 +33,7 @@ extension SettingsProTab {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .sheet(item: self.$systemReview) { SystemApprovalDetail(prompt: $0) }
+                .sheet(item: self.$systemReview) { ApprovalReviewSheet(prompt: $0) }
             }
         }
         .font(OpenClawType.body)
@@ -517,7 +517,8 @@ extension SettingsProTab {
                 }
             } else {
                 Button {
-                    self.openGatewayQRScanner()
+                    self.showPairingCode()
+                    self.showGatewayPairing = true
                 } label: {
                     Text(limited ? "Upgrade access" : "Add Gateway")
                         .font(SettingsType.label)

@@ -10,6 +10,7 @@ import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../lib/keyboard-shortcut-contract.ts";
+import { focusProgrammatically } from "../lib/programmatic-focus.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
@@ -24,6 +25,7 @@ import {
   ExecApprovalCard,
   resolveApprovalDecisions,
 } from "./exec-approval-card-solid.tsx";
+import { activeElement } from "./focus-navigation.ts";
 import "./modal-dialog.tsx";
 
 export type ExecApprovalProps = {
@@ -42,7 +44,7 @@ function renderApprovalQueueList(params: {
   queue: readonly ExecApprovalRequest[];
   activeId: string;
   agentLabel: (id: string) => string;
-  onSelect: (approvalId: string) => void;
+  onSelect: (approvalId: string, row: HTMLButtonElement) => void;
 }) {
   const others = params.queue.filter((entry) => entry.id !== params.activeId);
   if (others.length === 0) {
@@ -62,7 +64,7 @@ function renderApprovalQueueList(params: {
               class="exec-approval-list__item"
               type="button"
               aria-label={t("execApproval.reviewRequest", { agent: agent(), command })}
-              onClick={() => params.onSelect(entry.id)}
+              onClick={(event) => params.onSelect(entry.id, event.currentTarget)}
             >
               <Show
                 when={agentId}
@@ -137,6 +139,24 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
       (previous) => queue().length > 0 && (previous ?? false),
     );
     const active = () => queue().find((entry) => entry.id === selectedApprovalId()) ?? queue()[0];
+    let reviewHeading: HTMLDivElement | undefined;
+    const reviewApproval = (id: string, row: HTMLButtonElement) => {
+      const heading = activeElement(row) === row ? reviewHeading : undefined;
+      selectApproval(id);
+      if (!heading) {
+        return;
+      }
+      queueMicrotask(() => {
+        if (
+          heading.isConnected &&
+          !row.isConnected &&
+          heading.closest(".exec-approval-card")?.getAttribute("data-approval-id") === id &&
+          activeElement(heading) === heading.ownerDocument.body
+        ) {
+          focusProgrammatically(heading);
+        }
+      });
+    };
     const sourceSession = createMemo(() => {
       const key = active()?.sourceSessionKey ?? active()?.request.sessionKey;
       return key
@@ -214,12 +234,13 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
                   error: bridgeProps.props!.errors.get(active()!.id) ?? null,
                   variant: "modal",
                   queueCount: queue().length,
+                  onReviewHeading: (element) => (reviewHeading = element),
                   renderPendingQueue: (agentLabel) =>
                     renderApprovalQueueList({
                       agentLabel,
                       queue: queue(),
                       activeId: active()!.id,
-                      onSelect: selectApproval,
+                      onSelect: reviewApproval,
                     }),
                   onDecision: bridgeProps.props!.onDecision,
                   onDecisionReady: (handler, busy) => {

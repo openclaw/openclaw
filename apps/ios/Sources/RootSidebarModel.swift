@@ -222,6 +222,8 @@ extension NodeAppModel {
 final class RootSidebarModel {
     static let sessionLimit = 200
 
+    @ObservationIgnored lazy var familyExpansion = SidebarFamilyExpansion()
+
     private(set) var sessions: [OpenClawChatSessionEntry] = [] {
         didSet {
             self.resolvedSessionKeys = [:]

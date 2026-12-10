@@ -293,6 +293,11 @@
   margin-left: auto;
 }
 
+.usage-query-spinner--hidden {
+  visibility: hidden;
+  animation: none;
+}
+
 .usage-filter-select,
 .usage-export-menu {
   position: relative;
@@ -365,7 +370,7 @@
 }
 
 .usage-value-picker__search > svg,
-.usage-filter-menu__query > svg {
+.usage-filter-menu__query > :first-child {
   flex: none;
   width: 14px;
   height: 14px;
@@ -383,11 +388,10 @@
   color: var(--text-strong);
   font: inherit;
   font-size: var(--control-ui-text-sm);
-}
 
-.usage-value-picker__search input::placeholder,
-.usage-filter-menu__query input::placeholder {
-  color: var(--text-tertiary);
+  &::placeholder {
+    color: var(--text-tertiary);
+  }
 }
 
 .usage-value-picker__action {

@@ -89,8 +89,9 @@ export function resolveCodexToolResultSourceReply(params: {
     [params.rawResult, params.result].some(
       ({ details }) =>
         isRecord(details) &&
-        typeof details.status === "string" &&
-        details.status.trim().toLowerCase() === "yielded",
+        (details.yielded === true ||
+          (typeof details.status === "string" &&
+            details.status.trim().toLowerCase() === "yielded")),
     ) ||
     (confirmed && final === true) ||
     undefined;

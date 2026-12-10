@@ -365,7 +365,7 @@ extension OpenClawChatComposer {
         // The provider's mark, then the name: it hugs short names and truncates long ones.
         CleanComposerModelChipLabel(
             name: self.viewModel.composerInlineModelChipName,
-            markAsset: self.cleanModelMarkAsset)
+            markAsset: self.viewModel.composerInlineModelMarkAsset)
         {
             self.cleanPhoneMenuChevron
         }
@@ -396,13 +396,6 @@ extension OpenClawChatComposer {
     }
 
     #if os(iOS)
-    private var cleanModelMarkAsset: String? {
-        guard let ref = self.viewModel.composerInlineModelRef,
-              let provider = ChatProviderMarks.markProviderID(provider: ref.provider, modelID: ref.modelID)
-        else { return nil }
-        return ChatProviderMarks.assetName(for: provider)
-    }
-
     private var cleanPhoneMenuChevron: some View {
         Image(systemName: "chevron.down")
             .font(OpenClawChatTypography.composerChevronGlyph)

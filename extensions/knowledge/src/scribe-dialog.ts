@@ -2,6 +2,7 @@ import { t } from "./i18n/index.js";
 /** Scribe dialogs: the start dialog with each scribe's options and prompt, and the turn-off confirmation. */
 import { button, choice, el } from "./page-dom.js";
 import { mailFields } from "./scribe-mail-fields.js";
+import { notionFields } from "./scribe-notion-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
 import { ScribeActionError } from "./scribes-actions.js";
 import {
@@ -627,6 +628,11 @@ export function openStartDialog(input: StartDialogInput) {
     options = fields.options;
   } else if (scribe.id === "mail") {
     const fields = mailFields(changed);
+    frame.body.append(...fields.nodes);
+    mode = fields.mode;
+    options = fields.options;
+  } else if (scribe.id === "notion") {
+    const fields = notionFields(changed);
     frame.body.append(...fields.nodes);
     mode = fields.mode;
     options = fields.options;

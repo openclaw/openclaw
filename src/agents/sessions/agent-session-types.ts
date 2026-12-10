@@ -23,6 +23,10 @@ export const agentSessionRunWarmCompaction: unique symbol = Symbol(
   "openclaw.agent-session.run-warm-compaction",
 );
 
+export const agentSessionRecoverPreparedCompaction: unique symbol = Symbol(
+  "openclaw.agent-session.recover-prepared-compaction",
+);
+
 type AgentSessionCompactionOutcome =
   | {
       status: "completed";

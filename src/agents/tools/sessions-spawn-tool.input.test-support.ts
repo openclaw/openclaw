@@ -93,7 +93,6 @@ export function registerSessionsSpawnInputTests({
       "unsupported visible parameters",
       {
         runtime: "acp",
-        thinking: "high",
         thread: true,
         mode: "session",
         lightContext: true,
@@ -101,7 +100,7 @@ export function registerSessionsSpawnInputTests({
         attachAs: { mountPath: "inputs" },
         visible: true,
       },
-      'Parameters unavailable with visible=true: runtime: supports runtime="subagent" only; thinking: thinking overrides are not wired to the sessions.create path; thread: visible sessions route to the dashboard, not a channel thread; mode: visible sessions are persistent dashboard sessions; lightContext: bootstrap staging is not wired to the sessions.create path; attachments: attachment staging is not wired to the sessions.create path; attachAs: attachment staging is not wired to the sessions.create path',
+      'Parameters unavailable with visible=true: runtime: supports runtime="subagent" only; thread: visible sessions route to the dashboard, not a channel thread; mode: visible sessions are persistent dashboard sessions; lightContext: bootstrap staging is not wired to the sessions.create path; attachments: attachment staging is not wired to the sessions.create path; attachAs: attachment staging is not wired to the sessions.create path',
     ],
     [
       "hidden cloud placement",
@@ -194,6 +193,7 @@ export function registerSessionsSpawnInputTests({
     const corrected: unknown = JSON.parse(match[1]);
     expect(corrected).toEqual({
       ...visibleArgs,
+      thinking: "high",
       worktree: true,
       runtime: "subagent",
       visible: true,
