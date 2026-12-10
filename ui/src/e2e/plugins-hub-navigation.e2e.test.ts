@@ -751,6 +751,21 @@ suite.define(() => {
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForControlUiRoute(page, { routeId: "chat" });
+      const storefrontPaint = await page
+        .locator('openclaw-app-sidebar .sidebar-rail [data-sidebar-entry="route:plugins"] svg')
+        .evaluate((svg) =>
+          [...svg.querySelectorAll("path, rect")]
+            .filter((shape) => !shape.closest("mask, defs"))
+            .map((shape) => ({
+              fill: getComputedStyle(shape).fill,
+              stroke: getComputedStyle(shape).stroke,
+            })),
+        );
+      expect(storefrontPaint.length).toBeGreaterThan(0);
+      for (const shape of storefrontPaint) {
+        expect(shape.fill).not.toBe("none");
+        expect(shape.stroke).toBe("none");
+      }
       const customize = customizeSidebar(page, false);
       await customize.select();
       await waitForControlUiRoute(page, { pathname: "/plugins", routeId: "plugins" });
