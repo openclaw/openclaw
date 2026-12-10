@@ -978,6 +978,6 @@ extension OpenClawChatViewModel {
             transcriptEcho: draft.outgoingMessageText,
             submittedRevision: draft.composerRevision,
             sessionKey: draft.composerSessionKey)
-        self.consumeReplyTarget(draft.replyTarget)
+        self.consumeReplyTarget(draft.replyTarget, sessionKey: draft.composerSessionKey)
     }
 }

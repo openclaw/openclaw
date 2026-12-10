@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.ts";
+import * as toast from "../../lib/toast.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { AgentsPageMenu } from "./agents-page-menu.tsx";
 
@@ -31,10 +32,14 @@ const openItems = (container: HTMLElement) => {
   return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 };
 
-it("keeps Copy ID feedback in the menu and permits an immediate retry or next action", async () => {
+it("toasts a confirmed Copy ID failure once and keeps the ordinary action usable", async () => {
   const writeText = vi
     .fn(async (_text: string) => undefined)
     .mockRejectedValueOnce(new Error("Clipboard unavailable"));
+  const fallback = vi.fn(() => false);
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const previousExec = Object.getOwnPropertyDescriptor(document, "execCommand");
+  Object.defineProperty(document, "execCommand", { configurable: true, value: fallback });
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   const container = document.body.appendChild(document.createElement("div"));
   const props = menuProps();
@@ -45,16 +50,21 @@ it("keeps Copy ID feedback in the menu and permits an immediate retry or next ac
     const copy = document.querySelector<HTMLButtonElement>('[role="menuitem"][data-value="copy"]')!;
     copy.click();
     await vi.waitFor(() =>
-      expect(copy.querySelector('[role="status"] .sr-only')?.textContent).toBe(
-        t("common.copyFailed"),
-      ),
+      expect(notify).toHaveBeenCalledExactlyOnceWith({
+        severity: "error",
+        message: t("common.copyFailed"),
+        anchor: copy.closest('[role="menu"]')?.querySelector(".agents-page-menu__toast-anchor"),
+      }),
     );
+    expect(fallback).toHaveBeenCalledExactlyOnceWith("copy");
+    expect(copy.textContent?.trim()).toBe(t("agents.copyId"));
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     copy.click();
     await vi.waitFor(() =>
       expect(copy.querySelector('[role="status"]')?.textContent).toBe(t("common.copied")),
     );
     expect(writeText.mock.calls).toEqual([["alpha"], ["alpha"]]);
+    expect(notify).toHaveBeenCalledOnce();
     document.querySelector<HTMLButtonElement>('[role="menuitem"][data-value="pin"]')!.click();
     expect(props.onTogglePinned).toHaveBeenCalledWith("alpha");
     trigger.click();
@@ -64,6 +74,12 @@ it("keeps Copy ID feedback in the menu and permits an immediate retry or next ac
       ),
     );
   } finally {
+    notify.mockRestore();
+    if (previousExec) {
+      Object.defineProperty(document, "execCommand", previousExec);
+    } else {
+      Reflect.deleteProperty(document, "execCommand");
+    }
     view.dispose();
     container.remove();
     vi.unstubAllGlobals();

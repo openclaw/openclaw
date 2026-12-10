@@ -74,9 +74,7 @@ it("asks the owner to turn on the user token when the Slack account has no bot t
 
 it("blocks starting until the Slack account runs, and connects it on the Channels page", () => {
   const dialog = open(undefined, "needs-sign-in");
-  expect(dialog.textContent).toContain(
-    "Slack plugin installed, not connected to your Slack account",
-  );
+  expect(dialog.textContent).toContain("Slack is installed, but its connection isn’t ready");
   expect(buttonNamed(dialog, "Start").disabled).toBe(true);
   const assign = vi.fn();
   vi.stubGlobal("location", { assign });

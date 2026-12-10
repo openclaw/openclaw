@@ -75,6 +75,17 @@ export function registerOneShotExecScopeCleanup(
   });
 }
 
+export async function waitForInFlightExec(scopeKey: string): Promise<void> {
+  await Promise.all(
+    listExecSessionsForCancellation()
+      .filter(
+        (session) =>
+          session.scopeKey === scopeKey && !session.independentService && !session.adopted,
+      )
+      .map(waitForExecSession),
+  );
+}
+
 async function releaseIndependentExecServices(scopeKey: string): Promise<ReleasedProcess[]> {
   const supervisor = getProcessSupervisor();
   const services = listExecSessionsForCancellation().filter(

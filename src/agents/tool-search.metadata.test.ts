@@ -107,7 +107,7 @@ it.each([
     expect(result.details).toEqual(
       name === TOOL_SEARCH_RAW_TOOL_NAME
         ? [descriptor]
-        : { ...descriptor, parameters: target.parameters },
+        : { ...descriptor, input: undefined, parameters: target.parameters },
     );
     expectProtected(modelText(result));
     expect(target.execute).not.toHaveBeenCalled();

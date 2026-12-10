@@ -154,7 +154,11 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     return group;
   }
 
-  async function run(failure: (cause: unknown) => Message, action: (id: number) => Promise<void>) {
+  async function run(
+    failure: (cause: unknown) => Message,
+    action: (id: number) => Promise<void>,
+    retry?: { button: HTMLButtonElement; grantId: string },
+  ) {
     if (busy || !current(generation)) {
       return;
     }
@@ -171,7 +175,11 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
       for (const control of page.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
         "button, input",
       )) {
-        control.disabled = true;
+        if (control === retry?.button) {
+          control.setAttribute("aria-disabled", "true");
+        } else {
+          control.disabled = true;
+        }
       }
     } else {
       render();
@@ -185,7 +193,9 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     } finally {
       if (current(id)) {
         busy = false;
-        render();
+        render(
+          retry && error && document.activeElement === retry.button ? retry.grantId : undefined,
+        );
       }
     }
   }
@@ -365,7 +375,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     );
   }
 
-  function render() {
+  function render(focusGrantId?: string) {
     const header = element("header", undefined, "mcp-connected-apps__header");
     const heading = element("div");
     heading.append(
@@ -515,40 +525,43 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
         ),
       );
       row.append(summary);
+      list.append(row);
       if ((own || connectedCaller.canAdmin) && host.connection.canWrite) {
         const app = { app: grant.clientName };
-        row.append(
-          button(t("mcpRelay.connectedApps.revoke"), () => {
-            let revoked = false;
-            void run(
-              () =>
-                revoked
-                  ? { key: "mcpRelay.errors.load" }
-                  : { key: "mcpRelay.errors.revoke", params: app },
-              async (id) => {
-                await host.request("mcp-relay.revoke", { grantId: grant.grantId });
-                if (!current(id)) {
-                  return;
-                }
-                revoked = true;
-                notice = { key: "mcpRelay.connectedApps.revoked", params: app };
-                // The grant is already gone even if we can't refresh the remaining rows.
-                if (snapshot) {
-                  snapshot = {
-                    ...snapshot,
-                    grants: snapshot.grants.filter((item) => item.grantId !== grant.grantId),
-                  };
-                }
-                const result = await host.request<Grants>("mcp-relay.grants", {});
-                if (current(id)) {
-                  snapshot = result;
-                }
-              },
-            );
-          }),
-        );
+        const revoke = button(t("mcpRelay.connectedApps.revoke"), () => {
+          let revoked = false;
+          void run(
+            () =>
+              revoked
+                ? { key: "mcpRelay.errors.load" }
+                : { key: "mcpRelay.errors.revoke", params: app },
+            async (id) => {
+              await host.request("mcp-relay.revoke", { grantId: grant.grantId });
+              if (!current(id)) {
+                return;
+              }
+              revoked = true;
+              notice = { key: "mcpRelay.connectedApps.revoked", params: app };
+              // The grant is already gone even if we can't refresh the remaining rows.
+              if (snapshot) {
+                snapshot = {
+                  ...snapshot,
+                  grants: snapshot.grants.filter((item) => item.grantId !== grant.grantId),
+                };
+              }
+              const result = await host.request<Grants>("mcp-relay.grants", {});
+              if (current(id)) {
+                snapshot = result;
+              }
+            },
+            { button: revoke, grantId: grant.grantId },
+          );
+        });
+        row.append(revoke);
+        if (grant.grantId === focusGrantId) {
+          revoke.focus({ preventScroll: true });
+        }
       }
-      list.append(row);
     }
   }
 

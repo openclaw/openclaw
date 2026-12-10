@@ -27,8 +27,13 @@ async function listInputs() {
   const inputs = new Set(files);
   for (const directory of directories) {
     for (const { relativePath: entry } of listDirectoryTreeStrictSync(path.join(root, directory))) {
-      if (/\.(?:ts|mts|mjs|js|json)$/.test(entry) && !/\.(?:test|spec)\./.test(entry)) {
-        inputs.add(path.posix.join(directory, entry.split(path.sep).join("/")));
+      const relativePath = entry.split(path.sep).join("/");
+      if (
+        /\.(?:ts|mts|mjs|js|json)$/.test(relativePath) &&
+        !/\.(?:test|spec)\./.test(relativePath) &&
+        !(directory === "packages/gateway-protocol/src" && relativePath.startsWith("compiled/"))
+      ) {
+        inputs.add(path.posix.join(directory, relativePath));
       }
     }
   }

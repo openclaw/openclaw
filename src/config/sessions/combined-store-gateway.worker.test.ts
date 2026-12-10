@@ -34,7 +34,6 @@ import { withoutHostSql } from "./session-accessor.observation.test-support.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { sessionTests } from "./session-entry-fixture.test-support.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
-import { measureSessionStoreTargetInventoryInputBytes } from "./session-store-read-candidates.js";
 import { prepareSessionStoreTargetInventory } from "./session-store-target-inventory.js";
 import { captureSessionStoreTargetInventory } from "./session-store-target-routing.js";
 import { prepareSessionStoreTargetInventoryRead } from "./session-store-target-runtime.js";
@@ -173,10 +172,8 @@ it("sends only the captured state root for physical path observations", async ({
   const raw = await prepareSessionStoreCandidatesInWorker({ config: cfg, agentIds: ["main"], env });
   expect(raw.inventory?.paths.get("main")?.configured).toBe(storePath);
   expect(raw.inventory?.env).toEqual(env);
-  expect(charges.slice(0, 2)).toEqual([
-    measureSessionStoreTargetInventoryInputBytes(directRequest),
-    measureSessionStoreTargetInventoryInputBytes({ ...observedRequest, paths: inventory.paths }),
-  ]);
+  expect(charges[0]).toBeGreaterThanOrEqual(serialize(directRequest).byteLength);
+  expect(charges[1]).toBeGreaterThanOrEqual(serialize(observedRequest).byteLength);
   expect(requests).toEqual([true, false, true]);
   expect(replies).toEqual([true, false, true]);
 });

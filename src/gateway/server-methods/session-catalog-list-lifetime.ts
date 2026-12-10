@@ -23,7 +23,7 @@ type CatalogSubscriber = {
   current?: {
     publish: CatalogListProgressSubscriber;
     isCurrent: () => boolean;
-    prepare?: () => Promise<void> | undefined;
+    prepare?: (catalog: SessionCatalog) => Promise<void> | undefined;
     signal?: AbortSignal;
     trackWork: ReturnType<typeof captureAsyncWorkTracker>;
   };
@@ -166,7 +166,7 @@ export class SessionCatalogListLifetime {
     publish: CatalogListProgressSubscriber,
     isCurrent: () => boolean,
     signal?: AbortSignal,
-    prepare?: () => Promise<void> | undefined,
+    prepare?: (catalog: SessionCatalog) => Promise<void> | undefined,
   ): void {
     this.subscribers.get(key)?.remove();
     if (!this.active() || signal?.aborted || !isCurrent()) {
@@ -220,7 +220,12 @@ export class SessionCatalogListLifetime {
       if (!current) {
         return;
       }
-      const preparation = current.prepare?.();
+      const next = subscriber.queued.entries().next().value;
+      if (!next) {
+        return;
+      }
+      const [key, publication] = next;
+      const preparation = current.prepare?.(publication.catalog);
       if (preparation) {
         subscriber.preparing = true;
         this.pending++;
@@ -228,21 +233,9 @@ export class SessionCatalogListLifetime {
         void current.trackWork(() => this.deliverPreparedSubscriber(subscriber, preparation));
         return;
       }
-      const publication = this.takeQueuedPublication(subscriber);
-      if (!publication) {
-        return;
-      }
+      subscriber.queued.delete(key);
       current.publish(publication.catalog, publication.instances);
     }
-  }
-
-  private takeQueuedPublication(subscriber: CatalogSubscriber): CatalogPublication | undefined {
-    const next = subscriber.queued.entries().next().value;
-    if (next) {
-      subscriber.queued.delete(next[0]);
-      return next[1];
-    }
-    return undefined;
   }
 
   private async deliverPreparedSubscriber(
@@ -251,21 +244,16 @@ export class SessionCatalogListLifetime {
   ): Promise<void> {
     try {
       await preparation;
-      while (this.currentSubscriber(subscriber)) {
-        const publication = this.takeQueuedPublication(subscriber);
-        if (!publication) {
-          return;
-        }
-        subscriber.current?.publish(publication.catalog, publication.instances);
-      }
+      subscriber.preparing = false;
+      this.deliverSubscriber(subscriber);
     } catch {
+      subscriber.queued.clear();
+      subscriber.preparing = false;
       // Retirement intentionally ends delivery; an active subscriber needs a visible failure.
       if (this.currentSubscriber(subscriber)) {
         catalogLog.warn("Session catalog progress update failed; refresh the catalog to retry.");
       }
     } finally {
-      subscriber.queued.clear();
-      subscriber.preparing = false;
       this.pending--;
       this.work.end();
       this.finish();
