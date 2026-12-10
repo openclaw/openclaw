@@ -352,9 +352,9 @@ export function activateCodexAttemptTurn(
     prepareMessage: async (text, options, assertMessageCurrent) => {
       // Model input carries the steer's inbound context like turn/start; the
       // transcript message and image references stay the user text alone.
-      const inputText = prependCurrentInboundContext(text, options.currentInboundContext);
+      const currentInboundContext = options.currentInboundContext;
       const attachmentNote = await connection.prepareInputAttachments({
-        maxChars: Math.max(0, CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - inputText.length - 2),
+        maxChars: Math.max(0, CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - text.length - 2),
         turn: {
           media: options.media,
           userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
@@ -382,10 +382,12 @@ export function activateCodexAttemptTurn(
         userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
       });
       return {
-        input: buildCodexUserInput(
-          attachmentNote ? `${inputText}\n\n${attachmentNote}` : inputText,
-          result.images,
-        ),
+        buildInput: () =>
+          buildCodexUserInput(
+            prependCurrentInboundContext(text, currentInboundContext),
+            result.images,
+          ),
+        attachmentNote,
         message: {
           ...source,
           role: "user",

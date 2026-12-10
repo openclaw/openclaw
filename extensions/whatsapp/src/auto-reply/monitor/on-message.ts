@@ -21,7 +21,7 @@ import { parseActivationCommand } from "openclaw/plugin-sdk/group-activation";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import {
-  dispatchInboundMessageWithBufferedDispatcher,
+  dispatchInboundMessageWithDispatcher,
   type getReplyFromConfig,
   type MsgContext,
 } from "openclaw/plugin-sdk/reply-runtime";
@@ -219,7 +219,27 @@ export function createWebOnMessageHandler(params: {
       if (!msg.event.id || admission.ingress.admission !== "dispatch") {
         return;
       }
+      if (conversationKind !== "group") {
+        return;
+      }
       const messageId = msg.event.id;
+      const sender = getSenderIdentity(msg, account.authDir);
+      const { inbound, ctxPayload } = await prepareWhatsAppInboundContext({
+        authDir: account.authDir,
+        combinedBody: msg.payload.body,
+        msg,
+        route,
+        sender: {
+          id: sender.lid ?? sender.jid ?? getPrimaryIdentityId(sender) ?? undefined,
+          name: sender.name ?? undefined,
+          e164: sender.e164 ?? undefined,
+        },
+        buildContext: params.buildContext,
+        suppressMessageReceivedHooks: true,
+      });
+      if ((inbound.channelIngress?.ingress ?? admission.ingress).admission !== "dispatch") {
+        return;
+      }
       const pending = params.groupHistories
         .get(groupHistoryKey)
         ?.some(
@@ -229,44 +249,26 @@ export function createWebOnMessageHandler(params: {
               msg.platform.sender,
             ) && editGroupHistoryEntry(entry, messageId, msg.payload.body),
         );
-      if (conversationKind === "group") {
-        const sender = getSenderIdentity(msg, account.authDir);
-        const { ctxPayload } = await prepareWhatsAppInboundContext({
-          authDir: account.authDir,
-          combinedBody: msg.payload.body,
-          msg,
-          route,
-          sender: {
-            id: sender.lid ?? sender.jid ?? getPrimaryIdentityId(sender) ?? undefined,
-            name: sender.name ?? undefined,
-            e164: sender.e164 ?? undefined,
+      ctxPayload.ProviderUpdateKind = "edited_message";
+      await dispatchInboundMessageWithDispatcher({
+        cfg,
+        ctx: ctxPayload,
+        replyOptions: {
+          pendingGroupHistory: {
+            owner: groupHistoryOwner(params.groupHistories),
+            key: JSON.stringify([groupHistoryKey, account.authDir]),
+            limit: params.groupHistoryLimit,
+            rowCount: 0,
+            senders: new WeakMap(),
+            includesSender: () => false,
           },
-          buildContext: params.buildContext,
-          suppressMessageReceivedHooks: true,
-        });
-        ctxPayload.ProviderUpdateKind = "edited_message";
-        await dispatchInboundMessageWithBufferedDispatcher({
-          cfg,
-          ctx: ctxPayload,
-          replyOptions: {
-            pendingGroupHistory: {
-              owner: groupHistoryOwner(params.groupHistories),
-              key: JSON.stringify([groupHistoryKey, account.authDir]),
-              limit: params.groupHistoryLimit,
-              rowCount: 0,
-              senders: new WeakMap(),
-              includesSender: () => false,
-            },
+        },
+        dispatcherOptions: {
+          deliver: async () => {
+            throw new Error("A quiet history correction cannot deliver a reply");
           },
-          replyResolver: params.replyResolver,
-          dispatchReplyFromConfig: params.dispatchReplyFromConfig,
-          dispatcherOptions: {
-            deliver: async () => {
-              throw new Error("A quiet history correction cannot deliver a reply");
-            },
-          },
-        });
-      }
+        },
+      });
       if (pending) {
         cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, msg.event.id, {
           body: msg.payload.body,

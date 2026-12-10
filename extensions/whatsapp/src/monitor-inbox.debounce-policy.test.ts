@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { expect, it, vi } from "vitest";
+import type { GroupHistoryEntry } from "./auto-reply/monitor/inbound-context.js";
 import { createWebOnMessageHandler } from "./auto-reply/monitor/on-message.js";
 import { createWhatsAppDurableInboundQueue } from "./inbound/durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
@@ -17,6 +18,7 @@ import {
   waitForMessageCalls,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
+import { lookupInboundMessageMeta } from "./quoted-message.js";
 
 installWebMonitorInboxUnitTestHooks();
 
@@ -164,6 +166,110 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
     ["original", text, ["bring the @123 file\nand the revised note"]],
     ["control", text, []],
   ]);
+});
+
+it("rejects quiet corrections denied by fresh route admission", async () => {
+  const cfg: OpenClawConfig = {
+    channels: { whatsapp: { groupPolicy: "open", groups: { "*": { requireMention: true } } } },
+  };
+  let current = cfg;
+  const histories = new Map<string, GroupHistoryEntry[]>();
+  const backgroundTasks = new Set<Promise<unknown>>();
+  const turns: string[][] = [];
+  const decisions: Array<[string | undefined, string | undefined]> = [];
+  const received: string[] = [];
+  const handler = createWebOnMessageHandler({
+    cfg,
+    verbose: false,
+    connectionId: "fresh-edit-admission",
+    maxMediaBytes: 1024,
+    groupHistoryLimit: 10,
+    groupHistories: histories,
+    groupMemberNames: new Map(),
+    backgroundTasks,
+    replyLogger: getChildLogger({ module: "fresh-edit-admission" }),
+    buildContext: (input) => {
+      decisions.push([input.message.rawBody, input.channelIngress?.ingress.admission]);
+      return buildChannelInboundEventContext(input);
+    },
+    replyResolver: async () => undefined,
+    dispatchReplyFromConfig: async ({ ctx }) => {
+      turns.push(ctx.InboundHistory?.map((entry) => entry.body) ?? []);
+      return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+    },
+  });
+  const { sock, listener } = await startInboxMonitor(
+    async (msg) => {
+      if (msg.event.isEdit) {
+        received.push(msg.admission.ingress.admission);
+        current =
+          msg.payload.body === "Denied correction"
+            ? { channels: { whatsapp: { groupPolicy: "disabled" } } }
+            : cfg;
+      }
+      await handler(msg);
+      current = cfg;
+    },
+    { cfg, loadConfig: () => current, debounceMs: 0 },
+  );
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [groupMessage("fresh-original", "Thursday", 0)],
+    });
+    await waitForInboundWorkDrained();
+    for (const [i, body] of ["Denied correction", "Friday"].entries()) {
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            ...groupMessage(`fresh-edit-${i}`, "", i + 1),
+            message: {
+              editedMessage: {
+                message: {
+                  protocolMessage: {
+                    type: 14,
+                    key: { id: "fresh-original" },
+                    editedMessage: { conversation: body },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      });
+      await waitForInboundWorkDrained();
+      expect
+        .soft([...histories.values()].flat().map((row) => row.body))
+        .toEqual([i ? "Friday" : "Thursday"]);
+      expect
+        .soft(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "123@g.us", "fresh-original")?.body)
+        .toBe(i ? "Friday" : "Thursday");
+      expect.soft(turns).toEqual([]);
+    }
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        {
+          ...groupMessage("fresh-question", "", 4),
+          message: {
+            extendedTextMessage: {
+              text: "Which day? @123",
+              contextInfo: { mentionedJid: ["123@s.whatsapp.net"] },
+            },
+          },
+        },
+      ],
+    });
+    await waitForInboundWorkDrained();
+  } finally {
+    await listener.close();
+    await Promise.allSettled(backgroundTasks);
+  }
+  expect(received).toEqual(["dispatch", "dispatch"]);
+  expect(decisions).toContainEqual(["Denied correction", "drop"]);
+  expect(decisions).toContainEqual(["Friday", "dispatch"]);
+  expect(turns).toEqual([["Friday"]]);
 });
 
 it("keeps linked-number and participant edits current without admitting outbound echoes", async () => {

@@ -77,11 +77,12 @@ export function buildCurrentInboundPrompt(params: {
   prompt: string;
   preferResumableText?: boolean;
 }): string {
-  const context = params.context;
   const contextText =
-    params.preferResumableText === true ? (context?.resumableText ?? context?.text) : context?.text;
+    params.preferResumableText === true
+      ? (params.context?.resumableText ?? params.context?.text)
+      : params.context?.text;
   const prefix = contextText?.trim() ?? "";
-  return [prefix, params.prompt].filter(Boolean).join(context?.promptJoiner ?? "\n\n");
+  return [prefix, params.prompt].filter(Boolean).join(params.context?.promptJoiner ?? "\n\n");
 }
 
 function createSteeringRuntimeContext(

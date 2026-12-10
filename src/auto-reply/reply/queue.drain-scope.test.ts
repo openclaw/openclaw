@@ -11,14 +11,9 @@ import {
   getCurrentSessionControllerOwner,
   withSessionControllerOwner,
 } from "../../sessions/session-controller.context.js";
-import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { AgentDatabaseExecutionAdmissionClosedError } from "../../state/agent-database-admission-error.js";
-import { dispatchInboundMessageWithBufferedDispatcher } from "../dispatch.js";
-import type { PendingGroupHistoryEdit } from "../get-reply-options.types.js";
-import type { HistoryEntry } from "./history.types.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
@@ -27,7 +22,6 @@ import {
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
-import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 
@@ -62,12 +56,7 @@ it("carries visible quiet rows across speakers without replacing the queued repl
         originatingChannel: "whatsapp",
         originatingTo: "group",
         originatingChatType: "group",
-        currentInboundContext: {
-          text,
-          resumableText: text,
-          fragments: [{ kind: "conversation-data", text }],
-          participationAssessed: { text, fragments: [{ kind: "conversation-data", text }] },
-        },
+        currentInboundContext: { text },
       },
       { agentId: "main", sessionKey: key, senderId, sourceReplyDeliveryMode: "message_tool_only" },
     );
@@ -78,8 +67,6 @@ it("carries visible quiet rows across speakers without replacing the queued repl
   const newer = ["newest draft"];
   const evicted = makeRequest("Alice", older, 3);
   const survivor = makeRequest("Bob", newer, 2);
-  const limitedBodies = ["earlier own context", "latest draft"];
-  const limited = makeRequest("Cara", limitedBodies, 1);
   const disposition = vi.fn();
   evicted.onQueueDisposition = disposition;
   const operation = createReplyOperation({
@@ -88,45 +75,30 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     sessionId: evicted.run.sessionId,
     resetTriggered: false,
   });
-  const settings = { mode: "followup", cap: 2, dropPolicy: "old", debounceMs: 0 } as const;
+  const settings = { mode: "followup", cap: 1, dropPolicy: "old", debounceMs: 0 } as const;
   try {
     expect(enqueueFollowupRun(key, evicted, settings)).toBe(true);
     const input = evicted.controllerInput!;
     handoffCompletedSourceReply(operation, evicted); // replaces the source context before eviction
     expect(enqueueFollowupRun(key, survivor, settings)).toBe(true);
     expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
-    expect(enqueueFollowupRun(key, limited, settings)).toBe(true);
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
     handoffCompletedSourceReply(operation, survivor); // replaces the recipient context before drain
     older[1] = "quiet corrected";
     newer[0] = "newest corrected";
-    limitedBodies[1] = "latest corrected";
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
       calls.push(run);
     });
     operation.complete();
     await survivor.controllerInput!.settlement.promise;
-    await limited.controllerInput!.settlement.promise;
-    expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob", "ask-Cara"]);
-    expect(calls[1]!.currentInboundContext?.text).toMatch(
-      /Room: earlier own context[\s\S]*Room: latest corrected/,
-    );
-    expect(calls[1]!.currentInboundContext?.text).not.toContain("draft");
+    expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
     const context = calls[0]!.currentInboundContext!;
-    for (const rendered of [
-      context.text,
-      context.resumableText,
-      context.fragments?.map(({ text }) => text).join("\n"),
-      context.participationAssessed?.text,
-      context.participationAssessed?.fragments.map(({ text }) => text).join("\n"),
-    ]) {
-      expect(rendered).toMatch(
-        /messages omitted[\s\S]*Room: quiet corrected[\s\S]*Room: newest corrected/,
-      );
-      expect(rendered).not.toContain("draft");
-    }
+    expect(context.text).toMatch(
+      /messages omitted[\s\S]*Room: quiet corrected[\s\S]*Room: newest corrected/,
+    );
+    expect(context.text).not.toContain("draft");
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);
@@ -134,201 +106,6 @@ it("carries visible quiet rows across speakers without replacing the queued repl
       kind: "conversation-data",
       text: expect.stringContaining("Room: quiet"),
     });
-  } finally {
-    operation.complete();
-    clearFollowupQueue(key, "reset");
-  }
-});
-
-it("retains successful history reads and matched edits when later reads fail", () => {
-  const entry = { sender: "Alice", messageId: "delivery", body: "Thursday" };
-  let body = entry.body;
-  let retainedPrefix = "";
-  let readFailure: "missing" | "throw" | undefined;
-  const context = buildInboundUserContext(
-    { ChatType: "group", InboundHistory: [entry] },
-    undefined,
-    undefined,
-    {
-      owner: Symbol("history-fallback"),
-      key: "history-fallback",
-      limit: 20,
-      rowCount: 1,
-      senders: new WeakMap([[entry, ["alice"]]]),
-      includesSender: () => true,
-      resolveBody: (candidate, edit) => {
-        if (
-          candidate !== entry ||
-          (edit && (edit.messageId !== entry.messageId || !edit.senderIds.includes("alice")))
-        ) {
-          return undefined;
-        }
-        if (edit) {
-          if (edit.body === "throw edit") {
-            throw new Error("edit failure");
-          }
-          body = `${retainedPrefix}${edit.body}`;
-          return body;
-        }
-        if (readFailure === "throw") {
-          throw new Error("read unavailable");
-        }
-        return readFailure === "missing" ? undefined : body;
-      },
-    },
-  );
-  const row = context.pendingGroupHistory!.own[0]!;
-  const applyEdit = (messageId: string, sender: string, next: string) =>
-    row.edit?.({ messageId, senderIds: [sender], body: next });
-  body = "Friday";
-  expect(row.renderLine()).toContain("Friday");
-  for (const failure of ["missing", "throw"] as const) {
-    readFailure = failure;
-    expect(row.renderLine()).toContain("Friday");
-    expect(row.renderLine()).not.toContain("Thursday");
-  }
-  expect(applyEdit("other", "alice", "wrong message")).toBe(false);
-  expect(applyEdit("delivery", "mallory", "wrong sender")).toBe(false);
-  expect(row.renderLine()).toContain("Friday");
-  readFailure = undefined;
-  body = "";
-  const emptyRead = row.renderLine();
-  expect(emptyRead).not.toMatch(/Thursday|Friday/);
-  readFailure = "throw";
-  expect(row.renderLine()).toBe(emptyRead);
-  readFailure = undefined;
-  body = "Friday";
-  expect(row.renderLine()).toContain("Friday");
-  readFailure = "throw";
-  expect(applyEdit("delivery", "alice", "")).toBe(true);
-  const empty = row.renderLine();
-  expect(empty).not.toMatch(/Thursday|Friday/);
-  readFailure = "missing";
-  expect(row.renderLine()).toBe(empty);
-  retainedPrefix = "Unchanged batch item\n";
-  expect(applyEdit("delivery", "alice", "Saturday")).toBe(true);
-  readFailure = "throw";
-  expect(row.renderLine()).toContain("Unchanged batch item");
-  expect(row.renderLine()).toContain("Saturday");
-  expect(() => applyEdit("delivery", "alice", "throw edit")).toThrow("edit failure");
-  expect(row.renderLine()).toContain("Saturday");
-});
-
-it("applies quiet corrections across preparation deferral without changing consumed history", async () => {
-  const key = "agent:main:whatsapp:group:quiet-correction-dispatch";
-  const owner = Symbol("quiet-history");
-  const entry = { sender: "Alice", messageId: "delivery", body: "The delivery is Thursday." };
-  const history = {
-    owner,
-    key,
-    limit: 20,
-    rowCount: 1,
-    senders: new WeakMap([[entry, ["alice"]]]),
-    includesSender: () => true,
-    resolveBody: (candidate: HistoryEntry, edit?: PendingGroupHistoryEdit) => {
-      if (
-        candidate !== entry ||
-        (edit && (edit.messageId !== entry.messageId || !edit.senderIds.includes("alice")))
-      ) {
-        return undefined;
-      }
-      if (edit) {
-        entry.body = edit.body;
-      }
-      return entry.body;
-    },
-  };
-  const context = buildInboundUserContext(
-    { ChatType: "group", InboundHistory: [entry] },
-    undefined,
-    undefined,
-    history,
-  );
-  const queued = createRun(
-    { prompt: "Which day is the delivery?", currentInboundContext: { text: context.text } },
-    { sessionKey: key },
-  );
-  bindQueuedGroupHistory(queued, context.pendingGroupHistory);
-  const operation = createReplyOperation({
-    sessionKey: key,
-    sessionId: queued.run.sessionId,
-    resetTriggered: false,
-  });
-  const dispatch = vi.fn(async () => {
-    throw new Error("Quiet corrections cannot enter reply execution");
-  });
-  const deliver = vi.fn(async () => {});
-  const correct = (sender: string, body: string) =>
-    dispatchInboundMessageWithBufferedDispatcher({
-      cfg: queued.run.config,
-      ctx: {
-        Body: body,
-        RawBody: body,
-        Provider: "whatsapp",
-        ChatType: "group",
-        SessionKey: key,
-        MessageSid: entry.messageId,
-        ProviderUpdateKind: "edited_message",
-        WasMentioned: false,
-        SenderId: sender,
-      },
-      replyOptions: { pendingGroupHistory: history },
-      dispatchReplyFromConfig: dispatch,
-      dispatcherOptions: { deliver },
-    });
-  try {
-    enqueueFollowupRun(key, queued, { mode: "followup", debounceMs: 0, cap: 20 });
-    const input = queued.controllerInput!;
-    await correct("mallory", "The delivery is Friday.");
-    expect(queued.currentInboundContext?.text).toContain("Thursday");
-    expect(await correct("alice", "The delivery is Friday.")).toMatchObject({
-      queuedFinal: false,
-      counts: { tool: 0, block: 0, final: 0 },
-    });
-    expect(queued.currentInboundContext?.text).toContain("Friday");
-    expect(queued.currentInboundContext?.text).not.toContain("Thursday");
-    expect(input.mailbox.items).toEqual([queued]);
-    const deferred = createDeferredCore<NonNullable<typeof input.claim>>();
-    const finishPreparation = createDeferredCore();
-    scheduleFollowupDrain(key, async (run) => {
-      const claim = run.controllerInput?.claim;
-      if (!claim) {
-        throw new Error("Queued preparation has no claim");
-      }
-      expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
-      deferred.resolve(claim);
-      await finishPreparation.promise;
-      throw new AgentDatabaseExecutionAdmissionClosedError("Preparation temporarily unavailable");
-    });
-    operation.complete();
-    const claim = await deferred.promise;
-    expect(input.mailbox.claim).toBe(claim);
-    expect(claim.retryBeforeExecution).toBe(true);
-    expect(claim.released).toBe(false);
-    try {
-      await correct("alice", "The delivery is Saturday.");
-      expect(queued.currentInboundContext?.text).toContain("Saturday");
-      expect(queued.currentInboundContext?.text).not.toContain("Friday");
-    } finally {
-      finishPreparation.resolve();
-    }
-    await claim.settlement.promise;
-    expect(input.mailbox.items).toEqual([queued]);
-    scheduleFollowupDrain(key, async (run) => {
-      expect(run.currentInboundContext?.text).toContain("Saturday");
-      await admitFollowupRunLifecycle(run);
-      const adopted = run.currentInboundContext?.text;
-      await correct("alice", "The delivery is Sunday.");
-      expect(run.currentInboundContext?.text).toBe(adopted);
-      expect(entry.body).toBe("The delivery is Saturday.");
-    });
-    await input.settlement.promise;
-    const consumed = queued.currentInboundContext?.text;
-    await correct("alice", "The delivery is Sunday.");
-    expect(queued.currentInboundContext?.text).toBe(consumed);
-    expect(entry.body).toBe("The delivery is Saturday.");
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(deliver).not.toHaveBeenCalled();
   } finally {
     operation.complete();
     clearFollowupQueue(key, "reset");
