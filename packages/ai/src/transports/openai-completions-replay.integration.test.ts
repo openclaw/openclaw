@@ -150,4 +150,78 @@ describe.each(["managed", "direct"] as const)("%s", (mode) => {
       },
     );
   });
+
+  it.each([
+    { reasoningText: "Check the forecast.", switchModel: false },
+    { reasoningText: undefined, switchModel: false },
+    { reasoningText: "Check the forecast.", switchModel: true },
+  ])("replays the latest reasoning_opaque with %j", async ({ reasoningText, switchModel }) => {
+    const requests: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    await withServer(
+      (_request, response, body) => {
+        requests.push(JSON.parse(body));
+        const chunks =
+          requests.length === 1
+            ? [
+                ...(reasoningText ? [makeCompletionsChunk({ reasoning_text: reasoningText })] : []),
+                makeCompletionsChunk({ reasoning_opaque: "opaque-1" }),
+                makeCompletionsChunk({ reasoning_opaque: "" }),
+                makeCompletionsChunk({
+                  ...makeCompletionsToolDelta("call_weather", "weather", "{}"),
+                  reasoning_opaque: "opaque-2",
+                }),
+                makeCompletionsChunk({}, "tool_calls"),
+              ]
+            : [makeCompletionsChunk({ content: "Sunny." }, "stop")];
+        startSse(response);
+        for (const chunk of chunks) {
+          writeSse(response, chunk);
+        }
+        response.end("data: [DONE]\n\n");
+      },
+      async (baseUrl) => {
+        const model = makeCompletionsModel({ provider: "github-copilot", baseUrl });
+        const context: Context = {
+          messages: [{ role: "user", content: "What is the weather?", timestamp: 1 }],
+          tools: [{ name: "weather", description: "", parameters: { type: "object" } }],
+        };
+        const stream =
+          mode === "direct" ? streamOpenAICompletions : createOpenAICompletionsTransportStreamFn();
+        const options = { apiKey: "synthetic-key", reasoningEffort: "medium" as const };
+        const first = await (await stream(model, context, options)).result();
+        expect(first.stopReason).toBe("toolUse");
+        expect(first.content.filter((block) => block.type === "text")).toEqual([]);
+        expect(first.content.find((block) => block.type === "thinking")).toEqual({
+          type: "thinking",
+          thinking: reasoningText ?? "",
+          thinkingSignature: JSON.stringify({
+            reasoning_opaque: "opaque-2",
+            ...(reasoningText ? { field: "reasoning_text" } : {}),
+          }),
+        });
+        context.messages.push(
+          first,
+          makeTextToolResult("call_weather", "weather", "sunny", false, 2),
+        );
+        await (
+          await stream(switchModel ? { ...model, id: "other-model" } : model, context, options)
+        ).result();
+        const assistant = requests[1]?.messages.find((message) => message.role === "assistant");
+        const replayFields = new Set(["reasoning_opaque", "reasoning_text", "content"]);
+        expect(
+          Object.fromEntries(
+            Object.entries(assistant ?? {}).filter(([key]) => replayFields.has(key)),
+          ),
+        ).toStrictEqual(
+          switchModel
+            ? { content: "Check the forecast." }
+            : {
+                content: null,
+                reasoning_opaque: "opaque-2",
+                ...(reasoningText ? { reasoning_text: reasoningText } : {}),
+              },
+        );
+      },
+    );
+  });
 });
