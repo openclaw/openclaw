@@ -295,13 +295,14 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
 
   async function deleteAllArchived() {
     const scope = captureRequestScope();
-    if (!scope || state.loading || sessionMutations.pending) {
+    if (!scope || state.loading || sessionMutations.pending || state.preparingArchivedDelete) {
       return;
     }
     // The rendered list is bounded by the page's limit filter; re-enumerate the
     // full archived set so "all archived" means all of them. Any abnormal page
     // (failure, non-advancing offset) aborts: deleting a partial enumeration
     // would silently violate the "all archived" contract.
+    state.preparingArchivedDelete = true;
     let rows: GatewaySessionRow[];
     try {
       // One options snapshot for every page: filter edits made while pages load
@@ -326,6 +327,10 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       rows = listed;
     } catch (error) {
       return publishRequestError(scope, error);
+    } finally {
+      if (isRequestScopeCurrent(scope)) {
+        state.preparingArchivedDelete = false;
+      }
     }
     const archivedRows = rows.filter((row) => row.archived === true);
     if (archivedRows.length === 0) {
@@ -596,6 +601,9 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     disabledReason: mutationDisabledReason,
     selectedDeleteDisabledReason,
     publishError: publishRequestError,
-    retire: () => sessionMutations.retire(),
+    retire: () => {
+      sessionMutations.retire();
+      state.preparingArchivedDelete = false;
+    },
   };
 }

@@ -133,6 +133,42 @@ describe("sessions page archived deletion", () => {
     );
   });
 
+  it("admits one pending archive enumeration and allows a later attempt after Cancel", async () => {
+    const target = archived("agent:main:only-visible");
+    const older = archived("agent:main:older");
+    const response = createDeferred<ReturnType<typeof sessionsResult>>();
+    const list = vi
+      .fn<SessionCapability["list"]>()
+      .mockReturnValueOnce(response.promise)
+      .mockResolvedValueOnce(sessionsResult([older], 1))
+      .mockResolvedValue(sessionsResult([target], 1));
+    const sessions = createSessions({ list });
+    const page = await mount(sessions, [target]);
+    vi.mocked(showConfirmDialog).mockResolvedValue(false);
+
+    const first = page.deleteAllArchived();
+    const repeat = page.deleteAllArchived();
+    expect(list).toHaveBeenCalledOnce();
+    response.resolve({
+      ...sessionsResult([target], 1),
+      totalCount: 2,
+      hasMore: true,
+      nextOffset: 1,
+    });
+    await Promise.all([first, repeat]);
+
+    expect(list).toHaveBeenNthCalledWith(2, expect.objectContaining({ offset: 1, limit: 1000 }));
+    expect(showConfirmDialog).toHaveBeenCalledOnce();
+    expect(showConfirmDialog).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "Delete 2 archived sessions?" }),
+    );
+    await page.deleteAllArchived();
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(showConfirmDialog).toHaveBeenCalledTimes(2);
+    expect(sessions.deleteMany).not.toHaveBeenCalled();
+    expect(page.result?.sessions).toEqual([target]);
+  });
+
   it.each([
     [
       "missing page",

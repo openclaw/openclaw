@@ -56,6 +56,7 @@ export type SessionsAdvancedFiltersProps = SessionFilterValues & {
   refreshing: boolean;
   refreshDisabled: boolean;
   archivedCount: number;
+  preparingArchivedDelete: boolean;
   categoryCatalog: readonly string[];
   ownerOptions: readonly SessionOwnerOption[];
   deleteArchivedDisabledReason?: string;
@@ -364,7 +365,10 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
         </button>
         {props.statusFilter === "archived" ? (
           <button
+            type="button"
             class="btn btn--sm btn--ghost danger"
+            aria-busy={props.preparingArchivedDelete ? "true" : undefined}
+            aria-disabled={props.preparingArchivedDelete ? "true" : undefined}
             disabled={
               props.loading ||
               props.archivedCount === 0 ||
@@ -373,7 +377,14 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
             title={props.deleteArchivedDisabledReason}
             onClick={() => props.onDeleteAllArchived()}
           >
-            <Icon name="trash" /> {t("sessionsView.deleteAllArchived")}
+            <Show when={props.preparingArchivedDelete} fallback={<Icon name="trash" />}>
+              <span
+                class="btn__spinner"
+                aria-hidden="true"
+                style={{ width: "16px", height: "16px" }}
+              />
+            </Show>{" "}
+            {t("sessionsView.deleteAllArchived")}
           </button>
         ) : undefined}
       </div>
