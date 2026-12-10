@@ -17,6 +17,8 @@ import {
   readBackupEngine,
 } from "../../snapshot/database-backup.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
+import { readStateSchemaMinReader } from "../../state/openclaw-state-db-schema-version.js";
+import { resolveStateSchemaVersionToPublish } from "../../state/openclaw-state-schema-publication.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { admitDatabasePortDescriptor } from "./port-descriptor.js";
 import { sqliteDatabasePortProvider } from "./port-provider.js";
@@ -37,6 +39,48 @@ describe.skipIf(!connection)("shared-state database port", () => {
       await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
     }
     await client.end();
+  });
+
+  it.each([42, 43])("preserves reader floor %s through PostgreSQL and back", async (floor) => {
+    const descriptor = await statePortProvider.loadDescriptor();
+    using source = openNodeSqliteDatabase(":memory:");
+    source.exec(descriptor.sqlite);
+    source
+      .prepare("INSERT INTO schema_meta VALUES ('primary','global',?,NULL,NULL,1,1)")
+      .run(OPENCLAW_STATE_SCHEMA_VERSION);
+    resolveStateSchemaVersionToPublish(source);
+    if (floor === 43) {
+      resolveStateSchemaVersionToPublish(source, floor);
+    }
+    expect(readStateSchemaMinReader(source)).toBe(floor);
+    const namespace = `state_floor_${randomUUID().replaceAll("-", "")}`;
+    namespaces.add(namespace);
+    const storeId = randomUUID();
+    const before = await inspectDatabasePort({ engine: "sqlite", db: source }, descriptor);
+    const copied = await materializeDatabasePort({
+      source: { engine: "sqlite", db: source },
+      destination: { engine: "postgres", db: client, namespace },
+      descriptor,
+      storeId,
+      assertCurrent() {},
+    });
+    const { catalog: _catalog, ...sourceVerification } = before;
+    expect(copied).toEqual(sourceVerification);
+    expect(
+      await rows(`SELECT to_jsonb(meta) -> 'min_reader' AS floor
+      FROM "${namespace}".openclaw_schema_meta AS meta WHERE store = 'state'`),
+    ).toEqual([{ floor: floor < OPENCLAW_STATE_SCHEMA_VERSION ? floor : null }]);
+    using restored = openNodeSqliteDatabase(":memory:");
+    expect(
+      await materializeDatabasePort({
+        source: { engine: "postgres", db: client, namespace },
+        destination: { engine: "sqlite", db: restored },
+        descriptor,
+        storeId,
+        assertCurrent() {},
+      }),
+    ).toEqual(copied);
+    expect(readStateSchemaMinReader(restored)).toBe(floor);
   });
 
   it("round-trips the complete inventory and restores exact and sanitized backups", async () => {
@@ -253,6 +297,10 @@ describe.skipIf(!connection)("shared-state database port", () => {
     const descriptor = await statePortProvider.loadDescriptor();
     using source = openNodeSqliteDatabase(":memory:");
     source.exec(descriptor.sqlite);
+    source
+      .prepare("INSERT INTO schema_meta VALUES ('primary','global',?,NULL,NULL,1,1)")
+      .run(OPENCLAW_STATE_SCHEMA_VERSION);
+    resolveStateSchemaVersionToPublish(source);
     const admitted = await admitDatabasePortDescriptor(
       { engine: "sqlite", db: source },
       descriptor,

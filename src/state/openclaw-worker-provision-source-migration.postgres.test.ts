@@ -83,9 +83,7 @@ describe.skipIf(!connection)("PostgreSQL worker provisioning source migration", 
         upgraded.prepare("SELECT * FROM worker_environments ORDER BY environment_id").all(),
       ).toEqual(expected);
       fixture.invalidate();
-      expect(() => fixture.open(source)).toThrow(
-        new RegExp(`minimum reader ${OPENCLAW_STATE_SCHEMA_VERSION}.*supports 39`, "iu"),
-      );
+      expect(() => fixture.open(source)).toThrow(/minimum reader 42.*supports 39/iu);
       const reopened = fixture.open(stateEngineSchema);
       expect(
         reopened.prepare("SELECT * FROM worker_environments ORDER BY environment_id").all(),

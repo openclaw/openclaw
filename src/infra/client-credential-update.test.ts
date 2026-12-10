@@ -487,7 +487,9 @@ describe("client credential public update custody", () => {
         using source = openNodeSqliteDatabase(f.pathname);
         // This predecessor already completed the independent shared-auth relocation.
         source
-          .prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)")
+          .prepare(
+            "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+          )
           .run(SHARED_AUTH_STORE_STATE_KEY, JSON.stringify({ location: "state-db" }), 1);
         if (damage === "metadata") {
           source

@@ -113,7 +113,7 @@ it(
           }, async () => {
             // Recreate the pending-migration condition for the exit-time reopen.
             const { db } = openOpenClawStateDatabase({ env });
-            db.exec("DROP INDEX idx_worker_session_placements_environment; PRAGMA user_version = 0;");
+            db.exec("DROP INDEX idx_worker_session_placements_environment; DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'; ALTER TABLE config_machine_state DROP COLUMN min_reader; PRAGMA user_version = 0;");
             closeOpenClawStateDatabaseForTest();
             // Flush the piped JSON envelope before restoring routing and exiting.
             await new Promise((resolve) => {

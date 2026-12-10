@@ -516,7 +516,7 @@ describe("startup retained deletion", () => {
         using state = new DatabaseSync(statePath);
         const version = OPENCLAW_STATE_SCHEMA_VERSION - Number(upgradeShared);
         state.exec(
-          upgradeShared ? getOpenClawStatePredecessorSchema(41) : OPENCLAW_STATE_SCHEMA_SQL,
+          upgradeShared ? getOpenClawStatePredecessorSchema(version) : OPENCLAW_STATE_SCHEMA_SQL,
         );
         state.exec(`PRAGMA user_version = ${version};
           INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)

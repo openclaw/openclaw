@@ -142,7 +142,11 @@ export async function authorizeGatewayConnectDevice(
     controlUiPairingKind,
   } = state;
   const isConnectAuthorizationCurrent = () => {
-    try { state.assertDeviceIdentityCurrent?.(); } catch { return false; }
+    try {
+      state.assertDeviceIdentityCurrent?.();
+    } catch {
+      return false;
+    }
     return resolveGatewayConnectPolicyFailure(context, state) === undefined;
   };
   const memberRoleScopes = await prepareOpenClawIdMemberConnect(

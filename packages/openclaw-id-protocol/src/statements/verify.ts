@@ -142,23 +142,42 @@ export function authorizeOwnerSigningKey(
       const op = input.membershipOp;
       const member = options.members?.(input.signer);
       if (member?.recovery_only && op === "add_member_device") {
-        return { ok: true, authority: { kind: "member_recovery_kit", account_id: member.account_id, device_pub: input.signer } };
+        return {
+          ok: true,
+          authority: {
+            kind: "member_recovery_kit",
+            account_id: member.account_id,
+            device_pub: input.signer,
+          },
+        };
       }
-      if (member && !member.recovery_only && (op === "add_member_device" || op === "revoke_device" || op === "set_member_recovery_kit")) {
-        return { ok: true, authority: { kind: "member_device", device_pub: input.signer, ...member } };
+      if (
+        member &&
+        !member.recovery_only &&
+        (op === "add_member_device" || op === "revoke_device" || op === "set_member_recovery_kit")
+      ) {
+        return {
+          ok: true,
+          authority: { kind: "member_device", device_pub: input.signer, ...member },
+        };
       }
     }
     return failure("not_an_owner", "signer is neither R nor a current owner device of this claw");
   }
-  const needed = input.type === "MembershipChange" && input.membershipOp === "add_owner_device"
-    ? "approve_device" : REQUIRED_CAPABILITY[input.type];
+  const needed =
+    input.type === "MembershipChange" && input.membershipOp === "add_owner_device"
+      ? "approve_device"
+      : REQUIRED_CAPABILITY[input.type];
   if (needed !== null && !caps.includes(needed)) {
     return failure("missing_capability", `signer lacks ${needed}`);
   }
   if (input.type === "OwnerDeviceCert" && !input.grantedCaps?.every((cap) => caps.includes(cap))) {
     return failure("caps_escalation", "certificate grants capabilities its signer does not hold");
   }
-  return { ok: true, authority: { kind: "owner_device", device_pub: input.signer, caps: [...caps] } };
+  return {
+    ok: true,
+    authority: { kind: "owner_device", device_pub: input.signer, caps: [...caps] },
+  };
 }
 
 /** Verifies the v1 signature, then uses the one owner-key authority decision. */
@@ -170,12 +189,22 @@ export async function verifyOwnerStatement<T extends OwnerSignedType>(
   if (!(await hasValidSignature(statement))) {
     return failure("bad_signature", "envelope signature does not verify");
   }
-  const result = authorizeOwnerSigningKey({
-    signer: statement.signer,
-    type: statement.type,
-    ...(statement.type === "MembershipChange" ? { membershipOp: (statement as SignedStatement<"MembershipChange">).body.target.op } : {}),
-    ...(statement.type === "OwnerDeviceCert" ? { grantedCaps: (statement as SignedStatement<"OwnerDeviceCert">).body.caps } : {}),
-  }, anchor, options);
+  const result = authorizeOwnerSigningKey(
+    {
+      signer: statement.signer,
+      type: statement.type,
+      // SAFETY: the signed statement type selects the validated MembershipChange body.
+      ...(statement.type === "MembershipChange"
+        ? { membershipOp: (statement as SignedStatement<"MembershipChange">).body.target.op }
+        : {}),
+      // SAFETY: the signed statement type selects the validated OwnerDeviceCert body.
+      ...(statement.type === "OwnerDeviceCert"
+        ? { grantedCaps: (statement as SignedStatement<"OwnerDeviceCert">).body.caps }
+        : {}),
+    },
+    anchor,
+    options,
+  );
   return result.ok ? { ...result, statement } : result;
 }
 

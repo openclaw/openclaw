@@ -13,7 +13,6 @@ import {
   normalizeDevicePublicKeyBase64Url,
 } from "../../../infra/device-identity.js";
 import { verifyDeviceToken } from "../../../infra/device-pairing-tokens.js";
-import { prepareGatewayIdentityProfile } from "../../bridge87-device-auth.js";
 import {
   CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
@@ -23,6 +22,7 @@ import { resolveRuntimeServiceBuildId } from "../../../version.js";
 import { captureGatewayAuthPolicy } from "../../auth-policy.js";
 import { AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET } from "../../auth-rate-limit.js";
 import type { GatewayAuthResult } from "../../auth.js";
+import { prepareGatewayIdentityProfile } from "../../bridge87-device-auth.js";
 import { getRemoteControlUiIngressContext } from "../../ingress-attribution.js";
 import {
   checkDeviceTokenPeer,
@@ -413,17 +413,26 @@ async function authenticateGatewayConnectCore(
     if (providedNonce !== context.handler.connectNonce) {
       return await rejectDeviceAuthInvalid("device-nonce-mismatch", "device nonce mismatch");
     }
-    const identityProfile = await prepareGatewayIdentityProfile(connectParams, { host: requestHost ?? "", origin: requestOrigin, role, scopes });
-    if (!identityProfile) { return await rejectDeviceAuthInvalid("device-signature", "device identity profile invalid"); }
-    assertDeviceIdentityCurrent = identityProfile.assertCurrent;
-    deviceAuthPayloadVersion = identityProfile.version ?? resolveDeviceSignaturePayloadVersion({
-      device,
-      connectParams,
+    const identityProfile = await prepareGatewayIdentityProfile(connectParams, {
+      host: requestHost ?? "",
+      origin: requestOrigin,
       role,
       scopes,
-      signedAtMs: signedAt,
-      nonce: providedNonce,
     });
+    if (!identityProfile) {
+      return await rejectDeviceAuthInvalid("device-signature", "device identity profile invalid");
+    }
+    assertDeviceIdentityCurrent = identityProfile.assertCurrent;
+    deviceAuthPayloadVersion =
+      identityProfile.version ??
+      resolveDeviceSignaturePayloadVersion({
+        device,
+        connectParams,
+        role,
+        scopes,
+        signedAtMs: signedAt,
+        nonce: providedNonce,
+      });
     if (!deviceAuthPayloadVersion) {
       return await rejectDeviceAuthInvalid("device-signature", "device signature invalid");
     }

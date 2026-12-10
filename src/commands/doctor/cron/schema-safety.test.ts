@@ -46,6 +46,15 @@ async function writeFutureSchema(databasePath: string): Promise<void> {
   await fs.mkdir(path.dirname(databasePath), { recursive: true });
   using database = new DatabaseSync(databasePath);
   database.exec(futureSchemaSql);
+  if (
+    database
+      .prepare("SELECT 1 FROM pragma_table_info('config_machine_state') WHERE name = 'min_reader'")
+      .get()
+  ) {
+    database.exec(
+      "UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion'",
+    );
+  }
 }
 
 async function createFixture(futureSchema = true) {

@@ -201,7 +201,7 @@ it.each([
        DELETE FROM agent_databases;
        PRAGMA user_version = ${schemaVersion};
        UPDATE schema_meta SET schema_version = ${schemaVersion} WHERE meta_key = 'primary';
-       UPDATE config_machine_state SET value_json = '${schemaVersion}'
+       UPDATE config_machine_state SET value_json = '${schemaVersion}', min_reader = NULL
          WHERE state_key = 'state.schema.contentVersion';
        INSERT INTO cron_run_receipts (cursor_id, receipt_id, store_key, job_id, config_revision,
          agent_id, status, owner_pid, started_at_ms, finished_at_ms)

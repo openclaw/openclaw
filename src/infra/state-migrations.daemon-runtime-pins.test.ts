@@ -65,7 +65,9 @@ function receipt() {
 }
 function seedSource(rows: DaemonRuntimePinRow[]): void {
   sourceDb((db) => {
-    const insert = db.prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)");
+    const insert = db.prepare(
+      "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+    );
     for (const row of rows) {
       insert.run(row.state_key, row.value_json, row.updated_at_ms);
     }

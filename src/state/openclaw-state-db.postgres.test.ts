@@ -375,11 +375,9 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
     try {
       namespace = withEngineStoreAdmission(() =>
         runOpenClawStateWriteTransaction(({ db }) => {
-          db.prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)").run(
-            stateKey,
-            "before",
-            1,
-          );
+          db.prepare(
+            "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+          ).run(stateKey, "before", 1);
           return expectDefined(getPostgresPhysicalFacts(db), "PostgreSQL fixture").namespace;
         }, options),
       );

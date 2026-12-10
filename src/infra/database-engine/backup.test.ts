@@ -300,7 +300,9 @@ it.skipIf(!connection)(
             using shared = openNodeSqliteDatabase(sharedPath);
             shared.exec("PRAGMA wal_checkpoint(TRUNCATE)");
             shared
-              .prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)")
+              .prepare(
+                "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+              )
               .run("team-reports.fixture", "{}", 1);
             const capture = () =>
               ["", "-wal", "-shm", "-journal"].map((suffix) => {

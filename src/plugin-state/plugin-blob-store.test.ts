@@ -393,7 +393,9 @@ describe("plugin-blob-store.readonly", () => {
     const store = createStore(state.env);
     await store.register("saved", bytes(1), { version: 1 });
     const { db, path: databasePath } = openOpenClawStateDatabase({ env: state.env });
-    db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`);
+    db.exec(
+      `PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
+    );
     for (const operation of ["lookup", "entries"] as const) {
       await expect(
         operation === "lookup" ? store.lookup("saved") : store.entries(),

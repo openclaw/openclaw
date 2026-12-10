@@ -53,9 +53,7 @@ describe.skipIf(!connection)("PostgreSQL approval requester profile migration", 
         .prepare("UPDATE operator_approvals SET requested_by_profile_id = ? WHERE approval_id = ?")
         .run("trusted-profile", "original");
       fixture.invalidate();
-      expect(() => fixture.open(source)).toThrow(
-        new RegExp(`minimum reader ${OPENCLAW_STATE_SCHEMA_VERSION}.*supports 40`, "iu"),
-      );
+      expect(() => fixture.open(source)).toThrow(/minimum reader 42.*supports 40/iu);
       const reopened = fixture.open(stateEngineSchema);
       expect(
         reopened.prepare("SELECT cursor_id, requested_by_profile_id FROM operator_approvals").get(),

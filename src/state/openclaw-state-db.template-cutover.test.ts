@@ -45,7 +45,9 @@ function ordinaryRows(db: EngineConnection, provenance: boolean) {
     agents: db.prepare("SELECT * FROM agent_databases ORDER BY agent_id").all(),
     profile: db.prepare("SELECT * FROM user_profiles ORDER BY id").all(),
     settings: db
-      .prepare("SELECT * FROM config_machine_state WHERE state_key = 'ordinary.setting'")
+      .prepare(
+        "SELECT state_key, value_json, updated_at_ms FROM config_machine_state WHERE state_key = 'ordinary.setting'",
+      )
       .all(),
     ...(provenance
       ? { provenance: db.prepare("SELECT rowid, * FROM agent_provenance ORDER BY agent_id").all() }

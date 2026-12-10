@@ -87,7 +87,9 @@ function machineRow(db: EngineConnection, key: string, timestamps = false) {
   );
 }
 function putMachine(db: EngineConnection, key: string, json: string, updatedAt: number) {
-  db.prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)").run(key, json, updatedAt);
+  db.prepare(
+    "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+  ).run(key, json, updatedAt);
 }
 function updateMachine(db: EngineConnection, key: string, json: string, updatedAt: number) {
   db.prepare(
@@ -238,7 +240,9 @@ it.each(["legacy-main", "state-db"])(
       } else {
         seed.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "agent_deletion_journal"));
         seed
-          .prepare("INSERT INTO config_machine_state VALUES ('auth.sharedStore', ?, 1)")
+          .prepare(
+            "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('auth.sharedStore', ?, 1)",
+          )
           .run(JSON.stringify({ location }));
         seed
           .prepare(
@@ -467,7 +471,7 @@ it("does not pin runtime auth ownership during copied inspection", async () => {
     using database = new DatabaseSync(statePath);
     database.exec(`
         CREATE TABLE config_machine_state (state_key TEXT, value_json TEXT, updated_at_ms INTEGER);
-        INSERT INTO config_machine_state VALUES ('auth.sharedStore', '{"location":"state-db"}', 1);
+        INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('auth.sharedStore', '{"location":"state-db"}', 1);
       `);
   }
   expect(prepareSharedAuthStoreOwnershipForNative(fixture.env)).toEqual({ location: "state-db" });

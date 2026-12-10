@@ -23,6 +23,17 @@ export function writeUnreadableNewerStateSchema(databasePath: string) {
         ON skill_workshop_collection_reviews(review_id, create_time DESC);
       PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};
     `);
+    if (
+      database
+        .prepare(
+          "SELECT 1 FROM pragma_table_info('config_machine_state') WHERE name = 'min_reader'",
+        )
+        .get()
+    ) {
+      database.exec(
+        "UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion'",
+      );
+    }
     database.enableDefensive?.(false);
     database.exec("PRAGMA writable_schema = ON");
     database

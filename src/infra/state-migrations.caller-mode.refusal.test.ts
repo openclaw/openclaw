@@ -620,6 +620,8 @@ module.exports = { stateMigrations: [{
     const legacy = new DatabaseSync(stateDatabasePath);
     try {
       legacy.exec(`
+        DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion';
+        ALTER TABLE config_machine_state DROP COLUMN min_reader;
         PRAGMA user_version = 8;
         UPDATE schema_meta SET schema_version = 8;
       `);

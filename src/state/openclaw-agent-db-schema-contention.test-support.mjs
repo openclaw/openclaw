@@ -10,7 +10,9 @@ process.once("message", () => {
   try {
     agent.exec("INSERT INTO auth_profile_state VALUES ('schema-lock-order', '{}', 1)");
     shared.exec("BEGIN IMMEDIATE");
-    shared.exec("INSERT INTO config_machine_state VALUES ('schema-lock-order', '{}', 1)");
+    shared.exec(
+      "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('schema-lock-order', '{}', 1)",
+    );
     shared.exec("COMMIT");
     agent.exec("COMMIT");
     outcome = { status: "committed" };

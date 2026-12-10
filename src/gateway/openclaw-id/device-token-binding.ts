@@ -19,7 +19,9 @@ export type DeviceTokenBinding = {
 
 /** The binding owner the OpenClaw ID service publishes while it is on. */
 export type DeviceTokenBindingOwner = {
-  identityKeySet?: (devicePub: string) => { clawId: string; binding: Bridge87IdentityKeySet | undefined; active: boolean } | undefined;
+  identityKeySet?: (
+    devicePub: string,
+  ) => { clawId: string; binding: Bridge87IdentityKeySet | undefined; active: boolean } | undefined;
   /** The bound peer key of a device token, if any. Synchronous: served from memory. */
   lookup(deviceId: string, role: string): string | undefined;
   /** Records that a token was issued to `peerKey` (write-through to the claw record). */
@@ -80,7 +82,9 @@ export async function prepareDeviceTokenBindingLookup(): Promise<
 export async function prepareIdentityKeySetLookup() {
   await loading;
   return (devicePub: string) => {
-    if (owner === "unreadable") { throw new Error("OpenClaw ID identity profiles are unavailable"); }
+    if (owner === "unreadable") {
+      throw new Error("OpenClaw ID identity profiles are unavailable");
+    }
     return owner?.identityKeySet?.(devicePub);
   };
 }

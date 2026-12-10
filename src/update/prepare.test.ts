@@ -242,6 +242,7 @@ process.exit(result.status ?? 1);
           database.db.exec(`
             PRAGMA user_version = ${state};
             UPDATE schema_meta SET schema_version = ${state} WHERE meta_key = 'primary';
+            UPDATE config_machine_state SET value_json = '${state}', min_reader = NULL WHERE state_key = 'state.schema.contentVersion';
           `);
         }
         expect(

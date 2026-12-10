@@ -378,7 +378,9 @@ describe("automatic client credential preparation", () => {
           .run(identity.deviceId, "node", "synthetic-upgrade-token", '["node.invoke"]', 123);
         if (pinned) {
           database
-            .prepare("INSERT INTO config_machine_state VALUES (?,?,?)")
+            .prepare(
+              "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?,?,?)",
+            )
             .run(pin.state_key, pin.value_json, pin.updated_at_ms);
         }
       }
@@ -452,7 +454,11 @@ describe("automatic client credential preparation", () => {
     const key = "daemon-runtime-pin:" + "b".repeat(64);
     {
       using database = new DatabaseSync(fixture.shared);
-      database.prepare("INSERT INTO config_machine_state VALUES (?,?,?)").run(key, "source", 1);
+      database
+        .prepare(
+          "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?,?,?)",
+        )
+        .run(key, "source", 1);
     }
     withDaemonRuntimePinStore(fixture.env, true, (db) => {
       db.prepare("INSERT INTO daemon_runtime_pins VALUES (?,?,?)").run(key, "target", 2);

@@ -44,7 +44,9 @@ it.each([
       await closeStateDatabaseForTest();
       {
         using database = new DatabaseSync(databasePath);
-        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        database.exec(
+          `PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
+        );
         database
           .prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
           .run("9999.1.1");

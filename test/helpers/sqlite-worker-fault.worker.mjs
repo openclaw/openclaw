@@ -18,10 +18,14 @@ DatabaseSync.prototype.exec = function (sql) {
   if (index !== undefined && /^\s*commit\s*;?\s*$/iu.test(sql)) {
     afterCommit.delete(this);
     Atomics.store(enabled, index, 0);
-    if (observed) Atomics.store(observed, index, 2);
+    if (observed) {
+      Atomics.store(observed, index, 2);
+    }
     process.exit(1);
   }
-  if (/^\s*rollback\b/iu.test(sql)) afterCommit.delete(this);
+  if (/^\s*rollback\b/iu.test(sql)) {
+    afterCommit.delete(this);
+  }
   return result;
 };
 const statements = new WeakMap();
@@ -34,17 +38,25 @@ DatabaseSync.prototype.prepare = function (sql) {
   });
   return statement;
 };
-const faults = rules.map((rule) => ({ ...rule, match: new RegExp(rule.pattern, rule.flags) }));
+const faults = rules.map((rule) =>
+  Object.assign({}, rule, { match: new RegExp(rule.pattern, rule.flags) }),
+);
 function install(statement, args) {
   const prepared = statements.get(statement);
   if (!prepared) {
     return () => {};
   }
   const selected = faults.filter((fault, index) => {
-    const supplied = args.flatMap((value) => value && typeof value === "object" && !ArrayBuffer.isView(value) ? Object.values(value) : [value]);
-    const parametersMatch = !fault.parametersInclude || fault.parametersInclude.every((value) => supplied.includes(value));
-    if (!Atomics.load(enabled, index) || !fault.match.test(prepared.sql) ||
-        !parametersMatch) {
+    const supplied = new Set(
+      args.flatMap((value) =>
+        value && typeof value === "object" && !ArrayBuffer.isView(value)
+          ? Object.values(value)
+          : [value],
+      ),
+    );
+    const parametersMatch =
+      !fault.parametersInclude || fault.parametersInclude.every((value) => supplied.has(value));
+    if (!Atomics.load(enabled, index) || !fault.match.test(prepared.sql) || !parametersMatch) {
       return false;
     }
     if ("exitAfterCommit" in fault) {
@@ -53,7 +65,9 @@ function install(statement, args) {
     }
     if ("exitOnMatch" in fault) {
       if (Atomics.sub(enabled, index, 1) === 1) {
-        if (observed) Atomics.store(observed, index, 1);
+        if (observed) {
+          Atomics.store(observed, index, 1);
+        }
         process.exit(1);
       }
       return false;

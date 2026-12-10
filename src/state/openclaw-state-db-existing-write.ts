@@ -80,6 +80,21 @@ type ExistingWriteOperation<T> = (database: {
 
 export type ExistingOpenClawStateWriter = ReturnType<typeof createExistingOpenClawStateWriter>;
 
+function withStateReaderFloorCompatibility(
+  compatibility?: SqliteSchemaCompatibility,
+): SqliteSchemaCompatibility {
+  return {
+    ...compatibility,
+    allowedColumnDefinitions: {
+      ...compatibility?.allowedColumnDefinitions,
+      "config_machine_state.min_reader": [
+        ...(compatibility?.allowedColumnDefinitions?.["config_machine_state.min_reader"] ?? []),
+        "min_reader INTEGER",
+      ],
+    },
+  };
+}
+
 function assertExistingOpenClawStateSchemaMetadata(
   db: DatabaseSync,
   pathname: string,
@@ -120,7 +135,12 @@ function assertExistingOpenClawStateSchema(
     assertStateDatabaseIntegrityOnce(db, pathname);
   }
   if (schemaSql !== undefined) {
-    assertSqliteSchemaContains(db, pathname, schemaSql, compatibility);
+    assertSqliteSchemaContains(
+      db,
+      pathname,
+      schemaSql,
+      withStateReaderFloorCompatibility(compatibility),
+    );
   }
   return version;
 }
@@ -290,7 +310,7 @@ function createExistingOpenClawStateWriter(
               // Validate present objects before first use: CREATE IF NOT EXISTS
               // must not hide drift or repair an incomplete existing table.
               assertSqliteSchemaContains(db, pathname, contract.schemaSql, {
-                ...contract.schemaCompatibility,
+                ...withStateReaderFloorCompatibility(contract.schemaCompatibility),
                 allowedMissingTables: getCanonicalSqliteTableNames(contract.schemaSql),
               });
               admitSqliteSchema(db);
@@ -299,7 +319,7 @@ function createExistingOpenClawStateWriter(
                 db,
                 pathname,
                 contract.schemaSql,
-                contract.schemaCompatibility,
+                withStateReaderFloorCompatibility(contract.schemaCompatibility),
               );
             }
             if (needsAdmission) {

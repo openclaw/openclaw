@@ -1847,6 +1847,7 @@ describe("openclaw state database", () => {
         requireNativeSqliteDatabase(currentSchema.db),
         "previous v9 reader",
         getOpenClawStateRuntimeSchema({ includeVersionLazyAdditiveTables: false }),
+        { allowedColumnDefinitions: { "config_machine_state.min_reader": ["min_reader INTEGER"] } },
       ),
     ).not.toThrow();
     closeOpenClawStateDatabaseForTest();
@@ -2142,7 +2143,9 @@ describe("openclaw state database", () => {
 
     const futureVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
     const source = openNativeDatabase(databasePath);
-    source.exec(`PRAGMA user_version = ${futureVersion}`);
+    source.exec(
+      `PRAGMA user_version = ${futureVersion}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
+    );
     source.close();
     const readers = new Set<DatabaseSync>();
     let privateDirectory: string | undefined;
@@ -2934,7 +2937,9 @@ describe("openclaw state database", () => {
     const { options, databasePath } = createStateFixture();
     createUnsafeIndexDrift(databasePath);
     const db = openNativeDatabase(databasePath);
-    db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`);
+    db.exec(
+      `PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
+    );
     db.close();
 
     const firstFailure = captureFailure(() => openOpenClawStateDatabase(options));

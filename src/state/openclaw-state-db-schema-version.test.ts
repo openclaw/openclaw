@@ -13,6 +13,7 @@ import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.j
 import { createUpdateRun } from "../infra/update-run-ledger.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { STATE_DEFAULT_READER_FLOOR } from "./openclaw-schema-versions.js";
 import {
   getStateSchemaVersionAdmission,
   publishStateSchemaVersionAdmission,
@@ -34,7 +35,6 @@ import {
   resolveStateSchemaVersionToPublish,
   writeStateSchemaContentVersion,
 } from "./openclaw-state-schema-publication.js";
-import { OPENCLAW_STATE_DEFAULT_READER_FLOOR } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const databases: DatabaseSync[] = [];
@@ -421,8 +421,10 @@ it("publishes a monotonic state floor in the version writer's transaction", () =
   ).toThrow("rollback strict publication");
   expect(floor.get(CONTENT_VERSION_KEY)).toEqual({ min_reader: 1 });
   runSqliteImmediateTransactionSync(database, () => resolveStateSchemaVersionToPublish(database));
-  expect(floor.get(CONTENT_VERSION_KEY)).toEqual({ min_reader: OPENCLAW_STATE_DEFAULT_READER_FLOOR });
-  runSqliteImmediateTransactionSync(database, () => writeStateSchemaContentVersion(database, OPENCLAW_STATE_SCHEMA_VERSION));
+  expect(floor.get(CONTENT_VERSION_KEY)).toEqual({ min_reader: STATE_DEFAULT_READER_FLOOR });
+  runSqliteImmediateTransactionSync(database, () =>
+    writeStateSchemaContentVersion(database, OPENCLAW_STATE_SCHEMA_VERSION),
+  );
   // Ordinary publication after a feature-owned write must read the physical floor,
   // even though this connection's admitted version facts predate that write.
   runSqliteImmediateTransactionSync(database, () => resolveStateSchemaVersionToPublish(database));

@@ -436,7 +436,7 @@ it("restores the cached connection timeout after preparation fails during schema
     const database = openOpenClawStateDatabase({ env: state.env });
     database.db
       .prepare(
-        "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+        "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json, updated_at_ms=excluded.updated_at_ms",
       )
       .run(CONTENT_VERSION_KEY, String(OPENCLAW_STATE_SCHEMA_VERSION), Date.now());
     database.db.exec(`

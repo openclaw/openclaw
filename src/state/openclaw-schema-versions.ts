@@ -92,7 +92,7 @@ export function agentReaderFloor(
 // v5 records durable cloud-worker result refs on pending workspace fences.
 export const OPENCLAW_STATE_SCHEMA_VERSION = 43;
 /** Ordinary v43 stores remain readable by v42 until bridge87 is durably installed. */
-export const OPENCLAW_STATE_DEFAULT_READER_FLOOR = 42;
+export const STATE_DEFAULT_READER_FLOOR = 42;
 
 export type OpenClawSchemaVersions = {
   state: number;

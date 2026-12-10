@@ -53,6 +53,7 @@ import {
   buildRateLimitIdentityKey,
   type AuthRateLimiter,
 } from "./auth-rate-limit.js";
+import { prepareGatewayIdentityProfile } from "./bridge87-device-auth.js";
 import {
   broadcastSetupHandoffDeliveryUncertain,
   broadcastSetupHandoffCompletion,
@@ -91,7 +92,6 @@ import { withSerializedRateLimitAttempt } from "./rate-limit-attempt-serializati
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { resolveConnectAuthDecision } from "./server/ws-connection/auth-context.js";
 import { resolveDeviceSignaturePayloadVersion } from "./server/ws-connection/handshake-auth-helpers.js";
-import { prepareGatewayIdentityProfile } from "./bridge87-device-auth.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 import type { QueuedNodeEvent, WatchNodeSession } from "./watch-node-http.types.js";
 
@@ -505,16 +505,26 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
       sendUnauthorized(res);
       return;
     }
-    const identityProfile = await prepareGatewayIdentityProfile(connect, { host: req.headers.host ?? "", origin: typeof req.headers.origin === "string" ? req.headers.origin : undefined, role: "node", scopes: [] });
-    if (!identityProfile) { sendUnauthorized(res); return; }
-    const signatureVersion = identityProfile.version ?? resolveDeviceSignaturePayloadVersion({
-      device: { ...connect.device, publicKey },
-      connectParams: connect,
+    const identityProfile = await prepareGatewayIdentityProfile(connect, {
+      host: req.headers.host ?? "",
+      origin: typeof req.headers.origin === "string" ? req.headers.origin : undefined,
       role: "node",
       scopes: [],
-      signedAtMs: connect.device.signedAt,
-      nonce: connect.device.nonce,
     });
+    if (!identityProfile) {
+      sendUnauthorized(res);
+      return;
+    }
+    const signatureVersion =
+      identityProfile.version ??
+      resolveDeviceSignaturePayloadVersion({
+        device: { ...connect.device, publicKey },
+        connectParams: connect,
+        role: "node",
+        scopes: [],
+        signedAtMs: connect.device.signedAt,
+        nonce: connect.device.nonce,
+      });
     if (!signatureVersion) {
       sendUnauthorized(res);
       return;
@@ -591,7 +601,14 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         silent: true,
       });
       const approved = await approveBootstrapDevicePairing(pairing.request.requestId, profile, {
-        isApprovalCurrent: () => { try { identityProfile.assertCurrent(); return true; } catch { return false; } },
+        isApprovalCurrent: () => {
+          try {
+            identityProfile.assertCurrent();
+            return true;
+          } catch {
+            return false;
+          }
+        },
         onTokensReplaced: options.onDeviceTokensReplaced,
       });
       if (approved?.status !== "approved") {

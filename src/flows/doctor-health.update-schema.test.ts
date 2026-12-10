@@ -65,6 +65,15 @@ function executeSql(file: string, sql: string) {
 function setSchemaVersion(databasePath: string, version: number): void {
   using db = new DatabaseSync(databasePath);
   db.exec(`PRAGMA user_version = ${version};`);
+  if (
+    db
+      .prepare("SELECT 1 FROM pragma_table_info('config_machine_state') WHERE name = 'min_reader'")
+      .get()
+  ) {
+    db.prepare(
+      "UPDATE config_machine_state SET value_json = ?, min_reader = NULL WHERE state_key = 'state.schema.contentVersion'",
+    ).run(String(version));
+  }
   db.prepare("UPDATE schema_meta SET schema_version = ? WHERE meta_key = 'primary'").run(version);
 }
 

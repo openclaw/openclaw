@@ -220,7 +220,7 @@ it.each([false, true])(
       );
       database
         .prepare(
-          "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+          "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json, updated_at_ms=excluded.updated_at_ms",
         )
         .run("state.schema.contentVersion", String(supportedVersions.state), Date.now());
       if (damaged) {
@@ -582,7 +582,9 @@ it("keeps readiness on the admitted shared-state snapshot and observes changes i
     await withArtifactPreservingStateReads(() =>
       withOpenClawStateDatabaseReadSnapshot(
         async () => {
-          state.db.exec(`PRAGMA user_version = ${supportedVersions.state + 1};`);
+          state.db.exec(
+            `PRAGMA user_version = ${supportedVersions.state + 1}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
+          );
           expect(await inspect()).toEqual(compatible);
         },
         { env: fixture.env },
@@ -621,7 +623,9 @@ it.each(["DELETE", "WAL"])(
     } finally {
       writer.exec("ROLLBACK;");
     }
-    writer.exec(`PRAGMA user_version=${supportedVersions.state + 1};`);
+    writer.exec(
+      `PRAGMA user_version=${supportedVersions.state + 1}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
+    );
     expect(await inspect()).toMatchObject({
       incompatible: [versionRow("state", pathname, supportedVersions.state + 1)],
       indeterminate: [],

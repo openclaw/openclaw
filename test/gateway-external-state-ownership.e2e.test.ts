@@ -45,7 +45,7 @@ function seedDeferredState(instance: OpenClawTestInstance, terminal: boolean) {
     const now = Date.now();
     // Migration content is already committed; the runner suite proves the v15 rebuild itself.
     db.prepare(`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
-      VALUES ('state.schema.contentVersion', ?, ?)`).run(
+      VALUES ('state.schema.contentVersion', ?, ?) ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json, updated_at_ms=excluded.updated_at_ms`).run(
       String(OPENCLAW_STATE_SCHEMA_VERSION),
       now,
     );

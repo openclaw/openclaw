@@ -1,8 +1,8 @@
+import type { Bridge87IdentityKeySet } from "../bridge87.js";
 // Reference model of the Gateway's membership authority (owner-key spec section 7).
 // Pure and in-memory: the Gateway owns persistence, transport and side effects; it can
 // use these rules directly or must pass the same acceptance tests.
 import { bytesToHex } from "../bytes.js";
-import type { Bridge87IdentityKeySet } from "../bridge87.js";
 import {
   rawPublicKey,
   type Ed25519PublicKey,

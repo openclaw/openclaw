@@ -9,7 +9,6 @@ import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../../packages/gateway-
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { resolveControlUiLinkLocation } from "../../../config/control-ui-link-base.js";
 import { sha256Base64Url } from "../../../infra/crypto-digest.js";
-import { isBridge87EvaluationEnabled } from "../../../infra/ml-dsa-87.js";
 import {
   redeemDeviceBootstrapTokenProfile,
   restoreGenericDeviceBootstrapToken,
@@ -20,6 +19,7 @@ import {
 } from "../../../infra/device-pairing-node.js";
 import { recordPairedDeviceAccess } from "../../../infra/device-pairing.js";
 import { formatErrorMessage as formatError } from "../../../infra/errors.js";
+import { isBridge87EvaluationEnabled } from "../../../infra/ml-dsa-87.js";
 import { NODE_MCP_ELICITATION_CAPABILITY } from "../../../infra/node-commands.js";
 import { commitPresence } from "../../../infra/system-presence.js";
 import { getGatewaySuspendAdmissionPhase } from "../../../process/gateway-work-admission.js";
@@ -237,7 +237,9 @@ export async function sendGatewayHello(
         ? events
         : events.filter((event) => !event.startsWith("openclawId.")),
       capabilities: [
-        ...(isBridge87EvaluationEnabled() ? [GATEWAY_SERVER_CAPS.IDENTITY_BRIDGE87_EVALUATION] : []),
+        ...(isBridge87EvaluationEnabled()
+          ? [GATEWAY_SERVER_CAPS.IDENTITY_BRIDGE87_EVALUATION]
+          : []),
         GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE,
         SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
         GATEWAY_SERVER_CAPS.BOARD_WIDGET_PUT_CANVAS_DOC,

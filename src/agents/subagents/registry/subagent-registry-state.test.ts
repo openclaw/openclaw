@@ -408,7 +408,9 @@ describe("subagent registry state", () => {
       save(runs("retained"));
       const { db } = stateDatabase.openOpenClawStateDatabase();
       const version = readSqliteUserVersion(requireNativeSqliteDatabase(db));
-      db.exec("PRAGMA user_version = 2147483647");
+      db.exec(
+        "PRAGMA user_version = 2147483647; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';",
+      );
       try {
         await expect(prepareOptional()).rejects.toThrow("newer schema version");
         expect(snapshotIdentity()).toBeUndefined();

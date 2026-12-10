@@ -377,6 +377,7 @@ it("installs additive owner state without changing the database version", async 
   );
   expect(() =>
     assertSqliteSchemaContains(requireNativeSqliteDatabase(db), "prior schema", priorSchema, {
+      allowedColumnDefinitions: { "config_machine_state.min_reader": ["min_reader INTEGER"] },
       allowedMissingTables: FIRST_USE_STATE_TABLES,
     }),
   ).not.toThrow();

@@ -9,6 +9,7 @@ import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "./openclaw-state-db-co
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import {
   addPreCutoverClientCredentialTablesForTest,
+  restorePreBridge87StateMetadataForTest,
   restorePreTemplateStateIdentifiersForTest,
 } from "./openclaw-state-schema.test-support.js";
 
@@ -134,6 +135,9 @@ export function materializeV2026_7_1_2StateDatabase(stateDir: string) {
 
 // Synthetic pre-v8 databases must not retain the current placement-only index.
 export function markStateDatabaseVersion(database: DatabaseSync, version: number): void {
+  if (version < 43) {
+    restorePreBridge87StateMetadataForTest(database);
+  }
   if (version < 36) {
     restorePreTemplateStateIdentifiersForTest(database);
   }

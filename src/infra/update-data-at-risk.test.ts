@@ -45,7 +45,9 @@ function setStateUserVersion(version: number) {
   revokeSqliteDatabaseAdmissionsForPath(databasePath);
   const database = new DatabaseSync(databasePath);
   try {
-    database.exec(`PRAGMA user_version = ${version}`);
+    database.exec(
+      `PRAGMA user_version = ${version}; UPDATE config_machine_state SET value_json = '${version}', min_reader = NULL WHERE state_key = 'state.schema.contentVersion'`,
+    );
   } finally {
     database.close();
   }

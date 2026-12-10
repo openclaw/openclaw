@@ -328,6 +328,7 @@ describe("private profile backgrounds", () => {
         "",
       );
       assertSqliteSchemaContains(olderReader, options.path, previousSchema, {
+        allowedColumnDefinitions: { "config_machine_state.min_reader": ["min_reader INTEGER"] },
         allowedMissingTables: [...FIRST_USE_STATE_TABLES],
         allowedMissingIndexes: [...FIRST_USE_STATE_INDEXES],
       });

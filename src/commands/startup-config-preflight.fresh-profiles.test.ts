@@ -98,7 +98,9 @@ it.each(producers)("preserves legacy runtime pin handoff through %s", async (cre
     runOpenClawStateWriteTransaction(
       ({ db }) =>
         db
-          .prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)")
+          .prepare(
+            "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+          )
           .run("daemon-runtime-pin:legacy", '{"version":1,"runtime":"node"}', 123),
       { env: state.env },
     );

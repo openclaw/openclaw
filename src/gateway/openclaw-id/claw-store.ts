@@ -182,7 +182,10 @@ type StoredClawCore = Omit<
   | "member_recovery_uses"
 > & {
   v: 2;
-  authority: Omit<AuthorityState, "owner_devices" | "members" | "invites" | "identity_key_sets"> | null;
+  authority: Omit<
+    AuthorityState,
+    "owner_devices" | "members" | "invites" | "identity_key_sets"
+  > | null;
 };
 
 type ClawRows = {
@@ -214,13 +217,18 @@ function openStore(bridge87ReaderFence?: true) {
 }
 
 /** Bind an upgrade to the existing physical SQLite admission, without exposing its path. */
-export async function captureClawStoreIdentity(): Promise<{ id: string; assertCurrent: () => void }> {
+export async function captureClawStoreIdentity(): Promise<{
+  id: string;
+  assertCurrent: () => void;
+}> {
   const captured = captureOpenClawStateReadContext();
   if (captured.databaseEngineSelection?.effectiveEngines.state === "postgres") {
     throw new Error("bridge87 evaluation requires the SQLite state owner");
   }
   const identity = captured.admission.identity;
-  const id = await bridge87Digest(utf8(`openclaw/claw-store/v1\0${identity.key}\0${identity.birthtime ?? ""}`));
+  const id = await bridge87Digest(
+    utf8(`openclaw/claw-store/v1\0${identity.key}\0${identity.birthtime ?? ""}`),
+  );
   captured.admission.assertCurrent();
   return { id, assertCurrent: captured.admission.assertCurrent };
 }
@@ -238,7 +246,13 @@ export function clawStoreRows(record: StoredClaw): ClawRows {
   } = record;
   let anchor: StoredClawCore["authority"] = null;
   if (authority) {
-    const { owner_devices: _owners, members: _members, invites: _invites, identity_key_sets: _identity, ...rest } = authority;
+    const {
+      owner_devices: _owners,
+      members: _members,
+      invites: _invites,
+      identity_key_sets: _identity,
+      ...rest
+    } = authority;
     anchor = rest;
   }
   // Thirty-two accounts with ten maximum-length device labels fit the 1 MiB row limit.
@@ -262,7 +276,12 @@ export function clawStoreRows(record: StoredClaw): ClawRows {
   return {
     current: { ...core, v: 2, authority: anchor },
     "owner-devices": authority?.owner_devices ?? {},
-    ...Object.fromEntries(Object.entries(authority?.identity_key_sets ?? {}).map(([device, binding]) => [`identity-key-set:${device}`, binding])),
+    ...Object.fromEntries(
+      Object.entries(authority?.identity_key_sets ?? {}).map(([device, binding]) => [
+        `identity-key-set:${device}`,
+        binding,
+      ]),
+    ),
     members: Object.fromEntries(memberEntries.slice(0, 32)),
     ...memberRows,
     ...browserRows,
@@ -302,6 +321,14 @@ export async function readStoredClaw(): Promise<StoredClaw | undefined> {
     // SAFETY: only clawStoreRows writes these evidence rows, atomically with admission.
     .map(([, value]) => value as MemberRecoveryUse)
     .toSorted((a, b) => a.seq - b.seq);
+  const identityKeySets = Object.fromEntries(
+    [...entries.keys()]
+      .filter((key) => key.startsWith("identity-key-set:"))
+      .map((key) => {
+        const device = key.slice("identity-key-set:".length);
+        return [device, section(`identity-key-set:${device}`)];
+      }),
+  );
   return {
     ...record,
     v: 1,
@@ -318,9 +345,7 @@ export async function readStoredClaw(): Promise<StoredClaw | undefined> {
               .map(([, value]) => value as AuthorityState["members"]),
           ),
           invites: section("invites"),
-          ...([...entries.keys()].some((key) => key.startsWith("identity-key-set:")) ? {
-            identity_key_sets: Object.fromEntries([...entries].filter(([key]) => key.startsWith("identity-key-set:")).map(([key, value]) => [key.slice("identity-key-set:".length), value])),
-          } : {}),
+          ...(Object.keys(identityKeySets).length ? { identity_key_sets: identityKeySets } : {}),
         }
       : null,
     invite_reports: section("invite-reports"),
@@ -348,7 +373,9 @@ export async function writeStoredClaw(
   roles: readonly PreparedMemberRole[] = [],
   onCommitted?: () => void,
 ): Promise<void> {
-  const store = openStore(Object.keys(record.authority?.identity_key_sets ?? {}).length ? true : undefined);
+  const store = openStore(
+    Object.keys(record.authority?.identity_key_sets ?? {}).length ? true : undefined,
+  );
   const entries = new Map(Object.entries(clawStoreRows(record)));
   if (!roles.length) {
     await store.replace(entries, assertCurrent);

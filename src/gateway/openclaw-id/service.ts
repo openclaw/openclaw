@@ -14,7 +14,13 @@ import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 // process, opens no sockets and contacts no OpenClaw ID, Discovery or relay
 // service. Everything heavier is imported only after the switch turns on.
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
-import type { IdentityUpgradeAdmission, IdentityUpgradePreparation, LinkCommit, LinkPreparation, OpenClawIdAuthority } from "./authority.js";
+import type {
+  IdentityUpgradeAdmission,
+  IdentityUpgradePreparation,
+  LinkCommit,
+  LinkPreparation,
+  OpenClawIdAuthority,
+} from "./authority.js";
 import type { ClawNameRequest } from "./claw-name-check.js";
 import type { OpenClawIdAccount, StoredClaw } from "./claw-store.js";
 import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
@@ -475,7 +481,9 @@ export function createOpenClawIdService(params: {
   ): Promise<OpenClawIdRemovalSummary | undefined> => {
     const effects = await getEffects();
     for (const event of events) {
-      if (event.type === "identity_floor_changed") { effects?.retireIdentityConnections?.(event.device_pub); }
+      if (event.type === "identity_floor_changed") {
+        effects?.retireIdentityConnections?.(event.device_pub);
+      }
     }
     const removed = [
       ...new Set(
@@ -833,11 +841,16 @@ export function createOpenClawIdService(params: {
       }
       const owner = await getAuthority();
       const result = await applyResult(await owner.submit(input, channel, admission));
-      if (result.ok && owner.current()?.authority?.identity_key_sets) { tokenBindings.publish(owner); }
+      if (result.ok && owner.current()?.authority?.identity_key_sets) {
+        tokenBindings.publish(owner);
+      }
       return result;
     },
 
-    async prepareIdentityUpgrade(input: IdentityUpgradePreparation, admission: IdentityUpgradeAdmission) {
+    async prepareIdentityUpgrade(
+      input: IdentityUpgradePreparation,
+      admission: IdentityUpgradeAdmission,
+    ) {
       return (await getAuthority()).prepareIdentityUpgrade(input, admission);
     },
     async identityUpgradeStatus(devicePub: Ed25519PublicKey, admission: IdentityUpgradeAdmission) {

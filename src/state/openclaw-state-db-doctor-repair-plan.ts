@@ -197,6 +197,7 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
             : !(journalOptional && DOCTOR_OWNED_STATE_TABLES.some((owned) => owned === name));
         }) ||
         collectSqliteSchemaIssues(db, OPENCLAW_STATE_SCHEMA_SQL, {
+          allowedColumnDefinitions: { "config_machine_state.min_reader": ["min_reader INTEGER"] },
           allowedMissingTables: [
             ...LAZY_ADDITIVE_STATE_TABLES,
             ...(journalOptional ? DOCTOR_OWNED_STATE_TABLES : []),

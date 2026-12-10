@@ -580,7 +580,7 @@ it("refuses existing-state writes while another connection holds the native tran
 it.each([
   [
     "future",
-    "PRAGMA user_version=2147483647; UPDATE schema_meta SET schema_version=2147483647 WHERE meta_key='primary'",
+    "PRAGMA user_version=2147483647; UPDATE schema_meta SET schema_version=2147483647 WHERE meta_key='primary'; UPDATE config_machine_state SET min_reader=NULL WHERE state_key='state.schema.contentVersion'",
   ],
   ["metadata", "UPDATE schema_meta SET schema_version=14 WHERE meta_key='primary'"],
   [

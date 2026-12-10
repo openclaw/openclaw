@@ -37,7 +37,10 @@ export function createTokenBindingPublisher(params: {
     try {
       const owner = await params.authority();
       const record = await owner.load();
-      if (record?.token_bindings?.length || Object.keys(record?.authority?.identity_key_sets ?? {}).length) {
+      if (
+        record?.token_bindings?.length ||
+        Object.keys(record?.authority?.identity_key_sets ?? {}).length
+      ) {
         publish(owner);
       }
     } catch (error) {

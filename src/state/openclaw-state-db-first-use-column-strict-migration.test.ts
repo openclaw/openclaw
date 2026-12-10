@@ -102,7 +102,9 @@ it("creates STRICT tables that reject incompatible storage types", () => {
     "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%' AND strict = 0",
     [],
   );
-  db.prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)").run("proof", "1", 1);
+  db.prepare(
+    "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+  ).run("proof", "1", 1);
   expect(() =>
     db
       .prepare("UPDATE config_machine_state SET value_json = ? WHERE state_key = ?")

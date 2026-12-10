@@ -290,7 +290,7 @@ it("migrates retired heartbeat config with its backed-up state only once", async
       db.exec(`
           PRAGMA user_version=29;
           UPDATE schema_meta SET schema_version=29 WHERE meta_key='primary';
-          UPDATE config_machine_state SET value_json='29'
+          UPDATE config_machine_state SET value_json='29', min_reader=NULL
             WHERE state_key='state.schema.contentVersion';
         `);
     }

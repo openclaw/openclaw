@@ -206,7 +206,9 @@ it.each(warmSources)("refuses a foreign schema version change through the %s rea
   withMaintenance(source, ({ maintenance, openPeer }) => {
     const peer = openPeer();
     maintenance.assertAdmission();
-    peer.exec("PRAGMA user_version = 999999");
+    peer.exec(
+      "PRAGMA user_version = 999999; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';",
+    );
     expect(() => maintenance.assertAdmission()).toThrow(/schema|version/i);
   }),
 );

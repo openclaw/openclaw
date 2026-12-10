@@ -690,12 +690,12 @@ it("redacts secret machine-state keys while retaining ordinary machine state", a
 
   expect(manifest).toMatchObject({
     excludedConfigStateKeyPrefixes: ["authProfiles.", "nodeHost.", "webPush.vapidKeys"],
-    tables: { config_machine_state: { rows: 2 } },
+    tables: { config_machine_state: { rows: 3 } },
   });
   const secrets = [nodeSecret, pushSecret, authSecret];
   expectText(
     rows,
-    ["sidebar.sectionOrder", "first", "cron.defaultStoreKey"],
+    ["sidebar.sectionOrder", "first", "cron.defaultStoreKey", "state.schema.contentVersion"],
     ["nodeHost.", "webPush.vapidKeys", "authProfiles.", ...secrets],
   );
   expectText(manifestJson, [], secrets);

@@ -14,7 +14,9 @@ export function useSqliteWorkerFault(rules: readonly SqliteWorkerFault[]) {
   const enabled = new Int32Array(
     new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * rules.length),
   );
-  const observed = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * rules.length));
+  const observed = new Int32Array(
+    new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * rules.length),
+  );
   let restore: (() => void) | undefined;
   const install = () => {
     restore?.();
@@ -65,7 +67,9 @@ export function useSqliteWorkerFault(rules: readonly SqliteWorkerFault[]) {
       Atomics.store(enabled, index, rule && "exitOnMatch" in rule ? rule.exitOnMatch : 1);
     },
     /** 1 = exited before the matched SQL; 2 = exited after its real COMMIT. */
-    observation(index = 0) { return Atomics.load(observed, index); },
+    observation(index = 0) {
+      return Atomics.load(observed, index);
+    },
     disable,
   };
 }

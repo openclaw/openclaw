@@ -321,6 +321,7 @@ it("reads a replacement database's committed WAL after loading the old clean sea
       PRAGMA journal_mode=WAL;
       PRAGMA wal_autocheckpoint=0;
       PRAGMA user_version=${supportedVersions.state + 1};
+      UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';
     `);
   expect(fs.statSync(`${statePath}-wal`).size).toBeGreaterThan(0);
 

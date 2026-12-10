@@ -76,6 +76,7 @@ it("worker placement move schema survives a same-version previous reader and can
     previousReader,
     "previous state schema",
     getOpenClawStateRuntimeSchema({ includeVersionLazyAdditiveTables: false }),
+    { allowedColumnDefinitions: { "config_machine_state.min_reader": ["min_reader INTEGER"] } },
   );
   expect(
     previousReader

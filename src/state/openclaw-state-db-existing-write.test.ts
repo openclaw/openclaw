@@ -146,6 +146,34 @@ it("writes to an existing additive subset across reopen", () => {
   expect(readValues(options.path)).toEqual(["warm subset", "reopened subset"]);
 });
 
+it.each([false, true])(
+  "admits the exact optional state reader floor (additive: %s)",
+  (initializeAdditiveSchema) => {
+    const options = fixture(true);
+    {
+      using database = new DatabaseSync(options.path);
+      database.exec("ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER");
+    }
+    writeExisting(record(1, "floor-compatible"), options, {
+      ...contract,
+      initializeAdditiveSchema,
+    });
+    expect(readValues(options.path)).toEqual(["floor-compatible"]);
+  },
+);
+
+it("refuses a drifted optional state reader-floor declaration", () => {
+  const options = fixture(true);
+  {
+    using database = new DatabaseSync(options.path);
+    database.exec("ALTER TABLE config_machine_state ADD COLUMN min_reader TEXT");
+  }
+  expect(() => writeExisting(record(1, "refused"), options, contract)).toThrow(
+    /config_machine_state/,
+  );
+  expect(readValues(options.path)).toEqual([]);
+});
+
 it("performs requested orphan recovery after warming subset admission", () => {
   const options = fixture(
     false,

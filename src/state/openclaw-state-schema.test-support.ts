@@ -22,8 +22,26 @@ import { repairOpenClawStateDatabaseSchema } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { createSqliteSchemaShapeFromSql } from "./sqlite-schema-shape.test-support.js";
 
+/** An explicitly constructed pre-v43 fixture must not retain the successor's content floor. */
+export function restorePreBridge87StateMetadataForTest(database: EngineConnection): void {
+  if (!database.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'config_machine_state'").get()) {
+    return;
+  }
+  database
+    .prepare("DELETE FROM config_machine_state WHERE state_key = ?")
+    .run("state.schema.contentVersion");
+  if (
+    database
+      .prepare("SELECT 1 FROM pragma_table_info('config_machine_state') WHERE name = 'min_reader'")
+      .get()
+  ) {
+    database.exec("ALTER TABLE config_machine_state DROP COLUMN min_reader");
+  }
+}
+
 /** Restore predecessor contracts without filling missing columns or changing unrelated row data. */
 export function restorePreTemplateStateIdentifiersForTest(database: EngineConnection): void {
+  restorePreBridge87StateMetadataForTest(database);
   for (const [previous, current] of TEMPLATE_STATE_TABLE_RENAMES) {
     if (!database.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(current)) {
       continue;
@@ -163,6 +181,16 @@ export function createInitialStateSchemaShape(
 ) {
   const shape = createSqliteSchemaShapeFromSql(
     new URL("./openclaw-state-schema.sql", import.meta.url),
+  );
+  shape.config_machine_state.columns.push({
+    name: "min_reader",
+    type: "INTEGER",
+    notnull: 0,
+    dflt_value: null,
+    pk: 0,
+  });
+  shape.config_machine_state.columns = shape.config_machine_state.columns.toSorted((left, right) =>
+    left.name.localeCompare(right.name),
   );
   for (const tableName of FIRST_USE_STATE_TABLES) {
     delete shape[tableName];

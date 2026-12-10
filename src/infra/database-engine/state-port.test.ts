@@ -196,6 +196,20 @@ it("retains the exact predecessor credential tables for PostgreSQL update recove
   expect(current.tables.some((entry) => entry.name === "exec_approvals_config")).toBe(true);
 });
 
+it("retains the schema 42 copy contract across the bridge87 reader-floor version", async () => {
+  const predecessor = await loadStatePortDescriptor(42);
+  const current = await loadStatePortDescriptor();
+  expect(predecessor.version).toBe(42);
+  expect(current.version).toBe(43);
+  expect(predecessor.sqlite).toBe(current.sqlite);
+  expect(predecessor.tables).toEqual(current.tables);
+  expect(predecessor.expectedCatalog).toEqual(current.expectedCatalog);
+  using source = openNodeSqliteDatabase(":memory:");
+  source.exec(predecessor.sqlite);
+  const admitted = await admitDatabasePortDescriptor({ engine: "sqlite", db: source }, predecessor);
+  expect(admitted.version).toBe(42);
+});
+
 it("keeps receipt migration and predecessor backups aligned with native column positions", async () => {
   // v36 renamed Template tables but preserved this released worker table verbatim.
   const released = readFileSync(

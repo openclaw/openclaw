@@ -44,7 +44,7 @@ it.each([0, 23])("readmits the baseEnv database after Doctor exits with %s", asy
       "-e",
       `const {DatabaseSync}=require('node:sqlite');
        const db=new DatabaseSync(process.argv[1]);
-       db.exec(${JSON.stringify(`BEGIN IMMEDIATE; PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION + 1}; UPDATE schema_meta SET schema_version=${OPENCLAW_STATE_SCHEMA_VERSION + 1} WHERE meta_key='primary'; COMMIT;`)});
+       db.exec(${JSON.stringify(`BEGIN IMMEDIATE; PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION + 1}; UPDATE schema_meta SET schema_version=${OPENCLAW_STATE_SCHEMA_VERSION + 1} WHERE meta_key='primary'; UPDATE config_machine_state SET min_reader=NULL WHERE state_key='state.schema.contentVersion'; COMMIT;`)});
        db.close(); process.exitCode=${exitCode};`,
       resolveOpenClawStateSqlitePath(env),
     ],

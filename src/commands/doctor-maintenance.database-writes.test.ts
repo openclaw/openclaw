@@ -71,7 +71,7 @@ it.each([false, true])(
                 "-e",
                 `import { DatabaseSync } from 'node:sqlite';
                const db = new DatabaseSync(process.argv[1]);
-               db.prepare('INSERT INTO config_machine_state VALUES (?, ?, ?)')
+               db.prepare('INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)')
                  .run('test.foreign-write', '99', 1);
                db.close();`,
                 pathname,

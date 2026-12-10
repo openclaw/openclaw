@@ -1,11 +1,14 @@
+import {
+  bytesToBase64url,
+  rawPublicKey,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import { deriveDeviceIdFromPublicKey } from "../../infra/device-identity.js";
 // Removal side effects (spec section 7, decided 2026-10-29): when a member or
 // device key is removed, its relayed Gateway connections are found (open ones and
 // closed ones whose runs are unsettled), its queued and running runs are cancelled
 // through the ordinary Stop path (which keeps the transcript up to the cut), its
 // open connections are closed and its device tokens revoked.
 import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
-import { bytesToBase64url, rawPublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
-import { deriveDeviceIdFromPublicKey } from "../../infra/device-identity.js";
 import {
   getRpcSourceIdentity,
   listRpcSourceEntries,

@@ -149,7 +149,11 @@ export function createGatewayConnectDeviceTokenPreparation(
   // device proof. Never mint a reusable credential that can outlive that grant.
   return async (subject: OperatorRoleSubject, isSubjectCurrent: () => boolean = () => true) => {
     const isIssuanceCurrent = () => {
-      try { state.assertDeviceIdentityCurrent?.(); } catch { return false; }
+      try {
+        state.assertDeviceIdentityCurrent?.();
+      } catch {
+        return false;
+      }
       return isSubjectCurrent();
     };
     const tokensStartedAt = performance.now();

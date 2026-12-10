@@ -100,11 +100,13 @@ it("retains the WAL commit from a shipped interrupted plan before the startup gu
     source.exec(`PRAGMA user_version = 41;
       INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
         VALUES ('primary', 'global', 41, 1, 1);
-      INSERT INTO config_machine_state VALUES ('state.schema.contentVersion', '41', 1);
-      INSERT INTO config_machine_state VALUES ('auth.sharedStore', '{"location":"state-db"}', 1);
+      INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('state.schema.contentVersion', '41', 1);
+      INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('auth.sharedStore', '{"location":"state-db"}', 1);
       PRAGMA wal_checkpoint(TRUNCATE);`);
     source
-      .prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)")
+      .prepare(
+        "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+      )
       .run("replay.committed", '"committed-before-crash"', 1);
     expect(fs.statSync(path.join(root, "source.sqlite-wal")).size).toBeGreaterThan(0);
     fs.copyFileSync(path.join(root, "source.sqlite"), live);

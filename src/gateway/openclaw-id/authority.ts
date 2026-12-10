@@ -111,7 +111,11 @@ export type LinkCommit = {
 
 /** An already admitted current-owner connection; checked again at the durable write. */
 export type IdentityUpgradeAdmission = { connectionId: string; assertCurrent: () => void };
-export type IdentityUpgradePreparation = { devicePub: Ed25519PublicKey; mlDsaPublicKey: string; operationId: string };
+export type IdentityUpgradePreparation = {
+  devicePub: Ed25519PublicKey;
+  mlDsaPublicKey: string;
+  operationId: string;
+};
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -150,7 +154,8 @@ export function createOpenClawIdAuthority(
   let writeFailure: Error | undefined;
   const reopenedBindings = new Map<string, string>();
   const captureIdentity = store.captureIdentity ?? captureClawStoreIdentity;
-  const admissionDigest = (admission: IdentityUpgradeAdmission) => bridge87Digest(utf8(`openclaw/identity-upgrade-admission/v1\0${admission.connectionId}`));
+  const admissionDigest = (admission: IdentityUpgradeAdmission) =>
+    bridge87Digest(utf8(`openclaw/identity-upgrade-admission/v1\0${admission.connectionId}`));
   const peopleListeners = new Set<() => void>();
   // Writes run one at a time so each sees the state the previous one committed.
   let queue: Promise<unknown> = Promise.resolve();
@@ -168,7 +173,9 @@ export function createOpenClawIdAuthority(
       return;
     }
     for (const [device, binding] of Object.entries(stored.authority?.identity_key_sets ?? {})) {
-      if (binding) { reopenedBindings.set(device, binding.digest); }
+      if (binding) {
+        reopenedBindings.set(device, binding.digest);
+      }
     }
     let current = needsAllowlistUpgrade(stored)
       ? await upgradeToAllowlist(stored, nowSeconds())
@@ -371,35 +378,95 @@ export function createOpenClawIdAuthority(
     identityKeySet(devicePub: string) {
       assertReadable();
       return isEd25519PublicKey(devicePub) && record?.authority
-        ? { clawId: record.claw_id, binding: record.authority.identity_key_sets?.[devicePub], active: Object.values(record.authority.owner_devices).some((entry) => entry.cert.body.device_pub === devicePub && isOwnerDeviceActive(entry, nowSeconds())) }
+        ? {
+            clawId: record.claw_id,
+            binding: record.authority.identity_key_sets?.[devicePub],
+            active: Object.values(record.authority.owner_devices).some(
+              (entry) =>
+                entry.cert.body.device_pub === devicePub &&
+                isOwnerDeviceActive(entry, nowSeconds()),
+            ),
+          }
         : undefined;
     },
 
     /** The existing owner prepares canonical bytes for an explicit dual-signed write. */
     prepareIdentityUpgrade(input: IdentityUpgradePreparation, admission: IdentityUpgradeAdmission) {
       return serialize(async () => {
-        if (!isBridge87EvaluationEnabled()) { throw new Error("bridge87 evaluation is not enabled"); }
+        if (!isBridge87EvaluationEnabled()) {
+          throw new Error("bridge87 evaluation is not enabled");
+        }
         admission.assertCurrent();
         const current = await load();
-        if (!current?.authority || !isEd25519PublicKey(input.devicePub) || !isRandomId(input.operationId) || input.mlDsaPublicKey.length !== 3456) { throw new Error("invalid identity upgrade preparation"); }
+        if (
+          !current?.authority ||
+          !isEd25519PublicKey(input.devicePub) ||
+          !isRandomId(input.operationId) ||
+          input.mlDsaPublicKey.length !== 3456
+        ) {
+          throw new Error("invalid identity upgrade preparation");
+        }
         const state = current.authority;
-        if (!Object.values(state.owner_devices).some((entry) => entry.cert.body.device_pub === input.devicePub && isOwnerDeviceActive(entry, nowSeconds()))) { throw new Error("identity is not a current owner device"); }
+        if (
+          !Object.values(state.owner_devices).some(
+            (entry) =>
+              entry.cert.body.device_pub === input.devicePub &&
+              isOwnerDeviceActive(entry, nowSeconds()),
+          )
+        ) {
+          throw new Error("identity is not a current owner device");
+        }
         const physical = await captureIdentity();
-        const signers = await bridge87Signers(rawPublicKey(input.devicePub), base64urlToBytes(input.mlDsaPublicKey));
-        const prepared = { claw_id: state.claw_id, root_pub: state.anchor.root_pub, seq: state.seq + 1, device_pub: input.devicePub, operation_id: input.operationId, signers, store_id: physical.id, admission_digest: await admissionDigest(admission) };
+        const signers = await bridge87Signers(
+          rawPublicKey(input.devicePub),
+          base64urlToBytes(input.mlDsaPublicKey),
+        );
+        const prepared = {
+          claw_id: state.claw_id,
+          root_pub: state.anchor.root_pub,
+          seq: state.seq + 1,
+          device_pub: input.devicePub,
+          operation_id: input.operationId,
+          signers,
+          store_id: physical.id,
+          admission_digest: await admissionDigest(admission),
+        };
         const planDigest = await bridge87PlanDigest(prepared);
-        admission.assertCurrent(); physical.assertCurrent();
-        const body: Bridge87MembershipBody = { claw_id: state.claw_id, seq: prepared.seq, issued_at: nowSeconds(), target: { op: "bind_identity_key_set", operation_id: input.operationId, root_pub: state.anchor.root_pub, device_pub: input.devicePub, plan_digest: planDigest, store_id: physical.id, admission_digest: prepared.admission_digest } };
+        admission.assertCurrent();
+        physical.assertCurrent();
+        const body: Bridge87MembershipBody = {
+          claw_id: state.claw_id,
+          seq: prepared.seq,
+          issued_at: nowSeconds(),
+          target: {
+            op: "bind_identity_key_set",
+            operation_id: input.operationId,
+            root_pub: state.anchor.root_pub,
+            device_pub: input.devicePub,
+            plan_digest: planDigest,
+            store_id: physical.id,
+            admission_digest: prepared.admission_digest,
+          },
+        };
         return { profile: "bridge87" as const, signers, body };
       });
     },
 
     async identityUpgradeStatus(devicePub: Ed25519PublicKey, admission: IdentityUpgradeAdmission) {
-      await load(); admission.assertCurrent();
+      await load();
+      admission.assertCurrent();
       const physical = await captureIdentity();
       const current = record?.authority;
-      physical.assertCurrent(); admission.assertCurrent();
-      return { clawId: current?.claw_id ?? null, rootPub: current?.anchor.root_pub ?? null, seq: current?.seq ?? null, storeId: physical.id, admissionDigest: await admissionDigest(admission), binding: current?.identity_key_sets?.[devicePub] ?? null };
+      physical.assertCurrent();
+      admission.assertCurrent();
+      return {
+        clawId: current?.claw_id ?? null,
+        rootPub: current?.anchor.root_pub ?? null,
+        seq: current?.seq ?? null,
+        storeId: physical.id,
+        admissionDigest: await admissionDigest(admission),
+        binding: current?.identity_key_sets?.[devicePub] ?? null,
+      };
     },
 
     /** Completes deferred role imports in the same queue as membership writes. */
@@ -551,7 +618,11 @@ export function createOpenClawIdAuthority(
     },
 
     /** Applies an owner-signed statement that arrived on `channel`. */
-    submit(input: unknown, channel: Channel, admission?: IdentityUpgradeAdmission): Promise<AuthorityAccepted | AuthorityRefusal> {
+    submit(
+      input: unknown,
+      channel: Channel,
+      admission?: IdentityUpgradeAdmission,
+    ): Promise<AuthorityAccepted | AuthorityRefusal> {
       return serialize<AuthorityAccepted | AuthorityRefusal>(async () => {
         const stored = await load();
         if (!stored?.authority) {
@@ -564,11 +635,30 @@ export function createOpenClawIdAuthority(
           now,
         );
         const physical = admission ? await captureIdentity() : undefined;
-        if (typeof input === "string" && (!admission || !physical || !isBridge87EvaluationEnabled())) {
-          return { ok: false, code: "not_direct", detail: "bridge87 needs an enabled current-owner admission" };
+        if (
+          typeof input === "string" &&
+          (!admission || !physical || !isBridge87EvaluationEnabled())
+        ) {
+          return {
+            ok: false,
+            code: "not_direct",
+            detail: "bridge87 needs an enabled current-owner admission",
+          };
         }
         admission?.assertCurrent();
-        const result = await submitStatement(current.authority, input, { channel, now, ...(admission && physical && isBridge87EvaluationEnabled() ? { bridge87: { verify: verifyMlDsa87, storeId: physical.id, admissionDigest: await admissionDigest(admission) } } : {}) });
+        const result = await submitStatement(current.authority, input, {
+          channel,
+          now,
+          ...(admission && physical && isBridge87EvaluationEnabled()
+            ? {
+                bridge87: {
+                  verify: verifyMlDsa87,
+                  storeId: physical.id,
+                  admissionDigest: await admissionDigest(admission),
+                },
+              }
+            : {}),
+        });
         if (!result.ok) {
           if (expiry.length > 0) {
             await commit(current);
@@ -581,15 +671,43 @@ export function createOpenClawIdAuthority(
         let nextAuthority = result.state;
         // Genuine current-root use after reopening the durable binding, through this same
         // authority and a live owner connection. No client-provided receipt is accepted.
-        const parsedRecovery = typeof input === "string" ? undefined : parseStatement(input);
-        if (physical && admission && channel !== "mailbox" && parsedRecovery?.ok && parsedRecovery.statement.type === "MembershipChange" && parsedRecovery.statement.signer === current.authority.anchor.root_pub) {
-          const statement = parsedRecovery.statement as import("../../../packages/openclaw-id-protocol/src/index.js").SignedStatement<"MembershipChange">;
+        const parsedRecovery =
+          typeof input === "string" ? undefined : parseStatement(input, "MembershipChange");
+        if (
+          physical &&
+          admission &&
+          channel !== "mailbox" &&
+          parsedRecovery?.ok &&
+          parsedRecovery.statement.type === "MembershipChange" &&
+          parsedRecovery.statement.signer === current.authority.anchor.root_pub
+        ) {
+          const statement = parsedRecovery.statement;
           if (statement.body.target.op === "add_owner_device") {
             const device = statement.body.target.cert.body.device_pub;
             const binding = nextAuthority.identity_key_sets?.[device];
-            if (binding && reopenedBindings.get(device) === binding.digest && binding.store_id === physical.id) {
+            if (
+              binding &&
+              reopenedBindings.get(device) === binding.digest &&
+              binding.store_id === physical.id
+            ) {
               const sourceDigest = await bridge87Digest(utf8(canonicalize(statement)));
-              nextAuthority = { ...nextAuthority, identity_key_sets: { ...nextAuthority.identity_key_sets, [device]: { ...binding, recovery: { binding_seq: binding.bound_seq, membership_seq: nextAuthority.seq, observed_at: now, plan_digest: binding.plan_digest, source_digest: sourceDigest, store_id: physical.id } } } };
+              nextAuthority = {
+                ...nextAuthority,
+                identity_key_sets: {
+                  ...nextAuthority.identity_key_sets,
+                  [device]: {
+                    ...binding,
+                    recovery: {
+                      binding_seq: binding.bound_seq,
+                      membership_seq: nextAuthority.seq,
+                      observed_at: now,
+                      plan_digest: binding.plan_digest,
+                      source_digest: sourceDigest,
+                      store_id: physical.id,
+                    },
+                  },
+                },
+              };
             }
           }
         }
@@ -608,7 +726,12 @@ export function createOpenClawIdAuthority(
                 }
               : {}),
           },
-          admission && physical ? () => { admission.assertCurrent(); physical.assertCurrent(); } : undefined,
+          admission && physical
+            ? () => {
+                admission.assertCurrent();
+                physical.assertCurrent();
+              }
+            : undefined,
           roleChange && result.status === "applied"
             ? new Map([[roleChange.account_id, roleChange.role]])
             : undefined,

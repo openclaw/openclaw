@@ -141,7 +141,7 @@ async function fixture() {
         .run();
       source
         .prepare(
-          "INSERT INTO config_machine_state VALUES ('state.schema.contentVersion','26',1),('unaffected','original',1)",
+          "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('state.schema.contentVersion','26',1),('unaffected','original',1)",
         )
         .run();
       source

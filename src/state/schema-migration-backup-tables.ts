@@ -116,5 +116,7 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     40: ["worker_environments"],
     41: ["operator_approvals"],
     42: ["worker_session_placements"],
+    // The opt-in identity floor changes only the shared-state content metadata.
+    43: ["config_machine_state"],
   },
 };

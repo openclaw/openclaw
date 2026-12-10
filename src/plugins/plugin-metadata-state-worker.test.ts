@@ -378,7 +378,7 @@ it("reads committed live startup metadata without space for a database snapshot"
           }
           database.exec("BEGIN IMMEDIATE; INSERT INTO unrelated_payload VALUES(zeroblob(1048576))");
           if (value === "newer-schema") {
-            database.exec("PRAGMA user_version=2147483647");
+            database.exec("PRAGMA user_version=2147483647; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';");
           } else {
             database.prepare("UPDATE config_machine_state SET value_json=? WHERE state_key='plugins.installedIndex'").run(JSON.stringify(value));
           }

@@ -48,11 +48,9 @@ describe("runtime pin migration before service resume", () => {
             });
         runOpenClawStateWriteTransaction(
           ({ db }) => {
-            db.prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)").run(
-              stateKey,
-              valueJson,
-              123,
-            );
+            db.prepare(
+              "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+            ).run(stateKey, valueJson, 123);
           },
           { env },
         );
@@ -149,11 +147,9 @@ describe("runtime pin migration before service resume", () => {
       vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(state.stateDir);
       runOpenClawStateWriteTransaction(
         ({ db }) => {
-          db.prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)").run(
-            "daemon-runtime-pin:conflict",
-            "source",
-            1,
-          );
+          db.prepare(
+            "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+          ).run("daemon-runtime-pin:conflict", "source", 1);
         },
         { env: state.env },
       );

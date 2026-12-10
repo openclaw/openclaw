@@ -87,7 +87,10 @@ async function startWatcher({ running = false, elapsedMs = 0 } = {}) {
   const run = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } });
   // The runner tests cover the v15 rewrite; this fixture starts at its committed result.
   db.prepare(`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
-    VALUES ('state.schema.contentVersion', ?, ?)`).run(String(OPENCLAW_STATE_SCHEMA_VERSION), now);
+    VALUES ('state.schema.contentVersion', ?, ?) ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json, updated_at_ms=excluded.updated_at_ms`).run(
+    String(OPENCLAW_STATE_SCHEMA_VERSION),
+    now,
+  );
   db.exec(`PRAGMA user_version = 15;
     UPDATE schema_meta SET schema_version = 15 WHERE meta_key = 'primary';`);
   closeOpenClawStateDatabaseForTest();

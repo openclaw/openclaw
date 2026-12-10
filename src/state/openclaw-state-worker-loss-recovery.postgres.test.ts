@@ -92,7 +92,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
         fixture.invalidate();
         const upgraded = fixture.open(stateEngineSchema);
         expect(upgraded.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
-          schema_version: 42,
+          schema_version: OPENCLAW_STATE_SCHEMA_VERSION,
         });
         expect(upgraded.prepare("SELECT * FROM operator_approvals").all()).toEqual(approvals);
         expect(upgraded.prepare("SELECT * FROM worker_session_placements").get()).toEqual({
@@ -116,9 +116,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
           ).toEqual({ absent: 1 });
         }
         fixture.invalidate();
-        expect(() => fixture.open(source)).toThrow(
-          new RegExp(`minimum reader ${OPENCLAW_STATE_SCHEMA_VERSION}.*supports 41`, "iu"),
-        );
+        expect(() => fixture.open(source)).toThrow(/minimum reader 42.*supports 41/iu);
       });
     },
   );

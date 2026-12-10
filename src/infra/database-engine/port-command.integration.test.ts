@@ -718,7 +718,9 @@ describe.skipIf(!connection)("database port command PostgreSQL conformance", () 
             "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)",
           );
           const mainFile = hash(shared);
-          later.exec("INSERT INTO config_machine_state VALUES ('r13.external-drift', '1', 1)");
+          later.exec(
+            "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('r13.external-drift', '1', 1)",
+          );
           expect(hash(shared)).toBe(mainFile);
           await expect(
             doctorDatabasePort({ rollback: recovery.databasePortManifestPath(state.stateDir) }),

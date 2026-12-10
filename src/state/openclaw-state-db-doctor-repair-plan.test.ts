@@ -581,4 +581,14 @@ describe("each condition the doctor repair acts on", () => {
         ),
       refusal: true,
     }));
+
+  it("canonical-catalog: the optional reader floor has the wrong type", () =>
+    expectConditionDrivesRepair({
+      condition: "canonical-catalog",
+      create: ({ gateway }) =>
+        gateway.exec(
+          "ALTER TABLE config_machine_state DROP COLUMN min_reader; ALTER TABLE config_machine_state ADD COLUMN min_reader TEXT",
+        ),
+      refusal: true,
+    }));
 });

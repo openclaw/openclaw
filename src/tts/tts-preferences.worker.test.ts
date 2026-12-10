@@ -128,11 +128,9 @@ it("carries the worker-read path through delivery and plugin prompts without cal
   writeFileSync(nextPath, JSON.stringify({ tts: { auto: "off" } }));
   // Seed persisted startup state before any path admission has been published.
   runOpenClawStateWriteTransaction(({ db }) => {
-    db.prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)").run(
-      "tts.prefsPath",
-      JSON.stringify(firstPath),
-      Date.now(),
-    );
+    db.prepare(
+      "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+    ).run("tts.prefsPath", JSON.stringify(firstPath), Date.now());
   });
   const cfg = { tts: { auto: "off" as const } };
   const config = resolveTtsConfig(cfg);
