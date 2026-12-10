@@ -498,7 +498,18 @@ function collectExecRuntimeFindings(
       (exec?.security ?? defaultsExec?.security) === "full" ||
       (exec?.mode ?? defaultsExec?.mode) === "full" ||
       (exec?.ask ?? defaultsExec?.ask) === "off";
-    return { id: agentId, security: resolved.security, host: resolved.host, configured };
+    const legacyPolicy =
+      exec?.mode === undefined &&
+      [defaultsExec, exec].some(
+        (policy) => policy?.security !== undefined || policy?.ask !== undefined,
+      );
+    return {
+      id: agentId,
+      security: resolved.security,
+      host: resolved.host,
+      configured,
+      legacyPolicy,
+    };
   });
   const fullExecScopes = effectiveExecScopes.filter((entry) => entry.security === "full");
   const execEnabledScopes = effectiveExecScopes.filter((entry) => entry.security !== "deny");
@@ -516,6 +527,9 @@ function collectExecRuntimeFindings(
           ? ` Open channel access was also detected at:\n${openExecSurfacePaths.map((entry) => `- ${entry}`).join("\n")}`
           : ""),
       remediation:
+        (configuredFullScopes.some((entry) => entry.legacyPolicy)
+          ? 'Run "openclaw doctor --fix" to migrate supported legacy tools.exec.security/ask settings, then change mode at the flagged scope. Remove any remaining security/ask keys from that exec object when setting mode. '
+          : "") +
         'Prefer tools.exec.mode="ask" or "allowlist", and reserve "full" for tightly scoped break-glass agents only.',
     });
   }
