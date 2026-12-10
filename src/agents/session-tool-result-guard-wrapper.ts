@@ -186,11 +186,15 @@ function createTranscriptRunContext(
       if (
         preparedMessage &&
         (preparedMessage["__openclaw"].humanMentions !== undefined ||
+          preparedMessage["__openclaw"].agentMentions !== undefined ||
           preparedMessage["__openclaw"].workContext !== undefined)
       ) {
         preparedMessage.content = structuredClone(preparedMessage.content);
         preparedMessage["__openclaw"].humanMentions = structuredClone(
           preparedMessage["__openclaw"].humanMentions,
+        );
+        preparedMessage["__openclaw"].agentMentions = structuredClone(
+          preparedMessage["__openclaw"].agentMentions,
         );
       }
       const next = runAgentHarnessBeforeMessageWriteHook({

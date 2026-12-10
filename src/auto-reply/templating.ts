@@ -270,6 +270,12 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   Surface?: string;
   BotUsername?: string;
   WasMentioned?: boolean;
+  /**
+   * Gateway-validated agents the user addressed with `@agentId` in this turn.
+   * Routing happens through the policy-gated agent-to-agent tool, never directly.
+   */
+  AgentMentions?: readonly { agentId: string; name?: string }[];
+  /** Effective channel-owned mention policy before any plugin-binding bypass. */
   GroupRequireMention?: boolean;
   ExplicitlyMentionedBot?: boolean;
   MentionedUserIds?: string[];
