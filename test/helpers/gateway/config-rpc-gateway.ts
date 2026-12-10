@@ -44,7 +44,7 @@ export async function rpcReq<T extends Record<string, unknown>>(
   gatewayClient: GatewayClient,
   method: string,
   params?: unknown,
-  timeoutMs = 10_000,
+  timeoutMs: number | null = 10_000,
 ): Promise<{
   ok: boolean;
   payload?: T;
@@ -242,7 +242,7 @@ export async function writeJsonFile(filePath: string, value: unknown) {
 }
 
 export async function getConfigHash() {
-  const current = await rpcReq(requireClient(), "config.get", {});
+  const current = await rpcReq(requireClient(), "config.get", {}, null);
   expect(current.ok).toBe(true);
   expect(typeof current.payload?.hash).toBe("string");
   return String(current.payload?.hash);
@@ -270,7 +270,7 @@ export async function getCurrentConfigObject() {
     path?: string;
     config?: Record<string, unknown>;
     sourceConfig?: Record<string, unknown>;
-  }>(requireClient(), "config.get", {});
+  }>(requireClient(), "config.get", {}, null);
   expect(current.ok).toBe(true);
   expect(typeof current.payload?.hash).toBe("string");
   expect(typeof current.payload?.path).toBe("string");
