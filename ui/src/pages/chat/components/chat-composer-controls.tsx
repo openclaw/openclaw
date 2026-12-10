@@ -176,9 +176,9 @@ export function ComposerDictationSendAction(props: {
     if (dictation.finalizing) {
       return;
     }
-    await dictation.finishActive();
-    // Keep the initiating input action when asynchronous dictation finishes.
-    send(event);
+    if (await dictation.finishForSend()) {
+      send(event);
+    }
   };
   return (
     <Show when={props.readDictation().active}>

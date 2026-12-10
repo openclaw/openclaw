@@ -27,9 +27,9 @@ describe("Google model authentication policy", () => {
     ).toBeUndefined();
   });
 
-  it("keeps decision inference on the plan sign-in", () => {
+  it.each(["decision", "web-search"])("keeps %s on the plan sign-in", (capability) => {
     expect(
-      resolveModelAuthPolicy({ provider: "google", mode: "oauth", capability: "decision" }),
+      resolveModelAuthPolicy({ provider: "google", mode: "oauth", capability }),
     ).toBeUndefined();
   });
 
