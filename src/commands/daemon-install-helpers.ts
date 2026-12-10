@@ -568,6 +568,7 @@ async function buildGatewayInstallEnvironment(params: {
     params.serviceEnvironment.TMPDIR,
     params.platform,
     params.executable,
+    params.serviceEnvironment.HOME,
   );
   if (mergedPath) {
     environment.PATH = mergedPath;

@@ -17,7 +17,7 @@ import type {
 } from "./service-audit-types.js";
 import { resolveServiceEntrypointIndex } from "./service-layout.js";
 import { readManagedServiceEnvKeysFromEnvironment } from "./service-managed-env.js";
-import { normalizeServicePathEntry, prioritizeLinuxRuntimeDir } from "./service-path-policy.js";
+import { createServicePathPolicy, normalizeServicePathEntry } from "./service-path-policy.js";
 import { resolveManagedGatewayServiceCommand, type GatewayServiceEnv } from "./service-types.js";
 
 export function serviceDefinitionPreserved(
@@ -202,11 +202,11 @@ export function auditGatewayInstallPreservation(
       const nextEntries = replacement.split(":");
       const previousEntries =
         platform === "linux"
-          ? prioritizeLinuxRuntimeDir(
-              value.split(":"),
-              expected.programArguments[0],
-              nextEntries[0],
-            )
+          ? createServicePathPolicy(
+              platform,
+              expected.environment?.TMPDIR,
+              expected.environment?.HOME,
+            ).prioritizeRuntime(value.split(":"), expected.programArguments[0], nextEntries[0])
           : value.split(":");
       const normalizeEntry = (part: string) => normalizeServicePathEntry(part, platform);
       const previousPaths = previousEntries.map(normalizeEntry);
