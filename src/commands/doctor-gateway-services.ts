@@ -32,6 +32,10 @@ import {
 } from "../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
+  assertServiceInspectionFallbackAllowed,
+  sanitizeServiceInspectionError,
+} from "../daemon/service-inspection-error.js";
+import {
   inspectGatewayServiceInstallationDrift,
   summarizeGatewayServiceLayout,
 } from "../daemon/service-layout.js";
@@ -40,6 +44,7 @@ import {
   assertServiceDefinitionWritable,
   hasGatewayServiceLauncherOverride,
   resolveManagedGatewayServiceCommand,
+  type GatewayServiceCommandConfig,
 } from "../daemon/service-types.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { isSystemdUnitActive } from "../daemon/systemd.js";
@@ -251,16 +256,30 @@ export async function maybeRepairGatewayServiceConfig(
 
   const platform = process.platform;
   const service = resolveGatewayService();
+  let diagnosticCommand: GatewayServiceCommandConfig | null = null;
   const command = await service
     .readCommand(
       process.env,
       platform === "win32" ? { requireEffective: true, requireLoaded: true } : undefined,
     )
-    .catch(() => null);
+    .catch(async (error: unknown) => {
+      if (platform === "win32") {
+        assertServiceInspectionFallbackAllowed(error);
+        note(sanitizeServiceInspectionError(error).message, "Gateway service config");
+        // Authored bytes are diagnostic evidence, not a replacement ownership snapshot.
+        diagnosticCommand = await service
+          .readCommand(process.env)
+          .catch((fallbackError: unknown) => {
+            assertServiceInspectionFallbackAllowed(fallbackError);
+            return null;
+          });
+      }
+      return null;
+    });
   if (!command) {
     const audit = await auditGatewayServiceConfig({
       env: process.env,
-      command: null,
+      command: diagnosticCommand,
       platform,
     });
     auditUi.reportServiceDefinitionDrift(audit);
