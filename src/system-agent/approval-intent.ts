@@ -19,8 +19,9 @@ import {
  * model — decides whether a turn is armed, so the agent loop can never
  * self-approve (see system-agent-tool.ts). Users approve in their own words:
  * unambiguous replies resolve instantly from a closed list, everything else is
- * judged by a separate single-shot model call that sees only the user's
- * message and the proposal description, never tool output. When no completion
+ * judged by isolated model calls: the user's message must establish consent
+ * without proposal text, then the exact current description can narrow that
+ * consent. Neither call sees conversation or tool output. When no completion
  * model is usable the closed list is the whole decision — "other" (the safe
  * default) keeps the proposal pending and the conversation re-asks.
  */
@@ -62,7 +63,7 @@ export async function classifySystemAgentApprovalIntent(params: {
   }
   try {
     const route = await resolveSystemAgentVerifiedInferenceRoute(params.verifiedInference);
-    // A second direct completion would bypass CLI and plugin-harness execution
+    // Direct completions would bypass CLI and plugin-harness execution
     // ownership. Those routes require an exact closed-list approval instead.
     if (!route || route.runner !== "embedded" || route.agentHarnessRuntimeOverride !== "openclaw") {
       return "other";
@@ -107,39 +108,46 @@ export async function classifySystemAgentApprovalIntent(params: {
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), APPROVAL_INTENT_TIMEOUT_MS);
             try {
-              const response = await completeWithPreparedSimpleCompletionModel({
-                model: prepared.model,
-                auth: prepared.auth,
-                cfg: route.runConfig,
-                context: {
-                  systemPrompt: APPROVAL_INTENT_SYSTEM_PROMPT,
-                  messages: [
-                    {
-                      role: "user",
-                      content: [
-                        `Pending change: ${params.proposal ?? "a configuration change proposed in this conversation"}`,
-                        `User message: ${params.message}`,
-                      ].join("\n"),
-                      timestamp: Date.now(),
-                    },
-                  ],
-                },
-                options: {
-                  maxTokens: APPROVAL_INTENT_MAX_TOKENS,
-                  signal: controller.signal,
-                },
-              });
-              if (!(await resolveSystemAgentVerifiedInferenceRoute(params.verifiedInference))) {
-                return "other";
+              const judge = async (proposal?: string): Promise<SystemAgentApprovalIntent> => {
+                const response = await completeWithPreparedSimpleCompletionModel({
+                  model: prepared.model,
+                  auth: prepared.auth,
+                  cfg: route.runConfig,
+                  context: {
+                    systemPrompt: APPROVAL_INTENT_SYSTEM_PROMPT,
+                    messages: [
+                      {
+                        role: "user",
+                        content: [
+                          `Pending change: ${proposal ?? "a configuration change proposed in this conversation"}`,
+                          `User message: ${params.message}`,
+                        ].join("\n"),
+                        timestamp: Date.now(),
+                      },
+                    ],
+                  },
+                  options: {
+                    maxTokens: APPROVAL_INTENT_MAX_TOKENS,
+                    signal: controller.signal,
+                  },
+                });
+                if (!(await resolveSystemAgentVerifiedInferenceRoute(params.verifiedInference))) {
+                  return "other";
+                }
+                const verdict = extractEmbeddedAssistantText(response)
+                  ?.trim()
+                  .toLowerCase()
+                  .split(/\s+/)[0];
+                return verdict === "approve" || verdict === "decline" ? verdict : "other";
+              };
+              // Proposal values may contain model-supplied instructions. They
+              // can narrow consent, but must never supply it. Keep the first
+              // completion independent, including its provider conversation.
+              const consent = await judge();
+              if (consent !== "approve" || params.proposal === undefined) {
+                return consent;
               }
-              const verdict = extractEmbeddedAssistantText(response)
-                ?.trim()
-                .toLowerCase()
-                .split(/\s+/)[0];
-              if (verdict === "approve" || verdict === "decline") {
-                return verdict;
-              }
-              return "other";
+              return await judge(params.proposal);
             } finally {
               clearTimeout(timer);
             }

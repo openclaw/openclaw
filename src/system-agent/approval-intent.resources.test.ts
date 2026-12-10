@@ -45,6 +45,7 @@ it.each(["overlap", "cancel-drain", "route-drift"] as const)(
       } };`,
         );
         const requests: ServerResponse[] = [];
+        const proposalChecks: ServerResponse[] = [];
         const arrivals = Array.from({ length: 4 }, () => createDeferred());
         let finishing = false;
         const finish = (response: ServerResponse) => {
@@ -57,12 +58,23 @@ it.each(["overlap", "cancel-drain", "route-drift"] as const)(
           );
         };
         const server = createServer((request, response) => {
-          request.resume();
-          const index = requests.push(response) - 1;
-          arrivals[index]?.resolve();
-          if (finishing || index === 0) {
-            finish(response);
-          }
+          let body = "";
+          request.setEncoding("utf8");
+          request.on("data", (chunk: string) => {
+            body += chunk;
+          });
+          request.on("end", () => {
+            if (body.includes("a synthetic pending change")) {
+              proposalChecks.push(response);
+              finish(response);
+              return;
+            }
+            const index = requests.push(response) - 1;
+            arrivals[index]?.resolve();
+            if (finishing || index === 0) {
+              finish(response);
+            }
+          });
         });
         await new Promise<void>((resolve) => {
           server.listen(0, "127.0.0.1", resolve);
@@ -324,6 +336,7 @@ it.each(["overlap", "cancel-drain", "route-drift"] as const)(
           finishCancel.resolve();
           finishing = true;
           requests.forEach(finish);
+          proposalChecks.forEach(finish);
           await Promise.allSettled(pending);
           await parent.drain();
           for (const spy of spies) {
