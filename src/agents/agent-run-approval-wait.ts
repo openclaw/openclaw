@@ -1,9 +1,5 @@
 import { emitAgentEvent, onAgentEventForRun } from "../infra/agent-events.js";
 
-/**
- * Marks the run as waiting for the user's approval while `wait` runs, however it ends.
- * Observers pause the run's timeout and release its local model meanwhile.
- */
 export async function waitForAgentRunApproval<T>(
   params: {
     runId?: string;

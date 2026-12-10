@@ -1622,4 +1622,62 @@ describe("executeNodeHostCommand", () => {
       );
     },
   );
+
+  it("holds the reply model while checking current node policy after expiry", async () => {
+    const run = { runId: "expiry", sessionId: "s", sessionKey: "agent:main:expiry" };
+    const denied = createHostPolicy("full", "always", "deny");
+    const answer = createDeferred<string | null>();
+    const checked = createDeferred<number>();
+    hostPolicyMock.mockReturnValueOnce(denied).mockImplementationOnce(() => {
+      checked.resolve(localModelHolds.held);
+      return denied;
+    });
+    approvalDecisionMock.mockReturnValueOnce(answer.promise);
+    localModelHolds.held = 0;
+    localModelHolds.taken = 0;
+    const endRun = holdEmbeddedAttemptLocalModel({
+      model: { provider: "local", baseUrl: "http://127.0.0.1:8080/v1" },
+      ...run,
+    });
+    try {
+      const result = runNode({ ...run, toolCallId: "sample" });
+      const settled = expect(result).rejects.toThrow("approval-timeout");
+      await vi.waitFor(() => expect(approvalDecisionMock).toHaveBeenCalledOnce());
+      answer.resolve(null);
+      await settled;
+      expectNoSystemRun();
+      expect(await checked.promise).toBe(1);
+    } finally {
+      endRun();
+    }
+  });
+
+  it("keeps the model held when node registration already contains a denial", async () => {
+    const run = { runId: "resolved-node-review", sessionId: "resolved-node-session" };
+    setHostPolicy("full", "always");
+    registerApprovalMock.mockImplementationOnce(async ({ approvalId }) => ({
+      id: approvalId,
+      expiresAtMs: Date.now() + 60_000,
+      finalDecision: "deny",
+    }));
+    const actual = await vi.importActual<typeof import("./bash-tools.exec-approval-request.js")>(
+      "./bash-tools.exec-approval-request.js",
+    );
+    approvalDecisionMock.mockImplementationOnce(actual.resolveRegisteredExecApprovalDecision);
+    localModelHolds.taken = 0;
+    localModelHolds.held = 0;
+    const end = holdEmbeddedAttemptLocalModel({
+      model: { provider: "local", baseUrl: "http://127.0.0.1:8080/v1" },
+      ...run,
+    });
+    try {
+      await expect(runNode({ ...run, toolCallId: "already-resolved" })).rejects.toThrow(
+        "user-denied",
+      );
+      expectNoSystemRun();
+      expect(localModelHolds.taken).toBe(1);
+    } finally {
+      end();
+    }
+  });
 });

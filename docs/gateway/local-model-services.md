@@ -72,12 +72,11 @@ each Gateway host so OpenClaw selects and verifies the matching platform build.
 See [llama.cpp Provider](/plugins/llama-cpp).
 
 Setup leaves `idleStopMs` unset, so `models.localModels.unloadAfterMs` decides
-when the router stops. Earlier releases wrote `idleStopMs: 600000` (10 minutes).
-The first Gateway start after an upgrade removes that exact value from the
-`llama-cpp` provider, as does `openclaw doctor --fix`, so the shared setting
-applies. Any other value is your own: it stays, setup keeps it, and it still
-wins over `models.localModels`. To use the shared setting instead, remove it
-with `openclaw config unset models.providers.llama-cpp.localService.idleStopMs`.
+when the router stops. Earlier releases wrote `idleStopMs: 600000` (10 minutes);
+setup keeps an existing value, and that value still wins over
+`models.localModels`. Remove it with
+`openclaw config unset models.providers.llama-cpp.localService.idleStopMs` to
+use the shared setting.
 
 ## Unloading idle models
 

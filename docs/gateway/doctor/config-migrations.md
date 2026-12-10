@@ -1083,16 +1083,6 @@ does not offer this repair for local models, models with a curated output
 limit, or routes with a provider-level cap or an explicit Ollama
 `params.num_predict`.
 
-## llama.cpp unload time
-
-Earlier llama.cpp setup saved `idleStopMs: 600000` (10 minutes) on
-`models.providers.llama-cpp.localService`. A provider's own `idleStopMs`
-replaces `models.localModels.unloadAfterMs`, so that value kept upgraded
-installs at 10 minutes. Gateway startup after an upgrade and
-`openclaw doctor --fix` remove exactly that value from the `llama-cpp` entry.
-Any other value stays, and so does 600000 on another provider. See
-[Local model services](/gateway/local-model-services).
-
 ## Missing plugins during migration
 
 Doctor owns deferred plugin migrations. Normal CLI commands, Gateway startup,
