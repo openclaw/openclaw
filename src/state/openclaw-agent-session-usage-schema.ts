@@ -5,6 +5,7 @@ import {
   executeSqliteQuerySync,
   sqliteStringSet,
 } from "../infra/kysely-sync.js";
+import type { SessionUsageRows } from "../infra/session-cost-usage-rows.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
