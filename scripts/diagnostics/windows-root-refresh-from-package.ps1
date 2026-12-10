@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][ValidateSet('head')][string]$ProofCase,
     [Parameter(Mandatory=$true)][string]$CandidateTarball,
-    [Parameter(Mandatory=$true)][string]$CandidateSha256
+    [Parameter(Mandatory=$true)][string]$CandidateSha256,
+    [switch]$DiagnosticOnly
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows-proof-environment.ps1')
@@ -227,6 +228,33 @@ try {
     $launcher = Join-Path $state 'gateway.cmd'
     $beforeHash = Hash $launcher
     if ([IO.File]::ReadAllText($launcher) -notmatch [regex]::Escape($oldPackage)) { throw 'Before launcher does not target old package' }
+    if ($DiagnosticOnly) {
+        $scheduler = New-Object -ComObject Schedule.Service
+        $scheduler.Connect()
+        $folder = $scheduler.GetFolder('\')
+        $definition = $task.Definition
+        $extra = $definition.Actions.Create(0)
+        $extra.Path = $env:ComSpec
+        $extra.Arguments = '/d /c exit 0'
+        $null = $folder.RegisterTaskDefinition($taskName,$definition,4,$definition.Principal.UserId,$null,2)
+        $task = NativeTask
+        if ($task.Definition.Actions.Count -ne 2) { throw 'Two-action native fixture was not registered' }
+        $beforeXml = [string]$task.Xml
+        Capture 'custom-before'
+        $doctorCode = Invoke-ProofCli 'doctor-diagnostic' $oldPackage @('doctor','--non-interactive') 360
+        Capture 'custom-after-diagnostic'
+        $output = [IO.File]::ReadAllText((Join-Path $root 'doctor-diagnostic.stdout.txt')) + [IO.File]::ReadAllText((Join-Path $root 'doctor-diagnostic.stderr.txt'))
+        Assert 'diagnostic.customActions' ($output -match 'Scheduled Task Actions.Exec contains an unrecognized setting') 'Ordinary Doctor must report the duplicate native action'
+        Assert 'diagnostic.inspectionFailure' ($output -match 'SERVICE_DEFINITION_UNKNOWN|Effective Scheduled Task service command could not be inspected') 'Inspection failure must remain visible'
+        Assert 'diagnostic.taskUnchanged' (([string](NativeTask).Xml) -ceq $beforeXml) 'Native XML unchanged by ordinary Doctor'
+        Assert 'diagnostic.launcherUnchanged' ((Hash $launcher) -ceq $beforeHash) 'Authored launcher bytes unchanged by ordinary Doctor'
+        $repairCode = Invoke-ProofCli 'doctor-refused-repair' $newPackage @('doctor','--fix','--force','--non-interactive') 360
+        Capture 'custom-after-repair'
+        $repairOutput = [IO.File]::ReadAllText((Join-Path $root 'doctor-refused-repair.stdout.txt')) + [IO.File]::ReadAllText((Join-Path $root 'doctor-refused-repair.stderr.txt'))
+        Assert 'repair.inspectionRefused' ($repairCode -eq 1 -and $repairOutput -match 'Gateway service inspection is unavailable; automatic service restart was skipped' -and $repairOutput -match 'Doctor could not enter maintenance') 'Forced Doctor reached the inspection refusal, not CLI argument rejection'
+        Assert 'repair.taskUnchanged' (([string](NativeTask).Xml) -ceq $beforeXml) 'Failed strict inspection cannot authorize native rewrite even with force'
+        Assert 'repair.launcherUnchanged' ((Hash $launcher) -ceq $beforeHash) 'Diagnostic authored fallback cannot authorize launcher rewrite'
+    } else {
     Step "PRODUCT-CASE-BEGIN expectedBuild=$expectedBuild"
     $doctorCode = Invoke-ProofCli 'doctor' $newPackage @('doctor','--fix','--non-interactive') 360 -observe
     Capture 'after'
@@ -245,6 +273,7 @@ try {
     Assert 'task.running' ($null -ne $task -and $task.State -eq 4) 'Native COM state=4 required'
     Assert 'listener.newRootOwned' $ownedNewListener "newRootPids=$($newPids -join ',') listenerPids=$($listenerPids -join ',')"
     Assert 'rpc.exactBuildHealthy' ($null -ne $after -and $after.rpc.ok -and $after.rpc.server.buildId -eq $expectedBuild) "expectedBuild=$expectedBuild"
+    }
     Save 'assertions.json' ($assertions | ConvertTo-Json -Depth 6)
     $failed = @($assertions.Values | Where-Object { -not $_.passed }).Count
     $exitCode = if ($failed) { 2 } else { 0 }

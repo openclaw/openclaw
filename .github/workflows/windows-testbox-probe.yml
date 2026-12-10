@@ -25,6 +25,11 @@ on:
         required: false
         default: false
         type: boolean
+      diagnostic_only:
+        description: Reproduce ordinary Doctor custom-task diagnostics and non-rewrite
+        required: false
+        default: false
+        type: boolean
       reuse_package:
         description: Optional exact task-owned self-build artifact binding
         required: false
@@ -259,7 +264,7 @@ jobs:
   upgrade:
     name: Native old updater (${{ matrix.baseline }})
     needs: [build, reuse]
-    if: ${{ always() && ((needs.build.result == 'success' && needs.reuse.result == 'skipped') || (needs.build.result == 'skipped' && needs.reuse.result == 'success')) }}
+    if: ${{ always() && !inputs.diagnostic_only && ((needs.build.result == 'success' && needs.reuse.result == 'skipped') || (needs.build.result == 'skipped' && needs.reuse.result == 'success')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -388,6 +393,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
+          $diagnosticOnly = '${{ inputs.diagnostic_only }}' -eq 'true'
           $evidence = Join-Path $env:RUNNER_TEMP 'windows-root-refresh'
           New-Item -ItemType Directory -Force $evidence | Out-Null
           $inputRecord = Get-Content (Join-Path $env:RUNNER_TEMP 'native-candidate/native-upgrade-input.json') -Raw | ConvertFrom-Json
@@ -405,11 +411,13 @@ jobs:
 
           $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'core.autocrlf'; $env:GIT_CONFIG_VALUE_0 = 'false'
           try {
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harness -ProofCase head -CandidateTarball $tarball -CandidateSha256 $sha 2>&1 | Tee-Object (Join-Path $evidence 'harness.log')
+            $diagnosticArgs = if ($diagnosticOnly) { @('-DiagnosticOnly') } else { @() }
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harness -ProofCase head -CandidateTarball $tarball -CandidateSha256 $sha @diagnosticArgs 2>&1 | Tee-Object (Join-Path $evidence 'harness.log')
             if ($LASTEXITCODE -ne 0) { throw 'Native root-refresh proof failed' }
             $result = Get-Content (Join-Path $runtime 'guest-result.json') -Raw | ConvertFrom-Json
             $assertions = @($result.assertions.PSObject.Properties)
-            if ($result.exit -ne 0 -or $result.head -cne $inputRecord.head -or $result.tree -cne $inputRecord.binding.sourceTree -or $assertions.Count -ne 8 -or @($assertions | Where-Object { $_.Value.passed -ne $true }).Count -ne 0) { throw 'Eight exact-head outcomes not established' }
+            $expectedAssertions = if ($diagnosticOnly) { 7 } else { 8 }
+            if ($result.exit -ne 0 -or $result.head -cne $inputRecord.head -or $result.tree -cne $inputRecord.binding.sourceTree -or $assertions.Count -ne $expectedAssertions -or @($assertions | Where-Object { $_.Value.passed -ne $true }).Count -ne 0) { throw 'Eight exact-head outcomes not established' }
             $clean = $result.cleanup
             if ($clean.taskPresent -or $clean.processCount -ne 0 -or $clean.listenerCount -ne 0 -or $clean.profilePresent -or $clean.buildProfilePresent -or -not $clean.pathRestored -or -not $clean.tempUnchanged) { throw 'Native root-refresh cleanup incomplete' }
           } finally {
