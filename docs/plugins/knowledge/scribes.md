@@ -104,19 +104,11 @@ checks.
   **Saved memories** also includes the agent’s rows from an installed and allowed
   [Memory (LanceDB) plugin](/plugins/memory-lancedb). Older tables need its existing
   Doctor migration. Workspace files can still be imported when the reader is unavailable.
-  Knowledge cites the row's ID, original category and creation time. When the citation is too long,
-  it shows a SHA-256 digest for the long ID or category. Knowledge uses the original ID to find
-  the row. If the full checkpoint key exceeds the store's 512-byte limit, Knowledge uses a
-  SHA-256 digest of the vault, agent, scope, and source reference as its key. The checkpoint
-  value is the usual source fingerprint. The original ID stays in LanceDB.
-  It copies supporting text directly from the saved row. Each reply delivers one passage
-  that fits the model’s output budget and the existing 16 KiB evidence limit.
-  The final passage completes the row. In an OpenClaw model session, a change to the
-  import tool’s definition starts a new tool listing in the same Scribe conversation.
-  Facts, preferences and decisions keep their claim kinds. For entity and other
-  rows, the Scribe chooses a claim kind from the text. An explicit event date
-  takes precedence over the row’s creation time. Importance scores and
-  embedding vectors stay in LanceDB.
+  Each imported claim cites its saved row and supporting passage. Facts, preferences and
+  decisions keep their kinds. Other rows use a kind supported by their text. An explicit
+  event date takes precedence over the row’s creation time. Long IDs and categories may
+  appear as SHA-256 digests in citations. The original ID, importance score and embedding
+  vector stay in LanceDB.
 - **Learn from Notion** reads Notion pages, read-only, through the
   [Notion plugin](#the-notion-plugin) and saves the decisions, commitments, and
   project state in them, updating the people, companies, and projects involved.

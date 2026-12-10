@@ -15,6 +15,7 @@ type ImportProgress = {
   nextCursor?: string;
   lanceDbPageCursor?: string | null;
   lanceDbLookup?: boolean;
+  expectsLanceDb?: boolean;
   lanceDbStatus?: "unavailable" | "failed" | "migration-required" | "plugin-required";
   noDurableFacts?: string;
   unchanged?: true;
@@ -50,12 +51,9 @@ export function hasLanceDbImportSource(
   );
 }
 
-export function createMemoryScribeWork(
-  scribe: unknown,
-  config: OpenClawConfig = {},
-): MemoryScribeWork | undefined {
+export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
   if (isMemoryScribeSelection(scribe)) {
-    return new MemoryScribeWork(scribe.sources, config);
+    return new MemoryScribeWork(scribe.sources);
   }
   return scribe === "memory" ? new MemoryScribeWork() : undefined;
 }
@@ -80,12 +78,9 @@ export class MemoryScribeWork {
   private lastContinuation?: string;
   private inputRejected = false;
 
-  constructor(
-    readonly sources?: readonly MemoryScribeSource[],
-    config: OpenClawConfig = {},
-  ) {
+  constructor(readonly sources?: readonly MemoryScribeSource[]) {
     if (sources?.includes("memory-md")) {
-      this.nextLanceDbCursor = hasLanceDbImportSource(config) ? null : undefined;
+      this.nextLanceDbCursor = null;
       this.missingWorkspace.add("MEMORY.md");
     }
     if (sources?.includes("dreams")) {
@@ -175,6 +170,14 @@ export class MemoryScribeWork {
               throw error;
             });
           await this.dailyInventory;
+        }
+        if (
+          !this.workspaceChecked &&
+          this.nextLanceDbCursor === null &&
+          !this.lanceDbStatus &&
+          progress.expectsLanceDb === false
+        ) {
+          this.nextLanceDbCursor = undefined;
         }
         this.workspaceChecked = true;
         for (const path of paths) {
@@ -350,7 +353,7 @@ export class MemoryScribeWork {
     const files = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
     const morePages = typeof this.nextLanceDbCursor === "string";
     const uncheckedLanceDb =
-      this.sources?.includes("memory-md") &&
+      this.workspaceChecked &&
       this.nextLanceDbCursor === null &&
       (!this.lanceDbStatus || this.lanceDbStatus === "unavailable");
     const missing = [

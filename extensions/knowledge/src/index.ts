@@ -45,43 +45,15 @@ function bindSelectedMemoryImport(tool: AnyAgentTool, context: OpenClawPluginToo
         `${issue}. Check the workspace with {"operation":"check","file":{"path":"workspace"}} and follow nextAction. Keep the supported claims.`,
       );
     }
-    const { operation, file, result: batch, cursor, files } = input;
-    const db = file.path === "lancedb" || file.path.startsWith("lancedb:");
-    const inventory = file.path === "workspace" || file.path === "lancedb";
-    if (
-      operation === "check" ? batch : !batch || inventory || files?.length || cursor !== undefined
-    ) {
-      return rejectMemoryImportInput(
-        context,
-        "A check reads an inventory or file. To write, send save or complete with one displayed file, result.excerpt and result.items.",
-      );
-    }
-    const request = batch
-      ? {
-          operation,
-          file: { ...file, passage: batch.excerpt },
-          items: batch.items,
-        }
-      : db
-        ? {
-            operation: "lancedb",
-            ...(cursor !== undefined && { cursor }),
-            ...(!inventory && { idFilter: file.path.slice("lancedb:".length) }),
-          }
-        : {
-            operation: "check",
-            ...(inventory ? files && { files } : { files: [file] }),
-            ...(cursor !== undefined && { cursor }),
-          };
-    const result = await execute(id, request, signal, onUpdate);
+    const result = await execute(id, input, signal, onUpdate);
     if (reader && isRecord(result.details)) {
       const { files: listed, completed, nextCursor, source } = result.details;
-      const rowRequest = db;
       const hasIds =
         (Array.isArray(listed) && listed.length > 0) ||
         (Array.isArray(completed) && completed.length > 0) ||
         nextCursor !== undefined;
-      if (source || (rowRequest && hasIds)) {
+      const db = input.file.path === "lancedb" || input.file.path.startsWith("lancedb:");
+      if (source || (db && hasIds)) {
         reader.markSourceResult(result);
       }
     }

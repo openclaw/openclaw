@@ -29,6 +29,7 @@ import type {
   CheckedMemorySource,
   LanceDbMemorySource,
   MemoryImportClaim,
+  MemoryImportItem,
 } from "./memory-import-progress-contract.js";
 import {
   assertMemoryImportPathsSelected,
@@ -394,77 +395,92 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
-        const reference = "file" in input ? input.file : undefined;
-        const sourcePath = reference?.path;
-        const suppliedPassage =
-          reference && "passage" in reference && typeof reference.passage === "string"
-            ? reference.passage
+        const check = input.operation === "check" ? input : undefined;
+        const target = "file" in input ? input.file : undefined;
+        const dbCheck =
+          check && (target?.path === "lancedb" || target?.path.startsWith("lancedb:"));
+        const idFilter =
+          dbCheck && target?.path.startsWith("lancedb:")
+            ? target.path.slice("lancedb:".length)
             : undefined;
+        const reference = check ? undefined : target;
+        const sourcePath = reference?.path;
         const fromRow = sourcePath?.startsWith("lancedb:");
+        const decision = "result" in input ? input.result : undefined;
+        const batch = decision && "items" in decision ? decision : undefined;
+        const suppliedPassage = batch?.excerpt;
         const passage = fromRow && suppliedPassage ? Number(suppliedPassage.slice(1)) : 1;
-        let finishedPassage: number | undefined;
-        const observe = tool.toolBindings?.knowledge_memory_import_progress;
-        let observedFile: CheckedMemorySource | undefined;
-        const legacyResult = "result" in input ? input.result : undefined;
-        const outcomes = "items" in input ? input.items : undefined;
+        const outcomes: readonly MemoryImportItem[] | undefined = batch?.items;
         const claims = outcomes?.filter((item): item is MemoryImportClaim => item.kind !== "skip");
-        const learning =
-          legacyResult && "items" in legacyResult
-            ? legacyResult
-            : claims?.length
-              ? { items: claims, excerpt: fromRow ? undefined : suppliedPassage }
-              : undefined;
+        const learning = claims?.length
+          ? { items: claims, excerpt: fromRow ? undefined : suppliedPassage }
+          : undefined;
         const reviewReason = (
-          legacyResult && "noDurableFacts" in legacyResult
-            ? legacyResult.noDurableFacts
+          decision && "noDurableFacts" in decision && decision.noDurableFacts
+            ? decision.noDurableFacts
             : claims?.length === 0
-              ? outcomes?.[0]?.text
+              ? batch?.items[0]?.text
               : undefined
         )?.trim();
-        if (outcomes && fromRow && !/^#[1-9][0-9]*$/.test(suppliedPassage ?? "")) {
+        if (fromRow && !/^#[1-9][0-9]*$/.test(suppliedPassage ?? "")) {
           return rejectMemoryImportInput(
             tool,
             "Use the displayed passage number for this saved memory.",
           );
         }
-        const check = input.operation === "check" ? input : undefined;
+        let finishedPassage: number | undefined;
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        let observedFile: CheckedMemorySource | undefined;
         let requestedFiles = check?.files;
+        if (check && target && target.path !== "workspace") {
+          requestedFiles = dbCheck ? undefined : [target];
+        }
         let dailyInventory: Promise<string[] | undefined> | undefined;
         const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
         assertMemoryImportPathsSelected(
           selection,
-          check
-            ? (requestedFiles ?? []).map((file) => file.path)
+          dbCheck
+            ? ["lancedb:"]
             : sourcePath
               ? [sourcePath]
-              : ["lancedb:"],
+              : (requestedFiles ?? []).map((file) => file.path),
         );
+        if (
+          hasMemorySourceSelection(selection) &&
+          (check
+            ? decision
+            : !decision ||
+              sourcePath === "workspace" ||
+              sourcePath === "lancedb" ||
+              ("files" in input && input.files?.length) ||
+              ("cursor" in input && input.cursor !== undefined))
+        ) {
+          return rejectMemoryImportInput(
+            tool,
+            "A check reads an inventory or file. A write cannot complete without a source outcome. Send save or complete with one displayed file, result.excerpt and result.items.",
+          );
+        }
         const result = await withStore(
           context,
           learning ? "write" : "progress",
           async (runtime, access) => {
             let workspaceCursor: string | undefined;
-            if (check && requestedFiles === undefined) {
+            if (check && !dbCheck && requestedFiles === undefined) {
               const selected = await selectedMemoryFilePage(selection, check.cursor, listDaily);
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            const page =
-              input.operation === "lancedb"
-                ? await listLanceDbImportSources(tool, input.cursor, context.signal, input.idFilter)
-                : undefined;
+            const page = dbCheck
+              ? await listLanceDbImportSources(tool, check.cursor, context.signal, idFilter)
+              : undefined;
             if (page && !page.files.length) {
               return { ...page, completed: [] };
             }
             const listedSource =
-              sourcePath && "items" in input
+              sourcePath && batch
                 ? await resolveListedMemorySource(sourcePath, passage, observe)
                 : undefined;
-            if (
-              "items" in input &&
-              reference?.sha256 &&
-              reference.sha256 !== listedSource?.sha256
-            ) {
+            if (batch && reference?.sha256 && reference.sha256 !== listedSource?.sha256) {
               return rejectMemoryImportInput(
                 tool,
                 "The supplied hash differs from the current listing. Check the source again and use its displayed reference.",
@@ -475,7 +491,7 @@ export function createKnowledgeService(
                 "List this agent’s saved memories and use the indicated row and passage.",
               );
             }
-            if ("items" in input && input.operation === "complete" && !listedSource) {
+            if (batch && input.operation === "complete" && !listedSource) {
               throw new Error("List this workspace source again before completing it.");
             }
             const sourceFile: CheckedMemorySource | undefined =
@@ -484,7 +500,7 @@ export function createKnowledgeService(
             observedFile = sourceFile;
             const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
             let row: LanceDbMemorySource | undefined;
-            if (sourceFile && (legacyResult || "items" in input)) {
+            if (sourceFile && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
                 (learning && sourceFile.path === "DREAMS.md")
@@ -630,20 +646,25 @@ export function createKnowledgeService(
           typeof contextWindow === "number" ? contextWindow : undefined,
         );
         const output =
-          input.operation === "lancedb" && "files" in result
+          dbCheck && "files" in result
             ? { ...result, files: result.files?.map(({ path }) => ({ path })) }
             : result;
         let source: { path: string; passage: string; text: string } | undefined;
         let nextAction: unknown;
         if (typeof observe === "function") {
           nextAction = await observe(
-            input.operation === "lancedb"
-              ? input.idFilter === undefined
-                ? { ...result, lanceDbPageCursor: input.cursor ?? null }
+            dbCheck
+              ? idFilter === undefined
+                ? { ...result, lanceDbPageCursor: check.cursor ?? null }
                 : { ...result, lanceDbLookup: true }
-              : finishedPassage
-                ? { ...result, finishedPassage }
-                : result,
+              : check
+                ? {
+                    ...result,
+                    expectsLanceDb: tool.toolBindings?.knowledge_memory_import_expects_lancedb,
+                  }
+                : finishedPassage
+                  ? { ...result, finishedPassage }
+                  : result,
             observedFile,
             requestedFiles?.map((file) => file.path),
             listDaily,

@@ -65,15 +65,6 @@ export const MemoryImportProgressInput = Type.Union([
     { additionalProperties: false },
   ),
 ]);
-const MemoryImportSourcesInput = Type.Object(
-  {
-    operation: Type.Enum(["check", "lancedb"], { type: "string" }),
-    idFilter: Type.Optional(Type.String()),
-    files: fileList,
-    cursor: Type.Optional(cursor),
-  },
-  { additionalProperties: false },
-);
 const retiredRow = Type.Optional(Type.Null());
 const passageNumber = Type.String({ pattern: "^#[1-9][0-9]*$" });
 const claim = items.items;
@@ -91,34 +82,13 @@ const importItem = Type.Object(
   },
   ObjectOptions(claim),
 );
-const writeBatch = Type.Object(
-  {
-    operation: Type.Enum(["save", "complete"], { type: "string" }),
-    file: Type.Object(
-      {
-        path: source,
-        passage: Type.String({
-          description:
-            "Exact workspace quotation or the displayed #number for a saved database passage.",
-        }),
-        sha256: Type.Optional(hash),
-        row: retiredRow,
-      },
-      { additionalProperties: false },
-    ),
-    items: Type.Array(importItem, ArrayOptions(items)),
-    noDurableFacts: Type.Optional(Type.Null()),
-    row: retiredRow,
-  },
-  { additionalProperties: false },
-);
-
+export type MemoryImportItem = Static<typeof importItem>;
 const selectedResult = Type.Object(
   {
     excerpt: Type.String({
       description: "Verbatim workspace passage or displayed saved-row passage number.",
     }),
-    items: writeBatch.properties.items,
+    items: Type.Array(importItem, ArrayOptions(items)),
     noDurableFacts: Type.Optional(Type.Null()),
   },
   { additionalProperties: false },
@@ -148,8 +118,7 @@ export const SelectedMemoryImportProgressInput = Type.Object(
 
 export const DirectMemoryImportProgressInput = Type.Union([
   MemoryImportProgressInput,
-  MemoryImportSourcesInput,
-  writeBatch,
+  SelectedMemoryImportProgressInput,
 ]);
 const checkedSource = Type.Object(
   {

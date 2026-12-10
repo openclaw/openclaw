@@ -60,9 +60,14 @@ it("forwards one host-minted memory audience and its currency assertion", async 
     resolve({
       agentSessionKey: sessionKey,
       memoryAudience,
+      config: {
+        plugins: { entries: { "memory-lancedb": { config: { dbPath: "/private/fixture" } } } },
+      },
       toolBindings: structuredClone({ knowledge_scribe: { kind: "memory", sources } }),
     }).toolBindings;
-  const reader = bindings(["memory-md"])?.knowledge_memory_import_lancedb;
+  const selected = bindings(["memory-md"]);
+  expect(selected?.knowledge_memory_import_expects_lancedb).toBe(true);
+  const reader = selected?.knowledge_memory_import_lancedb;
   assert(isRecord(reader) && typeof reader.markSourceResult === "function");
   const delivered = { content: [{ type: "text", text: "The field recorder is blue." }] };
   reader.markSourceResult(delivered);

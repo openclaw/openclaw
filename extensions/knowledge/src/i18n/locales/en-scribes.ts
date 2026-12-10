@@ -290,7 +290,8 @@ export default {
       saved: "Saved memories",
       savedMissingFile:
         "No MEMORY.md in {agent}’s workspace. Includes saved LanceDB memories if available.",
-      savedFileSize: "MEMORY.md ({size} KB) and any saved LanceDB memories for {agent}.",
+      savedFileSize:
+        "MEMORY.md uses {size} KB in {agent}’s workspace. The import also includes this agent’s saved LanceDB memories.",
       savedHint: "MEMORY.md and any saved LanceDB memories for this agent.",
       what: "What to bring in",
       daily: "Daily notes",

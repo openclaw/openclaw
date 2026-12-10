@@ -9,6 +9,7 @@ import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
+import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
 import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
@@ -93,6 +94,9 @@ export function resolveOpenClawPluginToolInputs(params: {
   const toolBindings = isMemoryScribeSelection(scribe)
     ? {
         ...options?.toolBindings,
+        knowledge_memory_import_expects_lancedb:
+          scribe.sources.includes("memory-md") &&
+          hasLanceDbImportSource(resolvedConfig ?? options?.config ?? {}),
         knowledge_memory_import_context_window: options?.modelContextWindowTokens,
         ...(scribe.sources.includes("memory-md") &&
         audience?.kind === "owner-private" &&

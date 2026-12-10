@@ -87,8 +87,8 @@ and the **Knowledge** page in the Control UI:
 - **Keep your vault current with Scribes:** Open **Knowledge → Scribes** to
   turn on **Learn from conversations** (once or daily), **Learn from Granola**
   (meetings and transcripts), **Learn from Slack** (channels and threads),
-  **Learn from Memory** (one-time import of `MEMORY.md`, saved LanceDB memories, daily
-  notes, and `DREAMS.md`), or **Knowledge Consolidation** (weekly or nightly linking and
+  **Learn from Memory** (one-time import of `MEMORY.md`, daily notes, and
+  `DREAMS.md`), or **Knowledge Consolidation** (weekly or nightly linking and
   page cleanup).
 - **Explore projects and timelines:** Open **Knowledge** in the sidebar to
   search by keyword, view entity pages with linked claims and dated

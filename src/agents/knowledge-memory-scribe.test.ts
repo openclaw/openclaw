@@ -1,7 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
 import { expect, it } from "vitest";
-import { withEnvAsync } from "../test-utils/env.js";
 import { createEmbeddedRunTerminalRetryState } from "./embedded-agent-runner/run/terminal-retry-state.js";
 
 it("reports only the checkpoint outcomes observed during this Memory import", async () => {
@@ -160,23 +157,19 @@ it("offers one read-only correction for a rejected input on the same pending sou
 
 it("cannot report a file-only check as a completed saved-memory import", async () => {
   const selection = { kind: "memory", sources: ["memory-md"] };
-  await withEnvAsync(
-    { OPENCLAW_STATE_DIR: `${tmpdir()}/memory-scribe-${randomUUID()}` },
-    async () => {
-      const noDatabase =
-        createEmbeddedRunTerminalRetryState(selection).completionCheck!.memoryScribe!;
-      await noDatabase.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"]);
-      expect(noDatabase.report()).toBe("Scribe status: done — No Memory files to import.");
-      await noDatabase.observe({ ...firstLanceDbPage, lanceDbStatus: "unavailable" });
-      expect(noDatabase.report()).toMatch(/done.*LanceDB memories were skipped/);
-    },
-  );
-  const work = createEmbeddedRunTerminalRetryState(selection, {
-    plugins: { entries: { "memory-lancedb": { config: { dbPath: "/db" } } } },
-  }).completionCheck!.memoryScribe!;
-  expect(await work.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"])).toContain(
-    '"file":{"path":"lancedb"}',
-  );
+  const noDatabase = createEmbeddedRunTerminalRetryState(selection).completionCheck!.memoryScribe!;
+  await noDatabase.observe({ files: [], completed: [], expectsLanceDb: false }, undefined, [
+    "MEMORY.md",
+  ]);
+  expect(noDatabase.report()).toBe("Scribe status: done — No Memory files to import.");
+  await noDatabase.observe({ ...firstLanceDbPage, lanceDbStatus: "unavailable" });
+  expect(noDatabase.report()).toMatch(/done.*LanceDB memories were skipped/);
+  const work = createEmbeddedRunTerminalRetryState(selection).completionCheck!.memoryScribe!;
+  expect(
+    await work.observe({ files: [], completed: [], expectsLanceDb: true }, undefined, [
+      "MEMORY.md",
+    ]),
+  ).toContain('"file":{"path":"lancedb"}');
   expect(work.report()).toMatch(/needs attention.*did not check the selected LanceDB memories/);
   const finalAction = await work.observe({ ...firstLanceDbPage, lanceDbStatus: "plugin-required" });
   expect(work.report()).toMatch(/needs attention.*installed, up to date, and allowed/);

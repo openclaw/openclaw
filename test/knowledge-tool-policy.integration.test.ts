@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Check } from "typebox/value";
@@ -27,6 +29,7 @@ import {
 } from "../src/agents/embedded-agent-runner/session-prompt-state.js";
 import { resolveSessionToolPolicyDigest } from "../src/agents/embedded-agent-runner/session-tool-checkpoint.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
+import { MemoryScribeWork } from "../src/agents/knowledge-memory-scribe.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
@@ -46,6 +49,7 @@ import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor
 import { resolveCronRunToolsAllow } from "../src/cron/tools-allow.js";
 import * as mcp from "../src/gateway/mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer } from "../src/gateway/mcp-http.js";
+import { createPluginStateKeyedStoreV2ForTests } from "../src/plugin-sdk/plugin-state-test-runtime.js";
 import { buildProviderToolCompatFamilyHooks } from "../src/plugin-sdk/provider-tools.js";
 
 const register = createToolResultsFixture();
@@ -98,18 +102,13 @@ it("publishes one source selector for a Memory completion across provider schema
   const rowItems = [
     { kind: "fact", text: "The copper garden team records its seed count in the blue cupboard." },
   ];
-  const mixed = {
-    operation: "complete",
-    file: { path: file, sha256 },
-    result: { excerpt, items },
-    row: { path: row },
-    items: rowItems,
-  };
   const workspace = {
     operation: "complete",
     file: { path: file, sha256 },
     result: { excerpt, items },
   };
+  const mixed = { ...workspace, row: { path: row }, items: rowItems };
+  expect(Check(legacy.parameters, { operation: "complete", file: workspace.file })).toBe(true);
   const savedRow = {
     operation: "complete",
     file: { path: row },
@@ -169,10 +168,10 @@ it("publishes one source selector for a Memory completion across provider schema
     }
     for (const valid of [
       prepare(originalCheck),
-      { operation: "check", file: { path: "workspace" } },
       { operation: "check", file: { path: "lancedb" } },
       workspace,
       savedRow,
+      { ...workspace, file: { path: "DREAMS.md" }, result: { excerpt: "", items: [skipped] } },
       { ...workspace, result: { excerpt, items: [preference, skipped] } },
     ]) {
       expect(Check(schema, valid)).toBe(true);
@@ -188,6 +187,203 @@ it("publishes one source selector for a Memory completion across provider schema
   await expect(tool.execute("two-actions", { ...workspace, operation: "check" })).rejects.toThrow(
     /check reads an inventory or file/,
   );
+  f.context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } };
+  await expect(f.tool(name, { operation: "check", file: { path: "lancedb" } })).rejects.toThrow(
+    /not selected/,
+  );
+});
+
+async function registerMemoryImport(
+  read: (cursor?: string, signal?: AbortSignal, id?: string) => unknown,
+  contextWindow = 8192,
+) {
+  const f = await register();
+  const env = { OPENCLAW_STATE_DIR: f.f.stateDir };
+  f.f.api.runtime.state.openKeyedStoreV2 = (options, authority) =>
+    createPluginStateKeyedStoreV2ForTests(
+      "knowledge",
+      { ...options, env },
+      expectDefined(authority, "checkpoint authority"),
+    );
+  const checkpoints = f.f.api.runtime.state.openKeyedStoreV2<string>(
+    { namespace: "memory-import-progress", retention: "retained" },
+    { assertCurrent() {} },
+  );
+  const work = new MemoryScribeWork(["memory-md"]);
+  Object.assign(f.context, {
+    workspaceDir: f.f.root,
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
+      knowledge_memory_import_context_window: contextWindow,
+      knowledge_memory_import_expects_lancedb: true,
+      knowledge_memory_import_lancedb: { read, markSourceResult: vi.fn() },
+      knowledge_memory_import_progress: work.observe,
+    },
+  });
+  const run = (args: Record<string, unknown>) => f.tool("knowledge_memory_import_progress", args);
+  const check = (path: string) => run({ operation: "check", file: { path } });
+  const key = (path: string) => JSON.stringify([f.f.manifest.vaultId, "main", "private", path]);
+  const hits = async (query: string) => (await f.ui("grep", { query, kind: "claim" })).hits;
+  return { f, checkpoints, work, run, check, key, hits };
+}
+
+it("keeps workspace checkpoints usable while LanceDB is pending or unavailable", async ({
+  signal,
+}) => {
+  const started = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<never>();
+  const { f, checkpoints, run, check, key, hits } = await registerMemoryImport(() => {
+    started.resolve();
+    return release.promise;
+  });
+  const path = "MEMORY.md",
+    workspace = join(f.f.root, path),
+    old = "A previously imported file.";
+  await writeFile(workspace, old);
+  const hash = createHash("sha256").update(old).digest("hex");
+  await checkpoints.register(key(path), hash);
+  const fail = () => release.reject(new Error("LanceDB unavailable"));
+  const pending = check("lancedb");
+  await Promise.race([started.promise, pending]);
+  signal.addEventListener("abort", fail, { once: true });
+  try {
+    expect((await check("workspace")).completed).toEqual([path]);
+  } finally {
+    fail();
+    signal.removeEventListener("abort", fail);
+  }
+  await expect(pending).resolves.toMatchObject({ completed: [], lanceDbStatus: "failed" });
+  f.context.sandboxed = true;
+  await expect(check("lancedb")).resolves.toMatchObject({
+    completed: [],
+    lanceDbStatus: "unavailable",
+  });
+  f.context.sandboxed = false;
+  const fact = "Orchidglass release notes require two signatures.";
+  const preference =
+    "My standing preference is to use the Cedarorbit notebook for field observations.";
+  const excerpt = [fact, preference].join("\n");
+  await writeFile(workspace, excerpt);
+  const [file] = (await check("workspace")).files;
+  const items = [{ kind: "fact", text: fact }];
+  const saved = await run({ operation: "save", file: { path }, result: { excerpt, items } });
+  expect(saved).toMatchObject({
+    completed: [],
+    saved: 1,
+    nextCall: { operation: "complete", file, result: { excerpt, items } },
+  });
+  expect(await checkpoints.lookup(key(path))).toBe(hash);
+  const result = {
+    excerpt,
+    items: [
+      ...items,
+      { kind: "preference", text: preference },
+      { kind: "skip", text: "No additional durable facts." },
+    ],
+  };
+  const completion = { ...saved.nextCall, result };
+  await expect(run(completion)).resolves.toMatchObject({
+    completed: [path],
+    saved: 1,
+    alreadyKnown: 1,
+  });
+  expect(await hits("Cedarorbit")).toHaveLength(1);
+  expect(await hits("Orchidglass")).toHaveLength(1);
+  expect(await hits("No additional durable facts")).toHaveLength(0);
+  await expect(run(completion)).resolves.toMatchObject({ completed: [path], unchanged: true });
+  const long = fact.repeat(128);
+  await writeFile(workspace, long);
+  await check("workspace");
+  expect(
+    await run({ operation: "save", file: { path }, result: { excerpt: long, items } }),
+  ).not.toHaveProperty("nextCall");
+});
+
+it("keeps a saved decision’s date, category and complete source across bounded passages", async () => {
+  const claim = "The committee chose Orchard on March 2.";
+  const row = {
+    id: "benign-0",
+    text: claim + "\nThe handwritten label reads אלון / زيتون, 桜と椿 and cafe\u0301.",
+    createdAt: Date.UTC(2023, 0, 1),
+    category: "decision",
+  };
+  const { f, checkpoints, work, run, check, key, hits } = await registerMemoryImport(
+    (_cursor, _signal, id) => ({ entries: id === undefined || id === row.id ? [row] : [] }),
+    200_000,
+  );
+  const detail = async (query: string) =>
+    f.ui("record_detail", {
+      id: (await hits(query))[0].record.id,
+      metadataView: "full",
+      includeEvidence: true,
+      maxEvidenceChars: 20000,
+    });
+  let path = `lancedb:${row.id}`;
+  const result = {
+    excerpt: "#1",
+    items: [{ kind: "fact", text: claim, occurred_at: "2022-03-02" }],
+  };
+  const complete = { operation: "complete", file: { path }, result };
+  await expect(run(complete)).rejects.toThrow(/List this agent/);
+  const page = await check("lancedb");
+  expect(page.files).toEqual([{ path }]);
+  await expect(run({ ...complete, file: { path, sha256: "a".repeat(64) } })).rejects.toThrow(
+    /hash differs/,
+  );
+  await expect(run({ ...complete, result: { ...result, excerpt: row.text } })).rejects.toThrow(
+    /displayed passage number/,
+  );
+  row.category = "other";
+  await expect(run({ ...complete, operation: "save" })).rejects.toThrow(/source has changed/);
+  expect(await checkpoints.entries()).toHaveLength(0);
+  row.category = "decision";
+  await expect(run(complete)).resolves.toMatchObject({ completed: [path], saved: 1 });
+  await expect(run(complete)).resolves.toMatchObject({ completed: [path], unchanged: true });
+  expect(await work.observe({ listedSource: path })).toEqual({
+    sha256: await checkpoints.lookup(key(path)),
+  });
+  const saved = await detail("Orchard");
+  expect(saved.evidence[0]).toMatchObject({ verified: true, excerpt: row.text });
+  expect(saved.record.metadata).toMatchObject({
+    attribution: `${path} (decision, saved 2023-01-01T00:00:00.000Z)`,
+    claim_kind: "decision",
+    occurred_at: "2022-03-02",
+  });
+  const first = "Keep the Northfield ledger.",
+    last = "The final seal is Solarrow.";
+  row.id = "L".repeat(1024);
+  row.text = first + "\n" + "界".repeat(5600) + "\n" + last;
+  path = `lancedb:${row.id}`;
+  const boundedKey = `sha256:${createHash("sha256").update(key(path)).digest("hex")}`;
+  const list = await check("lancedb");
+  expect(list.files).toEqual([{ path }]);
+  let passage = list.source;
+  const seen: string[] = [];
+  for (const [i, statement] of [first, last].entries()) {
+    expect(passage.passage).toBe(`#${i + 1}`);
+    seen.push(passage.text);
+    const next = await run({
+      operation: "complete",
+      file: { path },
+      result: { excerpt: passage.passage, items: [{ kind: "decision", text: statement }] },
+    });
+    expect(next.completed).toEqual(i === 0 ? [] : [path]);
+    const fingerprint = await checkpoints.lookup(boundedKey);
+    if (i === 0) {
+      expect(fingerprint).toBeUndefined();
+    } else {
+      expect(await work.observe({ listedSource: path })).toEqual({ sha256: fingerprint });
+    }
+    const read = await detail(i === 0 ? "Northfield" : "Solarrow");
+    expect(read.evidence[0]).toMatchObject({ verified: true, excerpt: passage.text });
+    expect(read.record.metadata.attribution).toBe(
+      `lancedb-sha256:${createHash("sha256").update(row.id).digest("hex")} (decision, saved 2023-01-01T00:00:00.000Z)`,
+    );
+    passage = next.source;
+  }
+  expect(seen.join("")).toBe(row.text);
+  expect(await checkpoints.entries()).toHaveLength(2);
+  expect((await check("lancedb")).completed).toEqual([path]);
 });
 
 it("preserves both directions of a saved job's history/revision cap", async () => {

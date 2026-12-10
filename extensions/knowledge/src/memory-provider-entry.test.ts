@@ -3,12 +3,10 @@ import { mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
 import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
-import { createPluginStateKeyedStoreV2ForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { Check } from "typebox/value";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
-import { SelectedMemoryImportProgressInput } from "./memory-import-progress-contract.js";
 import { selectedMemoryFilePage } from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
@@ -45,32 +43,20 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   // Exercise the factories the host calls, not just the names in the manifest. Even
   // the old UI's exact run-ID format cannot select a Scribe on its own.
   const sessionKey = "agent:main:dock:scribe";
-  const toolsFor = (scope?: unknown) =>
-    [...factories.values()].flatMap(
-      (factory) =>
-        factory({
-          sessionKey,
-          runId: `knowledge:scribe:conversations:${sessionKey}:attempt`,
-          toolBindings: scope ? { knowledge_scribe: scope } : undefined,
-        }) ?? [],
-    );
-  const listed = (scope?: unknown) => toolsFor(scope).map((tool) => tool.name);
+  const listed = (scope?: unknown) =>
+    [...factories.values()]
+      .flatMap(
+        (factory) =>
+          factory({
+            sessionKey,
+            runId: `knowledge:scribe:conversations:${sessionKey}:attempt`,
+            toolBindings: scope ? { knowledge_scribe: scope } : undefined,
+          }) ?? [],
+      )
+      .map((tool) => tool.name);
   const names = listed();
   const conversationTools = ["knowledge_finish_conversation", "knowledge_plan_conversations"];
   const memoryTool = "knowledge_memory_import_progress";
-  const bare = { operation: "complete", file: { path: "MEMORY.md", sha256: "a".repeat(64) } };
-  const params = (scope: unknown) =>
-    toolsFor(scope).find((tool) => tool.name === memoryTool)!.parameters;
-  const selected = params({ kind: "memory", sources: ["memory-md", "dreams"] });
-  expect(Check(selected, { operation: "complete" })).toBe(false);
-  expect(
-    Check(selected, {
-      operation: "complete",
-      file: { path: "DREAMS.md" },
-      result: { excerpt: "", items: [{ kind: "skip", text: "The diary was reviewed." }] },
-    }),
-  ).toBe(true);
-  expect(Check(params("memory"), bare)).toBe(true);
   expect(names).not.toContain(memoryTool);
   for (const tool of conversationTools) {
     expect(names).not.toContain(tool);
@@ -365,71 +351,10 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
 });
 
-function importCheckpoints(f: Awaited<ReturnType<typeof memoryFixture>>) {
-  const env = { OPENCLAW_STATE_DIR: tempDirs.make("knowledge-import-progress-") };
-  const open = (
-    options: Parameters<typeof createPluginStateKeyedStoreV2ForTests<string>>[1],
-    authority: Parameters<typeof createPluginStateKeyedStoreV2ForTests<string>>[2],
-  ) => createPluginStateKeyedStoreV2ForTests<string>("knowledge", { ...options, env }, authority);
-  Object.assign(f.api.runtime.state, { openKeyedStoreV2: open });
-  return open(
-    { namespace: "memory-import-progress", retention: "retained" },
-    { assertCurrent() {} },
-  );
-}
-
-it("keeps workspace checkpoints usable while LanceDB is pending or unavailable", async ({
-  signal,
-}) => {
-  const f = await memoryFixture(tempDirs);
-  const digest = "a".repeat(64);
-  await importCheckpoints(f).register(
-    JSON.stringify([f.vaultId, "main", "private", "MEMORY.md"]),
-    digest,
-  );
-  const started = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<never>();
-  const stop = () => release.reject(new Error("LanceDB unavailable"));
-  f.tool.tool.toolBindings = {
-    knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
-    knowledge_memory_import_lancedb: {
-      read: () => {
-        started.resolve();
-        return release.promise;
-      },
-      markSourceResult: vi.fn(),
-    },
-  };
-  const input = { operation: "lancedb" } as const;
-  const pending = f.service.memory_import_progress(input, f.tool);
-  const sandbox = { ...f.tool, tool: { ...f.tool.tool, sandboxed: true } };
-  await Promise.race([started.promise, pending]);
-  signal.addEventListener("abort", stop, { once: true });
-  try {
-    await expect(
-      f.service.memory_import_progress(
-        { operation: "check", files: [{ path: "MEMORY.md", sha256: digest }] },
-        sandbox,
-      ),
-    ).resolves.toMatchObject({ completed: ["MEMORY.md"] });
-  } finally {
-    stop();
-    signal.removeEventListener("abort", stop);
-  }
-  await expect(pending).resolves.toMatchObject({ completed: [], lanceDbStatus: "failed" });
-  await expect(f.service.memory_import_progress(input, sandbox)).resolves.toMatchObject({
-    completed: [],
-    lanceDbStatus: "unavailable",
-  });
-});
-
 it("publishes a daily fact with its own checkpoint and refuses a bare or mismatched completion", async () => {
   const f = await memoryFixture(tempDirs);
   const workspace = tempDirs.make("knowledge-daily-notes-");
-  const fact = "Orchidglass release notes require two signatures.";
-  const preference =
-    "My standing preference is to use the Cedarorbit notebook for field observations.";
-  const text = [fact, preference].join("\n");
+  const text = "Orchidglass release notes require two signatures.";
   const file = {
     path: "memory/2026-12-07.md",
     sha256: createHash("sha256").update(text).digest("hex"),
@@ -437,22 +362,27 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await mkdir(path.join(workspace, "memory"));
   await writeFile(path.join(workspace, file.path), text);
   await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
-  const checkpoints = importCheckpoints(f);
-  const observe = vi.fn((event: { listedSource?: string }, _sourceFile?: unknown) =>
-    event.listedSource === file.path ? { sha256: file.sha256 } : undefined,
-  );
+  const checkpoints = new Map<string, string>();
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookup: checkpoints.get.bind(checkpoints),
+      lookupMany: async (keys: string[]) =>
+        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
+      register: checkpoints.set.bind(checkpoints),
+    }),
+  });
   Object.assign(f.tool.tool, {
     workspaceDir: workspace,
     toolBindings: {
       knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
-      knowledge_memory_import_progress: observe,
-      knowledge_memory_import_context_window: 8192,
+      knowledge_memory_import_progress: ({ listedSource }: { listedSource?: string }) =>
+        listedSource === file.path ? { sha256: file.sha256 } : undefined,
     },
   });
   const check = { operation: "check" } as const;
   expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
   await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
-    files: [{ path: file.path }],
+    files: [file],
     completed: [],
   });
   await expect(
@@ -461,24 +391,8 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       f.tool,
     ),
   ).rejects.toThrow(/not selected/);
-  await expect(f.service.memory_import_progress({ operation: "lancedb" }, f.tool)).rejects.toThrow(
-    /not selected/,
-  );
-  await expect(
-    f.service.memory_import_progress(
-      { operation: "complete", file: { ...file, path: "MEMORY.md" } },
-      f.tool,
-    ),
-  ).rejects.toThrow(/not selected/);
   const complete = { operation: "complete" as const, file };
-  const result = { excerpt: text, items: [{ kind: "fact" as const, text: fact }] };
-  expect(
-    Check(SelectedMemoryImportProgressInput, {
-      operation: "save",
-      file,
-      result: { items: result.items },
-    }),
-  ).toBe(false);
+  const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
     /without a source outcome/,
   );
@@ -488,213 +402,16 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       f.tool,
     ),
   ).rejects.toThrow(/does not occur/);
-  const savedBatch = await f.service.memory_import_progress(
-    { operation: "save", file: { path: file.path }, result },
-    f.tool,
-  );
-  expect(savedBatch).toMatchObject({
-    completed: [],
-    saved: 1,
-    nextCall: { operation: "complete", file, result },
-  });
-  expect(observe.mock.lastCall?.[1]).toEqual(file);
-  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
-    /without a source outcome/,
-  );
-  expect(await checkpoints.entries()).toHaveLength(0);
+  expect(checkpoints.size).toBe(0);
   await expect(
-    f.service.memory_import_progress(
-      {
-        operation: "complete",
-        file: { ...file, passage: savedBatch.nextCall!.result.excerpt },
-        items: [
-          ...result.items,
-          { kind: "preference", text: preference },
-          { kind: "skip", text: "No additional durable facts." },
-        ],
-      },
-      f.tool,
-    ),
-  ).resolves.toMatchObject({ completed: [file.path], saved: 1, alreadyKnown: 1 });
-  expect((await f.service.grep({ query: "Cedarorbit", kind: "claim" }, f.tool)).hits).toHaveLength(
-    1,
-  );
-  expect(
-    (await f.service.grep({ query: "No additional durable facts", kind: "claim" }, f.tool)).hits,
-  ).toHaveLength(0);
+    f.service.memory_import_progress({ ...complete, result }, f.tool),
+  ).resolves.toMatchObject({ completed: [file.path], saved: 1 });
   expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
     1,
   );
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
-  const longText = fact.repeat(128);
-  await writeFile(path.join(workspace, file.path), longText);
-  const largeBatch = await f.service.memory_import_progress(
-    {
-      operation: "save",
-      file: { path: file.path },
-      result: { ...result, excerpt: longText },
-    },
-    f.tool,
-  );
-  expect(largeBatch.nextCall).toBeUndefined();
-});
-
-it("keeps a saved decision’s original date and category alongside its explicit event date", async () => {
-  const f = await memoryFixture(tempDirs);
-  const claim = "The committee chose Orchard on March 2.";
-  const text = claim + "\nThe handwritten label reads אלון / زيتون, 桜と椿 and cafe\u0301.";
-  const row = { id: "benign-0", text, createdAt: Date.UTC(2023, 0, 1), category: "decision" };
-  let rowRef = `lancedb:${row.id}`;
-  const checkpoints = importCheckpoints(f);
-  let listedHash: string | undefined;
-  let range: [number, number] | undefined;
-  f.tool.tool.toolBindings = {
-    knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
-    knowledge_memory_import_lancedb: {
-      read: (_cursor?: string, _signal?: AbortSignal, id?: string) => ({
-        entries: id === undefined || id === row.id ? [row] : [],
-      }),
-      markSourceResult: vi.fn(),
-    },
-    knowledge_memory_import_progress: (
-      event: { listedSource?: string; files?: { sha256?: string }[]; finishedPassage?: number },
-      _file: unknown,
-      _paths: unknown,
-      _daily: unknown,
-      present: (path: string, passage: number, text: string, nextAction: string) => number,
-    ) => {
-      if (event.listedSource === rowRef) {
-        return listedHash ? { sha256: listedHash, range } : undefined;
-      }
-      if (event.files || event.finishedPassage) {
-        if (event.files) {
-          listedHash = event.files[0]?.sha256;
-        }
-        const start = event.finishedPassage ? range![1] : 0;
-        const action = "Complete the displayed passage.";
-        const length = present(
-          rowRef,
-          (event.finishedPassage ?? 0) + 1,
-          row.text.slice(start),
-          action,
-        );
-        range = [start, start + length];
-        return action;
-      }
-      return undefined;
-    },
-  };
-  const complete = {
-    operation: "complete" as const,
-    file: { path: rowRef, passage: "#1" },
-    items: [{ kind: "fact" as const, text: claim, occurred_at: "2022-03-02" }],
-  };
-  expect(
-    Check(SelectedMemoryImportProgressInput, {
-      operation: "complete",
-      file: { path: rowRef },
-      result: { excerpt: "#1", items: complete.items },
-    }),
-  ).toBe(true);
-  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
-    /List this agent/,
-  );
-  const page = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
-  expect(page.files?.[0]).not.toHaveProperty("sha256");
-  await expect(
-    f.service.memory_import_progress(
-      { ...complete, file: { ...complete.file, sha256: "a".repeat(64) } },
-      f.tool,
-    ),
-  ).rejects.toThrow(/hash differs from the current listing/);
-  expect(await checkpoints.entries()).toHaveLength(0);
-  await expect(
-    f.service.memory_import_progress(
-      { ...complete, file: { path: rowRef, passage: text } },
-      f.tool,
-    ),
-  ).rejects.toThrow(/displayed passage number/);
-  expect(await checkpoints.entries()).toHaveLength(0);
-  row.category = "other";
-  await expect(
-    f.service.memory_import_progress({ ...complete, operation: "save" }, f.tool),
-  ).rejects.toThrow(/source has changed/);
-  expect(await checkpoints.entries()).toHaveLength(0);
-  row.category = "decision";
-  await expect(f.service.memory_import_progress(complete, f.tool)).resolves.toMatchObject({
-    completed: [rowRef],
-    saved: 1,
-  });
-  await expect(f.service.memory_import_progress(complete, f.tool)).resolves.toMatchObject({
-    completed: [rowRef],
-    unchanged: true,
-  });
-  expect(await checkpoints.lookup(JSON.stringify([f.vaultId, "main", "private", rowRef]))).toBe(
-    listedHash,
-  );
-  const { hits } = await f.service.grep({ query: "Orchard", kind: "claim" }, f.tool);
-  const { record, evidence } = await f.service.record_detail(
-    { id: hits[0]!.record.id, metadataView: "full", includeEvidence: true },
-    f.tool,
-  );
-  expect(evidence?.[0]).toMatchObject({ verified: true, excerpt: text });
-  expect(record?.metadata).toMatchObject({
-    attribution: `lancedb:${row.id} (decision, saved 2023-01-01T00:00:00.000Z)`,
-    claim_kind: "decision",
-    occurred_at: "2022-03-02",
-  });
-  const first = "Keep the Northfield ledger.";
-  const last = "The final seal is Solarrow.";
-  row.id = "L".repeat(1024);
-  rowRef = `lancedb:${row.id}`;
-  f.tool.tool.toolBindings.knowledge_memory_import_context_window = 200_000;
-  row.text = first + "\n" + "界".repeat(5600) + "\n" + last;
-  const scoped = JSON.stringify([f.vaultId, "main", "private", rowRef]);
-  const boundedKey = `sha256:${createHash("sha256").update(scoped).digest("hex")}`;
-  const next = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
-  let passage = next.source;
-  expect(next.files?.[0]).not.toHaveProperty("text");
-  const seen: string[] = [];
-  for (const [index, statement] of [first, last].entries()) {
-    expect(passage?.passage).toBe(`#${index + 1}`);
-    seen.push(passage!.text);
-    const result = await f.service.memory_import_progress(
-      {
-        operation: "complete",
-        file: { path: rowRef, passage: `#${index + 1}` },
-        items: [{ kind: "decision", text: statement }],
-      },
-      f.tool,
-    );
-    expect(result.completed).toEqual(index === 0 ? [] : [rowRef]);
-    expect(await checkpoints.lookup(boundedKey)).toBe(index === 0 ? undefined : listedHash);
-    const { hits: passageHits } = await f.service.grep(
-      { query: index === 0 ? "Northfield" : "Solarrow", kind: "claim" },
-      f.tool,
-    );
-    const read = await f.service.record_detail(
-      {
-        id: passageHits[0]!.record.id,
-        metadataView: "full",
-        includeEvidence: true,
-        maxEvidenceChars: 20000,
-      },
-      f.tool,
-    );
-    expect(read.evidence?.[0]).toMatchObject({ verified: true, excerpt: passage!.text });
-    expect(read.record?.metadata?.attribution).toBe(
-      `lancedb-sha256:${createHash("sha256").update(row.id).digest("hex")} (decision, saved 2023-01-01T00:00:00.000Z)`,
-    );
-    passage = result.source;
-  }
-  expect(seen.join("")).toBe(row.text);
-  const entries = await checkpoints.entries();
-  expect(entries).toHaveLength(2);
-  expect(
-    (await f.service.memory_import_progress({ operation: "lancedb" }, f.tool)).completed,
-  ).toEqual([rowRef]);
 });
 
 it("continues a selected directory after the last returned filename", async () => {
