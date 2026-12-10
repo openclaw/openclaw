@@ -254,15 +254,6 @@ export type { DurableInboundReplyDeliveryParams } from "../channels/turn/durable
 export type { ChannelBotLoopProtectionFacts } from "../channels/turn/bot-loop-protection.js";
 export { recordChannelBotPairLoopAndCheckSuppression } from "../channels/turn/bot-loop-protection.js";
 
-export async function filterAnsweredChannelHistory(
-  params: Parameters<
-    typeof import("../channels/inbound-event/session-transcript-context.runtime.js").filterAnsweredChannelHistory
-  >[0],
-) {
-  const runtime = await import("../channels/inbound-event/session-transcript-context.runtime.js");
-  return runtime.filterAnsweredChannelHistory(params);
-}
-
 export async function runPreparedInboundReply<TDispatchResult>(
   params: PreparedChannelTurn<TDispatchResult>,
 ): Promise<ChannelTurnResult<TDispatchResult>> {
