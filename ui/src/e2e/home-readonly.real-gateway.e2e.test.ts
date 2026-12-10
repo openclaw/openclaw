@@ -194,7 +194,7 @@ suite.define(() => {
           );
           await writeFile(path.join(suite.artifactDir, "after.png"), frame.png);
         }
-        await dock.getByRole("link", { name: "Go to session", exact: true }).click();
+        await dock.getByRole("link", { name: /^Open .+ chat$/ }).click();
         await reader
           .locator("openclaw-chat-page")
           .getByText(message, { exact: true })

@@ -261,7 +261,10 @@ describe("assistant panel", () => {
     await update(panel, { pageSessionKey: "agent:research:other-task" });
     expect(home(panel)).toMatchObject({ sessionKey: "agent:research:home", agentId: "research" });
     expect(dom.query(".assistant-panel-title")?.textContent?.trim()).toBe("Research notebook");
-    expect(dom.query(".assistant-panel-go")?.getAttribute("href")).toBe("/chat/research");
+    expect(dom.query(".assistant-panel-session-link")?.getAttribute("href")).toBe("/chat/research");
+    expect(dom.query(".assistant-panel-session-link")?.getAttribute("aria-label")).toBe(
+      "Open Research notebook chat",
+    );
     expect(panel.assistantPanelOpen).toBe(true);
     expect(context.assistantDock.homeOpen).toBe(true);
 

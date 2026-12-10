@@ -90,9 +90,16 @@ export function AssistantPanelView(props: {
       <header class="rail-header assistant-panel-header" onMouseDown={beginNativeWindowDrag}>
         <div class="assistant-panel-title">
           {state().destination() === "home" ? (
-            <span class="rail-header__title" title={homePage()?.title}>
+            <a
+              class="rail-header__title assistant-panel-session-link"
+              href={homePage()?.href}
+              aria-label={t("assistantPanel.openSessionChat", {
+                title: homePage()?.title ?? t("assistantPanel.home"),
+              })}
+              onClick={(event) => handleNavigationClick(event, () => state().openHomePage())}
+            >
               {homePage()?.title ?? t("assistantPanel.home")}
-            </span>
+            </a>
           ) : (
             <>
               <openclaw-mascot
@@ -134,16 +141,6 @@ export function AssistantPanelView(props: {
           )}
         </div>
         <div class="rail-header__actions assistant-panel-actions">
-          {state().destination() === "home" ? (
-            <a
-              class="assistant-panel-go"
-              href={homePage()?.href}
-              aria-label={t("assistantPanel.goToSession")}
-              onClick={(event) => handleNavigationClick(event, () => state().openHomePage())}
-            >
-              {t("assistantPanel.go")}
-            </a>
-          ) : undefined}
           <button
             class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
             type="button"

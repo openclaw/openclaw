@@ -7,8 +7,7 @@ import { openProgressHomeDock } from "./session-progress-home.test-support.ts";
 export async function openHomeFullPage(page: Page, agentId = "main"): Promise<void> {
   const pathname = controlUiSessionPath("agent:" + agentId + ":main");
   const pageAction = page.locator(".assistant-panel").getByRole("link", {
-    name: "Go to session",
-    exact: true,
+    name: /^Open .+ chat$/,
   });
   if (!(await pageAction.isVisible())) {
     await openProgressHomeDock(page, { waitForSession: false });

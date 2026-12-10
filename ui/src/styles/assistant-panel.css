@@ -101,15 +101,19 @@ openclaw-assistant-panel {
   font-weight: 600;
 }
 
-.assistant-panel-go {
-  display: inline-flex;
-  min-height: var(--rail-header-action-size);
-  align-items: center;
-  padding-inline: 6px;
-  color: var(--text);
-  font-size: var(--rail-header-title-size);
-  text-decoration: underline;
+.assistant-panel-session-link {
+  margin: -5px -4px;
+  padding: 5px 4px;
+  border-radius: 4px;
+  text-decoration: none;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
   text-underline-offset: 3px;
+}
+
+.assistant-panel-session-link:hover {
+  color: var(--text-strong);
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
 }
 
 .assistant-panel[hidden] {

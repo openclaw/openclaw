@@ -139,7 +139,7 @@ suite.define(() => {
           .toContainEqual({ sessionKey: homeKey });
         expect(await home.locator(".chat-prs, .agent-chat__progress-float").count()).toBe(0);
 
-        const link = panel.getByRole("link", { name: "Go to session", exact: true });
+        const link = panel.getByRole("link", { name: /^Open .+ chat$/ });
         expect(await link.getAttribute("href")).toBe("/chat/main");
         expect(await panel.locator(".rail-header__title").textContent()).toBe("Release planning");
         expect(await panel.locator(".assistant-panel-header openclaw-mascot").count()).toBe(0);
@@ -162,7 +162,7 @@ suite.define(() => {
   it("keeps Home available without an OpenClaw tab when openclaw.chat is not advertised", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { gateway, panel } = await openHome(page, { featureMethods: chatMethods });
-      await panel.getByRole("link", { name: "Go to session", exact: true }).waitFor();
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       expect(await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).count()).toBe(
         0,
       );
@@ -176,7 +176,7 @@ suite.define(() => {
       const { panel } = await openHome(page, custodianScenario);
       const background = (selector: string) =>
         page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
-      await panel.getByRole("link", { name: "Go to session", exact: true }).waitFor();
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
       await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).click();
       expect(await background(".assistant-panel-header")).toBe(
@@ -200,7 +200,7 @@ suite.define(() => {
   it("keeps system setup out of Home while allowing access through Settings and the palette", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { panel } = await openHome(page, custodianScenario);
-      await panel.getByRole("link", { name: "Go to session", exact: true }).waitFor();
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       expect(await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).count()).toBe(
         0,
       );

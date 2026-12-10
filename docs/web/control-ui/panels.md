@@ -48,7 +48,7 @@ Outside onboarding, this page can show at most one dismissible event chip per vi
 
 ## Home dock
 
-Use the **Home** button in the sidebar footer, or in the toolbar when the sidebar is collapsed, to open the selected agent's main conversation alongside your current page. The header shows the session name. Select **Go** to continue in that session’s chat page. When the same Home conversation is already open as the page, the dock stays hidden rather than showing it twice.
+Use the **Home** button in the sidebar footer, or in the toolbar when the sidebar is collapsed, to open the selected agent's main conversation alongside your current page. Select the session name in the header to continue in that session’s chat page. When the same Home conversation is already open as the page, the dock stays hidden rather than showing it twice.
 
 The Home dock uses the same session read permissions as the full page. If you can read the selected Home conversation but cannot write to it, you can open it in view-only mode; sending and session actions remain unavailable. Opening Home does not change its sharing permissions or create a missing conversation for a reader.
 
