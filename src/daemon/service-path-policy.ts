@@ -86,36 +86,36 @@ export function mergeServicePath(
   const platformPath = platform === "win32" ? path.win32 : path.posix;
   const segments: string[] = [];
   const seen = new Set<string>();
-  const normalizedTmpDirs = [tmpDir, os.tmpdir()]
+  const normalizeHostPath = (value: string) =>
+    platformPath.normalize(value.split(path.sep).join(platformPath.sep));
+  const tmpDirs = [tmpDir, os.tmpdir()]
     .map((value) => value?.trim())
     .filter((value): value is string => Boolean(value))
-    .map((value) => path.resolve(value));
-  const realTmpDirs = normalizedTmpDirs.map((tmpRoot) => {
-    try {
-      return path.normalize(fs.realpathSync.native(tmpRoot));
-    } catch {
-      return tmpRoot;
-    }
-  });
+    .flatMap((root) => {
+      const normalized = platformPath.resolve(root);
+      try {
+        return [normalized, normalizeHostPath(fs.realpathSync.native(root))];
+      } catch {
+        return [normalized];
+      }
+    });
   const isSameOrChildPath = (candidate: string, parent: string) =>
-    candidate === parent || candidate.startsWith(`${parent}${path.sep}`);
-  const isUnsafeProcPath = (candidate: string) =>
-    candidate === `${path.sep}proc` || candidate.startsWith(`${path.sep}proc${path.sep}`);
+    candidate === parent || candidate.startsWith(`${parent}${platformPath.sep}`);
   const normalizePreservedPathSegment = (segment: string): string | undefined => {
     if (!platformPath.isAbsolute(segment)) {
       return undefined;
     }
     const normalized = platformPath.normalize(segment);
-    if (isUnsafeProcPath(normalized)) {
+    if (isSameOrChildPath(normalized, `${platformPath.sep}proc`)) {
       return undefined;
     }
-    const cwd = path.resolve(process.cwd());
+    const cwd = platformPath.resolve();
     if (isSameOrChildPath(normalized, cwd)) {
       return undefined;
     }
-    const realSegment = resolveIdentityPathViaExistingAncestorSync(normalized);
+    const realSegment = normalizeHostPath(resolveIdentityPathViaExistingAncestorSync(normalized));
     try {
-      const realCwd = path.normalize(fs.realpathSync.native(cwd));
+      const realCwd = normalizeHostPath(fs.realpathSync.native(process.cwd()));
       if (isSameOrChildPath(realSegment, realCwd)) {
         return undefined;
       }
@@ -125,7 +125,7 @@ export function mergeServicePath(
     if (isNonMinimalServicePathEntry(normalized, platform)) {
       return undefined;
     }
-    return [...normalizedTmpDirs, ...realTmpDirs].some(
+    return tmpDirs.some(
       (tmpRoot) =>
         isSameOrChildPath(normalized, tmpRoot) || isSameOrChildPath(realSegment, tmpRoot),
     )
