@@ -350,7 +350,15 @@ async function runInstallationCase(params: {
           params.definitionRepair === "blocked"
             ? { kind: "unknown", reason: "unsafe-permissions", path: "/fixture/service.d" }
             : { kind: "writable" },
-        readCommand: async () => command,
+        readCommand: async (_env, options) =>
+          sourcePath && !params.windowsStartupEntry && options?.requireLoaded
+            ? {
+                ...command,
+                workingDirectory: path.dirname(sourcePath),
+                managedDefinition: command,
+                managedOverrides: {},
+              }
+            : command,
         readRuntime: async (env, opts) => {
           if (params.definitionRepair === "tampered" && events.includes("install")) {
             command.environment = { ...command.environment, FOREIGN_EDIT: "after-repair" };
@@ -416,7 +424,11 @@ async function runInstallationCase(params: {
           }
           await plan.beforeMutation?.();
           return await captureGatewayServiceRebind(
-            async () => command,
+            () =>
+              mocks.service().readCommand(process.env, {
+                requireEffective: true,
+                requireLoaded: params.platform === "win32",
+              }),
             () => plan.assertCurrent?.(),
             async () => {
               expect(getOpenClawDatabaseMaintenanceScope()).toBeUndefined();
