@@ -339,7 +339,10 @@ export type CronPayloadPatch =
   | Exclude<CronPayloadPatchWire, { kind: "agentTurn" }>
   | (Extract<CronPayloadPatchWire, { kind: "agentTurn" }> & CronExternalContent);
 
-type CronPayloadPatchWire = NonNullable<CronUpdateParamsWire["patch"]["payload"]>;
+type CronPayloadPatchWire = Extract<
+  NonNullable<CronUpdateParamsWire["patch"]["payload"]>,
+  { kind: string }
+>;
 
 type CronExternalContent = {
   /** Immutable external hook provenance for async dispatch. */

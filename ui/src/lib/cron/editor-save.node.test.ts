@@ -101,6 +101,35 @@ it.each([15, 600, 900, undefined])(
 );
 
 describe("automation save editor ownership", () => {
+  it.each([0, 30])(
+    "preserves an unchanged legacy %is timeout but validates a new one",
+    async (timeoutSeconds) => {
+      const stored = storedJob({
+        payload: { kind: "agentTurn", message: "before", timeoutSeconds },
+      });
+      const readJob = () => readPublicJob(stored);
+      const state = createSaveState(stored);
+      startCronEdit(state, readJob());
+      Object.assign(state.cronForm, { name: "Renamed", payloadText: "after" });
+      await saveAndReopen(state, readJob);
+      expect(stored).toMatchObject({
+        name: "Renamed",
+        payload: { message: "after", timeoutSeconds },
+      });
+      const request = vi.spyOn(state.client!, "request").mockClear();
+      state.cronForm.timeoutSeconds = "119";
+      expect(await addCronJob(state)).toEqual({ saved: false });
+      expect(state.cronFieldErrors.timeoutSeconds).toBe("cron.errors.timeoutInvalid");
+      expect(request).not.toHaveBeenCalled();
+      expect(stored.payload).toHaveProperty("timeoutSeconds", timeoutSeconds);
+      state.cronForm.timeoutSeconds = "120";
+      await saveAndReopen(state, readJob);
+      expect(stored.payload).toHaveProperty("timeoutSeconds", 120);
+      state.cronForm.timeoutSeconds = "";
+      await saveAndReopen(state, readJob);
+      expect(stored.payload).not.toHaveProperty("timeoutSeconds");
+    },
+  );
   it.each([true, false])("saves ordinary job policies enabled=%s", async (enabled) => {
     const stored = storedJob({
       sessionTarget: enabled ? "main" : "session:agent:main:main",

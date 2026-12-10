@@ -48,6 +48,11 @@ export function buildCronPayload(
     (isUpdate && original?.thinking !== undefined ? null : undefined);
   const timeoutRaw = form.timeoutSeconds.trim();
   const timeoutSeconds = toNumber(timeoutRaw, Number.NaN);
+  const timeoutOverride =
+    timeoutRaw && Number.isFinite(timeoutSeconds) && timeoutSeconds >= 0 ? timeoutSeconds : null;
+  const sendTimeout = isUpdate
+    ? timeoutOverride !== (original?.timeoutSeconds ?? null)
+    : timeoutOverride !== null;
   const lightContext =
     form.payloadLightContext || original?.lightContext !== undefined
       ? form.payloadLightContext
@@ -57,11 +62,7 @@ export function buildCronPayload(
     message,
     ...(model !== undefined ? { model } : {}),
     ...(thinking !== undefined ? { thinking } : {}),
-    ...(timeoutRaw && Number.isFinite(timeoutSeconds) && timeoutSeconds >= 0
-      ? { timeoutSeconds }
-      : isUpdate && original?.timeoutSeconds !== undefined
-        ? { timeoutSeconds: null }
-        : {}),
+    ...(sendTimeout ? { timeoutSeconds: timeoutOverride } : {}),
     ...(lightContext !== undefined ? { lightContext } : {}),
     ...(form.payloadSkipIfScratchEmpty || original?.skipIfScratchEmpty !== undefined
       ? { skipIfScratchEmpty: form.payloadSkipIfScratchEmpty }

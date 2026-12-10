@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { isRecord } from "../utils.js";
+import { assertCronAgentTimeout } from "./agent-timeout.js";
 import {
   TimeoutSecondsFieldSchema,
   TrimmedNonEmptyStringFieldSchema,
@@ -63,7 +64,10 @@ function hasAgentTurnOnlyPayloadHint(payload: UnknownRecord): boolean {
   );
 }
 
-export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
+export function normalizeCronPayload(
+  payload: UnknownRecord,
+  authored?: "create" | "patch",
+): UnknownRecord {
   const next = snapshotOwnCronRecord(payload);
   const kindRaw = normalizeLowercaseStringOrEmpty(next.kind);
   if (kindRaw === "agentturn") {
@@ -94,6 +98,7 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
       }
     }
   }
+  const authoredTimeout = next.timeoutSeconds;
   for (const field of [
     "timeoutSeconds",
     "noOutputTimeoutSeconds",
@@ -149,11 +154,27 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
   ) {
     delete next.allowUnsafeExternalContent;
   }
-  if (!("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)) {
-    next.kind = "agentTurn";
-    next.message = next.text;
+  if (!("kind" in next)) {
+    if (typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)) {
+      next.kind = "agentTurn";
+      next.message = next.text;
+    } else if (authored === "create") {
+      if (typeof next.message === "string") {
+        next.kind = "agentTurn";
+      } else if (typeof next.text === "string") {
+        next.kind = "systemEvent";
+      }
+    }
   }
   const kind = next.kind;
+  if (authored && kind !== "systemEvent") {
+    assertCronAgentTimeout(kind, authoredTimeout);
+    if (authoredTimeout != null && next.timeoutSeconds === undefined) {
+      throw new TypeError(
+        "payload.timeoutSeconds must be a finite, non-negative number of seconds",
+      );
+    }
+  }
   if (kind === "systemEvent" || kind === "agentTurn" || kind === "command" || kind === "script") {
     if (kind !== "systemEvent") {
       delete next.text;

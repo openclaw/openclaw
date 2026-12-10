@@ -706,7 +706,7 @@ suite.define(() => {
         session: "isolated",
         message: "Synthetic paused timeout fixture",
         every: "2h",
-        "timeout-seconds": "90",
+        "timeout-seconds": "180",
         "no-deliver": true,
       });
       const jobId = cronJobId(job);
@@ -714,7 +714,7 @@ suite.define(() => {
         const { page } = evidence;
         await openAdvanced(page, job.name);
         const timeout = page.locator("#cron-timeout-seconds");
-        expect(await timeout.inputValue()).toBe("90");
+        expect(await timeout.inputValue()).toBe("180");
         await timeout.fill("");
         const cleared = await submitCronForm(evidence, "cron.update");
         await page.reload();
@@ -723,7 +723,7 @@ suite.define(() => {
         await timeout.scrollIntoViewIfNeeded();
         expect(cleared.stored.payload).not.toHaveProperty("timeoutSeconds");
         expect(await timeout.inputValue()).toBe("");
-        for (const value of ["0", "0.25"]) {
+        for (const value of ["120", "120.25"]) {
           await timeout.fill(value);
           const saved = await submitCronForm(evidence, "cron.update");
           expect(saved.stored.payload).toMatchObject({ timeoutSeconds: Number(value) });
@@ -896,7 +896,7 @@ suite.define(() => {
           fallbacks: [],
           lightContext: false,
           allowUnsafeExternalContent: variant.allowUnsafeExternalContent,
-          timeoutSeconds: 0,
+          timeoutSeconds: 120,
         };
         const created = await seedPausedAgentJob(sourceName, payload);
         const sourceId = cronJobId(created);

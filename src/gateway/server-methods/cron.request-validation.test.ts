@@ -2,18 +2,136 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
+import { applyJobPatch } from "../../cron/service/jobs.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { captureCronCreatorSession } from "./cron-input-validation.js";
+import {
+  captureCronCreatorSession,
+  normalizeCronAddRequest,
+  normalizeCronUpdateRequest,
+} from "./cron-input-validation.js";
 import { createHistoryJob } from "./cron-read.test-support.js";
 import { cronHandlers } from "./cron.js";
-import { createCronCallerClient } from "./cron.validation.test-support.js";
+import {
+  createCronCallerClient,
+  createCronJob,
+  createCronTestInvoker,
+  createCronTestContext,
+  expectCronSuccess,
+  expectResponseError,
+} from "./cron.validation.test-support.js";
 import type { RespondFn } from "./types.js";
 
 describe("cron request validation", () => {
+  describe.each(["cron.add", "cron.update"] as const)("%s timeout requests", (method) => {
+    it.each(["agentTurn", "systemEvent", "command"] as const)("%s", (kind) => {
+      for (const timeoutSeconds of [undefined, -1, 0, 30, 119, 120, 121]) {
+        const payload = {
+          kind,
+          ...(kind === "agentTurn"
+            ? { message: "hello" }
+            : kind === "command"
+              ? { argv: ["echo", "hello"] }
+              : { text: "hello" }),
+          ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+        };
+        const normalize = () =>
+          method === "cron.add"
+            ? normalizeCronAddRequest({ payload, schedule: { kind: "every", everyMs: 60_000 } })
+                .candidate
+            : normalizeCronUpdateRequest({ id: "cron-1", patch: { payload } }).normalizedPatch;
+        if (kind === "agentTurn" && timeoutSeconds !== undefined && timeoutSeconds < 120) {
+          expect(normalize).toThrow("at least 120 seconds");
+        } else if (kind === "command" && timeoutSeconds === -1) {
+          expect(normalize).toThrow("non-negative number");
+        } else {
+          expect(normalize()).toMatchObject({
+            payload: kind === "systemEvent" ? { kind, text: "hello" } : payload,
+          });
+          if (kind === "systemEvent" || timeoutSeconds === undefined) {
+            expect(normalize()).not.toHaveProperty("payload.timeoutSeconds");
+          }
+        }
+      }
+    });
+  });
+  const invoke = createCronTestInvoker(cronHandlers, () => ({}));
+  it.each([0, 30, 120])(
+    "binds a kindless %is timeout to the stored job before mutation",
+    async (timeoutSeconds) => {
+      for (const payload of [
+        { kind: "agentTurn", message: "run" },
+        { kind: "command", argv: ["echo", "hello"] },
+      ] as const) {
+        const currentJob = createCronJob({
+          payload: payload.kind === "command" ? { ...payload, argv: [...payload.argv] } : payload,
+        });
+        const context = createCronTestContext(currentJob, () => ({}));
+        context.cron.update.mockImplementation(async (_id, patch) => {
+          applyJobPatch(currentJob, patch);
+          return currentJob;
+        });
+        const { respond } = await invoke(
+          "cron.update",
+          { id: currentJob.id, patch: { payload: { timeoutSeconds } } },
+          { context },
+        );
+        if (payload.kind === "agentTurn" && timeoutSeconds < 120) {
+          expectResponseError(respond, {
+            code: "INVALID_REQUEST",
+            messageIncludes: "at least 120 seconds",
+          });
+          expect(context.cron.update).not.toHaveBeenCalled();
+        } else {
+          expectCronSuccess(respond);
+          expect(currentJob.payload).toEqual({ ...payload, timeoutSeconds });
+          expect(context.cron.update).toHaveBeenCalledExactlyOnceWith(currentJob.id, {
+            payload: { kind: payload.kind, timeoutSeconds },
+          });
+        }
+      }
+    },
+  );
+  it("does not apply a timeout inferred for a command after the job becomes an agent turn", async () => {
+    const before = createCronJob({ payload: { kind: "command", argv: ["echo", "hello"] } });
+    const after = createCronJob();
+    const context = createCronTestContext(after, () => ({}));
+    context.cron.readJob.mockResolvedValueOnce(before);
+    const { respond } = await invoke(
+      "cron.update",
+      { id: before.id, patch: { payload: { timeoutSeconds: 30 } } },
+      { context },
+    );
+    expectResponseError(respond, {
+      code: "INVALID_REQUEST",
+      details: {
+        code: "CRON_JOB_CHANGED",
+        expectedConfigRevision: resolveCronJobConfigRevision(before),
+        actualConfigRevision: resolveCronJobConfigRevision(after),
+      },
+    });
+    expect(context.cron.update).not.toHaveBeenCalled();
+  });
+  it.each([-5, "30", "-5"])(
+    "rejects invalid kindless timeout %j without a write",
+    async (timeoutSeconds) => {
+      const currentJob = createCronJob();
+      const { respond, context } = await invoke(
+        "cron.update",
+        { id: currentJob.id, patch: { payload: { timeoutSeconds } } },
+        { currentJob },
+      );
+      expectResponseError(respond, {
+        code: "INVALID_REQUEST",
+        messageIncludes: "non-negative number",
+      });
+      expect(context.committedUpdates).toHaveLength(0);
+    },
+  );
   it.each(["cron.add", "cron.update"] as const)(
     "%s reports the requested stream shape before any mutation",
     async (method) => {

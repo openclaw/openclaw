@@ -11,6 +11,7 @@ import {
   type CronActiveJobMarker,
   isCronActiveJobMarkerCurrent,
 } from "../active-jobs.js";
+import { CRON_AGENT_SETUP_WATCHDOG_MS } from "../agent-timeout.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
@@ -21,11 +22,7 @@ import {
   registerActiveCronTaskRun,
   trackActiveCronTaskRunSettlement,
 } from "./active-run-cancellation.js";
-import {
-  createCronAgentWatchdog,
-  CRON_AGENT_SETUP_WATCHDOG_MS,
-  settleTimedOutCronRun,
-} from "./agent-watchdog.js";
+import { createCronAgentWatchdog, settleTimedOutCronRun } from "./agent-watchdog.js";
 import { createCronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import {
   abortErrorMessage,

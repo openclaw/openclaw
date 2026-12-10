@@ -126,10 +126,10 @@ const hiddenPolicy = {
   toolsAllowIsDefault: true,
 };
 
-it("preserves an explicit zero timeout in the saved payload", async () => {
-  const { call, result } = await newJob("no-timeout", { timeoutSeconds: "0" }).submit();
-  expect(result).toEqual({ saved: true, jobId: "no-timeout" });
-  expect(call.payload).toMatchObject({ kind: "agentTurn", timeoutSeconds: 0 });
+it("sends an explicit agent timeout on creation", async () => {
+  const { call, result } = await newJob("timed", { timeoutSeconds: "120" }).submit();
+  expect(result).toEqual({ saved: true, jobId: "timed" });
+  expect(call.payload).toMatchObject({ kind: "agentTurn", timeoutSeconds: 120 });
 });
 
 function patchOf(call: Record<string, unknown>) {
@@ -433,6 +433,8 @@ it.each`
   ${{ scheduleKind: "cron", staggerAmount: "8640000000000.001", staggerUnit: "seconds" }}                         | ${"staggerAmount"}               | ${"cron.errors.staggerAmountInvalid"}
   ${{ scheduleKind: "cron", staggerAmount: "0.0001" }}                                                            | ${"staggerAmount"}               | ${"cron.errors.staggerAmountInvalid"}
   ${{ timeoutSeconds: "Infinity" }}                                                                               | ${"timeoutSeconds"}              | ${"cron.errors.timeoutInvalid"}
+  ${{ timeoutSeconds: "0" }}                                                                                      | ${"timeoutSeconds"}              | ${"cron.errors.timeoutInvalid"}
+  ${{ timeoutSeconds: "119" }}                                                                                    | ${"timeoutSeconds"}              | ${"cron.errors.timeoutInvalid"}
   ${{ everyAmount: "0x10" }}                                                                                      | ${"everyAmount"}                 | ${"cron.errors.everyAmountInvalid"}
   ${{ everyAmount: "29.999", everyUnit: "seconds", triggerEnabled: true, triggerScript: "json({ fire: true })" }} | ${"everyAmount"}                 | ${"cron.errors.triggerIntervalTooShort"}
   ${{ failureAlertMode: "custom", failureAlertAfter: ".5" }}                                                      | ${"failureAlertAfter"}           | ${"Failure alert threshold must be at least 1."}

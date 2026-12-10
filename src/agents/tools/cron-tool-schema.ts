@@ -6,6 +6,7 @@ import {
   AutomationResultSummarySchema,
 } from "../../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { MIN_CRON_AGENT_TIMEOUT_SECONDS } from "../../cron/agent-timeout.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
 import type { CronPacing } from "../../cron/types.js";
 import { isCronModelManagementAllowed } from "../../gateway/cron-creator-authority-grant.js";
@@ -266,8 +267,7 @@ function createCronPayloadSchema(params: {
         thinking: Type.Optional(Type.String({ description: "Thinking override" })),
         timeoutSeconds: Type.Optional(
           Type.Union([Type.Number({ minimum: 0 }), Type.Null()], {
-            description:
-              "Timeout seconds (0 = none); null restores the default on update (omission preserves it)",
+            description: `Timeout seconds (agentTurn: minimum ${MIN_CRON_AGENT_TIMEOUT_SECONDS}; command: 0 disables). On update, null restores the default and omission preserves the saved value.`,
           }),
         ),
         ...(params.triggersEnabled

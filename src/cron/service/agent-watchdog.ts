@@ -1,6 +1,10 @@
 /** Timeout watchdogs for cron runner setup and execution phases. */
 import { raceWithTimeout } from "@openclaw/retry";
 import { monotonicNow } from "../../shared/monotonic-time.js";
+import {
+  CRON_AGENT_PRE_EXECUTION_WATCHDOG_MS,
+  CRON_AGENT_SETUP_WATCHDOG_MS,
+} from "../agent-timeout.js";
 import type {
   CronAgentExecutionPhase,
   CronAgentExecutionPhaseUpdate,
@@ -15,8 +19,6 @@ import {
 import type { CronServiceState } from "./state.js";
 
 const CRON_TIMEOUT_CLEANUP_GUARD_MS = 20_000;
-export const CRON_AGENT_SETUP_WATCHDOG_MS = 60_000;
-const CRON_AGENT_PRE_EXECUTION_WATCHDOG_MS = 60_000;
 const CRON_AGENT_PRE_EXECUTION_MIN_WATCHDOG_MS = 1_000;
 
 type CronAgentWatchdogState =

@@ -76,7 +76,7 @@ vi.mock("../../agents/node-exec-availability.js", () => ({
 
 let config: OpenClawConfig;
 let fixture: ReturnType<typeof heldCron>;
-const timedPayload = { kind: "agentTurn", message: "Check status", timeoutSeconds: 0 };
+const timedPayload = { kind: "agentTurn", message: "Check status", timeoutSeconds: 120 };
 
 const ownedJob = {
   createdActor: CREATOR,
@@ -618,7 +618,7 @@ it.each([
                   ...ownedJob,
                   payload: {
                     toolsAllow: ocid ? [AUTOMATIONS_TOOL_NAME] : ["*"],
-                    timeoutSeconds: ocid ? 30 : 0,
+                    timeoutSeconds: ocid ? 30 : timedPayload.timeoutSeconds,
                   },
                 },
               ]);
@@ -834,7 +834,7 @@ it.each([
               sessionTarget: "current",
               payload: {
                 kind: "agentTurn",
-                timeoutSeconds: 0,
+                timeoutSeconds: timedPayload.timeoutSeconds,
                 toolsAllow: ["*"],
               },
               toolsAllowProvenance: {

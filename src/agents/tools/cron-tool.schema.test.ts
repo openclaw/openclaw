@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { getToolTerminalPresentation } from "../tool-terminal-presentation.js";
 import { createCronToolSchema } from "./cron-tool-schema.js";
 import { createCronTool } from "./cron-tool.js";
+import { withCronManagementCaller } from "./cron-tool.management.test-support.js";
 import { callGatewayMock, installCronToolTestFixture } from "./cron-tool.test-support.js";
 import { wrapToolWithGatewayCallerIdentity } from "./gateway-caller-context.js";
 
@@ -344,6 +345,61 @@ describe("cron shorthand and schedule recovery", () => {
     expect(present).toBeTypeOf("function");
     return (action: string, details: unknown) => present?.({ action }, { content: [], details });
   }
+
+  describe.each(["add", "update"] as const)("%s timeout validation", (action) => {
+    it.each([0, 30])("command payload with %is timeout", async (timeoutSeconds) => {
+      const payload = { kind: "command", argv: ["echo", "hello"], timeoutSeconds };
+      if (action === "add") {
+        await expect(execute({ action, job: { ...job, payload } })).rejects.toThrow(
+          "command payloads cannot be created",
+        );
+        expect(callGatewayMock).not.toHaveBeenCalled();
+        return;
+      }
+      await withCronManagementCaller(
+        "command-timeout",
+        async (identity) => {
+          await createCronTool({
+            runId: "command-timeout",
+            agentSessionKey: identity.sessionKey,
+          }).execute("command-timeout", { action, jobId: "job", job: { payload } });
+          expectUpdate("job", { payload });
+        },
+        "channel-owner",
+      );
+    });
+    it.each(["agentTurn", "systemEvent"] as const)("%s payload", async (kind) => {
+      for (const timeoutSeconds of [undefined, 0, 119, 120, 121]) {
+        callGatewayMock.mockClear();
+        const payload = {
+          ...(kind === "agentTurn" ? job.payload : { kind, text: "work" }),
+          ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
+        };
+        const pending = execute({
+          action,
+          jobId: "job",
+          job: action === "add" ? { ...job, payload } : { payload },
+        });
+        if (kind === "agentTurn" && timeoutSeconds !== undefined && timeoutSeconds < 120) {
+          await expect(pending).rejects.toThrow("at least 120 seconds");
+          expect(callGatewayMock).not.toHaveBeenCalled();
+        } else {
+          await pending;
+          const forwarded = gatewayCalls().find(([method]) => method === `cron.${action}`)?.[2] as {
+            payload?: unknown;
+            patch?: { payload?: unknown };
+          };
+          const sent = action === "add" ? forwarded.payload : forwarded.patch?.payload;
+          expect(sent).toMatchObject({ kind });
+          if (kind === "systemEvent" || timeoutSeconds === undefined) {
+            expect(sent).not.toHaveProperty("timeoutSeconds");
+          } else {
+            expect(sent).toHaveProperty("timeoutSeconds", timeoutSeconds);
+          }
+        }
+      }
+    });
+  });
 
   describe("cron shorthand recovery", () => {
     it.each(

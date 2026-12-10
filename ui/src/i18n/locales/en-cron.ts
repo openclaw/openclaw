@@ -56,7 +56,7 @@ const enCron = {
         "This reasoning level is not available for the selected model. Choose an available level or Default.",
       payloadThinkingUnsupportedExisting:
         "This automation’s saved reasoning level is not available for the selected model. You can still update other settings or pause it.",
-      timeoutInvalid: "Enter a positive time limit in seconds, or use 0 for no limit.",
+      timeoutInvalid: "Enter at least 120 seconds, or leave the time limit blank.",
       deliveryModeRequired: "Choose an option before saving.",
       webhookUrlRequired: "Enter the URL where OpenClaw should send results.",
       webhookUrlProtocol: "Start the URL with https:// or http://.",
@@ -278,8 +278,7 @@ const enCron = {
       agentTurnHelp: "Starts an agent reply in a separate session using your prompt.",
       timeoutSeconds: "Time limit (seconds)",
       timeoutPlaceholder: "Default",
-      timeoutHelp:
-        "Stops the run if it takes longer. Leave blank for the default, or enter 0 for no limit.",
+      timeoutHelp: "Leave blank for the default. A new time limit must be at least 120 seconds.",
       mainTimelineMessage: "Main timeline message",
       assistantTaskPrompt: "Prompt",
       promptPreview: "Prompt preview",

@@ -79,8 +79,8 @@ function cronRunsResponse(entries: unknown[], total = entries.length) {
   return { entries, total, ...pageDefaults };
 }
 
-function agentPayload(message: string): CronJob["payload"] {
-  return { kind: "agentTurn", message, timeoutSeconds: 0 };
+function agentPayload(message: string, timeoutSeconds = 120): CronJob["payload"] {
+  return { kind: "agentTurn", message, timeoutSeconds };
 }
 
 function run(ts: number, jobId: string, summary: string) {
@@ -444,56 +444,60 @@ suite.define(() => {
     });
   });
 
-  it("creates and edits agent-turn jobs with an explicit zero timeout", async () => {
-    const existingJob = {
-      ...cronJob("existing-no-timeout", "Existing no-timeout task", {
-        kind: "every",
-        everyMs: 60_000,
-      }),
-      sessionTarget: "isolated",
-      wakeMode: "now",
-      payload: agentPayload("Continue until the existing task finishes"),
-    } satisfies CronJob;
+  it("creates an agent-turn job at the timeout floor", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
-      const gateway = await installCronGateway(page, {
-        "cron.add": { id: "created-no-timeout" },
-        "cron.update": { id: existingJob.id },
-        "cron.list": cronListResponseFixture(cronListResponse([existingJob])),
-        "cron.get": existingJob,
-        "cron.status": { enabled: true, jobs: 1, nextWakeAtMs: null },
-      });
-
+      const gateway = await installCronGateway(page, { "cron.add": { id: "new-job" } });
       await page.goto(`${suite.server.baseUrl}cron`);
       await page.locator('[data-test-id="cron-new-task"]').click();
-      await page.locator("#cron-payload-text").fill("Continue until the new task finishes");
+      await page.locator("#cron-payload-text").fill("Summarize the inbox");
       await page.locator("details.cron-advanced > summary").click();
-      await page.locator("#cron-timeout-seconds").fill("0");
+      await page.locator("#cron-timeout-seconds").fill("120");
       await page.locator('[data-test-id="cron-submit"]').click();
-
-      const addRequest = await gateway.waitForRequest("cron.add");
-      expect(requestParams(addRequest)).toMatchObject({
-        payload: agentPayload("Continue until the new task finishes"),
-      });
-      // The Gateway names a new automation from its prompt.
-      expect(requestParams(addRequest)).not.toHaveProperty("name");
-
-      await openAutomation(page, existingJob.id);
-      await page.locator('[data-test-id="cron-edit"]').click();
-      await page.locator("details.cron-advanced > summary").click();
-      expect(await page.locator("#cron-timeout-seconds").inputValue()).toBe("0");
-      await page.locator("#cron-payload-text").fill("Continue until the edited task finishes");
-      await page.locator('[data-test-id="cron-submit"]').click();
-
-      const updateRequest = await gateway.waitForRequest("cron.update");
-      expect(requestParams(updateRequest)).toMatchObject({
-        id: existingJob.id,
-        expectedConfigRevision: existingJob.configRevision,
-        patch: {
-          payload: agentPayload("Continue until the edited task finishes"),
-        },
-      });
+      const added = requestParams(await gateway.waitForRequest("cron.add"));
+      expect(added).toMatchObject({ payload: agentPayload("Summarize the inbox") });
+      expect(added).not.toHaveProperty("name");
     });
   });
+
+  it.each([0, 30])(
+    "native validity permits an unrelated edit with a saved %is timeout",
+    async (timeoutSeconds) => {
+      const existingJob = {
+        ...cronJob("existing", "Existing task", { kind: "every", everyMs: 60_000 }),
+        sessionTarget: "isolated",
+        payload: agentPayload("Old prompt", timeoutSeconds),
+      } satisfies CronJob;
+      await suite.withPage(contextOptions, async ({ page }) => {
+        const gateway = await installCronGateway(page, {
+          "cron.update": existingJob,
+          "cron.list": cronListResponseFixture(cronListResponse([existingJob])),
+          "cron.get": existingJob,
+        });
+        await page.goto(`${suite.server.baseUrl}cron`);
+        await openAutomation(page, existingJob.id);
+        await page.locator('[data-test-id="cron-edit"]').click();
+        await page.locator("details.cron-advanced > summary").click();
+        const timeout = page.locator("#cron-timeout-seconds");
+        expect(await timeout.inputValue()).toBe(String(timeoutSeconds));
+        expect(await timeout.evaluate((el) => (el as HTMLInputElement).reportValidity())).toBe(
+          true,
+        );
+        await timeout.fill("119");
+        await expect.poll(() => timeout.getAttribute("aria-invalid")).toBe("true");
+        await timeout.fill(String(timeoutSeconds));
+        await expect.poll(() => timeout.getAttribute("aria-invalid")).toBe("false");
+        await page.locator("#cron-payload-text").fill("Edited prompt");
+        await page.locator('[data-test-id="cron-submit"]').click();
+        const update = requestParams(await gateway.waitForRequest("cron.update"));
+        expect(update).toMatchObject({
+          id: existingJob.id,
+          expectedConfigRevision: existingJob.configRevision,
+          patch: { payload: { kind: "agentTurn", message: "Edited prompt" } },
+        });
+        expect(update).not.toHaveProperty("patch.payload.timeoutSeconds");
+      });
+    },
+  );
 
   it("supports skip navigation", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {

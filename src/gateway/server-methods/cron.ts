@@ -6,6 +6,7 @@ import {
   validateCronStatusParams,
   validateCronUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { CronUpdateParams } from "../../../packages/gateway-protocol/src/schema/cron.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { bindCronSelfRemovalCommitGuard } from "../../cron/active-jobs.js";
@@ -26,6 +27,7 @@ import {
   resolveCronOperatorExecutionRevision,
   resolveCronScriptCopyEditRevision,
 } from "../../cron/service/jobs-tool-policy.js";
+import { resolveCronPayloadPatch } from "../../cron/service/payload-merge.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
@@ -144,12 +146,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondInvalidCronParams(respond, "cron.update", "patch did not normalize");
       return;
     }
-    const p = candidate as {
-      id?: string;
-      jobId?: string;
-      patch: Record<string, unknown>;
-      expectedConfigRevision?: string;
-    };
+    const p = candidate as CronUpdateParams;
     const callerScope = readCronCallerScope(client);
     const jobId = resolveCronJobId(p);
     if (!jobId) {
@@ -187,6 +184,28 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
+    const wirePayload = p.patch.payload;
+    const inheritsPayloadKind = wirePayload !== undefined && !("kind" in wirePayload);
+    let inheritedRevision: string | undefined;
+    if (inheritsPayloadKind) {
+      inheritedRevision = resolveCronJobConfigRevision(currentJob);
+      if (
+        p.expectedConfigRevision !== undefined &&
+        p.expectedConfigRevision !== inheritedRevision
+      ) {
+        respondCronJobConfigRevisionConflict(
+          respond,
+          new CronJobConfigRevisionConflictError(p.expectedConfigRevision, inheritedRevision),
+        );
+        return;
+      }
+      try {
+        patch.payload = resolveCronPayloadPatch(currentJob.payload.kind, wirePayload);
+      } catch (err) {
+        respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+        return;
+      }
+    }
     // Released clients choose a reminder's account with a model-only agent-turn patch. A system
     // event uses its main session's model and account, so that patch only removes an older pin.
     const accountOnly =
@@ -216,6 +235,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     let keepExecutionSource = false;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     const expectedRevision =
+      inheritedRevision ??
       p.expectedConfigRevision ??
       (personalEdit || accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;

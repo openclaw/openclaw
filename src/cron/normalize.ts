@@ -288,7 +288,7 @@ function normalizeWakeMode(raw: unknown) {
 /** Normalizes raw cron job input without deciding whether create-time defaults apply. */
 export function normalizeCronJobInput(
   raw: unknown,
-  options: NormalizeOptions = { applyDefaults: false },
+  options: NormalizeOptions & { authoredPayload?: "create" | "patch" } = { applyDefaults: false },
 ): UnknownRecord | null {
   if (!isRecord(raw)) {
     return null;
@@ -392,7 +392,7 @@ export function normalizeCronJobInput(
   }
 
   if (isRecord(base.payload)) {
-    next.payload = normalizeCronPayload(base.payload);
+    next.payload = normalizeCronPayload(base.payload, options.authoredPayload);
   }
 
   if ("trigger" in base && base.trigger !== null) {
@@ -506,6 +506,7 @@ export function normalizeCronJobCreate(
   return normalizeCronJobInput(raw, {
     applyDefaults: true,
     ...options,
+    authoredPayload: "create",
   }) as CronJobCreate | null;
 }
 
@@ -517,5 +518,6 @@ export function normalizeCronJobPatch(
   return normalizeCronJobInput(raw, {
     applyDefaults: false,
     ...options,
+    authoredPayload: "patch",
   }) as CronJobPatch | null;
 }
