@@ -36,6 +36,8 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/bench-control-ui-http-auth.mts!",
+  "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
@@ -258,6 +260,7 @@ const repositoryScriptEntries = [
   "scripts/bench-control-ui-document.ts!",
   // The channel-turn benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-channel-turn.mts!",
+  "scripts/bench-provider-body-stream.mts!",
   // Opt-in append benchmark CLI documented in its source header.
   "scripts/perf/transcript-append-normalization-measure.ts!",
   "scripts/perf/transcript-plan-stats.ts!",
@@ -1318,6 +1321,8 @@ const config = {
     "src/gateway/plugin-command-scheduled-run.ts": ["exports"],
     // Cron regression fixtures reset the process-wide provider backoff between cases.
     "src/cron/service/provider-backoff.ts": ["exports"],
+    // Session-state tests seed explicit watch cursors directly; spawns seed them in production.
+    "src/sessions/session-state-events.ts": ["exports"],
     // Cookie and plugin-route tests exercise the authorization step directly.
     "src/gateway/http-auth-plugin-cookie.ts": ["exports"],
     // Post-ready release tests drive the lean deferral clock with these bounds.
@@ -1719,6 +1724,7 @@ const config = {
         "skills/knowledge-source-ingest/scripts/discrawl-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/gmail-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/gmail-read.mjs!",
+        "skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/slack-read-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/source-manifest.mjs!",
         // skill-packaging.test.ts runs this skill-reference generator with --check.

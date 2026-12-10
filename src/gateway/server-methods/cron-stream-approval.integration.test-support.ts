@@ -332,7 +332,11 @@ export async function withStreamApprovalFixture(
                 throw new Error("Approval must not launch the stream");
               },
             });
-            bindStreamSandboxContext(sandbox, { agentId: "main", scopeKey: SESSION });
+            bindStreamSandboxContext(sandbox, {
+              agentId: "main",
+              scopeKey: SESSION,
+              operatorAuthority: liveRequester.authority,
+            });
           }
           const transport = await createCreatorTransportTools({
             session,

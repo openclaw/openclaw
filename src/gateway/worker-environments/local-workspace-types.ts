@@ -20,7 +20,7 @@ export type LocalWorkspaceCustody = {
   worktreeId: string;
   projectionPath?: string;
   projectionRevision?: number;
-  prepareArchive?: () => Promise<(snapshot: string) => Promise<void>>;
+  archiveSnapshot?: (snapshot: string) => Promise<void>;
   canonicalPaths?: () => Promise<Set<string>>;
   /** Resume guest writes after settlement while retaining canonical workspace custody. */
   resume?: () => Promise<void>;

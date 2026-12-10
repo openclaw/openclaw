@@ -16,6 +16,80 @@ import {
 
 const registered = createToolResultsFixture();
 
+it("exposes Scribe tools directly without changing ordinary tool placement", async () => {
+  const t = await registered();
+  const mode = (name: string) =>
+    t.registeredTools().find((tool) => tool.name === name)?.catalogMode;
+  expect(mode("knowledge_status")).toBeUndefined();
+  for (const [scribe, checkpoint] of [
+    ["memory", "knowledge_memory_import_progress"],
+    [{ kind: "memory", sources: ["daily-notes"] }, "knowledge_memory_import_progress"],
+    ["conversations", "knowledge_finish_conversation"],
+  ] as const) {
+    t.context.toolBindings = { knowledge_scribe: scribe };
+    expect(mode("knowledge_status")).toBe("direct-only");
+    expect(mode(checkpoint)).toBe("direct-only");
+  }
+  t.context.toolBindings = {};
+  expect(mode("knowledge_status")).toBeUndefined();
+});
+
+it("reports the resolved scope before a store is provisioned", async () => {
+  const { f, context, tool } = await registered();
+  f.host.config.agents.list.push({ id: "research" });
+  context.agentId = "research";
+  context.memoryAudience = { kind: "owner-private", agentId: "research" };
+  expect(await tool("knowledge_status")).toMatchObject({
+    agent: "research",
+    store: "unprovisioned",
+    scope: "private",
+    writesEnabled: true,
+  });
+  context.memoryAudience = {
+    kind: "conversation",
+    agentId: "research",
+    sessionKey: "agent:research:discord:channel:test",
+    sessionId: "test-session",
+  };
+  expect(await tool("knowledge_status")).toMatchObject({
+    agent: "research",
+    store: "unprovisioned",
+    scope: "conversation:test-session",
+    writesEnabled: true,
+  });
+});
+
+it("keeps scribe progress in the private store's database, not the vault", async () => {
+  const { context, tool } = await registered();
+  expect(
+    await tool("knowledge_scribe_checkpoint", {
+      operation: "record",
+      scribe: "slack",
+      entries: [{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }],
+    }),
+  ).toEqual({ recorded: 1 });
+  expect(
+    (await tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" })).entries,
+  ).toMatchObject([{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }]);
+  expect((await tool("knowledge_status")).records).toBe(0);
+  await expect(
+    tool("knowledge_scribe_checkpoint", {
+      operation: "read",
+      scribe: "slack",
+      timezone: "Invalid/Zone",
+    }),
+  ).rejects.toThrow(/time zone/i);
+  context.memoryAudience = {
+    kind: "conversation",
+    agentId: "main",
+    sessionKey: "agent:main:discord:channel:test",
+    sessionId: "test-session",
+  };
+  await expect(
+    tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" }),
+  ).rejects.toThrow(/private store/);
+});
+
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
   const { call, tool, context } = await registered();
   const input = {
@@ -257,6 +331,7 @@ it("agent write receipts carry the new revision, full hash and ontology fingerpr
     vault: expect.any(String),
     agent: "main",
     store: "ready",
+    scope: "private",
     writesEnabled: true,
     records: expect.any(Number),
     ontologyFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),

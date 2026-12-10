@@ -1122,7 +1122,7 @@ internal fun ChatScreen(
       healthOk = healthOk,
       gatewayOffline = gatewayOffline,
       offlineStatus = offlineStatus,
-      pendingRunCount = pendingRunCount,
+      activeRunCount = selectedActiveRun.count,
       shareStaging = shareStaging,
       sendInFlight = sendInFlight,
       shareImportNotice = shareImportNotice,
@@ -3311,7 +3311,7 @@ private fun ChatComposer(
   healthOk: Boolean,
   gatewayOffline: Boolean,
   offlineStatus: String,
-  pendingRunCount: Int,
+  activeRunCount: Int,
   shareStaging: Boolean,
   sendInFlight: Boolean,
   shareImportNotice: NativeText?,
@@ -3405,7 +3405,7 @@ private fun ChatComposer(
       )
     }
     progressCard?.let { card ->
-      ProgressCardPill(card, pendingRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
+      ProgressCardPill(card, activeRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
     }
   }
 
@@ -3523,7 +3523,7 @@ private fun ChatComposer(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
           val toolbarInset = if (maxWidth >= 360.dp) 4.dp else 0.dp
           val showEffort = thinkingSupported || fastModeEnabled || fastMode
-          val primaryAction = resolveChatComposerPrimaryAction(talkActive, pendingRunCount > 0, hasContent)
+          val primaryAction = resolveChatComposerPrimaryAction(talkActive, activeRunCount > 0, hasContent)
           Row(Modifier.fillMaxWidth().padding(horizontal = toolbarInset), verticalAlignment = Alignment.CenterVertically) {
             if (onOpenDetails != null) {
               IconButton(onClick = onOpenDetails, modifier = Modifier.size(ClawTheme.spacing.touchTarget)) {

@@ -308,6 +308,14 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
+/** Mark the command as a continuation of a yielded chat, not just detached work. */
+export function markProcessAwaitedByYield(session: ProcessSession) {
+  if (!session.resumesYieldedRun) {
+    session.resumesYieldedRun = true;
+    queueProcessChange(session);
+  }
+}
+
 /** Return whether a process session id is live, retained, or reserved for notification. */
 export function isProcessSessionIdTaken(id: string): boolean {
   return runningSessions.has(id) || finishedSessions.has(id) || activeExecSessions.has(id);

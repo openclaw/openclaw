@@ -48,7 +48,7 @@ describe("resolveModelEntries", () => {
       expect(pinned([])).toEqual(requested);
       expect(pinned([other])).toEqual(requested);
       expect(pinned([other, exact])).toEqual([
-        { entry: exact, secretOwnerId: "media-model:shared:1" },
+        { entry: exact, configuredModelIndex: 1, secretOwnerId: "media-model:shared:1" },
       ]);
     },
   );
@@ -62,7 +62,7 @@ describe("resolveModelEntries", () => {
         capability: "audio",
         providerRegistry,
         modelOverride: { provider: "groq", model },
-        defaultAudioModel: "default",
+        defaultModel: "default",
       })[0]?.entry.baseUrl;
     expect(endpoint("default")).toBe(implicit.baseUrl);
     expect(endpoint("different")).toBeUndefined();

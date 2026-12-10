@@ -91,8 +91,8 @@ metadata does not keep the child running.
 When a hidden sub-agent's task ends (it finishes, fails, times out or is stopped),
 OpenClaw stops the processes it still runs: `yieldMs` commands, `background: true`
 services and processes its commands left running. A sub-agent waiting in
-`sessions_yield` keeps the commands it waits on. Use `durable: true`, or start the
-service from the parent session, to keep a service after the sub-agent ends.
+`sessions_yield` keeps the commands it waits on. Start the service from the parent
+session to keep it after the sub-agent ends.
 Visible spawned sessions keep their processes until reset, delete or archive.
 
 A graceful Gateway shutdown writes a resume marker for each running child, then
@@ -102,8 +102,9 @@ authority, the resumed run takes over the open run record, and its parent is wok
 once when that run ends. If the resume is refused (for example, the requester's
 sign-in was not saved) or fails, the run settles once as interrupted and the parent
 is woken once. Background commands follow the usual restart rules: an ordinary
-background command reports that it was lost, and a `durable: true` command can
-still be polled by id.
+background command reports that it was lost, and a durable `background: true` service
+can still be polled by id. A sub-agent waiting in `sessions_yield` on a durable service
+is not resumed by the restart; the service's exit resumes it once.
 
 Shutdown alone is not a requester cancellation. Shutdown clears a live child's
 pending Stop and records the child as killed, unless its run deadline expired before

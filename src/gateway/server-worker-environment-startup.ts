@@ -6,10 +6,12 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { WorkerExecutionMode, WorkerProfile } from "../plugins/types.js";
+import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import {
   getActiveSecretsRuntimeConfigSnapshot,
   getActiveSecretsRuntimeEnvState,
@@ -23,6 +25,7 @@ import {
   waitForNodeWorkerSupervisor,
   type NodeWorkerSupervisorTransport,
 } from "./node-registry-private.js";
+import { scheduleGatewayIdleTask, type GatewayIdleTaskHandle } from "./server-idle-task.js";
 import type { GatewayContextResolver, GatewayRequestContext } from "./server-methods/types.js";
 import { createWorkerRuntimeInstallProgressPublisher } from "./server-worker-runtime-install-progress.js";
 import { retryGatewayWorkerStartupRecovery } from "./server-worker-startup-recovery.js";
@@ -269,6 +272,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
       producer: ReturnType<typeof createNodeBootstrapArtifactProvider>;
     }
   >();
+  let artifactWarmup: GatewayIdleTaskHandle | undefined;
   const retiringBootstrapProducers = new Set<Promise<void>>();
   const retireBootstrapProducer = (
     producer: ReturnType<typeof createNodeBootstrapArtifactProvider>,
@@ -593,8 +597,12 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     closeNodeRuntime: nodeEnrollment.closeRuntime,
     closeNodeEnrollment: nodeEnrollment.close,
     retireNodeEnrollment: nodeEnrollment.retire,
-    stopNodeEnrollmentWaits: nodeEnrollment.stop,
+    stopNodeEnrollmentWaits: () => {
+      void artifactWarmup?.stop();
+      nodeEnrollment.stop();
+    },
     closeNodeBootstrapArtifacts: async () => {
+      await artifactWarmup?.stop();
       await Promise.all([
         ...[...bootstrapProducers.values()].map(({ producer }) => producer.close()),
         ...retiringBootstrapProducers,
@@ -683,6 +691,42 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
       }
     }
     throw error;
+  }
+  const nodeInstalls = new Set(
+    Object.values(getRuntimeConfig().cloudWorkers?.profiles ?? {}).flatMap((profile) => {
+      const provider = resolveWorkerProvider(params.getPluginRegistry(), profile.provider);
+      return provider?.requiresNodeEnrollment &&
+        provider.supportedExecutionModes?.includes("worker-turn")
+        ? [profile.install ?? "bundle"]
+        : [];
+    }),
+  );
+  if (nodeInstalls.size > 0) {
+    artifactWarmup = scheduleGatewayIdleTask({
+      id: "workers:runtime-artifacts",
+      scheduler: params.scheduler,
+      delayMs: 0,
+      retryDelayMs: 250,
+      isClosing: () => false,
+      isBusy: () =>
+        isMemoryPressureHigh() || getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
+      run: async (signal) => {
+        // Reuse the dispatch producers and their mode/install keys; never allocate a machine.
+        const results = await Promise.allSettled([
+          prepareInstallation("bundle", signal),
+          ...[...nodeInstalls].map((install) =>
+            prepareNodeArtifact({ executionMode: "worker-turn", install }, signal),
+          ),
+        ]);
+        for (const result of results) {
+          if (result.status === "rejected") {
+            throw result.reason;
+          }
+        }
+      },
+      log: workerEnvironmentLog,
+      errorMessage: "Cloud runtime prewarm failed. Start a session to retry preparation",
+    });
   }
   bindDeviceWorkerAvailability(workerEnvironmentService, deviceRuntime.resolveAvailability);
   bindDeviceWorkerReconciliation(workerEnvironmentService, async (deviceId) => {

@@ -67,6 +67,7 @@ export const handleDiagnosticsCommand: CommandHandler = defineAuthorizedTextComm
                 await readSessionEntrySummariesInWorker({
                   agentId: params.agentId,
                   storePath: params.storePath,
+                  fields: ["agentHarnessId", "authProfileOverride", "delivery"],
                 })
               ).map(({ sessionKey, entry }) => [sessionKey, entry]),
             ),

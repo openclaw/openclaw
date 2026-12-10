@@ -12,7 +12,8 @@ import type { SessionRowSelectionPreparationOptions } from "./session-row-prepar
 import { isColdArchivedSessionRow as isCold } from "./session-row-projection-archive.js";
 import { createSessionRowMaterializer } from "./session-row-projection-materialize.js";
 import * as records from "./session-row-projection-record.js";
-import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
+import { owesSessionRowTranscriptFacts } from "./session-row-transcript-preview.js";
+import { resolveIncognitoSessionStoreKey } from "./session-store-key.js";
 
 type MaterializationOwner = Parameters<typeof createSessionRowMaterializer>[0];
 type ExactRowPreparation = { completion: Deferred; store: string; bytes: number };
@@ -41,7 +42,11 @@ export function createSessionRowRefresh(
     topology: () => Promise<void>;
     catalog: { needsInitialRead: boolean; isRefreshing: boolean; refresh: () => Promise<unknown> };
     placementFacts: { prepare: () => Promise<void>; needsPreparation: boolean };
-    membership: { prepare: () => Promise<void>; needsPreparation: boolean };
+    membership: {
+      prepare: () => Promise<void>;
+      needsPreparation: boolean;
+      ready: (storePath: string, key: string) => boolean;
+    };
     metadataReady: () => boolean;
   },
 ) {
@@ -61,6 +66,12 @@ export function createSessionRowRefresh(
   const selectionPreparations = new Map<string, Promise<void>>();
   // Admission and the background drain must share each pending database acquisition.
   let refreshing: Promise<void> | undefined;
+  function owesTranscriptFacts(row: records.Row) {
+    const facts = row.retainedDatabaseFacts;
+    return Boolean(
+      facts && !isIncognitoSessionKey(row.key) && owesSessionRowTranscriptFacts(facts),
+    );
+  }
   function releaseExactRead(id: string, read: ExactRowPreparation) {
     exactReads.delete(id);
     exactReadBytes -= read.bytes;
@@ -71,10 +82,18 @@ export function createSessionRowRefresh(
         const selected = new Set(
           [...batch.keys()].filter((id) => {
             const row = owner.rows.get(id);
-            return row && (owner.dirty.has(id) || !records.ready(row));
+            return row && (owner.dirty.has(id) || !records.ready(row) || owesTranscriptFacts(row));
           }),
         );
         if (selected.size > 0) {
+          // Cached selection facts that owe display facts are not this read's answer.
+          for (const id of selected) {
+            const row = owner.rows.get(id)!;
+            if (row.pendingDatabaseFacts && owesTranscriptFacts(row)) {
+              row.pendingDatabaseFacts = undefined;
+              owner.dirty.add(id);
+            }
+          }
           await owner.runAsOwner(() => readRows(selected, { materializeCold: true }));
           for (;;) {
             // Wake each key once its accepted slice finishes, not every page after every slice.
@@ -144,16 +163,7 @@ export function createSessionRowRefresh(
     let inputBytes = 0;
     for (let index = 0; index < queries.length; index++) {
       const query = queries[index]!;
-      if (
-        !fromSelection &&
-        isIncognitoSessionKey(
-          resolveStoredSessionKeyForAgentStore({
-            cfg,
-            sessionKey: query.key,
-            agentId: query.agentId,
-          }),
-        )
-      ) {
+      if (!fromSelection && resolveIncognitoSessionStoreKey(cfg, query.agentId, query.key)) {
         continue;
       }
       const row = selectedRows ? selectedRows[index] : owner.lookup(query);
@@ -162,7 +172,10 @@ export function createSessionRowRefresh(
       }
       const id = records.identity(row);
       if (
-        (!owner.dirty.has(id) && records.ready(row)) ||
+        // A display row reads owed transcript facts once per request.
+        (!owner.dirty.has(id) &&
+          records.ready(row) &&
+          (!owesTranscriptFacts(row) || prepared?.has(id))) ||
         selected.has(id) ||
         // A ready row republished after this request's worker read reaches the next request;
         // retained facts still install without another read.
@@ -265,12 +278,29 @@ export function createSessionRowRefresh(
         prepareRegistryFacts: owner.prepareRegistryFacts,
         cfg: owner.state().cfg,
         env: owner.env,
+        // Roster selection reads cached facts only; reads that materialize display rows derive the rest.
+        transcript: options.materialize !== false,
       },
       {
         refreshPending: options.materialize === false ? () => false : materializer.refreshPending,
         accept: (ids, facts) => materializer.accept(ids, facts, options),
       },
     );
+  }
+  function needsSelectionMembership(candidateIds?: () => Iterable<string>) {
+    if (!owner.membership.needsPreparation) {
+      return false;
+    }
+    if (!candidateIds) {
+      return true;
+    }
+    for (const id of candidateIds()) {
+      const row = owner.rows.get(id);
+      if (row && !owner.membership.ready(row.storeTarget.storePath, row.key)) {
+        return true;
+      }
+    }
+    return false;
   }
   function selectionNeedsPreparation(
     options: SessionRowSelectionPreparationOptions = {},
@@ -286,7 +316,7 @@ export function createSessionRowRefresh(
       state.topologyDirty ||
       !state.registryPrepared ||
       (includeCatalog && owner.catalog.needsInitialRead) ||
-      owner.membership.needsPreparation
+      needsSelectionMembership(candidateIds)
     ) {
       return true;
     }
@@ -386,10 +416,10 @@ export function createSessionRowRefresh(
           if (owner.state().disposed || owner.state().topologyDirty) {
             continue;
           }
-          if (owner.membership.needsPreparation) {
+          if (needsSelectionMembership(candidateIds)) {
             candidates = undefined;
+            await owner.membership.prepare();
           }
-          await owner.membership.prepare();
           if (!candidates) {
             // Acquire lineage before any batch; keep the dirty cursor across accepted batches.
             // Restart only when another preparation owner or a joined read changes readiness.

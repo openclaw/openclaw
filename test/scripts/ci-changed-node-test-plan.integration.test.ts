@@ -28,6 +28,25 @@ it("selects the forced-cron process owner through its runtime-worker descriptor"
   );
 });
 
+it("keeps cron recovery suites in bounded scheduler-worker plans", () => {
+  const files = selectedFiles(
+    createChangedNodeTestShards(["src/cron/store/scheduler-actor.worker.ts"], {
+      selectionMode: "aggressive",
+      preferNamedTestFamilies: true,
+      runnerBackend: "hybrid",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    }),
+  );
+  expect(files).toEqual(
+    expect.arrayContaining([
+      "src/cron/service/ops.test.ts",
+      "src/cron/service.one-shot-schedule-ownership.test.ts",
+    ]),
+  );
+  expect(files).not.toContain("src/cron/isolated-agent.model-preflight.test.ts");
+});
+
 it("keeps the aggressive fixed smoke within two Node rows", () => {
   let smoke: string[] = [];
   resolveChangedNodeTestTargets(["src/infra/new-unlisted-module.ts"], {

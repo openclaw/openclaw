@@ -33,6 +33,112 @@ const device: OpenClawIdTunnelPrincipal = {
 };
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
+it("refuses the next saved command when its requester now requires a sandbox", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async ({ stateDir }) => {
+      const email = "command-requester@example.test";
+      const cfg: OpenClawConfig = {
+        gateway: {
+          auth: {
+            mode: "trusted-proxy",
+            identityScopes: { [email]: ["operator.admin"] },
+            trustedProxy: { userHeader: "x-fixture-user", allowUsers: [email] },
+          },
+          roles: {
+            default: "isolated",
+            definitions: {
+              host: { scopes: ["operator.admin"], agents: "*", sessions: { others: "write" } },
+              isolated: {
+                scopes: ["operator.write"],
+                agents: "*",
+                sessions: { others: "write" },
+                sandbox: "required",
+              },
+            },
+          },
+        },
+      };
+      const requester = await ensureCanonicalUserProfileForEmail(email);
+      await setCanonicalUserProfileRole(requester.id, "host");
+      const context = createContext(
+        [["users.setRole", "operator.admin", "users", handleUsersSetRole]],
+        () => cfg,
+      );
+      const { snapshot } = await recoveryFixture(stateDir, requester.id, {
+        context,
+        config: cfg,
+        tokenlessDevice: true,
+        trustedProxyUser: email,
+      });
+      const cron = new CronService({
+        storePath: path.join(stateDir, "cron", "jobs.json"),
+        scheduler: createTestGatewayScheduler(),
+        cronEnabled: false,
+        defaultAgentId: "main",
+        log: silent,
+        enqueueSystemEvent: () => {},
+        runIsolatedAgentJob: async () => ({ status: "ok" }),
+        runCommandJob: (params) => runCronCommandUnderSource(params, () => context),
+      });
+      context.cron = cron;
+      const marker = path.join(stateDir, "command-ran");
+      const definition = {
+        name: "Saved command",
+        enabled: true,
+        schedule: { kind: "every" as const, everyMs: 3_600_000 },
+        sessionTarget: "isolated" as const,
+        wakeMode: "next-heartbeat" as const,
+        payload: {
+          kind: "command" as const,
+          argv: [
+            process.execPath,
+            "-e",
+            `require("node:fs").appendFileSync(${JSON.stringify(marker)}, "x")`,
+          ],
+          timeoutSeconds: 30,
+        },
+      };
+      try {
+        const saved = await cron.add(definition, {
+          operatorSource: {
+            version: 1,
+            kind: "gateway",
+            agentId: "main",
+            sourceRunId: "command-creation",
+            snapshot,
+          },
+        });
+        await cron.run(saved.id, "force");
+        expect(fs.readFileSync(marker, "utf8")).toBe("x");
+        const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+        await dispatchGatewayRequestInProcess(
+          "users.setRole",
+          { profileId: requester.id, role: "isolated" },
+          {
+            context,
+            client: createOperatorClient({ profileId: owner.id, scopes: ["operator.admin"] }),
+          },
+        );
+        await cron.run(saved.id, "force");
+        expect(fs.readFileSync(marker, "utf8")).toBe("x");
+        expect(cron.getJob(saved.id)?.state).toMatchObject({
+          lastRunStatus: "error",
+          lastError: expect.stringContaining("Create an agent-turn automation"),
+        });
+
+        // Historical admin-authored commands have no saved requester to restore.
+        const local = await cron.add({ ...definition, name: "Local command" });
+        await cron.run(local.id, "force");
+        expect(fs.readFileSync(marker, "utf8")).toBe("xx");
+        expect(cron.getJob(local.id)?.state.lastRunStatus).toBe("ok");
+      } finally {
+        cron.stop();
+      }
+    },
+  );
+});
+
 /** Real durable cron owner and real OS commands; only the original device's listing changes. */
 it.each(["source removal", "named-person Stop"] as const)(
   "applies %s to a real admitted Cron command",

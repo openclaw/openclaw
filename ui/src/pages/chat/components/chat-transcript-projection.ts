@@ -1,6 +1,6 @@
 import { merge } from "solid-js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
-import { i18n } from "../../../i18n/index.ts";
+import { i18n, t } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
@@ -110,6 +110,15 @@ export function projectChatTranscript(
   const expandedAssistantMessages = transcript.expandedAssistantMessages;
   const recovery = projectTranscriptRecovery(expandedAssistantMessages, actionProps);
   const subagents = projectSubagentStatus(actionProps, searchFiltering);
+  const yieldWaitReasons =
+    activeSession &&
+    !activeSession.archived &&
+    !activeSession.hasActiveRun &&
+    !props.runActive &&
+    !props.runWorking &&
+    !searchFiltering
+      ? activeSession.yieldWaitReasons
+      : undefined;
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -271,6 +280,7 @@ export function projectChatTranscript(
     transcriptItems.length === 0 &&
     !props.loading &&
     !subagents.wait &&
+    !yieldWaitReasons?.length &&
     !hasTypingActors &&
     !realtimeConversation.hasEntries() &&
     (!props.historyPagination?.hasMore || search.open);
@@ -545,6 +555,15 @@ export function projectChatTranscript(
       options: streamGroupOptions,
     });
   }
+  if (yieldWaitReasons?.includes("background-command")) {
+    appendContent("waiting-background-process", {
+      kind: "status",
+      label: t("sessionsView.waitingForBackgroundProcess"),
+    });
+  }
+  if (yieldWaitReasons?.includes("message")) {
+    appendContent("waiting-message", { kind: "status", label: t("chat.waitingForMessage") });
+  }
   if (props.typingActors?.length) {
     appendContent("presence:typing", {
       kind: "typing",
@@ -693,7 +712,9 @@ export function projectChatTranscript(
     if (searchFiltering) {
       state.search.close();
     }
-    if (loaded) {
+    if (props.replyMessageAccess) {
+      props.replyMessageAccess.open(replyToId);
+    } else if (loaded) {
       // Closing search must commit the original's row before reveal can find it.
       // Loaded originals also navigate in archived/read-only views.
       if (searchFiltering) {
@@ -701,9 +722,7 @@ export function projectChatTranscript(
       } else {
         transcript.revealMessage(replyToId);
       }
-      return;
     }
-    props.replyMessageAccess?.open(replyToId);
   };
   // Range-only renders reuse this projection; a new projection refreshes the
   // renderer for changed permissions, locale, content, or other presentation.

@@ -13,6 +13,7 @@ import { normalizeMediaExecutionProviderId } from "../../packages/media-understa
 import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,
+  resolveConfiguredBearerToken,
 } from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
@@ -32,6 +33,7 @@ import type { MediaUnderstandingCapability } from "./types.js";
 
 export type ResolvedMediaModelEntry = {
   entry: MediaUnderstandingModelConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
 };
 
@@ -101,14 +103,16 @@ type MediaEntryRunParams = {
   request?: { timeoutMs?: number };
 };
 
-export type ResolveImageModelHeaders = (
+export type ResolveImageModelRequest = (
   entry: MediaUnderstandingModelConfig,
-) => Promise<NonNullable<MediaUnderstandingModelConfig["request"]>["headers"]>;
+  headerNames: string[],
+  useBearer: boolean,
+) => Promise<MediaUnderstandingModelConfig["request"]>;
 
 export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
-  resolveModelHeaders?: ResolveImageModelHeaders,
+  resolveModelRequest?: ResolveImageModelRequest,
 ) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
@@ -116,11 +120,38 @@ export async function resolveImageRequestEndpoint(
     return undefined;
   }
   const image = baseUrl === imageBaseUrl ? config : undefined;
+  const overriddenHeaders = new Set<string>();
+  const resolveRequest = (
+    owner: MediaUnderstandingModelConfig | undefined,
+    inheritAuth: boolean,
+  ) => {
+    if (!owner?.request || !resolveModelRequest) {
+      return owner?.request;
+    }
+    const useBearer = inheritAuth && owner.request.auth?.mode === "authorization-bearer";
+    if (useBearer) {
+      overriddenHeaders.add("authorization");
+    }
+    const headerNames = Object.keys(
+      mergeProviderRequestHeaders(owner.request.headers) ?? {},
+    ).filter((name) => !overriddenHeaders.has(name.toLowerCase()));
+    return resolveModelRequest(owner, headerNames, useBearer);
+  };
+  const request = await resolveRequest(entry, true);
+  const modelHeaders = mergeProviderRequestHeaders(entry?.headers, request?.headers);
+  for (const name of Object.keys(modelHeaders ?? {})) {
+    overriddenHeaders.add(name.toLowerCase());
+  }
+  const inheritAuth = !request?.auth && !overriddenHeaders.has("authorization");
+  const imageRequest = await resolveRequest(image, inheritAuth);
+  const auth = inheritAuth ? imageRequest?.auth : request?.auth;
   const selected = mergeProviderRequestHeaders(
     image?.headers,
-    image?.request?.headers,
-    entry?.headers,
-    entry && resolveModelHeaders ? await resolveModelHeaders(entry) : entry?.request?.headers,
+    imageRequest?.headers,
+    modelHeaders,
+    auth?.mode === "authorization-bearer"
+      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(auth.token)}` }
+      : undefined,
   );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {
@@ -238,7 +269,7 @@ export function resolveModelEntries(params: {
   config?: MediaUnderstandingConfig;
   providerRegistry: Map<string, { capabilities?: MediaUnderstandingCapability[] }>;
   modelOverride?: ProviderModelRef;
-  defaultAudioModel?: string;
+  defaultModel?: string;
 }): ResolvedMediaModelEntry[] {
   const { cfg, capability, config } = params;
   const sharedModels = cfg.tools?.media?.models ?? [];
@@ -257,7 +288,11 @@ export function resolveModelEntries(params: {
       return;
     }
     if (caps.includes(capability)) {
-      entries.push({ entry, secretOwnerId: runtimeMediaModelSecretOwnerId(index) });
+      entries.push({
+        entry,
+        configuredModelIndex: index,
+        secretOwnerId: runtimeMediaModelSecretOwnerId(index),
+      });
     }
   });
   const preferred = config?.preferredModel;
@@ -282,7 +317,7 @@ export function resolveModelEntries(params: {
     if (exact) {
       return [exact];
     }
-    if (capability === "audio" && params.defaultAudioModel === model) {
+    if (params.defaultModel === model) {
       const implicit = candidates.find(({ entry }) => !entry.model?.trim());
       if (implicit) {
         return [{ ...implicit, entry: { ...implicit.entry, model } }];

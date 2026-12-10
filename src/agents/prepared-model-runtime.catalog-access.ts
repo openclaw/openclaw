@@ -189,6 +189,7 @@ export function createPersistentModelCatalogAccess(
   ) => {
     assertCurrent();
     const previous = published;
+    const wasAuthoritative = (previous.catalog ?? staticCatalog).authoritative !== false;
     let next: Publication = { ...candidate, catalog: previous.catalog };
     if (candidate.inventory) {
       const providers =
@@ -230,7 +231,13 @@ export function createPersistentModelCatalogAccess(
       catalog: retainPreparedModelCatalogPublication(next.catalog, previous.catalog),
     };
     publishInventory(published.inventory);
-    return { previous, current: published, staticCatalog };
+    const authoritative = (published.catalog ?? staticCatalog).authoritative !== false;
+    return {
+      previous,
+      current: published,
+      staticCatalog,
+      readinessChanged: wasAuthoritative !== authoritative,
+    };
   };
   const acquireProviderCatalog = async (
     requestedProviderIds: readonly string[] | undefined,
@@ -515,10 +522,7 @@ export function createPersistentModelCatalogAccess(
       return published.catalog ?? staticCatalog;
     })
       .catch((error: unknown) => {
-        attempt.failed(error, failedProviders ?? providerIds, "native");
-        if (published.catalog) {
-          attempt.withRefreshStatus(published.catalog);
-        }
+        attempt.failed(error, failedProviders ?? providerIds, "native", published.catalog);
         throw error;
       })
       .finally(() => {

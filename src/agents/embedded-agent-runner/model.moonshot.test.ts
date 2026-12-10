@@ -50,9 +50,12 @@ it.each([
   ["kimi-k3", "https://proxy.example.test/v1", "openai-completions", true],
   ["kimi-k3", cn, "openai-responses", false],
   ["not-a-kimi-model", cn, "openai-completions", false],
+  ["kimi-k3", cn, "openai-completions", true, true],
+  ["kimi-k3.1-pro", cn, "openai-completions", true, true],
+  ["kimi-k3", globalEndpoint, "openai-completions", true, true],
 ] as const)(
   "Moonshot regional resolution: %s at %s with %s",
-  async (modelId, baseUrl, api, resolves) => {
+  async (modelId, baseUrl, api, resolves, cold?: true) => {
     const cfg: OpenClawConfig = {
       ...config,
       models: { mode: "merge", providers: { moonshot: { api, baseUrl, models: [] } } },
@@ -68,13 +71,14 @@ it.each([
             modelsJsonContents: null,
             pluginCatalogs: [],
             pluginMetadataSnapshot: metadataSnapshot,
-            staticProviderConfigs: { moonshot: staticProvider },
+            staticProviderConfigs: cold ? {} : { moonshot: staticProvider },
           },
         );
         const result = await resolveModelAsync("moonshot", modelId, "/unused-moonshot-agent", cfg, {
           authStorage,
           modelRegistry,
           skipAgentDiscovery: true,
+          allowBundledStaticCatalogFallback: true,
           authProfileMode: "api_key",
         });
         if (resolves) {
@@ -95,7 +99,9 @@ it.each([
               },
             });
           }
-          expect(modelRegistry.find("moonshot", modelId)?.baseUrl).toBe(globalEndpoint);
+          expect(modelRegistry.find("moonshot", modelId)?.baseUrl).toBe(
+            cold ? undefined : globalEndpoint,
+          );
         } else {
           expect(result.model).toBeUndefined();
           expect(result.error).toContain("Unknown model:");

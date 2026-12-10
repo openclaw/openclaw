@@ -21,6 +21,12 @@ import {
   SessionVisibilitySchema,
 } from "./sessions-sharing-values.js";
 
+const SessionYieldWaitReasonSchema = Type.Union([
+  Type.Literal("children"),
+  Type.Literal("background-command"),
+  Type.Literal("message"),
+]);
+
 /** Existing directory on a paired session host; never a Gateway-owned checkout. */
 export const SessionDeviceFolderSchema = closedObject({
   deviceId: NonEmptyString,
@@ -205,6 +211,10 @@ export const SessionRowSchema = Type.Object(
     status: Type.Optional(SessionRunStatusSchema),
     /** Running background exec processes; absent when none remain. */
     backgroundProcessCount: Type.Optional(Type.Integer({ minimum: 1 })),
+    waitingForBackgroundProcess: Type.Optional(Type.Boolean()),
+    yieldWaitReasons: Type.Optional(
+      Type.Array(SessionYieldWaitReasonSchema, { minItems: 1, maxItems: 3 }),
+    ),
     lastRunError: Type.Optional(Type.String()),
     suppressErrorNotice: Type.Optional(Type.Boolean()),
     providerReview: Type.Optional(SessionProviderReviewProjectionSchema),

@@ -940,7 +940,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   }
 
   private appendTranscript(role: RealtimeVoiceRole, transcript: GoogleLiveTranscription): boolean {
-    // Live 3.1 and 3.8 emit complete input utterances without the optional finished flag.
+    // Live 3.1, 3.8 and 4 emit complete input utterances without the optional finished flag.
     const completeInput = role === "user" && emitsCompleteInputTranscripts(this.model);
     if (transcript.text) {
       const pending = this.pendingTranscripts[role],
