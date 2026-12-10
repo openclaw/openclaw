@@ -66,7 +66,10 @@ import {
   startAgentOnboardingConversation,
   startTemplateDependencyConversation,
 } from "./agents-onboarding.js";
-import { captureCronCreatorSession } from "./cron-input-validation.js";
+import {
+  captureCronCreatorSession,
+  prepareCronFallbackSelectionGuard,
+} from "./cron-input-validation.js";
 import { publishTemplateInstallEvent } from "./templates-add-conversation.js";
 import { captureTemplateAddReceipt, readTemplateAddReceipt } from "./templates-add-receipt.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
@@ -500,8 +503,12 @@ export async function applyTemplateAddForRequest(
           context.cron,
           context.getRuntimeConfig,
           assertCurrent,
-          (job, cfg) =>
-            captureCronCreatorSession(
+          async (job, cfg) => {
+            const assertFallbackSelectionCurrent = await prepareCronFallbackSelectionGuard(
+              { client, context, signal },
+              job.payload,
+            );
+            const creator = await captureCronCreatorSession(
               job,
               undefined,
               {
@@ -512,7 +519,15 @@ export async function applyTemplateAddForRequest(
                 ...(client ? { captureIndependentOperatorSource: true as const } : {}),
               },
               cfg,
-            ),
+            );
+            return {
+              ...creator,
+              assertInferenceSelectionCurrent: () => {
+                creator.assertInferenceSelectionCurrent?.();
+                assertFallbackSelectionCurrent?.();
+              },
+            };
+          },
         ),
         rollbackNewAgent: async (
           agentId: string,

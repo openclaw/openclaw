@@ -153,6 +153,7 @@ export async function resolveSlackThreadStarter(
           botId: message.bot_id,
           ts: message.ts,
           files,
+          attachments: message.attachments,
         };
       },
       { allowStale: false, refresh: params.refresh, signal: params.signal },

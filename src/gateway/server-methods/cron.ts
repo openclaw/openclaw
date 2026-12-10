@@ -66,6 +66,7 @@ import {
   captureCronCreatorSession,
   captureCronPromptInference,
   normalizeCronUpdateRequest,
+  prepareCronFallbackSelectionGuard,
 } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,
@@ -196,6 +197,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         : callerScope && { ...callerScope, manageAll: undefined };
     let capture: ReturnType<typeof resolveCronCreatorAuthorityCapture>;
     let inference: Awaited<ReturnType<typeof captureCronUpdatedInferenceBinding>>;
+    let assertFallbackSelectionCurrent: (() => void) | undefined;
     let operatorCapture:
       | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
           assertOperatorSourceCurrent?: () => void;
@@ -344,6 +346,10 @@ export const cronHandlers: GatewayRequestHandlers = {
           "This automation’s runtime owns its account; a host account cannot replace it.",
         );
       }
+      assertFallbackSelectionCurrent = await prepareCronFallbackSelectionGuard(
+        { client, context, signal },
+        patch.payload,
+      );
       if (!runtimeAuthority) {
         const caller = { client, context, signal };
         inference = convertsUnboundReminder
@@ -369,6 +375,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           targetAccess?.assertCurrent();
           capture?.assertCurrent();
           inference?.assertInferenceSelectionCurrent();
+          assertFallbackSelectionCurrent?.();
           operatorCapture?.assertOperatorSourceCurrent?.();
         },
         hasCurrentClientAuthority,

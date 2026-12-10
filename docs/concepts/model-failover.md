@@ -375,7 +375,9 @@ Use `openai:*` for both ChatGPT/Codex OAuth profiles and OpenAI API-key profiles
 
 Use a user-pinned profile to make one account/key the durable first preference for that session. If it becomes unavailable, OpenClaw temporarily rotates through the remaining eligible `auth.order.openai` profiles and returns to the pinned profile after recovery.
 
-Some providers keep automatic turns on one billing class, such as a subscription plan rather than API-key billing. A plan limit or sign-in failure stops the turn instead of silently switching classes. To allow crossing, configure an explicit auth order such as `auth.order.google` that lists accounts from both classes.
+Some providers keep automatic turns on one billing class, such as the [Google AI Ultra plan](/providers/google-ai-ultra-plan) rather than API-key billing. A plan limit or sign-in failure stops the turn instead of silently switching classes. To allow crossing, configure an explicit auth order such as `auth.order.google` that lists accounts from both classes.
+
+Google AI Ultra plan models share one monthly token allowance. Switching plan models doesn't give you another allowance. Monthly allowance exhaustion doesn't start a burst retry loop. Per-minute request limits keep their normal short backoff, and Gemini API-key rate-limit handling is unchanged.
 
 ## Cooldowns
 
@@ -539,7 +541,7 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
   <Accordion title="Rules">
     - The requested model is first unless rate-limit session stickiness temporarily tries a fallback ahead of it.
     - A configured fallback entry may carry an explicit `@profile` (for example `anthropic/claude-opus-5-5@anthropic:work`). The profile is part of the candidate's identity: deduplication uses provider + model + profile, so the same model on two accounts stays two candidates in configured order. A rate limit on one account therefore reaches the same model on the next account before the next model. The primary's own `@profile` pin stays strict, and it applies only to that primary. Entries without `@profile` produce exactly the candidates they produced before.
-    - Explicit configured fallbacks are deduplicated but not filtered by the model allowlist. They are treated as explicit operator intent.
+    - Explicit configured fallbacks are deduplicated by provider, model, and named account, but not filtered by the model allowlist. They are treated as explicit operator intent. A same-model fallback such as `anthropic/claude-sonnet-4-6@anthropic:backup` remains separate from a primary without a named account.
     - If the current run is already on a configured fallback in the same provider family, OpenClaw keeps using the full configured chain.
     - When no explicit fallback override is supplied, configured fallbacks are tried before the configured primary even if the requested model uses a different provider.
     - When no explicit fallback override is supplied to the fallback runner, the configured primary is appended at the end. The chain can then settle back onto the normal default once earlier candidates are exhausted.
@@ -656,7 +658,7 @@ When a recorded fallback notice belongs to a different selected model, status an
 
 ## User-visible fallback notices
 
-Outside group and channel conversations, OpenClaw sends a status notice in the same reply surface when a session moves onto an auto-selected fallback:
+In direct chats with the Gateway owner, OpenClaw sends a status notice in the same reply surface when a session moves onto an auto-selected fallback. When `commands.ownerAllowFrom` names an owner, other people's direct chats get the reply without the notice; with no owner configured, every direct chat gets it:
 
 ```text
 ↪️ Model Fallback: <fallback> (selected <primary>; <reason>)
@@ -671,7 +673,7 @@ When a later check succeeds and the session returns to the selected primary, Ope
 ↪️ Model Fallback cleared: <primary> (was <fallback>)
 ```
 
-These notices are operational messages, not assistant content. They deliver once per state change outside group and channel conversations, including side-effect-only turns when feasible, but repeated turn-local fallback transitions do not repeat them. Group and channel conversations suppress the visible notices while retaining the same fallback state and lifecycle events. Delivery bypasses normal source-reply suppression, does not consume the first assistant reply slot for threaded channels, and is excluded from text-to-speech.
+These notices are operational messages, not assistant content. They deliver once per state change, including side-effect-only turns when feasible, but repeated turn-local fallback transitions do not repeat them. Group and channel conversations, and non-owner direct chats, suppress the visible notices while retaining the same fallback state and lifecycle events. Delivery bypasses normal source-reply suppression, does not consume the first assistant reply slot for threaded channels, and is excluded from text-to-speech.
 
 Persisted notice state prevents repeated notices when consecutive turns use the same selected/active pair, while model selection itself remains unchanged.
 

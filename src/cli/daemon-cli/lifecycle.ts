@@ -457,14 +457,13 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
   if (typeof preparedRunId === "boolean") {
     return false;
   }
-  let managedRestartPort = preserveDefinition
-    ? restartContext.port
-    : (configuredPort ?? restartContext.port);
   // An unmanaged run loop keeps its lock port across in-process restarts, even
   // when config changes underneath it. Use that port for both the signal and
   // health proof or a valid CLI/env override looks like a failed restart.
   let unmanagedPort =
-    (await readActiveGatewayLockPort().catch(() => undefined)) ?? managedRestartPort;
+    (await readActiveGatewayLockPort().catch(() => undefined)) ??
+    configuredPort ??
+    restartContext.port;
   const restartHealthAttempts = postRestartHealthAttempts();
   const restartWaitMs = restartHealthAttempts * DEFAULT_RESTART_HEALTH_DELAY_MS;
   const restartWaitSeconds = Math.round(restartWaitMs / 1000);
@@ -551,7 +550,6 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
           if (result) {
             restartContext = createGatewayLifecycleContext(service, result.lifecycle);
             callerConfig = result.lifecycle.config;
-            managedRestartPort = configuredPort ?? restartContext.port;
           }
           return result;
         },
@@ -596,7 +594,6 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
     }) => {
       if (preserved) {
         preserveDefinition = true;
-        managedRestartPort = restartContext.port;
       }
       let activationAccepted = accepted;
       const reportHealthFailure = (statusLines: string[], diagnostics: string[]) => {
@@ -655,7 +652,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
       const waitForHealthy = async () =>
         await waitForGatewayHealthyRestart({
           service: restartContext.probeService,
-          port: managedRestartPort,
+          port: restartContext.port,
           attempts: restartHealthAttempts,
           delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
           ...(process.platform === "win32" ? { timeoutMs: restartWaitMs } : {}),
@@ -710,14 +707,14 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
       const diagnostics = renderRestartDiagnostics(health);
       const failure = formatGatewayRestartFailure({
         health,
-        port: managedRestartPort,
+        port: restartContext.port,
         defaultTimeoutSeconds: restartWaitSeconds,
       });
       const runningNoPortLine =
         health.waitOutcome !== "still-starting" &&
         health.runtime.status === "running" &&
         health.portUsage.status === "free"
-          ? `Gateway process is running but port ${managedRestartPort} is still free (startup hang/crash loop or very slow VM startup).`
+          ? `Gateway process is running but port ${restartContext.port} is still free (startup hang/crash loop or very slow VM startup).`
           : null;
       reportHealthFailure(
         [failure.statusLine, ...(runningNoPortLine ? [runningNoPortLine] : [])],

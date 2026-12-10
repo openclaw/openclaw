@@ -258,6 +258,7 @@ export function createImageTool(options?: {
   sandbox?: MediaToolSandbox;
   cwd?: string;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   agentChannel?: string | null;
   agentAccountId?: string | null;
   currentChannelId?: string | null;
@@ -436,6 +437,7 @@ export function createImageTool(options?: {
             agentWorkspaceDir,
             cwd: options?.cwd,
             fsPolicy: options?.fsPolicy,
+            mediaHostReadAllowed: options?.mediaHostReadAllowed,
             sandbox: sandboxConfig,
           });
           const resolvedImage = resolvedPath ?? normalizedRef;

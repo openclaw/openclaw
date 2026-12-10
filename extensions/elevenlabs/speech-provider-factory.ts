@@ -42,7 +42,6 @@ const ELEVENLABS_TTS_MODELS = [
   "eleven_flash_v2_5",
   "eleven_flash_v2",
   "eleven_turbo_v2_5",
-  "eleven_monolingual_v1",
 ] as const;
 
 type ElevenLabsTtsRequestParams = {
@@ -140,6 +139,8 @@ async function elevenLabsTTS(params: ElevenLabsTtsRequestParams): Promise<Buffer
 
 function normalizeElevenLabsTtsModelId(value: string | undefined): string | undefined {
   switch (value) {
+    case "eleven_monolingual_v1":
+      return DEFAULT_ELEVENLABS_MODEL_ID;
     case "eleven_turbo_v2_5":
       return "eleven_flash_v2_5";
     case "eleven_turbo_v2":

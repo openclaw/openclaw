@@ -988,7 +988,7 @@ var External = [
     /(^server$|^tool$)/u,
     /\S/u,
     /(^id$|^decision$|^reviewer$)/u,
-    /(^channel$|^accountId$|^senderId$)/u,
+    /(^channel$|^accountId$|^senderId$|^conversationId$)/u,
     /(^pluginId$)/u,
     /(^source$|^packageName$|^version$)/u,
     /(^catalogId$|^version$)/u,
@@ -8177,7 +8177,10 @@ var External = [
     ) &&
     check_6(value.channel) &&
     check_6(value.accountId) &&
-    check_6(value.senderId),
+    check_6(value.senderId) &&
+    (value.conversationId === void 0 ||
+      !("conversationId" in value) ||
+      check_65(value.conversationId)),
   check_1149 = (value) => check_208(value),
   check_1150 = (value) => check_1151(value),
   check_1151 = (value) => check_1152(value) || check_1153(value) || check_1154(value),

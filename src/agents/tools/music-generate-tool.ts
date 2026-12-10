@@ -252,6 +252,7 @@ export function createMusicGenerateTool(
               workspaceDir: options?.workspaceDir,
               cwd: options?.cwd,
               fsPolicy: options?.fsPolicy,
+              mediaHostReadAllowed: options?.mediaHostReadAllowed,
               sandbox: sandboxConfig,
               ssrfPolicy: remoteMediaSsrfPolicy,
               signal,

@@ -138,6 +138,7 @@ describe("update global helpers", () => {
 
   it.each([
     ["latest", "openclaw@latest"],
+    ["./candidate.tar", "./candidate.tar"],
     ["github:openclaw/openclaw#feature/my-branch", "github:openclaw/openclaw#feature/my-branch"],
   ] as const)("maps package target %s to its install spec", (tag, expected) => {
     expect(resolveGlobalInstallSpec({ packageName: "openclaw", tag })).toBe(expected);
@@ -147,6 +148,8 @@ describe("update global helpers", () => {
     { spec: "other@1.2.3", expected: null },
     { spec: "openclaw@^1.2.3", expected: null },
     { spec: "openclaw@=v1.2.3", expected: "1.2.3" },
+    { spec: "openclaw@1.2.3-a.tar", expected: null },
+    { spec: "openclaw@1.2.3+a.TAR.GZ", expected: null },
   ])("derives an exact installed version from $spec", ({ spec, expected }) => {
     expect(resolveExpectedInstalledVersionFromSpec("openclaw", spec)).toBe(expected);
   });

@@ -404,14 +404,9 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     );
   });
 
-  it.each([
-    { appendOnlyRuntimeContext: true, queued: false },
-    { appendOnlyRuntimeContext: false, queued: false },
-    { appendOnlyRuntimeContext: true, queued: true },
-    { appendOnlyRuntimeContext: false, queued: true },
-  ])(
-    "budgets submitted context with a recorded carrier (appendOnly=$appendOnlyRuntimeContext, queued=$queued)",
-    async ({ appendOnlyRuntimeContext, queued }) => {
+  it.each([false, true])(
+    "budgets submitted context with a recorded carrier (queued=%s)",
+    async (queued) => {
       const fixture = createFixture({ pendingPrompt: "hello", pendingImageCount: 0 });
       const currentUser = {
         role: "user" as const,
@@ -525,12 +520,10 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       const sessionPromptState = promptStateLease.state;
       sessionRuntime.sessionPromptState = sessionPromptState;
       sessionRuntime.toolResultPromptProjectionState = sessionPromptState.toolResults;
-      sessionRuntime.transcriptPolicy.appendOnlyRuntimeContext = appendOnlyRuntimeContext;
       fixture.input.preparedStreamRuntime.promptActiveSession = (prompt, options) =>
         session.prompt(prompt, options);
       await prepareEmbeddedAttemptSessionBoundary({
         activeSession: session,
-        appendOnlyRuntimeContext,
         attempt: fixture.input.attempt,
         getUserTranscriptContexts: () => undefined,
         isRawModelRun: false,
@@ -611,17 +604,9 @@ describe("runEmbeddedAttemptPromptPhase", () => {
           testModel.contextWindow! - settingsManager.getCompactionReserveTokens(),
         );
       }
-      expect(requests[0]).toContain(
-        appendOnlyRuntimeContext ? "Previously recorded context" : "New transient context.",
-      );
-      expect(requests[0]).not.toContain(
-        appendOnlyRuntimeContext ? "New transient context." : "Previously recorded context",
-      );
-      if (appendOnlyRuntimeContext) {
-        expect(budgets[0]?.pendingTokens).toBeLessThan(nextCarrier.content.length / 4);
-      } else {
-        expect(budgets[0]?.pendingTokens).toBeGreaterThan(nextCarrier.content.length / 4);
-      }
+      expect(requests[0]).toContain("Previously recorded context");
+      expect(requests[0]).not.toContain("New transient context.");
+      expect(budgets[0]?.pendingTokens).toBeLessThan(nextCarrier.content.length / 4);
       expect(budgets.at(-1)).toMatchObject({ pendingTokens: 0, pendingQueuedContextTokens: 0 });
     },
   );
@@ -779,7 +764,6 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     runtime.sessionManager = sessionManager;
     runtime.sessionPromptState = state;
     runtime.toolResultPromptProjectionState = state.toolResults;
-    runtime.transcriptPolicy.inHistorySystemUpdates = true;
     const submit = expectDefined(
       mocks.submitPrompt.getMockImplementation(),
       "prompt submission fixture",

@@ -271,17 +271,16 @@ describe("installScheduledTask", () => {
     });
 
     expect(schtasksCalls[0]).toEqual(["/Query", "/TN", "OpenClaw Gateway", "/XML"]);
-    expect(schtasksCalls[3]?.[0]).toBe("/Change");
-    expect(schtasksCalls[4]).toEqual(["/Query", "/TN", "OpenClaw Gateway", "/XML"]);
-    // Battery-flag XML re-apply runs between /Change and /Run on upgrades.
-    expect(schtasksCalls[5]?.slice(0, 5)).toEqual([
+    // An existing task is replaced only by the full XML, which also re-applies battery flags.
+    expect(schtasksCalls.map((call) => call[0])).not.toContain("/Change");
+    expect(schtasksCalls[3]?.slice(0, 5)).toEqual([
       "/Create",
       "/F",
       "/TN",
       "OpenClaw Gateway",
       "/XML",
     ]);
-    expect(schtasksCalls[7]).toEqual(["/Run", "/TN", "OpenClaw Gateway"]);
+    expect(schtasksCalls[5]).toEqual(["/Run", "/TN", "OpenClaw Gateway"]);
   });
 
   it("rejects line breaks in command arguments, env vars, and descriptions", async ({
@@ -334,30 +333,23 @@ describe("installScheduledTask", () => {
 
     expect(scriptPath).toContain("苗振");
     expectInitialTaskQuery();
-    expect(schtasksCalls[3]).toEqual([
-      "/Change",
-      "/TN",
-      "OpenClaw Gateway",
-      "/TR",
-      expect.stringContaining("gateway.vbs"),
-    ]);
-    expect(schtasksCalls[3]?.[4]).toContain(launcherPath);
     // wscript requires a BOM for UTF-16; XML owns the interactive principal.
     expect(rawLauncher.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xfe]));
-    expect(schtasksCalls[5]?.slice(0, 5)).toEqual([
+    expect(schtasksCalls[3]?.slice(0, 5)).toEqual([
       "/Create",
       "/F",
       "/TN",
       "OpenClaw Gateway",
       "/XML",
     ]);
-    expect(schtasksCalls[5]).not.toContain("/RU");
-    expect(schtasksCalls[5]).not.toContain("/NP");
-    const xml = xmlPayloadCaptures.find((entry) => entry.index === 5)?.xml;
+    expect(schtasksCalls[3]).not.toContain("/RU");
+    expect(schtasksCalls[3]).not.toContain("/NP");
+    const xml = xmlPayloadCaptures.find((entry) => entry.index === 3)?.xml;
     expect(xml).toContain("<UserId>WORKSTATION\\alice</UserId>");
     expect(xml).toContain("<LogonType>InteractiveToken</LogonType>");
+    expect(xml).toContain(`<Command>${launcherPath}</Command>`);
     expect(launcher).toContain(`WScript.Quit shell.Run("""${scriptPath}""", 0, True)`);
-    expectTaskRunCall(7);
+    expectTaskRunCall(5);
   });
 
   it("fails the install instead of writing an unrepresentable cmd launcher", async ({
@@ -516,29 +508,31 @@ describe("installScheduledTask", () => {
     await fs.access(scriptPath);
   });
 
-  it("warns and activates an existing task when an ordinary policy refresh fails", async ({
+  it("leaves an existing task unchanged and activates it when an ordinary policy refresh is denied", async ({
     profile: { env },
   }) => {
-    schtasksResponses.push(okSchtasksResponse, okSchtasksResponse, accessDeniedResponse);
+    schtasksResponses.push(okSchtasksResponse, accessDeniedResponse);
     const warn = vi.fn();
     await installScheduledTask({
-      env,
+      env: { ...env, USERNAME: "alice" },
       stdout: new PassThrough(),
       programArguments: ["node", "gateway.js"],
       warn,
     });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("Access is denied"));
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /left unchanged.*Access is denied\. Windows registers a task that starts at boot only from an elevated terminal; rerun this command from a terminal opened with Run as administrator\.$/u,
+      ),
+    );
     expect(schtasksCalls.map((call) => call[0])).toEqual([
       "/Query",
       "/Query",
-      "/Query",
-      "/Change",
       "/Query",
       "/Create",
       "/Query",
       "/Run",
     ]);
-    expectTaskRunCall(7);
+    expectTaskRunCall(5);
   });
 
   it.for([

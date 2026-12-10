@@ -5,6 +5,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import {
+  loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
@@ -53,6 +54,7 @@ describe("run entry durable fallback notices", () => {
       omitSessionKey?: boolean;
       abortSignal?: AbortSignal;
       unadmittedPrimary?: boolean;
+      entry?: Partial<InternalSessionEntry>;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
@@ -68,6 +70,7 @@ describe("run entry durable fallback notices", () => {
       lifecycleRevision: "original-revision",
       activeWriterRunId: identity.runId,
       updatedAt: 1,
+      ...options.entry,
     };
     if (!options.missingSession) {
       await replaceSessionEntry(scope, entry);
@@ -88,6 +91,8 @@ describe("run entry durable fallback notices", () => {
           cfg,
           provider: "openai",
           model: "gpt-4.1-mini",
+          sessionEntry: entry,
+          userLockedAuthProfileId: entry.authProfileOverride,
           fallbacksOverride: ["anthropic/claude-haiku-3-5"],
         },
         identity: {
@@ -207,8 +212,22 @@ describe("run entry durable fallback notices", () => {
     expect(f.candidates).toEqual([primary, backup]);
   });
 
-  it("records a skipped transition only after the backup admits its run", async () => {
-    using f = await fixture({ unadmittedPrimary: true });
+  it("consumes an idle selection before the backup admits its run and records the transition", async () => {
+    using f = await fixture({
+      unadmittedPrimary: true,
+      entry: {
+        providerOverride: "openai",
+        modelOverride: "gpt-4.1-mini",
+        authProfileOverride: "openai:pinned",
+        authProfileOverrideSource: "user",
+        liveModelSwitchPending: true,
+      },
+      onCandidate: (provider) => {
+        if (provider === "anthropic") {
+          expect(loadSessionEntry(f.scope)?.liveModelSwitchPending).toBeUndefined();
+        }
+      },
+    });
     const result = await f.run();
     expect(result.result.meta.modelFallbackTranscriptToModel).toBe("anthropic/claude-haiku-3-5");
     const notices = (await loadTranscriptEvents(f.scope))

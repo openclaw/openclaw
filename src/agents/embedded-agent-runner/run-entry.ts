@@ -1,4 +1,5 @@
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
+import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
@@ -21,6 +22,7 @@ import {
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
+import { clearLiveModelSwitchPending } from "../live-model-switch.js";
 import {
   candidateRunOptionPatch,
   forceFallbackRetryOptionPatch,
@@ -126,6 +128,27 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
   };
   assertCurrent();
+  if (params.selection.sessionEntry?.liveModelSwitchPending) {
+    const { sessionEntry, provider, model, userLockedAuthProfileId } = params.selection;
+    const autoProfileId =
+      resolveCollapsedSessionAuthPinSource(sessionEntry) === "auto"
+        ? sessionEntry.authProfileOverride
+        : undefined;
+    await clearLiveModelSwitchPending({
+      cfg: params.selection.cfg,
+      sessionKey: params.identity.sessionKey,
+      agentId: params.identity.agentId,
+      defaultProvider: provider,
+      defaultModel: model,
+      expectedSelection: {
+        provider,
+        model,
+        agentRuntimeOverride: params.harness.resolveRuntimeOverride(provider, model),
+        authProfileId: userLockedAuthProfileId ?? autoProfileId,
+        authProfileIdSource: userLockedAuthProfileId ? "user" : "auto",
+      },
+    });
+  }
   const hookSelection = await resolveRunEntryModelSelection({
     ...params,
     workspaceDir: params.harness.workspaceDir,
@@ -454,7 +477,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               // The original OpenAI refusal proves this turn's credential already
               // reached the provider. Keep a target-only entitlement rejection from
               // poisoning shared auth health for ordinary OpenAI model selection.
-              ...candidateRunOptionPatch(options),
+              // Fork (#32/#58) carries the candidate's named account and authored
+              // reasoning level. Upstream #214049 runs the attempt with the configured
+              // fallback account; keep that here too (an explicit `@profile` account
+              // still wins) instead of relying on the attempt layer having resolved it.
+              ...candidateRunOptionPatch({
+                ...options,
+                authProfileId: options.authProfileId || options.configuredFallbackProfileId,
+              }),
               ...(runOptions.forceFallbackRetry ? forceFallbackRetryOptionPatch(runOptions) : {}),
               classifyResult,
               allowTransientCooldownProbe: options.allowTransientCooldownProbe,

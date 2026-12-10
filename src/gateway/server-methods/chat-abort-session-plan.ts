@@ -128,8 +128,9 @@ export function prepareChatSessionAbort(
     preserveSideRuns: params.preserveSideRuns,
     includeProtectedRuns: params.includeProtectedRuns,
   };
+  const keepQueued = params.keepQueued === true;
   const queuedPlan = selectAuthorizedRpcSourceRuns(
-    chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
+    keepQueued ? [] : chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
     authority,
   );
   const {
@@ -155,7 +156,11 @@ export function prepareChatSessionAbort(
     hasWorkerRun && matchedActiveRunIds.some((runId) => workerCancellation?.runIds.includes(runId));
   const capturedTargets = [...queuedPlan.authorizedRuns, ...authorizedRuns];
   const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
-  const candidates = captureSessionControllerStop({ targets, resolveGatewayContext });
+  const candidates = captureSessionControllerStop({
+    targets,
+    resolveGatewayContext,
+    ...(keepQueued ? { includeQueued: false } : {}),
+  });
   const candidateInputs = candidates.inputs.filter(
     (input) => includesSource(input) && inIncarnation(input),
   );

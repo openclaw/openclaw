@@ -422,11 +422,8 @@ export function buildProviderReplayFamilyHooks(
           ? buildNativeAnthropicReplayPolicyForModel
           : buildAnthropicReplayPolicyForModel;
       return {
-        buildReplayPolicy: ({
-          modelId,
-          model,
-          inHistorySystemUpdates,
-        }: ProviderReplayPolicyContext) => buildPolicy(modelId, model, inHistorySystemUpdates),
+        buildReplayPolicy: ({ modelId, model }: ProviderReplayPolicyContext) =>
+          buildPolicy(modelId, model),
       };
     }
     case "google-gemini":

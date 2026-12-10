@@ -1,6 +1,8 @@
+import path from "node:path";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
 import { validatePackagePluginInstallSource } from "./install-installed-package.js";
+import { installPluginFromSourceDir } from "./install-package.js";
 import { loadPluginInstallRuntime } from "./install-shared.js";
 import type {
   InstallPluginResult,
@@ -69,6 +71,25 @@ export async function prepareClawHubInstalledRetention(params: {
     });
     if (validated.ok && validated.plugin.version === params.version) {
       retainedResult = { ok: true, ...validated.plugin, targetDir: retained.installPath };
+    } else if (!validated.ok) {
+      const bundle = await installPluginFromSourceDir({
+        ...params.install,
+        sourceDir: retained.installPath,
+        extensionsDir: path.dirname(retained.installPath),
+        dryRun: true,
+        requirePluginManifest: true,
+        trustedSourceLinkedOfficialInstall: params.officialClawHubPackage,
+        installPolicyRequest,
+        logger: params.install.logger ?? {},
+      });
+      if (
+        bundle.ok &&
+        bundle.artifactInspection &&
+        bundle.artifactInspection.format !== "openclaw" &&
+        bundle.version === params.version
+      ) {
+        retainedResult = { ...bundle, targetDir: retained.installPath };
+      }
     }
   }
   return { retainedResult, installPolicyRequest };

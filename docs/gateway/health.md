@@ -165,8 +165,8 @@ after they expire; a living PID does not justify indefinite grace. Use `/readyz`
 and normal admission for traffic; neither `/healthz` `200` nor `/startupz` `200`
 certifies readiness.
 
-The HTTP listener opens before the initial session projection is complete. During
-that build, `/healthz` can return `200`, while `/startupz` and `/readyz` remain
+The HTTP listener opens before the initial session projection starts. While the
+Gateway prepares the roster, `/healthz` can return `200`, while `/startupz` and `/readyz` remain
 pending. Other HTTP requests and WebSocket upgrades wait for the complete
 roster metadata before authentication and routing; they never see a partial roster.
 Discovery and remote-skill listeners run alongside projection preparation. The

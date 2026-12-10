@@ -423,9 +423,11 @@ describe.each([
           expect(html).toContain(`href="${basePath}/${icon}${version}"`);
         }
       }
-      const missing = await requestAsset(`${baseUrl}/themes/missing.css?v=fixture-build`, method);
-      expect(missing.response.statusCode).toBe(404);
-      expect(missing.response.headers["cache-control"] ?? "").not.toContain("immutable");
+      for (const asset of ["/themes/missing.css?v=fixture-build", "/assets/missing-A1234567.js"]) {
+        const missing = await requestAsset(`${baseUrl}${asset}`, method);
+        expect(missing.response.statusCode).toBe(404);
+        expect(missing.response.headers["cache-control"]).toBe("no-store");
+      }
     });
 
     it.each(conditionalCases)("%s", async (_name, headers, status) => {

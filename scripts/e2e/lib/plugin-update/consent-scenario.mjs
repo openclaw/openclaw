@@ -65,9 +65,9 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
   async function cli(label, args, { allowFailure = false } = {}) {
     // Full package replacement shares the 900s budget of the corrupt-plugin and
     // channel-switch update lanes, rather than the ordinary 300s CLI budget.
-    const timeout =
-      process.env.OPENCLAW_E2E_COMMAND_TIMEOUT ||
-      (args[0] === "update" && args.includes("--tag") ? "900s" : "300s");
+    const tagIndex = args[0] === "update" ? args.indexOf("--tag") : -1;
+    const updateTarball = tagIndex === -1 ? undefined : args[tagIndex + 1];
+    const timeout = process.env.OPENCLAW_E2E_COMMAND_TIMEOUT || (updateTarball ? "900s" : "300s");
     const stdout = path.join(root, `${label}.stdout`);
     const stderr = path.join(root, `${label}.stderr`);
     const out = fs.openSync(stdout, "w");
@@ -84,7 +84,11 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
         ...args,
       ],
       {
-        env: { ...process.env, OPENCLAW_E2E_COMMAND_TIMEOUT: timeout },
+        env: {
+          ...process.env,
+          OPENCLAW_E2E_COMMAND_TIMEOUT: timeout,
+          ...(updateTarball ? { OPENCLAW_UPDATE_PACKAGE_SPEC: updateTarball } : {}),
+        },
         stdio: ["ignore", out, err],
       },
     );
