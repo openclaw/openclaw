@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -10,8 +11,10 @@ const script = (filename: string) =>
     new URL(`../skills/knowledge-gbrain-ingest/scripts/${filename}`, import.meta.url),
     "utf8",
   );
-const importer = script("gbrain-import.js");
-const normalizer = script("gbrain-pages.js");
+const importer = script("gbrain-import.cjs");
+const normalizer = script("gbrain-pages.cjs");
+const compileCompanion = (source: string, context = {}) =>
+  runInNewContext("(module) => {\n" + source + "\nreturn module.exports;\n}", context)({});
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const text = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
 const time = "2026-11-01T10:00:00.100000Z";
@@ -217,7 +220,9 @@ function world(brains: ReturnType<typeof brain>[]) {
           }
           return { key, ...edit(id, data) };
         });
-        const receipt = receive(input.requestId, items[0], items);
+        const [first] = items;
+        assert.ok(first, "Expected at least one publication item");
+        const receipt = receive(input.requestId, first, items);
         if (input.source) {
           sourceReceipts.set(input.source.key, { sha256: input.source.sha256, receipt });
         }
@@ -253,7 +258,7 @@ function world(brains: ReturnType<typeof brain>[]) {
   const program: (
     input: Settings | Step | Record<string, never>,
     normalize: unknown,
-  ) => Promise<Result> = runInNewContext(importer + "\ngbrainImport", {
+  ) => Promise<Result> = compileCompanion(importer, {
     TextEncoder,
     Date: class extends Date {
       static override now() {
@@ -265,9 +270,24 @@ function world(brains: ReturnType<typeof brain>[]) {
     load: async (key: string) => state.get(key),
     ...tools,
   });
-  const normalize: unknown = runInNewContext(normalizer + "\nnormalizePage");
+  const normalize: unknown = compileCompanion(normalizer);
   const run = (input: Settings | Step | Record<string, never>) => program(input, normalize);
-  return { run, status, options, tools, writes, records, edit, newSession: () => state.clear() };
+  const batchAt = (index: number) => {
+    const call = tools.knowledge_publish_batch.mock.calls.at(index);
+    assert.ok(call, `Expected a publication call at ${index}`);
+    return call[0];
+  };
+  return {
+    run,
+    status,
+    options,
+    tools,
+    writes,
+    records,
+    edit,
+    batchAt,
+    newSession: () => state.clear(),
+  };
 }
 
 const setup = { brains: ["gbrain-team"], start: "all", share: 1 };
@@ -334,14 +354,14 @@ describe("bundled GBrain importer", () => {
   it("retains and deduplicates pages whose composed source keys exceed the Knowledge limit", async () => {
     const name = "a".repeat(100);
     const slug = "z".repeat(200);
-    const rows = [{ ...row, slug }];
-    const selected = brain(name, rows);
+    const listed = { ...row, slug };
+    const selected = brain(name, [listed]);
     selected.get_page.mockReturnValue(text({ ...row, slug, revision: 1, content: note }));
     const w = world([selected]);
     const settings = { ...setup, brains: [name] };
     const first = await w.run(settings);
     expect(first).toMatchObject({ ok: true, page: { text: "1: Ann chose SQLite." } });
-    expect(w.tools.knowledge_publish_batch.mock.calls[0][0].source).toEqual({
+    expect(w.batchAt(0).source).toEqual({
       provider: "gbrain",
       key: "gbrain-sha256:" + hash(JSON.stringify([name, row.source_id, slug])),
       sha256: hash(note),
@@ -352,7 +372,7 @@ describe("bundled GBrain importer", () => {
         stop: "share",
       },
     );
-    rows[0].updated_at_iso = new Date(Date.parse(time) + 1000).toISOString();
+    listed.updated_at_iso = new Date(Date.parse(time) + 1000).toISOString();
     w.newSession();
     expect(await w.run(settings)).toMatchObject({
       ok: true,
@@ -448,8 +468,8 @@ describe("bundled GBrain importer", () => {
   });
 
   it("does not recreate historical enrichment when consolidation changed a claim", async () => {
-    const rows = [{ ...row }];
-    const selected = brain("gbrain-team", rows);
+    const listed = { ...row };
+    const selected = brain("gbrain-team", [listed]);
     const w = world([selected]);
     const claims = [{ text: "Ann chose SQLite.", lines: [1, 1], kind: "decision" }];
     const first = await w.run(setup);
@@ -463,7 +483,7 @@ describe("bundled GBrain importer", () => {
     }
     claim.revision++;
     claim.hash = hash("Updated independently");
-    rows[0].updated_at_iso = new Date(Date.parse(time) + 1000).toISOString();
+    listed.updated_at_iso = new Date(Date.parse(time) + 1000).toISOString();
     const next = await w.run(setup);
     expect(await w.run({ run: next.run, handout: next.page?.handout, claims })).toMatchObject({
       ok: true,
@@ -475,21 +495,20 @@ describe("bundled GBrain importer", () => {
   it("lets an unaccepted invalid batch be corrected without replaying its payload", async () => {
     const w = world([brain("gbrain-team")]);
     const first = await w.run(setup);
-    const claims = [{ text: "Ann chose SQLite.", lines: [1, 1], kind: "decision" }];
-    const response = { run: first.run, handout: first.page?.handout, claims };
+    const claim = { text: "Ann chose SQLite.", lines: [1, 1], kind: "decision" };
+    const response = { run: first.run, handout: first.page?.handout, claims: [claim] };
     w.tools.knowledge_publish_batch.mockImplementationOnce(() => {
       throw new Error("Invalid resolved payload for batch item c0");
     });
     expect(await w.run(response)).toMatchObject({ ok: false });
-    const corrected = [{ ...claims[0], text: "Ann chose SQLite for sync." }];
-    expect(await w.run({ ...response, claims: corrected })).toMatchObject({
+    const corrected = { ...claim, text: "Ann chose SQLite for sync." };
+    expect(await w.run({ ...response, claims: [corrected] })).toMatchObject({
       ok: true,
       stop: "share",
     });
-    const batches = w.tools.knowledge_publish_batch.mock.calls.slice(1).map(([input]) => input);
-    expect(batches).toHaveLength(2);
-    expect(batches[0].requestId).toBe(batches[1].requestId);
-    expect(batches[1].items[0].input.body).toBe(corrected[0].text);
+    expect(w.tools.knowledge_publish_batch).toHaveBeenCalledTimes(3);
+    expect(w.batchAt(1).requestId).toBe(w.batchAt(2).requestId);
+    expect(w.batchAt(2).items[0]?.input.body).toBe(corrected.text);
   });
 
   it("rejects a claim whose citation was not handed out", async () => {
@@ -512,7 +531,7 @@ describe("bundled GBrain importer", () => {
       const w = world([brain("gbrain-team")]);
       w.options.interrupt = interrupt;
       expect((await w.run(setup)).ok).toBe(true);
-      const [{ requestId }] = w.tools.knowledge_publish_batch.mock.calls[0];
+      const { requestId } = w.batchAt(0);
       expect(w.tools.knowledge_mutation).toHaveBeenCalledWith({ requestId, includeFiles: false });
       if (interrupt === "accepted") {
         expect(w.tools.knowledge_resume).toHaveBeenCalledWith({ requestId });
@@ -622,11 +641,11 @@ describe("bundled GBrain importer", () => {
   });
 
   it("publishes a reversion as a distinct transition from the preceding version", async () => {
-    const rows = [{ ...row }];
-    const selected = brain("gbrain-team", rows);
+    const listed = { ...row };
+    const selected = brain("gbrain-team", [listed]);
     const w = world([selected]);
     for (const [index, content] of ["A", "B", "A"].entries()) {
-      rows[0].updated_at_iso = new Date(Date.parse(time) + index * 1000).toISOString();
+      listed.updated_at_iso = new Date(Date.parse(time) + index * 1000).toISOString();
       selected.get_page.mockReturnValueOnce(text({ type: "source_manifest", content }));
       expect(await w.run(setup)).toMatchObject({
         ok: true,
@@ -635,8 +654,9 @@ describe("bundled GBrain importer", () => {
     }
     const batches = w.tools.knowledge_publish_batch.mock.calls.map(([input]) => input);
     expect(new Set(batches.map(({ requestId }) => requestId)).size).toBe(3);
-    expect(batches[2].expectedPreviousRequestId).toBe(batches[1].requestId);
-    expect(batches[2].source?.sha256).toBe(batches[0].source?.sha256);
+    expect(w.batchAt(2).expectedPreviousRequestId).toBe(w.batchAt(1).requestId);
+    expect(w.batchAt(0).source?.sha256).toBe(hash("A"));
+    expect(w.batchAt(2).source?.sha256).toBe(hash("A"));
   });
 
   it("recovers an accepted prior source when a scheduled run sees newer bytes", async () => {
@@ -657,14 +677,12 @@ describe("bundled GBrain importer", () => {
       report: expect.stringContaining("imported 1"),
     });
     expect(w.tools.knowledge_resume).toHaveBeenLastCalledWith({ requestId: first.requestId });
-    expect(w.tools.knowledge_publish_batch.mock.calls[1][0].expectedPreviousRequestId).toBe(
-      first.requestId,
-    );
+    expect(w.batchAt(1).expectedPreviousRequestId).toBe(first.requestId);
   });
 
   it("verifies retained bytes without requiring historical claims to keep their original revision", async () => {
-    const rows = [{ ...row }];
-    const selected = brain("gbrain-team", rows);
+    const listed = { ...row };
+    const selected = brain("gbrain-team", [listed]);
     const atom = text({ type: "atom", content: "# Ann chose SQLite.\n" });
     selected.get_page.mockReturnValue(atom);
     const w = world([selected]);
@@ -675,7 +693,7 @@ describe("bundled GBrain importer", () => {
     }
     claim.revision++;
     claim.hash = hash("Updated independently");
-    rows[0].updated_at_iso = new Date(Date.parse(time) + 1000).toISOString();
+    listed.updated_at_iso = new Date(Date.parse(time) + 1000).toISOString();
     expect(await w.run(setup)).toMatchObject({
       ok: true,
       report: expect.stringContaining("unchanged 1"),
@@ -717,8 +735,8 @@ describe("bundled GBrain importer", () => {
   });
 
   it("publishes its own revision even if another selected brain has matching bytes", async () => {
-    const rows = [{ ...row }];
-    const team = brain("gbrain-team", rows);
+    const listed = { ...row };
+    const team = brain("gbrain-team", [listed]);
     const archive = brain("archive");
     team.get_page.mockReturnValueOnce(text({ type: "source_manifest", content: "Old" }));
     const newer = text({ type: "source_manifest", content: "New" });
@@ -727,17 +745,19 @@ describe("bundled GBrain importer", () => {
     const w = world([team, archive]);
     expect(await w.run(setup)).toMatchObject({ ok: true });
     expect(await w.run({ ...setup, brains: ["archive"] })).toMatchObject({ ok: true });
-    rows[0].updated_at_iso = new Date(Date.parse(time) + 1000).toISOString();
+    listed.updated_at_iso = new Date(Date.parse(time) + 1000).toISOString();
     expect(await w.run({ ...setup, brains: ["gbrain-team", "archive"] })).toMatchObject({
       ok: true,
       report: expect.stringContaining("imported 1"),
     });
-    const [first, matched, update] = w.tools.knowledge_publish_batch.mock.calls.map(
-      ([input]) => input,
-    );
+    expect(w.tools.knowledge_publish_batch).toHaveBeenCalledTimes(3);
+    const first = w.batchAt(0);
+    const matched = w.batchAt(1);
+    const update = w.batchAt(2);
+    assert.ok(first.source && matched.source && update.source);
     expect(update.expectedPreviousRequestId).toBe(first.requestId);
-    expect(update.source?.key).toBe(first.source?.key);
-    expect(update.source?.sha256).toBe(matched.source?.sha256);
+    expect(update.source.key).toBe(first.source.key);
+    expect(update.source.sha256).toBe(matched.source.sha256);
   });
 
   it("resumes a split evidence line from its persisted passage cursor", async () => {
@@ -775,9 +795,8 @@ describe("bundled GBrain importer", () => {
         claims: [{ text: "Second fragment", lines: [1, 1] }],
       }),
     ).toMatchObject({ ok: true, stop: "share" });
-    const batches = w.tools.knowledge_publish_batch.mock.calls.map(([input]) => input);
-    expect(batches).toHaveLength(3);
-    expect(batches[1].requestId).not.toBe(batches[2].requestId);
+    expect(w.tools.knowledge_publish_batch).toHaveBeenCalledTimes(3);
+    expect(w.batchAt(1).requestId).not.toBe(w.batchAt(2).requestId);
   });
 
   it("keeps an unreadable retained passage pending while importing an unrelated page", async () => {
@@ -874,8 +893,8 @@ describe("bundled GBrain importer", () => {
         claims: [{ text: "Ann chose [[plans]].", lines: [1, 1] }],
       }),
     ).toMatchObject({ ok: true, stop: "share" });
-    const claimBatch = w.tools.knowledge_publish_batch.mock.calls.at(-1)?.[0];
-    expect(claimBatch?.items[0].input.body).toBe("Ann chose gbrain:gbrain-team/team/plans.");
+    const claimBatch = w.batchAt(-1);
+    expect(claimBatch.items[0]?.input.body).toBe("Ann chose gbrain:gbrain-team/team/plans.");
   });
 
   it("does not reuse a stale handout when the next run selects new brains", async () => {

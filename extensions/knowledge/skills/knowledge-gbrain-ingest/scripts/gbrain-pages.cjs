@@ -218,7 +218,6 @@ function classify(page, content, brain, source) {
   };
 }
 
-// oxlint-disable-next-line eslint/no-unused-vars -- The skill loader returns this function.
 function normalizePage({ brain, source, slug, page, windows, encode, hash }) {
   if (page.quarantined || page.deleted_at) {
     return { skipped: true };
@@ -245,3 +244,5 @@ function normalizePage({ brain, source, slug, page, windows, encode, hash }) {
     revision: clip(text(String(metadata.revision ?? "")), 80),
   };
 }
+
+module.exports = normalizePage;

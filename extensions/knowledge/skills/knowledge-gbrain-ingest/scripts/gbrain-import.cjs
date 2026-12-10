@@ -1291,7 +1291,6 @@ async function run(given, normalizePage) {
   };
 }
 
-// oxlint-disable-next-line eslint/no-unused-vars -- The skill loader returns this function.
 async function gbrainImport(given, normalizePage) {
   if (typeof catalog === "undefined" || typeof load !== "function" || typeof store !== "function") {
     return {
@@ -1312,3 +1311,5 @@ async function gbrainImport(given, normalizePage) {
     };
   }
 }
+
+module.exports = gbrainImport;

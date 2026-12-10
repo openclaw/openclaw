@@ -12,6 +12,7 @@ import {
   scribeById,
   scribeSetup,
 } from "./scribes-catalog.js";
+import type { ScribeJob } from "./scribes-state.js";
 import { buttonNamed, fixture, reviewJob } from "./scribes-view.test-support.js";
 
 afterEach(() => document.body.replaceChildren());
@@ -190,7 +191,11 @@ it.each([
     const session = { key: "s-gbrain", displayName: "Scribe · Learn from GBrain" };
     const options = { ...defaultOptions("gbrain"), brains: ["archive"], schedule: from };
     const job = {
-      ...reviewJob,
+      id: "job-gbrain",
+      declarationKey: "knowledge:scribe:gbrain",
+      enabled: true,
+      configRevision: "rev-7",
+      state: {},
       sessionTarget: "current",
       sessionKey: session.key,
       schedule: { kind: "cron", expr: from, tz: "UTC" },
@@ -199,7 +204,7 @@ it.each([
         kind: "agentTurn",
         message: runPrompt(scribeSetup("gbrain", "ongoing", options, "UTC")),
       },
-    };
+    } satisfies ScribeJob;
     const { ui, calls } = fixture({});
     const schedule = { ...job.schedule, expr: to };
     await updateScribe(
@@ -233,8 +238,9 @@ it.each([
       ],
     ]);
     if (next === undefined) {
-      expect(calls[0][1]).toHaveProperty("patch");
-      expect(calls[0][1]).not.toHaveProperty("patch.pacing");
+      const [call] = calls;
+      expect(call?.[1]).toHaveProperty("patch");
+      expect(call?.[1]).not.toHaveProperty("patch.pacing");
     }
   },
 );

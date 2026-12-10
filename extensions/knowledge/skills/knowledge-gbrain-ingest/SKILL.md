@@ -32,11 +32,16 @@ contain source text, page titles, slugs, server names, or tool error payloads.
    ```js
    const skill = "knowledge-gbrain-ingest";
    const [reader, importer] = await Promise.all([
-     skills.read(skill, "scripts/gbrain-pages.js"),
-     skills.read(skill, "scripts/gbrain-import.js"),
+     skills.read(skill, "scripts/gbrain-pages.cjs"),
+     skills.read(skill, "scripts/gbrain-import.cjs"),
    ]);
-   const normalizePage = new Function(reader + "\nreturn normalizePage;")();
-   const program = new Function(importer + "\nreturn gbrainImport;")();
+   const compileCompanion = (source) => {
+     const module = { exports: undefined };
+     new Function("module", source)(module);
+     return module.exports;
+   };
+   const normalizePage = compileCompanion(reader);
+   const program = compileCompanion(importer);
    const gbrainImport = (input) => program(input, normalizePage);
    return await gbrainImport({ brains: ["gbrain-team"], start: "all", share: 15 });
    ```
