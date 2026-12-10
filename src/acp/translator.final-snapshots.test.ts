@@ -107,6 +107,353 @@ describe("acp final chat snapshots", () => {
       ),
     ).toEqual(["BRA", "VO"]);
   });
+
+  it("keeps a steered follow-up active until the consuming run delivers its delayed reply", async () => {
+    const consumingRunId = "run-consuming-a";
+    const { chat, active, sessionUpdate } = createPromptScenario({
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+    });
+    // Consuming run A starts streaming append-only text before follow-up B is steered into it.
+    await chat(consumingRunId, {
+      state: "delta",
+      message: { content: [{ type: "text", text: "Pre-steer " }] },
+    });
+    const followUp = await active("session-1", "follow-up B");
+    // Gateway finalizes input B with no message and names consuming run A.
+    await chat(followUp.runId, { state: "final", steerTargetRunId: consumingRunId });
+    await Promise.resolve();
+    expect(followUp.settlement).not.toHaveBeenCalled();
+
+    // Consuming run A streams its follow-up answer after input B settled, then finishes.
+    await chat(consumingRunId, { state: "delta", replace: true, deltaText: "Follow-up " });
+    await chat(consumingRunId, { state: "delta", deltaText: "reply" });
+    await chat(consumingRunId, {
+      state: "final",
+      message: { content: [{ type: "text", text: "Follow-up reply!" }] },
+    });
+
+    await expect(followUp.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(
+      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+          ? [update.content.text]
+          : [],
+      ),
+    ).toEqual(["Follow-up", " reply", "!"]);
+  });
+
+  it.each(["final-event", "send-ack"] as const)(
+    "preserves the consuming run append-only baseline across %s steer handoff",
+    async (handoffSource) => {
+      const consumingRunId = "run-consuming-append";
+      const { chat, active, sessionUpdate } = createPromptScenario({
+        send: (params) =>
+          handoffSource === "send-ack"
+            ? { runId: params?.idempotencyKey, status: "ok", steerTargetRunId: consumingRunId }
+            : { runId: params?.idempotencyKey, status: "started" },
+      });
+      await chat(consumingRunId, {
+        state: "delta",
+        message: { content: [{ type: "text", text: "Hello " }] },
+      });
+      const followUp = await active("session-1", "follow-up");
+      if (handoffSource === "final-event") {
+        await chat(followUp.runId, { state: "final", steerTargetRunId: consumingRunId });
+      }
+      await Promise.resolve();
+      expect(followUp.settlement).not.toHaveBeenCalled();
+
+      // Append-only deltaText carries no message object and relies on the connection baseline.
+      await chat(consumingRunId, { state: "delta", deltaText: "world" });
+      await chat(consumingRunId, {
+        state: "final",
+        message: { content: [{ type: "text", text: "Hello world!" }] },
+      });
+
+      await expect(followUp.result).resolves.toEqual({ stopReason: "end_turn" });
+      expect(
+        sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+          update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+            ? [update.content.text]
+            : [],
+        ),
+      ).toEqual(["Hello world", "!"]);
+    },
+  );
+
+  it.each(["message-free-final", "reconnect-recovery", "reconnect-rewritten"] as const)(
+    "aligns steered pre-handoff live text with post-steer history (%s)",
+    async (mode) => {
+      const consumingRunId = "run-consuming-history";
+      let steerRunId = "";
+      let consumingCompleted = false;
+      const { agent, chat, active, sessionUpdate } = createPromptScenario({
+        send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+        request: (method, params) => {
+          if (method === "agent.wait") {
+            expect(params?.runId).toBe(consumingRunId);
+            return consumingCompleted
+              ? { status: "ok", terminalReply: { disposition: "visible" } }
+              : { status: "timeout" };
+          }
+          if (method === "chat.history" && params?.limit === 200) {
+            return {
+              sessionId: "session-id",
+              messages: [
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: "Hello " }],
+                  __openclaw: { runId: consumingRunId },
+                },
+                {
+                  role: "user",
+                  content: [{ type: "text", text: "follow-up" }],
+                  __openclaw: { idempotencyKey: `${steerRunId}:user` },
+                },
+                {
+                  role: "assistant",
+                  content: [
+                    {
+                      type: "text",
+                      text: mode === "reconnect-rewritten" ? "Completely different" : "world!",
+                    },
+                  ],
+                  __openclaw: { runId: consumingRunId },
+                },
+              ],
+            };
+          }
+          return {};
+        },
+      });
+      await chat(consumingRunId, {
+        state: "delta",
+        message: { content: [{ type: "text", text: "Hello " }] },
+      });
+      const followUp = await active("session-1", "follow-up");
+      steerRunId = followUp.runId;
+      await chat(followUp.runId, { state: "final", steerTargetRunId: consumingRunId });
+      await chat(consumingRunId, { state: "delta", deltaText: "world" });
+
+      if (mode === "message-free-final") {
+        await chat(consumingRunId, { state: "final" });
+        await expect(followUp.result).resolves.toEqual({ stopReason: "end_turn" });
+      } else {
+        consumingCompleted = true;
+        agent.handleGatewayDisconnect("socket closed");
+        agent.handleGatewayReconnect();
+        if (mode === "reconnect-rewritten") {
+          await expect(followUp.result).rejects.toThrow(/reply-rewritten/);
+        } else {
+          await expect(followUp.result).resolves.toEqual({ stopReason: "end_turn" });
+        }
+      }
+
+      const chunks = sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+          ? [update.content.text]
+          : [],
+      );
+      if (mode === "reconnect-rewritten") {
+        expect(chunks).toEqual([
+          "Hello world",
+          "[OpenClaw interruption] Full reply recovery unavailable (reply-rewritten). Check the session history.",
+        ]);
+      } else {
+        expect(chunks).toEqual(["Hello world", "!"]);
+      }
+    },
+  );
+
+  it("discovers steer handoff via agent.wait after disconnecting before the steer final", async () => {
+    const consumingRunId = "run-consuming-offline";
+    let steerRunId = "";
+    const waited: unknown[] = [];
+    const { agent, active, sessionUpdate } = createPromptScenario({
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+      request: (method, params) => {
+        if (method === "agent.wait") {
+          waited.push(params?.runId);
+          if (params?.runId === steerRunId) {
+            return { status: "ok", steerTargetRunId: consumingRunId };
+          }
+          return { status: "ok", terminalReply: { disposition: "visible" } };
+        }
+        if (method === "chat.history" && params?.limit === 200) {
+          return {
+            sessionId: "session-id",
+            messages: [
+              {
+                role: "user",
+                content: [{ type: "text", text: "follow-up" }],
+                __openclaw: { idempotencyKey: `${steerRunId}:user` },
+              },
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Recovered offline steer reply" }],
+                __openclaw: { runId: consumingRunId },
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+    const followUp = await active("session-1", "follow-up");
+    steerRunId = followUp.runId;
+    agent.handleGatewayDisconnect("socket closed");
+    agent.handleGatewayReconnect();
+
+    await expect(followUp.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(waited).toEqual([steerRunId, consumingRunId]);
+    expect(
+      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+          ? [update.content.text]
+          : [],
+      ),
+    ).toEqual(["Recovered offline steer reply"]);
+  });
+
+  it("fans out consuming-run events across shared ACP sessions, isolates unrelated runs, and aborts the consuming run", async () => {
+    const { agent, chat, event, active, request, sessionUpdate } = createPromptScenario({
+      sessions: ["session-1", "session-2", "session-3"],
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+    });
+    const primary = await active("session-1", "initial A");
+    const steered = await active("session-2", "follow-up B");
+    const unrelated = await active("session-3", "other C");
+
+    await chat(primary.runId, {
+      state: "delta",
+      message: { content: [{ type: "text", text: "Part 1. " }] },
+    });
+    await chat(steered.runId, { state: "final", steerTargetRunId: primary.runId });
+    await event("agent", {
+      runId: primary.runId,
+      stream: "tool",
+      data: { phase: "start", name: "read", toolCallId: "tool-a" },
+    });
+    await chat(primary.runId, { state: "delta", deltaText: "Part 2." });
+    await chat(primary.runId, {
+      state: "final",
+      message: { content: [{ type: "text", text: "Part 1. Part 2." }] },
+    });
+
+    await expect(primary.result).resolves.toEqual({ stopReason: "end_turn" });
+    await expect(steered.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(unrelated.settlement).not.toHaveBeenCalled();
+
+    const updatesFor = (sessionId: string) =>
+      sessionUpdate.mock.calls
+        .filter(([call]) => call.sessionId === sessionId)
+        .map(([{ update }]) =>
+          update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+            ? `text:${update.content.text}`
+            : update.sessionUpdate === "tool_call"
+              ? `tool:${update.toolCallId}`
+              : update.sessionUpdate,
+        );
+    expect(updatesFor("session-1")).toContain("tool:tool-a");
+    expect(updatesFor("session-1")).toContain("text: Part 2.");
+    expect(updatesFor("session-2")).toContain("tool:tool-a");
+    expect(updatesFor("session-2")).toContain("text:Part 1. Part 2.");
+    expect(updatesFor("session-3")).toEqual([]);
+
+    // Steer session-2 into unrelated C, then cancel session-2 and verify chat.abort targets C.
+    const steeredToC = await active("session-2", "follow-up into C");
+    await chat(steeredToC.runId, { state: "final", steerTargetRunId: unrelated.runId });
+    await agent.cancel({ sessionId: "session-2" });
+    await expect(steeredToC.result).resolves.toEqual({ stopReason: "cancelled" });
+    expect(request).toHaveBeenCalledWith("chat.abort", {
+      sessionKey: DEFAULT_SESSION_KEY,
+      runId: unrelated.runId,
+    });
+    await chat(unrelated.runId, { state: "aborted" });
+    await expect(unrelated.result).resolves.toEqual({ stopReason: "cancelled" });
+  });
+
+  it("recovers the consuming run reply when the consuming run finished before the steer final arrived", async () => {
+    const consumingRunId = "run-consuming-already-done";
+    let steerRunId = "";
+    const { chat, active, sessionUpdate } = createPromptScenario({
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+      request: (method, params) => {
+        if (method === "agent.wait") {
+          expect(params?.runId).toBe(consumingRunId);
+          return { status: "ok", terminalReply: { disposition: "visible" } };
+        }
+        if (method === "chat.history" && params?.limit === 200) {
+          return {
+            sessionId: "session-id",
+            messages: [
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Initial turn A." }],
+                __openclaw: { runId: consumingRunId },
+              },
+              {
+                role: "user",
+                content: [{ type: "text", text: "follow-up B" }],
+                __openclaw: { idempotencyKey: `${steerRunId}:user` },
+              },
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Steered reply from already-finished run A." }],
+                __openclaw: { runId: consumingRunId },
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+    const followUp = await active("session-1", "follow-up B");
+    steerRunId = followUp.runId;
+    await chat(followUp.runId, { state: "final", steerTargetRunId: consumingRunId });
+    await expect(followUp.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(
+      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+          ? [update.content.text]
+          : [],
+      ),
+    ).toEqual(["Steered reply from already-finished run A."]);
+  });
+
+  it("streams the missing tail from a combined multi-turn final after a turn-reset steered delta", async () => {
+    const consumingRunId = "run-consuming-multi-turn";
+    const { chat, active, sessionUpdate } = createPromptScenario({
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+    });
+    await chat(consumingRunId, {
+      state: "delta",
+      message: { content: [{ type: "text", text: "Initial turn A." }] },
+    });
+    const followUp = await active("session-1", "follow-up B");
+    await chat(followUp.runId, { state: "final", steerTargetRunId: consumingRunId });
+    await chat(consumingRunId, {
+      state: "delta",
+      replace: true,
+      deltaText: "Steered reply: ",
+      message: { content: [{ type: "text", text: "Steered reply: " }] },
+    });
+    await chat(consumingRunId, {
+      state: "final",
+      message: {
+        content: [{ type: "text", text: "Initial turn A.\n\nSteered reply: PELICAN." }],
+      },
+    });
+
+    await expect(followUp.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(
+      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+          ? [update.content.text]
+          : [],
+      ),
+    ).toEqual(["Steered reply:", " PELICAN."]);
+  });
 });
 
 describe("acp prompt size hardening", () => {

@@ -1,8 +1,10 @@
 import type { GatewayClient } from "../gateway/client.js";
-import type {
-  AcpAgentWaitResult,
-  AcpDisconnectContext,
-  AcpPendingPrompt,
+import {
+  activeReplyRunId,
+  isTerminalAgentWaitResult,
+  type AcpAgentWaitResult,
+  type AcpDisconnectContext,
+  type AcpPendingPrompt,
 } from "./translator.prompt-state.js";
 
 const ACP_GATEWAY_DISCONNECT_GRACE_MS = 5_000;
@@ -37,6 +39,7 @@ export class AcpTranslatorDisconnects {
       error: Error,
       options?: { recordDisconnectNotice?: boolean },
     ) => Promise<void>,
+    private readonly onSteerHandoff: (pending: AcpPendingPrompt, steerTargetRunId: string) => void,
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -180,17 +183,38 @@ export class AcpTranslatorDisconnects {
         }
       }
       let result: AcpAgentWaitResult | undefined;
-      try {
-        result = await this.gateway.request(
-          "agent.wait",
-          {
-            runId: pending.idempotencyKey,
-            timeoutMs: 0,
-          },
-          { timeoutMs: null },
-        );
-      } catch (err) {
-        this.log(`agent.wait reconcile failed for ${pending.idempotencyKey}: ${String(err)}`);
+      for (let hop = 0; hop < 2; hop += 1) {
+        const waitRunId = activeReplyRunId(pending);
+        try {
+          result = await this.gateway.request(
+            "agent.wait",
+            {
+              runId: waitRunId,
+              timeoutMs: 0,
+            },
+            { timeoutMs: null },
+          );
+        } catch (err) {
+          this.log(`agent.wait reconcile failed for ${waitRunId}: ${String(err)}`);
+          result = undefined;
+          break;
+        }
+        const current = this.getPendingPrompt(sessionId, pending.idempotencyKey);
+        if (!current) {
+          break;
+        }
+        const steerTarget =
+          result?.status === "ok" &&
+          typeof result.steerTargetRunId === "string" &&
+          result.steerTargetRunId.trim() &&
+          result.steerTargetRunId.trim() !== waitRunId
+            ? result.steerTargetRunId.trim()
+            : undefined;
+        if (steerTarget) {
+          this.onSteerHandoff(current, steerTarget);
+          continue;
+        }
+        break;
       }
 
       const currentPending = this.getPendingPrompt(sessionId, pending.idempotencyKey);
@@ -199,14 +223,7 @@ export class AcpTranslatorDisconnects {
       }
       // Chat can finish before the same run publishes its reply. Give that reply
       // the existing grace window, then recover from committed history.
-      const disposition = result?.terminalReply?.disposition;
-      if (
-        result?.status === "ok" ||
-        result?.status === "error" ||
-        (result?.status === "timeout" &&
-          (disposition === "visible" ||
-            (result.endedAt !== undefined && (disposition !== undefined || deadlineExpired))))
-      ) {
+      if (isTerminalAgentWaitResult(result, deadlineExpired)) {
         await this.settleRecoveredPrompt(currentPending, result, disconnectContext);
         continue;
       }

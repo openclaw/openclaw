@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
@@ -686,6 +687,17 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             emitFirstAssistantServerTiming,
             session,
           };
+          const rawDeferredSteerTargetRunId =
+            !progressRefresh &&
+            !hasReturnedAgentError &&
+            !runtimeCancelled &&
+            (dispatchResult.deferredToActiveRun === "steer" || queuedFollowup.isSteered())
+              ? normalizeOptionalString(userTurnRecorder.getSteerTargetRunId?.())
+              : undefined;
+          const deferredSteerTargetRunId =
+            rawDeferredSteerTargetRunId && rawDeferredSteerTargetRunId !== clientRunId
+              ? rawDeferredSteerTargetRunId
+              : undefined;
           let finalizedSourceReply = false;
           let sideReply: ReplyPayload | undefined;
           // A dispatched runtime owns its persisted turn; this owner projects
@@ -711,6 +723,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   getRpcSourceIdentity(activeRunAbort.entry).sessionId,
               state: runtimeCancelled ? "aborted" : "final",
               stopReason: runtimeOutcome?.stopReason,
+              ...(deferredSteerTargetRunId ? { steerTargetRunId: deferredSteerTargetRunId } : {}),
             });
           } else if (!progressRefresh && !context.chatRunState.hasAbortMarker(clientRunId)) {
             finalizedSourceReply = await finalizeChatSendSourceReplies({
@@ -782,6 +795,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     : {
                         runId: clientRunId,
                         status: progressRefresh && !queuedFollowup.isSteered() ? "completed" : "ok",
+                        ...(deferredSteerTargetRunId
+                          ? { steerTargetRunId: deferredSteerTargetRunId }
+                          : {}),
                         ...(sideReply ? { result: { payloads: [sideReply] } } : {}),
                         ...(replyDispatchResult?.terminalOutcome?.stopReason
                           ? { stopReason: replyDispatchResult.terminalOutcome.stopReason }

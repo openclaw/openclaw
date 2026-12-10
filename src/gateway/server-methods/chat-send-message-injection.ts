@@ -1,4 +1,7 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import {
@@ -570,6 +573,13 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
     context.logGateway.warn(`failed to touch session after accepted steering: ${String(error)}`);
   });
   if (!context.chatRunState.hasAbortMarker(clientRunId)) {
+    const rawSteerTargetRunId =
+      !progressRefresh && !indeterminate
+        ? (normalizeOptionalString(finalization.targetRunId) ??
+          normalizeOptionalString(params.target.runId))
+        : undefined;
+    const steerTargetRunId =
+      rawSteerTargetRunId && rawSteerTargetRunId !== clientRunId ? rawSteerTargetRunId : undefined;
     setGatewayDedupeEntry({
       dedupe: context.dedupe,
       key: `chat:${clientRunId}`,
@@ -589,6 +599,7 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
           // An accepted refresh steer is not a completed status turn, even if
           // its transcript receipt is unconfirmed. Retrying must not replay it.
           status: progressRefresh ? "accepted" : indeterminate ? "error" : "ok",
+          ...(steerTargetRunId ? { steerTargetRunId } : {}),
           ...(indeterminate ? { summary: indeterminate } : {}),
         },
         ...(!progressRefresh && indeterminate
@@ -612,6 +623,7 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         sessionKey,
         agentId,
         terminalEntry: params.sourceRef,
+        ...(steerTargetRunId ? { steerTargetRunId } : {}),
       });
     }
   }

@@ -9,6 +9,7 @@ export type RecoveryRequest = (
 
 export async function recoverTerminalReply(params: {
   runId: string;
+  userTurnRunId?: string;
   scope: { sessionKey?: string; agentId?: string; sessionId?: string };
   result: unknown;
   request: RecoveryRequest;
@@ -62,7 +63,7 @@ export async function recoverTerminalReply(params: {
     sessionKey: scope.sessionKey,
     ...(scope.agentId ? { agentId: scope.agentId } : {}),
   };
-  const userTurnKey = `${runId}:user`;
+  const userTurnKey = `${params.userTurnRunId ?? runId}:user`;
   let offset: number | undefined;
   let sessionId = expectedSessionId;
   const pages: Record<string, unknown>[][] = [];

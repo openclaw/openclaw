@@ -279,6 +279,38 @@ describe("finalizeAcceptedChatSendMessageInjection", () => {
       }),
     );
   });
+
+  it("publishes steerTargetRunId on broadcastChatFinal and chat dedupe for accepted steering", async () => {
+    vi.mocked(finalizeReplyMessageInjectionAttempt).mockResolvedValueOnce({
+      status: "accepted",
+      outcome: { status: "accepted" },
+      targetRunId: "consuming-run-a",
+      aborted: false,
+    });
+    const params = makeParams();
+    params.session.clientRunId = "steer-input-b";
+    params.context.chatRunState.hasAbortMarker = () => false;
+    await expect(finalizeAcceptedChatSendMessageInjection(params)).resolves.toBe(true);
+    expect(broadcastChatFinal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "steer-input-b",
+        steerTargetRunId: "consuming-run-a",
+      }),
+    );
+    expect(setGatewayDedupeEntry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: "chat:steer-input-b",
+        entry: expect.objectContaining({
+          ok: true,
+          payload: {
+            runId: "steer-input-b",
+            status: "ok",
+            steerTargetRunId: "consuming-run-a",
+          },
+        }),
+      }),
+    );
+  });
 });
 
 describe("createChatSendMessageInjectionStarter admission fence", () => {

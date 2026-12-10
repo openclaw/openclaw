@@ -675,6 +675,7 @@ export function createUserTurnTranscriptRecorder(
       // A harness that self-persists only after queueMessage resolves would miss the stamp.
       await stampSteer(runId, identity);
     },
+    getSteerTargetRunId: () => confirmedSteerTargetRunId,
     getPersistedMessage: () =>
       admittedMessage ?? runtimePersistedMessage ?? persistedResult?.message,
     captureModelPromptProjection: async (text, assertCurrent) =>

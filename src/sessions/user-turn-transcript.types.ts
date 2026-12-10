@@ -212,6 +212,7 @@ export type UserTurnTranscriptRecorder = {
     targetRunId: string,
     nativeInputIdentity?: NativeSteerInputIdentity,
   ) => Promise<void>;
+  getSteerTargetRunId?: () => string | undefined;
   getPersistedMessage?: () => PersistedUserTurnMessage | undefined;
   /** Freeze model-facing text on the canonical user record before its first provider dispatch. */
   captureModelPromptProjection?: (

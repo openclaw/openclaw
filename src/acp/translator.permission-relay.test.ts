@@ -323,3 +323,22 @@ it("does not allow execution when the prompt is cancelled during client permissi
     expect(decisions).not.toContain("allow-once");
   });
 });
+
+it("routes shared-run approvals only to the primary owner and fails closed for a lone steered follower", async () => {
+  const shared = await createHarness({ sessions: ["session-1", "session-2"] });
+  const steeredRun = expectDefined(shared.runIds[1], "steered follow-up run id");
+  await shared.chat(steeredRun, { state: "final", steerTargetRunId: shared.runId });
+  await shared.send(approval(shared.runId, "approval-shared-primary"));
+  await shared.expectResolution("approval-shared-primary");
+  expectSingleCall(shared.requestPermission, { sessionId: "session-1" });
+
+  const loneFollower = await createHarness({ sessions: ["session-1"] });
+  await loneFollower.chat(loneFollower.runId, {
+    state: "final",
+    steerTargetRunId: "external-consuming-run",
+  });
+  await loneFollower.send(approval("external-consuming-run", "approval-external"));
+  await loneFollower.send(rawApproval("approval-external-raw"));
+  expect(loneFollower.requestPermission).not.toHaveBeenCalled();
+  expect(loneFollower.resolutions()).toHaveLength(0);
+});

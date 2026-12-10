@@ -1,7 +1,6 @@
 import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { isApprovalStaleError } from "../infra/approval-errors.js";
 import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
@@ -20,7 +19,11 @@ import {
   type GatewayExecApprovalDetails,
   type GatewayExecApprovalEvent,
 } from "./permission-relay.js";
-import type { AcpPendingApprovalRelay, AcpPendingPrompt } from "./translator.prompt-state.js";
+import {
+  activeReplyRunId,
+  type AcpPendingApprovalRelay,
+  type AcpPendingPrompt,
+} from "./translator.prompt-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
 export class AcpTranslatorAgentEvents {
@@ -30,10 +33,10 @@ export class AcpTranslatorAgentEvents {
     private readonly sessionUpdates: AcpTranslatorSessionUpdates,
     private readonly pendingPrompts: Map<string, AcpPendingPrompt>,
     private readonly approvalRelays: Map<string, AcpPendingApprovalRelay>,
-    private readonly findPendingBySessionKey: (
+    private readonly findPendingPromptsBySessionKey: (
       sessionKey: string,
       runId?: string,
-    ) => AcpPendingPrompt | undefined,
+    ) => AcpPendingPrompt[],
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -60,8 +63,33 @@ export class AcpTranslatorAgentEvents {
     if (stream !== "tool" && (stream !== "item" || data.kind !== "preamble")) {
       return;
     }
-    const pending = this.findPendingBySessionKey(sessionKey, runId);
-    if (!pending) {
+    const matches = this.findPendingPromptsBySessionKey(sessionKey, runId);
+    for (const pending of matches) {
+      await this.applyAgentEventToPending(pending, payload, stream, data, runId);
+    }
+  }
+
+  async handleRecoveredToolEvent(pending: AcpPendingPrompt, payload: unknown): Promise<void> {
+    if (!isRecord(payload) || payload.stream !== "tool" || !isRecord(payload.data)) {
+      return;
+    }
+    await this.applyAgentEventToPending(
+      pending,
+      payload,
+      "tool",
+      payload.data,
+      normalizeOptionalString(payload.runId),
+    );
+  }
+
+  private async applyAgentEventToPending(
+    pending: AcpPendingPrompt,
+    payload: Record<string, unknown>,
+    stream: "tool" | "item",
+    data: Record<string, unknown>,
+    runId: string | undefined,
+  ): Promise<void> {
+    if (this.pendingPrompts.get(pending.sessionId) !== pending) {
       return;
     }
 
@@ -106,10 +134,6 @@ export class AcpTranslatorAgentEvents {
         }
         preceding = retained.startsWith(answer) ? retained.slice(answer.length) : "";
         pending.sentText = retained;
-        pending.streamMessage = mergeChatStreamMessage(pending.streamMessage, {
-          deltaText: retained,
-          replace: true,
-        });
       }
       const delta = sent.startsWith(text)
         ? ""
@@ -154,7 +178,10 @@ export class AcpTranslatorAgentEvents {
         !pending.toolCalls?.has(toolCallId)
       ) {
         await pending.recoverToolResults;
-        if (this.findPendingBySessionKey(sessionKey, runId) !== pending) {
+        if (
+          this.pendingPrompts.get(pending.sessionId) !== pending ||
+          (runId && activeReplyRunId(pending) !== runId)
+        ) {
           return;
         }
       }
@@ -307,17 +334,22 @@ export class AcpTranslatorAgentEvents {
     runId?: string;
     approvalEvent: GatewayExecApprovalEvent;
   }): AcpPendingPrompt | undefined {
-    if (params.runId) {
-      return this.findPendingBySessionKey(params.sessionKey, params.runId);
-    }
-    const { runId, toolCallId } = params.approvalEvent;
+    const runId = params.runId ?? params.approvalEvent.runId;
+    const candidates = params.runId
+      ? this.findPendingPromptsBySessionKey(params.sessionKey, params.runId)
+      : [...this.pendingPrompts.values()].filter(
+          (pending) => pending.sessionKey === params.sessionKey,
+        );
+    const { toolCallId } = params.approvalEvent;
     let match: AcpPendingPrompt | undefined;
-    for (const pending of this.pendingPrompts.values()) {
+    for (const pending of candidates) {
+      if (pending.replyRunId) {
+        continue;
+      }
       if (
-        pending.sessionKey !== params.sessionKey ||
-        (runId
+        runId
           ? pending.idempotencyKey !== runId
-          : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
+          : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute"
       ) {
         continue;
       }
