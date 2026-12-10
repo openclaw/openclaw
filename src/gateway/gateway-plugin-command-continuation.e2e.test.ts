@@ -151,23 +151,16 @@ it(
           }) => {
             const next = await captureTurn(() => params.send(`FOLLOW_UP_ONE ${params.label}`));
             const replay = await captureTurn(() => params.send(`FOLLOW_UP_TWO ${params.label}`));
-            // Every turn ends with its own runtime-context carrier, which later turns do not
-            // replay (existing contract for all turns); everything before it is the turn's prefix.
-            const prefixLength = (turn: ReturnType<typeof snapshotProviderPrefix>) => {
-              expect(turn.history.at(-1)).toContain("OpenClaw runtime context:");
-              return turn.history.length - 1;
-            };
+            expect(params.turnN.history.at(-1)).toContain(params.prompt);
+            expect(next.history.at(-1)).toContain(`FOLLOW_UP_ONE ${params.label}`);
             assertStableProviderPrefix(params.turnN, next, {
               label: `${params.label} N+1`,
-              historyLength: prefixLength(params.turnN),
             });
             assertStableProviderPrefix(next, replay, {
               label: `${params.label} N+2`,
-              historyLength: prefixLength(next),
             });
             assertStableProviderPrefix(params.turnN, replay, {
               label: `${params.label} N+2 against N`,
-              historyLength: prefixLength(params.turnN),
             });
             // The replayed user item is the rewritten prompt, not the typed command.
             const replayedUser = next.history.find((item) => item.includes(params.prompt));

@@ -390,14 +390,21 @@ export function createAgentMemory(
       isTaskScopeCurrent(scope) &&
       context.runtimeConfig === runtimeConfig &&
       canCallDreamingMethod(scope.state, "config.patch", "operator.admin");
-    const updated = await runDreamingTask(
+    const outcome = await runDreamingTask(
       (dreamingState) => updateDreamingEnabled(dreamingState, runtimeConfig, enabled, canDispatch),
       scope,
     );
     if (!isTaskScopeCurrent(scope) || context.runtimeConfig !== runtimeConfig) {
       return;
     }
-    if (!updated) {
+    if (outcome === "validation-rejected") {
+      showToast({
+        severity: "error",
+        message: t("dreaming.toggleConfirmation.validationRejected"),
+      });
+      return;
+    }
+    if (outcome !== "updated") {
       throw new Error(dreaming.dreamingStatusError ?? t("dreaming.toggleConfirmation.failed"));
     }
     await runtimeConfig.refresh();
@@ -541,7 +548,26 @@ export function createAgentMemory(
             }
           : null,
         onBackfillDiary: () => void runDiaryAction("doctor.memory.backfillDreamDiary"),
-        onCopyDreamingArchivePath: () => void runDreamingTask(copyDreamingArchivePath),
+        onCopyDreamingArchivePath: () => {
+          const scope = captureTaskScope();
+          if (!scope) {
+            return;
+          }
+          void runDreamingTask(
+            (current) =>
+              copyDreamingArchivePath(
+                current,
+                () => isTaskScopeCurrent(scope),
+                () => {
+                  showToast({
+                    severity: "error",
+                    message: t("dreaming.actions.archivePathCopyFailed"),
+                  });
+                },
+              ),
+            scope,
+          );
+        },
         onDedupeDreamDiary: () =>
           void confirmDreamingTask("doctor.memory.dedupeDreamDiary", {
             title: t("dreaming.scene.dedupeDiary"),

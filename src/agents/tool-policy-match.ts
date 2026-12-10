@@ -86,7 +86,8 @@ export function createToolPolicyMatcher(
     if (
       writeAllowsApplyPatch &&
       normalized === "apply_patch" &&
-      matchesAnyGlobPattern("write", allow)
+      matchesAnyGlobPattern("write", allow) &&
+      !matchesAnyGlobPattern("write", deny)
     ) {
       return true;
     }

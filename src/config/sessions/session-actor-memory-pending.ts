@@ -25,6 +25,7 @@ import {
   resolvePendingInputHistoryLimit,
   selectPendingInputHistoryPage,
   parseSessionPendingInputMessage,
+  projectSessionPendingInputCustody,
   restagePendingInputMessageJson,
 } from "./session-pending-input-value.js";
 import type {
@@ -274,7 +275,7 @@ export function createSessionActorMemoryPending(
       };
       const grant: PendingInputCustodyGrant = {
         kind: "pending-input-settlement-custody",
-        candidate: row && structuredClone(row),
+        candidate: row && projectSessionPendingInputCustody(row),
         receipt,
         ...(input.kind !== "finish" && input.authorityAgentId
           ? { authority: authority(input.authorityAgentId) }
@@ -366,7 +367,7 @@ export function createSessionActorMemoryPending(
         }
       }
       state.hot.pendingInputs = [...state.pendingInputs.values()].map(
-        ({ message_json: _message, ...value }) => value,
+        projectSessionPendingInputCustody,
       );
       state.hot.completionKeys = [...state.completions.keys()];
       options.admit("commit", grant);

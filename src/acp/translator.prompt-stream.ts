@@ -13,7 +13,7 @@ import {
   classifyAgentRunTerminalOutcome,
   resolveAgentRunWaitTerminalFacts,
 } from "@openclaw/normalization-core/agent-run-terminal-outcome";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
@@ -692,19 +692,26 @@ export class AcpTranslatorPromptStream {
     const signal =
       this.sessionStore.getSession(pending.sessionId)?.abortController?.signal ??
       new AbortController().signal;
-    const tools = new Map<string, { result: unknown; isError: boolean }>();
-    const hasOpenTools = Boolean(pending.toolCalls?.size);
+    type ToolEvent = {
+      order: number;
+      data: { phase: "start" | "result"; toolCallId: string } & Record<string, unknown>;
+    };
+    const starts = new Map<string, ToolEvent>();
+    const results = new Map<string, ToolEvent>();
+    let order = 0;
+    const recoverUnseenTools = result !== undefined;
+    const recoverTools = recoverUnseenTools || Boolean(pending.toolCalls?.size);
     const noReply =
       result?.terminalReply?.disposition === "silent" ||
       result?.terminalReply?.disposition === "empty";
     const reply = await recoverTerminalReply({
       runId: pending.idempotencyKey,
       scope: { sessionKey: pending.sessionKey },
-      result: noReply && hasOpenTools ? undefined : result,
+      result: noReply && recoverTools ? { ...result, terminalReply: undefined } : result,
       request: (method, params, requestSignal) =>
         this.gateway.request(method, params, { signal: requestSignal }),
       signal,
-      onMessage: hasOpenTools
+      onMessage: recoverTools
         ? (message) => {
             const blocks = message.role === "toolResult" ? [message] : message.content;
             for (const block of Array.isArray(blocks) ? blocks : []) {
@@ -712,7 +719,7 @@ export class AcpTranslatorPromptStream {
                 continue;
               }
               const id = block.toolCallId ?? block.tool_use_id ?? block.id;
-              if (typeof id !== "string" || !pending.toolCalls?.has(id)) {
+              if (typeof id !== "string" || id.length === 0) {
                 continue;
               }
               const type =
@@ -723,14 +730,47 @@ export class AcpTranslatorPromptStream {
                     : undefined;
               if (type === "toolcall" || type === "tool_use") {
                 // A later occurrence of the same ID must not inherit an earlier result.
-                tools.delete(id);
-              } else if (type === "tool_result" || type === "toolresult") {
-                tools.set(id, {
-                  isError: block.is_error === true || block.isError === true,
-                  result:
-                    type === "tool_result" && !Array.isArray(block.content)
-                      ? block.content
-                      : { content: block.content, details: block.details },
+                results.delete(id);
+                starts.delete(id);
+                if (
+                  recoverUnseenTools &&
+                  typeof block.name === "string" &&
+                  !pending.seenToolCallIds?.has(id)
+                ) {
+                  starts.set(id, {
+                    order: order++,
+                    data: {
+                      phase: "start",
+                      toolCallId: id,
+                      name: block.name,
+                      args: isRecord(block.arguments)
+                        ? block.arguments
+                        : isRecord(block.input)
+                          ? block.input
+                          : undefined,
+                    },
+                  });
+                }
+              } else if (
+                (type === "tool_result" || type === "toolresult") &&
+                (starts.has(id) || pending.toolCalls?.has(id))
+              ) {
+                const blockMetadata = asRecord(block["__openclaw"]);
+                const omitted =
+                  blockMetadata.truncated === true && blockMetadata.reason === "oversized";
+                const content = omitted ? undefined : block.content;
+                results.set(id, {
+                  order: order++,
+                  data: {
+                    phase: "result",
+                    toolCallId: id,
+                    isError: block.is_error === true || block.isError === true,
+                    outputTruncated: omitted || asRecord(message["__openclaw"]).truncated === true,
+                    result:
+                      type === "tool_result" && !Array.isArray(content)
+                        ? content
+                        : { content, details: block.details },
+                  },
                 });
               }
             }
@@ -738,10 +778,24 @@ export class AcpTranslatorPromptStream {
         : undefined,
     }).catch(() => ({ outputText: undefined, unavailable: "recovery-cancelled" }));
     if (!reply.unavailable || noReply) {
-      for (const [toolCallId, data] of tools) {
+      // Restore only complete unseen call/result pairs and retain transcript order for parallel tools.
+      const events = [...results.values()];
+      if (!reply.unavailable) {
+        for (const [id, start] of starts) {
+          if (results.has(id)) {
+            events.push(start);
+          }
+        }
+      }
+      for (const { data } of events.toSorted((a, b) => a.order - b.order)) {
+        if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+          break;
+        }
+        const { phase, toolCallId } = data;
         if (
-          this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending ||
-          !pending.toolCalls?.has(toolCallId)
+          phase === "start"
+            ? pending.seenToolCallIds?.has(toolCallId)
+            : !pending.toolCalls?.has(toolCallId)
         ) {
           continue;
         }
@@ -749,7 +803,7 @@ export class AcpTranslatorPromptStream {
           sessionKey: pending.sessionKey,
           runId: pending.idempotencyKey,
           stream: "tool",
-          data: { phase: "result", toolCallId, ...data },
+          data,
         });
       }
     }
