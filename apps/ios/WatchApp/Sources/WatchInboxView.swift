@@ -27,7 +27,9 @@ struct WatchInboxView: View {
     var onRefreshAppSnapshot: (() -> Void)?
     var onAppCommand: ((WatchAppCommand) -> Void)?
     var onSendChatMessage: ((String, Bool) async -> String?)?
-    @State private var selectedFace = WatchScreenshotMode.approvals ? 2 : 0
+    @State private var selectedFace = WatchScreenshotMode.approvals
+        ? 2
+        : (WatchScreenshotMode.stack ? 1 : 0)
 
     var body: some View {
         NavigationStack(path: self.$navigationPath) {

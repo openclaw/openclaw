@@ -566,16 +566,45 @@ struct WatchInboxStoreOperationTests {
     }
 
     @Test func `restored empty inbox keeps the stable marker out of message state`() throws {
-        try Self.withStore { store, defaults in
-            store.persistState()
-            let data = try #require(defaults.data(forKey: "watch.inbox.state.v2"))
-            let persisted = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            #expect(persisted["body"] as? String == "Waiting for messages from your iPhone.")
+        try Self.withStore { _, defaults in
+            let legacyState: [String: Any] = [
+                "title": "OpenClaw",
+                "body": "Waiting for messages from your iPhone.",
+                "transport": "none",
+                "updatedAt": Date().timeIntervalSinceReferenceDate,
+                "execApprovals": [Any](),
+            ]
+            defaults.set(
+                try JSONSerialization.data(withJSONObject: legacyState),
+                forKey: "watch.inbox.state.v2")
 
             let restored = WatchInboxStore(defaults: defaults, requestNotificationAuthorization: false)
             #expect(!restored.hasMessagePrompt)
             #expect(restored.shouldAutoRequestExecApprovalSnapshot)
             #expect(restored.body == "Waiting for messages from your iPhone.")
+        }
+    }
+
+    @Test func `legacy persisted allowed outcome text restores as allowed once`() throws {
+        for legacyText in ["Approval allowed.", "This approval was already allowed."] {
+            let suiteName = "WatchInboxStoreOperationTests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let legacyState: [String: Any] = [
+                "title": "OpenClaw",
+                "body": "Waiting for messages from your iPhone.",
+                "transport": "none",
+                "updatedAt": Date().timeIntervalSinceReferenceDate,
+                "execApprovals": [Any](),
+                "lastExecApprovalOutcomeText": legacyText,
+            ]
+            defaults.set(
+                try JSONSerialization.data(withJSONObject: legacyState),
+                forKey: "watch.inbox.state.v2")
+
+            let restored = WatchInboxStore(defaults: defaults, requestNotificationAuthorization: false)
+            #expect(restored.lastExecApprovalOutcome?.code == .allowedOnce)
+            #expect(restored.lastExecApprovalOutcomeText != legacyText)
         }
     }
 

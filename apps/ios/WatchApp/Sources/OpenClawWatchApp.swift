@@ -23,6 +23,13 @@ enum WatchScreenshotMode {
         || ProcessInfo.processInfo.environment["OPENCLAW_WATCH_SCREENSHOT_MODE"] == "1"
         || UserDefaults.standard.bool(forKey: WatchScreenshotMode.defaultsKey)
         || WatchScreenshotMode.approvals
+    static let empty = ProcessInfo.processInfo.arguments.contains(
+        "--openclaw-watch-empty-screenshot-mode")
+        || ProcessInfo.processInfo.environment["OPENCLAW_WATCH_EMPTY_SCREENSHOT_MODE"] == "1"
+    static let stack = ProcessInfo.processInfo.arguments.contains(
+        "--openclaw-watch-stack-screenshot-mode")
+        || ProcessInfo.processInfo.environment["OPENCLAW_WATCH_STACK_SCREENSHOT_MODE"] == "1"
+    static let skipsNotificationAuthorization = enabled || empty || stack
 }
 
 enum WatchDestination: Hashable {
@@ -33,7 +40,7 @@ enum WatchDestination: Hashable {
 struct OpenClawWatchApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var inboxStore = WatchInboxStore(
-        requestNotificationAuthorization: !WatchScreenshotMode.enabled)
+        requestNotificationAuthorization: !WatchScreenshotMode.skipsNotificationAuthorization)
     @State private var directNode = WatchDirectNode()
     @State private var navigationPath: [WatchDestination] = []
     @State private var notificationDelegate = WatchNotificationPresentationDelegate()
