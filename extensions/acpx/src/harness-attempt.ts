@@ -7,6 +7,7 @@ import type {
 import { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import {
+  agentHarnessStructuredInput as structuredInput,
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
   buildAgentHookContextChannelFields,
@@ -466,6 +467,48 @@ export async function runAcpHarnessAttempt(params: {
       fullAccess || openclawToolTitles.has(request.raw.toolCall.title ?? "")
         ? { outcome: "allow_once" }
         : requestApproval(request, context);
+    const onElicitation: NonNullable<AcpRuntimeTurnInput["onElicitation"]> = async (
+      request,
+      context,
+    ) => {
+      const snapshot = structuredInput.snapshot(request);
+      const fields = structuredInput.isRecord(snapshot) ? snapshot : {};
+      const message = typeof fields.message === "string" ? fields.message : undefined;
+      const fallbackMessage = `${params.label} needs input`;
+      const url = request.mode === "url";
+      const result = await structuredInput.run({
+        input: url
+          ? structuredInput.compileUrl({
+              url: fields.url,
+              elicitationId: fields.elicitationId,
+              message,
+              fallbackMessage,
+              protocolName: "ACP",
+            })
+          : structuredInput.compileForm({
+              schema: fields.requestedSchema,
+              message,
+              fallbackMessage,
+              options: {
+                protocolName: "ACP",
+                allowEmptyForm: true,
+                minimumChoiceCount: 1,
+                allowEnumNames: true,
+                metadata: { secretPath: ["isSecret"] },
+              },
+            }),
+        sessionKey,
+        agentId,
+        runId: input.runId,
+        timeoutMs: input.timeoutMs,
+        delivery: input,
+        signal: AbortSignal.any([signal, context.signal]),
+      });
+      if (result.status === "answered") {
+        return { action: "accept", ...(url ? {} : { content: result.content }) };
+      }
+      return { action: result.status === "cancelled" ? "cancel" : "decline" };
+    };
     const requestId = `${requestAnchor}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {
@@ -498,6 +541,7 @@ export async function runAcpHarnessAttempt(params: {
       signal,
       assertActive,
       onPermissionRequest,
+      onElicitation,
       ...(images.length
         ? {
             attachments: images.map((image) => ({

@@ -51,6 +51,18 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
   };
 });
 
+const structuredInputMock = vi.hoisted(() => ({ run: vi.fn() }));
+vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-runtime")>();
+  return {
+    ...actual,
+    agentHarnessStructuredInput: {
+      ...actual.agentHarnessStructuredInput,
+      run: structuredInputMock.run,
+    },
+  };
+});
+
 const toolsMock = { open: vi.fn(), close: vi.fn() };
 const loopback = (bearer = "b1") => ({
   url: "http://127.0.0.1:1/mcp",
@@ -821,6 +833,73 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     });
     expect(result.assistantTexts).toEqual([]);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+});
+
+describe("runAcpHarnessAttempt native elicitation", () => {
+  const question = {
+    sessionId: "native-session-1",
+    toolCallId: "call-1",
+    mode: "form",
+    message: "The agent has a question.",
+    requestedSchema: {
+      type: "object",
+      properties: {
+        q1: {
+          type: "string",
+          title: "Which file do you want deleted?",
+          oneOf: [
+            { const: "1", title: "alpha.txt" },
+            { const: "2", title: "beta.txt" },
+          ],
+        },
+        q1_other: { type: "string", title: "Other" },
+      },
+    },
+  };
+
+  async function answerElicitation(result: unknown) {
+    structuredInputMock.run.mockReset().mockResolvedValue(result);
+    const abort = new AbortController();
+    let response: unknown;
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onElicitation?: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        response = await params.turn.onElicitation?.(question, {
+          requestId: "1",
+          signal: abort.signal,
+        });
+        return { sawOutput: false, terminalStatus: "completed" };
+      },
+    );
+    await runAttempt(makeInput());
+    return response;
+  }
+
+  it("asks the user the agent's question and returns the answer in the same turn", async () => {
+    const response = await answerElicitation({
+      status: "answered",
+      answers: { q1: ["beta.txt"] },
+      content: { q1: "2" },
+    });
+    expect(response).toEqual({ action: "accept", content: { q1: "2" } });
+    const [call] = structuredInputMock.run.mock.calls[0] ?? [];
+    expect(call).toMatchObject({
+      sessionKey: "agent:agent-1:session-1",
+      agentId: "agent-1",
+      runId: "run-1",
+      input: { kind: "ready", plan: { kind: "form", intro: "The agent has a question." } },
+    });
+    expect(call.input.plan.fields).toHaveLength(2);
+  });
+
+  it.each([
+    ["cancelled", "cancel"],
+    ["declined", "decline"],
+    ["unsupported", "decline"],
+  ])("returns %s questions to the agent as %s", async (status, action) => {
+    expect(await answerElicitation({ status, message: "no" })).toEqual({ action });
   });
 });
 
