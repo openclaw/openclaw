@@ -684,7 +684,11 @@ describe("image tool implicit imageModel config", () => {
         tools: {
           media: {
             models: [
-              { provider: "opencode-go", profile: "opencode-go:chat" },
+              {
+                provider: "opencode-go",
+                profile: "opencode-go:chat",
+                baseUrl: "https://vision.example",
+              },
               { provider: "opencode-go", model: "mimo-v2.5", ...profiles },
             ],
           },
@@ -704,6 +708,7 @@ describe("image tool implicit imageModel config", () => {
       expect(firstImageRequest(describeImage)).toMatchObject({
         provider: "opencode-go",
         model: "mimo-v2.5",
+        requestEndpoint: { baseUrl: "https://vision.example" },
         ...profiles,
       });
       expectToolText(result, "ok opencode-go/mimo-v2.5");
@@ -795,10 +800,56 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
+  const visionModel = "gemma4:26b-a4b-it-q4_K_M";
+  const providerEntry = {
+    provider: "ollama",
+    baseUrl: "https://provider.example",
+    timeoutSeconds: 90,
+  };
+  const modelEntry = { provider: "ollama", model: visionModel, timeoutSeconds: 300 };
   it.each([
-    { name: "capability timeout", modelTimeout: undefined, expected: 180_000 },
-    { name: "matching model timeout", modelTimeout: 300, expected: 300_000 },
-  ])("uses $name for provider calls", async ({ modelTimeout, expected }) => {
+    {
+      name: "image defaults",
+      models: [],
+      imageUrl: "https://vision.example",
+      timeoutMs: 180_000,
+      baseUrl: "https://vision.example",
+    },
+    {
+      name: "model bearer at the inherited image URL",
+      models: [
+        {
+          ...modelEntry,
+          request: { auth: { mode: "authorization-bearer" as const, token: "vision-token" } },
+        },
+      ],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://vision.example",
+      headers: { Authorization: "Bearer vision-token" },
+    },
+    {
+      name: "model URL after a provider URL",
+      models: [providerEntry, { ...modelEntry, baseUrl: "https://model.example" }],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://model.example",
+    },
+    {
+      name: "provider URL after a model timeout",
+      models: [modelEntry, providerEntry],
+      imageUrl: undefined,
+      timeoutMs: 300_000,
+      baseUrl: providerEntry.baseUrl,
+    },
+    {
+      name: "image defaults when a duplicate model entry supplies a URL",
+      models: [modelEntry, { ...modelEntry, baseUrl: "https://duplicate.example" }],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://vision.example",
+    },
+  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl, headers }) => {
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
         const describeImage = vi.fn(replyImageOk);
@@ -807,36 +858,20 @@ describe("image tool implicit imageModel config", () => {
           capabilities: ["image"],
           describeImage,
         });
-        const model = "gemma4:26b-a4b-it-q4_K_M";
         const cfg: OpenClawConfig = {
-          agents: { defaults: { imageModel: { primary: `ollama/${model}` } } },
+          agents: { defaults: { imageModel: { primary: `ollama/${visionModel}` } } },
           tools: {
             media: {
-              image: { baseUrl: "https://vision.example", timeoutSeconds: 180 },
-              ...(modelTimeout === undefined
-                ? {}
-                : {
-                    models: [
-                      {
-                        provider: "ollama",
-                        model,
-                        timeoutSeconds: modelTimeout,
-                        baseUrl: "https://model.example",
-                        capabilities: ["image"],
-                      },
-                    ],
-                  }),
+              image: { baseUrl: imageUrl, timeoutSeconds: 180 },
+              models,
             },
           },
         };
         const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
         await expectImageToolExecOk(tool, imagePath);
         expect(firstImageRequest(describeImage)).toMatchObject({
-          timeoutMs: expected,
-          requestEndpoint: {
-            baseUrl:
-              modelTimeout === undefined ? "https://vision.example" : "https://model.example",
-          },
+          timeoutMs,
+          requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
         });
       });
     });
@@ -1746,6 +1781,10 @@ describe("image compression policy", () => {
             ...(route === "override" ? { model: `${provider}/entry` } : {}),
           }),
         );
+        expect(result.content).toContainEqual({
+          type: "text",
+          text: expect.stringContaining(`${provider}/${expected}`),
+        });
         expect.soft(result.details).toMatchObject({ model: `${provider}/${expected}` });
         expect
           .soft(observed.map(({ model }) => model))

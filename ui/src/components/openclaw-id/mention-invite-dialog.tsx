@@ -5,7 +5,7 @@ import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { createSignal, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
+import { registerChatMentionInviteEnglish } from "../../i18n/locales/en-chat-mention-invite.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createInvite, RoleClassificationChangedError } from "../../pages/access/invites.ts";
@@ -17,7 +17,7 @@ import type { Link, Role } from "../../pages/access/types.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { CopyButton } from "../solid/copy-button.tsx";
 
-registerEnglishCatalog(registerChatComposerEnglish);
+registerEnglishCatalog(registerChatMentionInviteEnglish);
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 

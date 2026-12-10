@@ -13,6 +13,7 @@ import { resolveFutureConfigActionBlock } from "../../config/future-version-guar
 import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
+import type { ConfigFileSnapshot } from "../../config/types.js";
 import {
   installDurableServiceCli,
   isDisposableEntrypoint,
@@ -21,7 +22,7 @@ import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daem
 import { isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
   resolveRecordedDaemonRuntime,
-  resolvePreferredNodePath,
+  resolveReplacementServiceNode,
   resolvePinnedDaemonRuntimePath,
 } from "../../daemon/runtime-paths.js";
 import {
@@ -48,7 +49,11 @@ import {
   assertGatewayServiceUpdateCurrent,
   isUpdateOwnedGatewayServiceCommand,
 } from "../../daemon/service-update-authority.js";
-import { resolveGatewayService, type GatewayServiceCommandConfig } from "../../daemon/service.js";
+import {
+  resolveGatewayService,
+  stageGatewayBunLaunchAgent,
+  type GatewayServiceCommandConfig,
+} from "../../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../../daemon/systemd-exec.js";
 import { installGatewayTerminalCli } from "../../daemon/terminal-cli.js";
 import { resolveGatewayAuth } from "../../gateway/auth.js";
@@ -153,6 +158,32 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   const service = resolveGatewayService();
+  if (
+    opts.stageOnly &&
+    process.platform === "darwin" &&
+    opts.force &&
+    opts.runtime === "bun" &&
+    opts.runtimePath &&
+    !opts.expectedRuntimePin &&
+    !opts.restoreServiceCli
+  ) {
+    try {
+      const staged = await stageGatewayBunLaunchAgent({
+        env: process.env,
+        runtimePath: opts.runtimePath,
+      });
+      emitMessage({
+        ok: true,
+        result: staged ? "installed" : "already-installed",
+        message: staged
+          ? "Gateway service files refreshed."
+          : "Keeping the Gateway’s custom launcher and its saved settings.",
+      });
+    } catch (error) {
+      fail(`Gateway refresh failed: ${String(error)}`);
+    }
+    return;
+  }
   let existingServiceCommand: GatewayServiceCommandConfig | null;
   try {
     existingServiceCommand = await service.readCommand(process.env, {
@@ -180,7 +211,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     loaded = false;
   }
   if (opts.stageOnly && (process.platform !== "linux" || !loaded || !opts.force)) {
-    fail("File-only refresh requires an installed, enabled Linux Gateway service and --force.");
+    fail(
+      "File-only refresh requires --force and an enabled Linux Gateway or a saved macOS Gateway with an explicit Bun runtime path.",
+    );
     return;
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
@@ -189,13 +222,26 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     env: process.env,
     existingServiceEnv,
   });
+  const readForInstall = async <T extends object>(
+    read: () => Promise<T>,
+    snapshotOf?: (value: T) => ConfigFileSnapshot,
+  ) => {
+    if (!loaded || !opts.force || opts.stageOnly) {
+      return await read();
+    }
+    const { readServiceStartupState } = await import("./service-start-maintenance.js");
+    return await readServiceStartupState(read, "repair", snapshotOf);
+  };
   let pinSnapshot;
   try {
-    pinSnapshot = await withDaemonRuntimePinMigration(installEnv, () =>
-      readDaemonRuntimePinForInstall(
-        { kind: "gateway", env: installEnv },
-        existingServiceCommand,
-        opts.runtime !== undefined || opts.runtimePath !== undefined,
+    // A legacy source refusal precedes the pin copy. Release native custody before waiting.
+    pinSnapshot = await readForInstall(() =>
+      withDaemonRuntimePinMigration(installEnv, () =>
+        readDaemonRuntimePinForInstall(
+          { kind: "gateway", env: installEnv },
+          existingServiceCommand,
+          opts.runtime !== undefined || opts.runtimePath !== undefined,
+        ),
       ),
     );
   } catch (error) {
@@ -253,8 +299,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     return;
   }
 
-  let { snapshot: configSnapshot, writeOptions: configWriteOptions } =
-    await readConfigFileSnapshotForWrite();
+  const readInstallConfig = () =>
+    readForInstall(readConfigFileSnapshotForWrite, (result) => result.snapshot);
+  let { snapshot: configSnapshot, writeOptions: configWriteOptions } = await readInstallConfig();
   const futureBlock = resolveFutureConfigActionBlock({
     action: "install or rewrite the gateway service",
     snapshot: configSnapshot,
@@ -389,11 +436,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         : undefined;
     if (replacement) {
       try {
-        runtimePath = await resolvePreferredNodePath({
-          env: installEnv,
-          runtime: "node",
-          preferCurrentExecPath: true,
-        });
+        runtimePath = await resolveReplacementServiceNode(installEnv);
       } catch (error) {
         fail(`Gateway runtime selection failed: ${String(error)}`);
         return;
@@ -565,7 +608,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       },
       afterWrite: { mode: "auto" },
     });
-    const refreshed = await readConfigFileSnapshotForWrite();
+    const refreshed = await readInstallConfig();
     configSnapshot = refreshed.snapshot;
     configWriteOptions = refreshed.writeOptions;
     cfg = configSnapshot.valid ? configSnapshot.sourceConfig : configSnapshot.config;

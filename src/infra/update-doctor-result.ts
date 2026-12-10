@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { collectNestedErrorCandidates } from "./error-graph-internal.js";
 import { formatErrorMessage } from "./errors.js";
@@ -15,6 +16,7 @@ import type {
   UpdateDatabaseGenerations,
   UpdateDatabaseWriteReceipt,
 } from "./update-database-generations.js";
+import { resolveUpdateSqlitePath } from "./update-database-path.js";
 import {
   getUpdateDoctorConfigCapture,
   runWithUpdateDoctorConfigCapture,
@@ -28,6 +30,7 @@ import {
 import type { DoctorConfigCapture, DoctorConfigWriteAuthority } from "./update-doctor-config.js";
 import { UpdateDoctorLintFindingSchema } from "./update-doctor-lint-schema.js";
 import { runWithUpdateDoctorMigrationCapture } from "./update-doctor-migration-attribution.js";
+import type { UpdateDoctorMigrationCapture } from "./update-doctor-migration-context.js";
 import {
   createUpdateDoctorHistoricalScanCapture,
   UpdateDoctorHistoricalScansSchema,
@@ -222,6 +225,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
   let expectedGenerations: UpdateDatabaseGenerations | undefined = { ...input };
   let fromGenerations: UpdateDatabaseGenerations | undefined;
   let physical = false;
+  let sharedLedger: UpdateDoctorMigrationCapture["sharedLedger"];
   let admitted = false;
   let unchanged = true;
   let receipt: UpdateDatabaseWriteReceipt | undefined;
@@ -292,6 +296,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
     run<T>(operation: () => T): T {
       return runWithUpdateDoctorMigrationCapture(
         {
+          sharedLedger,
           openedSqlitePaths,
           expected: (pathname) => expectedGenerations?.[pathname],
           rebuiltIndex: (pathname) => rebuiltIndexes[pathname],
@@ -348,6 +353,12 @@ export function createUpdateDoctorDatabaseWriteCapture(
         const incoming = physical ? observation.physical : { ...expectedGenerations };
         acceptNoWriteTransitions(observation);
         const matches = isDeepStrictEqual(generations, expectedGenerations);
+        if (first && matches) {
+          sharedLedger = {
+            path: resolveUpdateSqlitePath(resolveOpenClawStateSqlitePath(options.env)),
+            readerPinned: false,
+          };
+        }
         fromGenerations ??= matches ? incoming : generations;
         // A changed rollback baseline stays ineligible after forward admission.
         unchanged &&= matches;

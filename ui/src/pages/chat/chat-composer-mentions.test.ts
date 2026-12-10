@@ -3,6 +3,7 @@ import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { showMentionInviteDialog } from "../../components/openclaw-id/mention-invite-dialog.tsx";
 import {
   composerFixture,
   mention,
@@ -528,7 +529,7 @@ it("normalizes a recovered invitation before an unchanged draft is submitted", a
   });
 });
 
-it("invites someone new from the picker and mentions their placeholder with send access", async () => {
+it("invites a typed email from the picker and mentions their placeholder with send access", async () => {
   const view = composerFixture("chat", "", [], undefined, true, true);
   const dana = {
     profileId: "placeholder-dana",
@@ -545,15 +546,23 @@ it("invites someone new from the picker and mentions their placeholder with send
         }
       : people,
   );
-  await view.search("Ask @dana");
+  await view.search("Ask @dana@example.test");
   const options = Array.from(view.options(), (option) => option.textContent?.trim());
+  expect(options).toHaveLength(2);
   expect(options.at(-1)).toBe("Invite someone new…");
-  view.key("ArrowDown");
   view.key("ArrowDown");
   view.key("Enter");
   await vi.dynamicImportSettled();
   await vi.advanceTimersByTimeAsync(0);
+  expect(vi.mocked(showMentionInviteDialog).mock.lastCall?.[0].email).toBe("dana@example.test");
   view.expectValue("Ask @dana@example.test ", [
     { profileId: "placeholder-dana", start: 4, end: 22, access: "send" },
   ]);
+  view.edit("Ask @dana@example.test @", { data: "@" });
+  await view.search("Ask @dana@example.test @Pe", { data: "Pe" });
+  expect(view.request).toHaveBeenLastCalledWith(
+    "users.mentionable",
+    expect.objectContaining({ query: "Pe" }),
+    { timeoutMs: 15_000 },
+  );
 });

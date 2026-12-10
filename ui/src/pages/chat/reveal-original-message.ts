@@ -82,6 +82,7 @@ export async function revealOriginalMessage(
   }
   const transcript = route?.searchParams.get("transcript");
   const currentTranscript = !transcript || transcript === state.currentSessionId;
+  let waitingForHistoryRetry = false;
   try {
     if (route) {
       const search = getTranscriptState(pane.presentationId).search;
@@ -98,16 +99,24 @@ export async function revealOriginalMessage(
         return;
       }
       if (!loaded && state.chatHistoryPagination.hasMore) {
-        if (route && !state.lastError) {
+        if (route && document.visibilityState === "hidden" && !pane.history.olderError) {
+          // The history owner resumes this route when the document returns.
+          waitingForHistoryRetry = true;
+          return;
+        }
+        waitingForHistoryRetry = Boolean(transcript && pane.history.olderError?.retryMessage);
+        if (waitingForHistoryRetry) {
+          // The inline retry lives at the start of the retained history, not at the tail.
+          pane.revealHistoryRetry();
+        } else if (route && !state.lastError) {
           state.lastError = t("chat.messages.originalUnavailable");
         }
         return;
       }
       parts = state.chatMessages.filter(isOriginal);
     }
-    const outsideWindow = !parts?.length;
-    if (outsideWindow && transcript && state.currentSessionId && state.client && state.connected) {
-      // An explicit anchor can read across a reset without changing the live window or its cache.
+    let openInReview = !parts?.length;
+    if (transcript && state.currentSessionId && state.client && state.connected) {
       const ownsConnection = captureChatConnectionOwner(state);
       const agentId = scopedAgentIdForSession(state, state.sessionKey);
       const ownsRead = () =>
@@ -115,40 +124,44 @@ export async function revealOriginalMessage(
         ownsConnection() &&
         scopedAgentIdForSession(state, state.sessionKey) === agentId;
       const anchor = { messageId, sessionId: transcript };
-      const result = await requestOlderChatHistoryPage(
-        state.client,
-        state.sessionKey,
-        agentId,
-        anchor,
-        ownsRead,
-      ).catch(() => undefined);
-      if (!ownsRead()) {
-        return;
-      }
-      if (
-        result?.sessionId === transcript &&
-        (currentTranscript || result.sessionInfo?.sessionId === state.currentSessionId)
-      ) {
-        parts = result.messages?.filter(isOriginal) ?? [];
-        // A source read folds display siblings together. Only replace a single capped original,
-        // never a selected commentary segment or an oversized reference to a whole group.
-        const row = parts.length === 1 ? asOptionalRecord(parts[0]) : undefined;
-        const meta = asOptionalRecord(row?.["__openclaw"]);
-        if (
-          meta?.truncated === true &&
-          meta.reason === "display-cap" &&
-          !meta.truncatedField &&
-          !row?.openclawStreamFallback
-        ) {
-          const load = createSidebarFullMessageLoader(state, pane.context.gateway);
-          const full = await load?.({ ...anchor, sessionKey: state.sessionKey, agentId }).catch(
-            () => undefined,
-          );
-          if (!ownsRead()) {
-            return;
-          }
-          parts = full?.ok && full.message ? [full.message] : [];
+      if (openInReview) {
+        // An explicit anchor can read across a reset without changing the live window or its cache.
+        const result = await requestOlderChatHistoryPage(
+          state.client,
+          state.sessionKey,
+          agentId,
+          anchor,
+          ownsRead,
+        ).catch(() => undefined);
+        if (!ownsRead()) {
+          return;
         }
+        if (
+          result?.sessionId === transcript &&
+          (currentTranscript || result.sessionInfo?.sessionId === state.currentSessionId)
+        ) {
+          parts = result.messages?.filter(isOriginal);
+        }
+      }
+      // A source read folds display siblings together. Only replace a single capped original,
+      // never a selected commentary segment or an oversized reference to a whole group.
+      const row = parts?.length === 1 ? asOptionalRecord(parts[0]) : undefined;
+      const meta = asOptionalRecord(row?.["__openclaw"]);
+      if (
+        meta?.truncated === true &&
+        meta.reason === "display-cap" &&
+        !meta.truncatedField &&
+        !row?.openclawStreamFallback
+      ) {
+        const load = createSidebarFullMessageLoader(state, pane.context.gateway);
+        const full = await load?.({ ...anchor, sessionKey: state.sessionKey, agentId }).catch(
+          () => undefined,
+        );
+        if (!ownsRead()) {
+          return;
+        }
+        parts = full?.ok && full.message ? [full.message] : [];
+        openInReview = true;
       }
     }
     if (!parts?.length) {
@@ -169,7 +182,7 @@ export async function revealOriginalMessage(
       : parts.length === 1 && isKeyedAssistantStreamFallbackMessage(parts[0])
         ? new Set(items.map((item) => item.key))
         : undefined;
-    if (outsideWindow) {
+    if (openInReview) {
       const content = items
         .filter((item) => !matchedKeys || matchedKeys.has(item.key))
         .map(({ message }) => prepareChatMessageRender(message).displayMarkdown)
@@ -203,13 +216,13 @@ export async function revealOriginalMessage(
       state.lastError = t("chat.messages.originalUnavailable");
     }
   } finally {
-    if (route && current()) {
+    if (route && !waitingForHistoryRetry && current()) {
       route.searchParams.delete("message");
       route.searchParams.delete("transcript");
       if (route.hash.startsWith("#hit=")) {
         route.hash = "";
       }
-      pane.context.replace("chat", route);
+      pane.context.replace(pane.routeFace ?? "chat", route);
     }
   }
 }

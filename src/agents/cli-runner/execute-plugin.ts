@@ -221,6 +221,7 @@ function createPluginUserInputHandler(params: {
     const toolName = request.toolName.trim();
     if (
       !toolName ||
+      run.toolExecutionAllow ||
       (run.cliToolAvailability && !run.cliToolAvailability.native.includes(toolName))
     ) {
       return cancelUserInput(
@@ -319,6 +320,7 @@ export async function executePluginOwnedProcess(params: {
   };
   liveSession?: {
     requiredGeneration?: string;
+    onProcessReused?: () => void;
   };
 }): Promise<RunExit> {
   const run = params.context.params;

@@ -122,6 +122,11 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     pluginModelCatalogRead: runtimeProcessEntrypoint("agents/plugin-model-catalog-read.worker"),
     pluginModelCatalogCredentials: runtimeProcessEntrypoint("agents/plugin-model-catalog.worker"),
     pluginCaptureNativeResource: runtimeProcessEntrypoint("plugins/plugin-capture-native-resource"),
+    pluginMetadataReaders: runtimeProcessEntrypoint(
+      "plugins/plugin-metadata-readers.runtime",
+      "plugin-metadata-readers.runtime",
+    ),
+    containerEnvFileResource: runtimeProcessEntrypoint("infra/container-env-file.resource"),
     pluginGenerationPreparation: runtimeProcessEntrypoint(
       "plugins/plugin-generation-preparation.worker",
     ),
@@ -502,13 +507,14 @@ export const runtimeProcessDeployManifest = {
     split: false,
   },
   "file-tool-read.worker": { source: "src/worker/worker-deploy-file-tool-read.ts", split: false },
+  "fs-safe-copy.worker": { source: "src/infra/fs-safe-copy.worker.ts", split: false },
   "gateway-state-owner-heartbeat.worker": {
     source: "src/infra/gateway-state-owner-heartbeat.worker.ts",
     split: false,
   },
   "image-processor.worker": { source: "src/worker/worker-deploy-image-processor.ts", split: false },
   "session-transcript.worker": { source: "src/worker/worker-deploy-transcript.ts", split: true },
-  "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: false },
+  "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: true },
   "sqlite-source-revision.worker": {
     source: "src/worker/worker-deploy-sqlite-source-revision.ts",
     split: false,

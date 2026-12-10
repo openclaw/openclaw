@@ -1904,6 +1904,35 @@ describe("CLI attempt execution", () => {
     },
   );
 
+  it.each(["embedded", "cli"] as const)(
+    "keeps the producing turn policy key on %s continuations into main",
+    async (backend) => {
+      const sessionKey = "agent:main:main";
+      const runtimePolicySessionKey = "agent:main:telegram:default:direct:2222";
+      for (const sourceTool of ["sessions_send", "subagent_announce"]) {
+        const opts = {
+          message: "continue",
+          runtimePolicySessionKey,
+          inputProvenance: { kind: "inter_session" as const, sourceTool },
+        };
+        if (backend === "embedded") {
+          const run = await runOpenClawEmbeddedAttemptForTest({ sessionKey, opts });
+          expect(run.sessionKey).toBe(sessionKey);
+          expect(run.sandboxSessionKey).toBe(runtimePolicySessionKey);
+        } else {
+          const { runCli } = await createCliSession(sessionKey);
+          runCliAgentMock.mockResolvedValueOnce(makeCliResult("continued"));
+          await runCli({ opts });
+          expectMockArgFields(
+            runCliAgentMock,
+            { sessionKey, runtimePolicySessionKey },
+            runCliAgentMock.mock.calls.length - 1,
+          );
+        }
+      }
+    },
+  );
+
   it("keeps a plugin-owned CLI request on the CLI path after usage records its runtime", async () => {
     const sessionEntry = makeSessionEntry("plugin-cli-session", {
       pluginOwnerId: "cli-owner",

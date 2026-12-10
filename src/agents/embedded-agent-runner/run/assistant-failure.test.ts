@@ -39,6 +39,7 @@ import {
   makeAssistantFailureInput,
   type AssistantFailureInput,
 } from "./assistant-failure.test-support.js";
+import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 const providerRuntimeMocks = vi.hoisted(() => ({
@@ -332,6 +333,79 @@ describe("handleEmbeddedAssistantFailure", () => {
     ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
 
+  it.each(["none", "succeeds", "fails"] as const)(
+    "surfaces model memory failure or falls back without rotating or cooling credentials (fallback=%s)",
+    async (fallback) => {
+      const fallbackConfigured = fallback !== "none";
+      const input = makeAssistantFailureInput(
+        {
+          provider: "ollama",
+          model: "local-test",
+          content: [],
+          errorMessage: "500 Internal Server Error",
+          errorBody: JSON.stringify({
+            error: "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+            private: "PRIVATE_MEMORY_CANARY",
+          }),
+        },
+        { fallbackConfigured, profileId: "ollama:primary" },
+      );
+      // Exercise the real credential-health policy, not the fixture's null stub.
+      input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
+        resolveAuthProfileFailureReason({ failoverReason, ...options });
+      input.failover.advanceAuthProfile = vi.fn(async () => true);
+      const candidates: string[] = [];
+      const result = await runWithModelFallback({
+        cfg: {},
+        provider: "ollama",
+        model: "local-test",
+        fallbacksOverride: fallbackConfigured ? ["fallback/small"] : [],
+        skipAuthProfileRuntime: true,
+        run: async (provider, model) => {
+          candidates.push(`${provider}/${model}`);
+          if (provider === "fallback") {
+            if (fallback === "fails") {
+              throw new FailoverError("503 FALLBACK_RAW_CANARY", {
+                provider,
+                model,
+                reason: "server_error",
+                status: 503,
+                userMessage: "FALLBACK_COPY_CANARY",
+                providerAuthoredUserMessage: true,
+              });
+            }
+            return "Fallback answered";
+          }
+          await handleEmbeddedAssistantFailure(input);
+          throw new Error("Expected memory failure to leave the current model immediately");
+        },
+      }).catch((error: unknown) => error);
+      expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+      expect(candidates).toEqual(
+        fallbackConfigured ? ["ollama/local-test", "fallback/small"] : ["ollama/local-test"],
+      );
+      if (fallback === "succeeds") {
+        expect(result).toMatchObject({
+          outcome: "completed",
+          provider: "fallback",
+          model: "small",
+          result: "Fallback answered",
+        });
+        return;
+      }
+      expect(result).toBeInstanceOf(FailoverError);
+      if (!(result instanceof FailoverError)) {
+        throw new Error("Expected a classified failure");
+      }
+      expect(result.reason).toBe(fallback === "fails" ? "server_error" : "route_unavailable");
+      const reply = buildExternalRunFailureReply({ message: result.message, error: result });
+      expect(reply.text).toContain("ran out of memory");
+      expect(reply.text).toContain("smaller model");
+      expect(reply.text).not.toMatch(/10\.2|5\.1|CANARY|Internal Server Error/);
+    },
+  );
+
   it("surfaces storage failure without replaying the run or rotating credentials", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     fixture.input.normalizedAttempt.attemptAssistant = buildEmbeddedRunnerAssistant({
@@ -378,6 +452,34 @@ describe("handleEmbeddedAssistantFailure", () => {
       });
     },
   );
+
+  it("does not renew a provider-declared permanent auth refusal", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    const assistant = buildEmbeddedRunnerAssistant({
+      provider: "fixture",
+      model: "fixture-model",
+      stopReason: "error",
+      errorMessage: "HTTP 403: OAuth client is not authorized",
+      errorCode: "fixture_client_disabled",
+    });
+    setAttempt(fixture.input, assistant);
+    setRuntimeModel(fixture.input, "fixture", "fixture-model");
+    fixture.input.runInput.fallbackConfigured = false;
+    fixture.input.runtime.lastProfileId = undefined;
+    fixture.input.providerOwner = {
+      id: "fixture",
+      classifyFailoverReason: ({ code }) =>
+        code === "fixture_client_disabled" ? "auth_permanent" : undefined,
+    };
+    fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError = vi.fn(async () => true);
+
+    const outcome = await handleEmbeddedAssistantFailure(fixture.input);
+
+    expect(outcome).toMatchObject({ authRetryPending: false });
+    expect(
+      fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError,
+    ).not.toHaveBeenCalled();
+  });
 
   it("uses prepared OpenRouter ownership for custom-provider billing failures", async () => {
     const fixture = makeExhaustedCredentialFailureInput();

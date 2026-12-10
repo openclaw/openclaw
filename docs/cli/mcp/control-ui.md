@@ -22,10 +22,18 @@ If you sign out with `openclaw mcp logout <name>` while MCP Settings is open, th
 Use the page for operator edits and quick inventory. Use `openclaw mcp doctor --probe` or `openclaw mcp probe` when you need live server proof.
 
 Enabled plugin detail pages show **Accounts** for their declared HTTP MCP servers
-with `auth: "oauth"`. Choose **Sign in**, complete the provider's sign-in and consent,
-then return to OpenClaw. The page refreshes its saved status and shows **Connected**
+with `auth: "oauth"`. Choose **Sign in** to open the provider in your browser.
+If the tab doesn’t open, choose **Reopen browser tab** in the dialog. Complete
+the provider’s sign-in and consent, then return to OpenClaw. The page refreshes its saved status and shows **Connected**
 after authorization is saved. **Edit** opens the MCP settings page. Sign-in requires
 an administrator connection.
+
+If you choose **Sign in** on an installed plugin's recommendation card, the card
+waits for the provider's address before opening a tab. If the tab doesn't open,
+choose **Reopen authorization** on the card. Completing sign-in continues the
+request in that same chat. The card shows **Signed in** and
+offers a **Settings** button. Provider sign-in does not authorize a separate app account.
+Canceling, reopening an already signed-in card, or signing in from Settings does not start a chat turn.
 
 For shared OAuth, an owner can also ask the agent to connect in a direct chat, or
 run `openclaw mcp login <name>` while the Gateway runs. After approval, the next

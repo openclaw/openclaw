@@ -11,6 +11,7 @@ import {
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
 import type { SessionGateway } from "../lib/sessions/session-capability.ts";
+import { SwarmRosterHydrator } from "../lib/sessions/swarm-roster.ts";
 import * as toast from "../lib/toast.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
@@ -598,6 +599,136 @@ describe("filtered sidebar session event refresh", () => {
       expect(list).not.toHaveBeenCalled();
     },
   );
+
+  it("shares connection slots between child lists and other work as parents change", async () => {
+    const { controller, context, host, list } = await readyController("active", 1, true);
+    const first = "agent:main:first";
+    const collapsed = "agent:main:collapsed";
+    const last = "agent:main:last";
+    const parents = new Set([first, collapsed, last]);
+    vi.spyOn(host, "childSessionParents").mockImplementation(() => parents);
+    const otherWork = createDeferred();
+    const firstReply = createDeferred();
+    const requested: string[] = [];
+    const listRows = list.getMockImplementation()!;
+    list.mockImplementation(async (options) => {
+      if (options?.includeOwnerSessionCounts) {
+        requested.push("owner counts");
+      }
+      const parent = options?.spawnedBy;
+      if (!parent) {
+        return listRows(options);
+      }
+      requested.push(parent);
+      if (parent === first) {
+        await firstReply.promise;
+      }
+      return { ...sessionPage([]), totalCount: 0, nextOffset: null, hasMore: false };
+    });
+    const occupied = context.connectionBootstrap.run(otherWork, () => otherWork.promise);
+    try {
+      controller.refreshPresentation();
+      await vi.waitFor(() => expect(requested).toContain(first));
+      expect(requested).toEqual([first]);
+
+      parents.delete(collapsed);
+      controller.refreshPresentation();
+      const readCounts = () =>
+        context.sessions.list({ source: "sidebar", includeOwnerSessionCounts: true, limit: 1 });
+      const counts = context.connectionBootstrap.run(readCounts, readCounts);
+      otherWork.resolve();
+      await counts;
+      expect(requested).toEqual([first, "owner counts"]);
+
+      firstReply.resolve();
+      await vi.waitFor(() => expect(requested).toEqual([first, "owner counts", last]));
+    } finally {
+      firstReply.resolve();
+      otherWork.resolve();
+      await occupied;
+      await controller.loadChildSessions(first);
+    }
+  });
+
+  it.each([
+    { count: 50, pageLimit: 10_000, first: "sidebar" },
+    { count: 50, pageLimit: 10_000, first: "swarm" },
+    { count: 101, pageLimit: 100, first: "sidebar" },
+    { count: 101, pageLimit: 100, first: "swarm" },
+    { count: 10_001, pageLimit: 10_000, first: "swarm" },
+  ])("shares $count children when $first starts first", async ({ count, pageLimit, first }) => {
+    vi.useFakeTimers();
+    const { controller, context, host, list } = await readyController("active");
+    const parentKey = "agent:main:parent";
+    const children = Array.from({ length: count }, (_, index) => ({
+      key: `agent:worker:subagent:shared-${index}`,
+      sessionId: `shared-child-${index}`,
+      kind: "direct" as const,
+      spawnedBy: parentKey,
+      updatedAt: index + 1,
+    }));
+    const parent = {
+      key: parentKey,
+      sessionId: "shared-parent",
+      kind: "direct" as const,
+      childSessions: children.map(({ key }) => key),
+    };
+    vi.spyOn(host, "childSessionParents").mockReturnValue(new Set([parentKey]));
+    const firstReply = createDeferred();
+    const previousList = list.getMockImplementation()!;
+    list.mockImplementation(async (options) => {
+      if (options?.spawnedBy !== parentKey) {
+        return previousList(options);
+      }
+      const offset = options.offset ?? 0;
+      const page = children.slice(offset, offset + Math.min(options.limit ?? 100, pageLimit));
+      const nextOffset = offset + page.length;
+      if (offset === 0) {
+        await firstReply.promise;
+      }
+      return {
+        ...sessionsResult(page),
+        totalCount: count,
+        offset,
+        nextOffset: nextOffset < count ? nextOffset : null,
+        hasMore: nextOffset < count,
+      };
+    });
+    const swarm = new SwarmRosterHydrator();
+    cleanups.unshift(() => swarm.dispose());
+    const startSwarm = async () => {
+      swarm.update({
+        sessions: context.sessions,
+        readParent: async () => parent,
+        parentKey,
+        sourceEpoch: 1,
+        currentRows: () => [],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    let sidebar: Promise<void>;
+    if (first === "sidebar") {
+      sidebar = controller.loadChildSessions(parentKey);
+      await startSwarm();
+    } else {
+      await startSwarm();
+      sidebar = controller.loadChildSessions(parentKey);
+    }
+    const childReads = () =>
+      list.mock.calls.filter(([options]) => options?.spawnedBy === parentKey);
+    expect(childReads()).toHaveLength(1);
+    firstReply.resolve();
+    await sidebar;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.childSessionRowsByParent[parentKey]?.map(({ key }) => key)).toEqual(
+      children.map(({ key }) => key),
+    );
+    expect(swarm.hydrated).toBe(true);
+    expect(swarm.rows.filter(({ key }) => key !== parentKey).map(({ key }) => key)).toEqual(
+      children.map(({ key }) => key),
+    );
+    expect(childReads()).toHaveLength(count > pageLimit ? 2 : 1);
+  });
 
   it("retires an in-flight child snapshot when the status filter changes", async () => {
     const { controller, host, list, selectStatusFilter } = await readyController("archived");

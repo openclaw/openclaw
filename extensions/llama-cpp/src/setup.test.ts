@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +21,53 @@ import { authContext, config, GIB, mocks, modelPath, tempRoot } from "./setup.te
 
 const { detectLlamaCppSetup, prepareLlamaCppSetup, runLlamaCppSetup } = await import("./setup.js");
 const { UnsupportedLlamaServerHostError } = await import("./llama-server-install.js");
+
+it("reclaims stale model and runtime staging before measuring setup disk space", async () => {
+  const ctx = authContext(true);
+  providerFor(ctx.config).localService = localService();
+  ctx.config.memory = localMemory();
+  vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot);
+  const runtimeDir = path.join(tempRoot, "tools", "llama.cpp");
+  const staleModel = path.join(
+    tempRoot,
+    `${DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE}.partial-${randomUUID()}`,
+  );
+  const unrelated = path.join(tempRoot, `notes.txt.partial-${randomUUID()}`);
+  const customModel = path.join(tempRoot, `personal.gguf.partial-${randomUUID()}`);
+  ctx.config.memory = localMemory(customModel);
+  const staleRuntime = path.join(runtimeDir, `.extract-${randomUUID()}`);
+  const old = new Date(Date.now() - 11 * 60_000);
+  try {
+    await fs.mkdir(staleRuntime, { recursive: true });
+    await fs.writeFile(staleModel, "partial");
+    await fs.utimes(staleModel, old, old);
+    await fs.utimes(staleRuntime, old, old);
+    for (const file of [unrelated, customModel]) {
+      await fs.writeFile(file, "GGUFkeep");
+      await fs.utimes(file, old, old);
+    }
+    const cancelled = new Error("setup cancelled");
+    await expect(
+      runLlamaCppSetup({ ...ctx, embeddingOnly: true, signal: AbortSignal.abort(cancelled) }),
+    ).rejects.toBe(cancelled);
+    expect(await fs.readFile(staleModel, "utf8")).toBe("partial");
+    const hardware = mocks.hardware.getMockImplementation()!;
+    mocks.hardware.mockImplementationOnce(async (...args) => {
+      await expect(fs.stat(staleModel)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.stat(staleRuntime)).rejects.toMatchObject({ code: "ENOENT" });
+      return await hardware(...args);
+    });
+
+    const result = await runLlamaCppSetup({ ...ctx, embeddingOnly: true });
+
+    expect(result.configPatch?.models?.providers?.["llama-cpp"]?.localService).toBeDefined();
+    for (const file of [unrelated, customModel]) {
+      expect(await fs.readFile(file, "utf8")).toBe("GGUFkeep");
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 const CUSTOM_EMBEDDING_MODEL =
   "hf:ggml-org/embeddinggemma-300M-qat-q4_0-GGUF/embeddinggemma-300M-qat-Q4_0.gguf";
@@ -105,6 +153,39 @@ async function getSetupError(): Promise<Error> {
 }
 
 describe("llama.cpp managed setup", () => {
+  it("selects the downloaded embedding model only after accepting first managed setup", async () => {
+    const declined = authContext(false);
+    expect(await runLlamaCppSetup(declined)).toEqual({ profiles: [] });
+    expect(declined.config.memory).toBeUndefined();
+
+    const accepted = authContext(true);
+    const result = await runLlamaCppSetup(accepted);
+    expect(result.configPatch?.memory?.search).toMatchObject({
+      provider: "local",
+      local: { modelPath: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL },
+    });
+    expectConfirmation(accepted, "enable local memory search");
+    expect(accepted.config.memory).toBeUndefined();
+  });
+
+  it.each(["provider", "disabled", "agent", "managed"])(
+    "does not enable local memory over existing %s settings",
+    async (existing) => {
+      const ctx = authContext(true);
+      if (existing === "provider") {
+        ctx.config.memory = { search: { provider: "openai" } };
+      } else if (existing === "disabled") {
+        ctx.config.memory = { search: { enabled: false } };
+      } else if (existing === "agent") {
+        ctx.config.agents = { entries: { main: { memory: { search: { provider: "openai" } } } } };
+      } else {
+        providerFor(ctx.config).localService = localService();
+      }
+      const result = await runLlamaCppSetup(ctx);
+      expect(result.configPatch?.memory?.search?.provider).not.toBe("local");
+      expect(result.configPatch?.memory?.search?.enabled).not.toBe(true);
+    },
+  );
   it("reports embedding download rates before stopping setup progress", async () => {
     vi.mocked(os.totalmem).mockReturnValue(4 * GIB);
     const ctx = authContext(true);
@@ -187,7 +268,7 @@ describe("llama.cpp managed setup", () => {
     });
     const ctx = authContext(false);
     await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
-    expectConfirmation(ctx, "This recommendation uses CPU execution");
+    expectConfirmation(ctx, "so models will run on the CPU");
     expectConfirmation(ctx, "verified CPU runtime");
     expect(mocks.prepareServer).not.toHaveBeenCalled();
     expectNoDownload();

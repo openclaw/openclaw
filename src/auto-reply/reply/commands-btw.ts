@@ -121,9 +121,7 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
           sessionStore: params.sessionStore,
           sessionKey: params.sessionKey,
           allowGatewaySubagentBinding: true,
-          ...(params.ctx.RuntimePolicySessionKey
-            ? { sandboxSessionKey: params.ctx.RuntimePolicySessionKey }
-            : {}),
+          sandboxSessionKey: params.runtimePolicySessionKey,
           storePath: params.storePath,
           // BTW is intentionally a quick side question, so do not inherit slower
           // session-level think/reasoning settings from the main run.

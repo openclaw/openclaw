@@ -66,7 +66,7 @@ function modelRecipe(params: {
 // Ordered by recommendation tier, not a benchmark score. These text-only recipes use
 // native tool templates and 64K context; no unverified vision projector is enabled.
 // Budgets include weights, KV cache, compute buffers, and the concurrent embedding model.
-const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
+export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
   modelRecipe({
     id: "qwen3.8-27b-ud-q4_k_m",
     name: "Qwen3.8 27B (UD-Q4_K_M)",

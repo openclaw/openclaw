@@ -90,7 +90,6 @@ it.each([
           activeSession: session,
           attempt: { runId: "yielding-run", sessionId: target.sessionId },
           error: new Error("aborted", { cause: SESSIONS_YIELD_ABORT_REASON }),
-          handleMidTurnPrecheckRequest: vi.fn(),
           markYieldAborted: vi.fn(),
           withOwnedTranscriptWrite: async (operation) => await operation(),
           yieldAbortSettled: null,

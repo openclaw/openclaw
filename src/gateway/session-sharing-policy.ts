@@ -310,7 +310,9 @@ export function sharingIdentity(
 ) {
   const operator = actor?.kind === "operator" ? { id: actor.profileId } : undefined;
   const profile = client?.authenticatedUserProfile;
-  const identity = profile ? { id: profile.profileId } : operator;
+  // A scheduled system run's sessions are its requester's; the actor still stays system.
+  const id = client?.internal?.scheduledRequesterCeiling?.profileId;
+  const identity = profile ? { id: profile.profileId } : (operator ?? (id ? { id } : undefined));
   // Owner attribution never narrows sharing; solo deployments stay owner-equivalent.
   return identity?.id === GATEWAY_OWNER_PROFILE_ID ? undefined : identity;
 }
@@ -648,6 +650,7 @@ export function authorizeSessionSharingTarget(
   params: SessionSharingRoleParams & {
     requireOwner?: boolean;
     ownerAction?: string;
+    ownerRefusalMessage?: string;
     participation?: boolean;
   },
   prepared?: {
@@ -670,7 +673,8 @@ export function authorizeSessionSharingTarget(
   if (params.requireOwner && !canManageSessionSharing(role)) {
     return errorShape(
       ErrorCodes.FORBIDDEN,
-      `Only the session creator or an admin can ${params.ownerAction ?? "archive or restore this session"}.`,
+      params.ownerRefusalMessage ??
+        `Only the session creator or an admin can ${params.ownerAction ?? "archive or restore this session"}.`,
     );
   }
   const policy = !prepared && params.cfg && resolveOperatorRolePolicy(params.client, params.cfg);
@@ -714,6 +718,7 @@ export function authorizeSessionMutationTargetPolicy(
     method: string;
     requireOwner?: boolean;
     ownerAction?: string;
+    ownerRefusalMessage?: string;
     policy?: Pick<
       ReturnType<typeof import("./session-sharing-read.js").prepareProjectedSessionSharing>,
       "sessionCap" | "roleForTarget" | "accessForTarget"
@@ -724,7 +729,9 @@ export function authorizeSessionMutationTargetPolicy(
   return authorizeSessionSharingTarget(
     {
       ...params,
-      participation: ["chat.send", "chat.abort", "session.typing"].includes(params.method),
+      participation: ["chat.send", "chat.abort", "chat.videoUpload", "session.typing"].includes(
+        params.method,
+      ),
     },
     policy
       ? {

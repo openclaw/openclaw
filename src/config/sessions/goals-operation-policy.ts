@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   SessionGoalOperationError,
   type SessionGoalOperation,
@@ -52,6 +53,9 @@ export function operationFingerprint(operation: SessionGoalOperation): string {
       "note" in operation ? operation.note : null,
       ...(operation.action === "resume" && operation.preserveBudget ? ["preserve-budget"] : []),
       ...(operation.action === "replace" ? [operation.expectedRunId] : []),
+      ...(operation.action === "start" && operation.expectedCompletedGoal
+        ? [operation.expectedCompletedGoal.id, operation.expectedCompletedGoal.updatedAt]
+        : []),
     ]),
   );
 }
@@ -64,6 +68,20 @@ export function applySessionGoalOperation(
 ): SessionGoal | undefined {
   try {
     if (operation.action === "start") {
+      const expected = operation.expectedCompletedGoal;
+      const current = entry.goal;
+      if (
+        expected &&
+        (!current ||
+          current.id !== expected.id ||
+          current.updatedAt !== expected.updatedAt ||
+          current.status !== "complete")
+      ) {
+        throw new SessionGoalOperationError(
+          "goal-rebound",
+          "The completed goal changed. Review it before starting a new objective.",
+        );
+      }
       return buildCreatedSessionGoal(entry, operation, now);
     }
     if (!entry.goal || entry.goal.id !== operation.goalId) {
@@ -133,6 +151,28 @@ export function applySessionGoalOperation(
   }
 }
 
+export function createSessionTurnGoalIntent(
+  operation: Pick<SessionTranscriptTurnMutation["operation"], "action" | "operationId">,
+  goalId: string,
+) {
+  return {
+    kind: operation.action === "start" ? "session-goal-start" : "session-goal-resume",
+    version: 1,
+    goalId,
+    operationId: operation.operationId,
+  } as const;
+}
+
+export type SessionTurnGoalIntent = ReturnType<typeof createSessionTurnGoalIntent>;
+
+/** Preserve the hook-approved user input. Only the committing transaction supplies the intent. */
+export function withPendingGoalIntent(
+  message: PersistedUserTurnMessage,
+  intent: SessionTurnGoalIntent,
+): PersistedUserTurnMessage {
+  return { ...message, __openclaw: { ...message["__openclaw"], intent } };
+}
+
 export function prepareSessionTurnGoalMessage(
   message: unknown,
   mutation: SessionTranscriptTurnMutation | undefined,
@@ -145,12 +185,7 @@ export function prepareSessionTurnGoalMessage(
     ...message,
     __openclaw: {
       ...(isRecord(message["__openclaw"]) ? message["__openclaw"] : {}),
-      intent: {
-        kind: mutation.operation.action === "start" ? "session-goal-start" : "session-goal-resume",
-        version: 1,
-        goalId,
-        operationId: mutation.operation.operationId,
-      },
+      intent: createSessionTurnGoalIntent(mutation.operation, goalId),
     },
   };
 }

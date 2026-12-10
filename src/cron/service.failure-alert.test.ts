@@ -67,6 +67,33 @@ function withAlerts(run: (context: AlertCase) => Promise<void>, options: AlertPa
 }
 
 describe("CronService failure alerts", () => {
+  it.each([
+    [true, "This run sent a message to Telegram."],
+    [undefined, "OpenClaw couldn't confirm whether a message reached Telegram."],
+    [false, "No message from this run reached Telegram."],
+  ] as const)("sends one bounded alert for delivered=%s", (delivered, line) =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Weekly report", {
+        failureAlert: { channel: "discord", to: "alerts" },
+      });
+      const { channel, to } = telegramRoute;
+      await runJob(job, 1, {
+        status: "error",
+        delivered,
+        delivery: {
+          delivered,
+          resolved: { ok: true, channel, to },
+          receipts: delivered
+            ? ["1", "2", "3", "4"].map((messageId) => ({ channel, to, messageId }))
+            : [],
+        },
+      });
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        `Automation "Weekly report" failed\nCheck automation history for details.\n${line}`,
+      );
+    }),
+  );
+
   it("alerts once for blocked local-provider runs and recovers without repair or backoff", () =>
     withAlerts(
       async ({
@@ -476,7 +503,7 @@ describe("CronService failure alerts", () => {
 
           await runJob(job, 1);
           expect(alertCallArg(sendCronFailureAlert).text).toBe(
-            `Automation "closed detail alert" failed\n${expected}`,
+            `Automation "closed detail alert" failed\n${expected}\nOpenClaw couldn't confirm whether a message was delivered.`,
           );
         },
         {

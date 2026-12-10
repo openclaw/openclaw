@@ -2,8 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as operationAdmission from "../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   publicationPullRequestResponse,
@@ -40,6 +43,7 @@ async function historyFixture() {
   const fallback = mocks.runCommand.getMockImplementation()!;
   const calls: string[][] = [];
   let published = false;
+  let pushStatus = "";
   const pr = {
     url,
     userId: 42,
@@ -70,6 +74,7 @@ async function historyFixture() {
         const result = await workspace.local(
           argv.map((arg, i) => (i === remoteIndex ? remote : arg)),
         );
+        pushStatus = result.stdout.toString("utf8");
         if (published && result.code === 0) {
           pr.headSha = await remoteHead();
         }
@@ -151,6 +156,9 @@ async function historyFixture() {
     state,
     remote,
     remoteHead,
+    get pushStatus() {
+      return pushStatus;
+    },
     commit,
     publishMessage,
     commitFacts: async () => ({
@@ -413,6 +421,35 @@ describe("GitHub publication branch history", () => {
     expect(await signoff(await f.remoteHead())).toBe("");
   });
 
+  it("pushes the next edit when a transcript update overlaps source admission", async () => {
+    await f.published("initial");
+    const previous = await f.remoteHead();
+    await f.write("second edit\n");
+    let refreshed = false;
+    using _ = sqliteWorkerOwnerProbe.admission(operationAdmission, (request, grant, admit) => {
+      if (request.stage !== "prepare" || request.facts !== "sqlite-source-fence") {
+        return admit(request, grant);
+      }
+      admit(request, (prepare) =>
+        grant(() => {
+          prepare?.();
+          sessionChanges.emit({
+            sessionKey: SESSION_KEY,
+            scope: "transcript",
+            facts: { kind: "unchanged" },
+          });
+          refreshed = true;
+        }),
+      );
+    });
+    const result = await f.published("next-edit");
+    const head = await f.remoteHead();
+    expect(refreshed).toBe(true);
+    expect(head).not.toBe(previous);
+    expect(result).toMatchObject({ headCommit: head });
+    expect(await f.git("-C", f.remote, "show", `${head}:artifact.txt`)).toBe("second edit");
+  });
+
   it("publishes initial work after its branch reflog is recreated", async () => {
     await f.write("committed topic edit\n");
     await f.git("add", "artifact.txt");
@@ -480,6 +517,25 @@ describe("GitHub publication branch history", () => {
       expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
     },
   );
+
+  it("explains when the remote cannot lock the branch for a fast-forward update", async () => {
+    await f.published("initial");
+    const before = await f.remoteHead();
+    await f.write("update\n");
+    const lock = path.join(f.remote, "refs", "heads", `${BRANCH}.lock`);
+    await fs.writeFile(lock, "");
+    const receipt = await f.publish("locked-ref");
+    const reason = /\[remote rejected\] \(([^)]+)\)/u.exec(f.pushStatus)?.[1];
+    expect(reason).toBeTruthy();
+    expect(await f.remoteHead()).toBe(before);
+    expect(receipt).toMatchObject({
+      code: "push_rejected",
+      nextAction: expect.stringContaining(reason!),
+    });
+    expect(JSON.stringify(receipt)).not.toContain(lock);
+    await fs.unlink(lock);
+    await f.published("lock-released");
+  });
 
   it("reports the HTTP status of a failed fast-forward push without exposing transport output", async () => {
     await f.published("initial");

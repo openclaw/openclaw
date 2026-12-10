@@ -4,7 +4,10 @@ import {
   createManagedPluginArtifactConsentHandler,
   type PluginCapabilityConsentHandler,
 } from "./capability-consent.js";
-import type { PluginInstallArtifactConsentHandler } from "./install-types.js";
+import type {
+  PluginInstallArtifactConsentHandler,
+  PluginInstallArtifactConsentRequest,
+} from "./install-types.js";
 
 export function preparePluginUpdateCapabilityConsent(params: {
   config: OpenClawConfig;
@@ -16,6 +19,7 @@ export function preparePluginUpdateCapabilityConsent(params: {
   onCapabilityConsent?: PluginCapabilityConsentHandler;
   beforePersistentEffect?: () => void | Promise<void>;
 }): {
+  onPluginArtifactAccept: PluginInstallArtifactConsentHandler;
   onBeforePluginArtifactCommit: PluginInstallArtifactConsentHandler;
   acceptInstallRecord: <T extends PluginInstallRecord>(record: T) => T;
 } {
@@ -32,16 +36,15 @@ export function preparePluginUpdateCapabilityConsent(params: {
     beforePersistentEffect: params.beforePersistentEffect,
   });
   let reviewedPluginId = params.pluginId;
+  // New npm generations still inherit configured paths from the old package root.
+  const updateArtifact = (artifact: PluginInstallArtifactConsentRequest) => {
+    reviewedPluginId = artifact.pluginId;
+    return { ...artifact, currentArtifactDir: params.installPath, mode: "update" as const };
+  };
   return {
-    onBeforePluginArtifactCommit: async (artifact) => {
-      reviewedPluginId = artifact.pluginId;
-      await consent.onBeforePluginArtifactCommit({
-        ...artifact,
-        // New npm generations still inherit configured paths from the old package root.
-        currentArtifactDir: params.installPath,
-        mode: "update",
-      });
-    },
+    onPluginArtifactAccept: (artifact) => consent.onPluginArtifactAccept(updateArtifact(artifact)),
+    onBeforePluginArtifactCommit: (artifact) =>
+      consent.onBeforePluginArtifactCommit(updateArtifact(artifact)),
     acceptInstallRecord: (record) => consent.applyAcceptedSurface(reviewedPluginId, record),
   };
 }

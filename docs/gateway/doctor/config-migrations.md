@@ -349,6 +349,14 @@ contains the retired setting.
 
 ### Provider configuration
 
+Set `models.providers.codex.nativeCodexRouting: true` when provisioning a catalog
+for an explicitly configured native Codex app-server provider. Doctor and
+Gateway startup then keep the catalog and its config, session, and automation
+references on `codex`. A reference such as `codex/broker/vendor/model` still
+selects the native provider `broker` and model ID `vendor/model`. The setting
+does not configure the native provider itself. Without it, the legacy
+OpenAI/Codex migration is unchanged, even for model IDs containing slashes.
+
 Runtime config reads require per-model context budgets and current GitHub Copilot
 settings. Doctor migrates retired provider-level `contextTokens` and
 `contextWindow` values into explicit model entries, preserves existing per-model
@@ -1052,15 +1060,14 @@ OpenClaw's default output cap for a model with no authored, provider, or catalog
 8192, and onboarding saved 4096 (custom-provider wizard) or 8192 (self-hosted setup)
 into model rows.
 
-Doctor reports model rows under `models.providers.*.models` that still pin
-`maxTokens` to 4096 or 8192 as information (`core/doctor/legacy-output-cap`), grouped
-per provider, when the context-sized default is higher than the saved value. This
-is not a prediction that removing the value will increase the cap: a provider
-catalog limit may keep it unchanged or lower it. Doctor skips providers with a
-provider-level `maxTokens` and Mistral, whose 8192 cap is intentional. A saved cap may
-be deliberate, so Doctor proposes no repair and never rewrites it. Remove
-`maxTokens` only if you want the catalog limit or default instead; keep the saved
-value if your server needs it.
+Doctor groups `core/doctor/legacy-output-cap` notices by provider. It reports
+`models.providers.*.models` rows whose `maxTokens` is 4096 or 8192, below both
+the default and half the served context (`contextTokens`, bounded by `contextWindow`).
+It skips Mistral and providers with their own `maxTokens`.
+
+This notice is informational; Doctor offers no repair and changes nothing. Keep
+a cap your server needs. Remove it only if you want the catalog limit or default,
+which may be the same or lower.
 
 Older Ollama setup, including 2026.11.6, could save an uncurated cloud model's
 whole context window as its output cap. Ollama Cloud can reject every reply

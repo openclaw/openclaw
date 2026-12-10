@@ -38,6 +38,8 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public let directoryURL: URL
     let cacheQueue: DatabaseQueue
+    public let mediaCache: OpenClawChatMediaCache?
+    let historyPageQueue: DatabaseQueue?
     let stateQueue: DatabaseQueue
     let outboxChangeHub = OutboxChangeHub()
     let composerDraftWrites = ComposerDraftWriteChain()
@@ -46,10 +48,12 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public init(
         directoryURL: URL,
+        mediaCacheDirectoryURL: URL? = nil,
         legacyDirectoryURLs: [URL] = [],
         registeredGatewayIDs: [String]? = nil) throws
     {
         self.directoryURL = directoryURL
+        self.mediaCache = mediaCacheDirectoryURL.map(OpenClawChatMediaCache.init(directoryURL:))
         self.legacyDirectoryURLs = legacyDirectoryURLs
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
@@ -58,6 +62,13 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         self.watchMessages = OpenClawWatchMessageJournal(queue: self.stateQueue)
         self.cacheQueue = try Self.openRepairableCacheDatabase(
             at: directoryURL.appendingPathComponent(Self.gatewayCacheFilename, isDirectory: false))
+        do {
+            self.historyPageQueue = try Self.openHistoryPageCache(
+                at: directoryURL.appendingPathComponent(Self.historyPageCacheFilename, isDirectory: false))
+        } catch {
+            self.historyPageQueue = nil
+            databaseLogger.error("history page cache unavailable")
+        }
         let exactRegisteredGatewayIDs = registeredGatewayIDs.map(RegisteredGatewayIDs.init)
         self.resolvePendingGatewayRemovals(registeredGatewayIDs: exactRegisteredGatewayIDs)
         importLegacyDatabases(registeredGatewayIDs: exactRegisteredGatewayIDs)
@@ -70,13 +81,29 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     }
 
     public func gatewayCacheUsage() async throws -> GatewayCacheUsage {
-        try await self.cacheQueue.read { db in
-            try self.gatewayCacheUsage(in: db)
+        let hasHistoryPages = try await self.historyPageQueue?.read { db in
+            try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM history_pages)") ?? false
+        }
+        return try await self.cacheQueue.read { db in
+            try self.gatewayCacheUsage(in: db, hasHistoryPages: hasHistoryPages ?? false)
         }
     }
 
     public func clearGatewayCache() async throws -> GatewayCacheUsage {
-        try await self.cacheQueue.writeWithoutTransaction { db in
+        if let historyPageQueue = self.historyPageQueue {
+            try await historyPageQueue.writeWithoutTransaction { db in
+                try db.execute(sql: "DELETE FROM history_pages")
+                do {
+                    try db.execute(sql: "VACUUM")
+                } catch {
+                    databaseLogger.warning("could not compact the cleared history page cache")
+                }
+            }
+        } else {
+            try Self.removeDatabaseFilesChecked(
+                at: self.directoryURL.appendingPathComponent(Self.historyPageCacheFilename, isDirectory: false))
+        }
+        return try await self.cacheQueue.writeWithoutTransaction { db in
             try db.inTransaction {
                 // The two child tables cascade from these roster/transcript owners.
                 try db.execute(sql: """
@@ -95,11 +122,11 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 databaseLogger.warning("could not compact the cleared gateway cache")
             }
             _ = try db.checkpoint(.truncate)
-            return try self.gatewayCacheUsage(in: db)
+            return try self.gatewayCacheUsage(in: db, hasHistoryPages: false)
         }
     }
 
-    private func gatewayCacheUsage(in db: Database) throws -> GatewayCacheUsage {
+    private func gatewayCacheUsage(in db: Database, hasHistoryPages: Bool) throws -> GatewayCacheUsage {
         let conversations = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_transcripts") ?? 0
         let hasSessionList = try Bool.fetchOne(db, sql: """
         SELECT EXISTS (SELECT 1 FROM cached_sessions)
@@ -108,7 +135,8 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             OR EXISTS (SELECT 1 FROM cached_settings_accounts)
         """) ?? false
         let filename = Self.gatewayCacheFilename
-        let bytes = try [filename, filename + "-wal", filename + "-shm"].reduce(into: Int64(0)) { total, name in
+        let files = [filename, filename + "-wal", filename + "-shm", Self.historyPageCacheFilename]
+        let bytes = try files.reduce(into: Int64(0)) { total, name in
             let url = self.directoryURL.appendingPathComponent(name, isDirectory: false)
             guard FileManager.default.fileExists(atPath: url.path) else { return }
             let values = try url.resourceValues(forKeys: [.fileAllocatedSizeKey, .fileSizeKey])
@@ -117,7 +145,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         return GatewayCacheUsage(
             bytes: bytes,
             conversations: conversations,
-            hasCachedData: hasSessionList || conversations > 0)
+            hasCachedData: hasSessionList || conversations > 0 || hasHistoryPages)
     }
 
     public func store(gatewayID: String) -> OpenClawChatSQLiteTranscriptCache {
@@ -261,6 +289,16 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 sql: "DELETE FROM cached_agent_identities WHERE gateway_id = ?",
                 arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
+        }
+        try self.mediaCache?.remove(gatewayID: gatewayID)
+        if let historyPageQueue = self.historyPageQueue {
+            try historyPageQueue.write { db in
+                try db.execute(sql: "DELETE FROM history_pages WHERE gateway_id = ?", arguments: [gatewayID])
+            }
+        } else if FileManager.default.fileExists(
+            atPath: self.directoryURL.appendingPathComponent(Self.historyPageCacheFilename).path)
+        {
+            throw DatabaseError(message: "history page cache unavailable during gateway removal")
         }
         try self.removeLegacyGatewayDatabaseFiles(gatewayID: gatewayID)
         // secure_delete scrubs deleted cells; truncating both WALs removes
@@ -410,11 +448,13 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         }
     }
 
-    /// Closes both installation-wide handles before a full reset removes the
+    /// Closes installation-wide handles before a full reset removes the
     /// files. Gateway-scoped deletion keeps the shared handles open.
     public func close() throws {
         self.outboxChangeHub.finish()
+        try self.mediaCache?.close()
         try self.cacheQueue.close()
+        try self.historyPageQueue?.close()
         try self.stateQueue.close()
     }
 
@@ -422,7 +462,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     /// released. Sidecars are named explicitly so WAL pages cannot survive a
     /// full onboarding reset.
     public static func removeDatabaseFiles(in directoryURL: URL) throws {
-        for filename in [self.gatewayCacheFilename, self.clientStateFilename] {
+        for filename in [self.gatewayCacheFilename, self.historyPageCacheFilename, self.clientStateFilename] {
             try self.removeDatabaseFilesChecked(
                 at: directoryURL.appendingPathComponent(filename, isDirectory: false))
         }
@@ -505,6 +545,7 @@ extension OpenClawClientDatabases {
         self.registerWatchMessageJournalMigration(&migrator)
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
+        self.registerOutboxReplyMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }

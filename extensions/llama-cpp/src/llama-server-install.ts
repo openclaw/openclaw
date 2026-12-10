@@ -17,6 +17,10 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
 import {
+  cleanupLlamaCppModelDownloads,
+  cleanupLlamaCppRuntimeDownloads,
+} from "./download-cleanup.js";
+import {
   CUSTOM_LLAMA_SERVER_GUIDE,
   LLAMA_SERVER_BUILD,
   LLAMA_SERVER_COMMIT,
@@ -205,6 +209,33 @@ function fileIdentity(stat: BigIntStats): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
+export async function watchVerifiedLlamaFile(filePath: string, digest: string) {
+  const changed = new AbortController();
+  const invalidate = () => changed.abort();
+  const identity = fileIdentity(await fsp.stat(filePath, { bigint: true }));
+  try {
+    fs.watch(filePath, { persistent: false, signal: changed.signal }, (event) => {
+      if (event === "rename") {
+        invalidate();
+      } else {
+        void fsp.stat(filePath, { bigint: true }).then((stat) => {
+          if (fileIdentity(stat) !== identity) {
+            invalidate();
+          }
+        }, invalidate);
+      }
+    }).once("error", invalidate);
+    if ((await sha256File(filePath)) !== digest) {
+      throw new Error(`File changed during integrity verification: ${filePath}. Retry setup.`);
+    }
+    changed.signal.throwIfAborted();
+    return changed;
+  } catch (error) {
+    invalidate();
+    throw error;
+  }
+}
+
 function rememberVerifiedFile(filePath: string, stat: BigIntStats, sha256: string): void {
   verifiedFiles.delete(filePath);
   verifiedFiles.set(filePath, { identity: fileIdentity(stat), sha256 });
@@ -264,6 +295,11 @@ export async function downloadVerifiedFile(params: {
 }): Promise<void> {
   const partialPath = `${params.destination}.partial-${randomUUID()}`;
   await fsp.mkdir(path.dirname(params.destination), { recursive: true });
+  await cleanupLlamaCppModelDownloads(
+    path.dirname(params.destination),
+    [path.basename(params.destination)],
+    params.signal,
+  );
   // Setup/doctor closure must not cold-load the SSRF barrel (DNS, proxy state,
   // logging); defer it to actual download time per the closure guard contract.
   const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
@@ -496,6 +532,7 @@ async function installLlamaServer(
   const archivePath = path.join(dataDir, `.download-${randomUUID()}-${asset.name}`);
   const extractDir = path.join(dataDir, `.extract-${randomUUID()}`);
   await fsp.mkdir(dataDir, { recursive: true });
+  await cleanupLlamaCppRuntimeDownloads(options.signal);
   try {
     await downloadLlamaServerArchive(asset, archivePath, options);
     const serverExtractDir = path.join(extractDir, "server");

@@ -13,7 +13,10 @@ import { isReplyPayloadStatusNotice, type ReplyPayload } from "../../auto-reply/
 import { COLLABORATIVE_STEERING_DISABLED_TEXT } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
 import { DispatchSessionRefreshRequiredError } from "../../auto-reply/reply/dispatch-session-refresh-error.js";
 import { MessageInjectionAuthorityError } from "../../auto-reply/reply/message-injection-authority.js";
-import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
@@ -58,7 +61,7 @@ import type { GatewayRequestContext, RespondFn } from "./types.js";
 function formatReturnedAgentErrors(params: {
   payloads: Pick<ReplyPayload, "text">[];
   runtimeError?: string;
-  runtimeFailed: boolean;
+  fallbackError?: string;
   collaborativeSteeringRefused?: boolean;
 }): string | undefined {
   if (params.collaborativeSteeringRefused) {
@@ -72,7 +75,7 @@ function formatReturnedAgentErrors(params: {
     .filter((text): text is string => Boolean(text));
   const [primary, ...additional] = [...new Set(messages)];
   if (!primary || additional.length === 0) {
-    return primary || (params.runtimeFailed ? "agent run failed" : undefined);
+    return primary || params.fallbackError;
   }
   if (additional.length === 1) {
     return `${primary}\n\nAdditional error: ${additional[0]}`;
@@ -120,7 +123,9 @@ export function resolveChatSendReturnedOutcome(params: {
   const returnedAgentErrorMessage = formatReturnedAgentErrors({
     payloads: returnedAgentErrorPayloads,
     runtimeError: runtimeOutcome?.error,
-    runtimeFailed,
+    fallbackError: runtimeFailed
+      ? (readAgentRunTerminalError(params.dispatchResult) ?? "agent run failed")
+      : undefined,
     collaborativeSteeringRefused: params.collaborativeSteeringRefused,
   });
   return {
@@ -136,6 +141,7 @@ export function resolveChatSendReturnedOutcome(params: {
 
 type PendingDispatchLifecycleError = {
   allowUnstartedFailure?: true;
+  recordFailureNotice?: false;
   terminationFields: ReturnType<typeof resolveAgentRunErrorLifecycleFields>;
   endedAt: number;
   error: string;
@@ -563,6 +569,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
             throw new Error("Chat input was replaced before its failure could be persisted");
           }
         },
+        recordFailureNotice: dispatchError.recordFailureNotice,
         onFailureNoticeRecorded: () => {
           failureNoticeRecorded = true;
         },
@@ -585,7 +592,12 @@ export function createChatSendDispatchErrorLifecycle(params: {
           },
         },
       });
-      if (!failureNoticeRecorded && !hidden && !dispatchError.terminationFields.aborted) {
+      if (
+        dispatchError.recordFailureNotice !== false &&
+        !failureNoticeRecorded &&
+        !hidden &&
+        !dispatchError.terminationFields.aborted
+      ) {
         await admission.recordFailureNotice?.({
           runId: clientRunId,
           error: dispatchError.error,
@@ -619,7 +631,11 @@ export function createChatSendDispatchErrorLifecycle(params: {
     throw error;
   };
 
-  const recordUnstartedFailure = async (failure: { error: string; notice?: string }) => {
+  const recordUnstartedFailure = async (failure: {
+    error: string;
+    notice?: string;
+    recordFailureNotice?: false;
+  }) => {
     if (suppressLifecycle || params.isAgentRunStarted()) {
       return;
     }

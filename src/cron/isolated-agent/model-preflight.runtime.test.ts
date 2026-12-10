@@ -129,7 +129,7 @@ describe("preflightCronModelProvider", () => {
     expect(connectMock).not.toHaveBeenCalled();
   });
 
-  it("caches connection failures per endpoint while preserving each model's diagnostic", async () => {
+  it("shares connection failures across models until a manual run finds the endpoint reachable", async () => {
     mockUnavailableEndpoint(new Error("ECONNREFUSED"));
     const params = makeLocalPreflightParams("ollama");
     const first = await preflightCronModelProvider({ ...params, nowMs: 1000 });
@@ -145,6 +145,10 @@ describe("preflightCronModelProvider", () => {
     expect(second).toMatchObject({ status: "unavailable", model: "second" });
     expect(connectMock).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+    mockReachableEndpoint();
+    expect(await preflightCronModelProvider({ ...params, nowMs: 2001, manualRun: true })).toEqual({
+      status: "available",
+    });
   });
 
   it("retries an unavailable endpoint after the cache ttl", async () => {
