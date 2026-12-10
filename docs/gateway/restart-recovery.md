@@ -24,6 +24,13 @@ session's owner or another participant cannot replace it. A revoked or unavailab
 source fails recovery rather than falling back to another person. Older markers
 without a captured source record a visible refusal and require a new message.
 
+During startup, the Gateway logs an outcome for each recovery candidate under
+`restart-resume`. The summary counts resumed, skipped, and parked sessions after
+the Gateway has processed their restart markers. A resumed outcome means the
+continuation input was accepted. A parked outcome identifies a surviving yield
+wake. Queued inputs from before the restart can still be replaying when the
+summary appears.
+
 If the session store read fails during startup recovery, the Gateway retries
 with a short backoff. If it still cannot read the store, it logs the failure
 and keeps the saved resume markers for the next restart.

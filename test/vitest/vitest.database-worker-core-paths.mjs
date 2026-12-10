@@ -1332,6 +1332,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/prepared-model-catalog.hosted-metadata.integration.test.ts",
   "src/media-understanding/image.auth-routing.test.ts",
   "src/media-understanding/image.resources.test.ts",
+  "src/media-understanding/provider-execution.google-auth.test.ts",
   "src/tts/tts-summary.resources.test.ts",
   "src/agents/simple-completion-runtime.plugin-scope.test.ts",
   "src/agents/prepared-model-catalog-worker.agent-database.integration.test.ts",

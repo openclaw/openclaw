@@ -228,8 +228,13 @@ describe("sessions.usage result cache and owner attribution", () => {
           try {
             const scope = { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env };
             await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
-            // The range p95 covers only sessions the viewer may see.
-            expect(await list(member.id)).toEqual({ keys: [keys[0]], tokens: 11, p95: 10 });
+            // Detail reads the range p95 from the visible sessions' transcripts; the overview
+            // keeps the stored p95.
+            expect(await list(member.id)).toEqual({
+              keys: [keys[0]],
+              tokens: 11,
+              p95: projectionKind === "detail" ? 10 : 1,
+            });
             expect(await list(outsider.id)).toEqual({ keys: [], tokens: 0, p95: undefined });
             expect(await removeSessionMember(scope, member.id)).not.toBeNull();
             expect(await list(member.id)).toEqual({ keys: [], tokens: 0, p95: undefined });
