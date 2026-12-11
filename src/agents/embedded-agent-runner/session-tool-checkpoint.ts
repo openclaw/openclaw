@@ -64,10 +64,7 @@ function selectToolSurfaceCheckpoint<T extends { type: string }>(
   return undefined;
 }
 
-/**
- * Configuration a pin depends on. A participant turn lists the session's tools and gates
- * its calls, so it shares the owner's pin unless `participantWithoutCodeMode`.
- */
+/** Configuration a pin depends on. */
 export function resolveSessionToolPolicyDigest(
   config: OpenClawConfig | undefined,
   agentId: string,

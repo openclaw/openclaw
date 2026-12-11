@@ -527,8 +527,10 @@ A participant's turn lists the same tools as the session owner's turn, and
 tool search shows the session's whole catalog. The participant tool list
 applies when a tool is called: a call to a listed tool outside it never runs
 and returns a refusal. The refusal's `participation.status` is `requestable`
-when the session creator could grant the tool, or `not_grantable` for tools no
-participant can use, such as `openclaw`. Each participant turn also tells the
+when the invitation is the only reason for the refusal, or `not_grantable` for
+tools no participant can use, such as `openclaw`. A tool that sender, group,
+agent, sandbox, run, or owner-only policy also denies keeps that ordinary
+refusal, which the session creator cannot waive. Each participant turn also tells the
 agent which tools that participant can call. Agent tool policy and each tool's authorization checks
 still apply. Listing a tool does not make an unavailable or agent-denied tool
 available. The `openclaw` tool is always denied, and participants cannot mutate

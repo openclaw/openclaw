@@ -24,9 +24,7 @@ const grandchildResult = "PRIVATE_PARTICIPANT_GRANDCHILD_RESULT_8b4e";
 const ownerPrompt = "Run the creator's independent subsequent turn.";
 const resetPrompt = "Continue the reset participant child with its original ceiling.";
 const participantTools = ["read", "sessions_spawn", "sessions_yield"];
-// Participant and owner turns in the shared session list its tools; the ceiling gates calls.
 const sessionTools = ["exec", "read", "sessions_spawn", "sessions_yield", "skills_read"];
-// Descendants inherit only the participant turn's callable tools.
 const descendantTools = [...participantTools, "skills_read"].toSorted();
 const parentPhases = new Set(["owner", "invitee", "invitee-receipt", "parent-completion"]);
 

@@ -611,7 +611,6 @@ it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list",
       { runId: "ordinary", trigger: "user", senderIsOwner: true },
       config,
     );
-    // The participant lists the owner's tools; its ceiling gates the calls.
     expect(run.listed).toEqual(ordinary.listed);
     expect(run.dispatched).toMatchObject({
       details: { gated: true, participation: { status: "requestable" } },
@@ -626,7 +625,6 @@ it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list",
       );
     }
     expect(run.catalogNames).toEqual(ordinary.catalogNames);
-    // Refusals were captured while the run's tools were live.
     const refusals = new Map(run.refusals);
     for (const name of run.listed.filter((listed) => !run.callable.includes(listed))) {
       expect(refusals.get(name)).toMatchObject({ direct: true, dispatch: true });

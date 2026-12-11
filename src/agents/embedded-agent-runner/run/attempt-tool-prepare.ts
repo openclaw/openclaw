@@ -161,7 +161,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       modelProvider: attempt.provider,
       modelId: attempt.modelId,
       codeModeOverride: participationCeiling ? false : attempt.codeModeOverride,
-      // Participants keep the session's discovery listing; their ceiling gates each control call.
       disableToolSearch:
         attempt.disableToolSearch || (participationCeiling && attempt.swarmCollector)
           ? true

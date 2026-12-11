@@ -188,7 +188,6 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           codeModeSkills,
         })
       : [];
-    // Compaction adds discovery controls after policy; a participant ceiling still gates them.
     const controls = gateParticipation
       ? createdControls.map((tool) => gateParticipation(tool) ?? tool)
       : createdControls;

@@ -816,7 +816,6 @@ it("keeps one owner list across a participant turn in a shared session", async (
     pluginExecutionAuthority: participant.pluginExecutionAuthority,
   });
   const ownerAfter = createOpenClawCodingTools(operator);
-  // Owner and participant turns share one list; the participation ceiling gates calls.
   expect(surface(ownerAfter)).toEqual(surface(ownerBefore));
   expect(surface(guestTurn)).toEqual(surface(ownerBefore));
   const gated = guestTurn.filter((tool) => !isAgentToolExecutionAvailable(tool));
