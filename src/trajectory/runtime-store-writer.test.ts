@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanupEmbeddedAttemptSessionPhase } from "../agents/embedded-agent-runner/run/attempt-session-settle.js";
 import { createEmbeddedAttemptDeferredLifecycleOwner } from "../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntry,
@@ -27,7 +28,11 @@ import {
   loadSqliteTrajectoryRuntimeEvents,
   loadSqliteTrajectoryRuntimeEventRowsSync,
 } from "./runtime-store.sqlite.js";
-import { createTrajectoryEvent, trajectoryEventBytes } from "./runtime-store.test-support.js";
+import {
+  appendSqliteTrajectoryRuntimeEvents,
+  createTrajectoryEvent,
+  trajectoryEventBytes,
+} from "./runtime-store.test-support.js";
 import { createTrajectoryRuntimeRecorder } from "./runtime.js";
 
 // Real native writes run unchanged; tests control commit admission and result delivery.
@@ -461,6 +466,32 @@ it("rolls back the successful attempt's diagnostic prefix with its terminal even
     },
     { activeWriterRunId: "trajectory-run" },
   );
+});
+
+it("uses the published trajectory byte budget for durable retention", async () => {
+  await withTrajectoryState("trajectory-budget", async ({ target }) => {
+    const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
+    await replaceSessionEntry(history, { sessionId: history.sessionId, updatedAt: 1 });
+    appendSqliteTrajectoryRuntimeEvents(history, [
+      createTrajectoryEvent({
+        type: "historical",
+        sessionId: history.sessionId,
+        ts: new Date().toISOString(),
+        payloadSize: 2048,
+      }),
+    ]);
+    expect(await eventTypes(history)).toEqual(["historical"]);
+
+    const cfg = { session: { maintenance: { trajectoryMaxBytes: "1kb" } } };
+    setRuntimeConfigSnapshot(cfg);
+    const recorder = await createRecorder(target);
+    recorder.recordEvent("current");
+    await recorder.flush();
+    assert(retention.accepted);
+    await retention.accepted;
+    expect(await eventTypes(history)).toEqual([]);
+    expect(await eventTypes(target)).toEqual(["current"]);
+  });
 });
 
 it("settles retention during concurrent appends and worker session patches", async () => {
