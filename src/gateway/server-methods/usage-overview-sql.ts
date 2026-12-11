@@ -19,6 +19,7 @@ import {
 } from "../../infra/session-cost-usage.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
+import { usageOverviewRowKey } from "../../shared/usage-overview.js";
 import type {
   SessionUsageEntry,
   SessionsUsageAggregates,
@@ -26,7 +27,7 @@ import type {
   UsageFilterOptionCounts,
 } from "../../shared/usage-types.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
-import type { projectSessionActor } from "../session-identity-projection.js";
+import type { SessionActorProfileIdentity } from "../session-identity-projection.js";
 import { runUsageAgentTasks } from "./usage-session-loading.js";
 import { projectUsageCreator } from "./usage-session-selection.js";
 
@@ -49,8 +50,8 @@ export type UsageOverviewSqlSummary = {
   queued: number;
   refreshedAt: number;
   /**
-   * Session keys of the table page (`offset` to `offset + limit`), in table order; with a
-   * date and a session selection, every row the dates match.
+   * Rows of the table page (`offset` to `offset + limit`) as `usageOverviewRowKey`, in table
+   * order; with a date and a session selection, every row the dates match.
    */
   pageKeys: string[];
   /** Sums and groups over the rows a date selection matches, without a session selection. */
@@ -68,10 +69,10 @@ function usageOverviewSqlPageKeys(
   agents: readonly AgentOverview[],
   page: UsageOverviewSqlPageOrder & { offset: number; limit: number },
 ): string[] {
-  const rows = new Map<string, { metric: number; updatedAt: number }>();
+  const rows = new Map<string, { metric: number; updatedAt: number; sessionKey: string }>();
   for (const agent of agents) {
     for (const row of agent.report.page) {
-      rows.set(row.sessionKey, row);
+      rows.set(usageOverviewRowKey({ agentId: agent.agentId, key: row.sessionKey }), row);
     }
   }
   // A date and a session selection return every row the dates match; the overview pages them
@@ -82,14 +83,14 @@ function usageOverviewSqlPageKeys(
   const direction = page.ascending ? -1 : 1;
   return [...rows]
     .toSorted(
-      ([leftKey, left], [rightKey, right]) =>
+      ([, left], [, right]) =>
         direction *
         (right.metric - left.metric ||
           right.updatedAt - left.updatedAt ||
-          (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0)),
+          (left.sessionKey < right.sessionKey ? -1 : left.sessionKey > right.sessionKey ? 1 : 0)),
     )
     .slice(page.offset, page.offset + page.limit)
-    .map(([key]) => key);
+    .map(([id]) => id);
 }
 
 /**
@@ -105,10 +106,10 @@ export async function loadUsageOverviewSqlAgents(params: {
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
   viewer?: UsageOverviewSqlViewer;
-  /** Per agent, the stored creator groups whose sessions the overview keeps. */
-  creators?: ReadonlyMap<string, string[]>;
+  /** Stored creator keys (`usageCreatorKey`) whose sessions the overview keeps. */
+  creatorKeys?: string[];
+  includeUntimestamped?: boolean;
 }): Promise<AgentOverview[] | undefined> {
-  const { viewer, creators, ...request } = params;
   return readWithSessionStoreTopology(async () => {
     const agentIds = params.agentId
       ? [normalizeAgentId(params.agentId)]
@@ -119,12 +120,7 @@ export async function loadUsageOverviewSqlAgents(params: {
       agentIds.map((agentId) => async () => {
         return {
           agentId,
-          result: await loadUsageOverviewSqlFromCache({
-            ...request,
-            agentId,
-            ...(viewer ? { viewer } : {}),
-            ...(creators ? { creators: creators.get(agentId) ?? [] } : {}),
-          }),
+          result: await loadUsageOverviewSqlFromCache({ ...params, agentId }),
         };
       }),
     );
@@ -164,7 +160,7 @@ function projectSqlCreator(
   group: UsageOverviewSqlCreator,
   agentId: string,
   creatorKeys: Map<string, SessionUsageCreator>,
-  profiles: Parameters<typeof projectSessionActor>[1],
+  profiles: Map<string, SessionActorProfileIdentity | undefined>,
   config: OpenClawConfig,
 ): SessionUsageCreator {
   const id = JSON.stringify([group.actor, group.channel, group.accountId]);
@@ -202,30 +198,6 @@ function projectSqlCreator(
   return creator;
 }
 
-/** Stored creator groups of each agent whose projected creator key is `creatorKey`. */
-export function usageOverviewSqlCreatorGroups(
-  agents: readonly AgentOverview[],
-  creatorKey: string,
-  config: OpenClawConfig,
-): Map<string, string[]> {
-  const profiles: Parameters<typeof projectSessionActor>[1] = new Map();
-  return new Map(
-    agents.map((agent) => {
-      const creatorKeys = new Map<string, SessionUsageCreator>();
-      return [
-        agent.agentId,
-        agent.report.creators
-          .filter(
-            (group) =>
-              projectSqlCreator(group, agent.agentId, creatorKeys, profiles, config).key ===
-              creatorKey,
-          )
-          .map((group) => JSON.stringify([group.actor, group.channel, group.accountId])),
-      ];
-    }),
-  );
-}
-
 /**
  * Combine per-agent SQL overviews. Creators project once per distinct stored actor,
  * channel, and account, the inputs `projectUsageCreator` reads.
@@ -235,7 +207,7 @@ export function summarizeUsageOverviewSql(params: {
   config: OpenClawConfig;
   page: UsageOverviewSqlPageOrder & { offset: number; limit: number };
 }): UsageOverviewSqlSummary {
-  const profiles: Parameters<typeof projectSessionActor>[1] = new Map();
+  const profiles = new Map<string, SessionActorProfileIdentity | undefined>();
   // Maps, so option names such as `constructor` never meet inherited properties.
   const counts = {
     agent: new Map<string, number>(),
@@ -335,9 +307,15 @@ export function summarizeUsageOverviewSql(params: {
       }
       return found;
     };
+    for (const group of report.creatorOptions) {
+      creatorGroups.push({
+        latest: group.latest,
+        creator: creatorOf(group),
+        sessions: group.sessions,
+      });
+    }
     for (const group of report.creators) {
       const creator = creatorOf(group);
-      creatorGroups.push({ latest: group.latest, creator, sessions: group.sessions });
       if (group.totals) {
         const aggregate = creatorAggregate(creator);
         aggregate.sessionCount += group.counted;
