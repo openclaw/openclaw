@@ -20,8 +20,6 @@ import {
 import { formatPodmanNetworkBlockedMessage, getBlockedNetworkModeReason } from "./network-mode.js";
 
 const ROOT_HOME = "/root";
-// A workspace override must not expand this exception to all of the root home
-// or the standard Gateway state directory.
 const ROOT_HOME_WORKSPACE = "/root/.openclaw/workspace";
 
 // Targeted denylist: host paths that should never be exposed inside sandbox containers.
@@ -115,8 +113,6 @@ export function getBlockedBindReason(
   ) {
     const resolvedSource = resolveSandboxHostPathViaExistingAncestor(normalized);
     canonical = resolvedSource;
-    // Audit classifies dangerous paths without a runtime mount plan. Runtime callers
-    // must also supply an allowed workspace, even with the external-source override.
     if (
       isPathInsidePolicyPath(ROOT_HOME_WORKSPACE, resolvedSource) &&
       (allowedRoots === undefined ||
