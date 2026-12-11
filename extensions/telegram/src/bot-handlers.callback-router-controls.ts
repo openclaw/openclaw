@@ -46,6 +46,7 @@ import {
   isTelegramEditTargetMissingError,
   isTelegramMessageHasNoTextError,
 } from "./network-errors.js";
+import { deliverPluginCallbackText } from "./plugin-callback-text.js";
 import { buildInlineKeyboard } from "./send.js";
 
 export type TelegramCallbackMessageRuntime = Pick<
@@ -467,17 +468,25 @@ export async function handleTelegramInteractiveCallback(params: {
       },
     },
     respond: {
-      reply: async ({ text, buttons }) => {
-        await replyToCallbackChat(
+      reply: async ({ text, buttons, textMode }) => {
+        const markup = buttons ? { reply_markup: buildInlineKeyboard(buttons) } : undefined;
+        await deliverPluginCallbackText({
           text,
-          buttons ? { reply_markup: buildInlineKeyboard(buttons) } : undefined,
-        );
+          ...(textMode ? { textMode } : {}),
+          sendHtml: (html) => replyToCallbackChat(html, { ...markup, parse_mode: "HTML" }),
+          sendPlain: (plain) => replyToCallbackChat(plain, markup),
+        });
       },
-      editMessage: async ({ text, buttons }) => {
-        await editCallbackMessage(
+      editMessage: async ({ text, buttons, textMode }) => {
+        const markup = buttons ? { reply_markup: buildInlineKeyboard(buttons) } : undefined;
+        // Handler text with a textMode follows the outbound formatter, so a plugin
+        // card that was sent as HTML can be edited in place without literal tags.
+        await deliverPluginCallbackText({
           text,
-          buttons ? { reply_markup: buildInlineKeyboard(buttons) } : undefined,
-        );
+          ...(textMode ? { textMode } : {}),
+          sendHtml: (html) => editCallbackMessage(html, { ...markup, parse_mode: "HTML" }),
+          sendPlain: (plain) => editCallbackMessage(plain, markup),
+        });
       },
       editButtons: async ({ buttons }) => {
         await editCallbackButtons(buttons);
