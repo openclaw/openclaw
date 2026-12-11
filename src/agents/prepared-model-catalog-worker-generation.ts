@@ -1,10 +1,8 @@
-import { normalizePluginsConfig } from "../plugins/config-state.js";
-import { isManifestPluginAvailableForControlPlane } from "../plugins/manifest-contract-eligibility.js";
 import { restorePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { restoreProfileDefaultBindings } from "../plugins/provider-manifest-defaults.js";
 import type { ProfileDefaultSource } from "../plugins/provider-manifest-defaults.types.js";
-import { manifestPluginResolvesRuntimeModelCatalogAugment } from "../plugins/providers.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
+import { listCatalogAugmentPluginIds } from "./prepared-model-catalog-augment-owners.js";
 import type { PreparedModelCatalogWorkerInput } from "./prepared-model-catalog-worker.types.js";
 import {
   ownPreparedPluginGeneration,
@@ -51,24 +49,15 @@ export async function prepareWorkerGeneration(
     restorePluginMetadataSnapshot(value.pluginMetadataSnapshot);
   // The parent owns native harness observations; this worker owns provider catalog hooks.
   // An empty eligible set stays empty instead of reopening unscoped plugin discovery.
-  const normalizedConfig = normalizePluginsConfig(config.runtime.plugins);
   const basePluginIds =
     pluginIds ??
     (previous && [...previous.pluginIds]) ??
-    metadata.plugins
-      .filter(
-        (plugin) =>
-          manifestPluginResolvesRuntimeModelCatalogAugment(plugin) &&
-          isManifestPluginAvailableForControlPlane({
-            snapshot: metadata,
-            plugin,
-            config: config.runtime,
-            normalizedConfig,
-            ...(value.input.env ? { env: value.input.env } : {}),
-          }),
-      )
-      .map((plugin) => plugin.id)
-      .toSorted((left, right) => left.localeCompare(right));
+    listCatalogAugmentPluginIds({
+      metadata,
+      config: config.runtime,
+      env: value.input.env,
+      providerIds: value.providerIds,
+    }).withInput;
   await using resources = new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
   // A remote refresh changes derived catalogs, not the registered module's state.
   // Retain the same registry before retiring the predecessor's catalog generation.

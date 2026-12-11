@@ -280,11 +280,6 @@ export async function runWorkerDescriptor(
   let githubPreparation: Promise<typeof githubRefresh> | undefined;
   let wasAdmitted = false;
   const unsubscribeState = connection.onStateChange((state) => {
-    if (state.kind === "admitting" && !turnRuntime) {
-      // Queue hello first; rejected admission still joins these imports before cleanup.
-      turnRuntime = Promise.resolve().then(loadWorkerTurnRuntime);
-      void turnRuntime.catch(() => {});
-    }
     if (state.kind === "ready") {
       wasAdmitted = true;
     } else if (state.kind === "fenced") {

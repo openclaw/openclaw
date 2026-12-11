@@ -112,6 +112,8 @@ const canonicalImageId = "canonical-image.png";
 const storedImagePath = `/state/media/inbound/${storedImageId}`;
 const storedImageData = Buffer.from("stored-image");
 const canonicalImageData = Buffer.from("canonical-image");
+const documentId = "report.pdf";
+const documentData = Buffer.from("%PDF-1.4\nproof");
 const sourceScope = { agentId: "main", sessionKey };
 const transcriptScope = { ...sourceScope, sessionId: sourceSessionId };
 const imageAttachment = {
@@ -124,6 +126,7 @@ const editorReply = {
     { mimeType: "image/png", data: "aW1hZ2U=" },
     imageAttachment,
     { mimeType: "image/png", data: canonicalImageData.toString("base64") },
+    { mimeType: "application/pdf", data: documentData.toString("base64"), fileName: "report.pdf" },
   ],
 };
 
@@ -160,10 +163,15 @@ function sourceTarget() {
 
 beforeEach(async () => {
   mocks.readMediaBuffer.mockReset().mockImplementation(async (id: string) => {
-    if (id !== storedImageId && id !== canonicalImageId) {
+    if (id !== storedImageId && id !== canonicalImageId && id !== documentId) {
       throw new Error(`missing media: ${id}`);
     }
-    const buffer = id === canonicalImageId ? canonicalImageData : storedImageData;
+    const buffer =
+      id === documentId
+        ? documentData
+        : id === canonicalImageId
+          ? canonicalImageData
+          : storedImageData;
     return {
       id,
       path: `/state/media/inbound/${id}`,
@@ -205,6 +213,11 @@ beforeEach(async () => {
               "https://example.test/stored-image.png",
               "file:///tmp/stored-image.png",
             ].map((url) => ({ url, contentType: "image/png" })),
+            {
+              url: `media://inbound/${documentId}`,
+              contentType: "application/pdf",
+              fileName: "report.pdf",
+            },
           ],
         },
       },
@@ -490,7 +503,7 @@ describe("session message-cut methods", () => {
       } as GatewayClient,
     });
     expectReplyFields(fork, { ...editorReply, sessionKey: expect.any(String) });
-    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(3);
+    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(4);
     expect(mocks.readMediaBuffer).toHaveBeenCalledWith(
       storedImageId,
       "inbound",
@@ -517,7 +530,7 @@ describe("session message-cut methods", () => {
 
     const rewind = await invoke("sessions.rewind", "user-entry");
     expectCutReply(rewind, editorReply);
-    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(6);
+    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(8);
     expect((await readEntry())?.sandboxMode).toBe("off");
     expect((await entries()).map((row) => row.sessionKey).toSorted()).toEqual(
       [sessionKey, forkKey ?? ""].toSorted(),

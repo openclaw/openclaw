@@ -377,6 +377,7 @@ export function createCodexInferenceDispatch(params: {
         prepared && (prepared.body !== value || !isUtf8(bytes))
           ? Buffer.from(JSON.stringify(prepared.body))
           : bytes;
+      prepared?.retain?.(rewritten.length);
       if (rewritten.length > MAX_BODY_BYTES) {
         throw new CodexInferenceRequestTooLargeError();
       }

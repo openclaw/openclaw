@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { parsePairingList } from "../../shared/node-list-parse.js";
 import { renderPendingPairingRequestsTable } from "./pairing-render.js";
 
-function render(pending: unknown[], tableWidth = 80) {
+function render(pending: unknown[], tableWidth = 80, paired: unknown[] = []) {
   return renderPendingPairingRequestsTable({
-    pending: parsePairingList({ pending }).pending,
+    ...parsePairingList({ pending, paired }),
     now: 1000,
     tableWidth,
     theme: { heading: (text) => text, muted: (text) => text },
@@ -24,6 +24,61 @@ describe("cli/nodes-cli/pairing-render", () => {
     ]);
     expect(table).toContain("Phone");
     expect(table).toContain("10.0.0.1");
+  });
+
+  it("shows each request's commands below the table with terminal-safe values", () => {
+    const table = render([
+      request("r1\u001b[2J\nnext", {
+        commands: ["camera.snap", "camera.ptz.control\u001b[2J\nnext\u0007\u202e"],
+      }),
+      request("r2", { commands: ["system.run", null] }),
+      request("empty", { commands: [] }),
+    ]);
+    expect(table.split("\n").slice(-2)).toEqual([
+      "r1\\nnext: commands camera.snap, camera.ptz.control\\nnext",
+      "r2: commands system.run",
+    ]);
+    expect(table).not.toContain("\u001b");
+    expect(table).not.toContain("\u0007");
+    expect(table).not.toContain("\u202e");
+  });
+
+  it("marks additions only when that node has a known approved command list", () => {
+    const table = render(
+      [
+        request("widened", { nodeId: "n1", commands: ["camera.snap", "camera.ptz.control"] }),
+        request("first-command", { nodeId: "n2", commands: ["camera.snap"] }),
+        request("legacy", { nodeId: "n3", commands: ["camera.snap"] }),
+        request("unpaired", { nodeId: "n4", commands: ["camera.snap"] }),
+      ],
+      80,
+      [
+        { nodeId: "n1", commands: ["camera.snap"] },
+        { nodeId: "n2", commands: [] },
+        { nodeId: "n3" },
+      ],
+    );
+    expect(table.split("\n").slice(-4)).toEqual([
+      "widened: commands camera.snap, camera.ptz.control (new)",
+      "first-command: commands camera.snap (new)",
+      "legacy: commands camera.snap",
+      "unpaired: commands camera.snap",
+    ]);
+  });
+
+  it.each([
+    { label: "missing", commands: undefined },
+    { label: "empty", commands: [] },
+    { label: "malformed", commands: "system.run" },
+  ])("keeps the existing table with $label commands", ({ commands }) => {
+    const table = render([request("r1", { commands, ts: 1 })]);
+    expect(table).toMatchInlineSnapshot(`
+      "┌─────────┬────────────────────┬──────────┬────────────┬───────────────────────┐
+      │ Request │ Node               │ IP       │ Requested  │ Approval scopes       │
+      ├─────────┼────────────────────┼──────────┼────────────┼───────────────────────┤
+      │ r1      │ r1                 │          │ just now   │ operator.pairing      │
+      └─────────┴────────────────────┴──────────┴────────────┴───────────────────────┘"
+    `);
   });
 
   it("shows recorded and legacy approval requirements", () => {

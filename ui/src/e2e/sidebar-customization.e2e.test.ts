@@ -422,7 +422,7 @@ suite.define(() => {
       // A rail without saved shortcuts starts with the default pins; clear them to start empty.
       await expect
         .poll(() => trimmedTextContents(pinnedItems))
-        .toEqual(["Automations", "Customize", "Usage"]);
+        .toEqual(["Automations", "ClawHub", "Usage"]);
       for (const entry of ["route:cron", "route:plugins", "route:usage"]) {
         const menu = await openSidebarPinMenu(page, entry);
         await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();

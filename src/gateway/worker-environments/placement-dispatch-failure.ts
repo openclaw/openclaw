@@ -97,6 +97,7 @@ export type WorkerDispatchEnvironmentService = Pick<
   | "createWithRequest"
   | "destroy"
   | "reclaim"
+  | "recoverDisconnectedNode"
   | "get"
   | "fenceWorkerTurnForRecovery"
   | "reconcileEnvironment"

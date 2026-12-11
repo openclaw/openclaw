@@ -146,7 +146,7 @@ suite.define(() => {
       },
     );
   });
-  it("starts a new goal from an achieved goal without a manual clear", async () => {
+  it("confirms a new goal after preserving the achieved goal on Cancel without a manual clear", async () => {
     const artifacts = captureProof
       ? createControlUiE2eArtifactDir("goal-completed-start")
       : undefined;
@@ -186,10 +186,29 @@ suite.define(() => {
         await input.fill("/goal start Write the rollout notes");
         await input.press("Enter");
         try {
+          const dialog = page.getByRole("dialog", { name: "Replace goal objective?" });
+          await dialog.waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await exactButton(dialog, "Cancel").click();
+          await dialog.waitFor({ state: "hidden" });
+          expect(await input.inputValue()).toBe("Write the rollout notes");
+          await card.getByText("Goal achieved", { exact: true }).waitFor();
+          expect(await card.locator(".agent-chat__goal-objective").textContent()).toBe(
+            "Verify the deployment checklist",
+          );
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.goal.clear")).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.goal.update")).toHaveLength(0);
+          await input.press("Enter");
+          await dialog.waitFor();
+          await exactButton(dialog, "Replace objective").click();
           const request = await gateway.waitForRequest("chat.send");
           expect(request.params).toMatchObject({
             message: "Write the rollout notes",
-            intent: { kind: "session-goal-start" },
+            intent: {
+              kind: "session-goal-start",
+              expectedCompletedGoal: { id: "completed-goal", updatedAt: now },
+            },
           });
           expect(await page.getByRole("dialog").count()).toBe(0);
           expect(await gateway.getRequests("sessions.goal.clear")).toHaveLength(0);

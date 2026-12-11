@@ -217,10 +217,9 @@ it.each([0, 1000])("tracks sibling pressure with native leaf limit %i", (leafLim
     [`${parent}/memory.current`, "1599"],
     [`${parent}/memory.stat`, "inactive_file 200"],
   ]);
-  const read = mockCgroupFiles(files);
+  mockCgroupFiles(files);
   // The intermediate service controller is unreadable. The next visible ancestor still counts.
   expect(isMemoryPressureHigh()).toBe(false);
-  expect(read).not.toHaveBeenCalledWith(`${parent}/memory.stat`, "utf8");
   files.set(`${parent}/memory.current`, "1799");
   expect(isMemoryPressureHigh()).toBe(false);
   files.set(`${parent}/memory.current`, "1800");
@@ -235,6 +234,43 @@ it.each([0, 1000])("tracks sibling pressure with native leaf limit %i", (leafLim
   files.set("/proc/self/cgroup", "0::/");
   expect(isMemoryPressureHigh()).toBe(false);
 });
+
+it.each(["/", "/pod"])(
+  "bounds inherited allowance by each ancestor's own working set under %s",
+  (root) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    delete (process.versions as { bun?: string }).bun;
+    vi.spyOn(os, "freemem").mockReturnValue(8 * GiB);
+    vi.spyOn(os, "totalmem").mockReturnValue(16 * GiB);
+    const parent = "/sys/fs/cgroup/slice";
+    const leaf = `${parent}/service`;
+    const files = new Map([
+      ["/proc/self/cgroup", `0::${root === "/" ? "" : root}/slice/service`],
+      ["/proc/self/mountinfo", `30 1 0:27 ${root} /sys/fs/cgroup rw - cgroup2 cgroup rw`],
+      [`${leaf}/memory.max`, "max"],
+      [`${leaf}/memory.high`, "max"],
+      [`${leaf}/memory.current`, "100"],
+      [`${parent}/memory.max`, "2000"],
+      [`${parent}/memory.high`, "max"],
+      [`${parent}/memory.current`, "1900"],
+      [`${parent}/memory.stat`, "inactive_file 500"],
+    ]);
+    mockCgroupFiles(files);
+    expect(readProcessMemory()).toEqual({ limitBytes: 2000, availableBytes: 600 });
+
+    // The leaf has the lower cap, but siblings leave less headroom in the parent.
+    files.set(`${leaf}/memory.max`, "1000");
+    expect(readProcessMemory()).toEqual({ limitBytes: 1000, availableBytes: 600 });
+    files.set(`${parent}/memory.stat`, "inactive_file 200");
+    expect(readProcessMemory()).toEqual({ limitBytes: 1000, availableBytes: 300 });
+    expect(isMemoryPressureHigh()).toBe(true);
+
+    files.set(`${parent}/memory.high`, "1500");
+    expect(readProcessMemory()).toEqual({ limitBytes: 1000, availableBytes: 0 });
+    files.delete(`${parent}/memory.current`);
+    expect(readProcessMemory()).toEqual({ limitBytes: 1000, availableBytes: undefined });
+  },
+);
 
 it("maps only the service's visible cgroup controllers in a delegated mount", async () => {
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");

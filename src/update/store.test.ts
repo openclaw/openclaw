@@ -208,7 +208,7 @@ it.each([
   }
 });
 
-it("publishes the prepared tree by rename and admits no overlapping trial", async () => {
+it("publishes the prepared tree by rename and replaces only an unstarted trial", async () => {
   const dir = await prefix();
   const stage = await allocateStaging({ id: "candidate" }, dir);
   await fs.mkdir(stage.releaseRoot, { recursive: true });
@@ -225,10 +225,15 @@ it("publishes the prepared tree by rename and admits no overlapping trial", asyn
     version: "2.0.0",
   };
   const trial = await createTrialPending(input, dir);
-  for (const phase of ["pending", "trial", "restoring"] as const) {
+  for (const phase of ["trial", "restoring"] as const) {
     await writeTrial({ ...trial, phase }, dir);
     await expect(createTrialPending(input, dir)).rejects.toThrow("already");
   }
+  await writeTrial(trial, dir);
+  expect(await createTrialPending({ ...input, runId: "replacement" }, dir)).toMatchObject({
+    phase: "pending",
+    runId: "replacement",
+  });
   await writeTrial({ ...trial, phase: "committed" }, dir);
   expect(await createTrialPending({ ...input, runId: "next" }, dir)).toMatchObject({
     phase: "pending",

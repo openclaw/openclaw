@@ -419,9 +419,10 @@ Supply the message body in the required `message` argument. Hidden aliases such 
 
 `sessions_send` runs another session on the same Gateway and optionally waits for the response. Its `sessionKey`, `label`, or `agentId` selects local model context, not an external destination. A peer's reply comes back only inline, inside the reply wait. OpenClaw never copies it into the sender later; read a late reply with `sessions_history`. Continue the conversation with another `sessions_send`. To post to a channel, use `message` with an explicit channel and target.
 
-Pass an optional `description` for a sender-written preview up to 280 characters.
-Write one short paragraph without line breaks; any line breaks are replaced by
-spaces. The description cannot be blank. Control UI shows the linked source above
+If `message` is longer than 280 characters, include a sender-written `description`.
+At 280 characters or fewer, the description is optional.
+Write the description as one short paragraph of at most 280 characters; line breaks
+are replaced by spaces. The description cannot be blank. Control UI shows the linked source above
 the message in the same bubble as other participants' messages, collapsed the
 same way as a long message of yours: a few lines that fade out above **Show more**.
 Its time appears on hover or tap. With a description, the preview shows the
@@ -681,7 +682,7 @@ See [Session state awareness](/concepts/session-state) for the full model: event
 
 `sessions_yield` intentionally ends the current turn so the next message can be an announced child completion event. Use it for announcing sub-agents, not [Swarm collectors](/tools/swarm): collectors require explicit result collection through `agents_wait` or an awaited `agents.run()` in OpenClaw Code Mode, and send no completion notification.
 
-`subagents` lists native subagent runs within the controlled session tree. Use the returned `runId` with `action: "wait"` or `action: "cancel"`; cancellation does not grant access to unrelated sessions. ACP, media, shell processes, and cron retain their own status and cancellation owners.
+`subagents` lists native subagent runs within the controlled session tree. Use the returned `runId` with `action: "cancel"`; cancellation does not grant access to unrelated sessions. It has no wait action: wait for collector children with `agents_wait` and their `runId` values in `ids`. ACP, media, shell processes, and cron retain their own status and cancellation owners.
 
 ## Spawning sub-agents
 
