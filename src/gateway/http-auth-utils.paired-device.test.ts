@@ -325,18 +325,6 @@ function readPersonalCookie(
   });
 }
 
-function authorizePersonalCookie(
-  req: ReturnType<typeof personalCookie>,
-  generation: string | undefined,
-  auth = resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
-) {
-  return authorizeControlUiPluginCookieRequest(req, {
-    requestPath: "/plugins/example",
-    auth,
-    authGeneration: generation,
-  });
-}
-
 async function pairBrowser(scopes: string[], auth = AUTH_TOKEN, controlUi = true) {
   const identity = { deviceId: "browser", role: "operator", scopes };
   const requested = await requestDevicePairing({
@@ -838,9 +826,11 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
       await resolveAssistantMediaPolicy({ config: cfg, reader: saved.reader }),
     ).toBeUndefined();
     expect(
-      authorizePersonalCookie(cookieReq, generation)?.requestAuth.controlUiPluginGrants.every(
-        (grant) => grant.scopes.length === 0,
-      ),
+      authorizeControlUiPluginCookieRequest(cookieReq, {
+        auth: resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
+        requestPath: "/plugins/example",
+        authGeneration: generation,
+      })?.requestAuth.controlUiPluginGrants.every((grant) => grant.scopes.length === 0),
     ).toBe(true);
     await setCanonicalUserProfileRole(profile.id, "reader");
     const rotated = await deviceTokens.rotateDeviceToken({
@@ -851,7 +841,13 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     expect(
       await resolveAssistantMediaPolicy({ config: cfg, reader: saved.reader }),
     ).toBeUndefined();
-    expect(authorizePersonalCookie(cookieReq, generation)).toBeNull();
+    expect(
+      authorizeControlUiPluginCookieRequest(cookieReq, {
+        auth: resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
+        requestPath: "/plugins/example",
+        authGeneration: generation,
+      }),
+    ).toBeNull();
     expect(
       await verifyGatewayDeviceToken({
         ...identity,
@@ -954,7 +950,13 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     expect(
       await resolveAssistantMediaPolicy({ config: cfg, reader: narrowReader }),
     ).toBeUndefined();
-    expect(authorizePersonalCookie(narrowCookie, generation)).toBeNull();
+    expect(
+      authorizeControlUiPluginCookieRequest(narrowCookie, {
+        auth: resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
+        requestPath: "/plugins/example",
+        authGeneration: generation,
+      }),
+    ).toBeNull();
     await closeStateDatabaseForTest();
     const reopened = await getPairedDevice(narrow.deviceId);
     expect(reopened?.tokens?.operator?.person).toEqual(identityGrant.person);
@@ -1047,26 +1049,6 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         }
         return req;
       };
-      const check = (
-        req: ReturnType<typeof request>,
-        allowDeviceToken = false,
-        rateLimiter?: Parameters<typeof checkGatewayHttpRequestAuth>[0]["rateLimiter"],
-      ) =>
-        checkGatewayHttpRequestAuth(
-          { req, auth, trustedProxies, cfg, rateLimiter },
-          allowDeviceToken,
-        );
-      const media = async (req: ReturnType<typeof request>, agentId?: string) => {
-        const response = createResponse(req);
-        await handleControlUiAssistantMediaRequest(req, response.res, {
-          auth,
-          trustedProxies,
-          cfg,
-          config: cfg,
-          ...(agentId ? { agentId } : {}),
-        });
-        return response;
-      };
       const wsOptions = {
         auth,
         deviceId: "limited-browser",
@@ -1075,62 +1057,57 @@ it.each(["tailscale", "trusted-proxy"] as const)(
       };
       const ws = await authenticateBrowser(request(), limited, ["operator.admin"], wsOptions);
       expect(ws.authOk).toBe(false);
-      const identityCases = [
-        { label: "same", header: user, login: user, allowed: true },
-        {
-          label: "other",
-          header: "other@example.test",
-          login: "other@example.test",
-          allowed: false,
-        },
-        { label: "missing", header: null, login: user, allowed: method === "tailscale" },
-        ...(method === "tailscale"
-          ? [
-              { label: "mismatch", header: user, login: "other@example.test", allowed: false },
-              { label: "empty", header: "", login: user, allowed: false },
-              { label: "failure", header: user, login: user, allowed: false },
-            ]
-          : []),
-      ];
-      for (const { label, header, login, allowed } of identityCases) {
-        tailscaleLogin = login;
-        whoisFailure = label === "failure";
-        const req = request(limited, undefined, header);
-        const wsReq = ["mismatch", "empty", "failure"].includes(label)
-          ? req
-          : request(undefined, undefined, header);
+      for (const ambientIdentity of [user, "other@example.test", null]) {
+        tailscaleLogin = ambientIdentity ?? user;
+        const allowed =
+          ambientIdentity === user || (method === "tailscale" && ambientIdentity === null);
         for (const field of ["token", "deviceToken"] as const) {
-          const decision = await authenticateBrowser(wsReq, limited, ["operator.read"], {
-            ...wsOptions,
-            field,
-          });
-          expect.soft(decision.authOk, method + "/" + field + "/" + label).toBe(allowed);
+          const decision = await authenticateBrowser(
+            request(undefined, undefined, ambientIdentity),
+            limited,
+            ["operator.read"],
+            { ...wsOptions, field },
+          );
+          expect.soft(decision.authOk, method + "/" + field + "/" + ambientIdentity).toBe(allowed);
         }
-        expect
-          .soft(Boolean(await readBrowser(req, cfg, auth, "users.self")), method + "/http/" + label)
-          .toBe(allowed);
+        const req = request(limited, undefined, ambientIdentity);
+        const http = await readBrowser(req, cfg, auth, "users.self");
+        expect.soft(Boolean(http), method + "/http/" + ambientIdentity).toBe(allowed);
       }
       tailscaleLogin = user;
-      whoisFailure = false;
-      const checkOrigins = async (
-        origins: Array<string | undefined>,
-        requiredOperatorMethod?: string,
-        rateLimiter?: Parameters<typeof checkGatewayHttpRequestAuth>[0]["rateLimiter"],
-      ) => {
-        for (const origin of origins) {
-          const req = request(admin, undefined, user, origin);
-          const allowed = origin !== "https://untrusted.example.test";
-          const http = await readBrowser(req, cfg, auth, requiredOperatorMethod, { rateLimiter });
-          expect.soft(Boolean(http), method + "/control-ui-origin/" + origin).toBe(allowed);
+      if (method === "tailscale") {
+        for (const evidence of ["mismatch", "empty", "failure"] as const) {
+          tailscaleLogin = evidence === "mismatch" ? "other@example.test" : user;
+          whoisFailure = evidence === "failure";
+          const req = request(limited, undefined, evidence === "empty" ? "" : user);
           expect
-            .soft((await check(req, true, rateLimiter)).ok, method + "/api-origin/" + origin)
-            .toBe(allowed);
+            .soft(Boolean(await readBrowser(req, cfg, auth, "users.self")), evidence)
+            .toBe(false);
+          for (const field of ["token", "deviceToken"] as const) {
+            expect
+              .soft(
+                (
+                  await authenticateBrowser(req, limited, ["operator.read"], {
+                    ...wsOptions,
+                    field,
+                  })
+                ).authOk,
+                evidence + "/" + field,
+              )
+              .toBe(false);
+          }
         }
-      };
-      await checkOrigins(
-        [undefined, allowedOrigin, "https://untrusted.example.test"],
-        "config.get",
-      );
+        tailscaleLogin = user;
+        whoisFailure = false;
+      }
+      for (const origin of [undefined, allowedOrigin, "https://untrusted.example.test"]) {
+        const req = request(admin, undefined, user, origin);
+        const allowed = origin !== "https://untrusted.example.test";
+        const http = await readBrowser(req, cfg, auth, "config.get");
+        expect.soft(Boolean(http), method + "/control-ui-origin/" + origin).toBe(allowed);
+        const direct = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg }, true);
+        expect.soft(direct.ok, method + "/api-origin/" + origin).toBe(allowed);
+      }
       if (method === "tailscale") {
         const rateLimiter = createGatewayAuthRateLimiter(
           { maxAttempts: 1, lockoutMs: 60_000, pruneIntervalMs: 0 },
@@ -1139,11 +1116,29 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         try {
           rateLimiter.recordFailure("100.64.0.1", "shared-secret");
           expect(rateLimiter.check("100.64.0.1", "device-token").allowed).toBe(true);
-          await checkOrigins(
-            ["https://untrusted.example.test", allowedOrigin, undefined],
-            undefined,
-            rateLimiter,
-          );
+          for (const origin of ["https://untrusted.example.test", allowedOrigin, undefined]) {
+            const req = request(admin, undefined, user, origin);
+            const allowed = origin !== "https://untrusted.example.test";
+            const read = await authorizeControlUiReadRequestOrReply({
+              req,
+              res: createResponse(req).res,
+              auth,
+              trustedProxies,
+              cfg,
+              rateLimiter,
+            });
+            expect.soft(Boolean(read), "shared-lockout-origin/" + origin).toBe(allowed);
+            expect
+              .soft(
+                (
+                  await checkGatewayHttpRequestAuth(
+                    { req, auth, trustedProxies, cfg, rateLimiter },
+                    true,
+                  )
+                ).ok,
+              )
+              .toBe(allowed);
+          }
           expect(rateLimiter.check("100.64.0.1", "shared-secret").allowed).toBe(false);
         } finally {
           rateLimiter.dispose();
@@ -1151,7 +1146,13 @@ it.each(["tailscale", "trusted-proxy"] as const)(
       }
       for (const declared of [undefined, "operator.admin"]) {
         const req = request(undefined, declared);
-        const response = await media(req);
+        const response = createResponse(req);
+        await handleControlUiAssistantMediaRequest(req, response.res, {
+          auth,
+          trustedProxies,
+          cfg,
+          config: cfg,
+        });
         expect(response.res.statusCode).toBe(403);
         expect(response.getBody()).not.toContain('"canAllow":true');
         const own = await readBrowser(req, cfg, auth, "users.self");
@@ -1163,17 +1164,30 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         [admin, true],
       ] as const) {
         const req = request(token, "operator.admin");
-        const response = await media(req);
+        const response = createResponse(req);
+        await handleControlUiAssistantMediaRequest(req, response.res, {
+          auth,
+          trustedProxies,
+          cfg,
+          config: cfg,
+        });
         expect(response.res.statusCode).toBe(200);
         expect(JSON.parse(response.getBody()).canAllow === true).toBe(canAllow);
       }
       for (const declared of ["operator.read", ""]) {
         const req = request(admin, declared);
         const response = createResponse(req);
-        const read = await readBrowser(req, cfg, auth, "exec.approvals.get", { res: response.res });
+        const read = await authorizeControlUiReadRequestOrReply({
+          req,
+          res: response.res,
+          auth,
+          trustedProxies,
+          cfg,
+          requiredOperatorMethod: "exec.approvals.get",
+        });
         expect.soft(read, method + "/admin-cap/" + declared).toBeNull();
         expect.soft(response.res.statusCode).toBe(403);
-        const checked = await check(req, true);
+        const checked = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg }, true);
         assert(checked.ok);
         expect.soft(checked.requestAuth.deviceOperatorScopes).toEqual(declared ? [declared] : []);
       }
@@ -1209,7 +1223,15 @@ it.each(["tailscale", "trusted-proxy"] as const)(
             encodeURIComponent(mediaTicket),
           method: "HEAD",
         });
-        return (await media(req, "main")).res.statusCode;
+        const response = createResponse(req);
+        await handleControlUiAssistantMediaRequest(req, response.res, {
+          auth,
+          trustedProxies,
+          cfg,
+          config: cfg,
+          agentId: "main",
+        });
+        return response.res.statusCode;
       };
       expect.soft(await savedMediaStatus(), method + "/capped-saved-media").toBe(200);
       const generation = resolveSharedGatewaySessionGeneration(auth, trustedProxies);
@@ -1227,7 +1249,14 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         switched.url = "/plugins/example";
         switched.headers.cookie = cookieReq.headers.cookie;
         expect
-          .soft(authorizePersonalCookie(switched, generation, auth), method + "/unprepared-cookie")
+          .soft(
+            authorizeControlUiPluginCookieRequest(switched, {
+              auth,
+              requestPath: "/plugins/example",
+              authGeneration: generation,
+            }),
+            method + "/unprepared-cookie",
+          )
           .toBeNull();
         expect
           .soft(
@@ -1262,24 +1291,39 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         .toBe(true);
       await deviceTokens.revokeDeviceToken({ deviceId: "admin-browser", role: "operator" });
       expect(await savedMediaStatus()).toBe(404);
-      expect(authorizePersonalCookie(cookieReq, generation, auth)).toBeNull();
+      expect(
+        authorizeControlUiPluginCookieRequest(cookieReq, {
+          auth,
+          requestPath: "/plugins/example",
+          authGeneration: generation,
+        }),
+      ).toBeNull();
       for (const [label, token] of [
         ["limited", limited],
         ["admin", admin],
         ["invalid", "person.invalid"],
       ]) {
         const req = request(token);
-        const checked = await check(req);
+        const checked = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg });
         expect.soft(checked.ok, method + "/legacy-only/" + label).toBe(false);
       }
       await deviceTokens.revokeDeviceToken({ deviceId: "limited-browser", role: "operator" });
       for (const allowDeviceToken of [false, true]) {
         const req = request(limited);
-        expect.soft((await check(req, allowDeviceToken)).ok).toBe(false);
+        expect
+          .soft(
+            (
+              await checkGatewayHttpRequestAuth(
+                { req, auth, trustedProxies, cfg },
+                allowDeviceToken,
+              )
+            ).ok,
+          )
+          .toBe(false);
       }
       if (method === "trusted-proxy") {
         const req = request(undefined, "operator.admin");
-        const direct = await check(req);
+        const direct = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg });
         assert(direct.ok);
         expect(resolveSharedSecretHttpOperatorScopes(req, direct.requestAuth)).toContain(
           "operator.admin",
