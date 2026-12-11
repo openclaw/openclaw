@@ -67,16 +67,16 @@ it("keeps request failures out of loading diagnostics while preserving redaction
     /synthetic-request-secret|synthetic-renderer-secret/,
   );
   view.container.querySelector("summary")!.click();
-  view.getByRole("button", { name: "Copy error", exact: true }).click();
+  view.getByRole("button", { name: "Copy error" }).click();
   await waitForSolid(() => expect(writeText).toHaveBeenCalledWith(expected));
 
-  view.getByRole("button", { name: "Retry", exact: true }).click();
+  view.getByRole("button", { name: "Retry" }).click();
   await waitForSolid(() =>
     expect(view.container.querySelector(".app-toast__message")?.textContent).toBe(
       "Some interface files could not be downloaded. Check your connection, then reload.",
     ),
   );
-  expect(view.getByRole("button", { name: "Reload", exact: true })).not.toBeNull();
+  expect(view.getByRole("button", { name: "Reload" })).not.toBeNull();
   notifyBrowserAuthRestored();
   await waitForSolid(() => expect(view.getByText("Recovered notice")).not.toBeNull());
   expect(view.queryByRole("alert")).toBeNull();
@@ -100,7 +100,7 @@ it("retains the recovery card across changed requests and dismisses same-copy su
   });
   await waitForSolid(() => expect(view.container.querySelector(".app-toast")).not.toBeNull());
   const card = view.container.querySelector<HTMLElement>(".app-toast")!;
-  const action = view.getByRole("button", { name: "Retry", exact: true });
+  const action = view.getByRole("button", { name: "Retry" });
   action.focus();
   const next: ChatViewNoticesProps = {
     error: "Second request failed.",
@@ -112,7 +112,7 @@ it("retains the recovery card across changed requests and dismisses same-copy su
   flush();
   expect(view.getByLabelText("Error details").textContent).toBe("Independent renderer failure");
   expect(view.container.querySelector(".app-toast")).toBe(card);
-  expect(view.getByRole("button", { name: "Retry", exact: true })).toBe(action);
+  expect(view.getByRole("button", { name: "Retry" })).toBe(action);
   expect(document.activeElement).toBe(action);
   card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   const details = view.container.querySelector<HTMLDetailsElement>(
@@ -127,7 +127,7 @@ it("retains the recovery card across changed requests and dismisses same-copy su
   expect(view.container.querySelector(".app-toast")).toBe(card);
   expect(view.container.querySelector("details.lazy-view-error__details")).toBe(details);
   expect(details.open).toBe(true);
-  view.getByRole("button", { name: "Dismiss error", exact: true }).click();
+  view.getByRole("button", { name: "Dismiss error" }).click();
   await waitForSolid(() => {
     expect(view.container.querySelector(".app-toast")).toBeNull();
     expect(view.container.querySelector(".lazy-view-error")).not.toBeNull();
