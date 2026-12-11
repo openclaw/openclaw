@@ -549,6 +549,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         lifecycle.retireObsolete(scopeKey, session);
         if (
           !session ||
+          session.privateSession === true ||
           (event.sessionId !== undefined && event.sessionId !== session.sessionId) ||
           supersededRuns.has(event.runId)
         ) {

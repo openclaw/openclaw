@@ -142,6 +142,7 @@ export function handleMessageEnd(
         rawThinking: extractAssistantThinking(assistantMessage),
       }),
       ctx.params.sessionKey,
+      ctx.params.privateSession,
     );
   // Provider completion can omit thinking_end; close the visible lane before final output.
   if (!suppressSourceReplyOutput) {

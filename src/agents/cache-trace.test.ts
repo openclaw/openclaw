@@ -52,6 +52,12 @@ describe("createCacheTrace", () => {
       env: { OPENCLAW_CACHE_TRACE: "1" },
       sessionKey: "agent:main:dashboard:incognito-private",
     },
+    {
+      label: "/private session prompts",
+      env: { OPENCLAW_CACHE_TRACE: "1" },
+      sessionKey: "agent:main:private:synthetic",
+      privateSession: true,
+    },
   ])("does not record $label", ({ label: _label, ...options }) => {
     const { lines, trace } = memoryTrace(options);
     trace?.recordStage("prompt:before", { prompt: "synthetic private prompt" });

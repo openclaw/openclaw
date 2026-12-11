@@ -75,6 +75,7 @@ type AnthropicPayloadLogger = {
 export function createAnthropicPayloadLogger(
   params: AgentTraceBase & {
     env?: NodeJS.ProcessEnv;
+    privateSession?: boolean;
   },
 ): AnthropicPayloadLogger | null {
   const env = params.env ?? process.env;
@@ -83,7 +84,7 @@ export function createAnthropicPayloadLogger(
   const filePath = fileOverride
     ? resolveUserPath(fileOverride)
     : path.join(resolveStateDir(env), "logs", "anthropic-payload.jsonl");
-  if (!enabled || isIncognitoSessionKey(params.sessionKey)) {
+  if (!enabled || params.privateSession === true || isIncognitoSessionKey(params.sessionKey)) {
     return null;
   }
 

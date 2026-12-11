@@ -52,6 +52,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "config"
   | "sessionPersistence"
   | "sessionKey"
+  | "privateSession"
   | "currentChannelId"
   | "currentMessagingTarget"
   | "currentMessageId"

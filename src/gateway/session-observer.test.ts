@@ -107,6 +107,18 @@ it("does not retain notes for a watched run with no offered utility model", asyn
   expect(harness.completeModel).toHaveBeenCalledOnce();
 });
 
+it("never summarizes a /private session for a watching client", async () => {
+  const harness = createHarness({
+    readSession: vi.fn(() => ({ sessionId: "session-id", updatedAt: 0, privateSession: true })),
+  });
+  await startAndAddToolNotes(harness.observer);
+  await addToolNotes(harness);
+  await advance(12_000);
+  expect(harness.prepareModel).not.toHaveBeenCalled();
+  expect(harness.completeModel).not.toHaveBeenCalled();
+  expect(harness.broadcastToConnIds).not.toHaveBeenCalled();
+});
+
 it("keeps global observer streams scoped to their owning agents", async () => {
   vi.setSystemTime(1_000);
   const harness = createHarness({ subscribe: false });

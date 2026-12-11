@@ -109,6 +109,7 @@ export function handleMessageUpdate(
         content,
       }),
       ctx.params.sessionKey,
+      ctx.params.privateSession,
     );
   if (resolveAssistantMessagePhase(msg) === "commentary" && !isResponsesTextEvent) {
     // Even hidden commentary closes the preceding visible-text scope.
