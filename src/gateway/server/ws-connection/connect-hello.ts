@@ -71,6 +71,7 @@ import { formatForLog, logWs } from "../../ws-log.js";
 import { shouldScheduleBackgroundHealthRefresh } from "../health-refresh-admission.js";
 import { buildGatewaySnapshot, getHealthCache, getHealthVersion } from "../health-state.js";
 import { emitGatewayAuthSecurityEvent } from "./connect-auth-security.js";
+import { projectHelloFeatures } from "./hello-feature-catalog.js";
 import type {
   DeviceAuthorizedGatewayConnect,
   GatewayConnectPhaseContext,
@@ -226,7 +227,7 @@ export async function sendGatewayHello(
       controlUiBuildSource,
       connId,
     },
-    features: {
+    features: projectHelloFeatures(connectParams.caps, {
       methods: gatewayMethods.filter(
         (method) =>
           isOpenClawIdEnabled(context.configSnapshot.gateway?.openclawId) ||
@@ -310,7 +311,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.TALK_SESSION_CLOSE_DISPOSITION,
         GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY,
       ],
-    },
+    }),
     snapshot,
     ...(controlUiLocation
       ? { controlUiUrl: `${controlUiLocation.origin}${controlUiLocation.basePath}` }

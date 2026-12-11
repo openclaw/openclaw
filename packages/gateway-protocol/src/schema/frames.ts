@@ -110,6 +110,8 @@ export const HelloOkSchema = closedObject({
     connId: NonEmptyString,
   }),
   features: closedObject({
+    catalogRevision: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" })),
+    catalogUnchanged: Type.Optional(Type.Literal(true)),
     methods: Type.Array(NonEmptyString),
     events: Type.Array(NonEmptyString),
     capabilities: Type.Optional(Type.Array(NonEmptyString)),
