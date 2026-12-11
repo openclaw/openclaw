@@ -95,6 +95,17 @@ services and processes its commands left running. A sub-agent waiting in
 session to keep it after the sub-agent ends.
 Visible spawned sessions keep their processes until reset, delete or archive.
 
+Archiving a session also archives its supervised sub-agents and their descendants,
+including children in another agent's session store. Independent sessions opened
+with `sessions_create` do not cascade, even if they show the archived session as
+their parent. Restoring a session restores only that session, not its descendants.
+
+Automatic archiving leaves running or otherwise protected sub-agents alone. The
+Gateway periodically revisits them and repairs previously missed cascades in
+small batches; this does not depend on the session retention mode. Doctor reports
+active sub-agents whose parent cannot be found and does not archive them. Completed
+sub-agents of an active parent are not affected by this rule.
+
 A graceful Gateway shutdown writes a resume marker for each running child, then
 cancels it through the ordinary abort path. The child's run stays open. At startup
 the child receives the standard resume input under its saved requester's current
