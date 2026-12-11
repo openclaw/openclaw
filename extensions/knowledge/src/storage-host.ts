@@ -1,6 +1,7 @@
 import type { MessagePort } from "node:worker_threads";
 import type { VaultAccess } from "./access.js";
 import { catalogFacts } from "./catalog.js";
+import type { DiaryBatch } from "./diary-passage.js";
 import { inspectRecord, inspectOntology } from "./inspection.js";
 import { LiveState } from "./live-state.js";
 import { mergeCandidates as findMergeCandidates } from "./merge.js";
@@ -90,8 +91,23 @@ export const operations = {
   remember: (
     s: Storage,
     a: Access,
-    { value, ...options }: { value: In<Storage["remember"]> } & Parameters<Storage["remember"]>[3],
-  ) => s.remember(value, a, "agent", options),
+    input: {
+      value: In<Storage["remember"]>;
+      legacyFlushRequestId?: string;
+      authoredExcerpt?: string | null;
+      workspace?: string;
+      diary?: DiaryBatch;
+    },
+  ) =>
+    s.remember(
+      input.value,
+      a,
+      "agent",
+      input.legacyFlushRequestId,
+      input.authoredExcerpt,
+      input.workspace,
+      input.diary,
+    ),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),
   partitions: (s: Storage) => s.partitions(),
   maintenanceRelink: (s: Storage, a: Access, input: In<Storage["relink"]>) =>

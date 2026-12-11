@@ -135,6 +135,21 @@ it.each([
   },
 );
 
+it("leaves Access unknown instead of failing when the prepared runtime was superseded", async () => {
+  const attempt = { ...attemptWith(discovered), cyberAccessProgram: undefined };
+  attempt.preparedModelRuntime = {
+    ...attempt.preparedModelRuntime!,
+    isCurrent: () => false,
+    readFullModelCatalog: () => {
+      throw new Error("prepared model runtime publication was superseded");
+    },
+  };
+  const extraParams: Record<string, unknown> = {};
+  const guard = await prepareEmbeddedAccessProgramGuard(attempt, extraParams);
+  expect(() => guard?.()).not.toThrow();
+  expect(extraParams.accessPrograms).toBeUndefined();
+});
+
 it("keeps the discovered program across an OAuth refresh of the same account", async () => {
   await expect(prepareEmbeddedAccessProgramGuard(attemptWith(discovered))).resolves.toBeTypeOf(
     "function",
@@ -169,9 +184,9 @@ it("never reuses discovered programs for a different account under the same prof
 
 it.each([
   [["standard"], "daybreak_blue", "standard"],
-  [["daybreak_red"], "daybreak_blue", "daybreak_red"],
-  [["daybreak_red"], "standard", "daybreak_red"],
-] as const)("repairs %s for a saved %s choice to %s", async (programs, selected, expected) => {
+  [["standard", "daybreak_blue"], "daybreak_red", "daybreak_blue"],
+  [["standard", "daybreak_red"], "daybreak_blue", "standard"],
+] as const)("downgrades %s for a saved %s choice to %s", async (programs, selected, expected) => {
   const attempt = { ...attemptWith(discovered, [...programs]), cyberAccessProgram: selected };
   const extraParams = { accessPrograms: { cyber: selected as CyberAccessProgram } };
   const check = await prepareEmbeddedAccessProgramGuard(attempt, extraParams);
@@ -180,6 +195,22 @@ it.each([
   expect(check).toBeTypeOf("function");
   expect(() => check?.()).not.toThrow();
 });
+
+it.each(["standard", "daybreak_blue"] as const)(
+  "refuses to escalate %s to daybreak_red on a Red-only model",
+  async (selected) => {
+    const attempt = {
+      ...attemptWith(discovered, ["daybreak_red"]),
+      cyberAccessProgram: selected,
+    };
+    const extraParams = { accessPrograms: { cyber: selected as CyberAccessProgram } };
+    await expect(prepareEmbeddedAccessProgramGuard(attempt, extraParams)).rejects.toMatchObject({
+      code: "OPENAI_ACCESS_PROGRAM_UNAVAILABLE",
+    });
+    expect(extraParams.accessPrograms.cyber).toBe(selected);
+    expect(readAccessProgramFallback(extraParams)).toBeUndefined();
+  },
+);
 
 it("preserves explicit empty Access at the Responses request boundary", async () => {
   const attempt = { ...attemptWith(discovered, ["daybreak_red"]), cyberAccessProgram: undefined };

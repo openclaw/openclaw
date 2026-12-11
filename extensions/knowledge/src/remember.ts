@@ -24,7 +24,6 @@ import {
 } from "./occurrence-evidence.js";
 import {
   REMEMBER_EXCERPT_MAX_BYTES,
-  type RememberInput,
   type RememberItem,
   type RememberOutput,
   type RememberResult,
@@ -95,7 +94,7 @@ function passageHits(entries: DiaryEntry[], text: string, heading?: string, cita
 export function planDiaryBatch(
   data: Snapshot,
   withdrawn: Set<string>,
-  input: RememberInput,
+  input: { items: readonly RememberItem[]; attribution: string },
   diary: DiaryBatch,
   root: string,
   createdHere: (id: string) => boolean,

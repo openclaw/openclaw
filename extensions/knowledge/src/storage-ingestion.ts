@@ -12,6 +12,7 @@ import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
+import { contradictsCitedPassage } from "./claim-polarity.js";
 import type { DiaryBatch } from "./diary-passage.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { referenceIds } from "./merge.js";
@@ -34,6 +35,8 @@ import { planRelink, relinkRequestId, unlinkedClaims } from "./relink.js";
 import {
   RememberInput,
   REMEMBER_EXCERPT_MAX_BYTES,
+  NOTHING_SAVED,
+  UNVERIFIED_USER_EXCERPT,
   type RememberOutput,
 } from "./remember-contract.js";
 import {
@@ -71,7 +74,11 @@ function legacyRememberBatchIntent(
   vaultId: string,
   receipt: Receipt,
   records: NonNullable<Plan["records"]>,
-): string {
+): string | undefined {
+  const attribution = input.attribution;
+  if (typeof attribution !== "string") {
+    return undefined;
+  }
   const items = (receipt.items ?? []).flatMap(({ key, id }) => {
     const item = /^i\d+$/.test(key) ? input.items[Number(key.slice(1))] : undefined,
       record = records.find((r) => r.id === id),
@@ -92,7 +99,7 @@ function legacyRememberBatchIntent(
                 sha256: digest(input.excerpt),
                 end_line: input.excerpt.split(/\r?\n/).length,
               },
-              input.attribution,
+              attribution,
             ),
           },
         ]
@@ -154,8 +161,6 @@ function recordedRememberPlan(
 
 // The journal retains structured records, serialized records, and their file changes.
 const CLAIM_GROUP_INPUT_MIB = 32;
-
-const diaryAttribution = (file: string, agentId: string) => `${file} (imported by ${agentId})`;
 
 type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
 
@@ -533,14 +538,18 @@ export class StorageIngestion extends StorageLifecycle {
     value: RememberInput,
     access: VaultAccess,
     actor: string,
-    { legacyFlushRequestId, diary }: { legacyFlushRequestId?: string; diary?: DiaryBatch } = {},
+    legacyFlushRequestId?: string,
+    authoredExcerpt?: string | null,
+    workspace?: string,
+    diary?: DiaryBatch,
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, value) ||
       !value.requestId ||
-      (diary && value.items.length !== diary.observations.length) ||
+      (diary &&
+        (value.attribution !== "DREAMS.md" || value.items.length !== diary.observations.length)) ||
       Buffer.byteLength(value.excerpt) > REMEMBER_EXCERPT_MAX_BYTES ||
-      !value.attribution.trim() ||
+      (typeof value.attribution === "string" && !value.attribution.trim()) ||
       value.items.some((i) => !i.text.trim())
     ) {
       throw new Error(
@@ -548,7 +557,7 @@ export class StorageIngestion extends StorageLifecycle {
       );
     }
     const input = diary
-      ? { ...value, attribution: diaryAttribution(value.attribution, access.agentId) }
+      ? { ...value, attribution: `DREAMS.md (imported by ${access.agentId})` }
       : value;
     access.assertCurrent();
     if (!this.config.writesEnabled) {
@@ -645,35 +654,85 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
-    const { plan, fingerprint } = await this.run(access, async (vault) => {
-      const data = await vault.scan();
-      const decisions = this.store.withDatabase((db) => {
-        const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
-        if (!diary) {
-          return planRemember(data, eligible(data, withdrawn, false), input, withdrawn);
-        }
-        const createdHere = (id: string) =>
-          executeSqliteQueryTakeFirstSync(
-            db,
-            getNodeSqliteKysely<StorageTables>(db)
-              .selectFrom("history")
-              .select("agent_id")
-              .where("scope", "=", scope)
-              .where("id", "=", id)
-              .where("revision", "=", 1)
-              .limit(1),
-          )?.agent_id === access.agentId;
-        return planDiaryBatch(
-          data,
-          withdrawn,
-          input,
-          diary,
-          path.join(this.config.root, scope),
-          createdHere,
+    if (authoredExcerpt === null) {
+      throw new Error(UNVERIFIED_USER_EXCERPT);
+    }
+    const sourceExcerpt =
+      typeof input.attribution === "string" ? (authoredExcerpt ?? input.excerpt) : input.excerpt;
+    if (
+      sourceExcerpt !== input.excerpt &&
+      Buffer.byteLength(sourceExcerpt) > REMEMBER_EXCERPT_MAX_BYTES
+    ) {
+      throw new Error("The source passage exceeds 16 KiB. Cite a shorter passage.");
+    }
+    if (typeof input.attribution === "string" && authoredExcerpt) {
+      const index = input.items.findIndex((item) =>
+        contradictsCitedPassage(item.text, authoredExcerpt),
+      );
+      if (index !== -1) {
+        throw new Error(
+          `${NOTHING_SAVED} Claim ${index + 1} reverses the cited passage. Resubmit the supported claims.`,
         );
-      });
-      return { plan: decisions, fingerprint: data.ontology?.fingerprint };
-    });
+      }
+    }
+    const { plan, fingerprint, documentEvidence, attribution } = await this.run(
+      access,
+      async (vault) => {
+        let document;
+        let sourceLabel: string;
+        if (typeof input.attribution === "string") {
+          sourceLabel = input.attribution;
+        } else {
+          const { retainRememberDocument } = await import("./attachment-file.js");
+          document = await retainRememberDocument(
+            input.attribution,
+            input.excerpt,
+            path.join(this.config.root, scope),
+            workspace,
+            access.assertCurrent,
+            (chunk) => this.attach(chunk, access),
+          );
+          sourceLabel = document.evidence.attribution;
+        }
+        const data = await vault.scan();
+        const learning = {
+          items: input.items,
+          attribution: sourceLabel,
+          excerpt: document ? document.passage : sourceExcerpt,
+        };
+        const plan = this.store.withDatabase((db) => {
+          const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
+          if (!diary) {
+            return planRemember(data, eligible(data, withdrawn, false), learning, withdrawn);
+          }
+          const createdHere = (id: string) =>
+            executeSqliteQueryTakeFirstSync(
+              db,
+              getNodeSqliteKysely<StorageTables>(db)
+                .selectFrom("history")
+                .select("agent_id")
+                .where("scope", "=", scope)
+                .where("id", "=", id)
+                .where("revision", "=", 1)
+                .limit(1),
+            )?.agent_id === access.agentId;
+          return planDiaryBatch(
+            data,
+            withdrawn,
+            learning,
+            diary,
+            path.join(this.config.root, scope),
+            createdHere,
+          );
+        });
+        return {
+          attribution: sourceLabel,
+          documentEvidence: document?.evidence,
+          plan,
+          fingerprint: data.ontology?.fingerprint,
+        };
+      },
+    );
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
     const uploadId = this.store.withDatabase((db) => {
       const find = (id: string) =>
@@ -701,9 +760,9 @@ export class StorageIngestion extends StorageLifecycle {
           requestId: uploadId,
           filename,
           mediaType,
-          attribution: input.attribution,
+          attribution,
           offset: 0,
-          data: Buffer.from(input.excerpt).toString("base64"),
+          data: Buffer.from(sourceExcerpt).toString("base64"),
           final: true,
         };
         if (inserts.length) {
@@ -729,8 +788,8 @@ export class StorageIngestion extends StorageLifecycle {
           expectedOntologyFingerprint: fingerprint,
           items: inserts.map((n) => {
             const occurrence = diary?.observations[n];
-            const excerpt = occurrence?.excerpt ?? input.excerpt;
-            const evidence = {
+            const excerpt = occurrence?.excerpt ?? sourceExcerpt;
+            const evidence = documentEvidence ?? {
               ...(recovered?.evidence ?? {
                 path: occurrence
                   ? `artifacts/${requestId}/${n}/${filename}`
@@ -738,7 +797,7 @@ export class StorageIngestion extends StorageLifecycle {
                 sha256: digest(excerpt),
                 filename,
                 mediaType,
-                attribution: input.attribution,
+                attribution,
                 size: Buffer.byteLength(excerpt),
               }),
               ...(diary &&
@@ -749,10 +808,10 @@ export class StorageIngestion extends StorageLifecycle {
               start_line: 1,
               end_line: excerpt.split(/\r?\n/).length,
             };
-            if (!recovered) {
+            if (!documentEvidence && !recovered) {
               excerpts[evidence.path] = excerpt;
             }
-            const claim = claimPayload(input.items[n]!, plan[n]!, evidence, input.attribution);
+            const claim = claimPayload(input.items[n]!, plan[n]!, evidence, attribution);
             if (diary) {
               claim.assertion_origin = "agent_inference";
             }
