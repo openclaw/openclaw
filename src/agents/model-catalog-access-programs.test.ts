@@ -195,7 +195,7 @@ it("defaults a model that cannot run at Standard to its one advertised program",
     project(["daybreak_red"], {
       agents: { defaults: { params: { accessPrograms: { cyber: "standard" } } } },
     }),
-  ).toBe("standard");
+  ).toBe("daybreak_red");
 });
 
 it.each([
