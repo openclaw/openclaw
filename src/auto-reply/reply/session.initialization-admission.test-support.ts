@@ -110,6 +110,35 @@ export function registerSessionInitializationAdmissionTests({
       updatedAt: Date.now(),
       sessionStartedAt: Date.now(),
     });
+  it("refuses a scheduled turn whose owner requires a sandbox in an existing host session", async () => {
+    const startTurn = (scope: Scope) =>
+      initSessionState({
+        cfg: { session: { store: scope.storePath } },
+        ctx: {
+          ...telegramTurn(scope.sessionKey, "run this on the host", "scheduled-guest"),
+          SessionCreation: {
+            via: "cron",
+            actor: { type: "human", source: "profile", id: "profile-guest" },
+            sandbox: "required",
+          },
+        },
+      });
+    const hostScope = await makeScope("sandbox-required-host-session");
+    await seed(hostScope, "host-session", "host-generation");
+    await expect(startTurn(hostScope)).rejects.toThrow(/requires a sandboxed session/u);
+    expect(loadSessionEntry({ ...hostScope, readConsistency: "latest" })?.sandbox).toBeUndefined();
+    // The owner's own sandboxed session and a session the turn creates stay available.
+    const sandboxedScope = await makeScope("sandbox-required-own-session");
+    await upsertSessionEntryCore(sandboxedScope, {
+      sessionId: "sandboxed-session",
+      updatedAt: Date.now(),
+      sessionStartedAt: Date.now(),
+      sandbox: "required",
+    });
+    expect((await startTurn(sandboxedScope)).sessionId).toBe("sandboxed-session");
+    const created = await startTurn(await makeScope("sandbox-required-new-session"));
+    expect(created.sessionEntry.sandbox).toBe("required");
+  });
   it.each(["queued", "committed", "channel"] as const)(
     "doesn't count %s input again at dispatch or promotion",
     async (kind) => {

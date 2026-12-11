@@ -466,6 +466,7 @@ export async function ensureGitCheckout(params: {
   env?: NodeJS.ProcessEnv;
   assertCurrent?: () => void;
 }): Promise<GitCheckoutResult> {
+  await createSystemPackageOwnershipInspection(params.timeoutMs).assertUnowned(params.dir);
   const gitEnv = params.env ?? (await createGlobalInstallEnv());
   const dirExists = await pathExists(params.dir);
   if (!dirExists || !(await isGitCheckout(params.dir))) {

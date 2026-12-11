@@ -12,6 +12,10 @@ import {
 import { readPackageName, readPackageVersion } from "../infra/package-json.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
+import {
+  runtimeProcessExternalPackageEntrypoints,
+  runtimeProcessGatewayEntrypointNames,
+} from "../infra/runtime-process-manifest.js";
 import { isBunRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import {
   hasGatewayServiceLauncherOverride,
@@ -191,6 +195,49 @@ export function resolveServiceEntrypoint(
     return path.win32.resolve(workingDirectory, entrypoint);
   }
   return undefined;
+}
+
+/** The physical program a service starts, not the release a resident launcher would select. */
+export async function findPinnedGatewayReleaseEntry(
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  releasesDirectory: string,
+): Promise<string | undefined> {
+  const { position } = resolveRuntimeScriptPosition(command.programArguments);
+  const entry =
+    typeof position === "number"
+      ? command.programArguments[position]
+      : position.kind === "not-runtime"
+        ? command.programArguments[0]
+        : undefined;
+  if (!entry) {
+    return undefined;
+  }
+  const workingDirectory = command.workingDirectory;
+  const absolute = path.isAbsolute(entry)
+    ? entry
+    : workingDirectory && path.isAbsolute(workingDirectory)
+      ? `${workingDirectory}/${entry}`
+      : undefined;
+  if (!absolute) {
+    return undefined;
+  }
+  const [program, releases] = await Promise.all(
+    [absolute, releasesDirectory].map((file) => fs.realpath(file).catch(() => undefined)),
+  );
+  if (!program || !releases) {
+    return undefined;
+  }
+  const [id, name, ...parts] = path.relative(releases, program).split(path.sep);
+  if (!id || id === ".." || name !== "openclaw") {
+    return undefined;
+  }
+  const file = parts.join("/");
+  return file === runtimeProcessExternalPackageEntrypoints.cliLauncher ||
+    runtimeProcessGatewayEntrypointNames.some(
+      (key) => runtimeProcessExternalPackageEntrypoints[key] === file,
+    )
+    ? program
+    : undefined;
 }
 
 function tryRealpath(value: string): Promise<string>;

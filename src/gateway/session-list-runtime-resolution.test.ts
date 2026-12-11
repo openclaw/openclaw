@@ -1,15 +1,90 @@
 import { expect, it, vi } from "vitest";
 import * as harnessPolicy from "../agents/harness/policy.js";
 import { registerAgentHarness } from "../agents/harness/registry.js";
+import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { filterSessionEntries } from "./session-list-filters.js";
-import { writeRow } from "./session-row-projection-read-fixtures.test-support.js";
+import { listRows, writeRow } from "./session-row-projection-read-fixtures.test-support.js";
 import { withSessionRowProjectionState } from "./session-row-projection.test-support.js";
 import { prepareSessionRowSelection } from "./session-utils-list.js";
+import * as sessionModels from "./session-utils-model.js";
+
+it("projects thinking only for selected rows across repeated session lists", async () => {
+  await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+    withSessionRowProjectionState(async (create) => {
+      let cfg: OpenClawConfig = { agents: { defaults: { model: "fixture/first" } } };
+      setRuntimeConfigSnapshot(cfg);
+      const key = "agent:main:archived-0";
+      const entry = { archivedAt: 1, updatedAt: 2, thinkingLevel: "low" };
+      writeRow(key, entry);
+      for (let index = 1; index < 12; index++) {
+        writeRow(`agent:main:archived-${index}`, { archivedAt: 1, thinkingLevel: "off" });
+      }
+      const firstModel = {
+        provider: "fixture",
+        id: "first",
+        name: "First",
+        reasoning: true,
+        contextWindow: 8192,
+        contextTokens: 8192,
+      };
+      let catalog = [firstModel];
+      const projection = await create({
+        cfg,
+        getConfig: () => cfg,
+        getModelCatalog: async () => catalog,
+      });
+      await projection.prepareSelection({ includeCatalog: true });
+      using thinking = vi.spyOn(sessionModels, "resolveGatewaySessionThinkingProjectionInternal");
+      const list = (search: string) => listRows(projection, { search, archived: true, limit: 1 });
+
+      for (let request = 0; request < 4; request++) {
+        expect((await list("codex")).sessions).toEqual([]);
+      }
+      expect(thinking).not.toHaveBeenCalled();
+
+      const expectFirst = async (
+        search: string,
+        model: string,
+        contextTokens: number,
+        thinkingLevel = "low",
+      ) => {
+        expect((await list(search)).sessions).toMatchObject([
+          { key, model, contextTokens, thinkingLevel },
+        ]);
+      };
+      for (let request = 0; request < 4; request++) {
+        await expectFirst("openclaw", "first", 8192);
+      }
+      expect(thinking).toHaveBeenCalledOnce();
+
+      catalog = [{ ...firstModel, contextWindow: 16_384, contextTokens: 16_384 }];
+      notifyPreparedModelRuntimePublication({
+        phase: "catalog-published",
+        modelFactsChanged: true,
+      });
+      await projection.prepareSelection({ includeCatalog: true });
+      await expectFirst("openclaw", "first", 16_384);
+
+      cfg = { agents: { defaults: { model: "fixture/second" } } };
+      setRuntimeConfigSnapshot(cfg);
+      expect((await list("first")).sessions).toEqual([]);
+      expect((await list("second")).sessions).toMatchObject([{ key, model: "second" }]);
+
+      writeRow(key, {
+        ...entry,
+        providerOverride: "fixture",
+        modelOverride: "first",
+        thinkingLevel: "high",
+      });
+      await expectFirst("first", "first", 16_384, "high");
+    }, true),
+  );
+});
 
 it("shares runtime decisions while projecting a cold page in one materialization slice", async () => {
   await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>

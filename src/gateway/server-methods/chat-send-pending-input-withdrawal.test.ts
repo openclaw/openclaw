@@ -52,7 +52,7 @@ type FollowupFixture = Awaited<ReturnType<typeof createBrowserFollowupFixture>>;
 async function startInput(storage: "durable" | "memory" = "durable") {
   const fixture = await createBrowserFollowupFixture({ storage });
   const cleanup = async () => {
-    clearFollowupQueue(fixture.scope.sessionKey);
+    clearFollowupQueue(fixture.scope.sessionKey, "reset");
     await fixture.cleanup();
   };
   try {
@@ -204,7 +204,7 @@ describe("queued chat input withdrawal", () => {
     ["admitted", "timeout", "timeout", false],
     ["queued", "stop", "stop", false],
     ["queued", "restart", "restart", false],
-    ["signal", undefined, "aborted", false],
+    ["signal", undefined, "external_signal", false],
     ["consumed", "rpc", undefined, false],
     ["queued", "rpc", "rpc", true],
   ] as const)(
@@ -241,7 +241,11 @@ describe("queued chat input withdrawal", () => {
             runIds: [runId],
           });
         } else {
-          const params = { runId, stopReason };
+          const params = {
+            runId,
+            stopReason,
+            diagnosticReason: stopReason ?? "rpc",
+          };
           const result = abortChatRunById(createChatAbortOps(context), params);
           expect(result.aborted).toBe(true);
         }

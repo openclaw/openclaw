@@ -1,4 +1,5 @@
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
+import { WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { availableWorkerSlots } from "../../packages/gateway-protocol/src/worker-capacity.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
@@ -31,6 +32,7 @@ export function isNodeWorkerHostClientId(
 
 export type NodeWorkerBundleStatusObservation = {
   bundleHash: string;
+  protocolFeatures?: readonly string[];
   status: NodeWorkerBundleStatus;
 };
 
@@ -150,7 +152,7 @@ export async function waitForNodeRunnerAvailability(
     getIssue?: (nodeId: string) => NodeRunnerInventoryIssue | undefined;
   },
   nodeId: string,
-  options: { signal: AbortSignal; assertCurrent: () => void },
+  options: { signal: AbortSignal; assertCurrent: () => void; afterConnId?: string },
 ): Promise<void> {
   let changed = createDeferredCore();
   const unsubscribe = publisher.subscribe(nodeId, () => changed.resolve());
@@ -166,7 +168,7 @@ export async function waitForNodeRunnerAvailability(
         options.signal,
       );
       assertCurrent();
-      if (node && transport.isCurrent(node)) {
+      if (node && node.connId !== options.afterConnId && transport.isCurrent(node)) {
         return;
       }
       const issue = transport.getIssue?.(nodeId);
@@ -195,6 +197,7 @@ export function collectNodeRunnerCatalogState(params: {
 }) {
   const sessionHostNodeIds = new Set<string>();
   const deviceFolderNodeIds = new Set<string>();
+  const requesterProcessStopByNodeId = new Map<string, boolean>();
   const issuesByNodeId = new Map<string, NodeRunnerInventoryIssue[]>();
   const workerSlotsByNodeId = new Map<string, NodeWorkerCapacitySnapshot>();
   const workerBundleByNodeId = new Map<string, NodeWorkerBundleStatus>();
@@ -207,6 +210,14 @@ export function collectNodeRunnerCatalogState(params: {
     const proof = resolveNodeWorkerSupervisorState(current, state.runnerInventoryByConn);
     if (proof && proof.pairingGeneration === node.pairingGeneration) {
       sessionHostNodeIds.add(node.nodeId);
+      const installed = state.bundleStatusByConn.get(node.connId);
+      requesterProcessStopByNodeId.set(
+        node.nodeId,
+        proof.workerHost.requesterProcessStop === 1 &&
+          installed?.status.status === "installed" &&
+          installed.protocolFeatures?.includes(WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE) ===
+            true,
+      );
       if (proof.workerHost.deviceFolders === true) {
         deviceFolderNodeIds.add(node.nodeId);
       }
@@ -230,6 +241,7 @@ export function collectNodeRunnerCatalogState(params: {
   return {
     sessionHostNodeIds,
     deviceFolderNodeIds,
+    requesterProcessStopByNodeId,
     issuesByNodeId,
     workerSlotsByNodeId,
     workerBundleByNodeId,

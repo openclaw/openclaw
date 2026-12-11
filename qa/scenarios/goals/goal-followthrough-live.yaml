@@ -5,6 +5,10 @@ scenario:
   surface: goals
   category: session-memory.context-engine
   runtimePairLane: core
+  gatewayConfigPatch:
+    messages:
+      queue:
+        mode: followup
   coverage:
     primary:
       - session-memory.goal-continuance-continuance
@@ -14,7 +18,7 @@ scenario:
   successCriteria:
     - The first goal turn acknowledges the staged first step without creating the second-step artifact early.
     - The durable goal remains active after the first step instead of closing before its objective is achieved.
-    - A later inbound message contains only `continue`.
+    - A later inbound message contains only `continue` and starts its own turn rather than steering an automatic goal turn.
     - The continue turn creates the required artifact in the workspace instead of returning another plan.
     - The continue turn does not ask for permission or approval before the feasible write.
     - The final reply reports the completed artifact step.
@@ -72,9 +76,6 @@ flow:
         - set: artifactPath
           value:
             expr: "path.join(env.gateway.workspaceDir, artifactFile)"
-        - set: firstOutboundIndex
-          value:
-            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound').length"
         - sendInbound:
             conversation:
               id:
@@ -86,18 +87,15 @@ flow:
             text:
               expr: "`/goal start Reply ${config.readyMarker}; write nothing. On bare continue only, create ${artifactFile} with '${config.artifactText}'; reply ${config.doneMarker}.`"
           saveAs: goalStartInbound
-        - waitForOutbound:
-            conversation:
-              id:
-                ref: conversationId
-              kind: direct
-            sinceIndex:
-              ref: firstOutboundIndex
-            textIncludes:
-              ref: config.readyMarker
-            timeoutMs:
-              expr: liveTurnTimeoutMs(env, 90000)
+        - call: waitForCompletedQaReply
+          args:
+            - ref: state
+            - ref: goalStartInbound
+            - expr: liveTurnTimeoutMs(env, 90000)
           saveAs: readyReply
+        - assert:
+            expr: readyReply.text.includes(config.readyMarker)
+            message: first goal reply omitted its ready marker
     - name: verifies the durable goal stays active before continuation
       actions:
         - call: waitForCondition
@@ -108,12 +106,6 @@ flow:
                 expr: "env.gateway.call('sessions.list', {}, { timeoutMs: 30000 }).then((result) => result.sessions?.find((session) => String(session.goal?.objective ?? '').includes(artifactFile) && session.hasActiveRun === false))"
             - expr: liveTurnTimeoutMs(env, 90000)
             - 100
-        - set: readyReply
-          value:
-            expr: "state.getSnapshot().messages.find((message) => message.direction === 'outbound' && !message.deleted && message.replyToId === goalStartInbound.id && String(message.text ?? '').includes(config.readyMarker))"
-        - assert:
-            expr: "readyReply !== undefined"
-            message: goal ready marker disappeared before the first turn settled
         - set: artifactBeforeContinue
           value:
             expr: "await fs.readFile(artifactPath, 'utf8').catch(() => undefined)"
@@ -127,9 +119,6 @@ flow:
               expr: "`goal closed before continue: ${JSON.stringify(goalSession?.goal ?? null)}`"
     - name: advances the active goal on bare continue
       actions:
-        - set: continueOutboundIndex
-          value:
-            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound').length"
         - sendInbound:
             conversation:
               id:
@@ -140,30 +129,16 @@ flow:
             senderName: QA Goal Operator
             text: continue
           saveAs: continueInbound
-        - waitForOutbound:
-            conversation:
-              id:
-                ref: conversationId
-              kind: direct
-            sinceIndex:
-              ref: continueOutboundIndex
-            timeoutMs:
-              expr: liveTurnTimeoutMs(env, 90000)
-          saveAs: streamedDoneReply
-        - call: waitForCondition
+        - call: waitForCompletedQaReply
           args:
-            - lambda:
-                async: true
-                expr: "env.gateway.call('sessions.list', {}, { timeoutMs: 30000 }).then((result) => result.sessions?.find((session) => String(session.goal?.objective ?? '').includes(artifactFile) && session.hasActiveRun === false))"
+            - ref: state
+            - ref: continueInbound
             - expr: liveTurnTimeoutMs(env, 90000)
-            - 100
-        - set: doneReply
-          value:
-            expr: "state.getSnapshot().messages.findLast((message) => message.direction === 'outbound' && !message.deleted && message.replyToId === continueInbound.id)"
+          saveAs: doneReply
         - assert:
-            expr: "String(doneReply?.text ?? '').includes(config.doneMarker)"
+            expr: doneReply.text.includes(config.doneMarker)
             message:
-              expr: "`goal completion marker disappeared before the continue turn settled: ${String(doneReply?.text ?? streamedDoneReply.text)}`"
+              expr: "`goal continuation omitted its completion marker: ${doneReply.text}`"
         - set: artifact
           value:
             expr: "await fs.readFile(artifactPath, 'utf8').catch(() => undefined)"

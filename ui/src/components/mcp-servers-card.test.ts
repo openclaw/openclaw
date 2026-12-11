@@ -176,11 +176,16 @@ async function mountLoginCard(
   vi.spyOn(uuid, "generateUUID").mockReturnValue(loginSessionId);
   const open = vi.spyOn(window, "open").mockReturnValue(null);
   const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
-  const request = vi.spyOn(client, "request").mockRejectedValue(new Error("Unexpected request"));
+  const request = vi.spyOn(client, "request").mockImplementation(async (method) => {
+    if (method === "mcp.authStatus") {
+      return { servers: [{ serverName: "docs", state: "unauthenticated" }] };
+    }
+    throw new Error(`Unexpected request: ${method}`);
+  });
   const mounted = await mountCard({
     client,
     admin: options.admin,
-    methods: options.methods ?? ["mcp.authLogin"],
+    methods: options.methods ?? ["mcp.authLogin", "mcp.authStatus"],
     servers: { docs: options.server ?? oauthServer },
   });
   return { ...mounted, request, open };
@@ -255,6 +260,8 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
   const { card, request, open, connection } = await mountLoginCard();
   request.mockImplementation(async (method) => {
     switch (method) {
+      case "mcp.authStatus":
+        return { servers: [{ serverName: "docs", state: "unauthenticated" }] };
       case "mcp.authLogin":
         return { done: false, status: "running" };
       case "wizard.next":
@@ -266,10 +273,11 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
         throw new Error(`Unexpected request: ${method}`);
     }
   });
-  expect([request.mock.calls, open.mock.calls]).toEqual([[], []]);
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
+  expect(open).not.toHaveBeenCalled();
   expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
   openRow(card, "docs");
-  expectNamedAction(card, "Sign in to docs", "Sign in");
+  await waitForFast(() => expectNamedAction(card, "Sign in to docs", "Sign in"));
   actionButton(card, "Sign in").click();
   await waitForFast(() =>
     expect(open).toHaveBeenCalledWith(loginUrl, "_blank", "noopener,noreferrer"),
@@ -294,7 +302,60 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
   expect(card.querySelector(".wizard-step__external-link")).toBe(link);
   actionButton(card, "Cancel").click();
   await waitForFast(() => expect(card.querySelector("openclaw-modal-dialog")).toBeNull());
-  expect(actionButton(card, "Sign in").disabled).toBe(false);
+  await waitForFast(() => expect(actionButton(card, "Sign in").disabled).toBe(false));
+});
+it("offers sign-in on the open card after a saved grant is cleared elsewhere", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
+  const request = vi.spyOn(client, "request").mockResolvedValue({
+    servers: [{ serverName: "docs", state: "authorized" }],
+  });
+  const { card } = await mountCard({
+    client,
+    methods: ["mcp.authLogin", "mcp.authStatus"],
+    servers: { docs: oauthServer },
+  });
+  openRow(card, "docs");
+  await waitForFast(() => expect(card.textContent).toContain("Signed in"));
+  request.mockResolvedValue({ servers: [{ serverName: "docs", state: "unauthenticated" }] });
+  await vi.advanceTimersByTimeAsync(15_000);
+  await waitForFast(() => expectNamedAction(card, "Sign in to docs", "Sign in"));
+  expect(card.textContent).not.toContain("Signed in");
+  request.mockClear();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(request).not.toHaveBeenCalled();
+});
+it("shows a failed grant read and the saved sign-in on retry", async () => {
+  const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
+  vi.spyOn(client, "request")
+    .mockRejectedValueOnce(new Error("unknown method: mcp.authStatus"))
+    .mockResolvedValue({
+      servers: [
+        { serverName: "calendar", state: "authorized" },
+        { serverName: "docs", state: "requires-authorization" },
+      ],
+    });
+  const { card } = await mountCard({
+    client,
+    methods: ["mcp.authLogin"],
+    servers: { calendar: oauthServer, docs: oauthServer },
+  });
+  openRow(card, "calendar");
+  await waitForFast(() => expect(card.textContent).toContain("unknown method: mcp.authStatus"));
+  expect(card.querySelector('[aria-label="Sign in to calendar"]')).toBeNull();
+  actionButton(card, "Retry").click();
+  await waitForFast(() => {
+    expect(card.querySelector('[data-mcp-name="calendar"]')?.textContent).toContain("Signed in");
+    expect(card.querySelector('[aria-label="Sign in to calendar"]')).toBeNull();
+    expect(card.textContent).not.toContain("once you have signed in");
+  });
+  openRow(card, "docs");
+  expectNamedAction(card, "Sign in to docs", "Sign in");
 });
 const unavailableLoginCases: [NonNullable<Parameters<typeof mountLoginCard>[0]>, string][] = [
   [{ methods: [] }, loginCommand],
@@ -326,14 +387,17 @@ it.each(unavailableLoginCases)(
       expect(controls.length).toBeGreaterThan(0);
       expect(controls.every((button) => button.disabled)).toBe(true);
       expect(
-        controls.every((button) => button.title === "You need admin access to change MCP servers."),
+        controls.every(
+          (button) =>
+            button.title === "Only admins can change MCP servers. Ask an admin to make the change.",
+        ),
       ).toBe(true);
       expect(enabledSwitch(card, "docs").disabled).toBe(true);
       enabledSwitch(card, "docs").click();
       expect(harness.patch).not.toHaveBeenCalled();
     }
     expect(card.querySelector("openclaw-modal-dialog")).toBeNull();
-    expect(request).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
     expect(open).not.toHaveBeenCalled();
   },
 );
@@ -349,10 +413,13 @@ it.each(["target replacement", "agent selection", "disconnect", "capability drop
         nextRequested.resolve();
         return lateNext.promise;
       })
-      .mockResolvedValue({ status: "cancelled" });
+      .mockImplementation(async (method) =>
+        method === "mcp.authStatus" ? { servers: [] } : { status: "cancelled" },
+      );
     const replacement = new GatewayBrowserClient({ url: "ws://gateway-b.example.test" });
-    const replacementRequest = vi.spyOn(replacement, "request");
+    const replacementRequest = vi.spyOn(replacement, "request").mockResolvedValue({ servers: [] });
     openRow(card, "docs");
+    await waitForFast(() => expectNamedAction(card, "Sign in to docs", "Sign in"));
     actionButton(card, "Sign in").click();
     await nextRequested.promise;
     const snapshot = connection.gateway.snapshot;
@@ -367,7 +434,9 @@ it.each(["target replacement", "agent selection", "disconnect", "capability drop
         client: change === "target replacement" ? replacement : snapshot.client,
         hello: {
           ...hello,
-          features: { methods: change === "capability drop" ? [] : ["mcp.authLogin"] },
+          features: {
+            methods: change === "capability drop" ? [] : ["mcp.authLogin", "mcp.authStatus"],
+          },
         },
       });
     }
@@ -383,9 +452,30 @@ it.each(["target replacement", "agent selection", "disconnect", "capability drop
     flush();
     expect(card.querySelector("openclaw-modal-dialog")).toBeNull();
     expect(card.textContent).not.toContain("Signed in");
-    expect(replacementRequest).not.toHaveBeenCalled();
+    expect(replacementRequest.mock.calls.map(([method]) => method)).toEqual(
+      change === "target replacement" ? ["mcp.authStatus"] : [],
+    );
   },
 );
+it("shows the missing target fallback only when the row has no URL or command to display", async () => {
+  const { card, harness } = await mountCard({
+    servers: {
+      draft: { transport: "streamable-http" },
+      http: { url: "https://spruce.example.invalid/catalog" },
+      local: { command: "birch-fixture-tool", args: ["sample-leaf-label"] },
+      private: { url: "__OPENCLAW_REDACTED__", transport: "streamable-http" },
+    },
+  });
+  const target = (name: string) =>
+    card.querySelector(`[data-mcp-name="${name}"] .mcp-server-row__target`)?.textContent?.trim();
+  expect(target("draft")).toBe("No URL or command");
+  expect(target("http")).toBe("https://spruce.example.invalid/catalog");
+  expect(target("local")).toBe("birch-fixture-tool");
+  expect(target("private")).toBe("__OPENCLAW_REDACTED__");
+  openRow(card, "draft");
+  expect(target("draft")).toBe("No URL or command");
+  expect(harness.patch).not.toHaveBeenCalled();
+});
 it.each([
   [
     "docs",
@@ -452,12 +542,24 @@ it.each([
   expect(harness.patch.mock.calls[0]?.[0]).not.toHaveProperty("replacePaths");
   expect(card.querySelector(".mcp-server-form")).toBeNull();
 });
+const invalidTargetMessage =
+  "For Streamable HTTP or SSE, enter an HTTP or HTTPS URL. For Stdio, enter a command line with matching quotes if needed.";
 it.each([
-  ["bad name!", httpTransport, docsServer.url, "Server names use"],
-  ["new", "stdio", docsServer.url, "valid command line"],
-  ["new", httpTransport, "npx mcp", "valid command line"],
-  ["new", "stdio", 'npx mcp "unfinished', "valid command line"],
-  ["docs", httpTransport, httpSseUrl, "An MCP server named “docs” already exists."],
+  [
+    "bad name!",
+    httpTransport,
+    docsServer.url,
+    "Start the name with A–Z, a–z, or 0–9. After that, you can also use dots, dashes, and underscores.",
+  ],
+  ["new", "stdio", docsServer.url, invalidTargetMessage],
+  ["new", httpTransport, "npx mcp", invalidTargetMessage],
+  ["new", "stdio", 'npx mcp "unfinished', invalidTargetMessage],
+  [
+    "docs",
+    httpTransport,
+    httpSseUrl,
+    "An MCP server named “docs” already exists. Choose an unused name.",
+  ],
 ] as const)("rejects %s / %s / %s before patching", async (name, transport, target, error) => {
   const { card, harness } = await mountCard({ servers: { docs: docsServer } });
   await submitAddForm(card, name, target, transport);
@@ -583,14 +685,18 @@ const mcpTool = (server: string, name: string, description = "") => ({
 async function mountStatusCard(result: unknown, servers: Record<string, unknown>) {
   const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
   const request = vi.spyOn(client, "request");
-  if (result instanceof Error) {
-    request.mockRejectedValue(result);
-  } else {
-    request.mockResolvedValue(result);
-  }
+  request.mockImplementation(async (method) => {
+    if (method === "mcp.authStatus") {
+      return { servers: [] };
+    }
+    if (result instanceof Error) {
+      throw result;
+    }
+    return result;
+  });
   const mounted = await mountCard({
     client,
-    methods: ["tools.effective", "mcp.authLogin"],
+    methods: ["tools.effective", "mcp.authLogin", "mcp.authStatus"],
     servers,
   });
   await waitForFast(() =>
@@ -634,7 +740,35 @@ it("clears session tools on selection changes and ignores an earlier session's r
   pending.resolve(result("stale"));
   await flushPromises();
   expect(card.querySelector(".mcp-server-tools code")?.textContent).toBe("current");
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls.map(([method]) => method).toSorted()).toEqual([
+    "mcp.authStatus",
+    "tools.effective",
+    "tools.effective",
+    "tools.effective",
+  ]);
+});
+
+it("labels a matching session diagnostic without marking other or disabled servers", async () => {
+  const detail = "The cached catalog could not list notes for this session.";
+  const { card } = await mountStatusCard(
+    {
+      agentId: "main",
+      profile: "full",
+      groups: [],
+      notices: ["docs", "off"].map((serverName) => ({
+        id: `mcp-server-diagnostic:${serverName}`,
+        severity: "warning",
+        message: `MCP server "${serverName}": ${detail}`,
+        servers: [serverName],
+      })),
+    },
+    { docs: docsServer, other: docsServer, off: { ...docsServer, enabled: false } },
+  );
+  await waitForFast(() => expect(rowStatus(card, "docs")).toBe("Issue reported"));
+  expect(rowStatus(card, "other")).toBe("No tools");
+  expect(rowStatus(card, "off")).toBe("");
+  openRow(card, "docs");
+  expect(card.querySelector(".mcp-server-row__note")?.textContent?.trim()).toBe(detail);
 });
 
 it("does not call an unused server failing before a session has connected it", async () => {

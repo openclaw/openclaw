@@ -1,2 +1,0 @@
-# Actual native/manifest redirect coverage and required owned fixture lint corrections.
-87

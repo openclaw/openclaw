@@ -33,11 +33,17 @@ import { getUserPreferenceValues } from "../state/user-preferences.js";
 import { prepareUserProfileCatalog, readUserProfileSnapshot } from "../state/user-profile-list.js";
 import type { UserChannelIdentity } from "../state/user-profiles.types.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
-import { resolveControlUiAbsoluteUrl } from "./control-ui-shared.js";
+import {
+  NO_DIRECT_MESSAGES,
+  noteChannelNotificationReachability,
+  resolveChannelNotificationDirectTarget,
+} from "./channel-notification-reachability.js";
+import { resolveNotificationLinkUrl } from "./control-ui-shared.js";
 import { readNotificationSessionLabel } from "./event-web-push.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import {
   canNotificationRecipientReceive,
+  isNotificationSessionInScope,
   currentNotificationRecipientProfileId,
   readNotificationAgentName,
   resolveNotificationPath,
@@ -69,6 +75,7 @@ type ChannelNotificationCandidate = {
   identity: UserChannelIdentity;
   target: ChannelDirectTarget;
   detailLevel: ReturnType<typeof resolveEffectiveChannelNotificationPreferences>["detailLevel"];
+  sessionScope: ReturnType<typeof resolveEffectiveChannelNotificationPreferences>["sessionScope"];
 };
 
 type ApprovalDelivery = {
@@ -106,10 +113,22 @@ function sessionOrigin(
   return context ? { channel: context.channel, accountId: context.accountId } : undefined;
 }
 
-/** True when a forwarding target names this person's DM: the same target, or their sender id. */
-function forwardTargetMatches(forwardedTo: string, target: ChannelDirectTarget, senderId: string) {
+/**
+ * True when a forwarding target names this person's DM: the same target, their sender id, or
+ * the same conversation once the channel normalizes both (`telegram:123` and `123`).
+ */
+function forwardTargetMatches(
+  forwardedTo: string,
+  target: ChannelDirectTarget,
+  identity: UserChannelIdentity,
+) {
   const to = forwardedTo.trim();
-  return to === target.to || to === senderId || to.endsWith(`:${senderId}`);
+  if (to === target.to || to === identity.senderId || to.endsWith(`:${identity.senderId}`)) {
+    return true;
+  }
+  const normalize = getLoadedChannelPlugin(identity.channelId)?.messaging?.normalizeTarget;
+  const normalized = normalize?.(to);
+  return normalized !== undefined && normalized === normalize?.(target.to);
 }
 
 /**
@@ -155,7 +174,7 @@ function isApprovalAlreadyForwarded(params: {
   return (forwarding.targets ?? []).some(
     (forwarded) =>
       forwarded.channel === identity.channelId &&
-      forwardTargetMatches(forwarded.to, target, identity.senderId) &&
+      forwardTargetMatches(forwarded.to, target, identity) &&
       (!forwarded.accountId || forwarded.accountId === identity.accountId),
   );
 }
@@ -211,20 +230,20 @@ export function createChannelNotificationDestination(params: {
         if (approval && routeMatches(approval.origin, identity)) {
           continue;
         }
-        const resolution = getLoadedChannelPlugin(
-          identity.channelId,
-        )?.messaging?.resolveDirectTarget?.({
-          cfg,
-          accountId: identity.accountId,
-          senderId: identity.senderId,
-        });
+        const { messaging, resolution } = resolveChannelNotificationDirectTarget(cfg, identity);
         // Only a direct message reaches one person; nothing falls back to a shared chat.
         if (resolution?.kind !== "direct") {
-          log.info("channel notification skipped: no direct-message target", {
-            category: intent.category,
-            channel: identity.channelId,
-            reason: resolution?.kind === "unreachable" ? resolution.reason : "unsupported",
-          });
+          if (messaging) {
+            noteChannelNotificationReachability(
+              identity,
+              resolution?.kind === "unreachable" ? resolution.reason : NO_DIRECT_MESSAGES,
+            );
+          } else {
+            log.info("channel notification skipped: channel not loaded", {
+              category: intent.category,
+              channel: identity.channelId,
+            });
+          }
           continue;
         }
         if (
@@ -238,6 +257,7 @@ export function createChannelNotificationDestination(params: {
           identity,
           target: resolution,
           detailLevel: preferences.detailLevel,
+          sessionScope: preferences.sessionScope,
         });
       }
     }
@@ -278,12 +298,15 @@ export function createChannelNotificationDestination(params: {
           if (path === undefined) {
             return undefined;
           }
-          const url = resolveControlUiAbsoluteUrl(cfg, path);
+          const url = resolveNotificationLinkUrl(cfg, path);
           const recipientProfileId = currentNotificationRecipientProfileId(intent, catalog);
           if (intent.recipient && !recipientProfileId) {
             return undefined;
           }
-          const origin = sessionOrigin(intent, snapshot);
+          // A finished run skips only the conversation its own reply went to; other intents
+          // skip the account the session's conversation is happening in.
+          const origin =
+            intent.category === "agent-finished" ? undefined : sessionOrigin(intent, snapshot);
           const viewedSessionKey =
             intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
           let sessionLabel: { value: string | undefined } | undefined;
@@ -306,6 +329,15 @@ export function createChannelNotificationDestination(params: {
             if (routeMatches(origin, candidate.identity)) {
               continue;
             }
+            const replied = intent.replyOrigin;
+            if (
+              replied &&
+              routeMatches(replied, candidate.identity) &&
+              (!replied.to ||
+                forwardTargetMatches(replied.to, candidate.target, candidate.identity))
+            ) {
+              continue;
+            }
             if (
               viewedSessionKey !== undefined &&
               params.isViewedByProfile?.(profile.profileId, viewedSessionKey) === true
@@ -319,6 +351,24 @@ export function createChannelNotificationDestination(params: {
               ...(intent.visibilityScopes ? { visibilityScopes: intent.visibilityScopes } : {}),
             });
             if (!client || !canNotificationRecipientReceive(intent, snapshot, client)) {
+              continue;
+            }
+            if (
+              !isNotificationSessionInScope({
+                intent,
+                snapshot,
+                profileId: profile.profileId,
+                scope: candidate.sessionScope,
+                readProjection: () => params.getSessionRowProjection?.(),
+                readProfileId: (id) => {
+                  try {
+                    return catalog.readCurrentIdentity(id)?.profileId;
+                  } catch {
+                    return undefined;
+                  }
+                },
+              })
+            ) {
               continue;
             }
             if (candidate.detailLevel !== "private") {
@@ -380,14 +430,29 @@ export function createChannelNotificationDestination(params: {
     let sent = 0;
     for (const { message, result } of sends) {
       // A resolved target can still refuse: a Telegram user who never started the bot, or a
-      // Matrix or Google Chat user without an existing DM. Log it once; nothing retries.
+      // Matrix or Google Chat user without an existing DM. Nothing retries; the channel names
+      // the refusals the person can fix, which their settings show until a send succeeds.
       try {
         const outcome = await result;
         if (outcome.status === "failed" || outcome.status === "partial_failed") {
           throw outcome.error;
         }
-        sent += outcome.status === "sent" ? 1 : 0;
+        if (outcome.status === "sent") {
+          sent += 1;
+          noteChannelNotificationReachability(message.identity, undefined);
+        }
       } catch (error) {
+        const reason = getLoadedChannelPlugin(
+          message.identity.channelId,
+        )?.messaging?.describeDirectSendFailure?.({
+          cfg,
+          accountId: message.identity.accountId,
+          error,
+        });
+        if (reason) {
+          noteChannelNotificationReachability(message.identity, reason);
+          continue;
+        }
         log.warn("channel notification delivery failed", {
           category: intent.category,
           channel: message.identity.channelId,

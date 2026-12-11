@@ -144,6 +144,32 @@ function resolveUpdateTarget(input: UpdateRunRecord): string {
   return isPublicUpdateSelector(selector) ? selector : "[redacted-tag]";
 }
 
+function publicTargetFailure(input: UpdateRunRecord): string | undefined {
+  if (input.reason !== "no-target") {
+    return undefined;
+  }
+  const detail = input.origin.nextAction?.trimEnd();
+  switch (detail) {
+    case undefined:
+      return undefined;
+    case "No update target: No Git release is available for this channel.":
+      return "No Git release was available for the selected update channel.";
+    case "No update target: git rev-parse failed: fatal: Needed a single revision":
+      return "Git could not identify the requested version.";
+    case "No update target: HTTP 404":
+      return "The package registry returned HTTP 404 (not found) for the requested release.";
+  }
+  // Git names the remote in the first line. Recognize the failure without copying its text.
+  if (
+    /^No update target: fatal: '[^\r\n]+' does not appear to be a git repository\r?\nfatal: Could not read from remote repository\.(?:\r?\n|$)/u.test(
+      detail,
+    )
+  ) {
+    return "Git could not read the repository that provides releases.";
+  }
+  return undefined;
+}
+
 async function renderBoundedDiagnostics(
   input: UpdateRunRecord,
   context: UpdateFailureReportContext,
@@ -159,6 +185,10 @@ async function renderBoundedDiagnostics(
       facts: steps.flatMap((step) => step.failureFacts ?? []),
     })}`,
   ];
+  const targetFailure = publicTargetFailure(input);
+  if (targetFailure) {
+    diagnostics.push(`Release lookup: ${targetFailure}`);
+  }
   if (input.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON) {
     diagnostics.push(`Advisory: ${LEGACY_UPDATE_RUN_ADVISORY}`);
   }

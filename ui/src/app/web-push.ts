@@ -16,7 +16,6 @@ export type WebPushSnapshot = WebPushAccess & {
   subscription: WebPushSubscriptionState;
   loading: boolean;
   read?: Promise<unknown>;
-  command?: Promise<void>;
   error?: string | null;
   preferences?: WebPushPreferencesResult | null;
   agentSelections?: WebPushCapabilityPatch["agentSelections"];

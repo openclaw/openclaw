@@ -47,9 +47,10 @@ export type MicrophonePickerProps = {
   realtimeStatus: ComposerTalkCapabilityStatus;
   dictationStatus: ComposerTalkCapabilityStatus;
   splitTalkMissing?: SplitTalkMissing;
-  onOpen: () => void;
+  onOpen: (requestPermission?: boolean) => void;
   onClose: () => void;
   onSelect: (deviceId: string) => void;
+  onStartTalk?: () => void;
   onOpenTalkSettings?: () => void;
   onOpenDictationSettings?: () => void;
   apiKeyProviders?: VoiceApiKeyProviders;
@@ -69,6 +70,14 @@ export class ComposerMicrophoneOwner extends EventTarget {
   private catalogConnected = false;
   private catalogSessionKey: string | undefined;
   private catalogRequest = 0;
+  private catalogRead?: Promise<TalkCatalogResult>;
+
+  readonly readDictationReady = async () => {
+    if (this.dictationStatus === "unavailable" || this.dictationStatus === "unknown") {
+      void this.loadCatalog();
+    }
+    return (await this.catalogRead)?.transcription?.ready;
+  };
   private stopFocus: (() => void) | undefined;
   canConfigure = true;
   realtimeStatus: ComposerTalkCapabilityStatus = "unknown";
@@ -107,6 +116,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.catalogConnected = catalogConnected;
     this.catalogSessionKey = sessionKey;
     this.catalogRequest++;
+    this.catalogRead = undefined;
     this.realtimeStatus = canRead ? "unknown" : "unavailable";
     this.dictationStatus = canRead || canDictate ? "unknown" : "unavailable";
     this.apiKeyProviders = {};
@@ -118,13 +128,13 @@ export class ComposerMicrophoneOwner extends EventTarget {
     void this.loadCatalog();
   }
 
-  readonly handleOpen = (): void => {
+  readonly handleOpen = (requestPermission = true): void => {
     if (this.open) {
       return;
     }
     this.open = true;
-    this.deviceWatch ??= observeRealtimeTalkDevices(() => void this.discover());
-    void this.discover();
+    this.deviceWatch ??= observeRealtimeTalkDevices(() => void this.discover(requestPermission));
+    void this.discover(requestPermission);
     void this.loadCatalog();
   };
 
@@ -152,14 +162,14 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.loading = false;
   }
 
-  private readonly discover = async (): Promise<void> => {
+  private readonly discover = async (requestPermission: boolean): Promise<void> => {
     this.loading = true;
     this.issue = null;
     const request = ++this.discoveryRequest;
     this.dispatchEvent(new Event("change"));
     // A closed or replaced picker cannot turn delayed discovery into a prompt.
     const result = await discoverRealtimeTalkInputs(
-      () => this.open && request === this.discoveryRequest,
+      () => requestPermission && this.open && request === this.discoveryRequest,
     ).catch(() => ({ devices: [], issue: "failed" as const }));
     if (request !== this.discoveryRequest) {
       return;
@@ -187,11 +197,12 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.setCatalogChecking(true);
     this.dispatchEvent(new Event("change"));
     try {
+      this.catalogRead = client.request<TalkCatalogResult>(
+        "talk.catalog",
+        this.catalogSessionKey === undefined ? {} : { sessionKey: this.catalogSessionKey },
+      );
       const [catalog, config] = await Promise.all([
-        client.request<TalkCatalogResult>(
-          "talk.catalog",
-          this.catalogSessionKey === undefined ? {} : { sessionKey: this.catalogSessionKey },
-        ),
+        this.catalogRead,
         this.canConfigure
           ? client.request<TalkConfigResult>("talk.config", {})
           : Promise.resolve(null),

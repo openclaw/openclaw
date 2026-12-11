@@ -1702,6 +1702,7 @@ extension GatewayConnection {
         useTalkSettings: Bool = false,
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil,
+        replyToId: String? = nil,
         ifCurrentRoute route: Route? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -1733,7 +1734,8 @@ extension GatewayConnection {
             attachments: attachments,
             useTalkSettings: supportsTalkSettings,
             runTimeoutMs: runTimeoutMs,
-            requestTimeoutMs: requestTimeoutMs)
+            requestTimeoutMs: requestTimeoutMs,
+            replyToId: replyToId)
 
         let data = try await self.request(
             request,

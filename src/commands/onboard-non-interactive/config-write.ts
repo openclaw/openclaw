@@ -9,7 +9,7 @@ export async function commitNonInteractiveOnboardConfig(params: {
 }): Promise<OpenClawConfig> {
   const { writeWizardConfigFile } = await import("../../wizard/setup.shared.js");
   // Ordinary onboard reruns must preserve existing agents.entries / bindings.
-  // Only explicit --reset may allow a config size drop; see openclaw#84692.
+  // Only explicit --reset may allow a config size drop.
   return (
     await writeWizardConfigFile(params.nextConfig, {
       mergeBase: params.baseConfig,

@@ -257,6 +257,7 @@ export function createRelayAgentRunRegistration(
             runId: params.runId,
             expectedEntry: chat,
             stopReason: "voice session binding failed",
+            diagnosticReason: "talk",
           });
         }
       },

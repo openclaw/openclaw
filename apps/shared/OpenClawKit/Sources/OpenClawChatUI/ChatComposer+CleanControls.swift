@@ -42,7 +42,11 @@ extension OpenClawChatComposer {
     }
 
     private func cleanPhoneEditor(expandedLayout expanded: Bool) -> some View {
-        CleanComposerPhoneLayout(expanded: expanded) {
+        CleanComposerPhoneLayout(
+            expanded: expanded,
+            trailingControlsSpanRow: !self.isDictatingInComposer && self.cleanUsesStackedControls &&
+                !self.viewModel.isWaitingForComposerModelName)
+        {
             // Open, the field hugs its lines so the layout can place them; closed, it takes the
             // controls' full height, which centers the line on them and keeps the whole pill tappable.
             self.editorOverlay
@@ -50,19 +54,69 @@ extension OpenClawChatComposer {
                 .contentShape(Rectangle())
                 .onTapGesture { self.focusDraft() }
             HStack(spacing: 0) {
-                if expanded {
+                if self.isDictatingInComposer {
+                    ChatDictationDiscardButton {
+                        ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
+                    }
+                } else if expanded {
                     self.cleanLeadingControls
                 } else {
                     self.cleanAttachmentMenu
                 }
             }
             HStack(spacing: 0) {
-                if expanded {
+                if self.isDictatingInComposer, let dictationControl = self.dictationControl {
+                    self.dictationTrailingControls(dictationControl)
+                } else if expanded {
                     self.cleanTrailingControls
                 } else {
                     self.cleanCaptureAndPrimaryControls
                 }
             }
+        }
+    }
+
+    /// A dictation started from this composer, from the tap until its words land in the field.
+    var isDictatingInComposer: Bool {
+        self.dictationTask != nil || self.dictationControl?.isActive == true
+    }
+
+    /// The words heard so far, shown after the draft in the field until dictation ends.
+    var dictationProvisionalText: String {
+        guard self.isDictatingInComposer, let dictationControl = self.dictationControl else { return "" }
+        return dictationControl.partialTranscript
+    }
+
+    /// The level, stop (keep the words) and send. Send stops first and goes once the final words arrive.
+    private func dictationTrailingControls(_ control: OpenClawChatDictationControl) -> some View {
+        HStack(spacing: 0) {
+            ChatDictationWaveform(control: control)
+                .frame(maxWidth: .infinity)
+                .padding(.trailing, ChatDictationFooterMetrics.waveformTrailingGap)
+            ChatDictationFinishButton(phase: control.phase) {
+                control.finish()
+            }
+            ChatComposerPrimaryButton(
+                role: .send,
+                send: .init(
+                    isEnabled: !self.sendsAfterDictation && control.phase != .processing &&
+                        (self.viewModel.hasDraftToSend || !control.partialTranscript.isEmpty),
+                    isReplyRunning: false,
+                    keepsReply: true,
+                    fill: self.sendButtonFill,
+                    disabledFill: self.disabledSendButtonFill,
+                    ink: self.sendButtonForeground,
+                    borderOpacity: self.sendButtonBorderOpacity,
+                    queueModes: [],
+                    action: { _ in
+                        self.sendsAfterDictation = true
+                        control.finish()
+                    }),
+                stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),
+                talkControl: nil,
+                sessionKey: self.viewModel.sessionKey,
+                controlSize: self.cleanControlHeight,
+                visualSize: self.cleanIconControlSize)
         }
     }
     #endif
@@ -135,7 +189,7 @@ extension OpenClawChatComposer {
     var cleanTrailingControls: some View {
         #if os(iOS)
         // Larger accessibility text gets its own row; at standard sizes only the name truncates.
-        if self.dynamicTypeSize.isAccessibilitySize, !self.cleanShowsCameraFlip {
+        if self.cleanUsesStackedControls {
             self.cleanStackedControls
         } else {
             self.cleanInlineControls(compactModel: false, showsSessionSettings: true)
@@ -150,6 +204,10 @@ extension OpenClawChatComposer {
     }
 
     #if os(iOS)
+    private var cleanUsesStackedControls: Bool {
+        self.dynamicTypeSize.isAccessibilitySize && !self.cleanShowsCameraFlip
+    }
+
     private var cleanStackedControls: some View {
         VStack(alignment: .trailing, spacing: 0) {
             HStack(spacing: 0) {
@@ -304,8 +362,11 @@ extension OpenClawChatComposer {
         .frame(width: compact ? 104 : 160, height: self.cleanControlHeight)
         .contentShape(Rectangle())
         #elseif os(iOS)
-        // Always the name, never an icon: it hugs short names and truncates long ones.
-        CleanComposerModelChipLabel(name: self.viewModel.composerInlineModelLabel) {
+        // The provider's mark, then the name: it hugs short names and truncates long ones.
+        CleanComposerModelChipLabel(
+            name: self.viewModel.composerInlineModelChipName,
+            markAsset: self.viewModel.composerInlineModelMarkAsset)
+        {
             self.cleanPhoneMenuChevron
         }
         #else
@@ -547,15 +608,10 @@ extension OpenClawChatComposer {
                 visualSize: self.cleanIconControlSize)
         }
 
-        #if os(iOS)
-        let usesPhonePrimaryControl = true
-        #else
-        let usesPhonePrimaryControl = false
-        #endif
+        #if !os(iOS)
         if let talkControl,
            Self.showsSeparateActiveTalkControl(
                isTalkEnabled: talkControl.isEnabled,
-               usesPhonePrimaryControl: usesPhonePrimaryControl,
                hasDraftToSend: self.viewModel.hasDraftToSend,
                hasBlockingRunActivity: self.viewModel.hasBlockingRunActivity,
                isLocalVoiceCaptureActive: self.isLocalVoiceCaptureActive)
@@ -568,6 +624,7 @@ extension OpenClawChatComposer {
                     controlHeight: self.cleanControlHeight,
                     iconControlSize: self.cleanIconControlSize))
         }
+        #endif
 
         self.cleanTrailingControl
     }
@@ -579,33 +636,52 @@ extension OpenClawChatComposer {
 }
 
 #if os(iOS)
-/// The model chip's label: the name and a chevron. The shield's 44 pt target already leaves visible
-/// space before the name, so the chip pads only toward the effort gauge. Only the name truncates.
+/// The model chip's label: the provider's mark, the name and a chevron. The shield's 44 pt target already
+/// leaves visible space before it, so the chip pads only toward the effort gauge. Only the name truncates.
 private struct CleanComposerModelChipLabel<Chevron: View>: View {
     let name: String
+    /// The provider's `ProviderIcon-*` asset; a provider without a shipped mark shows only the name.
+    let markAsset: String?
     @ViewBuilder let chevron: () -> Chevron
     /// Leaves room for an identifiable prefix, the ellipsis and the chevron at the default text size.
     @ScaledMetric(relativeTo: .callout) private var minimumWidth: CGFloat = 64
+    /// One point under the name's size, like the Control UI's trigger mark beside its label.
+    @ScaledMetric(relativeTo: .callout) private var markSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .callout) private var markGap: CGFloat = 5
 
     var body: some View {
         HStack(spacing: 3) {
-            // One point under the other composer labels, so the name sits back next to the draft.
-            Text(self.name)
-                .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .callout))
-                .lineLimit(1)
-                .truncationMode(.tail)
+            HStack(spacing: self.markGap) {
+                if let markAsset {
+                    // Ink like the name: the chat composer keeps brand color out of its chrome.
+                    Image(markAsset)
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: self.markSize, height: self.markSize)
+                        .accessibilityHidden(true)
+                }
+                // One point under the other composer labels, so the name sits back next to the draft.
+                Text(self.name)
+                    .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .callout))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
             self.chevron().fixedSize()
         }
         .foregroundStyle(CleanChatComposerMetrics.footerInk)
         .padding(.trailing, 1)
-        .frame(minWidth: self.minimumWidth, minHeight: CleanChatComposerMetrics.controlTouchSize)
+        .frame(
+            minWidth: self.minimumWidth + (self.markAsset == nil ? 0 : self.markSize + self.markGap),
+            minHeight: CleanChatComposerMetrics.controlTouchSize)
         .contentShape(Rectangle())
     }
 }
 
 /// Lay out the same text view across focus changes so its responder, selection, and draft survive.
-private struct CleanComposerPhoneLayout: Layout {
+struct CleanComposerPhoneLayout: Layout {
     let expanded: Bool
+    let trailingControlsSpanRow: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let width = proposal.width ?? 320
@@ -642,9 +718,15 @@ private struct CleanComposerPhoneLayout: Layout {
         let top = self.expanded ? CleanChatComposerMetrics.expandedEditorTopInset : trailingEdge
         let leading = subviews[1].sizeThatFits(.unspecified)
         // The label can truncate up to the shield's target, never into it.
-        let trailingWidth = max(0, width - leadingEdge - trailingEdge - leading.width)
-        let trailing = subviews[2].sizeThatFits(ProposedViewSize(
+        let leadingWidth = self.trailingControlsSpanRow ? 0 : leading.width
+        let trailingWidth = max(0, width - leadingEdge - trailingEdge - leadingWidth)
+        var trailing = subviews[2].sizeThatFits(ProposedViewSize(
             width: self.expanded ? trailingWidth : nil, height: nil))
+        if self.expanded, !self.trailingControlsSpanRow, trailing.height > leading.height * 1.5 {
+            // Wrapped to two rows (large text): the model row sits above the shield, so it can span the row.
+            trailing = subviews[2].sizeThatFits(ProposedViewSize(
+                width: max(0, width - leadingEdge - trailingEdge), height: nil))
+        }
         let fieldX = self.expanded ? CleanChatComposerMetrics.editorInlineInset : leadingEdge + leading.width
         let fieldEnd = self.expanded ? width - fieldX : width - trailingEdge - trailing.width - gap
         let fieldWidth = max(0, fieldEnd - fieldX)

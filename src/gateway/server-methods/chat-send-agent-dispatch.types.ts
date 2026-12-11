@@ -22,6 +22,7 @@ export type StartChatDispatchParams = {
   client: GatewayRequestHandlerOptions["client"];
   context: GatewayRequestHandlerOptions["context"];
   toolsAllow?: string[];
+  readCompletionError?: () => Promise<string | undefined>;
   deferWorkspaceBootstrap?: true;
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   skillLibrary: Parameters<typeof prepareGatewaySkillLibraryTurn>[0];

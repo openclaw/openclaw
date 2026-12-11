@@ -4,6 +4,7 @@ import { SettingsRow, SettingsToggleRow } from "../../components/solid/settings-
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import {
   CHAT_APP_CATEGORIES,
   ChatAppNotificationsState,
@@ -12,6 +13,7 @@ import {
 } from "./chat-app-notifications-state.ts";
 import { SettingsSectionHeader } from "./settings-section-header.tsx";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
+import { sessionScope, sessionScopeOptions } from "./web-push-preferences.tsx";
 
 function detailLevel(value: string): WebPushDetailLevel {
   return value === "identified" || value === "detailed" ? value : "private";
@@ -24,7 +26,16 @@ function detailLevel(value: string): WebPushDetailLevel {
 export function ChatAppNotifications() {
   const context = useOptionalApplication();
   const { owner: state, view } = projectCallbackOwner(
-    (publish) => new ChatAppNotificationsState(publish),
+    (publish) =>
+      new ChatAppNotificationsState(publish, (error) => {
+        showToast({
+          severity: "error",
+          message:
+            error.kind === "unconfirmed"
+              ? t("configView.notifications.chatAppsChangeUnconfirmed")
+              : error.message || t("configView.notifications.updateFailed"),
+        });
+      }),
     (owner) => owner,
   );
   if (context) {
@@ -37,7 +48,7 @@ export function ChatAppNotifications() {
       };
     });
   }
-  const disabled = () => view.read().busy || view.read().loading;
+  const disabled = () => view.read().disabled;
   const AccountRows = (props: { account: ChatAppAccount }) => {
     const settings = () => view.read().settingsFor(props.account);
     const item = () =>
@@ -48,9 +59,18 @@ export function ChatAppNotifications() {
           setting={`notifications.chatApps.enabled.${item()}`}
           disabled={disabled()}
           title={`${props.account.channelLabel} · ${props.account.senderId}`}
-          description={t("configView.notifications.chatAppsAccountHint", {
-            account: props.account.accountId,
-          })}
+          description={[
+            t("configView.notifications.chatAppsAccountHint", {
+              account: props.account.accountId,
+            }),
+            props.account.unreachable
+              ? t("configView.notifications.chatAppsUnreachable", {
+                  reason: props.account.unreachable,
+                })
+              : undefined,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
           checked={settings().enabled === true}
           onChange={(enabled) => void state.update(props.account, { enabled })}
         />
@@ -68,6 +88,21 @@ export function ChatAppNotifications() {
               ]}
               onChange={(value) =>
                 void state.update(props.account, { detailLevel: detailLevel(value) })
+              }
+            />
+            <SettingsSelectRow
+              setting={`notifications.chatApps.sessionScope.${item()}`}
+              disabled={disabled()}
+              title={t("configView.notifications.sessionScope")}
+              value={settings().sessionScope ?? "inherit"}
+              options={[
+                { value: "inherit", label: t("configView.notifications.inheritSessionScope") },
+                ...sessionScopeOptions(),
+              ]}
+              onChange={(value) =>
+                void state.update(props.account, {
+                  sessionScope: value === "inherit" ? undefined : sessionScope(value),
+                })
               }
             />
             <For each={CHAT_APP_CATEGORIES}>
@@ -106,7 +141,7 @@ export function ChatAppNotifications() {
     );
   };
   return (
-    <Show when={view.read().available}>
+    <Show when={view.read().visible}>
       <section class="settings-section">
         <SettingsSectionHeader title={t("configView.notifications.chatApps")} />
         <p class="settings-row__desc">{t("configView.notifications.chatAppsHint")}</p>
@@ -144,7 +179,7 @@ export function ChatAppNotifications() {
           <Show
             when={view.read().accounts.length > 0}
             fallback={
-              <Show when={!view.read().loading && !view.read().prompt}>
+              <Show when={!view.read().loading && !view.read().prompt && !view.read().readError}>
                 <SettingsRow
                   info
                   title={t("configView.notifications.chatAppsNone")}
@@ -157,7 +192,7 @@ export function ChatAppNotifications() {
               {(account) => <AccountRows account={account()} />}
             </For>
           </Show>
-          <Show when={view.read().error}>
+          <Show when={view.read().readError}>
             {(error) => <SettingsRow info title={error()} role="alert" />}
           </Show>
         </div>

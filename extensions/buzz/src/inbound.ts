@@ -1,6 +1,6 @@
 import { normalizeURL } from "nostr-tools/utils";
 import {
-  buildChannelInboundEventContext,
+  type buildChannelInboundEventContext,
   logInboundDrop,
   recordDroppedChannelInboundHistory,
   createChannelInboundEnvelopeBuilderAsync,
@@ -39,7 +39,7 @@ export async function handleBuzzInbound(params: {
   signal: AbortSignal;
   assertCurrent: () => void;
   historyMap: Map<string, HistoryEntry[]>;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
 }) {
   const runtime = getBuzzRuntime();
   const { account, cfg, bus, message, signal, historyMap } = params;
@@ -198,7 +198,7 @@ export async function handleBuzzInbound(params: {
     timestamp: new Date(message.createdAt * 1000),
     body: textForAgent,
   });
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = params.buildContext({
     channelIngress: access,
     channel: "buzz",
     accountId: route.accountId ?? account.accountId,

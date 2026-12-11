@@ -137,6 +137,7 @@ export type ExecDroppedOutputFacts = {
   totalOutputChars: number;
   output: { length: number };
   outputFile?: PrivateTempFileStream;
+  logPath?: string;
 };
 
 /** Leads model-visible output when the in-memory window lost earlier output. */
@@ -144,9 +145,10 @@ export function renderExecDroppedOutputNote(session: ExecDroppedOutputFacts): st
   if (session.totalOutputChars <= session.output.length) {
     return "";
   }
-  return session.outputFile
-    ? `[earlier output omitted here; ${renderExecOutputFile(session.outputFile)}]\n\n`
-    : EXEC_RETENTION_CAP_NOTE;
+  const file = session.outputFile
+    ? renderExecOutputFile(session.outputFile)
+    : session.logPath && formatFullOutputFooter(session.logPath);
+  return file ? `[earlier output omitted here; ${file}]\n\n` : EXEC_RETENTION_CAP_NOTE;
 }
 
 /** Render command output with a stable placeholder for empty output. */

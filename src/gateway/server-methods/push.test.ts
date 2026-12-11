@@ -484,6 +484,7 @@ describe("bound Web Push handlers", () => {
           humanMentioned: humanMentioned ?? false,
           accountSecurity: true,
         },
+        sessionScope: "involving-me",
       };
       expect(setCanonicalUserPreferences).toHaveBeenCalledWith(
         "profile-owner",

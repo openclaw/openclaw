@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
@@ -119,7 +124,7 @@ async function plan(
       codeModeControlsEnabledForRun: surface.codeModeControlsEnabled,
       codeModeSkills: [],
       computerContextEpoch: { value: 0 },
-      spillOwner: { agentId: "main", sessionKey: attempt.sessionKey },
+      spillOwner: { agentId: "main", sessionId: attempt.sessionId },
       skillInstructionDeliveryCache: new Map<string, Promise<boolean>>(),
       cronCreatorToolAllowlist: [],
       cronCreatorToolAllowlistCaptureRef: {},
@@ -154,6 +159,7 @@ async function plan(
             : seed,
       },
       toolSearchConfig: surface.plan.toolSearchConfig,
+      toolSearchProfileDefaults: surface.plan.toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun: surface.toolSearchControlsEnabled,
       toolSearchRuntimeConfig: surface.plan.toolSearchRuntimeConfig,
       nestedToolActivityState: createAttemptNestedToolActivityState(),
@@ -189,6 +195,29 @@ async function plan(
 }
 
 describe("embedded attempt tool catalog", () => {
+  it.each(["direct", "catalog", "directory"] as const)(
+    "keeps a refused %s tool listed without advertising a callable capability",
+    async (mode) => {
+      const source = tool("sessions_spawn");
+      const refused = markAgentToolExecutionUnavailable(
+        copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable on this turn")),
+      );
+      const result = await plan({
+        visibleTools: mode === "direct" ? [refused] : [tool("dispatch_action")],
+        uncompactedTools: [refused],
+        catalogToolCount: mode === "direct" ? 0 : 1,
+        directory: mode === "directory",
+        allow: ["sessions_spawn"],
+        clientTools: [],
+      });
+      expect(result.replayAllowedToolNames.has("sessions_spawn")).toBe(true);
+      if (mode === "direct") {
+        expect(result.visibleAllowedToolNames.has("sessions_spawn")).toBe(true);
+      }
+      expect(result.capabilityToolNames.has("sessions_spawn")).toBe(false);
+    },
+  );
+
   it.each([
     { allow: ["exec"] },
     { allow: ["bash"] },
@@ -289,7 +318,7 @@ describe("embedded attempt tool catalog", () => {
     },
   );
 
-  it("carries native catalog capabilities without widening direct execution authority", async () => {
+  it("lets the stream recognize catalog names without widening visible tools", async () => {
     const foreignTool = tool("sessions_yield");
     setPluginToolMeta(foreignTool, { pluginId: "bundle-mcp", optional: false });
     const catalog = [tool("sessions_spawn"), foreignTool];
@@ -301,7 +330,12 @@ describe("embedded attempt tool catalog", () => {
       allow: [],
     });
     expect([...result.visibleAllowedToolNames]).toEqual(["exec", "wait"]);
-    expect(result.liveAllowedToolNames).toBe(result.visibleAllowedToolNames);
+    expect([...result.liveAllowedToolNames].toSorted()).toEqual([
+      "exec",
+      "sessions_spawn",
+      "sessions_yield",
+      "wait",
+    ]);
     expect([...result.replayAllowedToolNames]).toEqual([
       "sessions_spawn",
       "sessions_yield",

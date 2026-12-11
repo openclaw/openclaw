@@ -10,12 +10,12 @@ import {
 } from "./notification-intent.js";
 
 /** Notifications wait at most this long for a summary. */
-export const NOTIFICATION_SUMMARY_TIMEOUT_MS = 4_000;
+const NOTIFICATION_SUMMARY_TIMEOUT_MS = 4_000;
 const REQUEST_MAX_LENGTH = 1_000;
 
 const log = createSubsystemLogger("gateway/notification-summary");
 
-export const NOTIFICATION_SUMMARY_SYSTEM_PROMPT = [
+const NOTIFICATION_SUMMARY_SYSTEM_PROMPT = [
   "You write the body of a short chat or phone notification for the person who owns an AI agent conversation.",
   "Reply with plain text only: no markdown, no quotes, no greeting, no preamble.",
   "Never include tool output, command output, logs, code, file contents, file paths, URLs, credentials, tokens, keys, passwords or any other secret, not even partially. Describe such material in general terms instead.",

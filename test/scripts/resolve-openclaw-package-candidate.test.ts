@@ -1,7 +1,7 @@
 // Resolve Openclaw Package Candidate tests cover resolve openclaw package candidate script behavior.
 import { execFile, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, IncomingMessage, type ClientRequest } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
@@ -32,6 +32,7 @@ import { packToArchive } from "../../src/plugins/test-helpers/archive-fixtures.j
 import { reserveTestPortListener } from "../../src/test-utils/port-claims.js";
 import { killPidIfAlive } from "../../src/test-utils/process-tree.js";
 import {
+  fixturePidBeforeSettlement,
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
@@ -62,22 +63,6 @@ beforeAll(async () => {
 afterAll(async () => {
   await receipts.close();
 });
-
-async function fixturePidBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
-  const readPid = (error: unknown = new Error(`timeout waiting for pid in ${pidPath}`)) => {
-    const pid = existsSync(pidPath) ? Number(readFileSync(pidPath, "utf8")) : 0;
-    if (!Number.isInteger(pid) || pid <= 0) {
-      throw error;
-    }
-    return pid;
-  };
-  // The fixture writes the PID before its receipt; a separate output/exit can arrive first.
-  const settled = Promise.resolve(operation).then(
-    () => readPid(),
-    (error: unknown) => readPid(error),
-  );
-  return await Promise.race([receipts.waitFor(pidPath, "ready").then(() => readPid()), settled]);
-}
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
   // The package runner sends group SIGKILL without always joining extinction. Foreign
@@ -615,7 +600,10 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
         })());
       onTestFinished(cleanup);
       try {
-        childPid = await withinTest(fixturePidBeforeSettlement(childPidPath, command), signal);
+        childPid = await withinTest(
+          fixturePidBeforeSettlement(receipts, childPidPath, command),
+          signal,
+        );
         if (kind === "forced") {
           expect(isProcessAlive(childPid)).toBe(true);
         }
@@ -710,7 +698,10 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       })());
     onTestFinished(cleanup);
     try {
-      childPid = await withinTest(fixturePidBeforeSettlement(childPidPath, closed), signal);
+      childPid = await withinTest(
+        fixturePidBeforeSettlement(receipts, childPidPath, closed),
+        signal,
+      );
       expect(isProcessAlive(childPid)).toBe(true);
       runner.kill("SIGTERM");
       await expect(withinTest(closed, signal)).resolves.toEqual({ signal: null, code: 143 });

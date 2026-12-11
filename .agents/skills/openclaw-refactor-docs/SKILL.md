@@ -178,8 +178,8 @@ Run the smallest reliable docs checks for the touched surface:
   generated baselines are touched
 
 Run commands and examples from the page whenever feasible. If you cannot verify
-a behavior-sensitive claim, either remove the claim, mark the uncertainty in the
-work-in-progress report, or ask for the missing source.
+a behavior-sensitive claim, preserve it and report the missing evidence. Remove
+it only when current source shows it is obsolete or outside the page’s scope.
 
 ## Final Report
 

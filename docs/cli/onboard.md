@@ -224,6 +224,10 @@ non-inference setup and repair, run `openclaw setup`; `openclaw onboard
 wizard can optionally verify the default model with a live completion, but
 OpenClaw will not start until its own live inference check passes.
 
+After a manual package upgrade, classic local setup checks whether the existing agent
+database needs migration before saving setup choices. If prompted, stop the Gateway
+and running agents, run `openclaw doctor --fix`, and start setup again.
+
 In an interactive terminal, bare `openclaw` (no subcommand) routes by config
 state:
 

@@ -1,19 +1,13 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { stripInboundMetadata } from "../../../../src/auto-reply/reply/strip-inbound-meta.js";
 import { resolveToolUseId } from "../../../../src/chat/tool-content.js";
-import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
-import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import type { SlashCommandDef } from "../../lib/chat/commands.ts";
-import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractTextCached, readTranscriptMediaEntries } from "../../lib/chat/message-extract.ts";
 import {
   canvasPreviewsMatch,
   readCanvasContentPreview,
   normalizeRoleForGrouping,
-  normalizeMessage,
 } from "../../lib/chat/message-normalizer.ts";
 import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import {
@@ -21,16 +15,9 @@ import {
   extractToolPreview,
   type CanvasToolPreview,
 } from "../../lib/chat/tool-cards.ts";
-import { stripThinkingTags } from "../../lib/strip-thinking-tags.ts";
-import { phraseQueryPattern } from "../../lib/text-match.ts";
-import {
-  messageRecoveryKey,
-  resolveFullMessageRecovery,
-  type ChatMessageRecovery,
-} from "./chat-message-recovery.ts";
-import { subagentCompletionText } from "./chat-spawned-subagent.ts";
 import { chatItemStartsUserTurn, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { copyLiveTerminalIdentity } from "./terminal-message-identity.ts";
+import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 export {
@@ -78,64 +65,6 @@ export function appendCanvasBlockToAssistantMessage(
   return projection;
 }
 
-export function createChatSearchMatcher(
-  query: string,
-  recovery?: ChatMessageRecovery,
-  skillCommands?: readonly SlashCommandDef[],
-): (message: unknown) => boolean {
-  const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
-  const phrase = normalizedQuery && phraseQueryPattern(query);
-  if (!phrase) {
-    return () => true;
-  }
-  const phraseMatches = (text: string) => text.search(phrase) >= 0;
-  const sourceMatches = (markdown: string | null) =>
-    normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
-  return (message) => {
-    const completions = messageSubagentCompletions(message);
-    if (
-      completions.length &&
-      (sourceMatches(completions.map((entry) => entry.label ?? "").join("\n")) ||
-        sourceMatches(subagentCompletionText(completions)))
-    ) {
-      return true;
-    }
-    const role = recovery ? normalizeRoleForGrouping(normalizeMessage(message).role) : "";
-    const expansion = recovery
-      ? resolveFullMessageRecovery(message, role, {
-          displayFacts: recovery.displayFacts,
-          canFetchFullMessage: recovery.canFetchFullMessage ?? true,
-          getAssistantMessageExpansion: (id) =>
-            recovery.messages.get(messageRecoveryKey(recovery.agentId, id)),
-        })?.state
-      : undefined;
-    // Keep source syntax and link destinations searchable, then compare the same
-    // display preparation used by message rendering.
-    if (expansion?.status === "loaded") {
-      const markdown =
-        role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
-      return (
-        sourceMatches(markdown) ||
-        markdownVisibleTexts(expansion, markdown, {
-          mode: "document",
-          prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
-          assistant: role === "assistant",
-          userSkillCommands: role === "user" ? skillCommands : undefined,
-        }).some(phraseMatches)
-      );
-    }
-    if (sourceMatches(extractTextCached(message))) {
-      return true;
-    }
-    const prepared = prepareChatMessageRender(message);
-    return markdownVisibleTexts(message, prepared.displayMarkdown, {
-      prepared,
-      assistant: prepared.normalizedMessage.role === "assistant",
-      userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
-    }).some(phraseMatches);
-  };
-}
-
 type ChatMessagePreview = NonNullable<ReturnType<typeof readChatMessagePreview>>;
 
 const chatMessagePreviews = new WeakMap<object, ChatMessagePreview | null>();
@@ -163,6 +92,32 @@ function readChatMessagePreview(toolMessage: Record<string, unknown>) {
   if (!safeNormalizeMessage(toolMessage)) {
     return null;
   }
+  // Project transient input alongside canonical canvas content before hidden
+  // tool rows are discarded. Only the live stream can supply this field.
+  const input =
+    toolMessage["__openclawToolStreamLive"] === true
+      ? asRecord(toolMessage["__openclawWidgetInputPreview"])
+      : null;
+  if (typeof input?.identity === "string") {
+    const preview = readCanvasContentPreview({
+      type: "canvas",
+      preview: {
+        kind: "canvas",
+        surface: "assistant_message",
+        render: "input",
+        viewId: `input:${input.identity}`,
+        input,
+      },
+    });
+    if (preview) {
+      return {
+        runId: typeof toolMessage.runId === "string" ? toolMessage.runId : undefined,
+        preview,
+        text: null,
+        timestamp: rawMessageTimestamp(toolMessage),
+      };
+    }
+  }
   const cards = extractToolCardsCached(toolMessage);
   for (let index = cards.length - 1; index >= 0; index--) {
     const card = cards[index];
@@ -170,7 +125,17 @@ function readChatMessagePreview(toolMessage: Record<string, unknown>) {
       return {
         runId: card.runId,
         parentToolCallId: card.parentToolCallId,
-        preview: card.preview,
+        preview:
+          toolMessage["__openclawToolStreamLive"] === true &&
+          toolMessage["__openclawWidgetInputCompleted"] === true &&
+          card.preview.render === "url" &&
+          card.runId &&
+          card.callId
+            ? {
+                ...card.preview,
+                inputViewId: `input:${buildToolStreamIdentity(card.runId, card.parentToolCallId ?? card.callId)}`,
+              }
+            : card.preview,
         text: card.outputText ?? null,
         timestamp: rawMessageTimestamp(toolMessage),
       };
@@ -278,12 +243,12 @@ export function findNearestAssistantMessage(
     if (item?.kind !== "message") {
       continue;
     }
-    const message = asRecord(item.message);
-    if (typeof message?.role !== "string" || message.role.toLowerCase() !== "assistant") {
+    const message = safeNormalizeMessage(item.message);
+    if (!message || normalizeRoleForGrouping(message.role) !== "assistant") {
       continue;
     }
     last = { index, item };
-    const timestamp = safeNormalizeMessage(item.message)?.timestamp;
+    const timestamp = message.timestamp;
     if (toolTimestamp == null || timestamp == null) {
       continue;
     }
@@ -418,6 +383,16 @@ export function rawMessageTimestamp(message: unknown): number | null {
   return asFiniteNumber(asRecord(message)?.timestamp) ?? null;
 }
 
+export function buildActivityBoundary(item: Extract<ChatItem, { kind: "message" }>): ChatItem {
+  return {
+    kind: "notice",
+    key: `activity-boundary:${item.key}`,
+    text: "",
+    timestamp: rawMessageTimestamp(item.message) ?? 0,
+    activityBoundary: true,
+  };
+}
+
 function chatItemTimestamp(item: ChatItem): number | null {
   switch (item.kind) {
     case "message":
@@ -450,7 +425,7 @@ export function timestampAfterVisibleItems(items: ChatItem[], desiredTimestamp: 
 // (history, queued sends, canvas previews, etc.) by visible timestamp. Stable
 // rows keep their relative order; only tool cards and stream segments are
 // repositioned. This avoids reordering optimistic user bubbles or final
-// assistant replies when their timestamps come from different clocks (#112943).
+// assistant replies when their timestamps come from different clocks.
 export type TurnInsertionBounds = { afterKey?: string; beforeKey?: string };
 
 export type ChatProjection<Item extends ChatItem = ChatItem> = {

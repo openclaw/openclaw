@@ -899,7 +899,7 @@ describe("dispatchReplyFromConfig", () => {
           identities: [sessionKey, sessionId],
           kind: "reset",
           policy: "preempt",
-          preempt: { activeRun: "abort", waitingInputs: "cancel" },
+          preempt: { cause: "reset", activeRun: "abort", waitingInputs: "cancel" },
           run: async () => {
             mutationRan = true;
           },
@@ -1269,4 +1269,3 @@ describe("dispatchReplyFromConfig", () => {
     expect(dispatchHarness.isSessionRunActiveForKey(sessionKey)).toBe(false);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
