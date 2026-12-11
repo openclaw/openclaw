@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import {
   createMemo,
+  createSignal,
   Errored,
   For,
   latest,
@@ -191,7 +192,8 @@ function CatalogCard(props: {
     retry()?.kind !== "reload" &&
     progress()?.operation !== "reload";
   const busy = () => Boolean(props.state.busy?.[`install:${props.plugin.id}`]);
-  const voiceDetail = createMemo(() => {
+  // A slow disclosure must not suspend the catalog or enable an undisclosed install.
+  const voiceRead = createMemo(() => {
     const client = props.state.client;
     if (
       !client ||
@@ -200,10 +202,27 @@ function CatalogCard(props: {
     ) {
       return undefined;
     }
-    return loadPluginDiscoveryDetail(client, props.plugin.id).catch(() => undefined);
+    const id = props.plugin.id;
+    const [detail, setDetail] = createSignal<PluginDiscoveryDetailResult>();
+    onSettled(() => {
+      const controller = new AbortController();
+      void loadPluginDiscoveryDetail(client, id, controller.signal).then(
+        (result) => {
+          if (!controller.signal.aborted && result.plugin.id === id) {
+            setDetail(result);
+          }
+        },
+        // The card's detail link remains available to retry a failed read.
+        () => undefined,
+      );
+      return () => controller.abort();
+    });
+    return detail;
   });
+  const voiceDetail = () => voiceRead()?.();
   const canInstall = () =>
     props.state.canInstall &&
+    (!voiceRead() || Boolean(voiceDetail())) &&
     !busy() &&
     (Boolean(retry()) ||
       (props.plugin.local.action === "install" &&
