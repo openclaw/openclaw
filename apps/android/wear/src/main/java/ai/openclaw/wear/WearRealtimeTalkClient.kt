@@ -51,9 +51,13 @@ internal class WearRealtimeTalkClient(
   private val channelLock = Mutex()
   private val audioLock = Any()
   private val audioFocus =
-    WearAudioFocusController(context) {
-      activeAttempt?.let { attempt -> scope.launch { clearOutput(attempt) } }
-    }
+    WearAudioFocusController(
+      context,
+      // A permanent loss or a call ends this attempt like any other watch audio failure.
+      onFocusLost = { activeAttempt?.let { attempt -> scope.launch { handleChannelFailure(attempt) } } },
+      // Another app's prompt or notification sound: the reply keeps playing, lowered or silent.
+      onPlaybackGainChanged = { scope.launch { synchronized(audioLock) { applyPlaybackGainLocked() } } },
+    )
   private val _isCapturing = MutableStateFlow(false)
   val isCapturing: StateFlow<Boolean> = _isCapturing
   private val _isPlaying = MutableStateFlow(false)
@@ -312,7 +316,12 @@ internal class WearRealtimeTalkClient(
         check(audioFocus.request())
       }
       val mouthLevels = mouthLevelAccumulator.append(bytes)
-      val track = audioTrack ?: createAudioTrack(bytes.size).also { audioTrack = it }
+      val track =
+        audioTrack ?: createAudioTrack(bytes.size).also {
+          audioTrack = it
+          // Focus can already be interrupted again when the first frame of a reply arrives.
+          applyPlaybackGainLocked()
+        }
       var written = 0
       while (written < bytes.size) {
         val count = track.write(bytes, written, bytes.size - written)
@@ -377,6 +386,10 @@ internal class WearRealtimeTalkClient(
       .setBufferSizeInBytes(maxOf(minimumBuffer * 2, frameBytes * 4))
       .build()
       .also { check(it.state == AudioTrack.STATE_INITIALIZED) }
+  }
+
+  private fun applyPlaybackGainLocked() {
+    audioTrack?.setVolume(audioFocus.playbackGain)
   }
 
   private fun audioFormat(channelMask: Int): AudioFormat =
