@@ -59,6 +59,7 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   await writeFile(file, "The garden club meets on Monday.");
   await utimes(file, 1, 1);
   const text = "The garden club meets on Tuesday.";
+  f.tool.tool.resolveUserMessageExcerpt = (quote: string) => (text === quote ? quote : undefined);
   const saved = await f.service.remember(
     { attribution: "Owner", excerpt: text, items: [{ kind: "fact", text }] },
     f.tool,
@@ -104,6 +105,7 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   expect(single).not.toContain(workspaceRead);
   expect(await hint(event, "read")).toBe(single);
   const prior = "The garden club meets on Monday.";
+  f.tool.tool.resolveUserMessageExcerpt = (quote: string) => (prior === quote ? quote : undefined);
   const repeated = await f.service.remember(
     { attribution: "Owner", excerpt: prior, items: [{ kind: "fact", text: prior }] },
     f.tool,
@@ -122,6 +124,25 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   expect(await hint({ ...event, prompt: "Reply READY." })).toBeUndefined();
   expect(await hint(event, "knowledge_grep")).toBeUndefined();
   expect(await hint(event, "knowledge_record")).toBeUndefined();
+  const passage = "Rasa designed the ferry and Ivo built its hull.";
+  f.tool.tool.resolveUserMessageExcerpt = (quote: string) =>
+    quote === passage ? passage : undefined;
+  const batch = await f.service.remember(
+    {
+      attribution: "Owner",
+      excerpt: passage,
+      items: [
+        { kind: "fact", text: "Rasa designed the ferry." },
+        { kind: "fact", text: "Ivo built the ferry hull." },
+      ],
+    },
+    f.tool,
+  );
+  const related = await hint({ ...event, prompt: "Who designed and built the ferry?" });
+  for (const item of batch.items) {
+    expect(related).toContain(item.id);
+  }
+  expect(related?.match(/"includeEvidence":true/g)).toHaveLength(1);
   const later = new Date(Date.now() + 60_000);
   await utimes(file, later, later);
   expect(await hint()).toBeUndefined();

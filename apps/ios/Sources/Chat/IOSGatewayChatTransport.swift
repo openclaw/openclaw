@@ -757,6 +757,8 @@ ChatPRReaderTransport {
             userID: facts.userID,
             connectionID: facts.connectionID,
             hasMultiplePeople: gateway.hasMultipleSessionSharingIdentities(ifCurrentRoute: route),
+            hasOperatorWriteAccess: facts.role == "operator" &&
+                (facts.scopes?.contains("operator.write") == true || facts.scopes?.contains("operator.admin") == true),
             isCurrent: { await gateway.currentRoute() == route },
             send: { request in try await gateway.request(request, ifCurrentRoute: route) })
     }

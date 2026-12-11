@@ -581,7 +581,10 @@ describe("imported PR source refresh", () => {
       ).rejects.toThrow("changed");
       await expect(
         f.coordinator.requestForSessionV2(f.request("unresolved-base", f.guest)),
-      ).rejects.toThrow("refresh_base");
+      ).resolves.toMatchObject({
+        status: "failed",
+        nextAction: expect.stringContaining("refresh_base"),
+      });
       await fs.writeFile(
         path.join(f.projection, "artifact.txt"),
         "upstream change\nunpublished fix\n",

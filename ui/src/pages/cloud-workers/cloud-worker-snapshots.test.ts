@@ -814,6 +814,84 @@ it.each([
   },
 );
 
+it.each([
+  { previous: false, action: "Pin", inverse: "Unpin", sibling: "Pin previous" },
+  { previous: true, action: "Pin previous", inverse: "Unpin previous", sibling: "Pin" },
+])("previews $action without changing the other checkpoint", async (test) => {
+  const result = localSnapshot();
+  const image = result.images[0]!;
+  const previous = { checkpointId: "image-app-previous", createdAtMs: 1 };
+  image.previous = previous;
+  const pin = createDeferred<unknown>();
+  const refresh = createDeferred<unknown>();
+  let reads = 0;
+  const { page, request } = mountTestPage(
+    [...methods, "crabbox.images.pin", "crabbox.images.delete"],
+    {
+      result,
+      response(method) {
+        if (method === "crabbox.images.pin") {
+          return pin.promise;
+        }
+        if (method === "crabbox.images.list" && ++reads > 1) {
+          return refresh.promise;
+        }
+        return undefined;
+      },
+    },
+  );
+  const menuItem = (name: string) =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (item) => item.textContent?.trim() === name,
+    );
+  const trigger = await waitForSolid(() =>
+    expectDefined(
+      sheet(page).querySelector<HTMLButtonElement>('[aria-label="Environment actions"]'),
+      "Snapshot actions",
+    ),
+  );
+  trigger.click();
+  const action = await waitForSolid(() => expectDefined(menuItem(test.action), test.action));
+  action.click();
+  await waitRequest(request, "crabbox.images.pin", {
+    checkpointId: test.previous ? previous.checkpointId : image.checkpointId,
+    pinned: true,
+  });
+  trigger.click();
+  await waitForSolid(() =>
+    expect(menuItem(test.inverse)?.getAttribute("aria-disabled")).toBe("true"),
+  );
+  expect(menuItem(test.sibling)).toBeDefined();
+  expect(menuItem("Delete")?.getAttribute("aria-disabled")).toBe("true");
+  expect(menuItem("Delete")?.getAttribute("title")).toBeNull();
+  menuItem(test.inverse)?.click();
+  expect(request.mock.calls.filter(([method]) => method === "crabbox.images.pin")).toHaveLength(1);
+
+  if (!test.previous) {
+    pin.reject(new Error("Pin was refused"));
+    await waitForSolid(() =>
+      expect(showToast).toHaveBeenCalledWith({
+        severity: "error",
+        message: "Pin was refused",
+      }),
+    );
+    await waitForSolid(() =>
+      expect(menuItem(test.action)?.getAttribute("aria-disabled")).toBeNull(),
+    );
+    expect(reads).toBe(1);
+  } else {
+    pin.resolve({ ...image, previous: { ...previous, pinned: { atMs: 10 } } });
+    await waitForSolid(() => expect(reads).toBe(2));
+    refresh.reject(new Error("Snapshot inventory unavailable"));
+    await waitText(() => page, "Snapshot inventory unavailable");
+    await waitForSolid(() =>
+      expect(menuItem(test.inverse)?.getAttribute("aria-disabled")).toBeNull(),
+    );
+    expect(menuItem(test.sibling)).toBeDefined();
+    expect(showToast).not.toHaveBeenCalled();
+  }
+});
+
 it.each(["creating", "retiring"] as const)("keeps %s snapshot guidance accurate", async (state) => {
   const result = localSnapshot();
   const image = result.images[0]!;
