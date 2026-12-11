@@ -731,11 +731,11 @@ it.each([undefined, true])(
     await f.waitForCount(stopSelector, 1);
     f.find(stopSelector)!.click();
     if (mobile) {
-      // The first confirmation may need to load the dialog and its view.
+      const confirm = () =>
+        document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
       await vi.dynamicImportSettled();
-      const confirm = document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
-      expect(confirm, "renders the mobile Stop confirmation").not.toBeNull();
-      confirm!.click();
+      await waitForSolid(() => expect(confirm()).not.toBeNull());
+      confirm()!.click();
     }
     const retry = () => f.find('[role="alert"] button');
     await waitForSolid(() =>
@@ -811,7 +811,7 @@ it("does not redirect a mobile confirmation to a replacement run", async () => {
   f.find(".chat-subagents-mobile__stop")!.click();
   const confirm = () => document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
   await vi.dynamicImportSettled();
-  expect(confirm(), "renders the mobile Stop confirmation").not.toBeNull();
+  await waitForSolid(() => expect(confirm()).not.toBeNull());
   row = { ...row, activeRunIds: ["replacement-run"], updatedAt: 2 };
   await f.sessions.refreshList({
     ...childSessionListQuery(parentKey),

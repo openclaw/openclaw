@@ -21,6 +21,7 @@ import {
   resolveThreadBindingIdleTimeoutMsForChannel,
   resolveThreadBindingMaxAgeMsForChannel,
 } from "openclaw/plugin-sdk/thread-bindings-runtime";
+import { registerMatrixRoomToolPolicyProjection } from "../../channel-policy-state.js";
 import { getMatrixRuntime } from "../../runtime.js";
 import type {
   CoreConfig,
@@ -111,7 +112,8 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     return;
   }
   const core = getMatrixRuntime();
-  let cfg = core.config.current() as CoreConfig;
+  const accountPolicyCfg = core.config.current() as CoreConfig;
+  let cfg = accountPolicyCfg;
   if (cfg.channels?.["matrix"]?.enabled === false) {
     return;
   }
@@ -211,6 +213,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     baseUrl: auth.homeserver,
     statusSink: opts.setStatus,
   });
+  let disposeToolPolicyProjection = () => {};
   let cleanedUp = false;
   let cleanupPromise: Promise<void> | null = null;
   let client: MatrixClient | null = null;
@@ -235,6 +238,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       return cleanupPromise;
     }
     cleanedUp = true;
+    disposeToolPolicyProjection();
     cleanupPromise = (async () => {
       try {
         await clientLease?.release({
@@ -351,6 +355,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
   const monitorRetirement = {
     closeTaskAdmission: () => {
       monitorSetupClosed = true;
+      disposeToolPolicyProjection();
       monitorTaskRunner.close();
     },
     detachListeners: () => {
@@ -384,6 +389,14 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       ? AbortSignal.any([opts.abortSignal, clientLease.abortSignal])
       : clientLease.abortSignal;
     clientLease.registerMonitorRetirement(monitorRetirement);
+    if (!monitorSetupClosed && !monitorLifecycleSignal.aborted) {
+      disposeToolPolicyProjection = registerMatrixRoomToolPolicyProjection({
+        cfg: accountPolicyCfg,
+        accountId: effectiveAccountId,
+        source: accountConfig,
+        rooms: roomsConfig,
+      });
+    }
     client.on("sync.state", onSyncLifecycleState);
     client.on("sync.unexpected_error", onUnexpectedSyncError);
     client.on("sync.state", onSyncState);

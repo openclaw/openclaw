@@ -168,6 +168,7 @@ function harness(provider?: string) {
     throw new Error(`Unexpected request: ${method}`);
   });
   const client = createTestGatewayClient(request);
+  vi.spyOn(client, "connected", "get").mockReturnValue(true);
   client.addEventListener = (listener) => {
     listeners.add(listener);
     return () => listeners.delete(listener);

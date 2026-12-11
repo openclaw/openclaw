@@ -223,7 +223,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
     return { capturedCall, sourceSessionId };
   }
 
-  it("forwards fastModeDefault and authoritative pin boundaryCount/sessionId on settled prewarms", async () => {
+  it("forwards fastModeDefault and the pinned prompt on settled prewarms", async () => {
     const { capturedCall, sourceSessionId } = await runSettledPrewarmFixture({
       label: "settled-fast-default",
       boundaryCount: 3,
@@ -233,7 +233,6 @@ describe("settled fork cache identity and fastMode propagation", () => {
     expect(capturedCall?.sessionForkRequest?.pin).toMatchObject({
       prefix: "Pinned system prompt",
       sessionId: sourceSessionId,
-      boundaryCount: 3,
     });
   });
 

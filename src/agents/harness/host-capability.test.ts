@@ -398,6 +398,8 @@ describe("agent harness host capability", () => {
         sessionKey: "agent:main:session-1",
         channelId: "chat-1",
       }),
+      undefined,
+      expect.anything(),
     );
 
     const forgedRequest = {
