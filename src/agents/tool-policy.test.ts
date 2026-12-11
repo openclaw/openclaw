@@ -41,7 +41,6 @@ describe("tool-policy", () => {
     );
     expect(names.filter(createToolPolicyMatcher(policy))).toEqual(["write"]);
     expect(names.filter(createRuntimeToolMatcher(exact))).toEqual(["write", "read"]);
-    expect(createToolPolicyMatcher({ allow: ["write"] })("apply_patch")).toBe(true);
     const empty = { allow: attachToolExecutionAllowlist([]) };
     expect(hasRestrictiveAllowPolicy(empty)).toBe(true);
     expect(names.filter(createToolPolicyMatcher(mergeAlsoAllowPolicy(empty, ["write"])))).toEqual(

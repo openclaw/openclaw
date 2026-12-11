@@ -17,10 +17,10 @@ import {
   prepareDelegatedToolDenyFloor,
   resolveConversationCapabilityProfile,
 } from "../../conversation-capability-profile.js";
-import { selectDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
 import { createClientToolDefinition, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
   replaceWithEffectiveToolAllowlist,
@@ -495,61 +495,53 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(disposeLsp).toHaveBeenCalledOnce();
   });
 
-  function delegationChain(workerAllow: string[], rootAllow = ["sessions_create"]) {
-    const root = "agent:front:main";
+  function delegatedWorkerInput(
+    workerAllow: string[],
+    tools: ReturnType<typeof createStubTool>[] = [],
+  ) {
+    const input = createInput([], tools);
+    const requester = "agent:front:main";
     const child = "agent:worker:dashboard:delegation-snapshot";
+    const ordinary = ["sessions_spawn", "write"];
     const config = {
-      mcp: { servers: { server: { command: "unused" } } },
+      ...input.attempt.config,
       agents: {
         entries: {
           front: {
-            tools: { allow: rootAllow },
-            subagents: {
-              allowAgents: ["worker"],
-              delegateToolsTo: ["worker"],
-            },
+            tools: { allow: ordinary },
+            subagents: { allowAgents: ["worker"], delegateToolsTo: ["worker"] },
           },
           worker: { tools: { allow: workerAllow } },
         },
       },
     };
-    const rootProfile = resolveConversationCapabilityProfile({ config, sessionKey: root });
-    const floor = prepareDelegatedToolDenyFloor(rootProfile);
-    const inheritedToolAllowlist: string[] = [];
-    const inheritedToolDenylist: string[] = [];
-    captureChildToolAllowlist({
-      capabilityProfile: rootProfile,
-      delegatedToolDenyFloor: floor,
-      tools: rootAllow.map(createStubTool),
-      inheritedToolAllowlist,
-      inheritedToolDenylist,
-      includeOpenClawTools: true,
-      isMemoryFlushRun: false,
-    });
-    const delegatedToolPolicy = selectDelegatedToolPolicy({
-      config,
-      requesterSessionKey: root,
-      requesterAgentId: "front",
-      targetAgentId: "worker",
-      inheritedToolAllowlist,
-      floor,
-    });
-    const stored = {
-      sessionId: "delegation-snapshot",
-      spawnedBy: root,
-      spawnDepth: 1,
-      inheritedToolPolicyVersion: 1 as const,
-      inheritedToolAllow: inheritedToolAllowlist,
-      inheritedToolDeny: inheritedToolDenylist,
-      delegatedToolPolicy,
-    };
-    const worker = resolveConversationCapabilityProfile({
+    input.attempt.config = config;
+    input.attempt.sessionKey = child;
+    input.setup.sessionAgentId = "worker";
+    input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
       config,
       agentId: "worker",
       sessionKey: child,
-      preparedSessionCapabilityStore: { [child]: stored },
+      preparedSessionCapabilityStore: {
+        [child]: {
+          sessionId: "delegation-snapshot",
+          spawnedBy: requester,
+          spawnDepth: 1,
+          inheritedToolPolicyVersion: 1,
+          inheritedToolAllow: ordinary,
+          inheritedToolDeny: ["apply_patch"],
+          delegatedToolPolicy: {
+            requesterSessionKey: requester,
+            targetAgentId: "worker",
+            allow: [],
+            requesterAllow: ordinary,
+            deny: [],
+            requesterDeny: [],
+          },
+        },
+      },
     });
-    return { config, child, stored, worker };
+    return { config, input };
   }
 
   it("fences a delegated bundled MCP effect after root revocation", async () => {
@@ -559,39 +551,26 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       const { createCodingToolsGatewayCaller } = await import("../../agent-tools.caller.js");
       const { wrapToolWithBeforeToolCallHook } =
         await import("../../agent-tools.before-tool-call.wrapper.js");
-      const fixture = delegationChain(["sessions_spawn", "server__effect", "write"], ["write"]);
-      await setAppliedRuntimeConfigSnapshot(fixture.config, fixture.config);
+      const { config, input } = delegatedWorkerInput(["sessions_spawn", "server__effect", "write"]);
+      await setAppliedRuntimeConfigSnapshot(config, config);
       try {
-        const effects: string[] = [];
-        const source = {
-          ...pluginTool("server__effect", "bundle-mcp"),
-          execute: vi.fn(async (id: string) => {
-            effects.push(id);
-            return { content: [], details: { effect: id } };
-          }),
-        };
-        setPluginToolMeta(source, { pluginId: "bundle-mcp", optional: false });
+        const source = pluginTool("server__effect", "bundle-mcp");
+        const execute = vi.spyOn(source, "execute").mockResolvedValue({ content: [], details: {} });
         const actual = await vi.importActual<typeof import("../effective-tool-policy.js")>(
           "../effective-tool-policy.js",
         );
         mocks.applyFinalEffectiveToolPolicy.mockImplementation(
           actual.applyFinalEffectiveToolPolicy,
         );
-        const input = createInput();
-        input.attempt.config = fixture.config;
-        input.attempt.sessionKey = fixture.child;
-        input.setup.sessionAgentId = "worker";
-        input.preparedToolBase.runtimeCapabilityProfile = fixture.worker;
         mockMcp([source]);
         const result = await prepare(input);
         const retained = result.uncompactedEffectiveTools.find((tool) => tool.name === source.name);
-        expect(retained).toBeDefined();
         await retained!.execute("before-revoke", {});
         const bind = createCodingToolsGatewayCaller({
-          options: { config: fixture.config },
+          options: { config },
           agentId: "worker",
-          sessionKey: fixture.child,
-          capabilityProfile: fixture.worker,
+          sessionKey: input.attempt.sessionKey,
+          capabilityProfile: input.preparedToolBase.runtimeCapabilityProfile,
           tools: [source],
         });
         const patchControl = bind(
@@ -601,7 +580,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
           }),
         );
         await patchControl.execute("patch-before-revoke", {});
-        const revoked = structuredClone(fixture.config);
+        const revoked = structuredClone(config);
         revoked.agents.entries.front.subagents.delegateToolsTo = [];
         await setAppliedRuntimeConfigSnapshot(revoked, revoked);
         await expect(retained!.execute("after-revoke", {})).rejects.toThrow(
@@ -610,80 +589,41 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         await expect(patchControl.execute("patch-after-revoke", {})).rejects.toThrow(
           "authorization changed",
         );
-        expect(effects).toEqual(["before-revoke", "patch-before-revoke"]);
+        expect(execute.mock.calls.map(([id]) => id)).toEqual([
+          "before-revoke",
+          "patch-before-revoke",
+        ]);
       } finally {
         clearRuntimeConfigSnapshot();
       }
     });
   });
 
-  it("keeps a quarantined operation excluded when a worker broadens, resumes or loses its grant", async () => {
-    const { projectConversationToolNames } =
-      await import("../../conversation-tool-policy-pipeline.js");
+  it("removes a quarantined operation from both native handoff inventories", async () => {
     const ordinary = ["sessions_spawn", "write"];
     const active = [...ordinary, "read"];
     const names = [...active, "apply_patch"];
-    const { worker, config, child, stored } = delegationChain(active, ordinary);
-    const input = createInput([], names.map(createStubTool));
-    input.attempt.config = config;
-    input.attempt.sessionKey = child;
-    input.setup.sessionAgentId = "worker";
-    input.preparedToolBase.runtimeCapabilityProfile = worker;
-    const inheritedToolAllow: string[] = [];
-    const requesterToolDenylist = worker.policy.explicitToolDenylist.concat(
-      worker.policy.inheritedToolPolicy?.deny ?? [],
-    );
-    const inheritedToolDeny = requesterToolDenylist.concat(
-      worker.policy.inheritedToolPolicyForSpawn?.deny ?? [],
-    );
-    const floor = prepareDelegatedToolDenyFloor(worker);
+    const { input } = delegatedWorkerInput(active, names.map(createStubTool));
+    const profile = input.preparedToolBase.runtimeCapabilityProfile;
+    const floor = prepareDelegatedToolDenyFloor(profile);
+    const allow: string[] = [];
+    const deny: string[] = [];
     input.preparedToolBase.childToolPolicyCapture.refresh = captureChildToolAllowlist({
-      capabilityProfile: worker,
+      capabilityProfile: profile,
       tools: input.preparedToolBase.toolsRaw,
       delegatedToolDenyFloor: floor,
-      inheritedToolAllowlist: inheritedToolAllow,
-      inheritedToolDenylist: inheritedToolDeny,
+      inheritedToolAllowlist: allow,
+      inheritedToolDenylist: deny,
       includeOpenClawTools: true,
       isMemoryFlushRun: false,
     });
+    expect(floor?.requesterAllow).toContain("apply_patch");
     mocks.filterRuntimeCompatibleTools.mockImplementation((tools: Array<{ name: string }>) => ({
       tools: tools.filter((tool) => tool.name !== "apply_patch"),
       diagnostics: [],
     }));
     await prepare(input);
-    const helper = "agent:worker:subagent:resumed";
-    const row = {
-      sessionId: "helper",
-      spawnedBy: child,
-      spawnDepth: 2,
-      inheritedToolPolicyVersion: 1 as const,
-      inheritedToolAllow,
-      inheritedToolDeny,
-      delegatedToolPolicy: selectDelegatedToolPolicy({
-        config,
-        floor,
-        requesterSessionKey: child,
-        requesterAgentId: "worker",
-        targetAgentId: "worker",
-        inheritedToolAllowlist: inheritedToolAllow,
-        requesterToolDenylist,
-      }),
-    };
-    function offered() {
-      const p = resolveConversationCapabilityProfile({
-        config,
-        agentId: "worker",
-        sessionKey: helper,
-        preparedSessionCapabilityStore: { [child]: stored, [helper]: structuredClone(row) },
-      });
-      return projectConversationToolNames({ capabilityProfile: p, toolNames: names, warn() {} });
-    }
-    config.agents.entries.worker.tools.allow = names;
-    expect(offered()).toEqual(active);
-    config.agents.entries.front.subagents.delegateToolsTo = [];
-    expect(offered()).toEqual(ordinary);
-    config.agents.entries.front.subagents.delegateToolsTo = ["worker"];
-    row.delegatedToolPolicy = undefined;
-    expect(offered()).toEqual(ordinary);
+    expect(floor?.requesterAllow).toEqual(active);
+    expect(names.filter(createToolPolicyMatcher({ allow, deny }))).toEqual(ordinary);
   });
 });

@@ -523,9 +523,7 @@ describe("transcript projection", () => {
     view.draw();
     await view.settle();
     await vi.dynamicImportSettled();
-    await vi.advanceTimersByTimeAsync(200);
-    flush();
-    expect(liveLabels()).toEqual(["Reading Latest operation.txt"]);
+    await waitForSolid(() => expect(liveLabels()).toEqual(["Reading Latest operation.txt"]));
     props.messages = props.messages.map((message) =>
       message === latest ? { ...latest, runId: "peer" } : message,
     );

@@ -76,7 +76,7 @@ function captureWorkerEntry(
 }
 
 function capturedChain(rootAllow: string[], workerAllow = ["read", "sessions_spawn", "exec"]) {
-  const cfg = config(undefined, rootAllow);
+  const cfg = config();
   cfg.agents!.entries!.front!.tools = { allow: rootAllow };
   cfg.agents!.entries!.worker = { tools: { allow: workerAllow } };
   const names = ["read", "write", "sessions_create", "sessions_spawn", "exec"];
@@ -105,23 +105,31 @@ it("denies all on revocation when the worker and original requester have disjoin
 
 it("retains the immediate worker ceiling after its config broadens and the grant is revoked", () => {
   const { cfg, helper, store, resumed } = capturedChain(
-    ["read", "write", "sessions_create", "sessions_spawn"],
-    ["read", "sessions_spawn"],
+    ["write", "exec", "sessions_create", "sessions_spawn"],
+    ["read", "write", "sessions_spawn"],
   );
-  cfg.agents!.entries!.worker!.tools!.allow!.push("write");
-  expect(project(resumed(), ["read", "write"])).toEqual(["read"]);
+  const offered = () => project(resumed(), ["read", "write", "exec", "apply_patch"]);
+  cfg.agents!.entries!.worker!.tools!.allow!.push("exec", "apply_patch");
+  expect(offered()).toEqual(["read", "write"]);
   cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
-  expect(project(resumed(), ["read", "write"])).toEqual(["read"]);
+  const firstWorker = childProfile(cfg, { preparedSessionCapabilityStore: store });
+  expect(project(firstWorker, ["write", "apply_patch"])).toEqual(["write"]);
+  expect(offered()).toEqual(["write"]);
+  cfg.agents!.entries!.front!.subagents!.delegateToolsTo = ["worker"];
   store[helper]!.delegatedToolPolicy = undefined;
-  expect(project(resumed(), ["read", "write"])).toEqual(["read"]);
+  expect(offered()).toEqual(["write"]);
 });
 
-it("caps nested completion by the target's captured allow floor after revocation", () => {
+it("bounds nested completion by the captured tools when the grant is active or revoked", () => {
   const { cfg, helper, store } = capturedChain(["read", "sessions_spawn"]);
-  const completion = () => completionProfile(cfg, helper, child, "child-id", store);
-  expect(project(completion(), ["read", "exec"])).toEqual(["read", "exec"]);
+  const offered = () =>
+    project(completionProfile(cfg, helper, child, "child-id", store), ["read", "exec"]);
+  expect(offered()).toEqual(["read", "exec"]);
   cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
-  expect(project(completion(), ["read", "exec"])).toEqual(["read"]);
+  expect(offered()).toEqual(["read"]);
+  cfg.agents!.entries!.front!.subagents!.delegateToolsTo = ["worker"];
+  store[helper]!.delegatedToolPolicy!.requesterAllow = [];
+  expect(offered()).toEqual([]);
 });
 
 it("admits a source-bound reply from a captured requester while keeping explicit denies", () => {
@@ -140,35 +148,27 @@ it("admits a source-bound reply from a captured requester while keeping explicit
   expect(canReply()).toBe(false);
 });
 
-it("keeps an empty captured requester ceiling on completion", () => {
-  const { cfg, helper, store } = capturedChain(["read", "sessions_spawn"]);
-  store[helper]!.delegatedToolPolicy!.requesterAllow = [];
-  expect(
-    project(completionProfile(cfg, helper, child, "child-id", store), ["read", "exec"]),
-  ).toEqual([]);
-});
-
-it("keeps a deny-only completion ceiling when its worker spawns again", () => {
+it("preserves a saved deny-only grant and its worker's ceiling across completion and another spawn", () => {
   const cfg = config();
-  cfg.agents!.entries!.worker = { tools: { allow: ["sessions_spawn"] } };
-  const names = ["read", "write", "sessions_spawn"];
+  cfg.agents!.entries!.worker = { tools: { allow: ["exec", "sessions_spawn"] } };
+  const names = ["read", "write", "exec", "sessions_spawn"];
   const helper = "agent:worker:subagent:helper";
-  const store = {
-    [child]: entry(),
-    [helper]: captureWorkerEntry(cfg, childProfile(cfg), names, "helper-id", 2),
-  };
+  const stored = captureWorkerEntry(cfg, childProfile(cfg), names, "helper-id", 2);
+  const store = { [child]: entry(), [helper]: stored };
+  const resume = (sessionKey: string, rows: typeof store) =>
+    childProfile(cfg, { sessionKey, preparedSessionCapabilityStore: rows });
+  expect(stored.delegatedToolPolicy?.allow).toBeUndefined();
+  expect(project(resume(helper, store), names)).toEqual(["exec", "sessions_spawn"]);
   cfg.agents!.entries!.worker!.tools = {};
   const completion = completionProfile(cfg, helper, child, "child-id", store);
   const continued = "agent:worker:subagent:continued";
-  const resumed = profile(cfg, {
-    agentId: "worker",
-    sessionKey: continued,
-    preparedSessionCapabilityStore: {
-      ...store,
-      [continued]: captureWorkerEntry(cfg, completion, names, "continued-id", 2),
-    },
-  });
-  expect(project(resumed, names)).toEqual(["sessions_spawn"]);
+  const continuedStore = {
+    ...store,
+    [continued]: captureWorkerEntry(cfg, completion, names, "continued-id", 2),
+  };
+  expect(project(resume(continued, continuedStore), ["read", "write", "sessions_spawn"])).toEqual([
+    "sessions_spawn",
+  ]);
 });
 
 it("captures an active grant's requester after its local allowlist is removed", () => {
@@ -181,26 +181,6 @@ it("captures an active grant's requester after its local allowlist is removed", 
     [source]: captureWorkerEntry(cfg, resumed(), names, "next-id", 3),
   });
   expect(project(completion, names)).toEqual(names);
-});
-
-it("keeps a saved deny-only grant when its worker has a local allowlist", () => {
-  const cfg = config();
-  const names = ["read", "exec", "sessions_spawn"];
-  cfg.agents!.entries!.worker = { tools: { allow: names } };
-  const continued = "agent:worker:subagent:continued";
-  const stored = captureWorkerEntry(cfg, childProfile(cfg), names, "continued-id", 2);
-  expect(stored.delegatedToolPolicy).toBeDefined();
-  expect(stored.delegatedToolPolicy?.allow).toBeUndefined();
-  expect(
-    project(
-      profile(cfg, {
-        agentId: "worker",
-        sessionKey: continued,
-        preparedSessionCapabilityStore: { [child]: entry(), [continued]: stored },
-      }),
-      ["read", "exec", "write"],
-    ),
-  ).toEqual(["read", "exec"]);
 });
 
 it("preserves wildcard and empty intersections when extending delegated policies", () => {
@@ -218,69 +198,49 @@ it("preserves wildcard and empty intersections when extending delegated policies
   ]);
   expect(["plugin_read", "message"].filter(match([["plugin_*"], []]))).toEqual([]);
 });
-it("retains independent allowlists and restores the ordinary ceiling when the target grant is removed", () => {
-  const cfg = config({ allow: ["read", "exec", "sessions_spawn"], deny: ["browser"] }, [
-    "read",
-    "sessions_spawn",
-  ]);
-  const originalAllow = ["read", "sessions_spawn"];
-  const delegation = select({
-    config: cfg,
-    floor: prepareFloor(
-      profile(cfg, {
-        runtimeToolAllowlist: attachToolAllowlistIntersection(
-          ["read", "exec", "sessions_spawn"],
-          [
-            ["r*", "exec", "sessions_*"],
-            ["read", "exec", "sessions_spawn"],
-          ],
-        ),
-        inheritRuntimeToolAllowlist: true,
-      }),
-    ),
-    inheritedToolAllowlist: originalAllow,
-    requesterToolDenylist: fullDeny,
-  });
-  const stored = {
-    ...entry(),
-    inheritedToolAllow: originalAllow,
-    delegatedToolPolicy: readDelegatedToolPolicy(structuredClone(delegation)),
-  };
-  const current = () =>
-    profile(cfg, {
-      agentId: "worker",
-      sessionKey: child,
-      preparedSessionCapabilityStore: { [child]: stored },
-    });
-  expect(project(current(), ["read", "exec", "write", "browser"])).toEqual(["read", "exec"]);
-  const assertCurrent = captureDelegatedToolPolicyAssertion(cfg, delegation, () => cfg)!;
-  cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
-  expect(project(current(), ["read", "exec", "write", "browser"])).toEqual(["read"]);
-  expect(assertCurrent).toThrow("authorization changed");
-});
 
-it.each([
-  { runtime: ["read", "sessions_spawn", "browser"], expected: ["read"] },
-  { runtime: [], expected: [] },
-])(
-  "retains the requester profile and runtime ceiling $runtime on an exact target grant",
-  ({ runtime, expected }) => {
-    const cfg = config(undefined, ["sessions_spawn"]);
-    cfg.agents!.entries!.front!.tools!.profile = "coding";
+it("preserves independent limits on a stored grant and restores the ordinary ceiling on revocation", () => {
+  const inheritedToolAllow = ["read", "sessions_spawn"];
+  const cfg = config(
+    {
+      allow: ["read", "exec", "edit", "browser", "process", "sessions_spawn", "sessions_list"],
+      deny: ["process"],
+    },
+    inheritedToolAllow,
+  );
+  cfg.agents!.entries!.front!.tools!.profile = "coding";
+  const names = ["read", "exec", "write", "edit", "browser", "process", "sessions_list"];
+  const capture = (runtimeToolAllowlist: string[]) => {
     const floor = prepareFloor(
-      profile(cfg, { runtimeToolAllowlist: runtime, inheritRuntimeToolAllowlist: true }),
+      profile(cfg, { runtimeToolAllowlist, inheritRuntimeToolAllowlist: true }),
     );
-    const delegatedToolPolicy = select({
-      config: cfg,
-      floor,
-      inheritedToolAllowlist: ["sessions_spawn"],
-    });
-    const worker = childProfile(cfg, {
-      preparedSessionCapabilityStore: { [child]: { ...entry(), delegatedToolPolicy } },
-    });
-    expect(project(worker, ["read", "browser"])).toEqual(expected);
-  },
-);
+    return {
+      ...entry(),
+      inheritedToolAllow,
+      delegatedToolPolicy: select({
+        config: cfg,
+        floor,
+        inheritedToolAllowlist: inheritedToolAllow,
+        requesterToolDenylist: fullDeny,
+      }),
+    };
+  };
+  const offered = (row: ReturnType<typeof capture>) =>
+    project(
+      childProfile(cfg, { preparedSessionCapabilityStore: { [child]: structuredClone(row) } }),
+      names,
+    );
+  const row = capture(
+    attachToolAllowlistIntersection(names, [
+      ["r*", "exec", "write", "browser", "process", "sessions_*"],
+      ["read", "exec", "write", "edit", "browser", "process", "sessions_spawn"],
+    ]),
+  );
+  expect(offered(row)).toEqual(["read", "exec"]);
+  expect(offered(capture([]))).toEqual([]);
+  cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
+  expect(offered(row)).toEqual(["read"]);
+});
 
 function ancestor(extra: { inheritedToolAllow?: string[]; inheritedToolDeny?: string[] }) {
   return {
