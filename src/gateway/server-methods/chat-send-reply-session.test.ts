@@ -40,39 +40,36 @@ function observeTargetRequests(onKind: (kind: unknown) => void | Promise<void>) 
   });
 }
 
-it("does not count the repetition guard's marker as an answer or suppress an explicit delivery", async () => {
-  await withOpenClawTestState({ label: "repetition-marker-delivery" }, async () => {
-    const { dispatch, append } = await createReplyTranscriptFixture();
-    dispatch.captureAgentTranscriptStart();
-    const stop = {
-      role: "assistant",
-      stopReason: "error",
-      errorCode: "openclaw_repetitive_output",
-      content: [{ type: "text", text: "[Repetitive output stopped]" }],
-    };
-    await append("guard-only", stop);
-    expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
-      source: "missing",
-      terminal: "missing",
+it.each(["marker", "reasoning", "answer", "media", "source"] as const)(
+  "classifies repetition-stop delivery with %s",
+  async (kind) => {
+    await withOpenClawTestState({ label: "repetition-marker-delivery" }, async () => {
+      const { dispatch, append } = await createReplyTranscriptFixture();
+      dispatch.captureAgentTranscriptStart();
+      const prefix =
+        kind === "reasoning"
+          ? [{ type: "thinking", thinking: "Checking." }]
+          : kind === "answer"
+            ? [{ type: "text", text: "The write is done." }]
+            : kind === "media"
+              ? [{ type: "image", data: "AAAA", mimeType: "image/png" }]
+              : [];
+      await append("stopped", {
+        role: "assistant",
+        stopReason: "error",
+        errorCode: "openclaw_repetitive_output",
+        content: [...prefix, { type: "text", text: "[Repetitive output stopped]" }],
+        ...(kind === "source"
+          ? { openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true } }
+          : {}),
+      });
+      expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
+        source: kind === "source" ? "delivered" : "missing",
+        terminal: kind === "marker" || kind === "reasoning" ? "missing" : "delivered",
+      });
     });
-    await append("kept-answer", {
-      ...stop,
-      content: [{ type: "text", text: "The write is done." }, ...stop.content],
-    });
-    expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
-      source: "missing",
-      terminal: "delivered",
-    });
-    await append("source-reply", {
-      ...stop,
-      openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true },
-    });
-    expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
-      source: "delivered",
-      terminal: "delivered",
-    });
-  });
-});
+  },
+);
 
 it("distinguishes committed source replies from terminal deliveries", async () => {
   await withOpenClawTestState({ label: "chat-delivery-one-snapshot" }, async () => {

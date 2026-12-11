@@ -271,9 +271,16 @@ export function createChatSendReplyDispatch(params: {
               message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE &&
               !message.openclawDeliveryMirror &&
               Array.isArray(message.content) &&
-              message.content.length === 1 &&
-              asOptionalRecord(message.content[0])?.type === "text" &&
-              answer === REPETITIVE_OUTPUT_STOPPED_TEXT;
+              answer === REPETITIVE_OUTPUT_STOPPED_TEXT &&
+              asOptionalRecord(message.content.at(-1))?.type === "text" &&
+              asOptionalRecord(message.content.at(-1))?.text === REPETITIVE_OUTPUT_STOPPED_TEXT &&
+              message.content.slice(0, -1).every((part) => {
+                const block = asOptionalRecord(part);
+                return (
+                  block?.type === "thinking" ||
+                  (block?.type === "text" && typeof block.text === "string" && !block.text.trim())
+                );
+              });
             if (
               !answer ||
               guardMarkerOnly ||
