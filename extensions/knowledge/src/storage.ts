@@ -67,6 +67,8 @@ export class KnowledgeStorage extends StorageConversations {
     ) {
       const records = returnedRecords(result);
       // Best effort: observation must not turn a successful read into a failed read.
+      // Authority failures still prevent delivery, even when telemetry fails.
+      access.assertCurrent();
       try {
         this.store.withDatabase((db) =>
           appendActivity(
@@ -82,11 +84,13 @@ export class KnowledgeStorage extends StorageConversations {
         /* This is a session explorer, not a complete security audit log. */
       }
     }
+    access.assertCurrent();
     return result;
   }
   async sessionActivity(input: ActivityInput, access: VaultAccess) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
+      access.assertCurrent();
       return this.store.withDatabase((db) =>
         sessionActivity(
           db,
@@ -103,6 +107,7 @@ export class KnowledgeStorage extends StorageConversations {
       throw new Error("Scribe progress is kept only in the agent's private store.");
     }
     return this.run(access, async () => {
+      access.assertCurrent();
       return this.store.withDatabase((db) =>
         scribeCheckpoint(db, { scope: scopeKey(access.scope), agentId: access.agentId }, input),
       );
@@ -124,6 +129,7 @@ export class KnowledgeStorage extends StorageConversations {
   async search(input: SearchInput, access: VaultAccess) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
+      access.assertCurrent();
       return this.store.withDatabase((db) =>
         keywordSearch(
           db,
@@ -142,7 +148,7 @@ export class KnowledgeStorage extends StorageConversations {
     }
     return this.run(access, async (vault) => {
       const data = await vault.scan();
-      return this.store.withDatabase((db) => {
+      const result = this.store.withDatabase((db) => {
         const binding = this.retrievalBinding(access);
         const indexed = verifyKeywordIndex(
           db,
@@ -153,11 +159,14 @@ export class KnowledgeStorage extends StorageConversations {
         );
         return verifyRecords(data, input, indexed);
       });
+      access.assertCurrent();
+      return result;
     });
   }
   async lookup(input: LookupInput, access: VaultAccess) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
+      access.assertCurrent();
       return this.store.withDatabase((db) =>
         exactLookup(data, input, withdrawnIds(db, this.retrievalBinding(access))),
       );
@@ -166,6 +175,7 @@ export class KnowledgeStorage extends StorageConversations {
   async connections(input: Static<typeof ConnectionsInput>, access: VaultAccess) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
+      access.assertCurrent();
       return this.store.withDatabase((db) =>
         connections(data, input, withdrawnIds(db, this.retrievalBinding(access))),
       );
@@ -216,6 +226,7 @@ export class KnowledgeStorage extends StorageConversations {
         result.records.pop();
         result.complete = false;
       }
+      access.assertCurrent();
       return result;
     });
   }
@@ -229,6 +240,7 @@ export class KnowledgeStorage extends StorageConversations {
       const records = this.store.withDatabase((db) =>
         eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
       );
+      access.assertCurrent();
       return { text: buildMemoryIndex(records, input.asOf) };
     });
   }
@@ -239,6 +251,7 @@ export class KnowledgeStorage extends StorageConversations {
       const records = this.store.withDatabase((db) =>
         eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
       );
+      access.assertCurrent();
       return { entries: buildGateEntries(records, Date.now()).slice(0, GATE_INDEX_MAX_ENTRIES) };
     });
   }
@@ -259,6 +272,7 @@ export class KnowledgeStorage extends StorageConversations {
       }));
       const { message, limit, ...excerpts } = input;
       const entries = keywordCandidates(message, pages, limit, excerpts);
+      access.assertCurrent();
       return { offered: pages.length, entries };
     });
   }
@@ -266,10 +280,13 @@ export class KnowledgeStorage extends StorageConversations {
   private withChronicle<O>(access: VaultAccess, query: (source: ChronicleSource) => O) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
+      access.assertCurrent();
       const binding = this.retrievalBinding(access);
-      return this.store.withDatabase((db) =>
+      const result = this.store.withDatabase((db) =>
         query({ db, data, binding, withdrawn: withdrawnIds(db, binding) }),
       );
+      access.assertCurrent();
+      return result;
     });
   }
   timeline(input: TimelineInput, access: VaultAccess) {
@@ -288,15 +305,18 @@ export class KnowledgeStorage extends StorageConversations {
   async recent(input: Static<typeof RecentInput>, access: VaultAccess) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
-      return this.store.withDatabase((db) =>
-        recentActivity(
+      access.assertCurrent();
+      return this.store.withDatabase((db) => {
+        const result = recentActivity(
           db,
           scopeKey(access.scope),
           eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
           input,
           data.records.filter((r) => r.metadata.record_class === "fixture").map((r) => r.id),
-        ),
-      );
+        );
+        access.assertCurrent();
+        return result;
+      });
     });
   }
 }

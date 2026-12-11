@@ -207,7 +207,7 @@ it("session activity titles truncate without leaving a lone surrogate half", () 
   }
 });
 
-it("read recording failure does not fail an admitted read after access ends", async () => {
+it("read recording failure does not fail a successful read; revoked authority still fails delivery", async () => {
   const dir = tempDirs.make("knowledge-activity-failure-");
   const { config } = await createVault(dir);
   class FullDiskStore extends SqliteIdentityStore {
@@ -232,6 +232,6 @@ it("read recording failure does not fail an admitted read after access ends", as
       "record",
       () => value,
     ),
-  ).resolves.toStrictEqual(value);
+  ).rejects.toThrow(/revoked/);
   expect(returnedRecords({ body: '{"id":"bogus","revision":1}', record: null })).toStrictEqual([]);
 });

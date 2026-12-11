@@ -22,8 +22,6 @@ import {
 } from "./test-support.js";
 import { COMPACT_SNIPPET_CHARS } from "./tool-result-contract.js";
 import { leanToolResults } from "./tool-results.js";
-import { VaultScanner } from "./vault-scan.js";
-import { SampleVault } from "./vault.js";
 
 const tempDirs = useTestTempDirs();
 
@@ -308,38 +306,6 @@ it("revoked authority rejects retrieval without cached fallback", async () => {
     await expect(f.service[op]({ query: "secretword" }, revoked)).rejects.toThrow(/revoked/);
   }
 });
-
-it.each(["search", "lookup"] as const)(
-  "%s finishes after access ends during its scan and refuses the next call",
-  async (operation) => {
-    const f = await fixture();
-    await f.put("private_record", "PRIVATE SENTINEL", "secretword");
-    const storage = new KnowledgeStorage(f.config, f.store);
-    let current = true;
-    const access = {
-      ...plainAccess(),
-      assertCurrent() {
-        if (!current) {
-          throw new Error("revoked");
-        }
-      },
-    };
-    const scanning = vi.spyOn(SampleVault.prototype, "scan").mockImplementationOnce(function (
-      this: SampleVault,
-      ...args
-    ) {
-      current = false;
-      return VaultScanner.prototype.scan.apply(this, args);
-    });
-    try {
-      const read = async () => storage[operation]({ query: "PRIVATE SENTINEL" }, access);
-      expect(ids(await storage.trackRead(access, operation, read))).toEqual(["private_record"]);
-      await expect(read()).rejects.toThrow("revoked");
-    } finally {
-      scanning.mockRestore();
-    }
-  },
-);
 
 it("hardlinks and symlinks cannot import another scope into the keyword corpus", async () => {
   const f = await fixture(),

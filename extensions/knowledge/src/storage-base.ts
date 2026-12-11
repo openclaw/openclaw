@@ -386,6 +386,7 @@ export class StorageBase {
     parsed: ScanCache["files"],
   ) {
     const scope = access.scope;
+    access.assertCurrent();
     this.store.withDatabase((db) => {
       const before = this.identity(db, new PublicationFiles(this.config.root));
       // A scan can see a publisher's displaced file before observation starts.
@@ -564,6 +565,7 @@ export class StorageBase {
         .where("state", "!=", "published")
         .limit(1)
         .compile();
+      access.assertCurrent();
       runSqliteImmediateTransactionSync(
         db,
         () => {

@@ -294,20 +294,16 @@ it("identity replacement, generation rollback/mismatch, and missing manifest nev
   await expect(f.service.records_detail({}, f.owner)).rejects.toThrow(/identity/);
 });
 
-it("admitted reads finish after access ends, next reads refuse, and identity changes still fail", async () => {
+it("authority and identity are rechecked after asynchronous reads", async () => {
   const f = await fixture(),
-    real = new RealVault(f.config, f.store),
-    admitted = accessFor(f.owner);
-  expect(
-    (
-      await real.run(admitted, async (vault) => {
-        const result = await vault.list({});
-        f.owner.tool.memoryAudience = conversation(f.sessionId);
-        return result;
-      })
-    ).records.some((record) => record.title === "PRIVATE SENTINEL"),
-  ).toBe(true);
-  await expect(real.run(admitted, (vault) => vault.list({}))).rejects.toThrow(/authority/);
+    real = new RealVault(f.config, f.store);
+  await expect(
+    real.run(accessFor(f.owner), async (vault) => {
+      const result = await vault.list({});
+      f.owner.tool.memoryAudience = conversation(f.sessionId);
+      return result;
+    }),
+  ).rejects.toThrow(/authority/);
   f.owner.tool.memoryAudience = { kind: "owner-private", agentId: "main" };
   await expect(
     real.run(accessFor(f.owner), async (vault) => {
