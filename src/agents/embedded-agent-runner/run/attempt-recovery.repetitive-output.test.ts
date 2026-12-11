@@ -79,7 +79,6 @@ it("continues settled tool results once per run after a repetition stop", async 
   expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
     unsettledTail: true,
-    includeToolFailureInstruction: false,
     afterRepetition: true,
   });
   fixture.contextRecoveryState
