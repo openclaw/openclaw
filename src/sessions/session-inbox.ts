@@ -20,10 +20,10 @@ const deliverers = resolveGlobalMap<SessionInboxKind, SessionInboxDeliverer>(
   Symbol.for("openclaw.sessionInbox.deliverers"),
 );
 const lanes = resolveGlobalMap<string, Promise<void>>(Symbol.for("openclaw.sessionInbox.lanes"));
-const retry = resolveGlobalSingleton(Symbol.for("openclaw.sessionInbox.retry"), () => ({
-  timer: undefined as NodeJS.Timeout | undefined,
-  at: Number.POSITIVE_INFINITY,
-}));
+const retry = resolveGlobalSingleton(
+  Symbol.for("openclaw.sessionInbox.retry"),
+  (): { timer?: NodeJS.Timeout; at: number } => ({ at: Number.POSITIVE_INFINITY }),
+);
 
 export function registerSessionInboxDeliverer(
   kind: SessionInboxKind,

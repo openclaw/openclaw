@@ -29,7 +29,7 @@ const loaders = {
   sessionInbox: () =>
     import("../sessions/session-inbox.worker.js").then((m) => m.sessionInboxOperations),
   subagentInbox: () =>
-    import("../agents/subagents/subagent-completion-inbox.kernel.js").then(
+    import("../agents/subagents/subagent-completion-inbox.worker.js").then(
       (m) => m.subagentInboxOperations,
     ),
   subagents: () =>

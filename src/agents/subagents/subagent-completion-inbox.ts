@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import {
@@ -36,6 +37,11 @@ import {
 } from "./subagent-completion-inbox.kernel.js";
 
 const NOTICE_CUSTOM_TYPE = "subagent-completion-notice";
+
+function readCompletionPayload(row: SessionInboxRow): SubagentCompletionInboxPayload {
+  // SAFETY: buildSubagentCompletionInboxRow is the only writer of subagent_completion rows.
+  return row.payload as SubagentCompletionInboxPayload;
+}
 
 function hasRunningCompletionChild(payload: SubagentCompletionInboxPayload): boolean {
   return listSubagentRunsForRequester(payload.requesterSessionKey, {
@@ -89,7 +95,7 @@ function buildCompletionEvent(
 }
 
 async function settleAppendedRows(rows: readonly SessionInboxRow[]): Promise<SessionInboxMark[]> {
-  const payloads = rows.map((row) => row.payload as SubagentCompletionInboxPayload);
+  const payloads = rows.map((row) => readCompletionPayload(row));
   const first = payloads[0]!;
   const requester = await loadRequesterSessionEntry(
     first.requesterSessionKey,
@@ -113,7 +119,7 @@ async function settleAppendedRows(rows: readonly SessionInboxRow[]): Promise<Ses
           kind: "custom",
           customTypes: [NOTICE_CUSTOM_TYPE],
           selectReport: (latest) =>
-            (latest?.details as { runId?: unknown } | undefined)?.runId === runId
+            isRecord(latest?.details) && latest.details.runId === runId
               ? undefined
               : {
                   customType: NOTICE_CUSTOM_TYPE,
@@ -135,7 +141,7 @@ async function settleAppendedRows(rows: readonly SessionInboxRow[]): Promise<Ses
 export async function deliverSubagentCompletions(
   rows: readonly SessionInboxRow[],
 ): Promise<readonly SessionInboxMark[]> {
-  const payloads = rows.map((row) => row.payload as SubagentCompletionInboxPayload);
+  const payloads = rows.map((row) => readCompletionPayload(row));
   const first = payloads[0];
   if (!first) {
     return [];

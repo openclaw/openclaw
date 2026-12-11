@@ -9,10 +9,8 @@ import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.
 import { bindSubagentRunRecord } from "./registry/subagent-registry.store.codec.js";
 import { writeSubagentRunValuesInDatabase } from "./registry/subagent-registry.store.kernel.js";
 import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
-import {
-  collectSubagentCompletionInboxRows,
-  importLegacySubagentCompletionsInDatabase,
-} from "./subagent-completion-inbox.kernel.js";
+import { collectSubagentCompletionInboxRows } from "./subagent-completion-inbox.kernel.js";
+import { importLegacySubagentCompletionsInDatabase } from "./subagent-completion-inbox.worker.js";
 
 const run = (runId: string, overrides: Partial<SubagentRunRecord> = {}) =>
   createSubagentRunRecord({
