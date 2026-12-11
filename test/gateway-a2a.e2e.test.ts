@@ -151,6 +151,7 @@ test(
           steps.push("child answered");
           reply("A2A_CHILD_DONE");
         } else if (input.includes("A2A_CHILD_DONE")) {
+          expect(body.tools.map((tool) => tool.name)).toContain("message");
           steps.push("requester resumed and answered");
           reply("A2A_FINAL_AFTER_YIELD");
         } else if (steps.includes("spawn requested")) {
@@ -184,11 +185,11 @@ test(
       await provider.listen(),
       {
         profile: "full",
-        allow: ["sessions_spawn", "sessions_yield"],
+        allow: ["sessions_spawn", "sessions_yield", "message"],
         codeMode: false,
         toolSearch: false,
       },
-      { queue: { mode: "followup" } },
+      { queue: { mode: "followup" }, visibleReplies: "message_tool" },
       signal,
     );
     cleanupGateway = () => gateway.cleanup();
@@ -320,14 +321,11 @@ test(
         .poll(
           async () => {
             finalTask = await get(yielded.id);
-            return (
-              JSON.stringify(finalTask.artifacts).includes("A2A_FINAL_AFTER_YIELD") ||
-              outboundFailure()
-            );
+            return finalTask.status.state;
           },
           { timeout: 20_000 },
         )
-        .toBe(true);
+        .not.toBe("TASK_STATE_WORKING");
       const history = await client.request<{
         messages: Array<{ role: string; content?: unknown }>;
       }>("chat.history", { sessionKey: root.key, limit: 100 });

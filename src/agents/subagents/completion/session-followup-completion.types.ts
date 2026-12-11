@@ -1,4 +1,5 @@
 import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
+import type { SourceReplyDeliveryMode } from "../../../auto-reply/source-reply-delivery-mode.types.js";
 import type { ChatRef } from "../../../sessions/chat-ref.js";
 import type { AgentWaitResult } from "../../run-wait.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
@@ -39,7 +40,7 @@ export type FollowupRequest = {
 };
 export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetSessionKey"> & {
   custody: FollowupCustody & Partial<Pick<RequesterCustody, "run">>;
-  sourceReply?: true;
+  getSourceReplyDeliveryMode?: () => SourceReplyDeliveryMode;
 };
 export type FollowupCohort = { entries: readonly SubagentRunRecord[]; generation: number };
 export type FollowupSuccessor = {

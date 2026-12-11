@@ -19,8 +19,8 @@ export function prepareSourceReplyContinuation(
   runId: string,
 ) {
   const { followupRun } = params;
-  const { queuedFollowupReplyDisposition: source, originatingChannel: channel, run } = followupRun;
-  const sessionKey = params.sessionKey ?? run.sessionKey;
+  const { queuedFollowupReplyDisposition: source, originatingChannel: channel } = followupRun;
+  const sessionKey = params.sessionKey ?? followupRun.run.sessionKey;
   if (
     source?.kind !== "deliver" ||
     !source.deliver.onYielded ||
@@ -45,7 +45,7 @@ export function prepareSourceReplyContinuation(
       assertCurrent: () => signal.throwIfAborted(),
       release: () => undefined,
     },
-    sourceReply: true,
+    getSourceReplyDeliveryMode: () => followupRun.run.sourceReplyDeliveryMode ?? "automatic",
   });
   const deliverRetainedReply = async (releaseCallbacks?: () => void) => {
     using resources = new DisposableStack();
@@ -69,7 +69,7 @@ export function prepareSourceReplyContinuation(
         completion.assertCurrent();
         transcript.assertCurrent();
         if (!suppressReply) {
-          payloads = selectSourceDeliverablePayloads(prepared.payloads, run);
+          payloads = selectSourceDeliverablePayloads(prepared.payloads, followupRun.run);
         }
         outcome = { kind: "completed" };
       } else {

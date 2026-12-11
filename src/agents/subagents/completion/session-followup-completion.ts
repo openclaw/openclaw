@@ -127,7 +127,10 @@ export class SessionFollowupCompletion<
     prepare: () => NonNullable<FollowupReply["preparedReply"]>,
   ) {
     const owner = state.executions.get(runId);
-    if (owner?.request.sourceReply && owner.request.targetSessionKey === sessionKey) {
+    if (
+      owner?.request.getSourceReplyDeliveryMode &&
+      owner.request.targetSessionKey === sessionKey
+    ) {
       owner.execution.preparedReply = prepare();
     }
   }
@@ -273,7 +276,7 @@ export class SessionFollowupCompletion<
     if (!buildAgentRunTerminalOutcomeFromWaitResult(result)) {
       throw new Error("Followup execution has no terminal outcome.");
     }
-    this.terminal ??= this.request.sourceReply
+    this.terminal ??= this.request.getSourceReplyDeliveryMode
       ? { ...result, preparedReply: this.execution.preparedReply }
       : result;
     return { kind: "terminal", reply: this.terminal };

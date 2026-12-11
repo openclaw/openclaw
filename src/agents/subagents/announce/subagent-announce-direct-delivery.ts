@@ -128,12 +128,12 @@ async function sendSubagentAnnounceDirectlyBound(
     }
     const requesterSessionId = requesterEntry?.sessionId;
     const requesterLifecycleRevision = requesterEntry?.lifecycleRevision;
-    const sourceOwnedReply = readFollowupSuccessor(
+    const retainedReplyMode = readFollowupSuccessor(
       params.directIdempotencyKey,
       canonicalRequesterSessionKey,
-    )?.owner.request.sourceReply;
+    )?.owner.request.getSourceReplyDeliveryMode?.();
     const deliveryTarget =
-      !parentOnly && !sourceOwnedReply && !params.requesterIsSubagent
+      !parentOnly && !retainedReplyMode && !params.requesterIsSubagent
         ? resolveExternalBestEffortDeliveryTarget(effectiveDirectOrigin ?? {})
         : { deliver: false };
     const normalizedSessionOnlyOriginChannel = !params.requesterIsSubagent
@@ -368,6 +368,7 @@ async function sendSubagentAnnounceDirectlyBound(
               inputProvenance: { kind: "inter_session" },
             },
           });
+    const directReplyMode = retainedReplyMode ?? completionSourceReplyDeliveryMode;
     // A private completion gets its own serialized turn. Steering into a public
     // turn would inherit that turn's delivery policy and expose child output.
     let directAgentParams: Record<string, unknown> = {
@@ -388,9 +389,7 @@ async function sendSubagentAnnounceDirectlyBound(
         sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
         sourceTool: params.sourceTool ?? "subagent_announce",
       },
-      ...(completionSourceReplyDeliveryMode
-        ? { sourceReplyDeliveryMode: completionSourceReplyDeliveryMode }
-        : {}),
+      ...(directReplyMode ? { sourceReplyDeliveryMode: directReplyMode } : {}),
       idempotencyKey: params.directIdempotencyKey,
     };
     // Completions bind the current requester chat, including a nested fallback.
