@@ -795,10 +795,9 @@ export function createGatewayCronTargetResolver(
           ? { kind: "requester", requester: scheduledRequester }
           : source
             ? { kind: "manual", source }
-            : {
-                kind: "scheduled",
-                pendingHandoff: job.schedule.kind === "at" ? true : undefined,
-              },
+            : job.schedule.kind === "at"
+              ? { kind: "scheduled", pendingHandoff: true }
+              : { kind: "scheduled" },
       },
       liveAuthority: source?.kind === "unavailable" ? authority : undefined,
       expectedTarget,
