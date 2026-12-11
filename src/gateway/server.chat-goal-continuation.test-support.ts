@@ -48,6 +48,7 @@ export function registerGoalAutomaticContinuationCases(
       durationMs: 0,
       stopReason: aborted ? "aborted" : "end_turn",
       ...(aborted === undefined ? {} : { aborted }),
+      ...(aborted ? {} : { toolSummary: { calls: 1, tools: ["exec"] } }),
       agentMeta: { sessionId, provider: "test", model: "test", usage: { input: 1, output: 1 } },
     },
   });

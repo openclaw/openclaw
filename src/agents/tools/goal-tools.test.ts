@@ -213,6 +213,7 @@ describe("goal tools", () => {
       updateSessionGoalStatus({
         storePath,
         sessionKey: "global",
+        agentId: "research",
         status: "complete",
         expected: { id: "goal-1", objective },
       });

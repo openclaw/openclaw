@@ -378,6 +378,7 @@ export function registerWorkerGoalChatCases(
           meta: {
             durationMs: 1,
             stopReason: "end_turn",
+            toolSummary: { calls: 1, tools: ["exec"] },
             agentMeta: {
               sessionId: input.sessionId,
               provider: "test",

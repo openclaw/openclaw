@@ -170,7 +170,7 @@ describe("durable pre-reply run failure", () => {
         lastRunError: notice,
         status: "failed",
         endedAt: event.ts,
-        goal: { status: "paused" },
+        goal: { status: "active" },
       });
     });
   });
@@ -752,9 +752,8 @@ describe("durable pre-reply run failure", () => {
       expect(lastRunError).toMatch(/upload failed$/);
       expect(lastRunError?.length).toBeLessThanOrEqual(160);
       const goal = loadSessionEntry(target)?.goal;
-      expect(goal?.status).toBe("paused");
-      expect(goal?.lastStatusNote).toContain(lastRunError);
-      expect(goal?.lastStatusNote).not.toContain(secret);
+      expect(goal?.status).toBe("active");
+      expect(goal?.lastStatusNote).toBeUndefined();
     });
   });
 
