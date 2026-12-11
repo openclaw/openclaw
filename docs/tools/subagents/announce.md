@@ -388,7 +388,13 @@ process records, not from the child's reply:
 Each list shows at most five commands and says how many more were left out. The
 section is left out when there is nothing to report. It is read when the
 completion is built and does not wait for the stop to finish. Visible spawned
-sessions keep their commands, so they get no such section.
+sessions keep their commands, so they get no such section. A single announce that
+delivers only frozen terminal facts, without reading the child session, leaves it
+out too.
+
+Command labels come from the child's own command text, so the section is marked
+as child-derived data (`Commands left behind`), the same way as the child's
+result, and each label is flattened to one line.
 
 ### Why prefer `sessions_history`
 

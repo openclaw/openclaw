@@ -161,8 +161,9 @@ export function deriveSessionName(command: string): string | undefined {
 }
 
 export function formatProcessListLabel(command: string): string {
-  const name = deriveSessionName(command);
-  return name ? truncateMiddle(name, 80) : truncateMiddle(command, 120);
+  const oneLine = command.replace(/\s+/g, " ").trim();
+  const name = deriveSessionName(oneLine);
+  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
 }
 
 function tokenizeCommand(command: string): string[] {
