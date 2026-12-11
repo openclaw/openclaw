@@ -4,6 +4,7 @@ import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
+import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import { hasRestrictiveAllowPolicy, replaceWithEffectiveToolAllowlist } from "./tool-policy.js";
 import { githubPublishToolDefinition } from "./tools/github-publish-tool.js";
 
@@ -13,6 +14,7 @@ export function captureChildToolAllowlist(params: {
   capabilityProfile: ResolvedConversationCapabilityProfile;
   tools: AnyAgentTool[];
   inheritedToolAllowlist: string[];
+  requesterToolAllowlist?: string[];
   includeOpenClawTools: boolean;
   isMemoryFlushRun: boolean;
 }): void {
@@ -38,9 +40,16 @@ export function captureChildToolAllowlist(params: {
   }
   // An empty native allowlist adds no allow restriction; deny rules still apply.
   if (captureAllowlist) {
-    replaceWithEffectiveToolAllowlist(params.inheritedToolAllowlist, [
-      ...params.tools,
-      ...extraNames.map((name) => ({ name })),
-    ]);
+    const tools = [...params.tools, ...extraNames.map((name) => ({ name }))];
+    if (params.requesterToolAllowlist) {
+      replaceWithEffectiveToolAllowlist(params.requesterToolAllowlist, tools);
+    }
+    const fallback = capabilityProfile.policy.delegatedToolPolicy?.allow
+      ? createToolPolicyMatcher(capabilityProfile.policy.inheritedToolPolicyForSpawn)
+      : undefined;
+    replaceWithEffectiveToolAllowlist(
+      params.inheritedToolAllowlist,
+      fallback ? tools.filter((tool) => fallback(tool.name)) : tools,
+    );
   }
 }

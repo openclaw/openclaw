@@ -378,6 +378,7 @@ export function* assembleOpenClawCodingTools(
   );
   // Populate the spawn-captured array after final filtering.
   const inheritedToolAllowlist = options?.inheritedToolAllowlistRef ?? [];
+  const requesterToolAllowlist: string[] = [];
   const cronCreatorToolAllowlist = options?.cronCreatorToolAllowlistRef ?? [];
   const gatewayCaller = resolveScheduledToolCallerContext({
     scheduledToolPolicy: options?.scheduledToolPolicy,
@@ -551,6 +552,7 @@ export function* assembleOpenClawCodingTools(
             inheritedToolDenylist,
             delegatedToolDenyFloor,
             requesterToolDenylist,
+            requesterToolAllowlist,
             readDelegationConfig:
               options?.readDelegationConfig ??
               (options?.config ? createRuntimeConfigReader(options.config) : undefined),
@@ -683,6 +685,7 @@ export function* assembleOpenClawCodingTools(
     capabilityProfile,
     tools: exportedTools,
     inheritedToolAllowlist,
+    requesterToolAllowlist,
     includeOpenClawTools,
     isMemoryFlushRun,
   });

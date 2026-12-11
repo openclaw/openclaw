@@ -39,6 +39,7 @@ import {
   expandToolGroups,
   hasRestrictiveAllowPolicy,
   mergeAlsoAllowPolicy,
+  readToolAllowlistIntersection,
   resolveToolProfilePolicy,
 } from "./tool-policy.js";
 import { prepareSandboxSessionTools } from "./tools/sessions-operator-authority.js";
@@ -326,15 +327,20 @@ export function prepareDelegatedToolDenyFloor(
 ): DelegatedToolDenyFloor | undefined {
   const policy = profile.policy;
   const continuation = policy.delegatedToolPolicy;
+  const withoutOwnAllowlist =
+    continuation?.allow !== undefined ||
+    (policy.delegateToolsWithoutOwnAllowlist && hasRestrictiveAllowPolicy(policy.agentPolicy));
   if (
     !policy.agentId ||
     policy.inheritedToolPolicySource === "sender" ||
-    policy.runtimeToolPolicyForInheritance?.allow.length === 0 ||
-    (!continuation && policy.inheritancePolicies.some(hasRestrictiveAllowPolicy))
+    (!withoutOwnAllowlist && policy.runtimeToolPolicyForInheritance?.allow.length === 0) ||
+    (!continuation &&
+      !withoutOwnAllowlist &&
+      policy.inheritancePolicies.some(hasRestrictiveAllowPolicy))
   ) {
     return undefined;
   }
-  if (!continuation && !policy.agentPolicy?.deny?.length) {
+  if (!continuation && !withoutOwnAllowlist && !policy.agentPolicy?.deny?.length) {
     return undefined;
   }
   const completionPolicy =
@@ -343,10 +349,39 @@ export function prepareDelegatedToolDenyFloor(
     policy.inheritedToolPolicyForSpawn;
   return {
     policyAgentId: policy.agentId,
+    ...(withoutOwnAllowlist
+      ? {
+          allow: [
+            mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
+            mergeAlsoAllowPolicy(policy.providerProfilePolicy, policy.providerProfileAlsoAllow),
+            policy.globalPolicy,
+            policy.globalProviderPolicy,
+            continuation ? policy.agentPolicy : undefined,
+            policy.agentProviderPolicy,
+            policy.groupPolicy,
+            policy.senderPolicy,
+            policy.sandboxPolicy,
+            policy.subagentPolicy,
+            continuation ? policy.inheritedToolPolicy : policy.inheritedToolPolicyForSpawn,
+            policy.runtimeToolPolicyForInheritance,
+          ].flatMap((restriction) => {
+            const allow = restriction?.allow;
+            if (!allow) {
+              return [];
+            }
+            const intersection = readToolAllowlistIntersection(allow);
+            return intersection
+              ? intersection.map((list) => list.slice())
+              : allow.length || restriction === policy.runtimeToolPolicyForInheritance
+                ? [[...allow]]
+                : [];
+          }),
+        }
+      : {}),
     ...(completionPolicy && {
-      completionBlocksGrant: !expandToolGroups(policy.agentPolicy?.deny).some(
-        createToolPolicyMatcher(completionPolicy),
-      ),
+      completionBlocksGrant:
+        withoutOwnAllowlist ||
+        !expandToolGroups(policy.agentPolicy?.deny).some(createToolPolicyMatcher(completionPolicy)),
     }),
     deny: normalizeInheritedToolDenylist([
       ...collectExplicitDenylist([

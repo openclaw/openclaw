@@ -97,7 +97,11 @@ argument. It names exact configured target agents; it does not replace
 caller tool ceiling is unchanged. The intake agent remains locally restricted.
 
 The grant applies to native cross-agent handoffs and relaxes only the requesting
-agent's own `tools.deny` layer. Global, provider, sender, conversation, sandbox,
+agent's own `tools.deny` layer by default. To also omit that agent's explicit
+local `tools.allow` for these exact targets, set
+`agents.entries.<agent>.subagents.delegateToolsWithoutOwnAllowlist: true`.
+This setting is false when omitted. It does not omit the requesting agent's
+tool profile. Global, provider, sender, conversation, sandbox,
 and inherited restrictions are not delegation grants. Duplicate denials at
 those layers remain denied, and the target still applies its own current tool
 policy and the hard sub-agent restrictions. A restrictive inherited allowlist
@@ -118,7 +122,7 @@ back to the intake agent preserves the intake agent’s original tool snapshot.
 If that snapshot blocks every tool a new grant could add, the spawn fails before
 creating a child. Send a new user message to start the delegation. The intake
 agent can also use `sessions_send` to continue in a child session it can message.
-Removing the target grant or its `allowAgents` admission restores the original
+Removing the allowlist opt-in, target grant, or its `allowAgents` admission restores the original
 ceiling on subsequent preparation and rejects retained actions that depended on
 the grant before their effects. Already-started effects are not rolled back.
 

@@ -126,9 +126,12 @@ function policyFromEnvelope(
   const deny = completion
     ? (envelope.delegatedToolPolicy?.requesterDeny ?? envelope.inheritedToolDeny)
     : envelope.inheritedToolDeny;
-  return envelope.inheritedToolAllow.length > 0 || deny.length > 0
+  const allow = completion
+    ? (envelope.delegatedToolPolicy?.requesterAllow ?? envelope.inheritedToolAllow)
+    : envelope.inheritedToolAllow;
+  return allow.length > 0 || deny.length > 0
     ? {
-        ...(envelope.inheritedToolAllow.length > 0 ? { allow: envelope.inheritedToolAllow } : {}),
+        ...(allow.length > 0 ? { allow } : {}),
         ...(deny.length > 0 ? { deny } : {}),
       }
     : undefined;
@@ -217,6 +220,7 @@ function resolveDelegatedPolicy(
           entry.inheritedToolDeny.toSorted(),
           entry.inheritedToolPolicySource,
           entry.delegatedToolPolicy?.requesterDeny.toSorted(),
+          entry.delegatedToolPolicy?.requesterAllow?.toSorted(),
         ]);
       if (
         !envelope ||

@@ -319,5 +319,16 @@ export function mergeAlsoAllowPolicy<TPolicy extends { allow?: string[] }>(
   if (!policy?.allow?.length || !alsoAllow?.length) {
     return policy;
   }
-  return { ...policy, allow: uniqueStrings([...policy.allow, ...alsoAllow]) };
+  const extend = (allow: string[]) => uniqueStrings([...allow, ...alsoAllow]);
+  const allow = extend(policy.allow);
+  const restrictions = readToolAllowlistIntersection(policy.allow);
+  return {
+    ...policy,
+    allow: restrictions
+      ? attachToolAllowlistIntersection(
+          allow,
+          restrictions.map((restriction) => (restriction.length ? extend(restriction) : [])),
+        )
+      : allow,
+  };
 }

@@ -16,11 +16,111 @@ import {
   selectDelegatedToolPolicy,
 } from "./delegated-tool-policy.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
+import { createToolPolicyMatcher } from "./tool-policy-match.js";
+import { attachToolAllowlistIntersection, mergeAlsoAllowPolicy } from "./tool-policy.js";
 
 const requester = "agent:front:main";
 const child = "agent:worker:dashboard:task";
 const fullDeny = ["exec", "write", "edit", "apply_patch"];
 const parent = "agent:front:subagent:parent";
+it("preserves wildcard and empty intersections when extending delegated policies", () => {
+  const match = (restrictions: string[][]) =>
+    createToolPolicyMatcher(
+      mergeAlsoAllowPolicy(
+        { allow: attachToolAllowlistIntersection(restrictions.flat(), restrictions) },
+        ["message"],
+      ),
+    );
+  const allowed = match([["plugin_*"], ["*_read"]]);
+  expect(["plugin_read", "plugin_write", "other_read", "message"].filter(allowed)).toEqual([
+    "plugin_read",
+    "message",
+  ]);
+  expect(["plugin_read", "message"].filter(match([["plugin_*"], []]))).toEqual([]);
+});
+it("waives only the opted-in local allowlist and restores its persisted ceiling on revocation", () => {
+  const cfg = config({ allow: ["read", "exec", "sessions_spawn"], deny: ["browser"] }, [
+    "read",
+    "sessions_spawn",
+  ]);
+  cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = true;
+  const originalAllow = ["read", "sessions_spawn"];
+  const delegation = select({
+    config: cfg,
+    floor: prepareFloor(
+      profile(cfg, {
+        runtimeToolAllowlist: attachToolAllowlistIntersection(
+          ["read", "exec", "sessions_spawn"],
+          [
+            ["r*", "exec", "sessions_*"],
+            ["read", "exec", "sessions_spawn"],
+          ],
+        ),
+        inheritRuntimeToolAllowlist: true,
+      }),
+    ),
+    inheritedToolAllowlist: originalAllow,
+    requesterToolDenylist: fullDeny,
+  });
+  const stored = {
+    ...entry(),
+    inheritedToolAllow: originalAllow,
+    delegatedToolPolicy: readDelegatedToolPolicy(JSON.parse(JSON.stringify(delegation))),
+  };
+  const current = () =>
+    profile(cfg, {
+      agentId: "worker",
+      sessionKey: child,
+      preparedSessionCapabilityStore: { [child]: stored },
+    });
+  expect(project(current(), ["read", "exec", "write", "browser"])).toEqual(["read", "exec"]);
+  const assertCurrent = captureDelegatedToolPolicyAssertion(cfg, delegation, () => cfg)!;
+  const continuation = selectChild(cfg, prepareFloor(current()), {
+    targetAgentId: "worker",
+    inheritedToolAllowlist: originalAllow,
+    requesterToolAllowlist: ["read", "exec", "sessions_spawn"],
+  });
+  expect(continuation?.requesterAllow).toContain("exec");
+  expect(
+    project(
+      profile(cfg, {
+        agentId: "worker",
+        sessionKey: child,
+        preparedSessionCapabilityStore: {
+          [child]: { ...stored, delegatedToolPolicy: continuation },
+        },
+      }),
+      ["read", "exec", "write", "browser"],
+    ),
+  ).toEqual(["read", "exec"]);
+  cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = false;
+  expect(project(current(), ["read", "exec", "write", "browser"])).toEqual(["read"]);
+  expect(assertCurrent).toThrow("authorization changed");
+  cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = true;
+  cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
+  expect(project(current(), ["read", "exec"])).toEqual(["read"]);
+});
+
+it("retains independent profile and empty runtime restrictions with the opt-in", () => {
+  const cfg = config(undefined, ["read", "sessions_spawn"]);
+  cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = true;
+  cfg.agents!.entries!.front!.tools!.profile = "minimal";
+  const floor = prepareFloor(
+    profile(cfg, { runtimeToolAllowlist: [], inheritRuntimeToolAllowlist: true }),
+  );
+  expect(floor?.allow).toContainEqual([]);
+  const delegated = select({ config: cfg, floor, inheritedToolAllowlist: ["read"] });
+  expect(
+    project(
+      profile(cfg, {
+        agentId: "worker",
+        sessionKey: child,
+        preparedSessionCapabilityStore: { [child]: { ...entry(), delegatedToolPolicy: delegated } },
+      }),
+      ["read", "exec", "session_status"],
+    ),
+  ).toEqual([]);
+});
 function ancestor(extra: { inheritedToolAllow?: string[]; inheritedToolDeny?: string[] }) {
   return {
     sessionKey: parent,

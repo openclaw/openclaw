@@ -446,6 +446,7 @@ export function createSessionsSpawnTool(
             ? {
                 delegatedToolDenyFloor: opts?.delegatedToolDenyFloor,
                 requesterToolDenylist: opts?.requesterToolDenylist,
+                requesterToolAllowlist: opts?.requesterToolAllowlist,
                 readDelegationConfig: opts?.readDelegationConfig,
               }
             : {}),

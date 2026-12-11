@@ -408,6 +408,8 @@ export function resolveEffectiveToolPolicy(params: {
 
   const effectivePolicy = {
     agentId,
+    delegateToolsWithoutOwnAllowlist:
+      agentConfig?.subagents?.delegateToolsWithoutOwnAllowlist === true,
     sources,
     profiles,
     globalPolicy: pickSandboxToolPolicy(globalTools),
