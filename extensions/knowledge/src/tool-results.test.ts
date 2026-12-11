@@ -21,6 +21,8 @@ it("exposes Scribe tools directly without changing ordinary tool placement", asy
   const mode = (name: string) =>
     t.registeredTools().find((tool) => tool.name === name)?.catalogMode;
   expect(mode("knowledge_status")).toBeUndefined();
+  t.context.toolBindings = { knowledge_scribe: "memory" };
+  const fileOnly = t.registeredTools().map((tool) => tool.name);
   for (const [scribe, checkpoint] of [
     ["memory", "knowledge_memory_import_progress"],
     [{ kind: "memory", sources: ["daily-notes"] }, "knowledge_memory_import_progress"],
@@ -29,6 +31,13 @@ it("exposes Scribe tools directly without changing ordinary tool placement", asy
     t.context.toolBindings = { knowledge_scribe: scribe };
     expect(mode("knowledge_status")).toBe("direct-only");
     expect(mode(checkpoint)).toBe("direct-only");
+    if (typeof scribe === "object") {
+      const writers = ["knowledge_remember", "knowledge_create_claim", "knowledge_publish_batch"];
+      expect(fileOnly).toEqual(expect.arrayContaining(writers));
+      expect(t.registeredTools().map((tool) => tool.name)).toEqual(
+        fileOnly.filter((name) => !writers.includes(name)),
+      );
+    }
   }
   t.context.toolBindings = {};
   expect(mode("knowledge_status")).toBeUndefined();
@@ -92,7 +101,7 @@ it("recognizes a legacy diary claim and preserves its withdrawal after upgrade",
   const legacy = await write("knowledge_create_claim", {
     expectedOntologyFingerprint: (await ui("ontology", {})).fingerprint,
     title: "Label visibility",
-    body: text,
+    body: "The amber labels were more legible in the evening.",
     claim_kind: "fact",
     assertion_origin: "user_belief",
     attribution: "Diary entry",
@@ -106,7 +115,6 @@ it("recognizes a legacy diary claim and preserves its withdrawal after upgrade",
       about: "Amber labels",
       observation: text,
     });
-  expect((await save()).alreadyKnown).toBe(1);
   await new KnowledgeStorage(f.config).withdraw(
     { requestId: randomUUID(), ...fence(legacy), reason: "Retire the observation." },
     accessFor(toolContext(f.api, "research"), true),
@@ -117,6 +125,75 @@ it("recognizes a legacy diary claim and preserves its withdrawal after upgrade",
   expect(
     (await tool("knowledge_grep", { query: "Amber labels", kind: "claim" })).hits,
   ).toHaveLength(0);
+});
+
+it.each([false, true])(
+  "resolves two dated occurrences only with a specific legacy citation (line range: %s)",
+  async (ranged) => {
+    const fixture = await registered();
+    const observation = "The gate stuck during rehearsal.";
+    const entries = [1, 2].map((day) => `---\n\n*December ${day}, 2026*\n\n${observation}`);
+    const diary = entries.join("\n\n");
+    const citation = await fixture.attach(diary, "Dream diary", "DREAMS.md");
+    await fixture.write("knowledge_create_claim", {
+      expectedOntologyFingerprint: (await fixture.ui("ontology", {})).fingerprint,
+      title: "Gate rehearsal",
+      body: observation,
+      claim_kind: "fact",
+      assertion_origin: "agent_inference",
+      attribution: "Dream diary",
+      evidence: [ranged ? { ...citation, start_line: 5, end_line: 5 } : citation],
+    });
+    const { progress, diaryPath, tool } = selectDiary(fixture);
+    writeFileSync(diaryPath, diary);
+    const sha256 = createHash("sha256").update(diary).digest("hex");
+    for (const [i, excerpt] of entries.entries()) {
+      const result = progress({
+        operation: "record_observation",
+        about: "gate",
+        observation,
+        excerpt,
+        ...(i === 1 && { sha256 }),
+      });
+      if (ranged) {
+        expect((await result).saved).toBe(i);
+      } else {
+        await expect(result).rejects.toThrow(/citation.*(ambiguous|identify|more than one)/i);
+      }
+    }
+    expect(
+      (await progress({ operation: "check", files: [{ path: "DREAMS.md" }] })).completed,
+    ).toEqual(ranged ? ["DREAMS.md"] : []);
+    expect(
+      (await tool("knowledge_grep", { query: "gate stuck", kind: "claim" })).hits,
+    ).toHaveLength(ranged ? 2 : 1);
+  },
+);
+
+it("lists a selected diary while an unrelated note publication awaits recovery", async () => {
+  const { f, progress, diaryPath } = selectDiary(await registered());
+  writeFileSync(diaryPath, "No entries.");
+  writeFileSync(path.join(f.stateRoot, "MEMORY.md"), "A note.");
+  const access = accessFor(toolContext(f.api), true);
+  const writer = new KnowledgeStorage(f.config, undefined, (stage) => {
+    if (stage === "after-accept") {
+      throw new Error("Interrupted ordinary note");
+    }
+  });
+  const note = {
+    requestId: randomUUID(),
+    attribution: "MEMORY.md",
+    excerpt: "A note.",
+    items: [{ kind: "fact" as const, text: "A note." }],
+  };
+  await expect(writer.remember(note, access, "agent")).rejects.toThrow("Interrupted ordinary note");
+  const inventory = await progress({ operation: "check" });
+  expect(inventory.files.map((file: { path: string }) => file.path)).toEqual([
+    "DREAMS.md",
+    "MEMORY.md",
+  ]);
+  expect(writer.mutation(access, note.requestId).receipt?.state).toBe("accepted");
+  expect((await writer.remember(note, access, "agent")).receipt?.state).toBe("published");
 });
 
 it("replays a month-dated observation by its diary entry across quote widths and withdrawal", async () => {
@@ -142,7 +219,12 @@ it("replays a month-dated observation by its diary entry across quote widths and
   expect((await save(observation, "gate stuck")).alreadyKnown).toBe(1);
   expect((await search()).hits).toEqual(hits);
   await write("knowledge_withdraw", { ...fence(hits[0]), reason: "Retire this observation." });
-  expect((await save(`2026*\n\n${observation}`)).alreadyKnown).toBe(1);
+  writeFileSync(
+    diaryPath,
+    full.replace(observation, "## Rehearsal notes\nAn extra detail.\n" + observation) +
+      "\nOne more detail.",
+  );
+  expect((await save(observation)).alreadyKnown).toBe(1);
   expect((await search()).hits).toHaveLength(0);
   writeFileSync(diaryPath, [full, second].join("\n\n"));
   await expect(save(observation)).rejects.toThrow(/more than once/);

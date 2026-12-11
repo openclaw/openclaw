@@ -71,12 +71,6 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   }
   expect(listed("conversations").toSorted()).toEqual([...names, ...conversationTools].toSorted());
   expect(listed("memory").toSorted()).toEqual([...names, memoryTool].toSorted());
-  expect(listed({ kind: "memory", sources: ["memory-md"] })).toEqual(
-    listed("memory").filter(
-      (name) =>
-        !["knowledge_remember", "knowledge_create_claim", "knowledge_publish_batch"].includes(name),
-    ),
-  );
   expect(listed("slack")).toEqual(names);
   expect(capability!.recallToolNames).toStrictEqual([
     "knowledge_grep",

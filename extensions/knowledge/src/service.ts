@@ -383,7 +383,6 @@ export function createKnowledgeService(
         const decision = finishing?.result;
         const checkpointHash = finishing?.checkpointHash;
         const learning = decision && "items" in decision ? decision : undefined;
-        const diary = finishing?.file.path === "DREAMS.md";
         const reviewed = decision && !("items" in decision) ? decision : undefined;
         const check = input.operation === "check" ? input : undefined;
         let requestedFiles = check?.files;
@@ -425,20 +424,6 @@ export function createKnowledgeService(
               }
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
-              if (
-                !learning &&
-                hasMemorySourceSelection(selection) &&
-                (diary || requestedFiles?.some((file) => file.path === "DREAMS.md"))
-              ) {
-                const recovered = await runtime.client.call(
-                  "resumeMemoryImport",
-                  access,
-                  "DREAMS.md",
-                );
-                if (recovered.resumed) {
-                  runtime.client.invalidate();
-                }
-              }
               const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
@@ -486,6 +471,12 @@ export function createKnowledgeService(
                 }
                 if (!checkpointHash) {
                   return { completed: [], ...counts };
+                }
+                if (reviewed && "noGroundedObservations" in reviewed) {
+                  const recovered = await runtime.client.call("resumeMemoryImport", access, path);
+                  if (recovered.resumed) {
+                    runtime.client.invalidate();
+                  }
                 }
                 await progress.register(sourceKey, checkpointHash);
                 return {

@@ -56,10 +56,10 @@ export const MemoryImportProgressInput = Type.Union([
         minLength: 1,
         maxLength: 500,
         description:
-          "Quote what the diary says about the subject, including an absence or uncertainty.",
+          "Quote a grounded observation about the subject, preserving negation and uncertainty. Skip reflections.",
       }),
       excerpt: Type.Optional(RememberInput.properties.excerpt),
-      ...Type.Pick(RememberItem, ["occurred_at", "due_at", "valid_from", "expires_at"]).properties,
+      occurred_at: RememberItem.properties.occurred_at,
     },
     { additionalProperties: false },
   ),
@@ -80,20 +80,11 @@ export function memoryImportWrite(
   const checkpointHash = input.operation === "save" ? undefined : sourceFile.sha256;
   let result: Static<typeof noteOutcome> | { noGroundedObservations: string } | undefined;
   if (input.operation === "record_observation") {
-    const {
-      operation: _operation,
-      sha256: _hash,
-      about,
-      observation,
-      excerpt = observation,
-      ...dates
-    } = input;
-    if (!observation.trim() || !excerpt.includes(observation)) {
-      throw new Error(
-        "The observation does not occur in the supporting passage. Copy the observation exactly from DREAMS.md.",
-      );
-    }
-    result = { excerpt, items: [{ ...dates, about, text: observation, kind: "belief" }] };
+    const { about, observation, excerpt = observation, occurred_at } = input;
+    result = {
+      excerpt,
+      items: [{ ...(occurred_at && { occurred_at }), about, text: observation, kind: "belief" }],
+    };
   } else if (input.operation === "no_grounded_observations") {
     const reason = input.reason.trim();
     if (!reason) {

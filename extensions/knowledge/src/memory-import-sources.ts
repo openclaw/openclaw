@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { closeSync, read } from "node:fs";
+import { createReadStream } from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -90,23 +89,43 @@ export async function selectedMemoryFilePage(
   return { paths: page, nextCursor: paths.length > page.length ? page.at(-1) : undefined };
 }
 
+export type DiaryPosition = {
+  anchor: string;
+  start: number;
+  end: number;
+  sha256: string;
+  unique: "diary" | "entry" | false;
+};
+
 const ambiguousPassage =
   "This passage occurs more than once in the diary. Include surrounding text that identifies the entry.";
-const sourcePageBytes = 256 * 1024;
-const readAt = promisify(read);
-export type DiaryPosition = { fingerprint: string; offset: number };
 
-async function* lineParts(chunks: AsyncIterable<Buffer> | Buffer[]) {
+export function diaryMarker(line: string, anchor = ""): string | undefined {
+  const text = line.trimEnd();
+  if (text === "---" || /^<!-- openclaw:dreaming:diary:(?:start|end) -->$/.test(text)) {
+    return "";
+  }
+  if (
+    (!anchor.startsWith("*") && /^#{1,6}[ \t]+\S/.test(text)) ||
+    /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:,? [^*]+)?\*$/.test(text)
+  ) {
+    return text;
+  }
+  return undefined;
+}
+
+async function* diaryLineParts(chunks: AsyncIterable<Buffer>, hash: ReturnType<typeof createHash>) {
   let carry: Buffer = Buffer.alloc(0);
   for await (const chunk of chunks) {
-    const bytes = Buffer.concat([carry, chunk]);
+    hash.update(chunk);
+    const bytes = carry.length ? Buffer.concat([carry, chunk]) : chunk;
     let start = 0;
     while (start < bytes.length) {
-      const lf = bytes.indexOf(10, start);
-      if (lf < 0 && bytes.length - start < 64) {
+      const newline = bytes.indexOf(10, start);
+      if (newline < 0 && bytes.length - start <= REMEMBER_EXCERPT_MAX_BYTES) {
         break;
       }
-      const end = lf < 0 ? bytes.length : lf + 1;
+      const end = newline < 0 ? bytes.length : newline + 1;
       yield bytes.subarray(start, end);
       start = end;
     }
@@ -117,142 +136,109 @@ async function* lineParts(chunks: AsyncIterable<Buffer> | Buffer[]) {
   }
 }
 
-const diaryDivider = /(?:^|\n)(?:---(?=\r?\n)|<!-- openclaw:dreaming:diary:(?:start|end) -->)/;
-const diaryHeading = /(?:^|\n)#{1,6}[ \t]/;
-async function inspectMemorySource(
-  pages: () => AsyncIterable<Buffer>,
-  file: string,
-  locator = "",
-  observation = locator,
-  about?: string,
-) {
-  const needle = Buffer.from(locator);
-  const text = Buffer.from(observation);
-  const diary = file === "DREAMS.md" && needle.length > 0;
-  const quoteOffset = diary ? needle.indexOf(text) : 0;
-  if (diary && (!text.length || quoteOffset < 0 || needle.includes(text, quoteOffset + 1))) {
-    throw new Error("Give a passage that contains the quoted observation exactly once.");
-  }
-  const sourceHash = createHash("sha256");
-  let tail: Buffer = Buffer.alloc(0),
-    singlePage: Buffer | undefined,
-    size = 0,
-    observationStart = -1;
-  let hasDiaryDividers = false,
-    hasHeadings = false;
-  for await (const chunk of pages()) {
-    sourceHash.update(chunk);
-    if (!needle.length || (!diary && observationStart >= 0)) {
-      continue;
+async function* diarySections(chunks: AsyncIterable<Buffer>, hash: ReturnType<typeof createHash>) {
+  let anchor = "",
+    entry = 0,
+    afterDivider = false,
+    lineStart = true;
+  let parts: Buffer[] = [],
+    size = 0;
+  for await (const part of diaryLineParts(chunks, hash)) {
+    const line =
+      lineStart && part.length <= REMEMBER_EXCERPT_MAX_BYTES ? part.toString("utf8") : undefined;
+    const marker = line === undefined ? undefined : diaryMarker(line, anchor);
+    const boundary = marker !== undefined && !(afterDivider && marker);
+    if (parts.length && (boundary || size >= sourcePageBytes)) {
+      yield { anchor, entry, bytes: Buffer.concat(parts, size) };
+      parts = [];
+      size = 0;
     }
-    singlePage = diary && size === 0 ? chunk : undefined;
-    const window = Buffer.concat([tail, chunk]);
-    const from = Math.max(0, tail.length - needle.length + 1);
-    const match = window.indexOf(needle, from);
-    if (match >= 0) {
-      if (diary && (observationStart >= 0 || window.includes(needle, match + 1))) {
-        throw new Error(ambiguousPassage);
-      }
-      observationStart = size - tail.length + match + quoteOffset;
+    if (boundary) {
+      entry++;
     }
-    if (diary) {
-      const syntax = (size > tail.length ? "x" : "") + window.toString("latin1");
-      hasDiaryDividers ||= diaryDivider.test(syntax);
-      hasHeadings ||= diaryHeading.test(syntax);
+    if (marker !== undefined) {
+      anchor = marker;
+      afterDivider = marker === "";
+    } else if (line === undefined || line.trim()) {
+      afterDivider = false;
     }
-    size += chunk.length;
-    tail = window.subarray(Math.max(0, window.length - Math.max(64, needle.length - 1)));
-  }
-  if (needle.length && observationStart < 0) {
-    throw new Error(
-      `The excerpt does not occur in ${file}. Read that source and quote its own text.`,
-    );
-  }
-  const sha256 = sourceHash.digest("hex");
-  if (!diary) {
-    return { path: file, sha256 };
-  }
-  hasDiaryDividers ||= diaryDivider.test(
-    (size > tail.length ? "x" : "") + tail.toString("latin1") + "\n",
-  );
-  const rereadHash = createHash("sha256");
-  const divider = hasDiaryDividers ? diaryDivider : hasHeadings ? diaryHeading : undefined;
-  let entryStart = 0,
-    entryEnd = size,
-    position = 0,
-    entryEnded = false,
-    lineStart = true,
-    paragraphStart = true;
-  let hash = createHash("sha256"),
-    trimmedHash = hash.copy();
-  let retained: Buffer[] | undefined = [];
-  for await (const part of lineParts(singlePage ? [singlePage] : pages())) {
-    if (!singlePage) {
-      rereadHash.update(part);
-    }
-    const prefix = part.subarray(0, 64).toString("latin1");
-    const boundary =
-      lineStart &&
-      (divider ? divider.exec(prefix === "---" ? "---\n" : prefix)?.index === 0 : paragraphStart);
-    if (boundary && !entryEnded) {
-      if (position <= observationStart) {
-        entryStart = position;
-        hash = createHash("sha256");
-        retained = [];
-      } else {
-        if (position < observationStart + text.length) {
-          throw new Error("Quote an observation quoteOffset one diary entry.");
-        }
-        entryEnd = position;
-        entryEnded = true;
-      }
-    }
-    position += part.length;
-    if (!entryEnded) {
-      let used = part.length;
-      while (used && [9, 10, 13, 32].includes(part[used - 1]!)) {
-        used--;
-      }
-      if (used) {
-        hash.update(part.subarray(0, used));
-        trimmedHash = hash.copy();
-      }
-      hash.update(part.subarray(used));
-      if (position - entryStart <= REMEMBER_EXCERPT_MAX_BYTES) {
-        retained?.push(part);
-      } else {
-        retained = undefined;
-      }
-    }
-    paragraphStart = lineStart && /^\r?\n$/.test(prefix);
+    parts.push(part);
+    size += part.length;
     lineStart = part.at(-1) === 10;
   }
-  if (!singlePage && rereadHash.digest("hex") !== sha256) {
-    throw new Error("The diary changed during verification. Check the file again.");
+  if (size) {
+    yield { anchor, entry, bytes: Buffer.concat(parts, size) };
   }
-  const bytes = retained && Buffer.concat(retained);
-  const decoded = bytes?.toString("utf8");
-  const entryText = decoded && bytes?.equals(Buffer.from(decoded)) ? decoded.trim() : undefined;
-  const excerptWithinEntry =
-    observationStart - quoteOffset >= entryStart &&
-    observationStart - quoteOffset + needle.length <= entryEnd;
-  const excerpt = !about || (excerptWithinEntry && locator.includes(about)) ? locator : entryText;
-  if (
-    !excerpt?.includes(observation) ||
-    (about !== undefined && (!about.trim() || !excerpt.includes(about)))
-  ) {
-    throw new Error(
-      "Quote a passage from the same diary entry that includes the observation and its exact subject.",
-    );
-  }
-  const offset =
-    observationStart -
-    entryStart +
-    Buffer.byteLength(observation) -
-    Buffer.byteLength(observation.trimStart());
-  return { path: file, sha256, excerpt, entry: { fingerprint: trimmedHash.digest("hex"), offset } };
 }
 
+async function inspectDiary(
+  chunks: AsyncIterable<Buffer>,
+  locator: string,
+  observation: string,
+  about: string,
+) {
+  const needle = Buffer.from(locator),
+    quote = Buffer.from(observation);
+  const within = needle.indexOf(quote);
+  if (!observation.trim() || within < 0 || needle.includes(quote, within + 1)) {
+    throw new Error("Give a passage that contains the quoted observation exactly once.");
+  }
+  const hash = createHash("sha256");
+  const counts = new Map<string, number>();
+  let tail: Buffer = Buffer.alloc(0),
+    previous = -1,
+    position = 0,
+    total = 0;
+  let selected: { anchor: string; start: number; excerpt: string } | undefined;
+  for await (const { anchor, entry, bytes } of diarySections(chunks, hash)) {
+    if (entry !== previous) {
+      tail = Buffer.alloc(0);
+    }
+    const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
+    const hit = window.indexOf(quote, Math.max(0, tail.length - quote.length + 1));
+    if (hit >= 0) {
+      const count = window.includes(quote, hit + 1) ? 2 : 1;
+      counts.set(anchor, (counts.get(anchor) ?? 0) + count);
+      total += count;
+    }
+    const at = window.indexOf(needle);
+    if (at >= 0) {
+      if (selected || window.includes(needle, at + 1)) {
+        throw new Error(ambiguousPassage);
+      }
+      let excerpt = locator;
+      if (!excerpt.includes(about) && window.length <= REMEMBER_EXCERPT_MAX_BYTES) {
+        excerpt = new TextDecoder("utf-8", { fatal: true }).decode(window).trim();
+      }
+      if (!about.trim() || !excerpt.includes(about) || !excerpt.includes(observation)) {
+        throw new Error(
+          "Quote a passage from the same diary entry that includes the observation and its exact subject.",
+        );
+      }
+      selected = { anchor, excerpt, start: position - tail.length + at + within };
+    }
+    previous = entry;
+    position += bytes.length;
+    tail = window.subarray(Math.max(0, window.length - needle.length + 1));
+  }
+  if (!selected) {
+    throw new Error(
+      "The excerpt does not occur in DREAMS.md within one entry. Read the diary and quote that entry.",
+    );
+  }
+  const sha256 = hash.digest("hex");
+  const start = selected.start + quote.length - Buffer.byteLength(observation.trimStart());
+  const entry: DiaryPosition = {
+    anchor: selected.anchor,
+    start,
+    end: start + Buffer.byteLength(observation.trim()),
+    sha256,
+    unique: total === 1 ? "diary" : counts.get(selected.anchor) === 1 ? "entry" : false,
+  };
+  return { path: "DREAMS.md", sha256, excerpt: selected.excerpt, entry };
+}
+
+const sourcePageBytes = 256 * 1024;
 const sandboxFileGuard = `set -eu
 case "$1" in memory/*) [ ! -L memory ] || exit 1 ;; esac
 [ ! -L "$1" ] || exit 1
@@ -297,35 +283,53 @@ export async function resolveMemoryImportFile(
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
   excerpt?: string,
-  observation = excerpt,
-  about?: string,
+  observation?: { text: string; about: string },
 ): Promise<{ path: string; sha256?: string; excerpt?: string; entry?: DiaryPosition } | undefined> {
-  const inspect = (pages: () => AsyncIterable<Buffer>) =>
-    inspectMemorySource(pages, file.path, excerpt, observation, about);
-  const sandbox = tool.sandbox;
-  if (sandbox) {
-    if (excerpt !== undefined) {
-      return inspect(() => sandboxPages(sandbox, file.path, signal));
+  const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
+  if (tool.sandbox) {
+    if (observation && excerpt !== undefined) {
+      return inspectDiary(
+        sandboxPages(tool.sandbox, file.path, signal),
+        excerpt,
+        observation.text,
+        observation.about,
+      );
     }
-    const result = await sandbox.run({
-      argv: ["sh", "-c", `${sandboxFileGuard}\nsha256sum < "$1"`, "memory-import", file.path],
+    const result = await tool.sandbox.run({
+      argv: [
+        "sh",
+        "-c",
+        `${sandboxFileGuard}
+sha256sum < "$1"
+[ "$2" = hash ] || LC_ALL=C awk '
+  FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
+  { window = tail $0 "\\n"; if (index(window, quote)) { found = 1; exit }
+    tail = substr(window, length(window) - length(quote) + 2) }
+  END { exit !found }' - "$1"`,
+        "memory-import",
+        file.path,
+        excerpt === undefined ? "hash" : "quote",
+      ],
+      input: excerpt,
       signal,
     });
     if (result.code === 3) {
       return undefined;
     }
     if (result.code !== 0) {
-      throw new Error(`Could not verify the selected source in the sandbox: ${file.path}`);
+      throw new Error(
+        `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
+      );
     }
     return { path: file.path, sha256: result.stdout.trim().split(/\s+/, 1)[0] };
   }
-  const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
   if (!workspace || tool.sandboxed) {
     return file;
   }
+  const absolutePath = path.resolve(workspace, file.path);
   const opened = await openRootFile({
     rootPath: workspace,
-    absolutePath: path.resolve(workspace, file.path),
+    absolutePath,
     boundaryLabel: "Memory import workspace",
     rejectSymlinks: true,
     rejectHardlinks: true,
@@ -342,23 +346,28 @@ export async function resolveMemoryImportFile(
     }
     throw new Error(`Could not read Memory import file: ${file.path}`);
   }
-  try {
-    return await inspect(async function* () {
-      let position = 0;
-      for (;;) {
-        signal?.throwIfAborted();
-        const bytes = Buffer.allocUnsafe(sourcePageBytes);
-        const { bytesRead } = await readAt(opened.fd, bytes, 0, bytes.length, position);
-        if (!bytesRead) {
-          return;
-        }
-        yield bytes.subarray(0, bytesRead);
-        position += bytesRead;
-      }
-    });
-  } finally {
-    closeSync(opened.fd);
+  const bytes = createReadStream(absolutePath, { fd: opened.fd, signal });
+  if (observation && excerpt !== undefined) {
+    return inspectDiary(bytes, excerpt, observation.text, observation.about);
   }
+  const hash = createHash("sha256");
+  const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
+  let tail: Buffer = Buffer.alloc(0);
+  let matched = !needle;
+  for await (const chunk of bytes) {
+    hash.update(chunk);
+    if (needle && !matched) {
+      const window = tail.length ? Buffer.concat([tail, chunk]) : chunk;
+      matched = window.includes(needle);
+      tail = window.subarray(Math.max(0, window.length - needle.length + 1));
+    }
+  }
+  if (!matched) {
+    throw new Error(
+      `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
+    );
+  }
+  return { path: file.path, sha256: hash.digest("hex") };
 }
 
 export async function verifyMemoryImportSource(
@@ -391,14 +400,7 @@ export async function verifyMemoryImportSource(
     }
     return { excerpt, entry: undefined };
   }
-  const found = await resolveMemoryImportFile(
-    file,
-    tool,
-    signal,
-    excerpt,
-    observation?.text,
-    observation?.about,
-  );
+  const found = await resolveMemoryImportFile(file, tool, signal, excerpt, observation);
   if (!found) {
     throw new Error(`The selected file no longer exists: ${file.path}`);
   }

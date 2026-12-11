@@ -43,7 +43,6 @@ import {
   legacyRememberRepeatKey,
   rememberOutput,
   type PlannedItem,
-  type RetainedRememberItem,
 } from "./remember.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
 import { StorageLifecycle } from "./storage-lifecycle.js";
@@ -64,11 +63,10 @@ const RELINK_BASIS = {
   hint: "page named by the saver's subject hint",
   mention: "only entity named in the claim text",
 } as const;
-type RetainedRememberInput = Omit<RememberInput, "items"> & { items: RetainedRememberItem[] };
 
 /** Older batch receipts identify only the inserted records. Reconstruct exactly that digest. */
 function legacyRememberBatchIntent(
-  input: RetainedRememberInput,
+  input: RememberInput,
   requestId: string,
   vaultId: string,
   receipt: Receipt,
@@ -115,7 +113,7 @@ function legacyRememberBatchIntent(
 
 /** Restore the original remember decisions from the claims this receipt inserted. */
 function recordedRememberPlan(
-  input: RetainedRememberInput,
+  input: RememberInput,
   receipt: Receipt,
   records: NonNullable<Plan["records"]>,
 ): PlannedItem[] | undefined {
@@ -506,16 +504,12 @@ export class StorageIngestion extends StorageLifecycle {
         db,
         getNodeSqliteKysely<StorageTables>(db)
           .selectFrom("mutations")
-          .select(["request", "intent"])
+          .select("request")
           .where("scope", "=", scopeKey(access.scope))
-          .where("state", "!=", "published"),
+          .where("state", "!=", "published")
+          .where("intent", "like", `${prefix}%`),
       ),
     );
-    if (pending && !pending.intent.startsWith(prefix)) {
-      throw new Error(
-        `Knowledge publication pending or conflicted. Inspect request ${pending.request} with knowledge_mutation. To finish an accepted write, use knowledge_resume with its request ID, then retry the import.`,
-      );
-    }
     if (pending && this.resume(access, pending.request).state !== "published") {
       throw new Error(
         `Knowledge could not finish this source's accepted write. Check request ${pending.request}.`,
@@ -552,11 +546,7 @@ export class StorageIngestion extends StorageLifecycle {
       );
     }
     const input = diaryEntry
-      ? {
-          ...value,
-          attribution: `${value.attribution} (imported by ${access.agentId})`,
-          items: [{ ...value.items[0]!, origin: "agent_inference" as const }],
-        }
+      ? { ...value, attribution: `${value.attribution} (imported by ${access.agentId})` }
       : value;
     access.assertCurrent();
     if (!this.config.writesEnabled) {
@@ -649,43 +639,42 @@ export class StorageIngestion extends StorageLifecycle {
     }
     const { plan, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
-      const withdrawn = this.store.withDatabase((db) =>
-        withdrawnIds(db, this.retrievalBinding(access)),
-      );
-      const decisions = diaryEntry
-        ? [
-            planDiaryObservation(data, withdrawn, input, diaryEntry, {
-              root: path.join(this.config.root, scope),
-              file: value.attribution,
-              agentId: access.agentId,
-              creation: (id) =>
-                this.store.withDatabase((db) =>
-                  executeSqliteQueryTakeFirstSync(
-                    db,
-                    getNodeSqliteKysely<StorageTables>(db)
-                      .selectFrom("history")
-                      .select(["agent_id", "raw"])
-                      .where("scope", "=", scope)
-                      .where("id", "=", id)
-                      .where("revision", "=", 1)
-                      .orderBy("sequence", "asc")
-                      .limit(1),
-                  ),
-                ),
-              journalEntry: (request, id) =>
-                this.store.withDatabase((db) => {
-                  const row = this.row(db, scope, request);
-                  if (!row?.intent.startsWith(importPrefix)) {
-                    return undefined;
-                  }
-                  const accepted: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
-                  return "record" in accepted && accepted.record.id === id
-                    ? accepted.rememberPlan?.[0]?.diaryEntry
-                    : undefined;
-                }),
-            }),
-          ]
-        : planRemember(data, eligible(data, withdrawn, false), input, withdrawn);
+      const decisions = this.store.withDatabase((db) => {
+        const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
+        if (!diaryEntry) {
+          return planRemember(data, eligible(data, withdrawn, false), input, withdrawn);
+        }
+        return [
+          planDiaryObservation(data, withdrawn, input, diaryEntry, {
+            root: path.join(this.config.root, scope),
+            file: value.attribution,
+            agentId: access.agentId,
+            creation: (id) =>
+              executeSqliteQueryTakeFirstSync(
+                db,
+                getNodeSqliteKysely<StorageTables>(db)
+                  .selectFrom("history")
+                  .select(["agent_id", "raw"])
+                  .where("scope", "=", scope)
+                  .where("id", "=", id)
+                  .where("revision", "=", 1)
+                  .orderBy("sequence", "asc")
+                  .limit(1),
+              ),
+            journalEntry: (request, id) => {
+              const row = this.row(db, scope, request);
+              if (!row?.intent.startsWith(importPrefix)) {
+                return undefined;
+              }
+              const accepted: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
+              if (!("record" in accepted) || accepted.record.id !== id) {
+                return undefined;
+              }
+              return accepted.rememberPlan?.[0]?.diaryOccurrence;
+            },
+          }),
+        ];
+      });
       return { plan: decisions, fingerprint: data.ontology?.fingerprint };
     });
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
@@ -754,11 +743,13 @@ export class StorageIngestion extends StorageLifecycle {
           requestId,
           expectedVaultId: this.config.vaultId,
           expectedOntologyFingerprint: fingerprint,
-          items: inserts.map((n) => ({
-            key: `i${n}`,
-            kind: "claim" as const,
-            input: claimPayload(input.items[n]!, plan[n]!, evidence, input.attribution),
-          })),
+          items: inserts.map((n) => {
+            const claim = claimPayload(input.items[n]!, plan[n]!, evidence, input.attribution);
+            if (diaryEntry) {
+              claim.assertion_origin = "agent_inference";
+            }
+            return { key: `i${n}`, kind: "claim" as const, input: claim };
+          }),
         },
         access,
         actor,

@@ -111,7 +111,6 @@ export class MemoryScribeWork {
       if (path === "DREAMS.md") {
         const record = JSON.stringify({
           operation: "record_observation",
-          sha256: file.sha256,
           about: "",
           observation: "",
         });
@@ -120,7 +119,7 @@ export class MemoryScribeWork {
           sha256: file.sha256,
           reason: "",
         });
-        return `${read} Finish this diary before reading the next file. Consider each statement. What does it say was present, absent or uncertain about a specific subject? To retain a finding, call knowledge_memory_import_progress with ${record}. Fill about with the short subject phrase and observation with the exact words about it, preserving uncertainty. Include excerpt when you need more context to identify the entry. Include the checked hash on the last observation to complete the diary. Omit it on earlier observations. Use an empty review only when none of the entries says anything about a subject beyond the diary itself. In that case, use ${empty} and explain why.`;
+        return `${read} Skip reflections. Record only grounded observations as agent inferences. Call knowledge_memory_import_progress with ${record} for each observation. Quote its exact subject in about and its exact words in observation, preserving negation and uncertainty. Include a verbatim excerpt when needed to locate the passage. Add sha256 "${file.sha256}" only on the final observation. If a retained citation is ambiguous, leave the diary pending and report why. If the diary has no grounded observations, use ${empty} and explain why.`;
       }
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
       return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
