@@ -202,9 +202,9 @@ export function planDiaryObservations(
       if (!observation) {
         return false;
       }
-      const { item, entry } = observation;
+      const { entry } = observation;
       const body = (header ? original.raw.slice(header[0].length) : record.body).trim();
-      const quote = item.text.trim();
+      const quote = observation.item.text.trim();
       if (
         !sameSubject ||
         saved.anchor !== entry.anchor ||
