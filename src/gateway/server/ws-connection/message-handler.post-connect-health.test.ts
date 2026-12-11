@@ -9,6 +9,7 @@ import {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureSecurityEvents } from "../../../agents/test-helpers/security-events.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { resolveClientCredentialStorePath } from "../../../infra/client-credential-paths.js";
 import { resetDiagnosticEventsForTest } from "../../../infra/diagnostic-events.js";
 import { tryBeginGatewaySuspendAdmission } from "../../../process/gateway-work-admission.js";
 import { prepareUserProfileCatalog } from "../../../state/user-profile-list.js";
@@ -33,6 +34,8 @@ import { gitHubPublicApi } from "../../github-public-api.js";
 import type { HealthSummary } from "../../health/types.js";
 import { getOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
 import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
+import { pairOperatorDeviceFixture } from "../../paired-device.test-support.js";
+import { createSignedDevice } from "../../request-frame.test-support.js";
 import {
   HEALTH_REFRESH_INTERVAL_MS,
   MAX_PREAUTH_PAYLOAD_BYTES,
@@ -302,6 +305,27 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
       let profileId: string | undefined;
       let releaseCatalog = () => {};
       try {
+        const scopes = ["operator.read"];
+        const deviceOptions = {
+          identityPath: resolveClientCredentialStorePath(process.env),
+          clientId: TEST_CONNECT_PARAMS.client.id,
+          clientMode: TEST_CONNECT_PARAMS.client.mode,
+          scopes,
+        };
+        const { issued } = await pairOperatorDeviceFixture({
+          ...deviceOptions,
+          tokenScopes: scopes,
+          callerScopes: ["operator.admin"],
+        });
+        if (!issued.ok) {
+          throw new Error("Expected an approved owner test device");
+        }
+        const token = issued.entry.token;
+        const { device } = await createSignedDevice({
+          ...deviceOptions,
+          token,
+          nonce: "nonce-device-token",
+        });
         for (const authMethod of ["token", "password", "device-token", "none"] as const) {
           resolveConnectAuthStateMock.mockResolvedValueOnce({
             authResult: { ok: true, method: authMethod },
@@ -315,8 +339,9 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
           });
           harness.sendConnect(`connect-${authMethod}`, {
             ...TEST_CONNECT_PARAMS,
-            scopes: ["operator.read"],
+            scopes,
             caps: [],
+            ...(authMethod === "device-token" ? { device, auth: { deviceToken: token } } : {}),
           });
           await harness.whenAttached;
           const resolvedProfileId = expectAuthenticatedOwnerReconnect(harness.client, {
@@ -1470,8 +1495,8 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
     });
   });
 
-  it.each(["owner", "proxy"] as const)(
-    "continues %s admission with unattributed presence when profile storage fails",
+  it.each(["owner", "proxy TUI", "proxy browser"] as const)(
+    "handles unavailable profile storage during %s admission",
     async (source) => {
       const profileWriter =
         source === "owner" ? ensureGatewayOwnerProfileMock : ensureProfileForEmailMock;
@@ -1502,7 +1527,28 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
         expect(harness.socketSend).toHaveBeenCalled();
         return;
       }
-      harness = connectTrustedProxyUser(loadConfigMock, "conn-profile-store-failure");
+      if (source === "proxy browser") {
+        harness = connectTrustedProxyUser(loadConfigMock, "browser-profile-store-failure");
+        await harness.runWhenIdle();
+        expect(harness.frames).toContainEqual(
+          expect.objectContaining({
+            ok: false,
+            error: expect.objectContaining({
+              code: ErrorCodes.UNAVAILABLE,
+              retryable: true,
+              details: { code: ConnectErrorDetailCodes.AUTHENTICATED_PROFILE_UNAVAILABLE },
+            }),
+          }),
+        );
+        expect(harness.client).toBeNull();
+        expect(upsertPresenceMock).not.toHaveBeenCalled();
+        return;
+      }
+      harness = connectTrustedProxyUser(loadConfigMock, "conn-profile-store-failure", {
+        id: "openclaw-tui",
+        mode: "ui",
+        platform: process.platform,
+      });
       await waitForFast(() => {
         expect(upsertPresenceMock).toHaveBeenCalledWith(
           "conn-profile-store-failure",
