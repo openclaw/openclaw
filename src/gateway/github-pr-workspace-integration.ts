@@ -785,10 +785,14 @@ for parent in $(git cat-file -p "$base" | sed -n '/^$/q; s/^parent //p'); do
     break
   fi
 done
+# A retry treats an installed ref as finished staging, so drop it until staging succeeds;
+# without it the retry restages.
+if test "$3" != preserve; then
+  git update-ref -d refs/openclaw/review-base
+  filters=$(git config --name-only --get-regexp '^filter\..*\.(clean|smudge|process|required)$' || test "$?" = 1)
+  set -- -c core.hooksPath=/dev/null -c core.fsmonitor=false
+  for key in $filters; do set -- "$@" -c "$key="; done
+  git "$@" add -A -- .
+fi
 git update-ref refs/openclaw/review-base "$base"
-if test "$3" = preserve; then exit 0; fi
-filters=$(git config --name-only --get-regexp '^filter\..*\.(clean|smudge|process|required)$' || test "$?" = 1)
-set -- -c core.hooksPath=/dev/null -c core.fsmonitor=false
-for key in $filters; do set -- "$@" -c "$key="; done
-git "$@" add -A -- .
 `;

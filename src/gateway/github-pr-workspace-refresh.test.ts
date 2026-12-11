@@ -323,6 +323,29 @@ describe("imported PR source refresh", () => {
       }
     },
   );
+  it("restages a refresh whose sandbox staging failed on a held index lock", async () => {
+    const f = await fixture();
+    await f.invoke();
+    const upstreamGit = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
+    await upstreamGit("checkout", f.pr.base.ref);
+    await fs.writeFile(path.join(f.upstream, "live-base.txt"), "new live target contents\n");
+    await upstreamGit("add", "live-base.txt");
+    await upstreamGit("commit", "-m", "Advance the target branch");
+    const liveBase = await upstreamGit("rev-parse", "HEAD");
+    const refresh = () => f.invoke({ action: "refresh_base", pullRequestUrl: undefined });
+    const lock = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "index.lock");
+    await fs.writeFile(lock, "");
+    await expect(refresh()).rejects.toThrow("index lock");
+    await fs.rm(lock);
+    await refresh();
+    expect(await f.guestGit("rev-parse", "refs/openclaw/review-base")).toBe(liveBase);
+    expect(await f.guestGit("show", ":live-base.txt")).toBe("new live target contents");
+    expect(
+      await f.guestGit("diff", "--cached", "--name-only", "refs/openclaw/review-base"),
+    ).not.toContain("live-base.txt");
+    expect(f.writes).toEqual([]);
+  });
+
   it("refuses an unrelated bot-authored PR when the linked account has no commit credit", async () => {
     const f = await fixture({ priorPublication: true });
     f.pr.user = { id: 42, login: "roboclaw-bot" };
