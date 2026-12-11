@@ -5,7 +5,7 @@ import path from "node:path";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
-import { isMissingPathError } from "../../infra/errors.js";
+import { hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -75,6 +75,7 @@ export async function collectRetiredWorktreeArtifacts({
   records,
   expiresBefore,
   retryDeferred,
+  beforeOrphanRemoval,
   progress,
   orphanFailures,
   guard: callerGuard,
@@ -84,6 +85,7 @@ export async function collectRetiredWorktreeArtifacts({
   records: readonly ManagedWorktreeRecord[];
   expiresBefore: number;
   retryDeferred?: boolean;
+  beforeOrphanRemoval?: () => Promise<void>;
   progress: WorktreeGcProgress;
   orphanFailures: WorktreeOrphanFailures;
   guard: WorktreeMutationGuard;
@@ -175,6 +177,7 @@ export async function collectRetiredWorktreeArtifacts({
               guard,
               progress,
               orphanFailures,
+              beforeOrphanRemoval,
             );
           } catch (error) {
             progress.error("orphans", error);
@@ -242,6 +245,7 @@ async function reconcileOrphans(
   guard: WorktreeAllocationGuard,
   progress: WorktreeGcProgress,
   orphanFailures: WorktreeOrphanFailures,
+  beforeOrphanRemoval: (() => Promise<void>) | undefined,
 ): Promise<number> {
   const observed = new Map(records.map((record) => [record.id, worktreeGcRevision(record)]));
   const configuredRoot = getConfig?.().worktreeRoot;
@@ -384,6 +388,7 @@ async function reconcileOrphans(
         }
         candidate = target;
         candidates.add(candidate);
+        await beforeOrphanRemoval?.();
         assertCurrent();
         await deleteRetiredCheckout(candidate);
         orphanFailures.delete(candidate);
@@ -391,6 +396,12 @@ async function reconcileOrphans(
       } catch (error) {
         assertCurrent();
         progress.error("orphans", error, candidate);
+        if (hasErrnoCode(error, "ERR_SPAWN_BROKER_UNAVAILABLE")) {
+          log.warn(
+            "worktree orphan cleanup paused: spawn broker unavailable; the next sweep will retry",
+          );
+          return deleted;
+        }
         if (!removalAttempted) {
           continue;
         }
