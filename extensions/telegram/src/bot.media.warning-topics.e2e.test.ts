@@ -576,17 +576,28 @@ describe("Telegram media failure notices", () => {
     },
   );
 
-  it("keeps channel-post oversize warnings suppressed (failure=false)", async () => {
+  it.each([
+    { messageId: 902, failure: undefined, notice: undefined },
+    { messageId: 903, failure: oversize.failure, notice: oversize.expectedNotice },
+    {
+      messageId: 904,
+      failure: new Error("permanent download failure"),
+      notice: "[media unavailable: download failed]",
+    },
+  ])("never posts a channel-post warning ($notice)", async ({ messageId, failure, notice }) => {
     const { replySpy } = await createBotHandlerWithOptions({});
     const handler = onSpy.mock.calls.find(([filter]) =>
       Array.isArray(filter) ? filter.includes("channel_post") : filter === "channel_post",
     )?.[1];
     mockTelegramPngDownload();
+    if (failure) {
+      readRemoteMediaBufferSpy.mockRejectedValueOnce(failure);
+    }
     await handler({
       channelPost: {
         chat: { id: -10042, type: "channel", title: "Announcements" },
         sender_chat: { id: -10042, type: "channel", title: "Announcements" },
-        message_id: 902,
+        message_id: messageId,
         date: 1736380800,
         caption: "Channel attachment",
         photo: [createTelegramPhotoForTest("channel-attachment")],
@@ -598,11 +609,13 @@ describe("Telegram media failure notices", () => {
     expect(replySpy).toHaveBeenCalledTimes(1);
     const payload = replySpy.mock.calls[0]?.[0];
     expect(payload).toMatchObject({
-      BodyForAgent: "Channel attachment",
+      BodyForAgent: ["Channel attachment", notice].filter(Boolean).join("\n\n"),
       RawBody: "Channel attachment",
       CommandBody: "Channel attachment",
     });
-    expect(payload.Body).not.toContain("[media unavailable:");
+    if (!failure) {
+      expect(payload.Body).not.toContain("[media unavailable:");
+    }
   });
 
   it("accounts for 2 failed attachments in an album", async () => {
@@ -656,8 +669,14 @@ describe("Telegram media failure notices", () => {
     }
   });
 
-  it("names the media kind in the album fetch warning", async () => {
-    const { handler } = await createBotHandlerWithOptions({});
+  it.each([undefined, "agent"] as const)("partial album warnings (%s)", async (mediaWarnings) => {
+    const firstId = mediaWarnings ? 930 : 920;
+    const config = telegramBotDepsForTest.getRuntimeConfig();
+    telegramBotDepsForTest.getRuntimeConfig = () => ({
+      ...config,
+      channels: { telegram: { ...config.channels?.telegram, mediaWarnings } },
+    });
+    const { handler, replySpy } = await createBotHandlerWithOptions({});
     const setTimeoutSpy = holdTelegramMediaTimeouts(TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs);
     const enqueueSpy = vi.spyOn(keyedAsyncQueue, "enqueueKeyedTask");
     try {
@@ -667,7 +686,7 @@ describe("Telegram media failure notices", () => {
       );
       for (let index = 0; index < 2; index++) {
         await handler(
-          mediaContext(920 + index, `video-${index}`, `videos/video-${index}.mp4`, {
+          mediaContext(firstId + index, `video-${index}`, `videos/video-${index}.mp4`, {
             chat: { id: 4242, type: "private" },
             media_group_id: "video-failure-notice-album",
             photo: undefined,
@@ -688,6 +707,16 @@ describe("Telegram media failure notices", () => {
         0,
         TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs,
       );
+      expect(replySpy).toHaveBeenCalledOnce();
+      const payload = replyPayload();
+      expect(payload.BodyForAgent).toBe(
+        "Video album\n\n[media unavailable: 1 of 2 attachments could not be downloaded]",
+      );
+      expect(payload.media?.map((item) => Boolean(item.path))).toEqual([false, true]);
+      if (mediaWarnings === "agent") {
+        expect(telegramMediaHarnessSendMessageSpy).not.toHaveBeenCalled();
+        return;
+      }
       const warnings = telegramMediaHarnessSendMessageSpy.mock.calls.filter(
         ([, text]) => typeof text === "string" && text.includes(" of 2 videos"),
       );
