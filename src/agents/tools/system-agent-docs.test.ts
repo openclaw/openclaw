@@ -95,7 +95,6 @@ describe("built-in agent bundled docs", () => {
   });
   it("searches public English docs, then reads the returned route without proposing a change", async () => {
     const result = await docs({ query: "doctor findings" });
-    expect(result).toContain("cli/doctor");
     expect(result).toContain("https://docs.openclaw.ai/cli/doctor");
     const page = await docs({ path: "cli/doctor" });
     expect(page).toContain("Use `openclaw doctor --lint` to inspect findings.");
