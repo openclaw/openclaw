@@ -26,55 +26,46 @@ import type { ClickClackMessage, ClickClackMessageProvenance, CoreConfig } from 
 
 const CLICKCLACK_MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 
-async function sendTopLevelWithQuotedScopeFallback(params: {
-  client: ClickClackClient;
-  workspaceId: string;
-  target: { kind: "dm" | "channel"; id: string };
-  text: string;
-  replyToId: string;
-  provenance?: ClickClackMessageProvenance;
-  nonce?: string;
-  onPlatformSendDispatch?: () => Promise<void>;
-  assertDirectAdapterHandoff?: () => void;
-}): Promise<ClickClackMessage> {
-  const sendTopLevel = (quotedMessageId: string | undefined) =>
-    params.target.kind === "dm"
-      ? params.client.createDirectMessage(params.target.id, params.text, {
-          quotedMessageId,
-          nonce: params.nonce,
-        })
-      : params.client.createChannelMessage(params.target.id, params.text, {
-          provenance: params.provenance,
-          quotedMessageId,
-          nonce: params.nonce,
-        });
+async function sendTopLevelWithQuotedScopeFallback(
+  params: Omit<Parameters<typeof createTargetMessage>[0], "to" | "threadId" | "replyToId"> & {
+    target: { kind: "dm" | "channel"; id: string };
+    replyToId: string;
+  },
+): Promise<ClickClackMessage> {
+  const { client, target, text, replyToId, provenance, nonce } = params;
   params.assertDirectAdapterHandoff?.();
   await params.onPlatformSendDispatch?.();
   try {
-    return await sendTopLevel(params.replyToId || undefined);
+    return target.kind === "dm"
+      ? await client.createDirectMessage(target.id, text, {
+          quotedMessageId: replyToId || undefined,
+          nonce,
+        })
+      : await client.createChannelMessage(target.id, text, {
+          provenance,
+          quotedMessageId: replyToId || undefined,
+          nonce,
+        });
   } catch (error) {
-    if (!params.replyToId || !isClickClackQuotedMessageOutOfScope(error)) {
+    if (!replyToId || !isClickClackQuotedMessageOutOfScope(error)) {
       throw error;
     }
     params.assertDirectAdapterHandoff?.();
     let quoted: ClickClackMessage;
     try {
-      quoted = await params.client.message(params.replyToId);
+      quoted = await client.message(replyToId);
     } catch {
       params.assertDirectAdapterHandoff?.();
       throw error;
     }
-    const inTargetConversation =
+    const inTarget =
       (!quoted.workspace_id || quoted.workspace_id === params.workspaceId) &&
-      (params.target.kind === "dm"
-        ? quoted.direct_conversation_id === params.target.id && !quoted.channel_id
-        : quoted.channel_id === params.target.id && !quoted.direct_conversation_id);
-    if (inTargetConversation && quoted.parent_message_id && quoted.thread_root_id) {
+      (target.kind === "dm"
+        ? quoted.direct_conversation_id === target.id && !quoted.channel_id
+        : quoted.channel_id === target.id && !quoted.direct_conversation_id);
+    if (inTarget && quoted.parent_message_id && quoted.thread_root_id) {
       params.assertDirectAdapterHandoff?.();
-      return await params.client.createThreadReply(quoted.thread_root_id, params.text, {
-        provenance: params.provenance,
-        nonce: params.nonce,
-      });
+      return await client.createThreadReply(quoted.thread_root_id, text, { provenance, nonce });
     }
     throw error;
   }
@@ -311,7 +302,7 @@ export async function sendClickClackMedia(
   });
   const resolvedThreadId =
     params.threadId == null
-      ? message.parent_message_id && message.thread_root_id
+      ? message.parent_message_id
         ? message.thread_root_id
         : undefined
       : String(params.threadId);
