@@ -707,5 +707,10 @@ it.each(["single", "batch"] as const)(
       await patchSessionEntryCore(cold, () => ({ label: "worker-committed" }));
       expect(await read()).toMatchObject({ label: "worker-committed" });
       expect(tokenLookups).toBe(0);
+      expect(
+        filesystem
+          .stacks()
+          .filter(({ stack }) => stack.includes("hasSqliteDatabaseSchemaAdmissionForPath")),
+      ).toEqual([]);
     }),
 );

@@ -86,6 +86,7 @@ export function createSessionsPage(
     roster: null,
     loading: false,
     refreshing: false,
+    preparingArchivedDelete: false,
     error: null,
     activeMinutes: "",
     limit: String(SESSIONS_PAGE_DEFAULT_LIMIT),
@@ -535,6 +536,7 @@ export function createSessionsPage(
     return {
       ...viewState,
       commandEpoch: pageEpoch,
+      viewerProfileId: application.gateway.snapshot.selfUser?.id ?? null,
       refreshDisabled: application.gateway.snapshot.phase !== "connected",
       basePath: application.basePath,
       ...sessionTableNavigation(application),

@@ -1,8 +1,15 @@
-import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
+import { createHmac } from "node:crypto";
+import { normalizeDeviceAuthScopes, PERSON_DEVICE_TOKEN_PREFIX } from "../shared/device-auth.js";
 import type { DeviceAuthToken } from "./device-pairing.types.js";
 import { generatePairingToken } from "./pairing-token.js";
 
 const OPERATOR_SCOPE_PREFIX = "operator.";
+
+export function deviceAuthTokenForWire(entry: DeviceAuthToken): string {
+  return entry.person
+    ? `${PERSON_DEVICE_TOKEN_PREFIX}${createHmac("sha256", entry.token).update("openclaw-person-device").digest("base64url")}`
+    : entry.token;
+}
 
 /** Redacted token metadata safe for list/status responses. */
 export type DeviceAuthTokenSummary = Pick<
@@ -14,6 +21,7 @@ export type DeviceAuthTokenSummary = Pick<
 export function createDeviceAuthToken(params: {
   role: string;
   scopes: string[];
+  person?: DeviceAuthToken["person"];
   issuer?: DeviceAuthToken["issuer"];
   approval?: DeviceAuthToken["approval"];
   existing?: DeviceAuthToken;
@@ -28,6 +36,7 @@ export function createDeviceAuthToken(params: {
       ? { approval: params.approval ?? params.existing?.approval }
       : {}),
     scopes: params.scopes,
+    person: params.person,
     issuer: params.issuer ?? (params.preserveExistingIssuer ? params.existing?.issuer : undefined),
     createdAtMs: params.existing?.createdAtMs ?? params.now,
     rotatedAtMs: params.rotatedAtMs,

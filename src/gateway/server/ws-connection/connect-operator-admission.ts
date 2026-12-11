@@ -9,10 +9,10 @@ import { operatorRoleSubject } from "../../operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../../operator-role-policy.js";
 import { formatForLog } from "../../ws-log.js";
 import {
+  applyConnectionScopeCap,
   capConnectionScopesByRole,
   resolveEffectiveConnectionScopes,
 } from "./connect-admission.js";
-import type { completeGatewayConnectDeviceTokens } from "./connect-device-tokens.js";
 import { resolveGatewayProfileAdmission } from "./connect-user-profile.js";
 import type { DeviceAuthorizedGatewayConnect } from "./message-handler-types.js";
 
@@ -32,9 +32,6 @@ export async function resolveGatewayOperatorAdmission(params: {
   shouldTrackPresence: boolean;
   assertCurrent: () => void;
   onUnavailable?: (error: unknown) => Promise<void>;
-  onProfileResolved?: (
-    authority: Parameters<typeof completeGatewayConnectDeviceTokens>[1],
-  ) => Promise<unknown>;
 }) {
   const {
     context,
@@ -42,7 +39,6 @@ export async function resolveGatewayOperatorAdmission(params: {
     authenticatedUserId,
     shouldTrackPresence,
     assertCurrent,
-    onProfileResolved,
   } = params;
   const { authResult, authMethod, role, remoteIngressPrincipal, scopes: deviceScopes } = state;
   const { connId, logWsControl } = context.handler;
@@ -95,17 +91,23 @@ export async function resolveGatewayOperatorAdmission(params: {
       rolesConfigured,
       openclawIdOwner: openclawIdPrincipal?.kind === "owner" && !linkedOwnerProfile,
     });
-  const effectiveScopes = remoteIngressPrincipal
-    ? deviceScopes
-    : authResult.delegation
-      ? [...authResult.delegation.scopes]
-      : resolveEffectiveConnectionScopes({
-          role,
-          deviceScopes,
-          verifiedIdentity: state.authPolicy.verifiedIdentity,
-          identityScopes: context.configSnapshot.gateway?.auth?.identityScopes,
-          upgradeReq: context.handler.upgradeReq,
-        });
+  const effectiveScopes = authResult.deviceTokenPerson
+    ? applyConnectionScopeCap({
+        role,
+        scopes: deviceScopes,
+        upgradeReq: context.handler.upgradeReq,
+      })
+    : remoteIngressPrincipal
+      ? deviceScopes
+      : authResult.delegation
+        ? [...authResult.delegation.scopes]
+        : resolveEffectiveConnectionScopes({
+            role,
+            deviceScopes,
+            verifiedIdentity: state.authPolicy.verifiedIdentity,
+            identityScopes: context.configSnapshot.gateway?.auth?.identityScopes,
+            upgradeReq: context.handler.upgradeReq,
+          });
   const identityStartedAt = performance.now();
   const profileAdmission = remoteIngressPrincipal
     ? { ok: true as const, prepared: undefined }
@@ -127,7 +129,6 @@ export async function resolveGatewayOperatorAdmission(params: {
   }
   context.setConnectPhase?.("registration");
   const preparedProfile = profileAdmission.prepared;
-  await onProfileResolved?.(preparedProfile?.authority);
   const authenticatedUserProfile =
     remoteIngressPrincipal?.authenticatedUserProfile ?? preparedProfile?.profile;
   // Identity-derived scopes must be capped only after their durable profile is known.

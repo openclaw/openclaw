@@ -68,7 +68,7 @@ export interface ShellGatewayHost {
   readonly context: ApplicationContext | undefined;
   routeState: ShellRouteState;
   activeSessionKey: string;
-  desktopNavigationExpanded: boolean;
+  showNavigation(visible: boolean): void;
   lastLocalePrefSignature: string | null;
   readonly outboxStoreImport: { load: () => Promise<unknown> };
   readonly shellNavigation: Pick<
@@ -357,8 +357,7 @@ export class ShellGatewayOwner {
       return;
     }
     if (command.kind === "sidebar") {
-      this.host.desktopNavigationExpanded = false;
-      context.navigation.update({ navCollapsed: !command.visible });
+      this.host.showNavigation(command.visible);
       return;
     }
     if (command.kind === "panel") {

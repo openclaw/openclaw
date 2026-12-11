@@ -40,6 +40,13 @@ export class RealVault {
       files: ScanCache["files"],
     ) => void,
   ) {}
+  scanCache(scopedPath: string): ScanCache {
+    let cache = this.scans.get(scopedPath);
+    if (!cache) {
+      this.scans.set(scopedPath, (cache = {}));
+    }
+    return cache;
+  }
   async identity() {
     try {
       const rootPath = await realpath(this.config.root),
@@ -124,10 +131,6 @@ export class RealVault {
         throw unavailable();
       }
     }
-    let cache = this.scans.get(scopedPath);
-    if (!cache) {
-      this.scans.set(scopedPath, (cache = {}));
-    }
     const result = await operation(
       new SampleVault(
         scopedPath,
@@ -137,7 +140,7 @@ export class RealVault {
           ? (records, _, evidence, files) =>
               this.observe!(records, access, evidence, before.manifest, files)
           : undefined,
-        cache,
+        this.scanCache(scopedPath),
       ),
     );
     const after = await this.identity();

@@ -1,5 +1,8 @@
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, expect, it, vi } from "vitest";
+import { PERSON_DEVICE_TOKEN_PREFIX } from "../../../../src/shared/device-auth.js";
+import * as nodes from "../../lib/nodes/index.ts";
+import { canUseOpeningChatHttpCredential } from "./chat-opening-http.ts";
 import {
   advanceOpeningEntry,
   openingOutboxDecision,
@@ -157,11 +160,41 @@ it("starts reply custody only after an HTTPS send ACK releases the outbox entry"
     expect(acknowledged).not.toHaveBeenCalled();
   });
   const acknowledged = vi.fn();
-  await sendPendingOpeningEntryOverHttp(key, send, acknowledged);
+  await sendPendingOpeningEntryOverHttp(key, () => true, send, acknowledged);
   expect(send).toHaveBeenCalledTimes(1);
   expect(acknowledged).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ id: send.mock.calls[0][0].id }),
   );
+  expect(await readOpeningEntry(key)).toBeUndefined();
+});
+
+it("keeps a personal browser's send pending until its matching WebSocket acknowledges it", async () => {
+  const key = "personal-browser";
+  const target = { ...binding, http: { deviceId: "device", profileId: "profile" } };
+  using cached = vi.spyOn(nodes, "loadDeviceAuthToken");
+  cached.mockReturnValue({
+    role: "operator",
+    scopes: ["operator.write"],
+    token: PERSON_DEVICE_TOKEN_PREFIX + "fixture",
+    updatedAtMs: 1,
+  });
+  const http = vi.fn();
+  const acknowledged = vi.fn();
+  await stageOpeningEntry(key, "hello", target);
+  const initial = (await readOpeningEntry(key))!;
+  await sendPendingOpeningEntryOverHttp(
+    key,
+    (deviceId) => canUseOpeningChatHttpCredential("wss://example.test", deviceId),
+    http,
+    acknowledged,
+  );
+  expect(http).not.toHaveBeenCalled();
+  expect(acknowledged).not.toHaveBeenCalled();
+  expect(await readOpeningEntry(key)).toEqual(initial);
+  const connected = { ...authority(), binding: target, hello: {} };
+  await advanceOpeningEntry(initial, () => connected);
+  await advanceOpeningEntry(initial, () => connected);
+  expect(connected.send).toHaveBeenCalledExactlyOnceWith({ ...initial, state: "attempted" });
   expect(await readOpeningEntry(key)).toBeUndefined();
 });
 
@@ -174,6 +207,7 @@ it("does not start reply custody for an uncertain HTTPS send", async () => {
   const acknowledged = vi.fn();
   await sendPendingOpeningEntryOverHttp(
     key,
+    () => true,
     async () => {
       throw new Error("lost ACK");
     },
@@ -189,7 +223,7 @@ it("stages a new HTTPS send inside the shared dispatch lock", async () => {
     expect((await readOpeningEntry(key))?.id).toBe(entry.id);
     expect(entry.state).toBe("attempted");
   });
-  await sendPendingOpeningEntryOverHttp(key, send, undefined, () =>
+  await sendPendingOpeningEntryOverHttp(key, () => true, send, undefined, () =>
     stageOpeningEntry(key, "hello", {
       ...binding,
       http: { deviceId: "device", profileId: "profile" },

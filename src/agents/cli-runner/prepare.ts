@@ -211,6 +211,11 @@ async function prepareCliRunContextWithinReadFence(
   inputParams: RunCliAgentParams,
 ): Promise<PreparedCliRunContext> {
   let params = inputParams.config ? inputParams : { ...inputParams, config: getRuntimeConfig() };
+  const cliSessionResumeAt =
+    params.cliSessionResumeAt ?? params.cliSessionBinding?.resumeCheckpointId;
+  if (cliSessionResumeAt !== params.cliSessionResumeAt) {
+    params = { ...params, cliSessionResumeAt };
+  }
   if (params.sessionManager) {
     // Caller-owned memory is authoritative even when empty. Correlation and native
     // bindings survive; borrowed durable paths, writers, and turn leases do not.
@@ -723,17 +728,25 @@ async function prepareCliRunContextWithinReadFence(
         ? { ...params.skillLibraryAuthoring, defaultTarget: "personal" }
         : params.skillLibraryAuthoring,
     );
+  const nativeWebSearchSelected =
+    resolveCliNativeWebSearchEnabled(params, backendResolved) &&
+    managedNativeTools.some((name) =>
+      backendResolved.projectNativeToolAuthority?.([name]).includes("web_search"),
+    );
   const mcpContextBase =
     mcpLoopbackRuntime || shouldMaterializeRuntimePolicy || nodeWorkshopEnabled
-      ? buildCliMcpGrantContext({
-          run: { ...params, workspaceDir },
-          config: runConfig,
-          requireExplicitMessageTarget,
-          agentId: sessionAgentId,
-          runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
-          modelProvider,
-          modelId,
-        })
+      ? {
+          ...buildCliMcpGrantContext({
+            run: { ...params, workspaceDir },
+            config: runConfig,
+            requireExplicitMessageTarget,
+            agentId: sessionAgentId,
+            runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
+            modelProvider,
+            modelId,
+          }),
+          ...(nativeWebSearchSelected ? { webSearchDisabled: true as const } : {}),
+        }
       : undefined;
   const mcpToolAuthAgentDir = mcpContextBase
     ? resolveRuntimeAuthProfileAgentDir(agentDir)
@@ -799,7 +812,7 @@ async function prepareCliRunContextWithinReadFence(
       })
     : { params, tools: [], grantAudience: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
-    mcpProjection,
+    mcpProjection.params,
     managedNativeTools,
     backendResolved,
     resolveNativeMcpCapabilityProfile,
@@ -833,7 +846,11 @@ async function prepareCliRunContextWithinReadFence(
       },
     };
   }
-  params = capCliToolAvailability(params, promptBuildToolsAllow);
+  params = capCliToolAvailability(
+    params,
+    promptBuildToolsAllow,
+    backendResolved.projectNativeToolAuthority,
+  );
   const projectedTools = applyEmbeddedAttemptToolsAllow(
     hookFilteredProjectedTools,
     params.cliToolAvailability?.openClaw,
@@ -1382,6 +1399,7 @@ async function prepareCliRunContextWithinReadFence(
       (await claudeCliSessionTranscriptHasOrphanedToolUse({
         sessionId: candidateClaudeCliSessionId,
         workspaceDir: cwd,
+        throughCheckpointId: params.forkCliSessionOnResume ? params.cliSessionResumeAt : undefined,
       }));
     const claudeCliInvalidatedReason: "missing-transcript" | "orphaned-tool-use" | undefined =
       claudeCliTranscriptMissing && !hasManagedClaudeLiveSession

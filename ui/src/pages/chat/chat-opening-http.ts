@@ -3,6 +3,7 @@ import {
   CHAT_REPLY_HTTP_PATH,
   CHAT_SEND_HTTP_PATH,
 } from "../../../../src/shared/chat-send-http-proof.js";
+import { isPersonDeviceAuthToken } from "../../../../src/shared/device-auth.js";
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js";
 import {
   loadDeviceAuthToken,
@@ -19,6 +20,12 @@ type OpeningHttpInput = {
   row: OpeningEntry;
   isCurrent: () => boolean;
 };
+
+export function canUseOpeningChatHttpCredential(gatewayUrl: string, deviceId: string): boolean {
+  return !isPersonDeviceAuthToken(
+    loadDeviceAuthToken({ gatewayUrl, deviceId, role: "operator" })?.token,
+  );
+}
 
 async function requestOpeningChat(
   input: OpeningHttpInput,
@@ -83,11 +90,12 @@ async function requestOpeningChat(
     reason = "device-token-scope";
     if (
       token &&
-      !roleScopesAllow({
-        role: "operator",
-        requestedScopes: [reading ? "operator.sessions.read" : "operator.sessions.write"],
-        allowedScopes: token.scopes,
-      })
+      (isPersonDeviceAuthToken(token.token) ||
+        !roleScopesAllow({
+          role: "operator",
+          requestedScopes: [reading ? "operator.sessions.read" : "operator.sessions.write"],
+          allowedScopes: token.scopes,
+        }))
     ) {
       throw new Error("No scoped paired credential");
     }

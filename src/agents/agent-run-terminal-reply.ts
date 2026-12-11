@@ -62,12 +62,21 @@ export function filterAgentRunTerminalPayloadsForPresentation(params: {
   });
 }
 
+const TRAILING_SILENT_REPLY_LINE = /[\r\n]\s*NO_REPLY\s*$/iu;
+
 /** Returns full prepared text, or undefined for an explicitly silent reply. */
 export function prepareAgentRunReplyText(rawText: string): string | undefined {
   if (isSilentReplyText(rawText)) {
     return undefined;
   }
-  return stripMixedSilentReplyTokens(rawText) ?? rawText.replace(/[\r\n]\s*NO_REPLY\s*$/iu, "");
+  return stripMixedSilentReplyTokens(rawText) ?? rawText.replace(TRAILING_SILENT_REPLY_LINE, "");
+}
+
+export function endsWithSilentReplyLine(rawText: string | undefined): boolean {
+  return (
+    rawText !== undefined &&
+    (isSilentReplyText(rawText) || TRAILING_SILENT_REPLY_LINE.test(rawText))
+  );
 }
 
 // An exact token after reasoning the model closed is silent; the reducer decides

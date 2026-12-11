@@ -120,7 +120,7 @@ export function createChatSendHttpHandler() {
           }
           const paired = await loadPairedDevicePairingStoreRecordReadOnly(id);
           const grant = paired?.tokens?.operator;
-          if (!paired || !grant || paired.approvedVia !== "trusted-proxy") {
+          if (!paired || !grant || grant.person || paired.approvedVia !== "trusted-proxy") {
             return null;
           }
           // The signed key proves possession. The server-side token generation is

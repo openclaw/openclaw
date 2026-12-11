@@ -20,6 +20,7 @@ export type ConfigSnapshotLoadOptions = LoadConfigOptions & {
   background?: boolean;
   requestSnapshot?: (isCurrent: () => boolean) => Promise<ConfigSnapshot>;
   beforeApplySnapshot?: () => void;
+  onReadFailure?: () => boolean;
   snapshotOwner: {
     hasUnacknowledgedDraftWrite: () => boolean;
     applySnapshot: (snapshot: ConfigSnapshot, options?: LoadConfigOptions) => void;
@@ -155,6 +156,7 @@ async function readConfig(
       const outcome = configMutationFailure(state, new GatewayRequestError(res.writeError));
       state.lastError = outcome.message;
       state.configAutoSaveStatus = "error";
+      options.onReadFailure?.();
       return failure(outcome.message);
     }
     if (state.configRecoveryError !== null && (!res.exists || !res.valid)) {
@@ -189,12 +191,14 @@ async function readConfig(
       return failure("The configuration refresh was superseded.");
     }
     const outcome = configMutationFailure(state, error);
-    state.lastError = outcome.message;
-    if (
-      state.configAutoSaveStatus === "rejected" ||
-      options.snapshotOwner.hasUnacknowledgedDraftWrite()
-    ) {
-      state.configAutoSaveStatus = "error";
+    if (!options.onReadFailure?.()) {
+      state.lastError = outcome.message;
+      if (
+        state.configAutoSaveStatus === "rejected" ||
+        options.snapshotOwner.hasUnacknowledgedDraftWrite()
+      ) {
+        state.configAutoSaveStatus = "error";
+      }
     }
     return {
       ...failure(outcome.message),

@@ -25,6 +25,7 @@ import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
   isUiGlobalSessionKey,
+  resolveUiConversationIdentity,
   resolveUiConfiguredMainKey,
   scopedSessionArtifactKey,
 } from "../../lib/sessions/session-key.ts";
@@ -38,7 +39,11 @@ import {
   isInitialChatHistoryUnavailable,
 } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
-import { pollOpeningChatReplyOverHttp, sendOpeningChatOverHttp } from "./chat-opening-http.ts";
+import {
+  canUseOpeningChatHttpCredential,
+  pollOpeningChatReplyOverHttp,
+  sendOpeningChatOverHttp,
+} from "./chat-opening-http.ts";
 import {
   stageOpeningEntry,
   sendPendingOpeningEntryOverHttp,
@@ -83,6 +88,8 @@ import { readChatModelCatalogState } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
+import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
+import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
 import { chatFailureRunId, hasAbortableSessionRun, hasDirectSessionRun } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
@@ -355,6 +362,28 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : hasWriteScope
       : hasWriteScope || mutationAccess.composeScope.allowed || suggestionViewer;
     const nativeConversation = !catalog && !suggestionViewer;
+    const dictationSessionKey = state.sessionKey;
+    const dictationSessionId = state.currentSessionId || selectedSession?.sessionId;
+    const dictationScope = resolveUiConversationIdentity(state, dictationSessionKey);
+    const dictationEligible = () =>
+      this.state === state &&
+      this.active &&
+      this.presented &&
+      state.sessionKey === dictationSessionKey &&
+      (state.currentSessionId || selectedChatSessionRow(state)?.sessionId) === dictationSessionId &&
+      !isIncognitoComposerScope(state, dictationScope);
+    const persistence = this.chatState.composerPersistence;
+    const dictationRecovery: ComposerDictationRecoveryTarget | undefined =
+      nativeConversation &&
+      dictationSessionId &&
+      !selectedSession?.incognito &&
+      !selectedSessionArchived &&
+      state.client?.auth?.recoveryScope &&
+      state.client.recoveryScopeReady &&
+      isGatewayMethodAdvertised(gatewaySnapshot, "talk.dictation.recovery") === true &&
+      dictationEligible()
+        ? persistence.dictationRecovery(dictationSessionId, dictationEligible)
+        : undefined;
     // Placement progress explains its gate; other gates need a reason or a banner.
     const disabledReason = nativeConversation
       ? (selectedSession?.sendDisabledReason ??
@@ -573,6 +602,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
 
           void sendPendingOpeningEntryOverHttp(
             openingKey,
+            (deviceId) => canUseOpeningChatHttpCredential(gatewayUrl, deviceId),
             (row) =>
               sendOpeningChatOverHttp({
                 gatewayUrl,
@@ -835,6 +865,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       connected: state.connected,
       offline: gatewaySnapshot.offlineStable,
       gatewayClient: state.client,
+      dictationRecovery,
       realtimeTalkInputDeviceId: state.settings.realtimeTalkInputDeviceId,
       onOpenTalkSettings: () => this.context.navigate("talk"),
       onOpenDictationSettings: () => this.context.navigate("talk"),

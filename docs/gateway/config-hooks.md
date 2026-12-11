@@ -178,7 +178,9 @@ Without a default, the allowlist must admit generated `hook:` keys.
 - `/wake` accepts an explicit key only with `mode: "now"` and the same caller-key/prefix policy. Without one, it uses the selected agent's main session; `defaultSessionKey` is for agent runs, not wakes.
 
 A logical hook key is not always the stored session key. Isolated runs use fresh
-automation run sessions even when the hook key is stable. Persistence controls
+automation sessions even when the hook key is stable, and delete them after the
+run completes. An isolated hook whose key names a `cron:` session reuses that
+session and keeps it. Persistence controls
 conversation reuse, not tool permissions or sandboxing. Requests sharing a
 normalized logical key are serialized through completion, even in isolated mode.
 A fixed `defaultSessionKey` therefore orders those requests but can make a later

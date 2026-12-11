@@ -143,6 +143,7 @@ export async function stageOpeningEntry(key: string, message: string, binding?: 
 /** Claim one HTTPS attempt; reconnect owns any uncertain handoff to WS. */
 export async function sendPendingOpeningEntryOverHttp(
   key: string,
+  canUseCredential: (deviceId: string) => boolean,
   send: (row: OpeningEntry) => Promise<void>,
   onAcknowledged?: (row: OpeningEntry) => void,
   stage?: () => Promise<boolean>,
@@ -160,7 +161,11 @@ export async function sendPendingOpeningEntryOverHttp(
       }
       let attempted: OpeningEntry | undefined;
       await update(key, (row) => {
-        if (row?.state !== "pending" || !row.binding?.http) {
+        if (
+          row?.state !== "pending" ||
+          !row.binding?.http ||
+          !canUseCredential(row.binding.http.deviceId)
+        ) {
           return;
         }
         attempted = { ...row, state: "attempted" };

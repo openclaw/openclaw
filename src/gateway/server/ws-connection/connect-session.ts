@@ -203,7 +203,6 @@ export async function attachAuthenticatedGatewayConnect(
     shouldTrackPresence,
     assertCurrent: profileLifecycle.assertCurrent,
     onUnavailable: (error) => rejectUnavailableProfileConnect(context, error),
-    onProfileResolved: (authority) => completeGatewayConnectDeviceTokens(state, authority),
   });
   if (!admission) {
     return;
@@ -224,6 +223,7 @@ export async function attachAuthenticatedGatewayConnect(
   } = admission;
   state.scopes = scopes;
   connectParams.scopes = scopes;
+  await completeGatewayConnectDeviceTokens(state, preparedProfile?.authority, scopes);
   if (role === "operator" && authenticatedUserId) {
     const addedIdentityScopes = scopes.filter(
       (scope) => !roleScopesAllow({ role, requestedScopes: [scope], allowedScopes: deviceScopes }),
