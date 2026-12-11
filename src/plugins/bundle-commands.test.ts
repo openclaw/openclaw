@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { closeSkillsWatchers } from "../skills/runtime/refresh.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { writeArtifacts } from "./public-surface.test-support.js";
@@ -28,11 +29,14 @@ vi.mock("./plugin-registry-contributions.js", async (importOriginal) => ({
   loadPluginManifestRegistryForPluginRegistry: () => ({ diagnostics: [], plugins: mocks.plugins }),
 }));
 
+const { prepareSkillCommandsForAgents } = await import("../skills/discovery/chat-commands.js");
 const { buildWorkspaceSkillCommandSpecs } = await import("../skills/discovery/command-specs.js");
 
 const tempDirs = createTempDirTracker();
+const plugins = { entries: { fixture: { enabled: true } } };
 
-afterEach(() => {
+afterEach(async () => {
+  await closeSkillsWatchers(true);
   mocks.plugins = [];
   mocks.warn.mockReset();
   tempDirs.cleanup();
@@ -58,11 +62,15 @@ function markdown(body: string, ...frontmatter: string[]) {
   return ["---", ...frontmatter, "---", body].join("\n");
 }
 
-function loadCommands() {
+function loadCommands(skills?: string[]) {
   const workspaceDir = tempDirs.make("openclaw-bundle-commands-workspace-");
   return buildWorkspaceSkillCommandSpecs(workspaceDir, {
     entries: [],
-    config: { plugins: { entries: { fixture: { enabled: true } } } },
+    agentId: "main",
+    config: {
+      agents: { entries: { main: { skills } } },
+      plugins,
+    },
   });
 }
 
@@ -78,6 +86,7 @@ describe("Claude bundle command discovery", () => {
       },
       async () => {
         const pluginRoot = writeCommands(homeDir, {
+          "commands/alias.md": markdown("Review workflow.", "name: workflows-review"),
           "commands/office-hours.MD": markdown(
             "Give direct engineering advice.",
             "description: Help with scoping and architecture",
@@ -97,8 +106,28 @@ describe("Claude bundle command discovery", () => {
         });
 
         const commands = loadCommands();
+        expect(loadCommands([])).toEqual([]);
+        expect(loadCommands(["workflows:review"]).map((command) => command.name)).toEqual([
+          "workflows_review_2",
+        ]);
+        const entries = {
+          first: { workspace: homeDir, skills: ["workflows-review"] },
+          second: { workspace: homeDir, skills: ["workflows:review"] },
+        };
+        const shared = await prepareSkillCommandsForAgents({
+          cfg: {
+            agents: { ownership: "explicit", entries },
+            skills: { allowBundled: [], load: { watch: false } },
+            plugins,
+          },
+        });
+        expect(shared.map((command) => command.name).toSorted()).toEqual([
+          "workflows_review",
+          "workflows_review_2",
+        ]);
 
         const expected: Array<[string, string, string, string, string?]> = [
+          ["workflows_review", "workflows-review", "alias.md", "Review workflow."],
           ["model_hidden", "model-hidden", "model-hidden.md", "Manual only."],
           [
             "not_frontmatter",
@@ -116,7 +145,7 @@ describe("Claude bundle command discovery", () => {
           ],
           ["user_enabled", "user-enabled", "user-enabled.md", "User enabled."],
           [
-            "workflows_review",
+            "workflows_review_2",
             "workflows:review",
             "workflows/review.md",
             "Review the code. $ARGUMENTS",

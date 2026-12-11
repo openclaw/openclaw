@@ -158,22 +158,35 @@ export async function prepareBundledSkillCommandForWorkspace(
   );
 }
 
-function finalizeSkillCommands(workspaces: SkillCommandSpec[][]): SkillCommandSpec[] {
-  const seen = new Set<string>();
+function createSkillCommandCatalog() {
+  const reservedNames = listReservedChatSlashCommandNames();
+  const listedSkillFiles = new Map<string, Set<string> | undefined>();
+  const commands: SkillCommandSpec[] = [];
   const skillName = (cmd: SkillCommandSpec) =>
     normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name;
-  return workspaces
-    .flatMap((commands) => {
-      // Keep distinct files in the first workspace that provides a given skill name.
-      const local = dedupeByKey(commands, (cmd) => cmd.sourceFilePath ?? skillName(cmd)).filter(
-        (cmd) => !seen.has(skillName(cmd)),
+  return {
+    reservations: { reservedNames, listedSkillFiles },
+    append(workspace: SkillCommandSpec[]) {
+      for (const cmd of workspace) {
+        reservedNames.add(cmd.name);
+      }
+      const local = dedupeByKey(workspace, (cmd) => cmd.sourceFilePath ?? skillName(cmd)).filter(
+        (cmd) => !listedSkillFiles.has(skillName(cmd)),
       );
       for (const cmd of local) {
-        seen.add(skillName(cmd));
+        const key = skillName(cmd);
+        let files = listedSkillFiles.get(key);
+        if (cmd.sourceFilePath) {
+          files ??= new Set<string>();
+          files.add(cmd.sourceFilePath);
+        }
+        listedSkillFiles.set(key, files);
+        commands.push(cmd);
       }
-      return local;
-    })
-    .toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en"));
+    },
+    sorted: () =>
+      commands.toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en")),
+  };
 }
 
 type AgentSkillCommandParams = {
@@ -244,17 +257,6 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
   }
 }
 
-function appendSkillCommands(
-  entries: SkillCommandSpec[][],
-  used: Set<string>,
-  commands: SkillCommandSpec[],
-) {
-  for (const command of commands) {
-    used.add(command.name);
-  }
-  entries.push(commands);
-}
-
 /** @deprecated Await prepareSkillCommandsForAgents; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function listSkillCommandsForAgents(params: AgentSkillCommandParams): SkillCommandSpec[] {
   warnPluginSdkDeprecation({
@@ -262,27 +264,24 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
     method: "listSkillCommandsForAgents",
     replacement: "prepareSkillCommandsForAgents",
   });
-  const used = listReservedChatSlashCommandNames();
-  const entries: SkillCommandSpec[][] = [];
+  const catalog = createSkillCommandCatalog();
   for (const {
     workspaceDir,
     params: workspaceParams,
     gatewayOnly,
   } of resolveAgentSkillCommandWorkspaces(params)) {
-    appendSkillCommands(
-      entries,
-      used,
+    catalog.append(
       buildWorkspaceSkillCommandSpecs(workspaceDir, {
         ...resolveWorkspaceSkillCommandOptions(
           workspaceParams,
           resolveNodeExecEligibilityLegacy(workspaceParams),
         ),
         gatewayOnly,
-        reservedNames: used,
+        ...catalog.reservations,
       }),
     );
   }
-  return finalizeSkillCommands(entries);
+  return catalog.sorted();
 }
 
 export async function prepareSkillCommandsForAgents(
@@ -291,8 +290,7 @@ export async function prepareSkillCommandsForAgents(
   params.signal?.throwIfAborted();
   await prepareRemoteSkillConnections();
   params.signal?.throwIfAborted();
-  const used = listReservedChatSlashCommandNames();
-  const entries: SkillCommandSpec[][] = [];
+  const catalog = createSkillCommandCatalog();
   for (const {
     workspaceDir,
     params: workspaceParams,
@@ -304,12 +302,12 @@ export async function prepareSkillCommandsForAgents(
       prepareWorkspaceSkillCommandSpecs(workspaceDir, {
         ...resolveWorkspaceSkillCommandOptions(workspaceParams, nodeSkills),
         gatewayOnly,
-        reservedNames: used,
+        ...catalog.reservations,
       }),
       params.signal,
     );
     params.signal?.throwIfAborted();
-    appendSkillCommands(entries, used, commands);
+    catalog.append(commands);
   }
-  return finalizeSkillCommands(entries);
+  return catalog.sorted();
 }
