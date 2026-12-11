@@ -232,6 +232,31 @@ export function createComposerMobileInteraction(
       ),
       listen(
         doc,
+        "touchend",
+        (event) => {
+          // With interactive-widget=resizes-content, Android can shrink the
+          // layout viewport before touchend so the release point falls outside
+          // it. Blink then clears focus during GestureTap without dispatching
+          // mousedown or click, bypassing the retargeted-tap guards below.
+          const touch =
+            event.touches.length === 0 && event.changedTouches.length === 1
+              ? event.changedTouches[0]
+              : undefined;
+          if (
+            props.mobileComposer &&
+            isEditorTarget(pointerOrigin) &&
+            touch &&
+            event.cancelable &&
+            doc.elementFromPoint(touch.clientX, touch.clientY) === null
+          ) {
+            event.preventDefault();
+            pointerOrigin = undefined;
+          }
+        },
+        { capture: true, passive: false },
+      ),
+      listen(
+        doc,
         "mousedown",
         (event) => {
           // Chrome hit-tests the compatibility mouse events after touchend. The
