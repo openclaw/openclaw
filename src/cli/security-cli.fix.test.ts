@@ -7,6 +7,7 @@ import { captureRuntimeConfigAsyncReader, resetConfigRuntimeState } from "../con
 import { defaultRuntime } from "../runtime.js";
 import type { SecurityAuditReport } from "../security/audit.js";
 import type { fixSecurityFootguns } from "../security/fix.js";
+import { testApi as configGuardTestApi } from "./program/config-guard.js";
 import { registerSecurityCli } from "./security-cli.js";
 
 vi.mock("../channels/plugins/bundled.js", async (importOriginal) => ({
@@ -23,6 +24,7 @@ describe("security CLI post-fix report", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   afterEach(() => {
+    configGuardTestApi.resetConfigGuardStateForTests();
     resetConfigRuntimeState();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
@@ -50,6 +52,9 @@ describe("security CLI post-fix report", () => {
       await captureRuntimeConfigAsyncReader()();
       const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
       const run = async (...args: string[]) => {
+        // A real invocation starts with a fresh preflight cache. Keep the separate
+        // runtime config pin so this still verifies that --fix rereads its write.
+        configGuardTestApi.resetConfigGuardStateForTests();
         const program = new Command().exitOverride();
         registerSecurityCli(program);
         await program.parseAsync(["security", "audit", ...args, "--json"], { from: "user" });
