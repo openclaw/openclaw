@@ -111,9 +111,12 @@ Make intake explicit:
   audit lanes. Serialize changes to the canonical branch and record source and
   destination commits plus focused proof before taking the next group. Finish
   the complete inventory and resolve the final selection before freezing C/Q.
-  If the operator requests early diagnostic validation while more backports arrive,
-  record that it is provisional; it qualifies publication only if the final
-  candidate and all required inputs remain exactly unchanged and eligible.
+  If the operator requests an early run during intake, record it as provisional
+  and still dispatch a normal `validation_purpose=publish` request with the
+  intended publication selection. If that C becomes the frozen candidate, the
+  green run is its publication evidence; otherwise later candidates reuse what
+  the evidence rules allow. Follow the [evidence reuse rules](../../../../docs/reference/full-release-validation/evidence.md)
+  for eligible prior work.
 - **Frozen/validating:** new opportunities normally queue for the next release;
   only confirmed blockers enter under the shared release boundaries. An explicit
   operator instruction may reopen intake for named backports. Record which
@@ -156,7 +159,7 @@ Apply the existing blocker/flake policy: diagnose first, repair the owner,
 retry the affected surface within its budget, and retain successful exact-input
 evidence where allowed. P-only, credential, or infrastructure recovery does not
 change C/Q. A qualification-only repair may preserve C and newly admit an
-explicit reviewed main-ancestor Q; it requires a new request and successful parent. Do not scan moving main for
+explicit reviewed exact Q; it requires a new request and successful parent. Do not scan moving main for
 opportunistic additions or let unrelated red main CI become the release queue.
 
 Keep the progress card compact: current validation/publication run link,

@@ -1,6 +1,9 @@
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createCodexNativeHookRelay } from "./src/app-server/native-hook-relay.js";
-import { resolveCodexNativeModelInputTools } from "./src/app-server/native-model-input-tools.js";
+import {
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./src/app-server/native-model-input-tools.js";
 
 export function createCodexNativeSpawnRelayForTest(params: {
   hostCapabilities: EmbeddedRunAttemptParamsV2["hostCapabilities"];
@@ -8,6 +11,9 @@ export function createCodexNativeSpawnRelayForTest(params: {
   sessionKey: string;
   namespace: string;
 }) {
+  const tools = resolveCodexNativeModelInputTools({
+    features: { multi_agent_v2: { tool_namespace: params.namespace } },
+  });
   const relay = createCodexNativeHookRelay({
     options: { enabled: true },
     events: ["pre_tool_use"],
@@ -26,11 +32,10 @@ export function createCodexNativeSpawnRelayForTest(params: {
         throw new Error("Spawn admission must precede a native child request");
       },
       threadId: () => "parent-thread",
-      tools: resolveCodexNativeModelInputTools({
-        features: { multi_agent_v2: { tool_namespace: params.namespace } },
-      }),
+      tools,
       readQualification: () => undefined,
     },
+    nativeToolNames: buildCodexNativeToolNames(tools),
     onPreToolUseFailure: () => {},
   });
   if (!relay) {

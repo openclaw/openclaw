@@ -1,16 +1,15 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Errored, For, Show, useContext } from "solid-js";
-import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
+import { createMemo, createSignal, Errored, For, onSettled, Show, useContext } from "solid-js";
 import { providerDisplayLabel as defaultProviderLabel } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
 import {
   ChatModelAccountOptions,
   ChatModelAccountSectionView,
 } from "./chat-model-account-control.tsx";
-import { ChatModelAuthState, modelAuthState } from "./chat-model-auth-state.tsx";
+import { ChatModelAuthState, activeModelAuthState } from "./chat-model-auth-state.tsx";
 import { ChatModelCatalogState, isModelCatalogLoading } from "./chat-model-catalog-state.tsx";
 import {
   createChatModelFavorites,
@@ -25,12 +24,13 @@ import {
   modelRowKey,
   FAVORITES_GROUP,
   type ChatModelPickerOption as ModelPickerOption,
+  type ChatModelPickerOptionProps,
 } from "./chat-model-picker-options.ts";
 import {
   ChatModelPickerOption,
   ChatModelPickerTargets,
   ModelList,
-  modelOptionSearchRow,
+  modelOptionSearchRows,
 } from "./chat-model-picker-options.tsx";
 import {
   createChatModelSearchView,
@@ -44,14 +44,22 @@ import {
 } from "./chat-model-picker-search.ts";
 import { createModelPickerWindow } from "./chat-model-picker-window.tsx";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
-import { ChatModelProviderHeading } from "./chat-model-provider-heading.tsx";
+import {
+  ChatModelProviderHeading,
+  prepareChatModelProviderAuth,
+} from "./chat-model-provider-heading.tsx";
 import { ChatModelProviderRail } from "./chat-model-provider-rail.tsx";
+import { createChatModelRowReorder } from "./chat-model-row-reorder.ts";
 import {
   ChatModelSettings,
   modelRuntimeId,
   providerRuntimeOptions,
 } from "./chat-model-settings.tsx";
-import { saveModelPickerFavoritesTab } from "./model-provider-order.ts";
+import {
+  loadProviderModelOrder,
+  saveModelPickerFavoritesTab,
+  saveProviderModelOrder,
+} from "./model-provider-order.ts";
 
 registerModelProviderAuthEnglish();
 
@@ -60,6 +68,13 @@ type ChatModelPickerPanelProps = {
 };
 
 export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
+  const modelAuthStatus = createMemo(() => panel.params.modelAuthStatusResult);
+  const authProfileId = createMemo(() => panel.params.authProfileId);
+  // Account headings are only needed inside the lazily mounted picker, not at Chat boot.
+  const providerAuth = createMemo(() => {
+    i18nRevision();
+    return prepareChatModelProviderAuth(modelAuthStatus(), authProfileId());
+  });
   const owner = createChatModelFavoritesScope(() => panel.params.sessionKey);
   const favorites = createChatModelFavorites(owner);
   const search = useContext(ChatModelSearchContext);
@@ -72,6 +87,9 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       ?.presentation;
   const providerDisplayLabel = (provider: string) =>
     defaultProviderLabel(provider, providerPresentation(provider));
+  // Favorites mixes providers under one heading, so its rows name their provider in full.
+  const rowHeading = (provider: string) =>
+    provider === FAVORITES_GROUP ? undefined : providerDisplayLabel(provider);
   const modelTargetGroups = createMemo(() => panel.params.targetGroups);
   const selectedModelValue = createMemo(() => panel.params.selectedModelValue);
   const selectedAgentRuntime = createMemo(() => panel.params.selectedAgentRuntime);
@@ -79,6 +97,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
   const sessionModelPinned = createMemo(() => panel.params.sessionModelPinned);
   const onModelSetup = createMemo(() => panel.params.onModelSetup);
   const modelSelectionLocked = createMemo(() => panel.params.modelSelectionLocked);
+  const [modelOrder, setModelOrder] = createSignal(loadProviderModelOrder());
   const [runtimeOverrides, setRuntimeOverrides] = createSignal<Record<string, string | null>>({});
   const providerOptions = createMemo(() => Map.groupBy(modelOptions(), modelProviderId));
   const providerRuntime = (provider: string) => {
@@ -112,6 +131,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         selectedAgentRuntime: selectedAgentRuntime(),
       },
       { keys: favorites.keys(), opening: opening() },
+      modelOrder(),
     ),
   );
   const showBrowser = createMemo(
@@ -135,6 +155,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       ] as const,
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
+  const filtering = createMemo(() => Boolean(search?.query().trim()));
   const catalog = createMemo<ChatModelSearchCatalog>(() => {
     const [defaultLabel] = searchCopy();
     const current = state();
@@ -143,6 +164,11 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
     const targetGroups = unlocked ? current.targetGroups : [];
     const account = accounts();
     const modelSearchProps = {
+      groups: providerGroups,
+      heading: rowHeading,
+      filtering: filtering(),
+      favoriteRefs: filtering() ? opening().keys : [],
+      modelOptions: filtering() ? runtimeModelOptions() : [],
       disabled: disabled(),
       selectedModelValue: selectedModelValue(),
       selectedAgentRuntime: selectedAgentRuntime(),
@@ -155,38 +181,14 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         ...targetGroups.map((group) => `target:${group.id}`),
       ],
       lists: [
-        ...providerGroups.flatMap(([provider, group]) => [
-          provider,
-          ...(group.more.length ? [`${provider}:more`] : []),
-        ]),
+        ...providerGroups.flatMap(([provider, group]) =>
+          group.more.length ? [provider, `${provider}:more`] : [provider],
+        ),
         ...targetGroups.map((group) => `target:${group.id}`),
         ...(account ? ["accounts"] : []),
       ],
       rows: [
-        ...providerGroups
-          .filter(([provider]) => provider !== FAVORITES_GROUP || !search?.query().trim())
-          .flatMap(([provider, group]) =>
-            group.lead
-              .map((entry) =>
-                Object.assign(modelOptionSearchRow({ ...modelSearchProps, entry }, defaultLabel), {
-                  key: modelRowKey(entry, provider),
-                  provider,
-                  list: provider,
-                }),
-              )
-              .concat(
-                group.more.map((entry) =>
-                  Object.assign(
-                    modelOptionSearchRow({ ...modelSearchProps, entry }, defaultLabel),
-                    {
-                      provider,
-                      more: true,
-                      list: `${provider}:more`,
-                    },
-                  ),
-                ),
-              ),
-          ),
+        ...modelOptionSearchRows(modelSearchProps, defaultLabel),
         ...targetGroups.flatMap((group) =>
           group.options.map((entry) => ({
             key: `target:${group.id}:${entry.value}`,
@@ -217,14 +219,17 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
   });
   const searchView =
     search && createChatModelSearchView(search, catalog, (key) => window.reveal(key));
-  const activeAuth = createMemo(() => {
-    const group = state().orderedProviderGroups.find(([provider]) =>
-      searchView?.providerOpen(provider),
-    );
-    return group && group[0] !== FAVORITES_GROUP && !searchView?.filtering()
-      ? modelAuthState([...group[1].lead, ...group[1].more])
+  const prefetchAccounts = () => {
+    const provider = state().activeProvider;
+    return search?.open() &&
+      (modelSelectionLocked() ||
+        (provider && searchView?.providerOpen(provider) && !searchView.filtering()))
+      ? panel.params.accountSection?.prefetch
       : undefined;
-  });
+  };
+  const activeAuth = createMemo(() =>
+    activeModelAuthState(state().orderedProviderGroups, searchView),
+  );
   const layout = createMemo<string[]>(() => {
     if (searchView?.filtering()) {
       return [
@@ -339,6 +344,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
   function ModelOption(props: {
     entry: ModelPickerOption;
     provider: string;
+    reorder?: ChatModelPickerOptionProps["reorder"];
     hideCooldown?: boolean;
   }) {
     const key = createMemo(() => modelRowKey(props.entry, props.provider));
@@ -349,6 +355,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
             disabled={disabled()}
             entry={props.entry}
             rowKey={key()}
+            groupLabel={rowHeading(props.provider)}
             favorite={
               favorites.available()
                 ? {
@@ -366,6 +373,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                   }
                 : undefined
             }
+            reorder={props.reorder}
             hideCooldown={props.hideCooldown}
             index={state().optionIndex.get(key()) ?? 0}
             selectedModelValue={selectedModelValue()}
@@ -391,6 +399,47 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         : providerDisplayLabel(props.provider);
     const groupLabel = () => t("chat.modelControls.providerModels", { provider: providerLabel() });
     const options = createMemo(() => [...props.lead, ...props.more]);
+    const isFavorites = () => provider() === FAVORITES_GROUP;
+    const scope = {};
+    const rows = createMemo(() =>
+      (searchView?.moreOpen(provider()) ? options() : props.lead)
+        .filter((option) => isFavorites() || !option.isDefault)
+        .map((option) => option.value),
+    );
+    const reorder = createChatModelRowReorder({
+      scope: () => (isFavorites() ? owner.scope() : scope),
+      rows,
+      disabled: () =>
+        disabled() || Boolean(searchView?.filtering()) || (isFavorites() && favorites.disabled()),
+      move(source, destination, side, keyboard) {
+        if (isFavorites()) {
+          favorites.move(source, destination, side);
+          return;
+        }
+        const next = options()
+          .filter((option) => !option.isDefault)
+          .map((option) => option.value);
+        next.splice(next.indexOf(source), 1);
+        next.splice(next.indexOf(destination) + Number(side === "after"), 0, source);
+        if (keyboard) {
+          const inMore = (ref: string) => props.more.some((option) => option.value === ref);
+          if (inMore(source) !== inMore(destination)) {
+            const entry = options().find((option) => !option.isDefault && option.value === source);
+            if (entry) {
+              searchView?.focusOnRowMount(modelRowKey(entry, provider()));
+            }
+          }
+        }
+        const order = new Map(modelOrder());
+        const visible = new Set(next);
+        next.push(...(order.get(provider()) ?? []).filter((ref) => !visible.has(ref)));
+        order.set(provider(), next);
+        setModelOrder(order);
+        saveProviderModelOrder(order);
+      },
+    });
+    const canReorder = (entry: ModelPickerOption) =>
+      rows().length > 1 && (isFavorites() || !entry.isDefault) && !searchView?.filtering();
     const providerCooldown = createMemo(
       () =>
         !searchView?.filtering() &&
@@ -398,14 +447,17 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         options().length > 0 &&
         options().every((option) => option.disabled && option.unavailableReason === "cooldown"),
     );
-    const auth = createMemo(() => {
-      const authProvider =
-        resolveModelRuntimeRoute(props.provider, providerRuntime(props.provider) ?? undefined) ===
-        "claudeCli"
-          ? "claude-cli"
-          : props.provider;
-      return panel.params.providerAuth?.get(authProvider);
-    });
+    const renderOption = (entry: () => ModelPickerOption) => {
+      const binding = reorder(() => entry().value);
+      return (
+        <ModelOption
+          entry={entry()}
+          provider={props.provider}
+          reorder={canReorder(entry()) ? binding : undefined}
+          hideCooldown={providerCooldown()}
+        />
+      );
+    };
     return (
       <section
         class="chat-controls__provider-model-group"
@@ -419,20 +471,15 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
             favorites={props.provider === FAVORITES_GROUP}
             options={options()}
             cooldown={providerCooldown()}
-            auth={auth()}
+            providerAuth={providerAuth()}
+            runtime={providerRuntime(props.provider)}
             accounts={props.provider === state().activeProvider ? accounts() : undefined}
             onSettings={panel.params.onProviderSettings}
           />
         ))}
         <ModelList label={groupLabel()} id={props.provider}>
           <For each={mounted(props.lead, props.provider)} keyed={modelPickerOptionKey}>
-            {(entry) => (
-              <ModelOption
-                entry={entry()}
-                provider={props.provider}
-                hideCooldown={providerCooldown()}
-              />
-            )}
+            {renderOption}
           </For>
         </ModelList>
         {props.more.length > 0 ? (
@@ -463,13 +510,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
             ))}
             <ModelList label={groupLabel()} id={`${props.provider}:more`} more>
               <For each={mounted(props.more, props.provider)} keyed={modelPickerOptionKey}>
-                {(entry) => (
-                  <ModelOption
-                    entry={entry()}
-                    provider={props.provider}
-                    hideCooldown={providerCooldown()}
-                  />
-                )}
+                {renderOption}
               </For>
             </ModelList>
           </>
@@ -492,6 +533,12 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           : undefined
       }
     >
+      <Show when={prefetchAccounts()} keyed>
+        {(prefetch) => {
+          onSettled(() => prefetch());
+          return null;
+        }}
+      </Show>
       {modelSelectionLocked() ? (
         <div class="chat-controls__locked-model" aria-label={t("chat.selectors.modelLockedLabel")}>
           <span class="chat-controls__locked-model-value">{panel.params.triggerModelLabel}</span>
@@ -642,7 +689,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                       runtime={providerRuntime}
                       onRuntimeSelect={(provider, runtime, entry) => {
                         if (entry?.disabled) {
-                          onModelSetup()?.();
+                          onModelSetup()?.(provider);
                           return;
                         }
                         if (

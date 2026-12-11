@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 // NodeSession is plugin-SDK-reachable; importing these types from the
 // gateway-protocol index would retain the whole ProtocolSchemas registry in
 // the public plugin-sdk dts (check-plugin-sdk-exports guards this).
@@ -11,7 +12,11 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setActiveNodeContexts } from "../infra/active-node-context.js";
 import type { PairedDeviceNodeBinding } from "../infra/device-pairing-node-state.js";
-import { isPrivateNodeInvokeCommand, NODE_MCP_TOOLS_CALL_COMMAND } from "../infra/node-commands.js";
+import {
+  isPrivateNodeInvokeCommand,
+  NODE_MCP_TOOLS_CALL_COMMAND,
+  NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+} from "../infra/node-commands.js";
 import {
   intersectNodePermissionSurface,
   type NodeApprovalSurface,
@@ -82,6 +87,7 @@ import type {
 } from "./node-session.types.js";
 import { normalizeNodeSkillDescriptors } from "./node-skill-descriptors.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
+import { createWorkerFrameWriteObserver } from "./server/worker-frame-write.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
 export type { NodeInvokeResult } from "./node-invoke.types.js";
@@ -1188,8 +1194,34 @@ export class NodeRegistry {
     if (eventTransport) {
       return eventTransport.send(event, payload);
     }
-    return sendNodeWebSocketEvent(node.client.socket, event, () =>
-      serializeNodeEvent(event, payload),
+    const launch =
+      event === "node.invoke.request" &&
+      isRecord(payload) &&
+      payload.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND
+        ? payload
+        : undefined;
+    const observeWrite = launch
+      ? createWorkerFrameWriteObserver(node.client.socket, log, "Worker launch phase", {
+          invokeId: launch.id,
+          launchId: launch.idempotencyKey,
+        })
+      : undefined;
+    return sendNodeWebSocketEvent(
+      node.client.socket,
+      event,
+      () => {
+        const frame = serializeNodeEvent(event, payload);
+        if (launch && log.isEnabled("debug")) {
+          log.debug("Worker launch phase", {
+            phase: "frame-send",
+            invokeId: launch.id,
+            launchId: launch.idempotencyKey,
+            frameBytes: Buffer.byteLength(frame, "utf8"),
+          });
+        }
+        return frame;
+      },
+      observeWrite,
     );
   }
 
@@ -1238,5 +1270,3 @@ export class NodeRegistry {
     return sent;
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

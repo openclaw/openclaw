@@ -16,8 +16,12 @@ import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/se
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
-import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
+import {
+  setOpenClawIdMemberAccountLookup,
+  setOpenClawIdTunnelPrincipalLookup,
+} from "../openclaw-id/tunnel-principal.js";
 import {
   cfg,
   expectCutFailure,
@@ -50,7 +54,6 @@ vi.mock("../../auto-reply/reply/queue/delivery-context.js", async (importOrigina
   };
   return {
     ...(await importOriginal<typeof import("../../auto-reply/reply/queue/delivery-context.js")>()),
-    createOverflowSummaryRetrySource: unexpectedOverflow,
     resolveFollowupAuthorizationKey: unexpectedOverflow,
     resolveFollowupDeliveryStorageKey: unexpectedOverflow,
   };
@@ -109,6 +112,8 @@ const canonicalImageId = "canonical-image.png";
 const storedImagePath = `/state/media/inbound/${storedImageId}`;
 const storedImageData = Buffer.from("stored-image");
 const canonicalImageData = Buffer.from("canonical-image");
+const documentId = "report.pdf";
+const documentData = Buffer.from("%PDF-1.4\nproof");
 const sourceScope = { agentId: "main", sessionKey };
 const transcriptScope = { ...sourceScope, sessionId: sourceSessionId };
 const imageAttachment = {
@@ -121,6 +126,7 @@ const editorReply = {
     { mimeType: "image/png", data: "aW1hZ2U=" },
     imageAttachment,
     { mimeType: "image/png", data: canonicalImageData.toString("base64") },
+    { mimeType: "application/pdf", data: documentData.toString("base64"), fileName: "report.pdf" },
   ],
 };
 
@@ -157,10 +163,15 @@ function sourceTarget() {
 
 beforeEach(async () => {
   mocks.readMediaBuffer.mockReset().mockImplementation(async (id: string) => {
-    if (id !== storedImageId && id !== canonicalImageId) {
+    if (id !== storedImageId && id !== canonicalImageId && id !== documentId) {
       throw new Error(`missing media: ${id}`);
     }
-    const buffer = id === canonicalImageId ? canonicalImageData : storedImageData;
+    const buffer =
+      id === documentId
+        ? documentData
+        : id === canonicalImageId
+          ? canonicalImageData
+          : storedImageData;
     return {
       id,
       path: `/state/media/inbound/${id}`,
@@ -202,6 +213,11 @@ beforeEach(async () => {
               "https://example.test/stored-image.png",
               "file:///tmp/stored-image.png",
             ].map((url) => ({ url, contentType: "image/png" })),
+            {
+              url: `media://inbound/${documentId}`,
+              contentType: "application/pdf",
+              fileName: "report.pdf",
+            },
           ],
         },
       },
@@ -243,6 +259,7 @@ function clearQueuedSessionWork(target: SessionTarget | undefined): void {
   if (target) {
     cancelCapturedSessionControllerSource(
       captureSessionControllerStop({ targets: [target], includeActive: false }),
+      { cause: "rpc" },
     );
   }
 }
@@ -336,6 +353,7 @@ describe("session message-cut methods", () => {
       if (member) {
         const config = options.context.getRuntimeConfig();
         delete config.gateway!.roles!.default;
+        config.gateway!.openclawId = { enabled: true };
         setRuntimeConfigSnapshot(config);
         const principal = {
           kind: "member" as const,
@@ -343,9 +361,17 @@ describe("session message-cut methods", () => {
           accountId: "guest",
           role: "guest",
         };
+        linkOpenClawIdUserProfile(
+          { profileId: profile.id, accountId: principal.accountId, email: null },
+          {},
+        );
+        setOpenClawIdMemberAccountLookup((accountId) => accountId === principal.accountId);
         options.client.internal = { openclawIdPrincipal: principal };
         setOpenClawIdTunnelPrincipalLookup(() => principal);
-        onTestFinished(() => setOpenClawIdTunnelPrincipalLookup(undefined));
+        onTestFinished(() => {
+          setOpenClawIdTunnelPrincipalLookup(undefined);
+          setOpenClawIdMemberAccountLookup(undefined);
+        });
       }
 
       const fork = await invoke("sessions.fork", "user-entry", options);
@@ -477,7 +503,7 @@ describe("session message-cut methods", () => {
       } as GatewayClient,
     });
     expectReplyFields(fork, { ...editorReply, sessionKey: expect.any(String) });
-    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(3);
+    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(4);
     expect(mocks.readMediaBuffer).toHaveBeenCalledWith(
       storedImageId,
       "inbound",
@@ -504,7 +530,7 @@ describe("session message-cut methods", () => {
 
     const rewind = await invoke("sessions.rewind", "user-entry");
     expectCutReply(rewind, editorReply);
-    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(6);
+    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(8);
     expect((await readEntry())?.sandboxMode).toBe("off");
     expect((await entries()).map((row) => row.sessionKey).toSorted()).toEqual(
       [sessionKey, forkKey ?? ""].toSorted(),
@@ -669,6 +695,42 @@ describe("upstream session message-cut methods", () => {
         nativeWrites();
       }).toThrow("Session initialization source is closed");
       expect(nativeWrites).not.toHaveBeenCalled();
+    },
+  );
+
+  it("forks while other sessions are created during upstream preparation", async () => {
+    installUpstreamForkHarness();
+    mocks.upstreamFork.mockImplementation(
+      async ({ assertCurrent }: { assertCurrent: () => void }) => {
+        for (let index = 0; index < 129; index++) {
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey: `agent:main:other-${index}` },
+            { sessionId: `other-${index}`, updatedAt: 1 },
+          );
+        }
+        assertCurrent();
+        return { status: "created", key: "agent:main:dashboard:forked", editorText: "edit me" };
+      },
+    );
+    expectCutReply(await invoke("sessions.fork"), {
+      sessionKey: "agent:main:dashboard:forked",
+      editorText: "edit me",
+    });
+    expect(await readEntry()).toMatchObject({ sessionId: sourceSessionId });
+  });
+
+  it.each([{ sessionId: "replacement" }, { lifecycleRevision: "replacement" }])(
+    "rejects source replacement %j during upstream preparation",
+    async (replacement) => {
+      installUpstreamForkHarness();
+      mocks.upstreamFork.mockImplementation(
+        async ({ assertCurrent }: { assertCurrent: () => void }) => {
+          await patchSessionEntryCore(sourceScope, () => replacement);
+          assertCurrent();
+          return { status: "created", key: "agent:main:dashboard:forked" };
+        },
+      );
+      await expect(invoke("sessions.fork")).rejects.toThrow("changed during fork initialization");
     },
   );
 

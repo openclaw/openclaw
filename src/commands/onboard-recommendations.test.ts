@@ -58,7 +58,7 @@ function notesMatch(id = "@demo-owner/notes"): OnboardingRecommendationsRecord["
 }
 
 function createOffer(
-  overrides: Partial<OnboardingRecommendationsRecord> = {},
+  overrides: Partial<OnboardingRecommendationsRecord>,
 ): OnboardingRecommendationsRecord {
   return {
     inventoryHash: "hash",

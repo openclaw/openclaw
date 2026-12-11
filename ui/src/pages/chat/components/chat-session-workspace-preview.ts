@@ -1,4 +1,5 @@
 import { toErrorObject } from "@openclaw/normalization-core";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
@@ -23,12 +24,13 @@ export type PreviewRead = {
 const previewReads = new WeakMap<SessionWorkspacePreview, PreviewRead>();
 let nextReadOrder = 0;
 
-export function openWorkspaceItem<T>(
+type WorkspaceItem = { content: SidebarContent | null; canonicalKey?: string; label?: string };
+
+export function openWorkspaceItem(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
   itemId: string,
-  load: (signal: AbortSignal) => Promise<T | null | undefined>,
-  render: (result: T) => SidebarContent | null,
+  load: (signal: AbortSignal) => Promise<WorkspaceItem | null | undefined>,
   missingMessage: string,
   options: {
     disposition?: "pinned" | "preview";
@@ -38,8 +40,6 @@ export function openWorkspaceItem<T>(
     /** Document links must validate their captured source before even a dirty tab is selected. */
     revalidateBeforeSelect?: boolean;
     label: string;
-    resolveLabel?: (result: T) => string | undefined;
-    resolveKey?: (result: T) => string | undefined;
     resolveError?: (error: unknown) => string | undefined;
   },
 ): Promise<SessionWorkspacePreview | undefined> | undefined {
@@ -151,14 +151,11 @@ export function openWorkspaceItem<T>(
         const resultPromise = readResult(controller.signal);
         const [result, applyPreview] = await Promise.all([
           resultPromise,
-          import("./chat-session-workspace-preview.runtime.ts").then(
+          retryControlUiImport(() => import("./chat-session-workspace-preview.runtime.ts")).then(
             ({ applyWorkspacePreview }) => applyWorkspacePreview,
           ),
         ]);
-        const content = result == null ? null : render(result);
-        const label = result == null ? undefined : options.resolveLabel?.(result);
-        const canonicalKey = result == null ? undefined : options.resolveKey?.(result);
-        if (!content) {
+        if (!result?.content) {
           fail(missingMessage);
           return undefined;
         }
@@ -170,9 +167,9 @@ export function openWorkspaceItem<T>(
             previewReads,
             candidates,
             selectionId,
-            canonicalKey,
-            content,
-            label,
+            canonicalKey: result.canonicalKey,
+            content: result.content,
+            label: result.label,
             revalidate: options.revalidate,
           });
         }
@@ -211,10 +208,7 @@ export function openWorkspaceItem<T>(
         if (options.revalidateBeforeSelect && result == null) {
           throw new Error(missingMessage);
         }
-        return begin(
-          () => Promise.resolve(result),
-          result == null ? undefined : options.resolveKey?.(result),
-        );
+        return begin(() => Promise.resolve(result), result?.canonicalKey);
       } catch (error) {
         if (workspace.pendingPreview !== intent || !isCurrentSessionWorkspace(state, workspace)) {
           return undefined;

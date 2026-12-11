@@ -12,7 +12,7 @@ import {
   initializeLocalWorkspaceProjection,
 } from "./local-workspace-checkout.js";
 import {
-  pendingLocalWorkspaceDirection as pendingDirection,
+  recoverLocalWorkspaceCheckpoint,
   prepareLocalWorkspaceCheckpoint,
   prehashLocalWorkspaceCheckpoint,
   selectLocalWorkspaceCheckpoint,
@@ -52,10 +52,8 @@ import {
 import {
   parseWorkerWorkspaceManifest,
   serializeWorkerWorkspaceManifest,
-  parseWorkerWorkspaceReconciliationPlan,
 } from "./workspace-manifest.js";
 import { buildCacheInputPaths } from "./workspace-path-exclusions.js";
-import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 import { isLocalWorkspaceBaseRefreshRef } from "./workspace-result-inventory.js";
 import {
   hasWorkerWorkspaceResultRef,
@@ -79,9 +77,12 @@ export function projectionOperations(
     markPhase: (phase: LocalWorkspacePausePhase) => void;
   },
   reason: LocalWorkspacePauseReason = "reconcile",
+  markPhase = quiescence?.markPhase,
 ) {
   let checkpointPreparation: LocalWorkspacePreparedEntry[] | undefined;
   let checkpointObjects: Array<[string, string]> | undefined;
+  let oversizedFiles: Map<string, boolean> | undefined;
+  let refreshStartedHere = false;
   const signal = store.signal;
   let row = initialRow;
   const selectCurrent = (assertCurrent: (() => void) | undefined) => {
@@ -110,12 +111,16 @@ export function projectionOperations(
       row = await store.reject(selected, value, owner.workerAuthority);
     },
   });
-  const { read: readManifest, repair: repairBaseline } = createLocalWorkspaceManifestReader({
+  const {
+    read: readManifest,
+    repair: repairBaseline,
+    probeUnchanged,
+  } = createLocalWorkspaceManifestReader({
     store,
     current,
-    canonicalRoot: owner.worktree.path,
+    owner,
     accept: async (prepared) => {
-      row = await store.accept(prepared, owner.workerAuthority);
+      return (row = await store.accept(prepared, owner.workerAuthority));
     },
   });
   const baselineDocument = async () => {
@@ -141,8 +146,6 @@ export function projectionOperations(
   };
   const sourcePath = (target: Direction) =>
     target === "canonical" ? current().projection_path : owner.worktree.path;
-  const targetPath = (target: Direction) =>
-    target === "canonical" ? owner.worktree.path : current().projection_path;
   let inputPaths: Promise<string[]> | undefined;
   let preparedInputPaths: Set<string> | undefined;
   const buildCacheInputs = () =>
@@ -201,7 +204,7 @@ export function projectionOperations(
     if (target === "projection") {
       await quiescence?.resume();
     }
-    quiescence?.markPhase("scan");
+    markPhase?.("scan");
     await assertLocalWorkspaceDirectory(source?.root ?? sourcePath(target));
     const snapshot = await readManifest({
       kind: "scan",
@@ -218,9 +221,11 @@ export function projectionOperations(
       observation,
       preparedEntries: _preparedEntries,
       existingObjects,
+      oversizedFiles: observedOversizedFiles,
       ...checkpoint
     } = snapshot;
     checkpointObjects = existingObjects;
+    oversizedFiles = observedOversizedFiles && new Map(observedOversizedFiles);
     if (observation) {
       // Admit host paths and unchanged-file identities without materializing the tree here.
       row = await store.accept(observation, owner.workerAuthority);
@@ -229,37 +234,22 @@ export function projectionOperations(
     preparedInputPaths = undefined;
     return checkpoint;
   };
-  const recover = async () => {
-    const selected = current();
-    if (!selected.journal_json) {
-      return;
-    }
-    await quiescence?.pause();
-    quiescence?.markPhase("recovery");
-    if (!selected.journal_pack || !pendingDirection(selected.pending_target)) {
-      throw new Error("Local workspace recovery metadata is incomplete");
-    }
-    // A base refresh keeps its receipt and paused runtime until both sides accept it, so an
-    // interrupted application resumes from the files it already wrote. Restoring them would
-    // discard that progress, and a refresh longer than one turn's deadline could never finish.
-    if (!isLocalWorkspaceBaseRefreshRef(selected.pending_ref)) {
-      const plan = parseWorkerWorkspaceReconciliationPlan(selected.journal_json);
-      await recoverWorkerWorkspaceReconciliation({
-        root: targetPath(pendingDirection(selected.pending_target)!),
-        journal: { ...plan, basePack: selected.journal_pack },
-        buildCacheInputs: await buildCacheInputs(),
-        assertCurrent,
-        workerAuthority,
-      });
-    }
-    await update({ journal_json: null, journal_pack: null });
-  };
+  const recover = () =>
+    recoverLocalWorkspaceCheckpoint({
+      selected: current(),
+      canonicalRoot: owner.worktree.path,
+      buildCacheInputs,
+      update,
+      application: { assertCurrent, workerAuthority },
+      quiescence,
+      markPhase,
+    });
   const cleanupAccepted = async () => {
     const selected = current();
     if (!selected.pending_ref || selected.pending_target) {
       return;
     }
-    quiescence?.markPhase("cleanup");
+    markPhase?.("cleanup");
     await deleteStagedWorkerWorkspaceResult({
       root: owner.worktree.repoRoot,
       stagedResultRef: selected.pending_ref,
@@ -350,7 +340,7 @@ export function projectionOperations(
                 assertCurrent,
               })
             : baseline;
-        quiescence?.markPhase("staging");
+        markPhase?.("staging");
         await stageLocalWorkspaceCheckpoint(
           {
             root: owner.worktree.path,
@@ -377,13 +367,13 @@ export function projectionOperations(
       // The Git result now owns the command's bytes. Canonical-only reconciliation
       // can run beside later guest writes; command completion still awaits acceptance.
       await afterCapture?.();
-      // A base refresh owns both namespaces until its two-sided transfer settles.
-      // Ordinary results already own immutable Git bytes, so materialization and
-      // patch generation need no guest freeze. Imports re-fence before confirmation.
-      if (!refresh) {
+      // Fresh receipts have not changed guest files; prepare their immutable Git
+      // input while it runs. A resumed refresh may already have partially applied
+      // files, so recovery retains its freeze until settlement.
+      if (!refresh || refreshStartedHere) {
         await quiescence?.resume();
       }
-      quiescence?.markPhase("materialization");
+      markPhase?.("materialization");
       const refreshBaseline = refresh ? await baselineDocument() : undefined;
       await withStagedWorkerWorkspaceManifest(
         {
@@ -410,7 +400,7 @@ export function projectionOperations(
             selected,
             reason,
             application: {
-              root: targetPath(target),
+              root: target === "canonical" ? owner.worktree.path : current().projection_path,
               stagingRoot: snapshot.stagingRoot,
               baseManifestRef: snapshot.baseManifestRef,
               currentManifestRef: snapshot.currentManifestRef,
@@ -419,7 +409,7 @@ export function projectionOperations(
               assertCurrent,
               workerAuthority,
               freezeTarget: target === "projection" ? quiescence?.pause : undefined,
-              onPhase: quiescence?.markPhase,
+              onPhase: markPhase,
             },
             current,
             update,
@@ -429,12 +419,12 @@ export function projectionOperations(
             refreshBaseCommit: refresh ? snapshot.current.baseCommit! : undefined,
             rawManifest: snapshot.currentManifestRaw,
             manifestRef: snapshot.currentManifestRef,
-            beforeCommit: () => quiescence?.markPhase("acceptance"),
+            beforeCommit: () => markPhase?.("acceptance"),
           });
           if (!refresh || !current().pending_target) {
             await quiescence?.resume();
           }
-          quiescence?.markPhase("cleanup");
+          markPhase?.("cleanup");
         },
       );
       if (refresh && target === "canonical" && current().pending_target === "projection") {
@@ -525,6 +515,9 @@ export function projectionOperations(
     return await prepareLocalWorkspaceCheckpoint({
       operation,
       baselineRef: selected.baseline_ref,
+      settle,
+      probeUnchanged,
+      quiescence,
       synchronize,
       current,
       signal,
@@ -540,7 +533,9 @@ export function projectionOperations(
     },
     capture,
     buildCacheInputs,
+    oversizedFileIsCanonical: (entryPath: string) => oversizedFiles?.get(entryPath),
     baselineDocument,
+    probeUnchanged,
     prepare,
     reuse: async () => (row?.baseline_ref ? await prepare(undefined, "reuse") : undefined),
     synchronize,
@@ -568,7 +563,12 @@ export function projectionOperations(
       });
       inputPaths = undefined;
       preparedInputPaths = undefined;
-      await settle();
+      refreshStartedHere = true;
+      try {
+        await settle();
+      } finally {
+        refreshStartedHere = false;
+      }
     },
     restoreSnapshot: async () => {
       await buildCacheInputs();
@@ -599,8 +599,8 @@ export function projectionOperations(
       await settle(true);
     },
     finishRestore: cleanupAccepted,
-    prepareArchive: async () => {
-      await settle();
+    assertArchiveReady: async () => {
+      rejection.assertNotRejected();
       const merge = await runGit(
         owner.worktree.path,
         ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
@@ -608,48 +608,48 @@ export function projectionOperations(
       );
       if (merge.code !== 1) {
         throw new Error(
-          "Workspace integration is pending; finish the original github_publish prepare_pr or refresh_base action before archiving this worktree. Saved files and merge state were preserved.",
+          "Workspace integration is pending. Finish the original github_publish prepare_pr or refresh_base action before archiving this worktree. Saved files and merge state were preserved.",
         );
       }
-      return async (snapshotCommit: string) => {
-        await assertLocalWorkspaceDirectory(sourcePath("canonical"));
-        const archive = await readManifest({
-          kind: "archive",
-          canonicalRoot: owner.worktree.path,
-          archiveRoot: owner.worktree.repoRoot,
-          snapshotCommit,
+    },
+    archiveSnapshot: async (snapshotCommit: string) => {
+      await assertLocalWorkspaceDirectory(sourcePath("canonical"));
+      const archive = await readManifest({
+        kind: "archive",
+        canonicalRoot: owner.worktree.path,
+        archiveRoot: owner.worktree.repoRoot,
+        snapshotCommit,
+      });
+      if (archive.kind !== "archive") {
+        throw new Error("Local workspace archive preparation is missing");
+      }
+      if (!archive.overlay) {
+        return;
+      }
+      const { base: archiveBase, accepted } = archive.overlay;
+      const resultRef = workerWorkspaceResultRef(randomUUID());
+      // Keep accepted directory membership until the receipt owns it. Recovery
+      // must not mistake derived children for deletion after interrupted staging.
+      await update({
+        pending_ref: resultRef,
+        pending_target: "canonical",
+        checkpoint_json: null,
+      });
+      await rejection.settle(async () => {
+        await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
+          root: owner.worktree.repoRoot,
+          stagingRoot: current().projection_path,
+          stagedResultRef: resultRef,
+          baseManifestRaw: archiveBase.rawManifest,
+          baseManifestRef: archiveBase.manifestRef,
+          currentManifestRaw: accepted.rawManifest,
+          currentManifestRef: accepted.manifestRef,
+          buildCacheInputs: await buildCacheInputs(),
+          assertCurrent,
+          workerAuthority,
         });
-        if (archive.kind !== "archive") {
-          throw new Error("Local workspace archive preparation is missing");
-        }
-        if (!archive.overlay) {
-          return;
-        }
-        const { base: archiveBase, accepted } = archive.overlay;
-        const resultRef = workerWorkspaceResultRef(randomUUID());
-        // Keep accepted directory membership until the receipt owns it. Recovery
-        // must not mistake derived children for deletion after interrupted staging.
-        await update({
-          pending_ref: resultRef,
-          pending_target: "canonical",
-          checkpoint_json: null,
-        });
-        await rejection.settle(async () => {
-          await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
-            root: owner.worktree.repoRoot,
-            stagingRoot: current().projection_path,
-            stagedResultRef: resultRef,
-            baseManifestRaw: archiveBase.rawManifest,
-            baseManifestRef: archiveBase.manifestRef,
-            currentManifestRaw: accepted.rawManifest,
-            currentManifestRef: accepted.manifestRef,
-            buildCacheInputs: await buildCacheInputs(),
-            assertCurrent,
-            workerAuthority,
-          });
-        }, current().baseline_ref ?? undefined);
-        current();
-      };
+      }, current().baseline_ref ?? undefined);
+      current();
     },
     expire: async (retireSnapshot?: (assertCurrent: () => void) => Promise<void>) => {
       const selected = rejection.assertNotRejected();

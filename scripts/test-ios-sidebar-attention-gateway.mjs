@@ -3,6 +3,7 @@
 // Forward these settings through xcodebuild's TEST_RUNNER_ environment prefix:
 // OPENCLAW_IOS_ATTENTION_FIXTURE_URL=http://127.0.0.1:19877
 // OPENCLAW_IOS_LIVE_SETUP_CODE={"url":"ws://127.0.0.1:19877","token":"synthetic-attention-token"}
+import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -17,8 +18,12 @@ let questions = [];
 let approvals = [];
 let created;
 let showsPlanningDashboard = false;
+let systemReviewID;
+let profileID = "reviewer";
+const reviewEvents = new EventEmitter();
 
 function reset({ planningDashboard = false } = {}) {
+  systemReviewID = undefined;
   created = Date.now();
   showsPlanningDashboard = planningDashboard;
   questions = ["Which draft should we review first?", "Should the summary include a timeline?"].map(
@@ -79,8 +84,8 @@ function reset({ planningDashboard = false } = {}) {
                 kind,
                 title: `Review synthetic proposal ${index - 3}`,
                 description: "A synthetic proposal. No state outside the fixture changes.",
-                proposalHash: `synthetic-proposal-${index}`,
-                allowedDecisions: [],
+                proposalHash: String(index).repeat(64),
+                allowedDecisions: ["allow-once", "deny"],
                 agentId: "main",
               };
       return {
@@ -116,6 +121,7 @@ const methods = [
   "cron.list",
   "cron.status",
   "system-presence",
+  "users.self",
   "node.list",
   "sessions.subscribe",
   "sessions.unsubscribe",
@@ -128,6 +134,7 @@ const events = [
   "question.requested",
   "question.resolved",
   "exec.approval.requested",
+  "openclaw.approval.requested",
   "exec.approval.resolved",
   "plugin.approval.resolved",
   "openclaw.approval.resolved",
@@ -217,7 +224,28 @@ function settleApprovals(status, id) {
     });
   }
 }
-const server = createServer((req, res) => {
+// A separate WebSocket client decides the same item through the RPC used by the phone.
+async function denyFromPeer(id) {
+  const peer = new WebSocket(`ws://127.0.0.1:${port}`);
+  try {
+    const frame = async () =>
+      JSON.parse(String((await once(peer, "message", { signal: AbortSignal.timeout(5000) }))[0]));
+    await frame(); // connect.challenge
+    for (const { method, params } of [
+      { method: "connect", params: { role: "operator" } },
+      { method: "approval.resolve", params: { id, kind: "system-agent", decision: "deny" } },
+    ]) {
+      const response = frame();
+      peer.send(JSON.stringify({ type: "req", id: "peer-" + method, method, params }));
+      if (!(await response).ok) {
+        throw new Error("Peer request failed: " + method);
+      }
+    }
+  } finally {
+    peer.close();
+  }
+}
+async function handleRequest(req, res) {
   const path = new URL(req.url, `http://127.0.0.1:${port}`).pathname;
   if (req.method === "GET" && showsPlanningDashboard && path === planningDashboardPath) {
     res.setHeader("content-type", "text/html; charset=utf-8");
@@ -228,7 +256,50 @@ const server = createServer((req, res) => {
   }
   res.setHeader("content-type", "application/json");
   if (req.method === "POST") {
-    if (path === "/reset") {
+    if (path === "/approvals/system" || path === "/approvals/system-short-lived") {
+      reset();
+      questions = [];
+      const proposal = approvals.at(-1);
+      systemReviewID = "system-review-" + created;
+      proposal.id = systemReviewID;
+      proposal.urlPath = "/approve/" + systemReviewID;
+      proposal.sourceSessionKey = mainKey;
+      if (path === "/approvals/system-short-lived") {
+        proposal.expiresAtMs = Date.now() + 35_000;
+      }
+      proposal.presentation.title = "Review workspace changes";
+      proposal.presentation.description = "Check the proposed workspace update before proceeding.";
+      approvals = [proposal];
+      broadcast("openclaw.approval.requested", {
+        id: systemReviewID,
+        approvalKind: "system-agent",
+        request: { sessionKey: mainKey, agentId: "main" },
+        createdAtMs: proposal.createdAtMs,
+        expiresAtMs: proposal.expiresAtMs,
+      });
+    } else if (path === "/approvals/deny-from-peer" && systemReviewID) {
+      try {
+        await denyFromPeer(systemReviewID);
+      } catch {
+        res.writeHead(500);
+        res.end("{}");
+        return;
+      }
+    } else if (path === "/approvals/switch-profile" && systemReviewID) {
+      profileID = "reviewer-" + Date.now();
+      const rediscovered = once(reviewEvents, profileID, { signal: AbortSignal.timeout(20000) });
+      for (const ws of wss.clients) {
+        ws.close(1001, "Test account changed");
+      }
+      // Do not let the UI test pass during the disconnected interval.
+      try {
+        await rediscovered;
+      } catch {
+        res.writeHead(504);
+        res.end("{}");
+        return;
+      }
+    } else if (path === "/reset") {
       reset();
     } else if (path === "/reset-dashboard") {
       reset({ planningDashboard: true });
@@ -266,6 +337,12 @@ const server = createServer((req, res) => {
       connections: wss.clients.size,
     }),
   );
+}
+const server = createServer((req, res) => {
+  handleRequest(req, res).catch(() => {
+    res.writeHead(500);
+    res.end("{}");
+  });
 });
 const wss = new WebSocketServer({ server });
 wss.on("connection", (ws) => {
@@ -282,7 +359,12 @@ wss.on("connection", (ws) => {
       return;
     }
     const params = req.params ?? {};
-    requests.push({ method: req.method, sessionKey: params.sessionKey, id: params.id });
+    requests.push({
+      method: req.method,
+      sessionKey: params.sessionKey,
+      id: params.id,
+      includeDerivedTitles: params.includeDerivedTitles,
+    });
     console.log(JSON.stringify(requests.at(-1)));
     const reply = (payload) =>
       ws.send(JSON.stringify({ type: "res", id: req.id, ok: true, payload }));
@@ -466,10 +548,44 @@ wss.on("connection", (ws) => {
       }
       case "approval.get":
         reply({ approval: approvals.find((entry) => entry.id === params.id) });
+        if (params.id === systemReviewID && ws.reviewProfileID === profileID) {
+          reviewEvents.emit(profileID);
+        }
         break;
-      case "approval.resolve":
-        fail("Use the fixture lifecycle endpoints; no approval actions execute");
+      case "users.self":
+        ws.reviewProfileID = profileID;
+        reply({ profile: { id: profileID } });
         break;
+      case "approval.resolve": {
+        const approval = approvals.find((entry) => entry.id === params.id);
+        if (
+          !systemReviewID ||
+          params.id !== systemReviewID ||
+          params.kind !== "system-agent" ||
+          !approval?.presentation.allowedDecisions.includes(params.decision)
+        ) {
+          fail("Not a decision for the current synthetic system approval");
+          break;
+        }
+        const applied = approval.status === "pending";
+        if (applied) {
+          Object.assign(approval, {
+            status: params.decision === "deny" ? "denied" : "allowed",
+            decision: params.decision,
+            reason: "user",
+            resolvedAtMs: Date.now(),
+          });
+        }
+        reply({ applied, approval });
+        if (applied) {
+          broadcast("openclaw.approval.resolved", {
+            id: approval.id,
+            decision: approval.decision,
+            ts: approval.resolvedAtMs,
+          });
+        }
+        break;
+      }
       case "sessions.preview":
         reply({ ts: Date.now(), previews: [] });
         break;

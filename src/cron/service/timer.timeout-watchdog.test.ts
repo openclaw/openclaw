@@ -164,6 +164,33 @@ it.each([false, true])(
   },
 );
 
+it("keeps a saved one-shot reminder when its outbound delivery times out", async () => {
+  const job = sessionEventJob("saved-reminder", {
+    schedule: { kind: "at", at: new Date(SCHEDULED_AT).toISOString() },
+  });
+  const runner = pendingRunner();
+  const { state, advance, jobState } = await fixture(job, {
+    runSessionEvent: async ({ onExecutionStarted, onReplyCommitted, abortSignal }) => {
+      onExecutionStarted?.(attribution(job.id));
+      onReplyCommitted?.(done);
+      runner.started.resolve(abortSignal);
+      return runner.result.promise;
+    },
+  });
+  const timer = onTimer(state);
+  try {
+    await runner.started.promise;
+    await advance(600_001);
+    await timer;
+    expect(jobState()).toMatchObject({ lastRunStatus: "ok", lastDeliveryStatus: "unknown" });
+    expect(jobState().nextRunAtMs).toBeUndefined();
+  } finally {
+    stop(state);
+    runner.result.resolve(done);
+    await drain(timer, runner.result.promise);
+  }
+});
+
 it("keeps timed-out cron runs from being overwritten by late cancellation", async () => {
   resetActiveCronTaskRunsForTests();
   const job = agentJob("late-cancel-after-timeout", 1);

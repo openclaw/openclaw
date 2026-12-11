@@ -3,6 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../../config/config.js";
+import {
+  assertSecretInputResolved,
+  UnresolvedSecretInputError,
+} from "../../../config/types.secrets.js";
+import { validateConfigObject } from "../../../config/validation-core.js";
 import type { RealtimeVoiceProviderResolveConfigContext } from "../../../talk/provider-contexts.js";
 import { bindSessionRowProjection } from "../../session-row-projection-access.js";
 import { roleClient, rolePolicyConfig } from "../../session-sharing.test-utils.js";
@@ -52,11 +57,100 @@ describe("talk.catalog handler", () => {
       },
     );
   });
+  it("answers the caller's unstarted main conversation from its agent", async () => {
+    const config: OpenClawConfig = {};
+    const client = { connect: { scopes: ["operator.read", "operator.sessions.write"] } };
+    const catalog = (sessionKey: string, caller = client) =>
+      invokeTalkHandler("talk.catalog", {
+        params: { sessionKey },
+        config,
+        client: caller,
+        context: {
+          getRuntimeConfig: () => config,
+          ...bindSessionRowProjection({}, () => projection),
+        },
+      });
+    await mocks.resolveSessionKeyFromResolveParams.withImplementation(
+      () => ({ ok: true, missing: true }),
+      async () => {
+        expectRespondOk(await catalog("agent:main:main"));
+        expectRespondError(await catalog("agent:main:unknown"), {
+          code: ErrorCodes.INVALID_REQUEST,
+          message: "No session found: agent:main:unknown",
+        });
+        // A caller who cannot start the conversation gets the same answer as for a hidden one.
+        expectRespondError(await catalog("agent:main:main", readClient()), {
+          code: ErrorCodes.INVALID_REQUEST,
+          message: "No session found: agent:main:main",
+        });
+      },
+    );
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.listSpeechProviders.mockReturnValue([]);
     mocks.listRealtimeTranscriptionProviders.mockReturnValue([]);
     mocks.listRealtimeVoiceProviders.mockReturnValue([]);
+  });
+
+  it("reports an explicit media path as unavailable without a configured audio model", async () => {
+    const prepared = validateConfigObject({
+      talk: { agentId: "main", transcription: { provider: "media-understanding" } },
+    });
+    if (!prepared.ok) {
+      throw new Error("Talk fixture did not validate");
+    }
+    const respond = await invokeTalkHandler("talk.catalog", { config: prepared.config });
+    expectRespondOk(respond, {
+      transcription: {
+        source: "media-understanding",
+        ready: false,
+        providers: [],
+        streamingProviders: [],
+      },
+    });
+  });
+
+  it("keeps configured streaming choices when Talk explicitly uses media understanding", async () => {
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "catalog-streaming",
+        label: "Catalog Streaming",
+        resolveConfig: ({ rawConfig }) => rawConfig,
+        isConfigured: ({ providerConfig }) => providerConfig.apiKey === "catalog-test-key",
+        createSession: () => {
+          throw new Error("Catalog reads must not open a transcription session");
+        },
+      },
+    ]);
+    const respond = await invokeTalkHandler("talk.catalog", {
+      config: {
+        ...voiceCallConfig({
+          streaming: {
+            provider: "catalog-streaming",
+            providers: { "catalog-streaming": { apiKey: "catalog-test-key" } },
+          },
+        }),
+        talk: { transcription: { provider: "media-understanding" } },
+      },
+    });
+    expectRespondOk(respond, {
+      transcription: {
+        source: "media-understanding",
+        ready: false,
+        providers: [],
+        streamingProviders: [
+          {
+            id: "catalog-streaming",
+            label: "Catalog Streaming",
+            configured: true,
+            modes: ["transcription"],
+            transports: ["gateway-relay"],
+            brains: ["none"],
+          },
+        ],
+      },
+    });
   });
 
   it("reads independent provider sections while speech availability is pending", async () => {
@@ -118,6 +212,119 @@ describe("talk.catalog handler", () => {
     expect(mocks.listRealtimeTranscriptionProviders).not.toHaveBeenCalled();
     expect(mocks.listRealtimeVoiceProviders).not.toHaveBeenCalled();
   });
+
+  it("keeps the active realtime provider ready when an inactive provider has an unresolved SecretRef", async () => {
+    const active = { id: "openai", label: "OpenAI", createBridge: vi.fn() };
+    const inactive = {
+      id: "google",
+      label: "Google",
+      resolveConfig: ({ rawConfig }: RealtimeVoiceProviderResolveConfigContext) => {
+        assertSecretInputResolved({
+          value: rawConfig.apiKey,
+          path: "talk.realtime.providers.google.apiKey",
+        });
+        return rawConfig;
+      },
+    };
+    mocks.listRealtimeVoiceProviders.mockReturnValue([active, inactive] as never);
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      provider: active,
+      providerConfig: {},
+    });
+    const respond = await invokeTalkHandler("talk.catalog", {
+      client: readClient(),
+      config: realtimeConfig({
+        provider: "openai",
+        providers: {
+          google: { apiKey: { source: "store", provider: "default", id: "GEMINI_API_KEY" } },
+        },
+      }),
+    });
+    expect(expectRespondOk(respond)).toMatchObject({
+      realtime: {
+        activeProvider: "openai",
+        ready: true,
+        providers: [
+          { id: "openai", configured: true },
+          { id: "google", configured: false },
+        ],
+      },
+    });
+  });
+
+  it("returns an unconfigured row when the explicitly requested provider fails selection", async () => {
+    const ref = { source: "store", provider: "default", id: "GEMINI_API_KEY" } as const;
+    const path = "talk.realtime.providers.google.apiKey";
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockRejectedValue(
+      new UnresolvedSecretInputError({ path, ref }),
+    );
+    mocks.listRealtimeVoiceProviders.mockReturnValue([
+      {
+        id: "google",
+        label: "Google",
+        resolveConfig: ({ rawConfig }: RealtimeVoiceProviderResolveConfigContext) => {
+          assertSecretInputResolved({ value: rawConfig.apiKey, path });
+          return rawConfig;
+        },
+      },
+    ] as never);
+    const respond = await invokeTalkHandler("talk.catalog", {
+      client: readClient(),
+      params: { provider: "google" },
+      config: realtimeConfig({ provider: "openai", providers: { google: { apiKey: ref } } }),
+    });
+    expect(expectRespondOk(respond)).toMatchObject({
+      realtime: {
+        ready: false,
+        activeProvider: "google",
+        providers: [{ id: "google", configured: false }],
+      },
+    });
+  });
+
+  it.each(["inactive provider error", "active unresolved SecretRef"] as const)(
+    "does not publish a partial catalog for an %s",
+    async (failure) => {
+      const failingId = failure === "inactive provider error" ? "google" : "openai";
+      const resolveConfig = vi.fn(({ rawConfig }: RealtimeVoiceProviderResolveConfigContext) => {
+        if (failure === "inactive provider error") {
+          throw new Error("provider configuration failed");
+        }
+        assertSecretInputResolved({
+          value: rawConfig.apiKey,
+          path: "talk.realtime.providers.openai.apiKey",
+        });
+        return rawConfig;
+      });
+      const providers = ["openai", "google"].map((id) => ({
+        id,
+        label: id,
+        createBridge: vi.fn(),
+        isConfigured: () => true,
+        resolveConfig: id === failingId ? resolveConfig : undefined,
+      }));
+      mocks.listRealtimeVoiceProviders.mockReturnValue(providers as never);
+      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+        provider: providers[0],
+        providerConfig: {},
+      });
+      const respond = await invokeTalkHandler("talk.catalog", {
+        client: readClient(),
+        config: realtimeConfig({
+          provider: "openai",
+          model: "explicit-model",
+          providers: {
+            [failingId]: { apiKey: { source: "store", provider: "default", id: "VOICE_KEY" } },
+          },
+        }),
+      });
+      expect(resolveConfig).toHaveBeenCalled();
+      expectRespondError(respond, {
+        code: ErrorCodes.UNAVAILABLE,
+        message: "Talk catalog is warming; retry shortly",
+      });
+    },
+  );
 
   it.each([
     ["talk.catalog", {}],
@@ -279,6 +486,7 @@ describe("talk.catalog handler", () => {
             ],
           },
           transcription: {
+            source: "streaming",
             ready: true,
             activeProvider: "openai",
             providers: [
@@ -330,6 +538,7 @@ describe("talk.catalog handler", () => {
   );
 
   it("emits realtime models and voices and mirrors create-time configured inputs", async () => {
+    const resolveBrowserSessionAuthRoute = vi.fn(async () => "api-key");
     const provider = {
       id: "openai",
       label: "OpenAI Realtime",
@@ -349,11 +558,15 @@ describe("talk.catalog handler", () => {
       isConfigured: vi.fn(() => false),
       createBridge: vi.fn(),
       createBrowserSession: vi.fn(),
+      [Symbol.for("openclaw.internal.realtime-voice-provider.v1")]: {
+        isBrowserSessionConfigured: vi.fn(() => true),
+        resolveBrowserSessionAuthRoute,
+      },
     };
     mocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
     mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
       provider: { id: "openai" },
-      providerConfig: { model: "gpt-live-test-canary" },
+      providerConfig: { model: "gpt-live-test-canary", apiKey: "synthetic-not-public" },
       capabilities: {
         transports: ["gateway-relay"],
         inputAudioFormats: [],
@@ -394,7 +607,15 @@ describe("talk.catalog handler", () => {
     const catalog = expectRespondOk(respond) as {
       realtime: { providers: Array<Record<string, unknown>> };
     };
+    expect(resolveBrowserSessionAuthRoute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "voice",
+        providerConfig: { model: "gpt-live-test-canary", apiKey: "synthetic-not-public" },
+      }),
+    );
+    expect(JSON.stringify(catalog)).not.toContain("synthetic-not-public");
     expect(catalog.realtime.providers[0]).toMatchObject({
+      authRoute: "api-key",
       defaultModel: "scoped-browser-default",
       models: ["gpt-realtime-2.1"],
       voices: ["alloy", "marin"],
@@ -567,6 +788,7 @@ describe("talk.catalog handler", () => {
 
       expect(mockCallArg(respond, 0, 1)).toMatchObject({
         transcription: {
+          source: "voice-model",
           ready: true,
           activeProvider: "transcription-fast",
           providers: [
@@ -612,8 +834,10 @@ describe("talk.catalog handler", () => {
       }) as OpenClawConfig,
     });
 
+    // Options for xAI name no provider: the runtime still picks by order and readiness.
     expect(mockCallArg(respond, 0, 1)).toMatchObject({
       transcription: {
+        source: "streaming-auto",
         ready: true,
         activeProvider: "xai",
         providers: [
@@ -678,7 +902,7 @@ describe("talk.catalog handler", () => {
     });
 
     expect(mockCallArg(respond, 0, 1)).toMatchObject({
-      transcription: { ready: true, activeProvider: "transcription-alias" },
+      transcription: { source: "streaming", ready: true, activeProvider: "transcription-alias" },
       realtime: { ready: true, activeProvider: "realtime-alias" },
     });
   });
@@ -715,6 +939,10 @@ describe("talk.catalog handler", () => {
           : {},
       });
       const catalog = mockCallArg(respond, 0, 1) as Record<string, Record<string, unknown>>;
+      // Without a named provider the runtime picks one automatically.
+      expect(catalog.transcription).toMatchObject({
+        source: explicit ? "streaming" : "streaming-auto",
+      });
       for (const kind of ["transcription", "realtime"]) {
         expect(catalog[kind]).toMatchObject({ ready: false });
         if (explicit) {

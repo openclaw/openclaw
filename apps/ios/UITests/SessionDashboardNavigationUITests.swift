@@ -38,8 +38,10 @@ final class SessionDashboardNavigationUITests: XCTestCase {
         setupField.tap()
         setupField.typeText(setupCode)
         app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
+        XCTAssertTrue(app.staticTexts["Ready to Connect"].waitForExistence(timeout: 10))
+        let connect = try XCTUnwrap(app.buttons.matching(identifier: "Connect").allElementsBoundByIndex
+            .last(where: \.isHittable))
+        connect.tap()
 
         let homeTranscript = app.staticTexts["Your research workspace is ready."]
         let planningTranscript = app.staticTexts["Your planning notes are ready."]
@@ -79,7 +81,7 @@ final class SessionDashboardNavigationUITests: XCTestCase {
         self.tapSidebarRow(app.buttons["RootTabs.Sidebar.Destination.chat"], in: app)
         XCTAssertTrue(homeTranscript.waitForExistence(timeout: 15))
         self.openSidebar(in: app)
-        self.tapSidebarRow(app.buttons["All Sessions…"], in: app)
+        self.tapSidebarRow(app.buttons["RootTabs.Sidebar.Destination.sessions"], in: app)
         let allSessionsRow = app.buttons["SessionDashboard.Session.agent:main:snooze-active"]
         XCTAssertTrue(allSessionsRow.waitForExistence(timeout: 10))
         allSessionsRow.tap()

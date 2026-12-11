@@ -1,14 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { delimiter, join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { releaseManifestChildEvidence } from "../../scripts/lib/full-release-manifest.mjs";
 import {
   evaluateReleaseBootstrapGate,
   evaluateReleasePublishGates,
   evaluateStableRollbackDrill,
 } from "../../scripts/lib/release-publish-gates.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { expectGate } from "./release-publish.test-support.js";
+import { expectGate, fixtureGit } from "./release-publish.test-support.js";
 
 const tempRoots = useAutoCleanupTempDirTracker(afterEach);
 const targetSha = "a".repeat(40);
@@ -101,6 +103,21 @@ const policyCases: PolicyRow[] = [
     },
     "selected-lanes",
   ],
+  ...(["publisher", "stable-closeout"] as const).map((consumer): PolicyRow => [
+    "published failed selected job/" + consumer,
+    {
+      childEvidence: {
+        normalCi: {
+          runId: "42",
+          jobs: [{ name: "checks-node-shard-1", status: "completed", conclusion: "failure" }],
+        },
+      },
+      advisoryJobs: [],
+    },
+    // Closeout trusts the successful publisher's Q policy verdict instead of re-judging it.
+    consumer === "publisher" ? "selected-lanes" : [],
+    { consumer },
+  ]),
 ];
 function checkPolicy(changes: Evidence, expected: Outcome, input?: Partial<GateInput>) {
   const gates = evaluate(changes, input);
@@ -158,6 +175,45 @@ it("does not warn while rollback drill evidence has at least 14 days remaining",
   );
 });
 
+it("refuses promotion when the record predates the observed npm latest", () => {
+  const root = tempRoots.make("stable-carry-");
+  const git = fixtureGit(root, "Release Fixture", "fixture@example.com", true);
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(
+    join(root, "CHANGELOG.md"),
+    `## 2099.1.3\n\n### Complete contribution record\n\nThis audited record covers the complete v2099.1.1..${base} history: 0 merged PRs.\n`,
+  );
+  git("add", "CHANGELOG.md");
+  git("commit", "-qm", "freeze notes");
+  const manifestPath = join(root, "manifest.json");
+  const core = {
+    name: "openclaw",
+    required: true,
+    version: "2099.1.3",
+    outcome: "observed",
+    state: { latestVersion: "2099.1.2" },
+  };
+  writeFileSync(
+    manifestPath,
+    JSON.stringify({ publicationAdmission: { observations: { npm: [core] } } }),
+  );
+  const result = spawnSync(
+    process.execPath,
+    [
+      resolve("scripts/check-release-stable-carry.mts"),
+      manifestPath,
+      "v2099.1.3",
+      git("rev-parse", "HEAD"),
+      "v2099.1.2",
+    ],
+    { cwd: root, encoding: "utf8" },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("contribution record does not name v2099.1.2");
+});
+
 it("runs without installed dependencies", () => {
   const root = tempRoots.make("release-publish-gates-");
   const manifestPath = join(root, "manifest.json");
@@ -206,4 +262,138 @@ it("runs without installed dependencies", () => {
     "coverage_policy=full",
     "",
   ]);
+});
+
+it("uses exact Q-only grants through publisher, core-npm and release-note CLIs", () => {
+  const root = tempRoots.make("release-q-policy-");
+  const q = "b".repeat(40);
+  const manifestPath = join(root, "manifest.json");
+  const responsePath = join(root, "response.json");
+  const gh = join(root, "gh");
+  const changelog = join(root, "CHANGELOG.md");
+  writeFileSync(changelog, "## 2099.1.1\n\n- Synthetic regression fixture.\n");
+  writeFileSync(
+    gh,
+    `#!${process.execPath}
+const fs = require('node:fs');
+const expected = ['api', 'repos/openclaw/openclaw/contents/scripts/lib/release-validation-waivers.json?ref=${q}'];
+if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(expected)) process.exit(2);
+process.stdout.write(fs.readFileSync(${JSON.stringify(responsePath)}, 'utf8'));
+`,
+  );
+  chmodSync(gh, 0o755);
+  const grant = {
+    targetVersion: "2099.1.1",
+    childRole: "normalCi",
+    jobName: "synthetic Q-only leaf",
+    reason: "Synthetic regression fixture",
+    step: "Synthetic failing step",
+  };
+  const writePolicy = (waivers: (typeof grant)[], corrupt = false) => {
+    const bytes = Buffer.from(
+      JSON.stringify({ schema: "openclaw.release-validation-waivers/v1", waivers }),
+    );
+    writeFileSync(
+      responsePath,
+      JSON.stringify({
+        path: "scripts/lib/release-validation-waivers.json",
+        type: "file",
+        encoding: "base64",
+        size: bytes.length,
+        content: bytes.toString("base64"),
+        sha: corrupt
+          ? "0".repeat(40)
+          : createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex"),
+      }),
+    );
+  };
+  const failedJob = {
+    name: grant.jobName,
+    status: "completed",
+    conclusion: "failure",
+    firstIncompleteStep: grant.step,
+  };
+  const currentManifest = {
+    ...manifest,
+    workflowSha: q,
+    sourceAdmission: {
+      qualificationAdmission: {},
+      validationPurpose: "publish",
+      publicationSelection: { npmDistTag: "latest" },
+      projection: { packages: [] },
+    },
+    validationInputs: { coveragePolicy: "full", targetVersion: grant.targetVersion },
+    childEvidence: {
+      normalCi: releaseManifestChildEvidence({
+        runId: "42",
+        runAttempt: 2,
+        plannedRunAttempt: 1,
+        observedRunAttempts: [1, 2],
+        timing: { jobs: [failedJob] },
+      }),
+    },
+    advisoryJobs: [],
+    publishInputs: {
+      version: 1,
+      targetSha,
+      npmDistTag: "latest",
+      pluginSdkApiEvidenceDigest: "a".repeat(64),
+      pluginSdkApiAcknowledgement: "aaaaaaaa",
+      npmDecisions: [],
+    },
+  };
+  writeFileSync(manifestPath, JSON.stringify(currentManifest));
+  const commands = [
+    ...["publisher", "core-npm"].map((consumer) => [
+      resolve("scripts/lib/release-publish-gates.mts"),
+      "--consumer",
+      consumer,
+      "--manifest",
+      manifestPath,
+    ]),
+    [
+      resolve("scripts/render-github-release-notes.mts"),
+      "--changelog",
+      changelog,
+      "--tag",
+      "v2099.1.1",
+      "--repository",
+      "openclaw/openclaw",
+      "--validation-manifest",
+      manifestPath,
+    ],
+  ];
+  const run = (args: string[]) =>
+    spawnSync(process.execPath, args, {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: root + delimiter + process.env.PATH,
+        GH_TOKEN: "",
+        GITHUB_TOKEN: "",
+        OPENCLAW_GH_BIN: undefined,
+        RELEASE_TAG: "v2099.1.1",
+        RELEASE_NPM_DIST_TAG: "latest",
+        OPENCLAW_RELEASE_WAIVERS_PATH: undefined,
+      },
+    });
+  for (const args of commands) {
+    writePolicy([grant]);
+    const accepted = run(args);
+    expect(accepted.status, accepted.stderr).toBe(0);
+    writePolicy([{ ...grant, step: "Wrong step" }]);
+    const stale = run(args);
+    expect(stale.status, stale.stderr).toBe(1);
+    expect(stale.stderr).toContain("failed selected job evidence");
+    writePolicy([]);
+    const unwaived = run(args);
+    expect(unwaived.status, unwaived.stderr).toBe(1);
+    expect(unwaived.stderr).toContain("failed selected job evidence");
+    writePolicy([grant], true);
+    const corrupted = run(args);
+    expect(corrupted.status, corrupted.stderr).toBe(1);
+    expect(corrupted.stderr).toContain("blob mismatch");
+  }
+  expect(currentManifest.childEvidence.normalCi.jobs[0]).toEqual(failedJob);
 });

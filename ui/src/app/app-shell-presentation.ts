@@ -16,6 +16,18 @@ export abstract class ShellPresentation {
   readonly shellRevision = this.revision[0];
   private readonly navigation = createSignal(0, { ownedWrite: true });
   readonly navigationRevision = this.navigation[0];
+  private readonly viewport = createSignal(0, { ownedWrite: true });
+  readonly viewportRevision = this.viewport[0];
+  invalidateViewport(sessionOnly: boolean): void {
+    if (!sessionOnly) {
+      this.invalidate();
+      return;
+    }
+    if (!this.disposed) {
+      this.requestCommit();
+      this.viewport[1]((revision) => revision + 1);
+    }
+  }
   private shellCommitPending = false;
   private disposed = false;
   private presentationMounted = false;
@@ -57,8 +69,10 @@ export abstract class ShellPresentation {
     this.currentActiveSessionKey = value;
     this.invalidate();
   }
+  private readonly settingsSearchRevision = createSignal(0, { ownedWrite: true });
   private currentSettingsSearchQuery = "";
   get settingsSearchQuery(): string {
+    this.settingsSearchRevision[0]();
     return this.currentSettingsSearchQuery;
   }
   set settingsSearchQuery(value: string) {
@@ -66,7 +80,9 @@ export abstract class ShellPresentation {
       return;
     }
     this.currentSettingsSearchQuery = value;
-    this.invalidate();
+    if (!this.disposed) {
+      this.settingsSearchRevision[1]((revision) => revision + 1);
+    }
   }
   private currentRouteState: ShellRouteState = {};
   get routeState(): ShellRouteState {

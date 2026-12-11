@@ -6,7 +6,7 @@ private let draftLogger = Logger(subsystem: "ai.openclaw", category: "OpenClawCh
 
 /// One session's durable composer draft. `revision` is the composer edit
 /// counter at the last text save.
-struct OpenClawChatComposerDraft: Equatable, Sendable {
+public struct OpenClawChatComposerDraft: Equatable, Sendable {
     struct Attachment: Equatable, Sendable {
         let position: Int
         let attachment: OpenClawChatOutboxAttachment
@@ -15,7 +15,7 @@ struct OpenClawChatComposerDraft: Equatable, Sendable {
     static let empty = Self(text: "", revision: 0, attachments: [])
 
     /// Moved or restored text goes below what the composer already holds.
-    static func appending(_ text: String, to draft: String) -> String {
+    public static func appending(_ text: String, to draft: String) -> String {
         text.isEmpty ? draft : draft.isEmpty ? text : draft + "\n\n" + text
     }
 
@@ -76,6 +76,40 @@ final class ComposerDraftWriteChain: @unchecked Sendable {
 
 extension OpenClawChatSQLiteTranscriptCache {
     // MARK: - Client-state composer drafts
+
+    /// Quick Chat edits text independently of the full composer's text and attachments.
+    /// Both use the same gateway-scoped draft table and ordered writes.
+    private nonisolated static func quickChatDraftKey(_ target: OpenClawChatSessionTarget) -> String {
+        "quick-chat\u{0}\(target.agentID ?? "")\u{0}\(target.sessionKey)"
+    }
+
+    public nonisolated func flushComposerDraftWrites() async {
+        await self.databases.composerDraftWrites.tail?.value
+    }
+
+    public nonisolated func quickChatDraft(for target: OpenClawChatSessionTarget) async -> String? {
+        await self.flushComposerDraftWrites()
+        return await self.loadComposerDraft(key: Self.quickChatDraftKey(target))?.text
+    }
+
+    public nonisolated func saveQuickChatDraft(
+        _ text: String,
+        for target: OpenClawChatSessionTarget,
+        completion: @escaping @MainActor @Sendable (Bool) -> Void)
+    {
+        let key = Self.quickChatDraftKey(target)
+        self.databases.composerDraftWrites.append {
+            guard let draft = await self.loadComposerDraft(key: key) else {
+                completion(false)
+                return
+            }
+            if text.utf8.elementsEqual(draft.text.utf8) {
+                completion(true)
+            } else {
+                await completion(self.saveComposerDraftText(key: key, text: text, revision: draft.revision &+ 1))
+            }
+        }
+    }
 
     /// A draft holds at most what one queued command may carry.
     static let maxComposerDraftAttachmentBytes = maxAttachmentBytesPerCommand
@@ -217,7 +251,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                     sql: """
                     SELECT text FROM outbox_commands
                     WHERE gateway_id = ? AND client_uuid = ? AND status IN ('queued', 'failed')
-                      AND last_error <> ? AND instr(last_error, char(10) || '# branch-park:') = 0
+                      AND last_error NOT IN (?, ?) AND instr(last_error, char(10) || '# branch-park:') = 0
                       AND (? IS NULL OR (
                         status = 'failed' AND attempt_version = ? AND retry_count = ? AND last_error = ?
                         AND (last_error <> ? OR (attempt_version = 1 AND had_unacknowledged_send = 0))))
@@ -225,7 +259,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                     arguments: [
                         gatewayID,
                         id,
-                        Self.outboxUnconfirmedError,
+                        Self.outboxUnconfirmedError, Self.outboxExplicitUnconfirmedRetry,
                         failure?.attemptVersion,
                         failure?.attemptVersion,
                         failure?.retryCount,

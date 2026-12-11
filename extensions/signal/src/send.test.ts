@@ -153,6 +153,14 @@ describe("sendMessageSignal receipts", () => {
   });
 });
 
+it("returns the message ID from a container send with an array response", async () => {
+  await using rpc = await realRpc("container", (_payload, _index, response) => {
+    response.writeHead(201, { "content-type": "application/json" });
+    response.end('[{"timestamp":"1700000000200"}]');
+  });
+  await expect(rpc.send()).resolves.toMatchObject(receiptAt(1700000000200));
+});
+
 it.each([
   ["container", 429, false],
   ["container", 400, true],

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -59,6 +60,7 @@ export async function createReplyBoundary(
     backgroundTasks,
     process: (msg: Parameters<typeof processMessage>[0]["msg"], replyResolver: ReplyResolver) =>
       processMessage({
+        buildContext: buildChannelInboundEventContext,
         cfg,
         msg,
         route,

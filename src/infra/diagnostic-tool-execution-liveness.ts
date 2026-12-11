@@ -55,7 +55,8 @@ export function createDiagnosticToolExecutionLiveness(
   let readAwaiting: (() => readonly DiagnosticToolAwaiting[]) | undefined;
   const view: DiagnosticToolExecutionLiveness = Object.freeze({
     get awaiting() {
-      return active && !signal?.aborted ? readAwaiting?.() : undefined;
+      // An abort can precede the watchdog snapshot; release or close retires the reader.
+      return readAwaiting?.();
     },
     get deadlineAtMs() {
       if (signal?.aborted) {
@@ -110,8 +111,9 @@ export function createDiagnosticToolExecutionLiveness(
     run<T>(execute: () => T): T {
       return state.context.run(carrier.carrier, execute);
     },
-    close(completed = false) {
-      finishOwnedTool?.(completed && !signal?.aborted);
+    close() {
+      // A failed or thrown settlement is still progress the model acts on; an abort is not.
+      finishOwnedTool?.(!signal?.aborted);
       active = false;
       readAwaiting = undefined;
       carrier.close();
@@ -126,7 +128,7 @@ export function recordDiagnosticToolExecutionDeadline(deadlineAtMs: number | und
   state.context.getStore()?.(deadlineAtMs);
 }
 
-/** The Code Mode owner supplies only its current, bounded bridge frontier. */
+/** The execution owner supplies only its current, bounded structural wait state. */
 export function captureDiagnosticToolExecutionAwaiting() {
   const carrier = state.context.getStore();
   return (read: () => readonly DiagnosticToolAwaiting[]) => carrier?.awaiting?.(read);

@@ -727,6 +727,7 @@ fs.writeFileSync("assets/generated.txt", "generated asset");
       "node_modules",
       "extensions/browser",
       "extensions/anthropic",
+      "extensions/code-mode-quickjs",
     ]) {
       fs.symlinkSync(path.resolve(input), path.join(repoRoot, input), "dir");
     }

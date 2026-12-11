@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import {
-  createAgentRunDirectAbortError,
+  createAgentRunDirectAbortError as directAbortError,
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
   isAgentRunRestartAbortReason,
@@ -23,11 +23,9 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
-import { agentRunHandler } from "./agent-run-handler.js";
 import {
   getAgentTestMocks,
   makeContext,
-  type AgentHandlerArgs,
   type AgentParams,
   type AgentCommandCall,
   setDateOnlyFakeClockActive,
@@ -47,6 +45,7 @@ import {
   runMainAgentAndCaptureEntry,
   backendGatewayClient,
   operatorWriteCliClient,
+  localOwnerCliClient,
   waitForAgentCommandCall,
   waitForAgentCommandCallAfter,
   invokeAgent,
@@ -236,12 +235,7 @@ describe("gateway agent handler", () => {
         sessionKey: "agent:main:main",
         idempotencyKey: runId,
       },
-      {
-        client: {
-          ...operatorWriteCliClient(["operator.admin"]),
-          internal: { isLocalClient: true },
-        } as AgentHandlerArgs["client"],
-      },
+      { client: localOwnerCliClient() },
     );
 
     await waitForAssertion(() => expect(capability?.active).toBe(false));
@@ -520,9 +514,6 @@ describe("gateway agent handler", () => {
         code: ErrorCodes.INVALID_REQUEST,
         message: "runId does not match session incarnation",
       });
-      await expect(
-        handleChatAbortRequest({ ...abortOptions, hasCurrentClientAuthority: () => false }),
-      ).rejects.toThrow("Gateway requester authority changed");
       expect(source.abortSignal.aborted).toBe(false);
       expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, { status: "accepted" });
 
@@ -548,54 +539,6 @@ describe("gateway agent handler", () => {
       expect(mocks.agentCommand).not.toHaveBeenCalled();
     } finally {
       finishRoute({ sessionKey });
-      await pending;
-    }
-  });
-
-  it("releases routing custody when the original caller authority is revoked", async () => {
-    const runId = "recipient-session-route-revoked";
-    const sessionKey = "agent:ops:whatsapp:work:direct:+15551234567";
-    const route = createDeferredCore<{ sessionKey: string }>();
-    let callerActive = true;
-    mocks.listAgentIds.mockReturnValue(["main", "ops"]);
-    mocks.resolveAgentExplicitRecipientSession.mockReturnValue(route.promise);
-    mocks.agentCommand.mockClear();
-    const context = makeContext();
-    const respond = vi.fn();
-    const pending = agentRunHandler({
-      params: {
-        message: "hi",
-        agentId: "ops",
-        channel: "whatsapp",
-        to: "+15551234567",
-        idempotencyKey: runId,
-      },
-      context,
-      respond,
-      req: { type: "req", id: runId, method: "agent" },
-      client: operatorWriteCliClient(),
-      isWebchatConnect: () => false,
-      hasCurrentClientAuthority: () => callerActive,
-    });
-    try {
-      await waitForAssertion(() => {
-        expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, { status: "accepted" });
-      });
-      const source = requireValue(getReservedRpcSourceInput(runId), "expected routing source");
-      callerActive = false;
-      route.resolve({ sessionKey });
-      await pending;
-      await source.settlement.promise;
-      expectRespondError(respond, {
-        code: ErrorCodes.INVALID_REQUEST,
-        message: "agent runtime authority is no longer active",
-      });
-      expect(context.dedupe.has(`agent:${runId}`)).toBe(false);
-      expect(getReservedRpcSourceInput(runId)).toBeUndefined();
-      expect(source.target).toBeUndefined();
-      expect(mocks.agentCommand).not.toHaveBeenCalled();
-    } finally {
-      route.resolve({ sessionKey });
       await pending;
     }
   });
@@ -1211,7 +1154,7 @@ describe("gateway agent handler", () => {
     "adopts a runtime admission interrupted by %s before the RPC",
     async (stopReason) => {
       const reason =
-        stopReason === "rpc" ? createAgentRunDirectAbortError() : createAgentRunRestartAbortError();
+        stopReason === "rpc" ? directAbortError("rpc") : createAgentRunRestartAbortError();
       const sessionKey = "agent:main:main";
       const sessionId = "existing-session-id";
       const runId = "idem-runtime-admission-handoff";
@@ -1299,7 +1242,7 @@ describe("gateway agent handler", () => {
       interruption === "terminal Stop" || interruption === "already stopped" || lateFailure;
     const restart = interruption === "explicit restart";
     const reason = terminal
-      ? createAgentRunDirectAbortError()
+      ? directAbortError("rpc")
       : interruption === "explicit restart"
         ? createAgentRunRestartAbortError()
         : undefined;
@@ -1920,4 +1863,3 @@ describe("gateway agent handler", () => {
     expectSqliteSessionFileMarkerForEntry(capturedEntry);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { expect, it, test } from "vitest";
+import { expect, it, test, vi } from "vitest";
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { resolveChatThinkingSelectState } from "../chat/thinking.ts";
 import { reconcileSessionChanged, reconcileSessionHistory } from "./reconcile.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
+import * as sessionKeys from "./session-key.ts";
 
 const key = "agent:main:main";
 const identity = {
@@ -18,6 +19,28 @@ function sessionRow(overrides: Partial<GatewaySessionRow> = {}): GatewaySessionR
 }
 
 const buildResult = (...sessions: SessionsListResult["sessions"]) => sessionsResult(sessions);
+
+it("does not resolve unrelated row ownership while applying a targeted event", () => {
+  const unrelated = sessionRow({ key: "agent:main:unrelated", sessionId: "unrelated" });
+  const selected = sessionRow({ key: "agent:main:selected", sessionId: "selected" });
+  const current = buildResult(unrelated, selected);
+  const parse = vi.spyOn(sessionKeys, "parseAgentSessionKey");
+  try {
+    const next = reconcileSessionChanged(current, {
+      sessionKey: selected.key,
+      agentId: "main",
+      sessionId: selected.sessionId,
+      reason: "patch",
+      label: "New label",
+      updatedAt: 2,
+    }).result;
+    expect(next?.sessions.find((row) => row.key === selected.key)?.label).toBe("New label");
+    expect(next?.sessions.find((row) => row.key === unrelated.key)).toBe(unrelated);
+    expect(parse.mock.calls.filter(([parsedKey]) => parsedKey === unrelated.key)).toHaveLength(0);
+  } finally {
+    parse.mockRestore();
+  }
+});
 
 it("replaces an unknown owner without donating another owner's presentation", () => {
   const row = sessionRow({ key: "unknown", kind: "unknown", sessionId: "shared-session" });
@@ -143,12 +166,14 @@ test("sessions.changed deletes every nested null tombstone, not a hand-kept list
     goal: "ship it",
   };
   const tombstones = Object.fromEntries(Object.keys(fields).map((field) => [field, null]));
-  const result = buildResult(sessionRow({ ...fields, modelOverrideSource: "user" } as never));
+  const previous = { modelOverrideSource: "user", workspaceReadDisabledReason: "denied" };
+  const kept = { updatedAt: 2, modelOverrideSource: null, workspaceReadDisabledReason: null };
+  const result = buildResult(sessionRow({ ...fields, ...previous } as never));
 
   const reconciled = reconcileSessionChanged(result, {
     sessionKey: key,
     reason: "patch",
-    session: sessionRow({ updatedAt: 2, ...tombstones, modelOverrideSource: null }),
+    session: sessionRow({ ...tombstones, ...kept }),
   } as never);
 
   expect(reconciled.applied).toBe(true);
@@ -156,8 +181,8 @@ test("sessions.changed deletes every nested null tombstone, not a hand-kept list
   for (const field of Object.keys(fields)) {
     expect(row?.[field], field).toBeUndefined();
   }
-  // Unlike optional fields, null pin provenance confirms inheritance.
-  expect(row).toMatchObject({ updatedAt: 2, modelOverrideSource: null });
+  // Unlike optional fields, null pin provenance and null read admission are decisions.
+  expect(row).toMatchObject(kept);
 });
 
 test("sessions.changed preserves the owner facet when ownership is unchanged", () => {

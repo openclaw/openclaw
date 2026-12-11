@@ -242,10 +242,23 @@ describe("installOpenClawPluginSdkNativeResolver", () => {
 
   it("keeps SDK and internal schema aliases available for native ESM lazy imports", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sdk-native-esm-resolver-"));
-    const { loaderModulePath } = writeFakeOpenClawPackage(root, ["late-entry", "process-runtime"]);
+    const { loaderModulePath } = writeFakeOpenClawPackage(root, [
+      "late-entry",
+      "process-runtime",
+      "race-entry",
+      "broken-entry",
+    ]);
     writeFile(
       path.join(root, "dist/plugin-sdk/late-entry.js"),
       'export const late = "late-adapter";\n',
+    );
+    writeFile(
+      path.join(root, "dist/plugin-sdk/race-entry.js"),
+      'export const raceMarker = "race-recovered";\n',
+    );
+    writeFile(
+      path.join(root, "dist/plugin-sdk/broken-entry.js"),
+      'throw new Error("sdk load boom");\n',
     );
     // Internal alias scans are host snapshots; keep the alias-free host separate.
     const aliasFreeRoot = path.join(root, "alias-free-host");
@@ -273,7 +286,7 @@ describe("installOpenClawPluginSdkNativeResolver", () => {
     const entryPath = writeExternalPluginEntry(path.join(root, "external-plugin"));
     writeFile(
       entryPath,
-      'import { defineChannelMessageAdapter } from "openclaw/plugin-sdk/channel-outbound"; export * as workerRuntime from "openclaw/plugin-sdk/process-runtime"; export const eager = defineChannelMessageAdapter(); export const loadLazy = () => import("./lazy.js");\n',
+      'import { defineChannelMessageAdapter } from "openclaw/plugin-sdk/channel-outbound"; export * as workerRuntime from "openclaw/plugin-sdk/process-runtime"; export const eager = defineChannelMessageAdapter(); export const loadLazy = () => import("./lazy.js"); export { raceMarker } from "openclaw/plugin-sdk/race-entry";\n',
     );
     writeFile(
       path.join(path.dirname(entryPath), "lazy.js"),
@@ -301,6 +314,21 @@ installOpenClawPluginSdkNativeResolver({
   pluginModulePath: entryPath,
   pluginSdkResolution: "dist",
 });
+// Simulate the prewarm require() colliding with an in-flight import() of the same
+// module; the production resolve hook must tolerate the race and let import finish.
+const raceTargetPath = path.join(root, "dist", "plugin-sdk", "race-entry.js");
+const originalCreateRequire = Module.createRequire;
+let raceHits = 0;
+Module.createRequire = (filename) => {
+  const nativeRequire = originalCreateRequire(filename);
+  return (id) => {
+    if (id === raceTargetPath) {
+      raceHits += 1;
+      throw Object.assign(new Error("ESM is still loading"), { code: "ERR_REQUIRE_ESM_RACE_CONDITION" });
+    }
+    return nativeRequire(id);
+  };
+};
 const contexts = getPluginCache().sdk.contexts;
 const contextValues = contexts.values.bind(contexts);
 let contextScans = 0;
@@ -313,7 +341,11 @@ for (const [key, entry] of [["poolSource", "index"], ["workerSource", "worker"],
 }
 assert.equal(core.schemaSource, pathToFileURL(fs.realpathSync(aiToolSchemaPath)).href);
 assert.equal(contextScans, 0, "native imports must not scan prepared SDK contexts");
-console.log(JSON.stringify({ aliasFreeUnchanged, eager: module.eager, lazy: lazy.lazy }));
+assert.equal(raceHits, process.versions.bun ? 0 : 1, "prewarm must encounter the simulated race exactly once");
+const brokenWrapperPath = path.join(path.dirname(entryPath), "broken-wrapper.mjs");
+fs.writeFileSync(brokenWrapperPath, 'import "openclaw/plugin-sdk/broken-entry";');
+await assert.rejects(import(pathToFileURL(brokenWrapperPath).href), /sdk load boom/);
+console.log(JSON.stringify({ aliasFreeUnchanged, eager: module.eager, lazy: lazy.lazy, raceMarker: module.raceMarker, raceHits }));
 `,
     );
 
@@ -333,6 +365,7 @@ console.log(JSON.stringify({ aliasFreeUnchanged, eager: module.eager, lazy: lazy
           aliasFreeUnchanged: true,
           eager: "adapter",
           lazy: "late-adapter",
+          raceMarker: "race-recovered",
         });
       }
     } finally {

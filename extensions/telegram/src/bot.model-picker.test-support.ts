@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { expect, it, vi } from "vitest";
@@ -55,6 +56,7 @@ export function registerTelegramModelPickerCases({
 
     loadConfig.mockReturnValue(config);
     await createTelegramBot({
+      buildContext: buildChannelInboundEventContext,
       token: "tok",
       config,
     });

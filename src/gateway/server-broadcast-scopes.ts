@@ -5,7 +5,9 @@ import {
   GATEWAY_EVENT_DEVICE_PAIR_CHANGED,
   GATEWAY_EVENT_ID_PEOPLE_CHANGED,
   GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,
+  GATEWAY_EVENT_CATALOG_ROUTES_CHANGED,
   GATEWAY_EVENT_UPDATE_RUN_CHANGED,
+  MODEL_RUN_OUTPUT,
 } from "./events.js";
 import {
   ADMIN_SCOPE,
@@ -17,6 +19,7 @@ import {
   TALK_SCOPE,
   WRITE_SCOPE,
 } from "./operator-scopes.js";
+import { isPublicationTransportScope } from "./publication-reader.js";
 import type { GatewayPluginEventScope } from "./server-broadcast-types.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
@@ -25,6 +28,7 @@ import type { GatewayWsClient } from "./server/ws-types.js";
 // must not passively receive chat-class broadcasts.
 const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   agent: [SESSION_READ_SCOPE],
+  [MODEL_RUN_OUTPUT]: [WRITE_SCOPE],
   [GATEWAY_EVENT_ID_PEOPLE_CHANGED]: [ADMIN_SCOPE],
   chat: [SESSION_READ_SCOPE],
   // This keyless, redacted invalidation tells session readers to refresh their own projection.
@@ -44,7 +48,8 @@ const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   "exec.approval.resolved": [APPROVALS_SCOPE],
   "question.requested": [QUESTIONS_SCOPE],
   "question.resolved": [QUESTIONS_SCOPE],
-  heartbeat: [],
+  // Carries a proactive check's reply preview and delivery target; same scope as last-heartbeat.
+  heartbeat: [READ_SCOPE],
   "plugin.approval.requested": [APPROVALS_SCOPE],
   "plugin.approval.resolved": [APPROVALS_SCOPE],
   "openclaw.approval.requested": [APPROVALS_SCOPE],
@@ -70,6 +75,7 @@ const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   "mentions.failed": [SESSION_READ_SCOPE],
   "skills.changed": [READ_SCOPE],
   "plugins.changed": [READ_SCOPE],
+  [GATEWAY_EVENT_CATALOG_ROUTES_CHANGED]: [SESSION_READ_SCOPE],
   "plugins.install.progress": [ADMIN_SCOPE],
   "templates.add.progress": [ADMIN_SCOPE],
   "voicewake.changed": [READ_SCOPE],
@@ -210,18 +216,35 @@ export function isSessionReadInvalidation(
   );
 }
 
-export function modelMetadataInvalidationFragment(payload: unknown): string | undefined {
-  if (!isPlainEventPayload(payload)) {
+/** Undefined means an ordinary event; null withholds an invalid metadata envelope from scoped readers. */
+export function metadataInvalidationFragment(
+  event: string,
+  payload: unknown,
+): string | null | undefined {
+  if (event !== "chat.metadata.changed" && event !== GATEWAY_EVENT_CATALOG_ROUTES_CHANGED) {
     return undefined;
+  }
+  if (!isPlainEventPayload(payload)) {
+    return null;
   }
   const keys = Reflect.ownKeys(payload);
   if (keys.length === 0) {
     return ',"payload":{}';
   }
+  if (event === GATEWAY_EVENT_CATALOG_ROUTES_CHANGED) {
+    const field = Object.getOwnPropertyDescriptor(payload, "generation");
+    return keys.length === 1 &&
+      field?.enumerable &&
+      "value" in field &&
+      Number.isSafeInteger(field.value) &&
+      field.value >= 0
+      ? `,"payload":{"generation":${field.value}}`
+      : null;
+  }
   const fields: Record<string, boolean> = {};
   for (const key of keys) {
     if (key !== "modelSelectionChanged" && key !== "modelCatalogChanged" && key !== "authChanged") {
-      return undefined;
+      return null;
     }
     const field = Object.getOwnPropertyDescriptor(payload, key);
     if (
@@ -230,7 +253,7 @@ export function modelMetadataInvalidationFragment(payload: unknown): string | un
       typeof field.value !== "boolean" ||
       (key === "modelSelectionChanged" && !field.value)
     ) {
-      return undefined;
+      return null;
     }
     fields[key] = field.value;
   }
@@ -241,9 +264,19 @@ export function hasEventScope(
   client: GatewayWsClient,
   event: string,
   explicitPluginScope?: GatewayPluginEventScope,
-  ownRunQuestion = false,
-  hasSessionReadContext?: () => boolean,
+  context: {
+    ownRunQuestion?: boolean;
+    hasSessionReadContext?: () => boolean;
+    participationApprovalRecipient?: (client: GatewayWsClient) => boolean;
+  } = {},
 ): boolean {
+  const { ownRunQuestion, hasSessionReadContext, participationApprovalRecipient } = context;
+  if (
+    client.internal?.publicationTransport ||
+    client.connect.scopes?.some(isPublicationTransportScope)
+  ) {
+    return event === "tick";
+  }
   if (client.connectionKind === "worker") {
     return false;
   }
@@ -258,6 +291,20 @@ export function hasEventScope(
   if (!required) {
     return false;
   }
+  const participationApproval =
+    participationApprovalRecipient !== undefined &&
+    (event === "exec.approval.requested" ||
+      event === "exec.approval.resolved" ||
+      event === "session.approval");
+  if (participationApproval) {
+    try {
+      if (!participationApprovalRecipient(client)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
   return (
     required.length === 0 ||
     (role === "operator" &&
@@ -270,6 +317,35 @@ export function hasEventScope(
             operatorScopeSatisfied(READ_SCOPE, scopes) ||
             hasSessionReadContext?.() === true),
       ) ||
-        (ownRunQuestion && operatorScopeSatisfied("operator.sessions.write", scopes))))
+        (ownRunQuestion && operatorScopeSatisfied("operator.sessions.write", scopes)) ||
+        participationApproval))
+  );
+}
+
+/** Preserve transport liveness without exposing arbitrary tick payloads or state versions. */
+export function isPublicationTransportEventAllowed(
+  client: GatewayWsClient,
+  event: string,
+  payload: unknown,
+  stateVersion: unknown,
+): boolean {
+  if (
+    !client.internal?.publicationTransport &&
+    !client.connect.scopes?.some(isPublicationTransportScope)
+  ) {
+    return true;
+  }
+  const fields =
+    event === "tick" && isPlainEventPayload(payload)
+      ? Object.getOwnPropertyDescriptors(payload)
+      : undefined;
+  return Boolean(
+    fields &&
+    Reflect.ownKeys(fields).length === 1 &&
+    fields.ts &&
+    "value" in fields.ts &&
+    typeof fields.ts.value === "number" &&
+    Number.isFinite(fields.ts.value) &&
+    stateVersion === undefined,
   );
 }

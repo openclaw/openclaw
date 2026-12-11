@@ -21,7 +21,7 @@ export function normalizeThreadId(raw?: string | number | null): string | null {
   return normalizeOptionalStringifiedId(raw) ?? null;
 }
 
-// Size-capped to prevent unbounded growth (#4948)
+// Size-capped to prevent unbounded growth
 const MAX_DIRECT_ROOM_CACHE_SIZE = 1024;
 const directRoomCacheByClient = new WeakMap<MatrixClient, Map<string, string>>();
 

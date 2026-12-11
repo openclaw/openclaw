@@ -376,6 +376,31 @@ struct ClientCredentialCutoverTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func `renumbered native source keeps the paired node identity`(inspection: Bool) throws {
+        let root = self.root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try self.createLegacy(root: root, material: DeviceIdentityStore.generateMaterial())
+        try DeviceCredentialAccess.withPreparedOwner(root: root, independent: true) { _ in }
+        let paired = try DeviceIdentitySQLiteStore.loadOrCreate(destinationStateDirURL: root, profile: .node)
+
+        let binding = try ClientCredentialReceipt.SharedFile
+            .inspect(root.appendingPathComponent("state/openclaw.sqlite"))
+        let previousDev = binding.dev == "1" ? "2" : "1"
+        try DeviceCredentialAccess.withPreparedOwner(root: root, independent: true) { owner in
+            var receipt = try #require(owner.readReceipt()?.receipt)
+            receipt.sharedFile?.dev = previousDev
+            receipt.source?.identity = "\(previousDev):\(binding.ino)"
+            try owner.writeReceipt(receipt)
+        }
+        try DeviceCredentialAccess.withPreparedOwner(root: root, independent: true, inspection: inspection) { owner in
+            let node = try owner.readIdentity(key: "node")
+            let receipt = try owner.readReceipt()?.receipt
+            #expect(node?.deviceID == paired.deviceId)
+            #expect(receipt?.sharedFile?.dev == (inspection ? previousDev : binding.dev))
+        }
+    }
+
     @Test func `native source is unchanged and repeated startup preserves refreshed and revoked tokens`() throws {
         let root = self.root()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -518,6 +543,24 @@ struct ClientCredentialCutoverTests {
         }
         #expect(try self.snapshot(root) == before)
         #expect(try owner.readReceipt() == nil)
+    }
+
+    @Test func `versioned separate source is handed back without importing native credentials`() throws {
+        let root = self.root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appendingPathComponent("state/openclaw.sqlite")
+        do {
+            let source = try OpenClawNativeStateSQLite(databaseURL: database)
+            try source.execute("PRAGMA journal_mode=WAL; PRAGMA user_version=15")
+        }
+        let before = try self.snapshot(root)
+        do {
+            _ = try AppClientCredentialCustody(roots: [root], independentRoots: [root])
+            Issue.record("Native custody admitted an unprepared versioned source")
+        } catch let source as VersionedCredentialSource {
+            #expect(try source.databaseURL.path == OpenClawClientCredentialStore.canonicalPath(database))
+        }
+        #expect(try self.snapshot(root) == before)
     }
 
     @Test func `canonical receipt admits a version zero PG anchor without opening it as native`() throws {

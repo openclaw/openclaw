@@ -2,7 +2,7 @@ import { lstat, mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
 import { tempWorkspace } from "@openclaw/fs-safe/temp";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { hasErrnoCode } from "../infra/errno.js";
 import { root as fsSafeRoot, walkDirectory } from "../infra/fs-safe.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
@@ -157,7 +157,7 @@ export async function materializeTemplateDependencyDirectory(params: {
               prefix: "package",
               portable: true,
               mtime: new Date(0),
-              gzip: { level: 9, portable: true, strategy: 1 },
+              gzip: { level: 9, strategy: 1 },
             },
             params.snapshot.files.map((file) =>
               file.path.startsWith("@") ? `./${file.path}` : file.path,
