@@ -15,7 +15,6 @@ import {
   expandShippedCoreToolPolicyNames,
   expandToolGroups,
   isExactToolAllowlist,
-  markExactToolAllowlist,
   normalizeToolList,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
@@ -146,9 +145,6 @@ export function mergeForcedEmbeddedAttemptToolsAllow(
   };
   const restrictions = readToolAllowlistIntersection(toolsAllow);
   const merged = merge(toolsAllow);
-  if (isExactToolAllowlist(toolsAllow)) {
-    return markExactToolAllowlist(merged);
-  }
   return restrictions ? attachToolAllowlistIntersection(merged, restrictions.map(merge)) : merged;
 }
 

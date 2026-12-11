@@ -87,7 +87,8 @@ exactly those names: wildcards, tool groups, plugin ids, aliases, and related
 tools such as `apply_patch` for `write` match nothing, so installing a plugin
 never widens the list. Sending the same names again without the flag, copying the
 job, or a declaration that omits the list keeps it; sending other names without
-it, or clearing the list, clears it. Knowledge sets it on the scribes other plugins
+it, or clearing the list, clears it. Changing an exact job to another payload kind
+needs a new `toolsAllow`, since only `agentTurn` can keep exact names. Knowledge sets it on the scribes other plugins
 supply. Without the flag, a plugin id in the list still means every tool that
 plugin provides.
 

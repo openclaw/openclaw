@@ -1,5 +1,7 @@
 import { afterEach, expect, it } from "vitest";
+import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
+import type { AnyAgentTool } from "../../agents/tools/common.js";
 import {
   createConfigResolutionFacts,
   setConfigResolutionFacts,
@@ -11,13 +13,17 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import {
   captureSessionEventConfigRelevance,
   captureSessionEventConfigPolicy,
 } from "./session-event-policy.js";
-import { getSessionEventRuntimeConfig } from "./session-event-target.js";
+import {
+  getSessionEventRuntimeConfig,
+  intersectSessionEventToolsAllow,
+} from "./session-event-target.js";
 
 afterEach(() => clearRuntimeConfigSnapshot());
 
@@ -272,4 +278,26 @@ it.each([
     },
     { config: captured, trustConfigIdentity: true },
   );
+});
+
+it("keeps an exact cron grant exact from the in-session handoff to the execution gate", () => {
+  const toolsAllow = intersectSessionEventToolsAllow(
+    resolveCronRunToolsAllow({
+      payload: { kind: "agentTurn", message: "Run.", toolsAllow: ["write"], toolsAllowExact: true },
+    }),
+    ["write", "exec", "read"],
+  );
+  const execute: AnyAgentTool["execute"] = async () => ({ content: [], details: {} });
+  const tools = ["write", "apply_patch", "exec", "read"].map((name): AnyAgentTool => ({
+    name,
+    label: name,
+    description: name,
+    parameters: { type: "object", properties: {} },
+    execute,
+  }));
+  expect(
+    gateEmbeddedAttemptToolsAllow(tools, toolsAllow?.slice())
+      .filter((tool) => tool.execute === execute)
+      .map((tool) => tool.name),
+  ).toEqual(["write"]);
 });

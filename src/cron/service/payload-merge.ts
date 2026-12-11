@@ -44,6 +44,11 @@ export function mergeCronPayload(existing: CronPayload, patch: CronPayloadPatch)
     // toolsAllow is shared security state. Kind changes must not silently
     // reopen a restricted trigger runtime; null remains the explicit clear.
     if (patch.toolsAllow === undefined && Array.isArray(existing.toolsAllow)) {
+      if (existing.kind === "agentTurn" && existing.toolsAllowExact === true) {
+        throw new Error(
+          `cron.update payload.kind="${patch.kind}" requires toolsAllow: the saved exact tool list applies only to agentTurn`,
+        );
+      }
       next.toolsAllow = [...existing.toolsAllow];
       if (existing.toolsAllowIsDefault === true) {
         next.toolsAllowIsDefault = true;

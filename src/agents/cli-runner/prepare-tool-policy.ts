@@ -9,7 +9,7 @@ import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/att
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import {
-  copyToolAllowlist,
+  exactToolAllowlistNames,
   expandToolGroups,
   isExactToolAllowlist,
   normalizeToolPolicyName,
@@ -53,10 +53,10 @@ export async function resolveCliRuntimeToolPolicy(input: {
     if (params.toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")) {
       params = { ...params, toolsAllow: undefined };
     } else {
-      runtimeToolsAllowPolicy = copyToolAllowlist(params.toolsAllow);
+      runtimeToolsAllowPolicy = [...params.toolsAllow];
       const exact = isExactToolAllowlist(params.toolsAllow);
       const fallbackOpenClawTools = exact
-        ? [...params.toolsAllow]
+        ? exactToolAllowlistNames(params.toolsAllow)
         : expandToolGroups(params.toolsAllow);
       if (
         !exact &&

@@ -15,7 +15,10 @@ import {
 import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
+  exactToolAllowlist,
+  exactToolAllowlistNames,
   expandToolGroups,
+  isExactToolAllowlist,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "../../agents/tool-policy-shared.js";
@@ -690,13 +693,16 @@ export function intersectSessionEventToolsAllow(
   const candidates = [
     ...new Set(
       restrictions
-        .flat()
+        .flatMap(exactToolAllowlistNames)
         .flatMap((entry) =>
           normalizeToolPolicyName(entry).startsWith("group:") ? expandToolGroups([entry]) : [entry],
         ),
     ),
   ].filter((name) => matchers.every((matches) => matches(name)));
-  return attachToolAllowlistIntersection(candidates, restrictions);
+  return attachToolAllowlistIntersection(
+    restrictions.some(isExactToolAllowlist) ? exactToolAllowlist(candidates) : candidates,
+    restrictions,
+  );
 }
 
 /** Frozen tools may continue only while the current session still covers their admitted policy. */

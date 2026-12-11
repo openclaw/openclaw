@@ -34,7 +34,6 @@ import {
   resolveScheduledToolPolicyContext,
   type ScheduledToolPolicyContext,
 } from "../agents/scheduled-tool-policy.js";
-import { isExactToolAllowlist } from "../agents/tool-policy-shared.js";
 import {
   clearToolSearchCatalog,
   createToolSearchCatalogRef,
@@ -399,7 +398,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     const agentId = resolveTriggerAgentId(request.runtimeConfig, request.agentId);
     const toolsAllowKey = JSON.stringify([
       request.toolsAllow ?? null,
-      isExactToolAllowlist(request.toolsAllow),
       request.scheduledToolPolicy ?? null,
       request.callerOrigin ?? null,
       request.execTarget ?? null,

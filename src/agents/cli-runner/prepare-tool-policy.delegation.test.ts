@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
+import { exactToolAllowlist } from "../tool-policy.js";
 import { prepareCliMcpGrant } from "./prepare-mcp.js";
 import { resolveCliRuntimeToolPolicy } from "./prepare-tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -209,4 +210,15 @@ it("leaves node-placed Claude turns on their unmediated native surface", async (
     withManagedNative({ params: { sessionEntry: { ...session, execHost: "node" } } }),
     undefined,
   );
+});
+
+it("offers a CLI run only the names of an exact cap", async () => {
+  const offered = async (toolsAllow: string[]) =>
+    (
+      await resolveCliRuntimeToolPolicy(
+        makeInput({ params: { sessionEntry: undefined, toolsAllow } }),
+      )
+    ).params.cliToolAvailability?.openClaw;
+  expect(await offered(["write"])).toEqual(["write", "apply_patch"]);
+  expect(await offered(exactToolAllowlist(["write"]))).toEqual(["write"]);
 });

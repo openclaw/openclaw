@@ -633,6 +633,11 @@ export function applyDeclarativeJobSpec(
   }
   if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow === undefined) {
     if (previousToolsAllow !== undefined) {
+      if (previousToolsAllowExact && job.payload.kind !== "agentTurn") {
+        throw new Error(
+          `cron declaration payload.kind="${job.payload.kind}" requires toolsAllow: the saved exact tool list applies only to agentTurn`,
+        );
+      }
       // Omitted declaration fields preserve explicit authority already stored
       // on the job, including the server-managed creator-default marker.
       job.payload.toolsAllow = [...previousToolsAllow];

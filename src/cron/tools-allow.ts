@@ -1,5 +1,5 @@
 import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { markExactToolAllowlist } from "../agents/tool-policy-shared.js";
+import { exactToolAllowlist } from "../agents/tool-policy-shared.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
 import {
@@ -35,8 +35,9 @@ export function applyDefaultCronToolsAllow(job: CronToolRuntimeSpec): void {
  * conversation's tools. Condition triggers keep their list (scripts reach MCP only
  * through named servers), as do jobs without a valid owner policy or whose Codex app
  * authority is bound to the captured list. An exact cap resolves first, to its concrete
- * names only, and is marked so every runtime path matches those names literally, with no
- * wildcard, group, plugin, alias or compatibility expansion.
+ * names only, and carries its match mode as an entry in the list, so every copy, intersection
+ * and queued handoff keeps matching those names literally, with no wildcard, group, plugin,
+ * alias or compatibility expansion.
  */
 export function resolveCronRunToolsAllow(
   job: Pick<
@@ -50,7 +51,7 @@ export function resolveCronRunToolsAllow(
   >,
 ): string[] | undefined {
   if (job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true) {
-    return markExactToolAllowlist(
+    return exactToolAllowlist(
       (job.payload.toolsAllow ?? [])
         .map((name) => name.trim().toLowerCase())
         .filter((name) => name && !name.includes("*") && !name.startsWith("group:")),

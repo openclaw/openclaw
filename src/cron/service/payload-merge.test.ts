@@ -97,3 +97,15 @@ const mergeCases = [
 it.each(mergeCases)("%s", (_label, existing, patch, expected) => {
   expect(mergeCronPayload(structuredClone(existing), structuredClone(patch))).toEqual(expected);
 });
+
+it("requires a new tool list to move an exact grant to another payload kind", () => {
+  const exact = { ...agent, toolsAllow: ["write"], toolsAllowExact: true } satisfies CronPayload;
+  expect(() => mergeCronPayload(exact, { kind: "systemEvent", text: "now" })).toThrow(
+    'payload.kind="systemEvent" requires toolsAllow',
+  );
+  expect(mergeCronPayload(exact, { kind: "systemEvent", text: "now", toolsAllow: [] })).toEqual({
+    kind: "systemEvent",
+    text: "now",
+    toolsAllow: [],
+  });
+});

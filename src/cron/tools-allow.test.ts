@@ -4,6 +4,7 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
+import { exactToolAllowlist } from "../agents/tool-policy-shared.js";
 import { createAccountCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import { cronJobNeedsCreatorReauthorization, resolveCronRunToolsAllow } from "./tools-allow.js";
 
@@ -148,5 +149,5 @@ it("resolves an exact cap to its concrete names before the default shortcut", ()
     },
     scheduledToolPolicy: { version: 1, mode: "trusted" },
   });
-  expect(toolsAllow).toEqual(["write"]);
+  expect(toolsAllow).toEqual(exactToolAllowlist(["write"]));
 });

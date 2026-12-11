@@ -23,26 +23,20 @@ type ToolAllowlistWithIntersection = readonly string[] & {
   [TOOL_ALLOWLIST_INTERSECTION]?: readonly string[][];
 };
 
-const EXACT_TOOL_ALLOWLIST = Symbol.for("openclaw.exactToolAllowlist");
+const EXACT_TOOL_ALLOWLIST_ENTRY = "@exact";
 
 const TOOL_GROUPS: Record<string, string[]> = { ...CORE_TOOL_GROUPS };
 
-export function markExactToolAllowlist(toolsAllow: string[]): string[] {
-  Object.defineProperty(toolsAllow, EXACT_TOOL_ALLOWLIST, {
-    configurable: true,
-    enumerable: false,
-    value: true,
-  });
-  return toolsAllow;
-}
-
-export function copyToolAllowlist(toolsAllow: readonly string[]): string[] {
-  const copy = [...toolsAllow];
-  return isExactToolAllowlist(toolsAllow) ? markExactToolAllowlist(copy) : copy;
+export function exactToolAllowlist(names: readonly string[]): string[] {
+  return [...names, EXACT_TOOL_ALLOWLIST_ENTRY];
 }
 
 export function isExactToolAllowlist(toolsAllow: readonly string[] | undefined): boolean {
-  return toolsAllow !== undefined && Reflect.get(toolsAllow, EXACT_TOOL_ALLOWLIST) === true;
+  return toolsAllow?.includes(EXACT_TOOL_ALLOWLIST_ENTRY) === true;
+}
+
+export function exactToolAllowlistNames(toolsAllow: readonly string[]): string[] {
+  return toolsAllow.filter((name) => name !== EXACT_TOOL_ALLOWLIST_ENTRY);
 }
 
 /**
@@ -76,7 +70,8 @@ export function formatToolExecutionGatedMessage(
   toolName: string,
   allowNames: readonly string[],
 ): string {
-  const allowed = allowNames.length > 0 ? allowNames.join(", ") : "the tools named in your task";
+  const names = exactToolAllowlistNames(allowNames);
+  const allowed = names.length > 0 ? names.join(", ") : "the tools named in your task";
   return `${toolName} is not available in this background run. Use ${allowed} instead; do not retry ${toolName}.`;
 }
 

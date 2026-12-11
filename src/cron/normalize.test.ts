@@ -439,3 +439,11 @@ it.each(payloads)("omits a cleared timeout when replacing the payload with $kind
   }
   expect(mergeCronPayload({ kind: "systemEvent", text: "before" }, patch.payload)).toEqual(payload);
 });
+
+it("keeps the run-time exact entry out of a saved tool list", () => {
+  const payload = child(
+    createAgent({ payload: { ...AGENT_TURN, toolsAllow: ["write", "@exact"] } }),
+    "payload",
+  );
+  expect(payload.toolsAllow).toEqual(["write"]);
+});

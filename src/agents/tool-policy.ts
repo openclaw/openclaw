@@ -16,11 +16,11 @@ import {
 } from "./tool-policy-shared.js";
 export {
   attachToolAllowlistIntersection,
-  copyToolAllowlist,
   couldNormalizeToolNamePrefixToAllowedTool,
+  exactToolAllowlist,
+  exactToolAllowlistNames,
   expandToolGroups,
   isExactToolAllowlist,
-  markExactToolAllowlist,
   normalizeToolList,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
