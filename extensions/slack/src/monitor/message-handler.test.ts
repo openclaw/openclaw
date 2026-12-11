@@ -285,46 +285,64 @@ describe("createSlackMessageHandler", () => {
   afterEach(clearRuntimeConfigSnapshot);
   afterEach(() => vi.restoreAllMocks());
 
-  it.each(["ordinary", "agent-roots", "agent-followups"])(
-    "preserves conversation boundaries when buffering durable DMs (%s)",
-    async (scenario) => {
-      await withDurableDms(async ({ ctx, flush, ingress, receiveDm, queue }) => {
-        ctx.isSlackAgentView = async () => scenario !== "ordinary";
-        const separateRoots = scenario === "agent-roots";
-        prepareMock.mockImplementation(async (params) => ({
-          ctxPayload: {},
-          route: { sessionKey: separateRoots ? `thread:${params?.message.ts}` : "shared" },
-        }));
-        dispatchMock.mockImplementation(async ({ turnAdoptionLifecycle }) => {
-          turnAdoptionLifecycle?.onDeferred?.();
-        });
-        const thread =
-          scenario === "agent-followups" ? { thread_ts: "0.9", parent_user_id: "U_TEST" } : {};
-        await receiveDm("first", "1.0", thread);
-        await receiveDm("second", "1.1", thread);
-        await flush("1.0", "1.1");
-        await ingress.waitForIdle();
-        expect(prepareMock.mock.calls.map(([params]) => params?.message.text)).toEqual(
-          separateRoots ? ["first", "second"] : ["first\nsecond"],
-        );
-        if (!separateRoots) {
-          expectPrepared(
-            { text: "first\nsecond", ...thread },
-            { sourceMessageIds: ["1.0", "1.1"] },
-          );
-        }
-        expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual([
-          "first",
-          "second",
-        ]);
-        expect(dispatchMock).toHaveBeenCalledTimes(separateRoots ? 2 : 1);
-        for (const [turn] of dispatchMock.mock.calls) {
-          await turn.turnAdoptionLifecycle!.onAdopted();
-        }
-        expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+  it.each([
+    "ordinary",
+    "agent-roots",
+    "agent-followups",
+    "agent-contexts",
+    "agent-context-cleared",
+  ])("preserves conversation boundaries when buffering durable DMs (%s)", async (scenario) => {
+    await withDurableDms(async ({ ctx, flush, ingress, receiveDm, queue }) => {
+      ctx.isSlackAgentView = async () => scenario !== "ordinary";
+      const separateRoots = scenario === "agent-roots";
+      const separateContexts = scenario.startsWith("agent-context");
+      const separateTurns = separateRoots || separateContexts;
+      prepareMock.mockImplementation(async (params) => ({
+        ctxPayload: {},
+        route: { sessionKey: separateRoots ? `thread:${params?.message.ts}` : "shared" },
+      }));
+      dispatchMock.mockImplementation(async ({ turnAdoptionLifecycle }) => {
+        turnAdoptionLifecycle?.onDeferred?.();
       });
-    },
-  );
+      const thread =
+        scenario === "agent-followups" || separateContexts
+          ? { thread_ts: "0.9", parent_user_id: "U_TEST" }
+          : {};
+      const firstContext = thread.thread_ts
+        ? { entities: [{ type: "slack#/types/channel_id", value: "C_FIRST" }] }
+        : undefined;
+      const secondContext =
+        scenario === "agent-contexts"
+          ? { entities: [{ type: "slack#/types/channel_id", value: "C_SECOND" }] }
+          : scenario === "agent-context-cleared"
+            ? undefined
+            : firstContext;
+      await receiveDm("first", "1.0", { ...thread, app_context: firstContext });
+      await receiveDm("second", "1.1", { ...thread, app_context: secondContext });
+      await flush("1.0", "1.1");
+      await ingress.waitForIdle();
+      expect(prepareMock.mock.calls.map(([params]) => params?.message.text)).toEqual(
+        separateTurns ? ["first", "second"] : ["first\nsecond"],
+      );
+      if (firstContext) {
+        expect(prepareMock.mock.calls.map(([params]) => params?.message.app_context)).toEqual(
+          separateTurns ? [firstContext, secondContext] : [firstContext],
+        );
+      }
+      if (!separateTurns) {
+        expectPrepared({ text: "first\nsecond", ...thread }, { sourceMessageIds: ["1.0", "1.1"] });
+      }
+      expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual([
+        "first",
+        "second",
+      ]);
+      expect(dispatchMock).toHaveBeenCalledTimes(separateTurns ? 2 : 1);
+      for (const [turn] of dispatchMock.mock.calls) {
+        await turn.turnAdoptionLifecycle!.onAdopted();
+      }
+      expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    });
+  });
 
   it("keeps a migration behind every failed DM across repeated preparation retries", async () => {
     const now = Date.now.bind(Date);
