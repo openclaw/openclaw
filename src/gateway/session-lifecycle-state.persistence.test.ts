@@ -211,6 +211,7 @@ it.each(["unowned", "scoped", "sole", "fixed"] as const)(
     );
     expect(scoped.socket.events).toEqual(owned ? ["agent", "agent"] : []);
     expect(params.nodeSendToSession).toHaveBeenCalledTimes(owned ? events.length : 0);
+    expect(params.agentRunSeq.get(runId)).toBe(owned ? events.at(-1) : undefined);
   },
 );
 

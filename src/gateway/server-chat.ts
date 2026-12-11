@@ -76,7 +76,10 @@ import type { ToolEventRecipientRegistry } from "./server-chat-tool-recipients.j
 import { createChatTranscriptPublication } from "./server-chat-transcript-publication.js";
 import { roundedChatSendTimingMs } from "./server-methods/chat-server-timing.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
-import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
+import {
+  tryResolveRunLookupAgentId,
+  tryResolveSessionCompatibilityOwnerAgentId,
+} from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
 import { formatForLog } from "./ws-log.js";
@@ -217,18 +220,29 @@ export function createAgentEventHandler({
     }
     clearAgentRunContext(evt.runId);
   };
-  const resolveEventSession = (evt: AgentEventRuntimePayload) => {
+  const resolveEventSession = (
+    evt: AgentEventRuntimePayload,
+    runContext: ReturnType<typeof getAgentRunContext>,
+  ) => {
     const chatLink = evt.contextClaimId ? undefined : chatRunState.registry.peek(evt.runId);
     const sessionAgentId = chatLink?.agentId ?? evt.agentId;
     const eventSessionKey =
       evt.deliverySessionKey ??
       (typeof evt.sessionKey === "string" && evt.sessionKey.trim() ? evt.sessionKey : undefined);
-    const sessionKey =
-      chatLink?.sessionKey ??
-      eventSessionKey ??
-      getAgentRunContext(evt.runId)?.sessionKey ??
-      resolveSessionKeyForRun(evt.runId, sessionAgentId ? { agentId: sessionAgentId } : undefined);
-    return { chatLink, sessionAgentId, eventSessionKey, sessionKey };
+    let sessionKey = chatLink?.sessionKey ?? eventSessionKey ?? runContext?.sessionKey;
+    const unownedStatus =
+      evt.stream === "run_status" &&
+      sessionKey === undefined &&
+      !sessionAgentId?.trim() &&
+      !runContext &&
+      !tryResolveRunLookupAgentId(getRuntimeConfig());
+    if (sessionKey === undefined && !unownedStatus) {
+      sessionKey = resolveSessionKeyForRun(
+        evt.runId,
+        sessionAgentId ? { agentId: sessionAgentId } : undefined,
+      );
+    }
+    return { chatLink, sessionAgentId, sessionKey, unownedStatus };
   };
 
   type TerminalLifecycleOptions = {
@@ -329,7 +343,7 @@ export function createAgentEventHandler({
     const currentLifecycleGeneration =
       activeLifecycleGeneration ?? currentRunContext?.lifecycleGeneration;
 
-    const { chatLink, sessionAgentId, sessionKey } = resolveEventSession(evt);
+    const { chatLink, sessionAgentId, sessionKey } = resolveEventSession(evt, currentRunContext);
     const isControlUiVisible =
       evt.controlUiVisible ?? currentRunContext?.isControlUiVisible ?? true;
     const projectSessionLifecycle =
@@ -892,8 +906,11 @@ export function createAgentEventHandler({
     const lifecyclePhase =
       evt.stream === "lifecycle" && typeof evt.data?.phase === "string" ? evt.data.phase : null;
 
-    const { chatLink, sessionAgentId, sessionKey } = resolveEventSession(evt);
     const runContext = getAgentRunContext(evt.runId);
+    const { chatLink, sessionAgentId, sessionKey, unownedStatus } = resolveEventSession(
+      evt,
+      runContext,
+    );
     const generation = lifecyclePhase !== null && resolveActiveLifecycleGenerationForRun(evt.runId);
     const isControlUiVisible = evt.controlUiVisible ?? runContext?.isControlUiVisible ?? true;
     const projectSessionLifecycle =
@@ -933,7 +950,7 @@ export function createAgentEventHandler({
       clearPendingTerminalLifecycleError(evt.runId);
     }
     const publishLifecycle = evt.admitLifecyclePublication?.() ?? true;
-    const last = agentRunSeq.get(evt.runId) ?? 0;
+    const last = unownedStatus ? 0 : (agentRunSeq.get(evt.runId) ?? 0);
     const hasSequenceGap = publishLifecycle && last > 0 && evt.seq !== last + 1;
     const isToolEvent = evt.stream === "tool";
     const isItemEvent = evt.stream === "item";
@@ -994,7 +1011,10 @@ export function createAgentEventHandler({
         run.liveTextEpoch = {};
       }
     }
-    agentRunSeq.set(evt.runId, evt.seq);
+    // An unowned terminal bypasses this handler, so it cannot retire a sequence entry.
+    if (!unownedStatus) {
+      agentRunSeq.set(evt.runId, evt.seq);
+    }
     if (evt.stream === "assistant") {
       updateRunToolErrorSummary?.({ runId: evt.runId, clientRunId, summary: undefined });
     }
