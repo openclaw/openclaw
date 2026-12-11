@@ -204,7 +204,12 @@ export function createAcpAgentHarness(params: {
       if (handle) {
         handles.push({
           ...handle,
-          bridgeSession: { sessionKey: input.sessionKey, agentId: input.agentId, native: true },
+          bridgeSession: {
+            sessionKey: input.sessionKey,
+            agentId: input.agentId,
+            native: true,
+            ...(variant === ":contained" ? { contained: true } : {}),
+          },
         });
       }
     }

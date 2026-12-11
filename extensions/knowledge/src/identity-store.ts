@@ -112,7 +112,20 @@ const stateSchema = (empty = false): KnowledgeSchema => ({
 // latest-writer lookups need (scope,id,sequence); otherwise the planner walks
 // the scope's whole history backwards for each record.
 function installAdditiveTables(db: DatabaseSync): void {
-  db.exec(`CREATE INDEX IF NOT EXISTS history_record_snapshot ON history(scope,id,hash,revision,provenance,sequence);
+  db.exec(`CREATE INDEX IF NOT EXISTS mutations_unsettled ON mutations(scope) WHERE state!='published';
+    CREATE TABLE IF NOT EXISTS claim_publications_v1 (
+      scope TEXT NOT NULL, request TEXT NOT NULL, publication TEXT NOT NULL, ordinal INTEGER NOT NULL, plan TEXT,
+      PRIMARY KEY(scope,request), UNIQUE(scope,publication,ordinal)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS claim_git_originals_v1 (
+      scope TEXT NOT NULL, token TEXT NOT NULL, hash TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL,
+      PRIMARY KEY(scope,token,hash,part)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS release_claim_git_originals_v1 AFTER UPDATE OF state ON git_jobs
+      WHEN NEW.state='committed' BEGIN
+        DELETE FROM claim_git_originals_v1 WHERE scope=NEW.scope AND token=NEW.token;
+      END;
+    CREATE INDEX IF NOT EXISTS history_record_snapshot ON history(scope,id,hash,revision,provenance,sequence);
     CREATE INDEX IF NOT EXISTS history_scope_sequence ON history(scope,sequence);
     CREATE INDEX IF NOT EXISTS history_record_sequence ON history(scope,id,sequence);
     CREATE TABLE IF NOT EXISTS lifecycle_guards_v1 (binding TEXT NOT NULL, id TEXT NOT NULL, lifecycle TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(binding,id)) STRICT;

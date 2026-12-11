@@ -63,12 +63,6 @@ export async function prepareManagedWorkspaceSource(params: {
           const cwd = owner.worktree.path;
           const git = (args: string[]) => policy.require(cwd, args, { beforeRun: check });
           const probe = (args: string[]) => policy.run(cwd, args, { beforeRun: check });
-          if (
-            integrationSource &&
-            (await git(["symbolic-ref", "--quiet", "--short", "HEAD"])) !== owner.worktree.branch
-          ) {
-            throw new Error("The managed workspace branch changed; existing work was preserved.");
-          }
           const pending = await probe(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]);
           if (pending.code !== 0 && pending.code !== 1) {
             throw new Error("Workspace base integration state is unavailable.");

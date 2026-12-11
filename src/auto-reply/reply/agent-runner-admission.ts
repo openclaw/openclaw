@@ -18,6 +18,7 @@ import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
@@ -157,8 +158,10 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
       scheduledMessageActionTurnCapability: cronAdmission?.messageActionTurnCapability,
       async close() {
         try {
+          markReplyRunStep(params.replyOperation, "deferred-lifecycle");
           await deferredLifecycle.complete();
         } finally {
+          markReplyRunStep(params.replyOperation, "terminal-writes");
           await drainAgentRunTerminalWrites(preparedRunAdmission.operationalRunInstance).finally(
             closeAdmission,
           );

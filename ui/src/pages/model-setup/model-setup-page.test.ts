@@ -128,7 +128,15 @@ describe("ModelSetupPage catalog icons", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it("keeps an incomplete provider setup visible instead of claiming success", async () => {
+  it.each([
+    ["is set up again", true],
+    ["is repaired after its model file went missing", false],
+  ])("keeps the selected model when an installed local model %s", async (_label, listedBefore) => {
+    const installed = {
+      ...detection,
+      configuredModel: "openai/gpt-5.5",
+      candidates: [candidate("provider-auto:llama-cpp", "llama-cpp/muse", true)],
+    };
     const { context, client, request } = createContext();
     request.mockImplementation(async (method: string) => {
       if (method === "openclaw.setup.prepare.start") {
@@ -138,26 +146,30 @@ describe("ModelSetupPage catalog icons", () => {
         return { done: true, status: "done" };
       }
       if (method === "openclaw.setup.detect") {
-        return configuredDetection("llama-cpp/persisted-before-verification");
+        return installed;
       }
       return {};
     });
-    const { page } = await mountSettings(context, client, detection);
+    const { page } = await mountSettings(
+      context,
+      client,
+      listedBefore ? installed : { ...installed, candidates: [] },
+    );
 
     pageButton(page, '[data-prepare-choice="llama-cpp"] button')?.click();
 
     await waitForFast(() => {
-      expect(page.textContent).toContain(
-        "Couldn’t find a usable local model from llama.cpp. Close this dialog and choose Check again.",
-      );
+      expect(callsFor(request, "openclaw.setup.detect")).toHaveLength(1);
     });
-    expect(page.textContent).not.toContain("llama-cpp/persisted-before-verification");
-    expect(page.textContent).not.toContain("Model verified");
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
     expect(request).not.toHaveBeenCalledWith(
       "openclaw.setup.activate.start",
       expect.anything(),
       expect.anything(),
     );
+    expect(page.querySelector('[data-candidate-kind="provider-auto:llama-cpp"]')).not.toBeNull();
   });
 
   it("config.set flushes a pending config draft before activation review and refreshes afterward", async () => {
