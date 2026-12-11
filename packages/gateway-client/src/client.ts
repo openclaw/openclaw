@@ -1012,6 +1012,7 @@ export class GatewayClient {
     this.notifyConnectError(error);
     const message = `gateway connect failed: ${formatGatewayClientErrorForLog(error)}`;
     if (
+      this.stopped ||
       this.opts.mode === GATEWAY_CLIENT_MODES.PROBE ||
       isGatewayClientStoppedError(error) ||
       detailCode === ConnectErrorDetailCodes.AUTH_RATE_LIMITED

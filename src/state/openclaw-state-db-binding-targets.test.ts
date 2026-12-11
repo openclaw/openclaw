@@ -249,7 +249,7 @@ describe("conversation binding target migration", () => {
         expectVersion(migrated.db);
         expect(after.metadata).toMatchObject({
           schema_version: STATE_SQLITE_LAYOUT_VERSION,
-          app_version: migrationPath === "runtime open" ? VERSION : null,
+          app_version: VERSION,
         });
         expect(
           migrated.db

@@ -69,8 +69,8 @@ it("keeps the focused folder input and retained rows through a failed refresh an
   refresh.reject(new Error("Unavailable"));
   await navigating;
   await waitForSolid(() =>
-    expect(mounted.getByRole("alert").textContent).toContain(
-      "Couldn’t show the folder’s contents.",
+    expect(mounted.getByRole("alert").textContent).toBe(
+      "Couldn’t show the folder’s contents. Enter the folder path again.",
     ),
   );
   expect(mounted.queryByRole("status")).toBeNull();
@@ -87,8 +87,8 @@ it("keeps the focused folder input and retained rows through a failed refresh an
   concurrentRead.reject(new Error("Unavailable"));
   await browsingWhileRegistering;
   await waitForSolid(() =>
-    expect(mounted.getByRole("alert").textContent).toContain(
-      "Couldn’t show the folder’s contents.",
+    expect(mounted.getByRole("alert").textContent).toBe(
+      "Couldn’t show the folder’s contents. Enter the folder path again.",
     ),
   );
   expect(mounted.queryByRole("status")).toBeNull();

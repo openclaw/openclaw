@@ -1,6 +1,6 @@
 import type { AgentMessage, StreamFn } from "../../packages/agent-core/src/types.js";
 import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
-import type { FailoverReason } from "../agents/failover/signal.js";
+import type { ProviderFailoverReason } from "../agents/failover/signal.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import type { ProviderModelProfilePolicy } from "../agents/model-profile.types.js";
 import type { ProviderSystemPromptContribution } from "../agents/system-prompt-contribution.js";
@@ -438,7 +438,9 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
    * Return a failover reason when the provider recognizes a provider-specific
    * raw error shape. Return undefined to fall back to generic classification.
    */
-  classifyFailoverReason?: (ctx: ProviderFailoverErrorContext) => FailoverReason | null | undefined;
+  classifyFailoverReason?: (
+    ctx: ProviderFailoverErrorContext,
+  ) => ProviderFailoverReason | null | undefined;
   /**
    * Return safe, user-facing copy for a recognized provider error.
    * Return undefined to use OpenClaw's default copy. Never return a raw error body.
