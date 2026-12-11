@@ -186,10 +186,19 @@ describe("Control UI session URLs", () => {
     { sessionKey: "agent:main" },
     { sessionKey: "agent::control-link" },
     { sessionKey: "agent:main:" },
-    { sessionKey: "agent:main:telegram::12345" },
     { sessionKey: "agent:ops::main" },
   ] satisfies readonly ChatParams[])("rejects invalid input %#", (params) => {
     expect(buildChatPath(params)).toBeNull();
+  });
+
+  it.each(["chat", "dashboard"] as const)("round-trips empty key segments in %s", (namespace) => {
+    const sessionKey = "agent:main:channel::example:~empty:";
+    const pathname = buildControlUiSessionPath({ namespace, sessionKey, exactKey: true });
+    expect(pathname).toBe(`/${namespace}/main/channel/~empty/example/~~empty/~empty`);
+    expect(parseControlUiSessionPath(pathname ?? "")).toEqual({
+      ...literal(sessionKey),
+      namespace,
+    });
   });
 
   it("removes trailing hex tokens from UUID display slugs", () => {
@@ -228,6 +237,8 @@ describe("Control UI session URLs", () => {
     "/chat/%",
     "/chat/main/%",
     "/chat/main/~key",
+    "/chat/main/~empty",
+    "/chat/main/~empty/example",
     "/chat/main/telegram//12345",
     "/other/main",
   ])("rejects malformed or unrelated path %s", (pathname) => {
