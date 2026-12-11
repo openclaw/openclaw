@@ -518,9 +518,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     const answer = await run({ messages, tools }, options, persistentModel);
     expect(answer.stopReason, answer.errorMessage).toBe("stop");
     for (const request of sseState.requests) {
-      expect(request.reasoning).toEqual(
-        reopened ? undefined : { experimental: { persistent: { deadline: "24h" } } },
-      );
+      expect(request.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
       expect(request.tools).toMatchObject([
         { type: "function", name: "lookup" },
         { type: "clock" },

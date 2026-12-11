@@ -33,9 +33,9 @@ export function preparePersistentTurn(
   ) {
     return { ...request, reasoning: persistentReasoning };
   }
-  const { reasoning: _effort, ...rest } = request;
   return {
-    ...rest,
+    ...request,
+    reasoning: persistentReasoning,
     input: input.toSpliced(user, 0, {
       type: "configuration_update",
       reasoning: persistentReasoning,
@@ -91,7 +91,8 @@ export function replayResponsesReasoningUpdates(
     previous.input &&
     request.input &&
     isRecord(request.reasoning) &&
-    jsonValuesEqual(request.reasoning, persistentReasoning)
+    jsonValuesEqual(request.reasoning, persistentReasoning) &&
+    !request.input.some((item) => item.type === "configuration_update")
   ) {
     const index = previous.input.findIndex(
       (item) =>
@@ -101,8 +102,7 @@ export function replayResponsesReasoningUpdates(
     );
     const update = previous.input[index];
     if (update) {
-      const { reasoning: _activation, ...rest } = request;
-      return { ...rest, input: request.input.toSpliced(index, 0, update) };
+      return { ...request, input: request.input.toSpliced(index, 0, update) };
     }
   }
   if (
