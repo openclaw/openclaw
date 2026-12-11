@@ -114,6 +114,7 @@ import {
   getCliSessionBinding,
   hashCliSessionText,
 } from "../cli-session.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
@@ -3435,7 +3436,10 @@ describe("prepareCliRunContext", () => {
       expect(transcriptCheck).not.toHaveBeenCalled();
     }
     if (testCase.checksOrphan) {
-      expect(orphanCheck).toHaveBeenCalledWith(transcriptArgs);
+      expect(orphanCheck).toHaveBeenCalledWith({
+        ...transcriptArgs,
+        throughCheckpointId: undefined,
+      });
     } else {
       expect(orphanCheck).not.toHaveBeenCalled();
     }
@@ -3443,6 +3447,84 @@ describe("prepareCliRunContext", () => {
     if (testCase.controlOperation) {
       expect(context.params.prompt).toBe("/compact");
     }
+  });
+
+  it.each([
+    {
+      name: "reuses a completed Claude checkpoint despite a later pending parent tool",
+      fork: true,
+      checkpoint: "selected",
+      pendingAtCheckpoint: false,
+      expected: { mode: "reuse", sessionId: "checkpoint-parent" },
+    },
+    {
+      name: "invalidates an unfinished Claude checkpoint despite a later parent tool result",
+      fork: true,
+      checkpoint: "selected",
+      pendingAtCheckpoint: true,
+      expected: { mode: "invalidate", invalidatedReason: "orphaned-tool-use" },
+    },
+    {
+      name: "leaves missing Claude checkpoints to native resume instead of inspecting the parent tail",
+      fork: true,
+      checkpoint: "missing",
+      pendingAtCheckpoint: false,
+      expected: { mode: "reuse", sessionId: "checkpoint-parent" },
+    },
+    {
+      name: "keeps ordinary Claude resumes tied to the unfinished transcript tail",
+      fork: false,
+      checkpoint: "selected",
+      pendingAtCheckpoint: false,
+      expected: { mode: "invalidate", invalidatedReason: "orphaned-tool-use" },
+    },
+  ])("$name", async ({ checkpoint, pendingAtCheckpoint, fork, expected }) => {
+    const { dir } = fixture.session;
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, ".claude"));
+    setCliBackendForPrepareTest();
+    const projectDir = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: dir });
+    fs.mkdirSync(projectDir, { recursive: true });
+    const toolUse = { type: "tool_use", id: "parent-tool", name: "Bash", input: {} };
+    const rows = [
+      {
+        type: "assistant",
+        uuid: "selected",
+        message: {
+          role: "assistant",
+          content: pendingAtCheckpoint ? [toolUse] : [{ type: "text", text: "Completed reply" }],
+        },
+      },
+      { type: "user", message: { role: "user", content: "x".repeat(1024 * 1024) } },
+      pendingAtCheckpoint
+        ? {
+            type: "user",
+            message: {
+              role: "user",
+              content: [{ type: "tool_result", tool_use_id: "parent-tool", content: "ok" }],
+            },
+          }
+        : { type: "assistant", message: { role: "assistant", content: [toolUse] } },
+    ];
+    fs.writeFileSync(
+      path.join(projectDir, "checkpoint-parent.jsonl"),
+      rows.map((row) => JSON.stringify(row)).join("\n") + "\n",
+    );
+
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:telegram:direct:peer",
+      provider: "claude-cli",
+      model: "opus",
+      cliSessionId: "checkpoint-parent",
+      forkCliSessionOnResume: fork,
+      cliSessionBinding: {
+        sessionId: "checkpoint-parent",
+        cwdHash: hashCliSessionText(dir),
+        forkNextResume: fork ? true : undefined,
+        resumeCheckpointId: checkpoint,
+      },
+    });
+
+    expect(context.reusableCliSession).toEqual(expected);
   });
 
   it("keeps old-account history private after replacement and native-session clear", async () => {
