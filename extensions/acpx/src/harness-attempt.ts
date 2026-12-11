@@ -8,7 +8,7 @@ import {
   consumeAcpTurnStream,
   createLazyAcpElicitationHandler,
 } from "openclaw/plugin-sdk/acp-runtime";
-import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
+import { estimateTokens, IMAGE_BLOCK_TOKENS, shouldCompact } from "openclaw/plugin-sdk/agent-core";
 import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
@@ -22,6 +22,7 @@ import {
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
+  resolveCompactionTimeoutMs,
   runAgentEndSideEffectsAsync,
   setActiveEmbeddedRun,
   toolPolicy,
@@ -41,7 +42,7 @@ import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { assertAgyDefaultMode, prepareAgyContainedLaunch } from "./agy-contained.js";
-import { lastRecordedRequestId } from "./harness-compact.js";
+import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
@@ -77,6 +78,7 @@ export async function runAcpHarnessAttempt(params: {
     agentProcessEnvAllow?: readonly string[];
     agentProcessEnvBlock?: readonly string[];
   };
+  logger?: { warn: (message: string) => void };
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
@@ -166,10 +168,13 @@ export async function runAcpHarnessAttempt(params: {
   let assistant: Extract<AgentMessage, { role: "assistant" }> | undefined;
   let assistantIdempotencyKey: string | undefined;
   let contextTokens: number | undefined;
+  let contextUsed: number | undefined;
+  let attemptUsage: EmbeddedRunAttemptResult["attemptUsage"];
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
+  let compacting = false;
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -180,13 +185,14 @@ export async function runAcpHarnessAttempt(params: {
     isStreaming: () => started && !settled,
     isAborted: () => signal.aborted,
     ownsLiveness: () =>
-      started &&
       !settled &&
       !signal.aborted &&
-      (userWaits > 0 ||
-        Date.now() - lastActivityAtMs <
-          (runningTools.size ? ACP_QUIET_TOOL_MS : ACP_ACTIVITY_GRACE_MS)),
-    isCompacting: () => false,
+      (compacting ||
+        (started &&
+          (userWaits > 0 ||
+            Date.now() - lastActivityAtMs <
+              (runningTools.size ? ACP_QUIET_TOOL_MS : ACP_ACTIVITY_GRACE_MS)))),
+    isCompacting: () => compacting,
     cancel: () => controller.abort(),
     abort: () => controller.abort(),
     sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
@@ -484,6 +490,52 @@ export async function runAcpHarnessAttempt(params: {
       }
     }
     assertActive();
+    const promptText = promptParts.join("\n\n");
+    const previousAssistant = entries[previousAssistantIndex];
+    const measured =
+      previousAssistant?.type === "message" && previousAssistant.message.role === "assistant"
+        ? previousAssistant.message.usage?.contextUsage
+        : undefined;
+    if (
+      status.availableCommands?.some((command) => command.name === "compact") &&
+      lastRequestId === status.lastRequestId &&
+      input.contextTokenBudget &&
+      measured?.state === "available" &&
+      shouldCompact(
+        measured.promptTokens +
+          estimateTokens({ role: "user", content: promptText, timestamp: 0 }) +
+          images.length * IMAGE_BLOCK_TOKENS,
+        input.contextTokenBudget,
+        {
+          enabled: input.config?.agents?.defaults?.compaction?.enabled !== false,
+          reserveTokens: Math.min(20_000, input.contextTokenBudget / 4),
+          keepRecentTokens: 0,
+        },
+      )
+    ) {
+      compacting = true;
+      const compactFailure = await sendAcpCompact({
+        runtime,
+        handle,
+        sessionId: input.sessionId,
+        label: params.label,
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(
+            Math.min(resolveCompactionTimeoutMs(input.config), Math.floor(input.timeoutMs / 2)),
+          ),
+        ]),
+        assertActive,
+      })
+        .then((result) => (result.ok ? undefined : result.reason), formatErrorMessage)
+        .finally(() => {
+          compacting = false;
+        });
+      assertActive();
+      if (compactFailure) {
+        params.logger?.warn(`${params.label} budget compaction: ${compactFailure}`);
+      }
+    }
     const requestApproval: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
@@ -578,7 +630,7 @@ export async function runAcpHarnessAttempt(params: {
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
       handle,
-      text: promptParts.join("\n\n"),
+      text: promptText,
       mode: "prompt",
       requestId,
       signal,
@@ -601,8 +653,13 @@ export async function runAcpHarnessAttempt(params: {
       onBeforePrompt: assertActive,
       onEvent: (event) => {
         lastActivityAtMs = Date.now();
-        if (event.type === "status" && event.size) {
-          contextTokens = event.size;
+        if (event.type === "status") {
+          if (typeof event.size === "number" && Number.isFinite(event.size) && event.size > 0) {
+            contextTokens = event.size;
+          }
+          if (typeof event.used === "number" && Number.isFinite(event.used) && event.used > 0) {
+            contextUsed = event.used;
+          }
         }
       },
       onPromptStarted: () => {
@@ -729,6 +786,41 @@ export async function runAcpHarnessAttempt(params: {
     }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
     assertActive();
+    const inputTokens = usage?.inputTokens ?? 0;
+    const outputTokens = usage?.outputTokens ?? 0;
+    const cacheReadTokens = usage?.cachedReadTokens ?? 0;
+    const cacheWriteTokens = usage?.cachedWriteTokens ?? 0;
+    const totalTokens =
+      usage?.totalTokens ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
+    const contextUsage =
+      contextUsed !== undefined
+        ? {
+            state: "available" as const,
+            promptTokens: contextUsed,
+            totalTokens: contextUsed,
+          }
+        : undefined;
+    if (usage || contextUsage) {
+      attemptUsage = {
+        ...(usage
+          ? {
+              input: inputTokens,
+              output: outputTokens,
+              ...(usage.cachedReadTokens !== undefined
+                ? { cacheRead: usage.cachedReadTokens }
+                : {}),
+              ...(usage.cachedWriteTokens !== undefined
+                ? { cacheWrite: usage.cachedWriteTokens }
+                : {}),
+              total: totalTokens,
+              ...(usage.thoughtTokens !== undefined
+                ? { reasoningTokens: usage.thoughtTokens }
+                : {}),
+            }
+          : {}),
+        ...(contextUsage ? { contextUsage } : {}),
+      };
+    }
     assistant = {
       role: "assistant",
       provider: input.provider,
@@ -741,12 +833,13 @@ export async function runAcpHarnessAttempt(params: {
       stopReason: cancelled ? "aborted" : "stop",
       timestamp: Date.now(),
       usage: {
-        input: usage?.inputTokens ?? 0,
-        output: usage?.outputTokens ?? 0,
-        cacheRead: usage?.cachedReadTokens ?? 0,
-        cacheWrite: usage?.cachedWriteTokens ?? 0,
-        totalTokens: usage?.totalTokens ?? 0,
+        input: inputTokens,
+        output: outputTokens,
+        cacheRead: cacheReadTokens,
+        cacheWrite: cacheWriteTokens,
+        totalTokens,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        ...(contextUsage ? { contextUsage } : {}),
       },
     };
     const written = await appendSessionTranscriptMessageByIdentityStrict({
@@ -815,6 +908,7 @@ export async function runAcpHarnessAttempt(params: {
     assistantTexts: text ? [text] : [],
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
+    ...(attemptUsage ? { attemptUsage } : {}),
     ...(assistantIdempotencyKey
       ? {
           assistantTranscriptOwned: true,
