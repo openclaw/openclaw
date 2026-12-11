@@ -136,35 +136,101 @@ export function registerBrowserAgentActHookRoutes(
           signal,
           assertCurrentUrlAllowed,
           // Existing-session Chrome MCP has no dialog hook primitive. Patch
-          // one-shot window dialog functions in-page, then restore them.
+          // one-shot window dialog functions across the top window and loaded
+          // same-origin iframes, then restore all patched windows on trigger.
           fn: `() => {
-              const state = (window.__openclawDialogHook ??= {});
-              if (!state.originals) {
-                state.originals = {
-                  alert: window.alert.bind(window),
-                  confirm: window.confirm.bind(window),
-                  prompt: window.prompt.bind(window),
-                };
+              const collectWindows = (root) => {
+                const visited = [];
+                const stack = [root];
+                while (stack.length) {
+                  const current = stack.pop();
+                  if (!current || visited.includes(current)) {
+                    continue;
+                  }
+                  visited.push(current);
+                  let length = 0;
+                  try {
+                    length = current.frames ? current.frames.length : 0;
+                  } catch {
+                    continue;
+                  }
+                  for (let i = 0; i < length; i += 1) {
+                    try {
+                      const child = current.frames[i];
+                      if (!child) {
+                        continue;
+                      }
+                      void child.document;
+                      if (
+                        typeof child.alert === "function" &&
+                        typeof child.confirm === "function" &&
+                        typeof child.prompt === "function"
+                      ) {
+                        stack.push(child);
+                      }
+                    } catch {
+                      // Skip cross-origin or inaccessible frames.
+                    }
+                  }
+                }
+                return visited;
+              };
+              if (typeof window.__openclawDialogHook?.restore === "function") {
+                window.__openclawDialogHook.restore();
               }
-              const originals = state.originals;
+              const rootState = (window.__openclawDialogHook ??= {});
+              const patched = [];
+              for (const target of collectWindows(window)) {
+                try {
+                  const targetState = (target.__openclawDialogHook ??= {});
+                  if (!targetState.originals) {
+                    targetState.originals = {
+                      alert: target.alert.bind(target),
+                      confirm: target.confirm.bind(target),
+                      prompt: target.prompt.bind(target),
+                    };
+                  }
+                  patched.push({ target, originals: targetState.originals });
+                } catch {
+                  // Skip frames that reject property writes.
+                }
+              }
               const restore = () => {
-                window.alert = originals.alert;
-                window.confirm = originals.confirm;
-                window.prompt = originals.prompt;
-                delete window.__openclawDialogHook;
+                for (const { target, originals } of patched) {
+                  try {
+                    target.alert = originals.alert;
+                    target.confirm = originals.confirm;
+                    target.prompt = originals.prompt;
+                    delete target.__openclawDialogHook;
+                  } catch {
+                    // Ignore detached or navigated frames.
+                  }
+                }
+                try {
+                  delete window.__openclawDialogHook;
+                } catch {
+                  // Ignore non-configurable cleanup errors.
+                }
               };
-              window.alert = () => {
-                restore();
-                return undefined;
-              };
-              window.confirm = () => {
-                restore();
-                return ${accept ? "true" : "false"};
-              };
-              window.prompt = () => {
-                restore();
-                return ${accept ? JSON.stringify(promptText ?? "") : "null"};
-              };
+              rootState.restore = restore;
+              for (const { target } of patched) {
+                try {
+                  target.alert = () => {
+                    restore();
+                    return undefined;
+                  };
+                  target.confirm = () => {
+                    restore();
+                    return ${accept ? "true" : "false"};
+                  };
+                  target.prompt = () => {
+                    restore();
+                    return ${accept ? JSON.stringify(promptText ?? "") : "null"};
+                  };
+                } catch {
+                  // Skip frames that reject property writes.
+                }
+              }
               return true;
             }`,
         });

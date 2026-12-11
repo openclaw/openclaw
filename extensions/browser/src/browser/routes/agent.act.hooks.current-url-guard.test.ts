@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { expectResponse, runRoute } from "./agent-route.test-support.js";
 import { createBrowserRouteApp } from "./test-helpers.js";
@@ -143,5 +144,70 @@ describe("agent act hook current URL guard", () => {
         filePaths: resolvedPaths,
       }),
     );
+  });
+
+  it("arms one-shot dialog hooks across loaded same-origin iframes and restores all windows on trigger", async () => {
+    const createWindow = (frames: unknown[] = []) => {
+      const alert = vi.fn(() => undefined);
+      const confirm = vi.fn(() => false);
+      const prompt = vi.fn(() => "native-prompt");
+      return {
+        alert,
+        confirm,
+        prompt,
+        document: {},
+        frames,
+        native: { alert, confirm, prompt },
+      };
+    };
+
+    const nestedIframe = createWindow();
+    const crossOriginIframe = {
+      get document() {
+        throw new Error("SecurityError: Blocked a frame with origin");
+      },
+    };
+    const sameOriginIframe = createWindow([nestedIframe, crossOriginIframe]);
+    const topWindow = createWindow([sameOriginIframe]);
+
+    const response = await callHook(
+      "/hooks/dialog",
+      { accept: true, promptText: "yes" },
+      { driver: "existing-session" },
+      true,
+    );
+    expectResponse(response, { ok: true });
+    expect(mcp.evaluateChromeMcpScript).toHaveBeenCalledTimes(1);
+    const call = mcp.evaluateChromeMcpScript.mock.calls[0] as unknown as [{ fn: string }];
+    const runHook = () => vm.runInNewContext(`(${call[0].fn})()`, { window: topWindow });
+
+    expect(runHook()).toBe(true);
+    // Triggering confirm inside the same-origin iframe consumes the one-shot hook.
+    expect(sameOriginIframe.confirm()).toBe(true);
+    expect(sameOriginIframe.native.confirm).not.toHaveBeenCalled();
+
+    // All windows (top, child, nested) are restored after the one-shot trigger.
+    expect(topWindow.confirm()).toBe(false);
+    expect(topWindow.native.confirm).toHaveBeenCalledTimes(1);
+    expect(sameOriginIframe.confirm()).toBe(false);
+    expect(sameOriginIframe.native.confirm).toHaveBeenCalledTimes(1);
+    expect(nestedIframe.prompt()).toBe("native-prompt");
+    expect(nestedIframe.native.prompt).toHaveBeenCalledTimes(1);
+
+    // Re-arming before consumption replaces the armed response without double-wrapping.
+    expect(runHook()).toBe(true);
+    const rearmResponse = await callHook(
+      "/hooks/dialog",
+      { accept: false },
+      { driver: "existing-session" },
+      true,
+    );
+    expectResponse(rearmResponse, { ok: true });
+    const rearmCall = mcp.evaluateChromeMcpScript.mock.calls[1] as unknown as [{ fn: string }];
+    expect(vm.runInNewContext(`(${rearmCall[0].fn})()`, { window: topWindow })).toBe(true);
+    expect(nestedIframe.confirm()).toBe(false);
+    expect(nestedIframe.native.confirm).not.toHaveBeenCalled();
+    expect(topWindow.confirm()).toBe(false);
+    expect(topWindow.native.confirm).toHaveBeenCalledTimes(2);
   });
 });
