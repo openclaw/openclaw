@@ -225,8 +225,8 @@ export function renderMutationMessage(message: ModelProviderRowMessage | undefin
   return (
     <>
       <InlineAlert
-        class="model-providers__mutation-message"
         tone={message.kind === "error" ? "danger" : message.kind}
+        style={message.help ? { "--accent": "currentColor" } : undefined}
       >
         {message.text}
         {message.help ? (

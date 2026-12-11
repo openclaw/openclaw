@@ -288,11 +288,6 @@
   background: transparent;
 }
 
-.model-providers__mutation-message a {
-  color: inherit;
-  text-decoration: underline;
-}
-
 .model-providers__provider-list {
   display: grid;
   gap: calc(var(--space-3) * 1.5);
