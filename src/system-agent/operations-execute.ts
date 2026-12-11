@@ -101,6 +101,11 @@ export async function executeSystemAgentOperation(
       runtime.log(formatSystemAgentOverview(overview));
       return { applied: false };
     }
+    case "docs-lookup": {
+      const { lookupSystemAgentDocs } = await import("./docs-lookup.js");
+      runtime.log(await lookupSystemAgentDocs(operation));
+      return { applied: false };
+    }
     case "agents": {
       const overview = await loadOverviewForOperation(opts.deps);
       runtime.log(
