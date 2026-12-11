@@ -128,11 +128,11 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
 
       return params;
     },
-    processStreamOptions: {
+    processStreamOptions: (baseUrl) => ({
       serviceTier: options?.serviceTier,
       applyServiceTierPricing: (usage, serviceTier) =>
-        applyResponsesServiceTierPricing(usage, serviceTier, model),
-    },
+        applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
+    }),
   });
 
   return stream;

@@ -21,6 +21,7 @@ import {
   finalizeOpenAICompletionsToolCalls,
   hasOpenAICompletionsDeltaContent,
 } from "../providers/openai-completions-tool-calls.js";
+import type { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import {
   appendAssistantMessageDiagnostic,
@@ -137,6 +138,7 @@ export async function processCompletionsStream(
   options?: {
     signal?: AbortSignal;
     emitReasoning?: boolean;
+    applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
   } & (
@@ -410,6 +412,7 @@ export async function processCompletionsStream(
     }
   };
   const events = directMode ? responseStream : iterateModelStream(responseStream, options?.signal);
+  let serviceTier: ChatCompletionChunk["service_tier"];
   let maxReasoningTokens = 0;
   let reasoningOpaque: string | undefined;
   let providerProcessingMs: number | undefined;
@@ -420,6 +423,7 @@ export async function processCompletionsStream(
       continue;
     }
     const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
+    serviceTier = chunk.service_tier ?? serviceTier;
     const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
     const usage = chunk.usage || choice?.usage;
     const rawChoiceDelta = choice?.delta ?? choice?.message;
@@ -462,6 +466,9 @@ export async function processCompletionsStream(
       output.usage = parseOpenAICompletionsUsage(usage, model, {
         includeReasoningTokens: !directMode,
       });
+      if (serviceTier && output.usage.cost.totalOrigin !== "provider-billed") {
+        options?.applyServiceTierPricing?.(output.usage, serviceTier, model);
+      }
       const terminalUsage = Boolean(
         finishReason || choice?.finish_reason || chunk.choices?.length === 0,
       );

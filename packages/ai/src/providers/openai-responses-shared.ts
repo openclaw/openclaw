@@ -5,6 +5,7 @@ import type {
 } from "openai/resources/responses/responses.js";
 import { codeModeToolSurfaceObserver, type BaseOpenAIStreamOptions } from "../provider-options.js";
 import { prepareModelRequestBody } from "../transports/model-request-body.js";
+import { isNativeOpenAIEndpoint } from "../transports/openai-completions-compat.js";
 import {
   buildOpenAIResponsesReasoningReplayMetadata,
   suppressOpenAIResponsesCompaction,
@@ -67,16 +68,27 @@ export {
   createOpenAIResponsesAssistantOutput as createResponsesAssistantOutput,
 } from "../transports/openai-responses-replay-internal.js";
 
+const fastPricing = new Map([
+  ["gpt-5.5", { multiplier: 2.5, nativeOnly: false }],
+  ["gpt-4.1", { multiplier: 1.75, nativeOnly: true }],
+  ["gpt-4.1-2025-04-14", { multiplier: 1.75, nativeOnly: true }],
+]);
+
 export function applyResponsesServiceTierPricing(
   usage: Usage,
   serviceTier: ResponseCreateParamsStreaming["service_tier"] | "fast" | undefined,
-  model: Pick<Model, "id">,
+  model: Pick<Model, "id"> & Partial<Pick<Model, "baseUrl">>,
+  baseUrl = model.baseUrl,
 ): void {
   let multiplier = 1;
   if (serviceTier === "flex") {
     multiplier = 0.5;
   } else if (serviceTier === "priority" || serviceTier === "fast") {
-    multiplier = model.id === "gpt-5.5" ? 2.5 : 2;
+    const rate = fastPricing.get(model.id);
+    multiplier =
+      rate && (!rate.nativeOnly || !baseUrl || isNativeOpenAIEndpoint({ baseUrl }))
+        ? rate.multiplier
+        : 2;
   }
   if (multiplier === 1) {
     return;
@@ -154,6 +166,7 @@ export function applyCommonResponsesParams<TApi extends Api>(
 }
 
 type ResponsesClient = {
+  baseURL: string;
   responses: {
     create(
       params: ResponseCreateParamsStreaming,
@@ -187,7 +200,9 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     model: Model<TApi>,
     replayMode: OpenAIResponsesReplayMode,
   ) => OpenAIResponsesRequestParams;
-  processStreamOptions?: Pick<ResponsesStreamOptions, "serviceTier" | "applyServiceTierPricing">;
+  processStreamOptions?: (
+    baseUrl: string,
+  ) => Pick<ResponsesStreamOptions, "serviceTier" | "applyServiceTierPricing">;
 }): Promise<void> {
   const { stream, output, options } = params;
 
@@ -270,7 +285,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       firstEventTimeoutMs !== undefined ||
       onFirstEventTimeout !== undefined
         ? {
-            ...params.processStreamOptions,
+            ...params.processStreamOptions?.(client.baseURL),
             firstEventTimeoutMs,
             abortFirstEventStream: firstEventAbort.abort,
             onFirstEventTimeout,
