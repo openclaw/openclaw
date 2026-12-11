@@ -72,11 +72,12 @@ enum GatewaySessionRole {
 }
 
 /// Node sessions carry the Gateway host and, once resolved, the socket's remote address;
-/// operator sessions carry whether they hold `operator.admin`.
+/// operator sessions carry whether they hold `operator.admin` and whether their Gateway role allows it.
 struct GatewaySessionInfo: Equatable {
     var serverName: String?
     var remoteAddress: String?
     var hasAdminScope = false
+    var roleAllowsAdmin: Bool?
     var profileID: String?
 }
 
@@ -111,6 +112,7 @@ enum GatewaySessionPhase: Equatable {
                 serverName: info.serverName,
                 remoteAddress: address,
                 hasAdminScope: info.hasAdminScope,
+                roleAllowsAdmin: info.roleAllowsAdmin,
                 profileID: info.profileID))
         case (_, .addressResolved), (.idle, .dropped), (.connecting, .attemptStarted):
             self
@@ -452,6 +454,10 @@ final class NodeAppModel {
 
     var hasOperatorAdminScope: Bool {
         self.connection.operator.connectedInfo?.hasAdminScope == true
+    }
+
+    var operatorRoleAllowsAdmin: Bool? {
+        self.connection.operator.connectedInfo?.roleAllowsAdmin
     }
 
     var gatewayConnected: Bool {
@@ -4668,6 +4674,7 @@ extension NodeAppModel {
         else { return }
         guard let route = await self.operatorGateway.currentRoute() else { return }
         let scopes = await self.operatorGateway.currentOperatorScopes(ifCurrentRoute: route)
+        let roleAllowsAdmin = await self.operatorGateway.currentOperatorRoleAllowsAdmin(ifCurrentRoute: route)
         let profileID = await self.operatorGateway.currentReactionAccess(ifCurrentRoute: route)?.userID
         // Control UI pages build their URL when they appear after connect; admit the mount first.
         await self.refreshControlUiBasePath(stableID: stableID, routeGeneration: routeGeneration)
@@ -4687,6 +4694,7 @@ extension NodeAppModel {
         self.apply(
             .connected(GatewaySessionInfo(
                 hasAdminScope: scopes?.contains("operator.admin") == true,
+                roleAllowsAdmin: roleAllowsAdmin,
                 profileID: profileID)),
             to: .operator,
             route: (routeGeneration, stableID))

@@ -31,6 +31,29 @@ struct SettingsHubTests {
         }
     }
 
+    @Test func `Limited Gateway access guidance follows the role ceiling`() {
+        #expect(SettingsProTab.gatewayAccessLimit(isLimited: false, roleAllowsAdmin: false) == nil)
+        #expect(SettingsProTab.gatewayAccessLimit(isLimited: false, roleAllowsAdmin: nil) == nil)
+        #expect(SettingsProTab.gatewayAccessLimit(isLimited: true, roleAllowsAdmin: false) == .role)
+        #expect(SettingsProTab.gatewayAccessLimit(isLimited: true, roleAllowsAdmin: true) == .pairing)
+        #expect(SettingsProTab.gatewayAccessLimit(isLimited: true, roleAllowsAdmin: nil) == .roleOrPairing)
+    }
+
+    @Test func `Connected operator keeps the role ceiling after its address resolves`() {
+        let model = NodeAppModel()
+        model.apply(
+            .connected(GatewaySessionInfo(hasAdminScope: false, roleAllowsAdmin: false)),
+            to: .operator,
+            route: nil)
+        #expect(model.operatorRoleAllowsAdmin == false)
+
+        let resolved = GatewaySessionPhase
+            .connected(GatewaySessionInfo(hasAdminScope: false, roleAllowsAdmin: false))
+            .applying(.addressResolved("192.0.2.10"))
+        #expect(resolved.connectedInfo?.roleAllowsAdmin == false)
+        #expect(resolved.connectedInfo?.remoteAddress == "192.0.2.10")
+    }
+
     @Test("Account header names the person and adds the email only when it is not the name")
     func accountHeaderNamesPersonAndDistinctEmail() throws {
         func profile(_ json: String) -> SettingsAccount.Answer {

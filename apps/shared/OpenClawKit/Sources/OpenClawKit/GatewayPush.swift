@@ -39,6 +39,10 @@ extension HelloOk {
         guard let values = auth["scopes"]?.value as? [AnyCodable] else { return nil }
         return Set(values.compactMap { $0.value as? String })
     }
+
+    public func advertisedRoleAllowsAdmin() -> Bool? {
+        auth["roleAllowsAdmin"]?.value as? Bool
+    }
 }
 
 /// Server-push messages from the gateway websocket.

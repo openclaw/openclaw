@@ -108,6 +108,7 @@ public actor GatewayNodeSession {
     private var serverMethods: Set<String>?
     private var serverCapabilities: Set<GatewayServerCapability>?
     private var operatorScopes: Set<String>?
+    private var operatorRoleAllowsAdmin: Bool?
     private var multipleSessionSharingIdentities: Bool?
     var reactionAccess: GatewayReactionAccessFacts?
     private var attachmentLimits: GatewayAttachmentLimits?
@@ -638,6 +639,10 @@ public actor GatewayNodeSession {
         self.currentRouteValue(self.operatorScopes, ifCurrentRoute: route)
     }
 
+    public func currentOperatorRoleAllowsAdmin(ifCurrentRoute route: GatewayNodeSessionRoute) -> Bool? {
+        self.currentRouteValue(self.operatorRoleAllowsAdmin, ifCurrentRoute: route)
+    }
+
     /// The released Control UI accepts only shared startup credentials. Return
     /// them only when this exact live operator route selected them.
     public func controlUIDashboardLegacyCredentials(
@@ -892,6 +897,7 @@ extension GatewayNodeSession {
         self.serverCapabilities = Set(
             GatewayServerCapability.allCases.filter { snapshot.supportsServerCapability($0) })
         self.operatorScopes = snapshot.advertisedOperatorScopes()
+        self.operatorRoleAllowsAdmin = snapshot.advertisedRoleAllowsAdmin()
         self.multipleSessionSharingIdentities =
             snapshot.policy["hasMultipleSessionSharingIdentities"]?.value as? Bool
         self.reactionAccess = GatewayReactionAccessFacts(hello: snapshot)
@@ -935,6 +941,7 @@ extension GatewayNodeSession {
         self.serverMethods = nil
         self.serverCapabilities = nil
         self.operatorScopes = nil
+        self.operatorRoleAllowsAdmin = nil
         self.multipleSessionSharingIdentities = nil
         self.reactionAccess = nil
         self.attachmentLimits = nil

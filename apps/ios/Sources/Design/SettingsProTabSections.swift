@@ -497,8 +497,26 @@ extension SettingsProTab {
         .accessibilityLabel(Text(title))
     }
 
+    enum GatewayAccessLimit: Equatable {
+        case role
+        case pairing
+        case roleOrPairing
+    }
+
+    static func gatewayAccessLimit(isLimited: Bool, roleAllowsAdmin: Bool?) -> GatewayAccessLimit? {
+        guard isLimited else { return nil }
+        switch roleAllowsAdmin {
+        case false?: return .role
+        case true?: return .pairing
+        case nil: return .roleOrPairing
+        }
+    }
+
     var gatewaySetupCard: some View {
-        let limited = appModel.isOperatorGatewayConnected && !appModel.hasOperatorAdminScope
+        let accessLimit = Self.gatewayAccessLimit(
+            isLimited: appModel.isOperatorGatewayConnected && !appModel.hasOperatorAdminScope,
+            roleAllowsAdmin: appModel.operatorRoleAllowsAdmin)
+        let offersUpgrade = accessLimit == .pairing || accessLimit == .roleOrPairing
         return Section {
             if let link = self.stagedGatewaySetupLink {
                 if let destination = GatewayProxyLoginDestination(link: link) {
@@ -520,7 +538,7 @@ extension SettingsProTab {
                     self.showPairingCode()
                     self.showGatewayPairing = true
                 } label: {
-                    Text(limited ? "Upgrade access" : "Add Gateway")
+                    Text(offersUpgrade ? "Upgrade access" : "Add Gateway")
                         .font(SettingsType.label)
                 }
                 .disabled(self.connectingGateway != nil)
@@ -529,8 +547,17 @@ extension SettingsProTab {
         } footer: {
             if let status = self.setupStatusLine, self.setupStatusText != nil {
                 SettingsFootnote(verbatim: status)
-            } else if limited {
-                SettingsFootnote("Pair again with a full-access setup code.")
+            } else if let accessLimit {
+                switch accessLimit {
+                case .role:
+                    SettingsFootnote(
+                        "Your Gateway role doesn't include admin access. Ask a Gateway admin to change your role.")
+                case .pairing:
+                    SettingsFootnote("Pair again with a full-access setup code.")
+                case .roleOrPairing:
+                    SettingsFootnote(
+                        "Pair again with a full-access setup code, or ask a Gateway admin if your role limits access.")
+                }
             }
         }
     }

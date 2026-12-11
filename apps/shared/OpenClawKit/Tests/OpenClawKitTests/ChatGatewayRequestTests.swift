@@ -953,6 +953,25 @@ struct ChatGatewayPayloadCodecTests {
         #expect(hello.supportsServerCapability(.publishedModelCatalog))
     }
 
+    @Test func `hello role admin ceiling is read only when the Gateway sends it`() throws {
+        func decode(_ auth: String) throws -> HelloOk {
+            let data = Data("""
+            {"type":"hello-ok","protocol":4,"server":{},"features":{},
+             "snapshot":{"presence":[],"health":{},"stateVersion":{"presence":0,"health":0},"uptimeMs":0},
+             "auth":\(auth),"policy":{}}
+            """.utf8)
+            return try JSONDecoder().decode(HelloOk.self, from: data)
+        }
+
+        let limited = try decode(#"{"role":"operator","scopes":["operator.read"],"roleAllowsAdmin":false}"#)
+        let allowed = try decode(#"{"role":"operator","scopes":["operator.read"],"roleAllowsAdmin":true}"#)
+        let unknown = try decode(#"{"role":"operator","scopes":["operator.read"]}"#)
+
+        #expect(limited.advertisedRoleAllowsAdmin() == false)
+        #expect(allowed.advertisedRoleAllowsAdmin() == true)
+        #expect(unknown.advertisedRoleAllowsAdmin() == nil)
+    }
+
     @Test func `hello operator scopes preserve the exact advertised authorization`() {
         let snapshot = Snapshot(
             presence: [],
