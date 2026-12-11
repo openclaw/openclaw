@@ -316,6 +316,50 @@ it("keeps bundled plugin dependency links resolvable inside the published releas
   expect(await fs.readFile(path.join(link, "native", "binding.node"), "utf8")).toBe("native-bytes");
 });
 
+it("rewrites a link chain when the outer link is visited before its inner hop", async () => {
+  const dir = await prefix();
+  const stage = await allocateStaging({ id: "candidate" }, dir);
+  const root = stage.releaseRoot;
+  const pkg = path.join(root, "vendor", "package");
+  await fs.mkdir(pkg, { recursive: true });
+  await fs.writeFile(path.join(pkg, "binding.node"), "native-bytes");
+  // `outer` points to staging `inner`, which points to staging `package`. The names force
+  // `outer` to be visited first, before `inner` has been rewritten.
+  const inner = path.join(root, "vendor", "zz-inner");
+  await fs.symlink(pkg, inner, "junction");
+  const outer = path.join(root, "vendor", "aa-outer");
+  await fs.symlink(inner, outer, "junction");
+
+  const releaseRoot = await publishStaging(stage);
+
+  const publishedOuter = path.join(releaseRoot, "vendor", "aa-outer");
+  const publishedInner = path.join(releaseRoot, "vendor", "zz-inner");
+  expect(path.resolve(path.dirname(publishedInner), await fs.readlink(publishedInner))).toBe(
+    path.join(releaseRoot, "vendor", "package"),
+  );
+  expect(path.resolve(path.dirname(publishedOuter), await fs.readlink(publishedOuter))).toBe(
+    path.join(releaseRoot, "vendor", "zz-inner"),
+  );
+  expect(await fs.readFile(path.join(publishedOuter, "binding.node"), "utf8")).toBe("native-bytes");
+});
+
+it("keeps a link whose staging target was already absent before publish", async () => {
+  const dir = await prefix();
+  const stage = await allocateStaging({ id: "candidate" }, dir);
+  const linkParent = path.join(stage.releaseRoot, "dist", "extensions", "plugin", "node_modules");
+  await fs.mkdir(linkParent, { recursive: true });
+  const recorded = path.join(stage.releaseRoot, "node_modules", "absent");
+  await fs.symlink(recorded, path.join(linkParent, "dep"), "junction");
+
+  const releaseRoot = await publishStaging(stage);
+
+  expect(
+    await fs.readlink(
+      path.join(releaseRoot, "dist", "extensions", "plugin", "node_modules", "dep"),
+    ),
+  ).toBe(recorded);
+});
+
 it.each(["relative", "external", "dangling"] as const)(
   "leaves %s dist links verbatim across the publish rename",
   async (kind) => {

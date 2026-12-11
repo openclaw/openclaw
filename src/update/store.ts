@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Dirent } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
@@ -88,44 +88,79 @@ export async function publishStaging(staging: Staging): Promise<string> {
   return releaseRoot;
 }
 
-/** Rewrites release links pointing into the retired staging tree; other links are left as-is. */
+type StagingLink = { path: string; recorded: string; type: "junction" | "file" };
+
+/**
+ * Rewrites release links pointing into the retired staging tree; other links are left as-is.
+ *
+ * Links are collected before any rewrite because a link's target may itself be a link that
+ * still resolves into staging: rewriting a chain in place would make outer links undecidable
+ * once their inner hop moves, and deciding them by traversal order misses valid chains.
+ */
 async function rebaseStagingLinks(root: string, oldRoot: string, newRoot: string): Promise<void> {
-  let entries: Dirent[];
-  try {
-    entries = await fs.readdir(root, { withFileTypes: true });
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
+  const links = await collectStagingLinks(root, oldRoot, newRoot);
+  for (const link of links) {
+    await fs.unlink(link.path);
+    await fs.symlink(
+      path.join(newRoot, path.relative(oldRoot, link.recorded)),
+      link.path,
+      link.type,
+    );
+  }
+}
+
+async function collectStagingLinks(
+  root: string,
+  oldRoot: string,
+  newRoot: string,
+): Promise<StagingLink[]> {
+  const links: StagingLink[] = [];
+  const seen = new Set<string>();
+  async function walk(dir: string): Promise<void> {
+    // Junctions can revisit a directory; walk each real path once.
+    const real = await fs.realpath(dir);
+    if (seen.has(real)) {
       return;
     }
-    throw error;
-  }
-  for (const entry of entries) {
-    const entryPath = path.join(root, entry.name);
-    if (entry.isDirectory()) {
-      await rebaseStagingLinks(entryPath, oldRoot, newRoot);
-      continue;
-    }
-    if (!entry.isSymbolicLink()) {
-      continue;
-    }
-    const target = path.resolve(path.dirname(entryPath), await fs.readlink(entryPath));
-    if (!isPathInside(oldRoot, target)) {
-      continue;
-    }
-    const newTarget = path.join(newRoot, path.relative(oldRoot, target));
-    let type: "junction" | "file";
+    seen.add(real);
+    let entries: Dirent[];
     try {
-      type = (await fs.stat(newTarget)).isDirectory() ? "junction" : "file";
+      entries = await fs.readdir(dir, { withFileTypes: true });
     } catch (error) {
-      // The staging target was already absent before publish; keep the link verbatim.
       if (hasErrnoCode(error, "ENOENT")) {
-        continue;
+        return;
       }
       throw error;
     }
-    await fs.unlink(entryPath);
-    await fs.symlink(newTarget, entryPath, type);
+    for (const entry of entries) {
+      const entryPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(entryPath);
+        continue;
+      }
+      if (!entry.isSymbolicLink()) {
+        continue;
+      }
+      const recorded = path.resolve(path.dirname(entryPath), await fs.readlink(entryPath));
+      if (!isPathInside(oldRoot, recorded)) {
+        continue;
+      }
+      // The target's own link type, not its current existence: the staging tree is retired.
+      let target: Stats;
+      try {
+        target = await fs.lstat(path.join(newRoot, path.relative(oldRoot, recorded)));
+      } catch (error) {
+        // The staging target was already absent before publish; keep the link verbatim.
+        if (hasErrnoCode(error, "ENOENT")) {
+          continue;
+        }
+        throw error;
+      }
+      links.push({ path: entryPath, recorded, type: target.isDirectory() ? "junction" : "file" });
+    }
   }
+  await walk(root);
+  return links;
 }
 
 async function readJson<T>(file: string): Promise<T | null> {
