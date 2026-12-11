@@ -165,7 +165,7 @@ it("retains failed cleanup custody and exposes the original failure to lifecycle
 });
 
 it.each(["refresh", "error"] as const)(
-  "coalesces appends and defers an interrupted sweep until the next interval (%s)",
+  "coalesces appends and backs off before starting a new sweep (%s)",
   async (outcome) => {
     const request = createRequest(tempDirs.make("trajectory-retention-cadence-"));
     const now = Date.parse("2026-07-26T00:00:00Z");
@@ -173,7 +173,8 @@ it.each(["refresh", "error"] as const)(
     fixture.releaseReader.mockImplementation(() => {});
     fixture.releaseExecution.mockResolvedValue(undefined);
     fixture.read.mockResolvedValue({ runs: [], sessionId: "current", cutoff: 0, maxBytes: 1 });
-    const interrupted = { complete: false, refresh: true };
+    const interrupted = { complete: false, refresh: true, deleted: 0, deletedBytes: 0 };
+    const backoffMs = outcome === "refresh" ? 60_000 : 60 * 60 * 1_000;
     fixture.write.mockResolvedValueOnce("sweep");
     if (outcome === "refresh") {
       fixture.write.mockResolvedValueOnce(interrupted);
@@ -187,12 +188,16 @@ it.each(["refresh", "error"] as const)(
       await pending;
       expect(fixture.read).toHaveBeenCalledOnce();
       expect(fixture.write).toHaveBeenCalledTimes(2);
-      clock.mockReturnValue(now + 60 * 60 * 1_000 - 1);
+      clock.mockReturnValue(now + backoffMs - 1);
       expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
       expect(fixture.read).toHaveBeenCalledOnce();
 
-      clock.mockReturnValue(now + 60 * 60 * 1_000);
-      fixture.write.mockResolvedValueOnce("next-sweep").mockResolvedValueOnce({ complete: true });
+      clock.mockReturnValue(now + backoffMs);
+      fixture.write.mockResolvedValueOnce("next-sweep").mockResolvedValueOnce({
+        complete: true,
+        deleted: 0,
+        deletedBytes: 0,
+      });
       const next = scheduleSqliteTrajectoryRuntimeRetention(request);
       expect(next).toBeDefined();
       await next;
