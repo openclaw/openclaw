@@ -43,6 +43,7 @@ import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { assertAgyDefaultMode, prepareAgyContainedLaunch } from "./agy-contained.js";
 import { lastRecordedRequestId } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
+import { createAcpToolCallProjection } from "./harness-tool-calls.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 type ToolLoopback = NonNullable<
@@ -576,6 +577,14 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       await input.onPartialReply?.({ text: next });
     };
+    const toolCalls = createAcpToolCallProjection({
+      label: params.label,
+      emit: async (update) => {
+        emitAgentEvent({ runId: input.runId, sessionKey, sessionId: input.sessionId, ...update });
+        await input.onAgentEvent?.(update);
+        assertActive();
+      },
+    });
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
@@ -686,6 +695,7 @@ export async function runAcpHarnessAttempt(params: {
           } else {
             toolMetas.push(metadata);
           }
+          await toolCalls.observe(event);
           await input.onToolResult?.({ text: event.text });
         }
       },
@@ -723,6 +733,7 @@ export async function runAcpHarnessAttempt(params: {
     toolFacts = await loopback?.close();
     assertActive();
     cancelled = outcome.terminalStatus === "cancelled";
+    await toolCalls.settle();
     if (!text.trim() && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
@@ -792,16 +803,33 @@ export async function runAcpHarnessAttempt(params: {
         ...(contextUsage ? { contextUsage } : {}),
       },
     };
+    const preparation = {
+      source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
+        .assertLegacyCurrent,
+    };
+    for (const { message, idempotencyKey } of toolCalls.transcript(
+      { api: input.model.api, provider: input.provider, modelId: input.modelId },
+      requestId,
+    )) {
+      const toolWritten = await appendSessionTranscriptMessageByIdentityStrict({
+        ...transcript,
+        config: input.config,
+        runId: input.runId,
+        updateMode: "inline",
+        message: { ...message, idempotencyKey },
+        preparation,
+      });
+      if (toolWritten.kind !== "result") {
+        throw new Error("ACP tool transcript was not committed");
+      }
+    }
     const written = await appendSessionTranscriptMessageByIdentityStrict({
       ...transcript,
       config: input.config,
       runId: input.runId,
       updateMode: "inline",
       message: { ...assistant, idempotencyKey: assistantItemId },
-      preparation: {
-        source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
-          .assertLegacyCurrent,
-      },
+      preparation,
     });
     if (written.kind !== "result") {
       throw new Error("ACP assistant transcript was not committed");
