@@ -4,7 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as terminalNote from "../../packages/terminal-core/src/note.js";
 import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+} from "../../test/helpers/promise.js";
 import { readSessionEntryCount } from "../config/sessions/session-accessor.sqlite-entry-inventory.js";
 import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import { runSessionStartupMigration } from "../config/sessions/startup-migration-runtime.js";
@@ -366,7 +370,6 @@ it("drains the repaired database close before the next repair reopens it", async
     status: "done",
     endedAt: "2026-06-11T17:50:58.538Z",
   });
-  // Doctor closes only databases it opened itself.
   await closeOpenClawAgentDatabaseByPathAsync(legacy.databasePath);
   const target = { agentId: "main", path: legacy.databasePath };
   const closeEntered = createDeferred();
@@ -374,7 +377,6 @@ it("drains the repaired database close before the next repair reopens it", async
   const rewriteEntries = entryRepairs.rewriteDoctorSessionEntries;
   vi.spyOn(entryRepairs, "rewriteDoctorSessionEntries").mockImplementationOnce((params) => {
     const repaired = rewriteEntries(params);
-    // A resource started by the write is still draining when the repair closes the database.
     registerOpenClawAgentDatabaseAsyncResource({
       ...target,
       revoke() {},
@@ -385,14 +387,20 @@ it("drains the repaired database close before the next repair reopens it", async
     });
     return repaired;
   });
-  const repaired = applyRepair();
+  let settled = false;
+  const repaired = applyRepair().finally(() => {
+    settled = true;
+  });
   try {
     await awaitGateBeforeSettlement(
       closeEntered.promise,
       repaired,
       "Session entry repair settled before closing its database",
     );
-    // Until the drain finishes, the next repair must not be able to reopen this database.
+    for (let turn = 0; turn < 100; turn += 1) {
+      await nextEventLoopTurn();
+    }
+    expect(settled).toBe(false);
     expect(isAgentDatabaseClosing(target)).toBe(true);
   } finally {
     closeHeld.resolve();
