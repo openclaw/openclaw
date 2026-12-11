@@ -27,8 +27,7 @@ export function isRelativeAssistantMediaReference(url: string): boolean {
   return Boolean(trimmed) && !RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE.test(trimmed);
 }
 
-type InlineMediaMatch = MarkdownImageMatch &
-  ({ fileLink?: undefined } | { fileLink: true; label: string });
+type InlineMediaMatch = MarkdownImageMatch & { fileLink?: true };
 
 type ParsedMediaOutputSegment =
   | {
@@ -303,21 +302,16 @@ function cleanLineText(text: string): string {
 const MAX_MARKDOWN_IMAGE_LINE_LENGTH = 20_000;
 const MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE = 50;
 
-function removeMarkdownImageSpans(line: string, matches: InlineMediaMatch[]): string {
+function removeMarkdownImageSpans(line: string, matches: MarkdownImageMatch[]): string {
   const pieces: string[] = [];
   let cursor = 0;
   for (let index = 0; index < matches.length; index += 1) {
     const match = expectDefined(matches[index], "Markdown image span");
-    if (match.fileLink) {
-      pieces.push(line.slice(cursor, match.start), match.label);
-      cursor = match.end;
-      continue;
-    }
     let end = match.end;
     let next = matches[index + 1];
     let internalGap = "";
     // A gap inside the removed group may be the only separator between caption words.
-    while (next && !next.fileLink) {
+    while (next) {
       const gap = line.slice(end, next.start);
       if (!/^[ \t]*$/.test(gap)) {
         break;
@@ -511,7 +505,7 @@ export function splitMediaOutput(
       const preserveTrailingWhitespace = options.preserveTrailingWhitespace;
       const segmentPieces: string[] = [];
       const visiblePieces: string[] = [];
-      const extractedMedia: InlineMediaMatch[] = [];
+      const extractedMedia: MarkdownImageMatch[] = [];
       let cursor = 0;
 
       for (const mediaMatch of lineMedia) {
@@ -527,10 +521,6 @@ export function splitMediaOutput(
           (!markdownImageAllowlist && hasHttpUrlPrefix(target) && isValidMedia(target))
         ) {
           extractedMedia.push(mediaMatch);
-          if (mediaMatch.fileLink) {
-            segmentPieces.push(mediaMatch.label);
-            visiblePieces.push(mediaMatch.label);
-          }
           const beforeText = preserveTrailingWhitespace
             ? segmentPieces.join("")
             : cleanLineText(segmentPieces.join(""));
