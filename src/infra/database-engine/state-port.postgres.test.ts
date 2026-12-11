@@ -16,10 +16,15 @@ import {
   preparePostgresRestore,
   readBackupEngine,
 } from "../../snapshot/database-backup.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../../state/openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { readStateSchemaMinReader } from "../../state/openclaw-state-db-schema-version.js";
-import { resolveStateSchemaVersionToPublish } from "../../state/openclaw-state-schema-publication.js";
+import {
+  raiseStateSchemaMinReader,
+  resolveStateSchemaVersionToPublish,
+} from "../../state/openclaw-state-schema-publication.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
+import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { admitDatabasePortDescriptor } from "./port-descriptor.js";
 import { sqliteDatabasePortProvider } from "./port-provider.js";
 import { inspectDatabasePort, materializeDatabasePort } from "./port.worker.js";
@@ -47,10 +52,10 @@ describe.skipIf(!connection)("shared-state database port", () => {
     source.exec(descriptor.sqlite);
     source
       .prepare("INSERT INTO schema_meta VALUES ('primary','global',?,NULL,NULL,1,1)")
-      .run(OPENCLAW_STATE_SCHEMA_VERSION);
+      .run(STATE_SQLITE_LAYOUT_VERSION);
     resolveStateSchemaVersionToPublish(source);
     if (floor === 43) {
-      resolveStateSchemaVersionToPublish(source, floor);
+      runSqliteImmediateTransactionSync(source, () => raiseStateSchemaMinReader(source, floor));
     }
     expect(readStateSchemaMinReader(source)).toBe(floor);
     const namespace = `state_floor_${randomUUID().replaceAll("-", "")}`;
@@ -69,7 +74,10 @@ describe.skipIf(!connection)("shared-state database port", () => {
     expect(
       await rows(`SELECT to_jsonb(meta) -> 'min_reader' AS floor
       FROM "${namespace}".openclaw_schema_meta AS meta WHERE store = 'state'`),
-    ).toEqual([{ floor: floor < OPENCLAW_STATE_SCHEMA_VERSION ? floor : null }]);
+    ).toEqual([{ floor: null }]);
+    expect(
+      await rows(`SELECT version FROM "${namespace}".openclaw_schema_meta WHERE store = 'state'`),
+    ).toEqual([{ version: String(floor) }]);
     using restored = openNodeSqliteDatabase(":memory:");
     expect(
       await materializeDatabasePort({
@@ -81,6 +89,17 @@ describe.skipIf(!connection)("shared-state database port", () => {
       }),
     ).toEqual(copied);
     expect(readStateSchemaMinReader(restored)).toBe(floor);
+    expect(restored.prepare("PRAGMA user_version").get()).toEqual({ user_version: floor });
+    expect(restored.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
+      schema_version: floor,
+    });
+    expect(
+      restored
+        .prepare(
+          "SELECT name FROM pragma_table_info('config_machine_state') WHERE name='min_reader'",
+        )
+        .all(),
+    ).toEqual([]);
   });
 
   it("round-trips the complete inventory and restores exact and sanitized backups", async () => {

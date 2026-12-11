@@ -1,6 +1,6 @@
+import fs from "node:fs";
 // Install fixture mocks before importing the real maintenance owners.
 import "./doctor-health.test-support.js";
-import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -24,11 +24,12 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "../state/openclaw-agent-db.js";
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
-import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
-  CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
-} from "../state/openclaw-state-db-contract.js";
+  STATE_SQLITE_LAYOUT_VERSION,
+} from "../state/openclaw-schema-versions.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -156,7 +157,7 @@ it.each([
     const doctor = runDoctorHealthFlow(runtime, repairOptions);
     if (damage === "orphan") {
       await doctor;
-      expect(readDatabase(shared).version).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+      expect(readDatabase(shared).version).toBe(STATE_SQLITE_LAYOUT_VERSION);
       // Scoped archives retain source versions in metadata; inspect the full image here.
       const migrationBackups = backupPaths(shared, "openclaw.sqlite.pre-startup-migration-").filter(
         (name) => name.endsWith(".bak") && !name.endsWith(".scoped.bak"),
@@ -210,7 +211,8 @@ it.each([
       const target = kind === "state" ? shared : agent;
       const supported =
         kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION;
-      setSchemaVersion(target, supported - 1);
+      const predecessor = kind === "state" ? STATE_SQLITE_LAYOUT_VERSION - 1 : supported - 1;
+      setSchemaVersion(target, predecessor);
       if (kind === "state") {
         executeSql(shared, "DROP TABLE config_machine_state");
       }
@@ -227,9 +229,7 @@ it.each([
       const refusal = {
         code: "update-schema-bump-unfenced",
         updaterVersion,
-        databases: [
-          { kind, path: target, foundVersion: supported - 1, supportedVersion: supported },
-        ],
+        databases: [{ kind, path: target, foundVersion: predecessor, supportedVersion: supported }],
         commands: [
           "openclaw gateway stop",
           `npm install -g openclaw@${VERSION} --allow-scripts=openclaw`,
@@ -293,11 +293,11 @@ it.each([
       await closeOpenClawStateDatabaseAsync();
     }
     expect(readDatabase(shared)).toMatchObject({
-      version: deferred ? sourceVersion : OPENCLAW_STATE_SCHEMA_VERSION,
+      version: deferred ? sourceVersion : STATE_SQLITE_LAYOUT_VERSION,
       captureSessions: deferred ? [] : [{ id: captureSessionId, mode: "cli" }],
     });
     if (deferred) {
-      expect(readDatabase(shared).contentVersion).toBe(String(OPENCLAW_STATE_SCHEMA_VERSION));
+      expect(readDatabase(shared).contentVersion).toBe(String(STATE_SQLITE_LAYOUT_VERSION));
       expect(runtime.log).toHaveBeenCalledWith(
         expect.stringContaining(
           `Schema content applied; version publication deferred until update run ${run.runId} finishes`,

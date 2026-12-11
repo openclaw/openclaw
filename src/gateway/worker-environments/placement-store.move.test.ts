@@ -8,7 +8,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import * as operationAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../../state/openclaw-schema-versions.js";
 import {
   openOpenClawStateDatabase,
   type OpenClawStateDatabase,
@@ -233,7 +233,7 @@ describe("worker session placement moves", () => {
     });
     expect(begun.intent.operationId).toMatch(/^move:v1:[A-Za-z0-9_-]{43}$/u);
     expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
     expect(await store.getPlacementMoveAsync(SESSION.sessionId)).toEqual(begun.intent);
     expect(await store.readProjection([SESSION.sessionId, "missing"])).toMatchObject({

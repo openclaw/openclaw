@@ -29,6 +29,8 @@ export type PortDescriptor = PortSchema & {
   fragments?: readonly (PortSchema & { id: string; dependencies: readonly string[] })[];
   /** Populated from the admitted source, never from the configured feature set. */
   activeFragments?: readonly string[];
+  /** Resolve an owner-supported physical version before catalog or row admission. */
+  selectSourceDescriptor?: (source: PortEndpoint) => Promise<PortDescriptor>;
   /** Select the exact historical layout before admitting a backup source. */
   selectSourceLayout?: (hasColumn: (table: string, column: string) => boolean) => PortDescriptor;
   /** Retired source tables may be omitted only when empty. */

@@ -41,6 +41,7 @@ import { CLIENT_CREDENTIAL_LEGACY_TABLES_SQL } from "../client-credential-schema
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../sqlite-schema-facts.js";
 import { extractSqliteTableSchema } from "../sqlite-schema-sql.js";
+import { readSqliteUserVersion } from "../sqlite-user-version.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { openEngineStore } from "./open.js";
 import {
@@ -51,6 +52,7 @@ import {
 } from "./port-descriptor.js";
 import type { PostgresCatalogFact } from "./postgres-catalog.js";
 import { withLegacyPostgresIndexOrdering } from "./postgres-index-ordering.js";
+import { pgSearchName } from "./postgres-search-schema.js";
 import { readStatePortMinReader, writeStateSqliteMinReader } from "./state-port-floor.js";
 
 function legacyTemplateCatalogValue(value: unknown): unknown {
@@ -68,10 +70,41 @@ function legacyTemplateCatalogValue(value: unknown): unknown {
   return value;
 }
 
-export async function loadStatePortDescriptor(
-  sourceVersion = OPENCLAW_STATE_SCHEMA_VERSION,
-): Promise<PortDescriptor> {
-  return createStatePortDescriptor(sourceVersion);
+export async function loadStatePortDescriptor(sourceVersion?: number): Promise<PortDescriptor> {
+  const descriptor = createStatePortDescriptor(sourceVersion ?? OPENCLAW_STATE_SCHEMA_VERSION);
+  if (sourceVersion !== undefined) {
+    return descriptor;
+  }
+  return {
+    ...descriptor,
+    async selectSourceDescriptor(source) {
+      const version =
+        source.engine === "sqlite"
+          ? readSqliteUserVersion(source.db)
+          : Number(
+              (
+                await source.db.query<{ version: string }>(
+                  `SELECT version FROM ${pgSearchName(source.namespace)}.openclaw_schema_meta WHERE store = 'state'`,
+                )
+              ).rows[0]?.version,
+            );
+      if (version === OPENCLAW_STATE_SCHEMA_VERSION) {
+        return descriptor;
+      }
+      if (version !== STATE_SQLITE_LAYOUT_VERSION) {
+        throw new DatabasePortDataError(
+          "Shared-state port requires the current schema; run openclaw doctor --fix with the matching version first.",
+        );
+      }
+      // v42 and v43 share the canonical layout. Keep the real writer version,
+      // including ordinary v42 metadata, while retaining current first-use repair.
+      return {
+        ...createStatePortDescriptor(version),
+        inspectSqliteSource: descriptor.inspectSqliteSource,
+        migrateSqliteSource: descriptor.migrateSqliteSource,
+      };
+    },
+  };
 }
 
 function createStatePortDescriptor(

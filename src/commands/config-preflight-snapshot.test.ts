@@ -35,7 +35,7 @@ import {
 } from "../state/agent-database-admission.js";
 import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import * as databasePreflight from "../state/openclaw-database-preflight.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   getActiveOpenClawStateDatabaseReadSnapshot,
   withExistingOpenClawStateDatabaseReadOnly,
@@ -583,7 +583,7 @@ it.each([
       // No schema step ran for this current store, so refusal needs no recovery image.
       using database = new DatabaseSync(databasePath, { readOnly: true });
       expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
-        OPENCLAW_STATE_SCHEMA_VERSION,
+        STATE_SQLITE_LAYOUT_VERSION,
       );
       expect(
         fs

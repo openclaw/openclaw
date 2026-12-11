@@ -193,12 +193,17 @@ export function raiseStateSchemaMinReader(db: DatabaseSync, minReader: number): 
     if (version < minReader) {
       throw new Error("Shared state reader floor publication is deferred.");
     }
-    const metadata = db
-      .prepare(`UPDATE schema_meta SET schema_version = ?
-      WHERE meta_key = 'primary' AND role = 'global' AND schema_version = ?`)
-      .run(version, priorPublished);
+    const metadata = executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<Pick<DB, "schema_meta">>(db)
+        .updateTable("schema_meta")
+        .set({ schema_version: version })
+        .where("meta_key", "=", "primary")
+        .where("role", "=", "global")
+        .where("schema_version", "=", priorPublished),
+    );
     if (
-      Number(metadata.changes) !== 1 ||
+      metadata.numAffectedRows !== 1n ||
       parseStateSchemaContentVersion(readStateSchemaContentVersionRow(db)?.value_json) !==
         version ||
       physicalStateSchemaVersion(db).minReader < minReader

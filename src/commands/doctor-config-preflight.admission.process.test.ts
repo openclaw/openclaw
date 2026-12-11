@@ -19,8 +19,8 @@ import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { hasActiveStartupMigrationLeaseForTest } from "../infra/startup-migration-checkpoint.test-support.js";
 import { ensureOpenClawAgentDatabaseSchema } from "../state/openclaw-agent-db.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { repairAuditEventsSchema } from "../state/openclaw-state-db-audit-migration.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import type { DB as StateDatabase } from "../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
@@ -266,7 +266,7 @@ it.each<[string, AdmissionCase]>([
       const schemaBefore = schemaMetadata(databasePath);
       const before = manifest(stateDir);
       expect(schemaBefore.userVersion).toBe(
-        selectedSession || admitted ? OPENCLAW_STATE_SCHEMA_VERSION : 1,
+        selectedSession || admitted ? STATE_SQLITE_LAYOUT_VERSION : 1,
       );
       if (!selectedSession && !admitted) {
         expect(Boolean(before[path.join("state", "openclaw.sqlite-wal")])).toBe(!consolidated);
@@ -343,7 +343,7 @@ it.each<[string, AdmissionCase]>([
       expect(result.code, output).toBe(admitted ? 0 : 78);
       expect(output).toContain(reason);
       if (admitted) {
-        expect(schemaMetadata(databasePath).userVersion).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+        expect(schemaMetadata(databasePath).userVersion).toBe(STATE_SQLITE_LAYOUT_VERSION);
       }
       if (identityPath) {
         expect(fs.readFileSync(identityPath, "utf8")).toBe(legacyIdentityRaw);
@@ -397,11 +397,11 @@ it.each<[string, AdmissionCase]>([
           schemaBefore,
         );
         const live = schemaMetadata(databasePath);
-        expect(live.userVersion).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+        expect(live.userVersion).toBe(STATE_SQLITE_LAYOUT_VERSION);
         expect(live.schemaMeta).toContainEqual(
           expect.objectContaining({
             meta_key: "primary",
-            schema_version: OPENCLAW_STATE_SCHEMA_VERSION,
+            schema_version: STATE_SQLITE_LAYOUT_VERSION,
           }),
         );
       } else if (!canonicalIdentity) {

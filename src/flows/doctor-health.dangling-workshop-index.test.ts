@@ -7,8 +7,8 @@ import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contra
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { agentV19Schema } from "../state/openclaw-historical-imports.test-support.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { createDanglingSkillWorkshopReviewIndex } from "../state/openclaw-state-db-corruption.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -92,7 +92,7 @@ it("preserves known damaged state before backing up and migrating an older agent
     expectDatabase(database.path, {
       "SELECT name FROM sqlite_schema WHERE name IN ('skill_workshop_collection_reviews', 'idx_skill_workshop_collection_reviews_workspace_time')":
         [],
-      "PRAGMA user_version": [{ user_version: OPENCLAW_STATE_SCHEMA_VERSION }],
+      "PRAGMA user_version": [{ user_version: STATE_SQLITE_LAYOUT_VERSION }],
       "PRAGMA integrity_check": [{ integrity_check: "ok" }],
       "PRAGMA foreign_key_check": [],
     });
@@ -119,7 +119,7 @@ it("preserves known damaged state before backing up and migrating an older agent
       expectDatabase(path.join(path.dirname(sourcePath), backups[0]!), {
         "PRAGMA foreign_key_check": [],
         "PRAGMA user_version": [
-          { user_version: sourcePath === agentPath ? 19 : OPENCLAW_STATE_SCHEMA_VERSION },
+          { user_version: sourcePath === agentPath ? 19 : STATE_SQLITE_LAYOUT_VERSION },
         ],
       });
     }

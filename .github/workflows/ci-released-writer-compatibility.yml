@@ -32,6 +32,8 @@ jobs:
           install-deps: "false"
           cache-mode: "off"
           dependency-cache: "false"
+      - name: Check released-writer controller boundaries
+        run: node --test scripts/e2e/released-writer-compatibility.test.mjs
       - name: Run complete released-writer proof
         env:
           RELEASED_WRITER_SOURCE_SHA: ${{ inputs.source_sha }}

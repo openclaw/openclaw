@@ -24,7 +24,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withStateMigrationBackupForTest } from "../state/openclaw-state-schema.test-support.js";
@@ -115,7 +115,7 @@ function throwFailures(errors: unknown[], message: string) {
 function assertDatabaseIntegrity(stateDir: string, fixture: StateFixture) {
   const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
   const databases = [
-    { path: resolveOpenClawStateSqlitePath(env), version: OPENCLAW_STATE_SCHEMA_VERSION },
+    { path: resolveOpenClawStateSqlitePath(env), version: STATE_SQLITE_LAYOUT_VERSION },
     ...[...new Set(fixture.sessions.map((session) => session.agentId))].map((agentId) => ({
       path: resolveOpenClawAgentSqlitePath({ agentId, env }),
       version: OPENCLAW_AGENT_SCHEMA_VERSION,

@@ -1,5 +1,5 @@
-import "../test-utils/prepare-compiled-subprocesses.js";
 import { randomUUID } from "node:crypto";
+import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readBackupEngine } from "../snapshot/database-backup.js";
 import { withArtifactPreservingStateReads as preserveArtifacts } from "../state/artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION as AGENT_VERSION } from "../state/openclaw-agent-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION as STATE_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
@@ -279,7 +280,7 @@ describe.skipIf(!connection)("mixed-engine update inventory", () => {
       config: { database: { engine: "postgres", postgres: { connection: connection! } } },
     });
     expect(versions.find((entry) => entry.path === shared)).toMatchObject({
-      userVersion: STATE_VERSION,
+      userVersion: STATE_SQLITE_LAYOUT_VERSION,
     });
     {
       // The rehearsal copy is a private SQLite image of the PostgreSQL store.

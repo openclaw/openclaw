@@ -1,5 +1,5 @@
-import "../test-utils/prepare-compiled-subprocesses.js";
 import { createHash } from "node:crypto";
+import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
@@ -24,6 +24,7 @@ import { backupDoctorMigrationDatabases } from "../commands/doctor-migration-bac
 import { prepareDoctorDatabaseMigrations } from "../commands/doctor-schema-migrations.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import { readBackupEngine, verifyMatchedPostgresBackup } from "../snapshot/database-backup.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { stateEngineSchema } from "../state/openclaw-state-db-engine.js";
 import { withLegacyStateHeadLayout } from "../state/openclaw-state-db-schema-v26-layout.js";
@@ -421,7 +422,7 @@ async function rollback(f: Fixture, captured: Awaited<ReturnType<typeof capture>
   if (fresh) {
     using shared = openNodeSqliteDatabase(f.pathname, { readOnly: true });
     expect(shared.prepare("PRAGMA user_version").get()?.user_version).toBe(
-      OPENCLAW_STATE_SCHEMA_VERSION,
+      STATE_SQLITE_LAYOUT_VERSION,
     );
   } else {
     expect(await f.readShared()).toEqual({
@@ -858,7 +859,7 @@ describe("client credential public update custody", () => {
     {
       using shared = openNodeSqliteDatabase(f.pathname, { readOnly: true });
       expect(shared.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+        user_version: STATE_SQLITE_LAYOUT_VERSION,
       });
       expect(
         shared.prepare("SELECT name FROM sqlite_schema WHERE name='device_identities'").get(),

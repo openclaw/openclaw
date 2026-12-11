@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { loadStatePortDescriptor } from "../../infra/database-engine/state-port-descriptor.js";
 import { runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../../state/openclaw-schema-versions.js";
 import { stateEngineSchema } from "../../state/openclaw-state-db-engine.js";
 import { stateTemplateNamesMigration } from "../../state/openclaw-state-db-schema-v36-template-names.js";
 import { stateWorkerDiskMigrations } from "../../state/openclaw-state-db-schema-v38-repository-disk.js";
@@ -144,10 +144,10 @@ export function registerWorkerStoreMigrationTests(version: 36 | 38 | 39) {
         );
         const database = openOpenClawStateDatabase(options);
         expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
-          user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+          user_version: STATE_SQLITE_LAYOUT_VERSION,
         });
         expect(database.db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
-          schema_version: OPENCLAW_STATE_SCHEMA_VERSION,
+          schema_version: STATE_SQLITE_LAYOUT_VERSION,
         });
         expect(database.db.prepare(rowsSql).all()).toEqual(
           before.map((row) =>
@@ -173,7 +173,7 @@ export function registerWorkerStoreMigrationTests(version: 36 | 38 | 39) {
               }),
             ).schemas.incompatible,
           ).toMatchObject([
-            { foundVersion: OPENCLAW_STATE_SCHEMA_VERSION, supportedVersion: version },
+            { foundVersion: STATE_SQLITE_LAYOUT_VERSION, supportedVersion: version },
           ]);
         }
         const store = await createWorkerEnvironmentStore({ database });

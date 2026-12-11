@@ -18,7 +18,7 @@ const report = (names, status = "passed") => ({
 const before = ["released-before-control", "published-failing-candidate"];
 const candidate = ["corrected-candidate", "committed-hybrid-refusal"];
 
-test("requires the complete successful before and candidate roles", () => {
+await test("requires the complete successful before and candidate roles", () => {
   assert.equal(validateRoleReport(report(before), "before").length, 2);
   assert.equal(validateRoleReport(report(candidate), "candidate").length, 2);
   for (const value of [
@@ -34,7 +34,7 @@ test("requires the complete successful before and candidate roles", () => {
   assert.throws(() => validateRoleReport(report(before), "candidate"));
 });
 
-test("refuses a wrong platform or an incomplete physical envelope", () => {
+await test("refuses a wrong platform or an incomplete physical envelope", () => {
   const fit = {
     platform: "linux",
     arch: "x64",
@@ -53,7 +53,7 @@ test("refuses a wrong platform or an incomplete physical envelope", () => {
   }
 });
 
-test("rejects an actual truncated release archive before installation", async () => {
+await test("rejects an actual truncated release archive before installation", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "released-writer-archive-"));
   try {
     const file = path.join(dir, "archive.tgz");
@@ -64,7 +64,7 @@ test("rejects an actual truncated release archive before installation", async ()
   }
 });
 
-test("the maintained CID settlement refuses an actual malformed ownership file", async () => {
+await test("the maintained CID settlement refuses an actual malformed ownership file", async () => {
   const { spawnSync } = await import("node:child_process");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "released-writer-cid-"));
   try {
@@ -88,7 +88,7 @@ test("the maintained CID settlement refuses an actual malformed ownership file",
   }
 });
 
-test("unrelated real allocation receives no route-owned credit", () => {
+await test("unrelated real allocation receives no route-owned credit", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "released-writer-fit-"));
   try {
     const initial = routeFilesystems([dir])[0].available;
@@ -113,7 +113,7 @@ test("unrelated real allocation receives no route-owned credit", () => {
   }
 });
 
-test("late cleanup admission does not restart the absolute clock", () => {
+await test("late cleanup admission does not restart the absolute clock", () => {
   const work = 1_000_000;
   assert.deepEqual(operationBudget(work, true, work + 10_000), {
     deadlineAt: work + 120_000,
@@ -122,7 +122,7 @@ test("late cleanup admission does not restart the absolute clock", () => {
   assert.throws(() => operationBudget(work, true, work + 85_000), /settlement budget/);
 });
 
-test("managed timeout joins a real signal-resistant child within its absolute deadline", async () => {
+await test("managed timeout joins a real signal-resistant child within its absolute deadline", async () => {
   const { runManagedCommand } = await import("../lib/managed-child-process.mts");
   const started = Date.now();
   const deadlineAt = started + 800;
@@ -157,7 +157,7 @@ test("managed timeout joins a real signal-resistant child within its absolute de
   );
 });
 
-test("memory-owner qualification and extinction share the absolute budget", async () => {
+await test("memory-owner qualification and extinction share the absolute budget", async () => {
   const { runLinuxMemoryCommand } = await import("../lib/managed-memory.mts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "released-writer-systemctl-"));
   try {
@@ -226,7 +226,7 @@ test("memory-owner qualification and extinction share the absolute budget", asyn
   }
 });
 
-test("exact CID removal requires a timely independent absence observation", async () => {
+await test("exact CID removal requires a timely independent absence observation", async () => {
   const { spawnSync } = await import("node:child_process");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "released-writer-docker-peer-"));
   try {
@@ -363,7 +363,7 @@ async function runExtinctionObservation({
   }
 }
 
-test("a real late kernel read cannot release the managed resource claim", async () => {
+await test("a real late kernel read cannot release the managed resource claim", async () => {
   const result = await runExtinctionObservation({ kind: "empty", late: true, realClock: true });
   assert.equal(result.kernelReads, 1);
   assert.ok(result.completedAt > result.deadlineAt);
@@ -373,7 +373,7 @@ test("a real late kernel read cannot release the managed resource claim", async 
   assert.equal(result.released, false);
 });
 
-test("complete extinction evidence controls cleanup and resource-claim release", async () => {
+await test("complete extinction evidence controls cleanup and resource-claim release", async () => {
   for (const kind of ["empty", "missing", "manager"]) {
     const timely = await runExtinctionObservation({ kind });
     assert.equal(timely.status, 0, kind);

@@ -23,8 +23,8 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { agentV19Schema } from "../state/openclaw-historical-imports.test-support.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -254,13 +254,13 @@ describe("container image replacement Doctor repair and startup readiness", () =
       const database = new DatabaseSync(databasePath, { readOnly: true });
       try {
         expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
-          OPENCLAW_STATE_SCHEMA_VERSION,
+          STATE_SQLITE_LAYOUT_VERSION,
         );
         expect(
           database
             .prepare("SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'")
             .get()?.schema_version,
-        ).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+        ).toBe(STATE_SQLITE_LAYOUT_VERSION);
       } finally {
         database.close();
       }

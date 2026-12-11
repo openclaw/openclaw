@@ -13726,6 +13726,7 @@ describe("ci workflow guards", () => {
       "android-access-native",
       "docker-seed-e2e",
       "published-driver-update",
+      "released-writer-compatibility",
       "postgres-conformance",
       "schema-reader-floor",
       "pr-failure-report",

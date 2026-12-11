@@ -6,7 +6,7 @@ import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import { runInitialConfigWriteHealth } from "../flows/doctor-health-contribution-runners.config.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -91,7 +91,7 @@ it.for([
     ).toEqual([{ id: "deferred-plugin-migration:missing-preparation-fixture" }]);
     if (refuses) {
       expect(inspected.prepare("PRAGMA user_version").get()?.user_version).toBe(
-        OPENCLAW_STATE_SCHEMA_VERSION,
+        STATE_SQLITE_LAYOUT_VERSION,
       );
       expect(
         inspected.prepare("SELECT workspace_key FROM workspace_generated_bootstrap_hashes").all(),

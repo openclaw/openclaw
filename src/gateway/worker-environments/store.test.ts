@@ -6,7 +6,7 @@ import {
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import type { WorkerProfile, WorkerSshEndpoint } from "../../plugins/types.js";
 import { recordAgentProvenance } from "../../state/agent-provenance.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../../state/openclaw-schema-versions.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../../state/openclaw-state-db-readonly.js";
 import {
   assertOpenClawStateDatabaseForMaintenance,
@@ -303,7 +303,7 @@ describe("worker environment store", () => {
         .get("worker_environment_ssh_fallback_ports");
     expect(table()).toBeUndefined();
     expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
 
     expect(() =>

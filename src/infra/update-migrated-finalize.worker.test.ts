@@ -13,7 +13,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   getDatabaseProcessRole,
   installDatabaseProcessRole,
@@ -461,7 +461,7 @@ it("stops an early Git release updater's schema change from --check and starts i
   );
   fs.mkdirSync(path.join(stateDir, "state"));
   const db = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
-  db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};`);
+  db.exec(`PRAGMA user_version = ${STATE_SQLITE_LAYOUT_VERSION - 1};`);
   db.close();
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   // mock-isolation: The worker resolves its own package root; place it in the early release layout.
@@ -501,11 +501,11 @@ it("stops an early Git release updater's schema change from --check and starts i
   expect(start).toHaveBeenCalledWith(
     expect.objectContaining({
       root,
-      pending: expect.objectContaining({ state: OPENCLAW_STATE_SCHEMA_VERSION - 1 }),
+      pending: expect.objectContaining({ state: STATE_SQLITE_LAYOUT_VERSION - 1 }),
     }),
   );
   expect(attempts[0]).toContain(
-    `migrates your databases (state schema ${OPENCLAW_STATE_SCHEMA_VERSION - 1} to ${OPENCLAW_STATE_SCHEMA_VERSION})`,
+    `migrates your databases (state schema ${STATE_SQLITE_LAYOUT_VERSION - 1} to ${STATE_SQLITE_LAYOUT_VERSION})`,
   );
   expect(attempts[0]).toContain("The update stopped before switching releases");
   expect(attempts[0]).toContain("Automatic recovery did not start: pnpm is not on PATH.");

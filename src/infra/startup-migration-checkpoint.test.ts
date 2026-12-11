@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { seedNativeVersionZeroState } from "../state/native-version-zero.test-support.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -95,8 +96,8 @@ describe("startup migration lease", () => {
       meta: readRow("SELECT role, schema_version FROM schema_meta WHERE meta_key = 'primary'"),
       plugin: readRow("SELECT 1 AS present FROM sqlite_schema WHERE name = 'plugin_state_entries'"),
     }).toEqual({
-      version: { user_version: OPENCLAW_STATE_SCHEMA_VERSION },
-      meta: { role: "global", schema_version: OPENCLAW_STATE_SCHEMA_VERSION },
+      version: { user_version: STATE_SQLITE_LAYOUT_VERSION },
+      meta: { role: "global", schema_version: STATE_SQLITE_LAYOUT_VERSION },
       plugin: { present: 1 },
     });
   });
@@ -124,8 +125,8 @@ describe("startup migration lease", () => {
           "SELECT config_key FROM exec_approvals_config WHERE config_key = 'current'",
         ),
       }).toEqual({
-        version: { user_version: OPENCLAW_STATE_SCHEMA_VERSION },
-        meta: { schema_version: OPENCLAW_STATE_SCHEMA_VERSION },
+        version: { user_version: STATE_SQLITE_LAYOUT_VERSION },
+        meta: { schema_version: STATE_SQLITE_LAYOUT_VERSION },
         legacy: undefined,
         approvals: { config_key: "current" },
       });

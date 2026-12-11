@@ -28,7 +28,7 @@ import {
 import {
   parseStateSchemaContentVersion,
   readStateSchemaContentVersionRow,
-} from "./openclaw-state-db-schema-version.js";
+} from "./openclaw-state-db-version-row.js";
 
 function getStateSchemaFacts(database: EngineConnection) {
   return isPostgresSqlConnection(database)

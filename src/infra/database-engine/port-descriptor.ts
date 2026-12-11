@@ -89,28 +89,34 @@ function selectFragments(descriptor: PortDescriptor, tables: ReadonlySet<string>
   };
 }
 
+/** Resolve the physical source version without projecting its canonical rows. */
+export async function selectDatabasePortDescriptor(source: Endpoint, descriptor: PortDescriptor) {
+  return descriptor.selectSourceDescriptor?.(source) ?? descriptor;
+}
+
 /** Resolve optional schema exactly once against the source's admitted catalog. */
 export async function admitDatabasePortDescriptor(
   source: Endpoint,
   descriptor: PortDescriptor,
   requiredFragments?: readonly string[],
 ) {
-  let admitted = descriptor;
-  if (!descriptor.activeFragments) {
+  const selected = await selectDatabasePortDescriptor(source, descriptor);
+  let admitted = selected;
+  if (!selected.activeFragments) {
     if (source.engine === "sqlite") {
-      const layout = descriptor.selectSourceLayout?.((table, column) =>
+      const layout = selected.selectSourceLayout?.((table, column) =>
         readTableColumns(source.db, table).has(column),
       );
-      admitted = inspectSqlitePortSchema(source.db, layout ?? descriptor);
+      admitted = inspectSqlitePortSchema(source.db, layout ?? selected);
     } else {
       const catalog = readPostgresCatalog(
         (await source.db.query(postgresCatalogQuery(source.namespace))).rows[0].catalog,
       );
-      const layout = descriptor.selectSourceLayout?.((table, column) =>
+      const layout = selected.selectSourceLayout?.((table, column) =>
         hasPostgresCatalogColumn(catalog, table, column),
       );
       admitted = selectFragments(
-        layout ?? descriptor,
+        layout ?? selected,
         new Set(catalog.filter((fact) => fact.kind === "table").map((fact) => fact.table)),
       );
     }

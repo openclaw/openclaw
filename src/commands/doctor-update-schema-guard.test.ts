@@ -36,11 +36,11 @@ import {
 import { removeCanonicalValidationFromHistoricalAgentFixture } from "../state/openclaw-agent-db.test-support.js";
 import { restoreEmptyV21StorageForHistoricalFixture } from "../state/openclaw-agent-schema-v21.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   createOpenClawDatabaseMaintenanceScope,
   getOpenClawDatabaseMaintenanceScope,
 } from "../state/openclaw-state-db-async-lifecycle.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withStateMigrationBackupForTest } from "../state/openclaw-state-schema.test-support.js";
@@ -201,8 +201,8 @@ it.each(["ordinary", "flag-only", "candidate", "rehearsal"])(
       const f = await legacyAgentFixture(true, VERSION);
       const { db, path: pathname } = openOpenClawStateDatabase();
       if (mode !== "ordinary") {
-        db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
-          UPDATE schema_meta SET schema_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
+        db.exec(`PRAGMA user_version = ${STATE_SQLITE_LAYOUT_VERSION - 1};
+          UPDATE schema_meta SET schema_version = ${STATE_SQLITE_LAYOUT_VERSION - 1};
           DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion';`);
         revokeSqliteDatabaseAdmissions(requireNativeSqliteDatabase(db));
       }
@@ -231,7 +231,7 @@ it.each(["ordinary", "flag-only", "candidate", "rehearsal"])(
         await doctor;
         withDatabase(pathname, true, (migrated) =>
           expect(migrated.prepare("PRAGMA user_version").get()).toEqual({
-            user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+            user_version: STATE_SQLITE_LAYOUT_VERSION,
           }),
         );
       }

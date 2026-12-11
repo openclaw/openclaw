@@ -26,7 +26,7 @@ import { ExitError } from "../runtime.js";
 import { readConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -107,7 +107,7 @@ it.each([false, true])(
       const database = new DatabaseSync(databasePath, { readOnly: true });
       try {
         expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
-          OPENCLAW_STATE_SCHEMA_VERSION,
+          STATE_SQLITE_LAYOUT_VERSION,
         );
         expect(database.prepare("SELECT boot_id FROM gateway_boot_lifecycle").all()).toEqual([]);
         expect(
@@ -187,7 +187,7 @@ it("admits the recoverable config before migrating native credentials", async ()
       const database = new DatabaseSync(databasePath, { readOnly: true });
       try {
         expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
-          OPENCLAW_STATE_SCHEMA_VERSION,
+          STATE_SQLITE_LAYOUT_VERSION,
         );
         expect(
           readMacNodeWorkerProofRows(database, resolveClientCredentialStorePath(state.env)),

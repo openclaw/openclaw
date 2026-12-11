@@ -6926,7 +6926,7 @@ jobs:
     if: needs.preflight.outputs.run_node == 'true'
     uses: ./.github/workflows/ci-released-writer-compatibility.yml
     with:
-      source_sha: ${{ github.event.pull_request.head.sha || needs.preflight.outputs.checkout_revision }}
+      source_sha: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || needs.preflight.outputs.checkout_revision }}
 
   published-driver-update:
     permissions:
@@ -7217,6 +7217,7 @@ jobs:
       - android-access-native
       - docker-seed-e2e
       - published-driver-update
+      - released-writer-compatibility
       - postgres-conformance
       - schema-reader-floor
       - pr-failure-report
@@ -7291,6 +7292,7 @@ jobs:
             android-access-native=${{ needs.android-access-native.result }}|${{ needs.preflight.outputs.run_android_access_native }}
             docker-seed-e2e=${{ needs.docker-seed-e2e.result }}|${{ needs.preflight.outputs.run_docker_seed_e2e }}
             published-driver-update=${{ needs.published-driver-update.result }}|${{ needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision == github.sha }}
+            released-writer-compatibility=${{ needs.released-writer-compatibility.result }}|${{ needs.preflight.outputs.run_node == 'true' }}
             postgres-conformance=${{ needs.postgres-conformance.result }}|${{ needs.preflight.outputs.run_postgres_conformance }}
             schema-reader-floor=${{ needs.schema-reader-floor.result }}|${{ needs.preflight.outputs.run_schema_reader_floor }}
             pr-failure-report=${{ (github.run_attempt != 1 || needs.preflight.outputs.run_checks_node_core_nondist != 'true') && 'skipped' || needs.pr-failure-report.result }}|${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.run_checks_node_core_nondist == 'true' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}

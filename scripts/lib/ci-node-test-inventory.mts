@@ -507,6 +507,12 @@ export const SCHEDULED_COVERAGE_EXCEPTIONS: Array<{
       "Standalone node:test skill self-tests have no scheduled runner and are not Vitest suites.",
   },
   {
+    pattern: "scripts/e2e/released-writer-compatibility.test.mjs",
+    owner: ".github/workflows/ci-released-writer-compatibility.yml",
+    reason:
+      "The ordinary released-writer lane runs its genuine node:test controller boundaries before the four-role proof.",
+  },
+  {
     pattern: "crates/openclaw-iroh-node/test/*.test.cjs",
     owner: ".github/workflows/iroh-node.yml",
     reason:

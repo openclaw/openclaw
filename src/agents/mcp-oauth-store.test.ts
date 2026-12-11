@@ -3,7 +3,7 @@ import { withTempHome as withBaseTempHome } from "openclaw/plugin-sdk/test-env";
 import { expect, it } from "vitest";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -108,7 +108,7 @@ it("lazily creates durable exact-state correlation without changing schema versi
       strict: 1,
     });
     expect(row("PRAGMA user_version")).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
     expect(await readPending("first-state")).toBe(storeKey);
 

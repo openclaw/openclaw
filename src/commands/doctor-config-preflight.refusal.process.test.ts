@@ -11,7 +11,7 @@ import {
 } from "../cli/cli-process-child.test-helpers.js";
 import { writeExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -80,8 +80,8 @@ it("refuses missing deferral metadata with the 2026.9.2 row only in WAL", async 
   writer.exec(`
           PRAGMA journal_mode = WAL;
           PRAGMA wal_autocheckpoint = 0;
-          PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
-          UPDATE schema_meta SET schema_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
+          PRAGMA user_version = ${STATE_SQLITE_LAYOUT_VERSION - 1};
+          UPDATE schema_meta SET schema_version = ${STATE_SQLITE_LAYOUT_VERSION - 1};
           DROP TABLE config_machine_state;
           DELETE FROM update_runs;
           PRAGMA wal_checkpoint(TRUNCATE);
@@ -161,7 +161,11 @@ it(
     expect(text).toContain("unsupported workspace setup version 99");
     expect(text).toContain("compatible OpenClaw build");
     expect(text).toContain("reconcile this file");
-    expect(text).not.toMatch(/(?:openclaw\s+)?doctor\s+--(?:fix|repair)/i);
+    const workspaceRefusal = text.match(
+      /unsupported workspace setup version 99.*?preserve the database unchanged\./iu,
+    )?.[0];
+    expect(workspaceRefusal).toBeDefined();
+    expect(workspaceRefusal).not.toMatch(/(?:openclaw\s+)?doctor\s+--(?:fix|repair)/i);
     expect(output).not.toContain("Doctor complete.");
     expect(fs.readFileSync(sourcePath, "utf8")).toBe(legacy);
     using db = new DatabaseSync(databasePath, { readOnly: true });

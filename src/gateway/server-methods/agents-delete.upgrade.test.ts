@@ -20,7 +20,7 @@ import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-ad
 import { withAgentDatabaseStartupAdmission } from "../../state/agent-database-startup.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db.js";
 import { assertOpenClawDatabasesReady } from "../../state/openclaw-database-preflight.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../../state/openclaw-schema-versions.js";
 import { getUserPreferences } from "../../state/user-preferences.test-support.js";
 import { readAgentDeletionJournal } from "../../test-utils/agent-deletion-journal.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -129,7 +129,7 @@ it.for([true, false])(
         const assertClosedStorage = () => {
           expect(readKeeperStorage(fixture.keeperDatabase)).toEqual(originalKeeper);
           expectHealthySchema(fixture.keeperDatabase, OPENCLAW_AGENT_SCHEMA_VERSION);
-          expectHealthySchema(fixture.stateDatabase, OPENCLAW_STATE_SCHEMA_VERSION);
+          expectHealthySchema(fixture.stateDatabase, STATE_SQLITE_LAYOUT_VERSION);
           expect(stateRows("PRAGMA table_info(agent_deletion_journal)")).toContainEqual(
             expect.objectContaining({ name: "phase", type: "TEXT", notnull: 0, dflt_value: null }),
           );

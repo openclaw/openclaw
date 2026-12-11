@@ -4,11 +4,20 @@ import type { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { stateWorkerResourceReceiptMigration } from "../../state/openclaw-state-db-schema-v37-resource-receipts.js";
-import { CONTENT_VERSION_KEY } from "../../state/openclaw-state-db-schema-version.js";
+import {
+  CONTENT_VERSION_KEY,
+  readStateSchemaMinReader,
+} from "../../state/openclaw-state-db-schema-version.js";
+import {
+  raiseStateSchemaMinReader,
+  resolveStateSchemaVersionToPublish,
+} from "../../state/openclaw-state-schema-publication.js";
 import { resolveSchemaMigrationBackupTables } from "../../state/schema-migration-backup-scope.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { extractSqliteTableSchema } from "../sqlite-schema-sql.js";
+import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { admitDatabasePortDescriptor } from "./port-descriptor.js";
+import { inspectDatabasePort } from "./port.worker.js";
 import { loadStatePortDescriptor } from "./state-port-descriptor.js";
 import { writeStateSqliteMinReader } from "./state-port-floor.js";
 import { resolveStatePortRoots, statePortProvider } from "./state-port.js";
@@ -240,6 +249,34 @@ it("retains the schema 42 copy contract across the hybrid identity reader-floor 
   const admitted = await admitDatabasePortDescriptor({ engine: "sqlite", db: source }, predecessor);
   expect(admitted.version).toBe(42);
 });
+
+it.each([42, 43])(
+  "ports the actual physical state version %s without changing its canonical metadata",
+  async (version) => {
+    const current = await loadStatePortDescriptor();
+    using source = openNodeSqliteDatabase(":memory:");
+    source.exec(current.sqlite);
+    source.prepare("INSERT INTO schema_meta VALUES ('primary','global',42,NULL,NULL,1,1)").run();
+    resolveStateSchemaVersionToPublish(source);
+    if (version === 43) {
+      runSqliteImmediateTransactionSync(source, () => raiseStateSchemaMinReader(source, 43));
+    }
+    const admitted = await admitDatabasePortDescriptor({ engine: "sqlite", db: source }, current);
+    expect(admitted.version).toBe(version);
+    const before = await inspectDatabasePort({ engine: "sqlite", db: source }, current);
+    expect(await inspectDatabasePort({ engine: "sqlite", db: source }, admitted)).toEqual(before);
+    expect(source.prepare("PRAGMA user_version").get()).toEqual({ user_version: version });
+    expect(source.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
+      schema_version: version,
+    });
+    expect(readStateSchemaMinReader(source)).toBe(version);
+    source.exec("PRAGMA user_version=44");
+    await expect(
+      admitDatabasePortDescriptor({ engine: "sqlite", db: source }, current),
+    ).rejects.toThrow("run openclaw doctor --fix with the matching version first");
+    expect(source.prepare("PRAGMA user_version").get()).toEqual({ user_version: 44 });
+  },
+);
 
 it("keeps receipt migration and predecessor backups aligned with native column positions", async () => {
   // v36 renamed Template tables but preserved this released worker table verbatim.

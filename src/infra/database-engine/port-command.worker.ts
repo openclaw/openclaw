@@ -16,6 +16,7 @@ import { resolveDatabaseEngineInput } from "./config.js";
 import { getScopedDatabaseEngineSelection } from "./context.js";
 import { readBackupEngineImage } from "./physical-store-inspection.js";
 import { readBackupEngine, type BackupEngine } from "./physical-store.js";
+import { selectDatabasePortDescriptor } from "./port-descriptor.js";
 import {
   assertDatabasePortNamespaceOwner,
   databasePortProviders,
@@ -432,9 +433,12 @@ export async function executeDatabasePortTask(
         return { engine, descriptor, admitted: descriptor, facts: undefined };
       }
       using db = openNodeSqliteDatabase(imagePath, { readOnly: true });
-      const descriptor = await loadDatabasePortDescriptor(
-        sqliteDatabasePortProvider(db).id,
-        "config" in task ? task.config : undefined,
+      const descriptor = await selectDatabasePortDescriptor(
+        { engine: "sqlite", db },
+        await loadDatabasePortDescriptor(
+          sqliteDatabasePortProvider(db).id,
+          "config" in task ? task.config : undefined,
+        ),
       );
       const { descriptor: admitted, ...facts } = await inspectSqliteImage(
         db,

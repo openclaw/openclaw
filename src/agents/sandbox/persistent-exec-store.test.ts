@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -85,7 +85,7 @@ it("keeps unused custody reads noncreating, including an existing database witho
     db.prepare("SELECT name FROM sqlite_schema WHERE name = 'sandbox_persistent_execs'").all(),
   ).toEqual([]);
   expect(db.prepare("PRAGMA user_version").get()).toEqual({
-    user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+    user_version: STATE_SQLITE_LAYOUT_VERSION,
   });
 });
 
@@ -208,7 +208,7 @@ it("retains cleanup through registry writes and deletion, then reopens without a
   ]);
   const { db } = openOpenClawStateDatabase({ env: store.environment });
   expect(db.prepare("PRAGMA user_version").get()).toEqual({
-    user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+    user_version: STATE_SQLITE_LAYOUT_VERSION,
   });
   expect(db.prepare("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

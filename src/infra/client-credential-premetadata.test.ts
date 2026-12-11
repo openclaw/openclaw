@@ -3,7 +3,7 @@ import path from "node:path";
 import type { StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { repairOpenClawStateDatabaseSchema } from "../state/openclaw-state-db.js";
 import {
   addPreCutoverClientCredentialTablesForTest,
@@ -63,7 +63,7 @@ it("recovers pre-metadata v1 credentials after shared commit interrupts local co
   {
     using source = openNodeSqliteDatabase(sourcePath, { readOnly: true });
     expect(source.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
     expect(
       source.prepare("SELECT name FROM sqlite_schema WHERE name='device_identities'").get(),

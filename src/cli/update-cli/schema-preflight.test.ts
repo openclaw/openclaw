@@ -213,7 +213,7 @@ describe("target-release database schema preflight", () => {
     const { DatabaseSync } = requireNodeSqlite();
     const state = new DatabaseSync(statePath);
     state.exec(
-      "DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'; ALTER TABLE config_machine_state DROP COLUMN min_reader; PRAGMA user_version = 1; UPDATE schema_meta SET schema_version = 1;",
+      "DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion';  PRAGMA user_version = 1; UPDATE schema_meta SET schema_version = 1;",
     );
     state.close();
     fs.writeFileSync(agentPath, "damaged v2026.7.1-2 agent store\n");

@@ -16,7 +16,7 @@ async function loadFixtureGraph() {
     generations: (await import("../infra/update-physical-database-generations.js"))
       .readUpdatePhysicalDatabaseGenerations,
     close: (await import("../state/openclaw-state-db-cache.js")).closeOpenClawStateDatabaseAsync,
-    version: (await import("../state/openclaw-state-db-contract.js")).OPENCLAW_STATE_SCHEMA_VERSION,
+    version: (await import("../state/openclaw-schema-versions.js")).STATE_SQLITE_LAYOUT_VERSION,
     open: (await import("../state/openclaw-state-db.js")).openOpenClawStateDatabase,
     statePath: (await import("../state/openclaw-state-db.paths.js")).resolveOpenClawStateSqlitePath,
     legacyTables: (await import("../state/openclaw-state-schema.test-support.js"))

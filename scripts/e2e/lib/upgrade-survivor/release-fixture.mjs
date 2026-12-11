@@ -53,6 +53,11 @@ patch(
   `export const OPENCLAW_STATE_SCHEMA_VERSION = ${previous.schema};`,
   `export const OPENCLAW_STATE_SCHEMA_VERSION = ${schema};`,
 );
+patch(
+  "src/state/openclaw-schema-versions.ts",
+  /^export const STATE_SQLITE_LAYOUT_VERSION = \d+;$/mu,
+  `export const STATE_SQLITE_LAYOUT_VERSION = ${schema};`,
+);
 // This fixture rewrites existing shared-state rows, so its successor is
 // deliberately incompatible. The real startup owner must image it for rollback.
 patch(

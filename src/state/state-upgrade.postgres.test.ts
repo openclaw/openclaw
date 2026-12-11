@@ -1,6 +1,6 @@
+import assert from "node:assert/strict";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import "../infra/database-engine/backup-worker.test-support.js";
-import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,6 +28,7 @@ import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.j
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
+  STATE_SQLITE_LAYOUT_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
@@ -356,7 +357,7 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
     }
     using state = openNodeSqliteDatabase(statePath, { readOnly: true });
     expect(state.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
     expect(
       (await client.query("SELECT to_regnamespace($1) IS NOT NULL AS present", [namespace])).rows,

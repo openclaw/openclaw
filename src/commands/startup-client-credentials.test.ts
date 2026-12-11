@@ -38,7 +38,7 @@ import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js"
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { stateV24Schema } from "../state/openclaw-historical-imports.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -399,7 +399,7 @@ describe("automatic client credential preparation", () => {
       {
         using database = new DatabaseSync(shared, { readOnly: true });
         expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
-          OPENCLAW_STATE_SCHEMA_VERSION,
+          STATE_SQLITE_LAYOUT_VERSION,
         );
         expect(database.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
       }

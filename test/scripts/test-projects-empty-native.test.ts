@@ -112,7 +112,13 @@ it.for([
     for (const name of ["scripts", "src", "packages", "ui", "node_modules"]) {
       fs.symlinkSync(path.join(repoRoot, name), at(name), "junction");
     }
-    for (const name of ["package.json", "tsconfig.json"]) {
+    for (const name of [
+      "package.json",
+      "tsconfig.json",
+      "pnpm-workspace.yaml",
+      "pnpm-lock.yaml",
+      ".oxfmtrc.jsonc",
+    ]) {
       fs.copyFileSync(path.join(repoRoot, name), at(name));
     }
     for (const entry of fs.readdirSync(path.join(repoRoot, "test"), { withFileTypes: true })) {
