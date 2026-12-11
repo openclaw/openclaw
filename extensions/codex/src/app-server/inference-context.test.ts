@@ -101,6 +101,33 @@ describe("native inference context", () => {
     );
   });
 
+  it.each([
+    ["no reasoning object", undefined, 0],
+    ["disabled reasoning", { effort: "none" }, 0],
+    ["active reasoning", { effort: "medium" }, undefined],
+    ["default reasoning", {}, undefined],
+  ] as const)(
+    "forwards the Astra side-completion temperature only when compatible: %s",
+    async (_case, reasoning, temperature) => {
+      const { context, controller, prepare } = fixture();
+      const bounded = await context.register({
+        threadId: "bounded",
+        text: "",
+        signal: controller.signal,
+        assertCurrent: () => {},
+        retainPrefix: false,
+        streamParams: { maxTokens: 37, temperature: 0 },
+      });
+      const { body } = prepare({
+        ...request("bounded", bounded.generation),
+        model: "gpt-6.3-astra",
+        ...(reasoning === undefined ? {} : { reasoning }),
+      });
+      expect(body.max_output_tokens).toBe(37);
+      expect(body.temperature).toBe(temperature);
+    },
+  );
+
   it("reconciles native body and HTTP metadata and rejects conflicting attribution", () => {
     const nested = {
       ...identity,

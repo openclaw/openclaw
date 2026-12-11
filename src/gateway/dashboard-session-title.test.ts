@@ -185,6 +185,30 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     );
   });
 
+  it("keeps the title route for a legacy session with an unclassified Codex override", async () => {
+    await expectTitleRoute(
+      { agentHarnessRuntimeOverride: "codex", regularModelRef: "openai/gpt-6.3-astra" },
+      {
+        ...baseEntry,
+        providerOverride: "openai",
+        modelOverride: "gpt-6.3-astra",
+        agentRuntimeOverride: "codex",
+      },
+    );
+  });
+
+  it("leaves the runtime unpinned for titles without a stored override", async () => {
+    await expectTitleRoute(
+      { regularModelRef: "openai/gpt-6.3-astra" },
+      {
+        ...baseEntry,
+        providerOverride: "openai",
+        modelOverride: "gpt-6.3-astra",
+      },
+    );
+    expect(mocks.generate.mock.calls[0]?.[0]).not.toHaveProperty("agentHarnessRuntimeOverride");
+  });
+
   it("preserves a locked session harness as the title runtime owner", async () => {
     await expectTitleRoute(
       { agentHarnessRuntimeOverride: "codex" },
