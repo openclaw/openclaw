@@ -15,6 +15,7 @@
     "workshop-doctor-recovery",
     "update-report-recovery",
     "cron-owner-doctor",
+    "cron-requester-admission",
     "mobile-pairing-reconnect",
     "acpx-openclaw-tools-bridge",
     "feishu-channel",
