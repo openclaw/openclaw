@@ -75,11 +75,18 @@ export const StandingGrantApprovalScopeSchema = closedObject({
   expiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });
 
+export const ParticipantSessionGrantApprovalScopeSchema = closedObject({
+  kind: Type.Literal("participant-session-grant"),
+  participant: Type.String({ minLength: 1, maxLength: 128 }),
+  tool: Type.String({ minLength: 1, maxLength: 128 }),
+});
+
 export const ApprovalScopeSchema = Type.Union([
   MessageSendApprovalScopeSchema,
   PaymentApprovalScopeSchema,
   ExternalPostApprovalScopeSchema,
   StandingGrantApprovalScopeSchema,
+  ParticipantSessionGrantApprovalScopeSchema,
 ]);
 
 export const PluginApprovalExternalResolutionSchema = closedObject({

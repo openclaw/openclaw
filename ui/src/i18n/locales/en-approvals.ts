@@ -26,6 +26,7 @@ const enApprovals = {
     alwaysAllowHere: "Always allow here",
     alwaysAllowForDay: "Always allow ({days} day)",
     alwaysAllowForDays: "Always allow ({days} days)",
+    allowForSession: "Allow for this session",
     reviewOnly: en.execApproval.reviewOnly,
     viewOnly: "View only",
     offline: "Disconnected",

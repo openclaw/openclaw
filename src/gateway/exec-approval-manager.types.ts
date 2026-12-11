@@ -68,6 +68,7 @@ export type ExecApprovalRecord<TPayload = ExecApprovalRequestPayload> = {
   approvalAuthority?: () => boolean | void;
   approvalSignals?: readonly AbortSignal[];
   mcpToolApprovalActive?: () => boolean;
+  persistAllowAlways?: (guard: { assertCurrent(): void }) => Promise<void>;
   pluginReviewEvidence?: string;
 };
 

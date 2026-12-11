@@ -12,6 +12,10 @@ import {
   type ChatSessionSharingOutcome,
   type ChatSessionSharingProps,
 } from "./chat-session-sharing-shared.tsx";
+import {
+  projectChatSessionToolGrants,
+  type ChatSessionToolGrantRow,
+} from "./chat-session-tool-grants-data.ts";
 
 registerEnglishCatalog(registerChatSessionSharingEnglish);
 
@@ -50,6 +54,15 @@ function selectChatSessionSharingItem(
       return props.onVisibilityChange(visibility);
     }
     return;
+  }
+  if (value?.startsWith("tool-grant:")) {
+    const [identityId, tool] = JSON.parse(value.slice("tool-grant:".length)) as [string, string];
+    const grant = projectChatSessionToolGrants(props.state?.result)
+      .get(identityId)
+      ?.find((row) => row.tool === tool);
+    return grant?.revocable && !props.toolGrantRevokeDisabledReason
+      ? props.onToolGrantRevoke?.(identityId, tool)
+      : { status: "unavailable" };
   }
   if (!value?.startsWith("permission:")) {
     return;
@@ -193,6 +206,7 @@ export type ChatSessionSharingRosterRow = {
   controlLabel: string;
   disabledReason?: string;
   invitedAccess?: boolean;
+  toolGrants?: readonly ChatSessionToolGrantRow[];
 };
 
 export function projectChatSessionSharingRoster(
@@ -200,6 +214,7 @@ export function projectChatSessionSharingRoster(
 ): ChatSessionSharingRosterRow[] {
   const result = input.state?.result;
   const identities = new Map(result?.identities.map((identity) => [identity.id, identity]));
+  const toolGrants = projectChatSessionToolGrants(result);
   const invitationOnly =
     input.session?.visibility !== "read-only" && input.session?.visibility !== "suggest";
   const rows: ChatSessionSharingRosterRow[] = (result?.permissions ?? [])
@@ -219,6 +234,7 @@ export function projectChatSessionSharingRoster(
               level: permission.level,
               options: permission.options,
               invitedAccess,
+              toolGrants: toolGrants.get(identity.id),
               controlLabel: chatSessionPermissionLabel(permission.level),
               disabledReason: input.state?.loading
                 ? t("common.loading")
