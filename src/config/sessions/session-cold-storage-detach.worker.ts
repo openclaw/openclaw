@@ -17,8 +17,14 @@ import {
   readReferencedSessionIds,
   readSessionGenerationIdsForKeys,
 } from "./session-accessor.sqlite-references.js";
-import { readSessionColdChunks } from "./session-cold-storage-chunks.js";
-import { verifyPublishedSessionColdArchive } from "./session-cold-storage-codec.js";
+import {
+  readSessionColdChunks,
+  readVerifiedSessionColdChunk,
+} from "./session-cold-storage-chunks.js";
+import {
+  decodeSessionColdRecords,
+  verifyPublishedSessionColdArchive,
+} from "./session-cold-storage-codec.js";
 import { detachedSessionManifestName } from "./session-cold-storage-detached-manifest.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
@@ -54,7 +60,7 @@ export function selectArchivedSessionDetachmentCandidates(
       .orderBy("archived_at")
       .orderBy("session_key")
       .limit(limit),
-  ).rows;
+  ).rows.map((row) => Object.assign(row, { cutoff }));
 }
 
 export type SessionDetachmentCandidate = ReturnType<
@@ -85,6 +91,14 @@ export function prepareArchivedSessionDetachment(
   ) {
     return undefined;
   }
+  let lastActivityAt = Math.max(
+    entry.updatedAt,
+    entry.lastActivityAt ?? 0,
+    entry.lastInteractionAt ?? 0,
+  );
+  if (lastActivityAt > candidate.cutoff) {
+    return undefined;
+  }
   const keys = new Set([sessionKey]);
   const sessionIds = readSessionGenerationIdsForKeys(database, keys, {
     exactStoredKeys: true,
@@ -106,7 +120,7 @@ export function prepareArchivedSessionDetachment(
   const windows = [];
   for (const sessionId of sessionIds) {
     const archive = readSessionColdTranscript(database.db, sessionId);
-    if (archive?.storage !== "file") {
+    if (archive?.storage !== "file" || archive.archived_at > candidate.cutoff) {
       return undefined;
     }
     const plan = planSessionStateDeleteIfUnreferenced({
@@ -126,11 +140,28 @@ export function prepareArchivedSessionDetachment(
     ) {
       return undefined;
     }
+    lastActivityAt = Math.max(
+      lastActivityAt,
+      plan.snapshot.sessionUpdatedAt ?? 0,
+      plan.snapshot.transcriptUpdatedAt ?? 0,
+    );
+    if (lastActivityAt > candidate.cutoff) {
+      return undefined;
+    }
     const chunks = readSessionColdChunks(database.db, archive);
     plans.push({ ...plan, archive: null, archivedTranscript: null });
     windows.push({ archive, chunks });
   }
-  return { entry, sessionKey, windows, archiveDirectory, plans, protectedIds, keys };
+  return {
+    entry,
+    sessionKey,
+    lastActivityAt,
+    windows,
+    archiveDirectory,
+    plans,
+    protectedIds,
+    keys,
+  };
 }
 
 export function detachArchivedSessionInTransaction(
@@ -150,14 +181,51 @@ export function detachArchivedSessionInTransaction(
     authorize();
     return false;
   }
-  const { entry, sessionKey, windows, archiveDirectory, plans, protectedIds, keys } = prepared;
-  for (const { archive, chunks } of windows) {
-    for (const file of chunks.length ? chunks : [archive]) {
-      verifyPublishedSessionColdArchive(storePath, file);
+  const {
+    entry,
+    sessionKey,
+    lastActivityAt,
+    windows,
+    archiveDirectory,
+    plans,
+    protectedIds,
+    keys,
+  } = prepared;
+  const manifestWindows = windows.map(({ archive, chunks }) => {
+    const files = chunks.map((chunk) => {
+      verifyPublishedSessionColdArchive(storePath, chunk);
+      return { sha256: chunk.archive_sha256, firstSeq: chunk.first_seq, lastSeq: chunk.last_seq };
+    });
+    if (files.length === 0) {
+      const verified = readVerifiedSessionColdChunk(database.db, storePath, archive);
+      let firstSeq: number | undefined;
+      for (const record of decodeSessionColdRecords(verified.bytes, verified.archive)) {
+        if (record.kind === "event") {
+          firstSeq = record.row.seq;
+          break;
+        }
+      }
+      if (firstSeq === undefined) {
+        throw new Error("Cold detachment requires a transcript event sequence");
+      }
+      files.push({ sha256: archive.archive_sha256, firstSeq, lastSeq: archive.last_seq });
     }
-  }
+    return { sessionId: archive.session_id, coldPublishedAt: archive.archived_at, chunks: files };
+  });
   const bytes = Buffer.from(
-    JSON.stringify({ version: 1, sessionKey, sessionId: entry.sessionId, entry, windows }) + "\n",
+    JSON.stringify({
+      version: 1,
+      agentId: database.agentId,
+      sessionKey,
+      sessionId: entry.sessionId,
+      createdAt: entry.createdAt,
+      archivedAt: candidate.archived_at,
+      lastActivityAt,
+      label: entry.label,
+      displayName: entry.displayName,
+      parentSessionKey: entry.parentSessionKey,
+      windows: manifestWindows,
+    }) + "\n",
   );
   const archiveName = detachedSessionManifestName(entry.sessionId);
   authorize();

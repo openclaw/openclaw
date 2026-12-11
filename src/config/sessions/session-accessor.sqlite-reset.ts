@@ -226,6 +226,7 @@ export async function resetSessionStore(
         throw new Error("Session reset database was replaced");
       }
     };
+    const coldDirectory = path.join(resolveSessionArtifactDirectory(resolved.path), "cold");
     const removeArtifacts = () => {
       for (const [index, artifact] of artifacts.entries()) {
         try {
@@ -247,6 +248,12 @@ export async function resetSessionStore(
             hashSessionArchiveBytes(fs.readFileSync(artifact.path)) !== artifact.sha256
           ) {
             throw new Error(`Session archive changed during reset: ${artifact.path}`);
+          }
+          if (
+            path.dirname(artifact.path) === coldDirectory &&
+            readDetachedSessionColdFileNames(coldDirectory).has(path.basename(artifact.path))
+          ) {
+            continue;
           }
           fs.unlinkSync(artifact.path);
         } catch (cause) {

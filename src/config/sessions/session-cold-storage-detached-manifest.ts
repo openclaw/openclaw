@@ -5,16 +5,32 @@ import { ignoreMissingPath } from "../../infra/errno.js";
 import { hashSessionArchiveBytes } from "./session-accessor.sqlite-archive-artifact.js";
 
 const coldFile = z
-  .object({
-    archive_name: z.string().regex(/^[a-f0-9]{64}.jsonl.zst$/u),
-    archive_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  .strictObject({
+    sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+    firstSeq: z.number().int().nonnegative(),
+    lastSeq: z.number().int().nonnegative(),
   })
-  .refine(({ archive_name, archive_sha256 }) => archive_name === archive_sha256 + ".jsonl.zst");
-const manifestFiles = z.object({
+  .refine(({ firstSeq, lastSeq }) => firstSeq <= lastSeq);
+const manifestFiles = z.strictObject({
   version: z.literal(1),
+  agentId: z.string().min(1),
   sessionKey: z.string().min(1),
   sessionId: z.string().min(1),
-  windows: z.array(z.object({ archive: coldFile, chunks: z.array(coldFile) })).min(1),
+  createdAt: z.number().optional(),
+  archivedAt: z.number(),
+  lastActivityAt: z.number(),
+  label: z.string().optional(),
+  displayName: z.string().optional(),
+  parentSessionKey: z.string().optional(),
+  windows: z
+    .array(
+      z.strictObject({
+        sessionId: z.string().min(1),
+        coldPublishedAt: z.number(),
+        chunks: z.array(coldFile).min(1),
+      }),
+    )
+    .min(1),
 });
 
 export function detachedSessionManifestName(sessionId: string): string {
@@ -44,9 +60,9 @@ export function readDetachedSessionColdFileNames(directory: string): Set<string>
       if (entry.name !== detachedSessionManifestName(manifest.sessionId)) {
         throw new Error("Manifest session identity does not match its name");
       }
-      for (const { archive, chunks } of manifest.windows) {
-        for (const file of chunks.length ? chunks : [archive]) {
-          names.add(file.archive_name);
+      for (const { chunks } of manifest.windows) {
+        for (const file of chunks) {
+          names.add(file.sha256 + ".jsonl.zst");
         }
       }
     } catch (cause) {

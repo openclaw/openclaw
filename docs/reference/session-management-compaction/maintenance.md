@@ -293,9 +293,11 @@ table, so lowering the schema marker is not a downgrade procedure.
 it to a positive integer to remove old archived chats from the online session
 catalog in both `warn` and `enforce` mode, while keeping their compressed
 transcripts on disk. Only chats with every owned transcript window already
-file-backed qualify. Active, pinned, or referenced sessions stay online. The
-storage status reports an eligibility preview for a bounded batch, not a total
-or a guarantee of detachment.
+file-backed qualify. The clock starts at the newest of the archive timestamp,
+last activity, and cold file publication across all owned windows. Active,
+pinned, or referenced sessions stay online. Storage status reports a SQL-only
+eligibility preview for a bounded batch. It does not verify on-disk files,
+count every candidate, or guarantee detachment.
 
 OpenClaw verifies the transcript files and writes a detached-session manifest
 next to them in `cold/` before removing the database rows. Detached chats no

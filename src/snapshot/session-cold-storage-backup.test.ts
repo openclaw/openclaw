@@ -18,6 +18,7 @@ import {
   currentId,
   historicalId as sessionId,
   maintenanceConfig,
+  setColdPublicationTime,
   setTranscriptActivity,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
@@ -153,7 +154,9 @@ it("restores detached session artifacts only with a full-state backup", async ()
   await runSessionColdStorageMaintenance({ config });
   const source = fixture.database();
   const archives = source
-    .prepare("SELECT session_id, storage, archive_name FROM session_transcript_cold_archives")
+    .prepare(
+      "SELECT session_id, storage, archive_name, archive_sha256 FROM session_transcript_cold_archives",
+    )
     .all();
   expect(archives).toHaveLength(2);
   expect(archives).toEqual(
@@ -174,6 +177,7 @@ it("restores detached session artifacts only with a full-state backup", async ()
     }),
   );
 
+  setColdPublicationTime(fixture.options, 1);
   replaceSessionEntrySync(
     { ...fixture.scope, sessionId: currentId },
     { sessionId: currentId, updatedAt: 1, archivedAt: 1 },
@@ -208,11 +212,15 @@ it("restores detached session artifacts only with a full-state backup", async ()
   const manifest = await fs.readFile(path.join(path.dirname(fixture.archivePath), manifestName));
   expect(JSON.parse(manifest.toString("utf8"))).toMatchObject({
     version: 1,
+    agentId: "main",
     sessionKey,
     sessionId: currentId,
     windows: expect.arrayContaining(
       archives.map((archive) =>
-        expect.objectContaining({ archive: expect.objectContaining(archive) }),
+        expect.objectContaining({
+          sessionId: archive.session_id,
+          chunks: [expect.objectContaining({ sha256: archive.archive_sha256 })],
+        }),
       ),
     ),
   });
