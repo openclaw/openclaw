@@ -76,7 +76,8 @@ export class GatewayBrowserClient {
   private readonly chatEvents = new GatewayChatEvents((reason) => this.forceReconnect(reason));
   private scopeUpgradeRuntime: Promise<GatewayScopeUpgrade> | null = null;
   private helloFeatureCatalog?: GatewayHelloFeatureCatalog;
-  private loadHelloFeatureCatalog?: Promise<GatewayHelloFeatureCatalog>;
+  private loadHelloFeatureCatalog?: Promise<void>;
+  private helloCatalogUnavailable = false;
   private connectionHello: GatewayHelloOk | null = null;
   private lastInboundActivityAtMs: number | null = null;
   private firstUnansweredRequestAtMs: number | null = null;
@@ -442,13 +443,18 @@ export class GatewayBrowserClient {
     });
     if (this.helloFeatureCatalog) {
       plan.params.caps = this.helloFeatureCatalog.offer(plan.params.caps);
-    } else {
+    } else if (!this.helloCatalogUnavailable) {
       (plan.params.caps ??= []).push("hello-feature-catalog-v1");
       this.loadHelloFeatureCatalog ??= import("./gateway-hello-feature-catalog.ts").then(
-        ({ GatewayHelloFeatureCatalog }) => new GatewayHelloFeatureCatalog(),
+        ({ GatewayHelloFeatureCatalog }) => {
+          if (!this.helloCatalogUnavailable) {
+            this.helloFeatureCatalog = new GatewayHelloFeatureCatalog();
+          }
+        },
+        () => {
+          this.helloCatalogUnavailable = true;
+        },
       );
-      // The hello handler observes the rejection if the peer negotiates the catalog.
-      void this.loadHelloFeatureCatalog.catch(() => {});
     }
     if (this.pendingDeviceTokenRetry && plan.selectedAuth.authDeviceToken) {
       this.pendingDeviceTokenRetry = false;
@@ -456,23 +462,27 @@ export class GatewayBrowserClient {
     return plan;
   }
 
-  private async handleConnectHello(hello: GatewayHelloOk, plan: ConnectPlan) {
-    if (
-      !this.helloFeatureCatalog &&
-      (hello.features?.catalogRevision || hello.features?.catalogUnchanged)
-    ) {
-      const catalog = await this.loadHelloFeatureCatalog;
-      if (plan.generation !== this.recovery.generation) {
-        return;
+  private handleConnectHello(hello: GatewayHelloOk, plan: ConnectPlan) {
+    if (hello.features?.catalogUnchanged) {
+      if (this.helloCatalogUnavailable || this.helloFeatureCatalog?.disabled) {
+        throw new UnexpectedCompactHelloError({
+          message: "Gateway omitted an unrequested hello catalog",
+        });
       }
-      this.helloFeatureCatalog = catalog;
+      if (!this.helloFeatureCatalog) {
+        this.helloCatalogUnavailable = true;
+        throw new Error("Gateway returned an unknown hello feature catalog revision");
+      }
     }
-    if (this.helloFeatureCatalog?.disabled && hello.features?.catalogUnchanged) {
-      throw new UnexpectedCompactHelloError({
-        message: "Gateway omitted an unrequested hello catalog",
+    if (this.helloFeatureCatalog) {
+      this.helloFeatureCatalog.accept(hello, plan.params.caps);
+    } else if (hello.features?.catalogRevision) {
+      // Publish the full hello immediately; seed reconnect state only after the chunk arrives.
+      const features = structuredClone(hello.features);
+      void this.loadHelloFeatureCatalog?.then(() => {
+        this.helloFeatureCatalog?.accept({ ...hello, features }, plan.params.caps);
       });
     }
-    this.helloFeatureCatalog?.accept(hello, plan.params.caps);
     this.connectionHello = hello;
     // Publish this connection's identity before listeners can capture recovery intent.
     // A legacy hello must not retain its predecessor while its digest is pending.
