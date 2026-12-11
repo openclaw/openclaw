@@ -25,6 +25,7 @@ import { observeAgentRunStart } from "../agent-run-start.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
+  type ReplyPayload,
   getReplyPayloadMetadata,
   isCommandReplyForDelivery,
   markReplyPayloadForSourceSuppressionDelivery,
@@ -548,7 +549,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
       await explicitFollowupStartNotice;
       await flushBlockTtsText();
     }
-  }).catch(async (error: unknown) => {
+  }).catch(async (error: unknown): Promise<ReplyPayload | undefined> => {
     await releasePendingContinuation();
     await flushDeferredFinalText();
     const failedAgentRun = getAgentRunTerminalOutcome() === "failed";
