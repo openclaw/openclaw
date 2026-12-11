@@ -513,6 +513,13 @@ export function splitMediaOutput(
       const visiblePieces: string[] = [];
       const extractedMedia: InlineMediaMatch[] = [];
       const linkedFiles: string[] = [];
+      const pushLinkedFiles = () => {
+        for (const url of linkedFiles) {
+          media.push(url);
+          segments.push({ type: "media", url });
+        }
+        linkedFiles.length = 0;
+      };
       let cursor = 0;
 
       for (const mediaMatch of lineMedia) {
@@ -540,6 +547,7 @@ export function splitMediaOutput(
               pushTextSegment(beforeText);
             }
             segmentPieces.length = 0;
+            pushLinkedFiles();
             const mediaTarget = selectedTarget ?? target;
             media.push(mediaTarget);
             segments.push({ type: "media", url: mediaTarget });
@@ -566,10 +574,7 @@ export function splitMediaOutput(
         if (trailingText.trim()) {
           pushTextSegment(trailingText);
         }
-        for (const url of linkedFiles) {
-          media.push(url);
-          segments.push({ type: "media", url });
-        }
+        pushLinkedFiles();
         // Prepared projection cleans only gaps attached to removed attachments, preserving all other source.
         const cleanedLine = preserveTrailingWhitespace
           ? removeMarkdownImageSpans(line, extractedMedia)

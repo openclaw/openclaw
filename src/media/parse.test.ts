@@ -969,6 +969,16 @@ describe("explicit Markdown file attachments", () => {
     ]);
   });
 
+  it("keeps attachment order when a file link precedes an image on the same line", () => {
+    const report = "file:///workspace/report.zip";
+    const chart = "https://example.com/chart.png";
+    const parsed = splitMediaFromOutput(`[report](${report}) ![chart](${chart})`, {
+      extractMarkdownImages: true,
+    });
+    expect(parsed.mediaUrls).toEqual([report, chart]);
+    expect(parsed.text).toBe("report");
+  });
+
   it("does not extract links while selecting tool-owned images", () => {
     const text = "[ZIP](file:///workspace/output/final.zip)";
     expect(splitMediaFromOutput(text, { extractMediaDirectives: false })).toEqual({ text });
