@@ -10,6 +10,7 @@ import { captureAuthProfileAuthorization } from "../agents/auth-profiles/authori
 import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import { getRuntimeAuthProfileStoreCredentialMutationToken } from "../agents/auth-profiles/mutation-lineage.js";
 import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { loadPersistedSharedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { failNextRuntimeAuthSnapshotPublication } from "../agents/auth-profiles/profile-mutations.test-support.js";
 import { upsertAuthProfileAsync } from "../agents/auth-profiles/profiles.js";
 import {
@@ -30,6 +31,7 @@ import {
 } from "../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -435,73 +437,106 @@ describe("secrets apply", () => {
     },
   );
 
-  it.each(["config", "shorthand", "agent", "shared"])(
-    "preserves an untouched %s env ref when providers share a credential",
-    async (surface) => {
-      const credential = "fake-shared-proxy-key";
-      const ref = { ...OPENAI_API_KEY_ENV_REF, id: "ANTHROPIC_API_KEY" };
-      const profile = { type: "api_key" as const, provider: "anthropic", keyRef: ref };
-      const otherDir = path.join(fixture.rootDir, "other-agent");
-      const config = {
-        agents: {
-          ownership: "explicit" as const,
-          entries: { main: {}, other: { agentDir: otherDir } },
+  it.each([
+    "config",
+    "shorthand",
+    "agent",
+    "shared",
+    "agent-inline-key",
+    "shared-inline-token",
+    "agent-token-precedence",
+  ])("preserves an untouched %s env ref when providers share a credential", async (surface) => {
+    const credential = "fake-shared-proxy-key";
+    const ref = { ...OPENAI_API_KEY_ENV_REF, id: "ANTHROPIC_API_KEY" };
+    const profile =
+      surface === "agent-inline-key"
+        ? { type: "api_key" as const, provider: "anthropic", key: "${ANTHROPIC_API_KEY}" }
+        : surface === "shared-inline-token"
+          ? { type: "token" as const, provider: "anthropic", token: "${ANTHROPIC_API_KEY}" }
+          : surface === "agent-token-precedence"
+            ? {
+                type: "token" as const,
+                provider: "anthropic",
+                token: "${GH_TOKEN}",
+                tokenRef: ref,
+              }
+            : { type: "api_key" as const, provider: "anthropic", keyRef: ref };
+    const otherDir = path.join(fixture.rootDir, "other-agent");
+    const config = {
+      agents: {
+        ownership: "explicit" as const,
+        entries: { main: {}, other: { agentDir: otherDir } },
+      },
+      models: {
+        providers: {
+          openai: createOpenAiProviderConfig(credential),
+          ...(surface === "config" || surface === "shorthand"
+            ? {
+                anthropic: createOpenAiProviderConfig(
+                  surface === "config" ? ref : "${ANTHROPIC_API_KEY}",
+                ),
+              }
+            : {}),
         },
-        models: {
-          providers: {
-            openai: createOpenAiProviderConfig(credential),
-            ...(surface === "config" || surface === "shorthand"
-              ? {
-                  anthropic: createOpenAiProviderConfig(
-                    surface === "config" ? ref : "${ANTHROPIC_API_KEY}",
-                  ),
-                }
-              : {}),
-          },
-        },
-      };
-      await writeConfig(config);
-      await writeProfiles({});
-      if (surface === "agent") {
-        await writeAgentStore(otherDir, { "anthropic:other": profile });
-      }
-      if (surface === "shared") {
-        saveAuthProfileStore(
-          createAuthProfileStoreFixture({ "anthropic:shared": profile }),
-          undefined,
-          { sharedStoreWrite: true, syncExternalCli: false },
+      },
+    };
+    await writeConfig(config);
+    await writeProfiles({});
+    if (surface.startsWith("agent")) {
+      await writeAgentStore(otherDir, { "anthropic:other": profile });
+      if (surface === "agent-token-precedence") {
+        writePersistedAuthProfileStoreRaw(
+          createAuthProfileStoreFixture({ "anthropic:other": profile }),
+          otherDir,
         );
       }
-      fixture.env.ANTHROPIC_API_KEY = credential;
-      const source = `ANTHROPIC_API_KEY=${credential}\nUNRELATED=preserve-me\n`;
-      await fs.writeFile(fixture.envPath, `${source}GH_TOKEN=${credential}\n`);
-      const plan = createPlan({
-        targets: [
-          createOpenAiProviderTarget({
-            ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
-          }),
-        ],
-      });
-      await apply(plan);
-      expect(await readText(fixture.envPath)).toBe(source);
-      await expect(
-        resolveSecretRefValue(ref, {
-          config: await readJsonFile(fixture.configPath),
-          env: parseDotEnv(await readText(fixture.envPath)),
+    }
+    if (surface.startsWith("shared")) {
+      saveAuthProfileStore(
+        createAuthProfileStoreFixture({ "anthropic:shared": profile }),
+        undefined,
+        { sharedStoreWrite: true, syncExternalCli: false },
+      );
+    }
+    fixture.env.ANTHROPIC_API_KEY = credential;
+    const source = `ANTHROPIC_API_KEY=${credential}\nUNRELATED=preserve-me\n`;
+    await fs.writeFile(fixture.envPath, `${source}GH_TOKEN=${credential}\n`);
+    const plan = createPlan({
+      targets: [
+        createOpenAiProviderTarget({
+          ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
         }),
-      ).resolves.toBe(credential);
-      if (surface === "agent") {
-        expect((await readAuthStore({ ...fixture, agentDir: otherDir })).profiles).toEqual({
-          "anthropic:other": profile,
-        });
+      ],
+    });
+    await apply(plan);
+    expect(await readText(fixture.envPath)).toBe(source);
+    const storedProfile = surface.startsWith("agent")
+      ? (await readAuthStore({ ...fixture, agentDir: otherDir })).profiles["anthropic:other"]
+      : surface.startsWith("shared")
+        ? loadPersistedSharedAuthProfileStore(fixture.env)?.profiles["anthropic:shared"]
+        : undefined;
+    let effectiveRef: SecretRef = ref;
+    if (surface.startsWith("agent") || surface.startsWith("shared")) {
+      const persistedProfile = expectDefined(storedProfile, "persisted credential");
+      expect(persistedProfile).toEqual(profile);
+      if (persistedProfile.type === "oauth") {
+        throw new Error("expected a static credential");
       }
-      if (surface === "shared") {
-        expect(readPersistedSharedAuthProfileStoreRaw(fixture.env)).toMatchObject({
-          profiles: { "anthropic:shared": profile },
-        });
-      }
-    },
-  );
+      const resolved = resolveSecretInputRef({
+        value: persistedProfile.type === "api_key" ? persistedProfile.key : persistedProfile.token,
+        refValue:
+          persistedProfile.type === "api_key" ? persistedProfile.keyRef : persistedProfile.tokenRef,
+      });
+      expect(resolved.ref).toEqual(ref);
+      effectiveRef = expectDefined(resolved.ref, "persisted credential reference");
+    }
+    await expect(
+      resolveSecretRefValue(effectiveRef, {
+        config: await readJsonFile(fixture.configPath),
+        env: parseDotEnv(await readText(fixture.envPath)),
+      }),
+    ).resolves.toBe(credential);
+  });
 
   it("scrubs an env ref overwritten at the same destination", async () => {
     const replacement = { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" };

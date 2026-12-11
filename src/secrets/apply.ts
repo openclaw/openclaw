@@ -25,7 +25,11 @@ import {
   collectEnvSecretRefIds,
   copyConfigResolutionFactsThroughRewrite,
 } from "../config/resolution-facts.js";
-import { coerceSecretRef, type SecretProviderConfig } from "../config/types.secrets.js";
+import {
+  coerceSecretRef,
+  resolveSecretInputRef,
+  type SecretProviderConfig,
+} from "../config/types.secrets.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import {
   findPluginConfigEntry,
@@ -356,7 +360,11 @@ async function projectPlanState(params: {
         if (profile.kind === "oauth") {
           continue;
         }
-        const ref = coerceSecretRef(profile.refValue, nextConfig.secrets?.defaults);
+        const { ref } = resolveSecretInputRef({
+          value: profile.value,
+          refValue: profile.refValue,
+          defaults: nextConfig.secrets?.defaults,
+        });
         if (ref?.source === "env") {
           retainedEnvKeys.add(ref.id);
         }
