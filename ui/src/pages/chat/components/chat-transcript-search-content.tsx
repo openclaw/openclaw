@@ -89,8 +89,8 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
               "openclaw-session-progress-hovercard-provider",
             );
             search.setQuery(
-              compileTranscriptSearch(value, (key, href, confirm) =>
-                titles?.readSessionLinkTitle?.(key, href, confirm),
+              compileTranscriptSearch(value, (key, href) =>
+                titles?.readSessionLinkTitle?.(key, href),
               ),
             );
             if (!query) {

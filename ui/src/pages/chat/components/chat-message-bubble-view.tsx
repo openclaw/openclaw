@@ -31,7 +31,7 @@ import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { assistantMessageIsInterrupted } from "../chat-assistant-reply.ts";
 import "../../../components/solid/person-reference.tsx";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
-import { persistedMessageEntryId, transcriptMessageSourceKey } from "../chat-thread-items.ts";
+import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
 import { ChatBubbleActivity } from "./chat-bubble-activity-view.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -121,11 +121,9 @@ export function GroupedMessage(props: {
   );
   return (
     <ChatRowDisplayContext
-      value={() => {
-        const message = props.preparation.message;
-        const id = persistedMessageEntryId(message);
-        return props.options.displayFacts?.forRow(id, transcriptMessageSourceKey(message));
-      }}
+      value={() =>
+        props.options.displayFacts?.forRow(persistedMessageEntryId(props.preparation.message))
+      }
     >
       <Show
         when={state().workspaceConflict}

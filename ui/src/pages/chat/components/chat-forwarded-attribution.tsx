@@ -9,7 +9,7 @@ import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { ForwardedAvatar, type ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
-import { persistedMessageEntryId, transcriptMessageSourceKey } from "../chat-thread-items.ts";
+import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { readAutomationRun } from "../chat-turn-boundary.ts";
 
 registerChatMessageMetadataEnglish();
@@ -57,8 +57,6 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
         : undefined);
   const sourceAgentPrefix =
     !sourceIsMainSession && sourceIsOtherAgent ? sourceAgentDisplayName : undefined;
-  const message = group.messages?.[0]?.message;
-  const messageId = persistedMessageEntryId(message);
   return {
     sourceSessionKey,
     sourceParsed,
@@ -71,7 +69,7 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
     sourceAgentPrefix,
     display: sourceLabel
       ? undefined
-      : opts.displayFacts?.forRow(messageId, transcriptMessageSourceKey(message)),
+      : opts.displayFacts?.forRow(persistedMessageEntryId(group.messages?.[0]?.message)),
   };
 }
 

@@ -6,8 +6,6 @@ import { removePrivateChatDisplay } from "./private-command-display.ts";
 export const MAX_CHAT_THUMBNAILS = 32;
 export const MAX_CHAT_THUMBNAIL_BYTES = 8 * 1024 * 1024;
 const MAX_CHAT_THUMBNAIL_SIZE = 256 * 1024;
-const MAX_CHAT_ROW_LINKS = 8;
-const MAX_CHAT_ROW_LINK_KEY_LENGTH = 4096;
 
 export function isChatThumbnail(value: Blob | undefined): value is Blob {
   return Boolean(
@@ -45,7 +43,7 @@ export const chatRowDisplaySchema = json.object({
       message: json.unknown,
     }),
   ),
-  links: json.optional(boundedRecord(linkSchema, MAX_CHAT_ROW_LINKS, MAX_CHAT_ROW_LINK_KEY_LENGTH)),
+  links: json.optional(boundedRecord(linkSchema, 8, 4096)),
   images: json.optional(
     boundedRecord(
       json.object({
@@ -71,46 +69,13 @@ export type ChatRowDisplayFacts = json.SnapshotValue<typeof chatRowDisplaySchema
 export type ChatLinkDisplay = json.SnapshotValue<typeof linkSchema>;
 type RowDisplaySnapshot = { rowDisplay?: Record<string, ChatRowDisplayFacts> };
 
-export function projectChatRowDisplayLinks(
-  links: NonNullable<ChatRowDisplayFacts["links"]>,
-  previous: ChatRowDisplayFacts["links"],
-): NonNullable<ChatRowDisplayFacts["links"]> {
-  const projected: Array<[string, ChatLinkDisplay]> = [];
-  const keys = new Set([...Object.keys(previous ?? {}), ...Object.keys(links)]);
-  for (const key of keys) {
-    if (key.length > MAX_CHAT_ROW_LINK_KEY_LENGTH) {
-      continue;
-    }
-    const value = json.parseSnapshot(linkSchema, links[key]);
-    if (!value || (!value.title && !value.badge)) {
-      continue;
-    }
-    projected.push([key, value]);
-    if (projected.length === MAX_CHAT_ROW_LINKS) {
-      break;
-    }
-  }
-  return Object.fromEntries(projected);
-}
-
-export type ChatSessionLinkConfirmation = {
-  reference: string;
-  title: string | null;
-  sessionKey?: string;
-  lookupReference?: string;
-};
-
 export type ChatRowDisplay = {
   read: () => { scope: string; facts: ChatRowDisplayFacts | undefined } | undefined;
   write: (update: Partial<ChatRowDisplayFacts>) => void;
-  confirmSessionLinks?: (
-    confirmation: ChatSessionLinkConfirmation,
-    confirm: (link: ChatLinkDisplay) => void,
-  ) => void;
 };
 
 export type ChatDisplayFacts = {
-  forRow: (messageId: string | null, sourceKey?: string | null) => ChatRowDisplay | undefined;
+  forRow: (messageId: string | null) => ChatRowDisplay | undefined;
 };
 
 /** Retain source identity, never signed transport URLs or embedded credentials. */

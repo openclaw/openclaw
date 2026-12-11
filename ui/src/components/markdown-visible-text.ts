@@ -31,7 +31,7 @@ type SessionLinkReference = {
   href: string;
   start: number;
   end: number;
-  index: number;
+  title?: string;
 };
 type SessionTextPart = string | { link: SessionLinkReference; text: string };
 type SessionTextProjection = { text: string; start: number; end: number };
@@ -67,14 +67,13 @@ function collectVisibleText(
       case "link_open": {
         const key = String(token.attrGet("data-session-key") ?? "");
         const href = String(token.attrGet("data-session-href") ?? "");
-        if (key || href) {
-          sessionLink = {
-            key,
-            href,
-            start: parts.length,
-            end: parts.length,
-            index: sessionLinks.length,
-          };
+        if (
+          (key || href) &&
+          !String(token.attrGet("class") ?? "")
+            .split(/\s+/u)
+            .includes("markdown-session-link--stored")
+        ) {
+          sessionLink = { key, href, start: parts.length, end: parts.length };
           sessionLinks.push(sessionLink);
         }
         break;
@@ -227,43 +226,46 @@ export function markdownVisibleTexts(
   const visible: VisibleTexts = { texts };
   if (sessionTexts) {
     const templates = sessionTexts;
-    let cachedProjection:
-      | WeakRef<{
-          titles: Array<string | undefined>;
-          projections: readonly SessionTextProjection[];
-        }>
-      | undefined;
+    let resolved: readonly SessionTextProjection[] | undefined;
     visible.readSessionProjections = (readTitle) => {
-      const titles = sessionLinks.map((link) => readTitle(link.key, link.href));
-      const cached = cachedProjection?.deref();
-      if (cached && titles.every((title, index) => title === cached.titles[index])) {
-        return cached.projections;
+      let changed = false;
+      let hasTitle = false;
+      for (const link of sessionLinks) {
+        const title = readTitle(link.key, link.href);
+        hasTitle ||= title !== undefined;
+        if (link.title !== title) {
+          link.title = title;
+          changed = true;
+        }
       }
-      const projections = titles.some((title) => title !== undefined)
-        ? templates.map((parts, index) => {
-            const source = (texts[index] ?? texts[0]!).replace(/\s+/gu, " ");
-            const text = parts
-              .map((part) =>
-                typeof part === "string" ? part : (titles[part.link.index] ?? part.text),
-              )
-              .join("")
-              .normalize("NFC")
-              .replace(/\s+/gu, " ");
-            let start = 0;
-            while (start < source.length && start < text.length && source[start] === text[start]) {
-              start += 1;
-            }
-            let end = text.length;
-            let sourceEnd = source.length;
-            while (end > start && sourceEnd > start && text[end - 1] === source[sourceEnd - 1]) {
-              end -= 1;
-              sourceEnd -= 1;
-            }
-            return { text, start, end };
-          })
-        : [];
-      cachedProjection = new WeakRef({ titles, projections });
-      return projections;
+      if (!resolved || changed) {
+        resolved = hasTitle
+          ? templates.map((parts, index) => {
+              const source = (texts[index] ?? texts[0]!).replace(/\s+/gu, " ");
+              const text = parts
+                .map((part) => (typeof part === "string" ? part : (part.link.title ?? part.text)))
+                .join("")
+                .normalize("NFC")
+                .replace(/\s+/gu, " ");
+              let start = 0;
+              while (
+                start < source.length &&
+                start < text.length &&
+                source[start] === text[start]
+              ) {
+                start += 1;
+              }
+              let end = text.length;
+              let sourceEnd = source.length;
+              while (end > start && sourceEnd > start && text[end - 1] === source[sourceEnd - 1]) {
+                end -= 1;
+                sourceEnd -= 1;
+              }
+              return { text, start, end };
+            })
+          : [];
+      }
+      return resolved;
     };
   }
   if (cacheOwner) {

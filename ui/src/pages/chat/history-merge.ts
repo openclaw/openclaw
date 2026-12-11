@@ -26,11 +26,6 @@ import {
   removePrivateChatDisplay,
   retainPrivateChatEntries,
 } from "../../lib/chat/private-command-display.ts";
-import type {
-  ChatLinkDisplay,
-  ChatRowDisplayFacts,
-  ChatSessionLinkConfirmation,
-} from "../../lib/chat/row-display-facts.ts";
 import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
@@ -38,39 +33,14 @@ import {
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
-import {
-  persistedMessageEntryId,
-  transcriptMessageSourceKey,
-} from "./chat-thread-item-identity.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
-
-type ChatSessionLinkIndex = {
-  references: Map<
-    string,
-    {
-      links: Map<string, ChatLinkDisplay>;
-      sessionKey?: string;
-      lookupReference?: string;
-    }
-  >;
-  sessions: Map<string, Set<string>>;
-  lookups: Map<string, Set<string>>;
-  confirmations?: {
-    references: Map<string, string | null>;
-    sessions: Map<string, string | null>;
-    lookups: Map<string, string | null>;
-  };
-};
 
 const chatSessionProjections = new WeakMap<
   object,
   {
     projection?: SessionProjectionState;
     runId?: string;
-    displayMessages?: ReadonlyMap<string, string>;
-    displayLinks?: Map<string, ChatRowDisplayFacts>;
-    displayLinkIndex?: ChatSessionLinkIndex;
   }
 >();
 // Display ownership outlives active-state cleanup. It is not the foreground
@@ -319,194 +289,6 @@ export function setChatRunOwner(
   });
 }
 
-export function readChatSessionLinkDisplay(owner: object, messageId: string) {
-  const current = chatSessionProjections.get(owner);
-  if (!current?.projection) {
-    return undefined;
-  }
-  if (!current.displayMessages) {
-    const messages = new Map<string, string>();
-    for (const message of current.projection.messages) {
-      const key = transcriptMessageSourceKey(message);
-      if (key) {
-        messages.set(key, key);
-        const id = persistedMessageEntryId(message);
-        if (id) {
-          messages.set(`id:${id}`, key);
-        }
-      }
-    }
-    current.displayMessages = messages;
-  }
-  const key = current.displayMessages.get(messageId);
-  return {
-    scope: current.projection.scope,
-    loaded: key !== undefined,
-    facts: key ? current.displayLinks?.get(key) : undefined,
-  };
-}
-
-function moveChatLinkIndexGroup(
-  groups: Map<string, Set<string>>,
-  reference: string,
-  previous: string | undefined,
-  next: string | undefined,
-): void {
-  if (previous === next) {
-    return;
-  }
-  if (previous) {
-    const group = groups.get(previous);
-    group?.delete(reference);
-    if (group?.size === 0) {
-      groups.delete(previous);
-    }
-  }
-  if (next) {
-    const group = groups.get(next) ?? new Set<string>();
-    group.add(reference);
-    groups.set(next, group);
-  }
-}
-
-function indexChatSessionLink(
-  index: ChatSessionLinkIndex,
-  reference: string,
-  messageId: string,
-  value: ChatLinkDisplay | undefined,
-): void {
-  let entry = index.references.get(reference);
-  if (entry?.links.get(messageId) === value) {
-    return;
-  }
-  index.confirmations?.references.delete(reference);
-  if (entry?.sessionKey) {
-    index.confirmations?.sessions.delete(entry.sessionKey);
-  }
-  if (entry?.lookupReference) {
-    index.confirmations?.lookups.delete(entry.lookupReference);
-  }
-  if (value) {
-    if (!entry) {
-      entry = { links: new Map() };
-      index.references.set(reference, entry);
-    }
-    entry.links.set(messageId, value);
-  } else if (entry) {
-    entry.links.delete(messageId);
-    if (entry.links.size === 0) {
-      moveChatLinkIndexGroup(index.sessions, reference, entry.sessionKey, undefined);
-      moveChatLinkIndexGroup(index.lookups, reference, entry.lookupReference, undefined);
-      index.references.delete(reference);
-    }
-  }
-}
-
-function clearChatSessionLinkIndex(index: ChatSessionLinkIndex | undefined): void {
-  index?.references.clear();
-  index?.sessions.clear();
-  index?.lookups.clear();
-  index?.confirmations?.references.clear();
-  index?.confirmations?.sessions.clear();
-  index?.confirmations?.lookups.clear();
-}
-
-export function writeChatSessionLinkDisplay(
-  owner: object,
-  messageId: string,
-  links: NonNullable<ChatRowDisplayFacts["links"]>,
-): void {
-  const current = chatSessionProjections.get(owner);
-  const key = current?.displayMessages?.get(messageId);
-  if (!current || !key) {
-    return;
-  }
-  const sessionLinks = Object.fromEntries(
-    Object.entries(links).filter(([key]) => key.startsWith("session:")),
-  );
-  if (!current.displayLinks?.has(key) && Object.keys(sessionLinks).length === 0) {
-    return;
-  }
-  const previous = current.displayLinks?.get(key)?.links;
-  const index = (current.displayLinkIndex ??= {
-    references: new Map(),
-    sessions: new Map(),
-    lookups: new Map(),
-  });
-  for (const reference of new Set([...Object.keys(previous ?? {}), ...Object.keys(sessionLinks)])) {
-    indexChatSessionLink(index, reference, key, sessionLinks[reference]);
-  }
-  current.displayLinks ??= new Map();
-  current.displayLinks.set(key, { links: sessionLinks });
-}
-
-export function confirmChatSessionLinks(
-  owner: object,
-  confirmation: ChatSessionLinkConfirmation,
-  confirm: (link: ChatLinkDisplay) => void,
-): void {
-  const index = chatSessionProjections.get(owner)?.displayLinkIndex;
-  if (!index) {
-    return;
-  }
-  const { reference, title, sessionKey, lookupReference } = confirmation;
-  if (!index.confirmations) {
-    index.confirmations = {
-      references: new Map(),
-      sessions: new Map(),
-      lookups: new Map(),
-    };
-    queueMicrotask(() => {
-      delete index.confirmations;
-    });
-  }
-  const pending = index.confirmations;
-  const sameReference = new Set([reference]);
-  if (lookupReference && pending.lookups.get(lookupReference) !== title) {
-    pending.lookups.set(lookupReference, title);
-    for (const key of index.lookups.get(lookupReference) ?? []) {
-      sameReference.add(key);
-    }
-  }
-  const references = new Set(sameReference);
-  if (sessionKey && pending.sessions.get(sessionKey) !== title) {
-    pending.sessions.set(sessionKey, title);
-    for (const key of index.sessions.get(sessionKey) ?? []) {
-      references.add(key);
-    }
-  }
-  for (const key of references) {
-    const entry = index.references.get(key);
-    if (!entry) {
-      continue;
-    }
-    if (sameReference.has(key)) {
-      moveChatLinkIndexGroup(index.sessions, key, entry.sessionKey, sessionKey);
-      moveChatLinkIndexGroup(index.lookups, key, entry.lookupReference, lookupReference);
-      entry.sessionKey = sessionKey;
-      entry.lookupReference = lookupReference;
-    }
-    if (pending.references.get(key) === title) {
-      continue;
-    }
-    pending.references.set(key, title);
-    for (const link of entry.links.values()) {
-      confirm(link);
-    }
-  }
-}
-
-export function clearChatSessionLinkDisplay(owner: object): void {
-  const current = chatSessionProjections.get(owner);
-  current?.displayLinks?.clear();
-  clearChatSessionLinkIndex(current?.displayLinkIndex);
-  if (current) {
-    delete current.displayLinks;
-    delete current.displayLinkIndex;
-    current.displayMessages = new Map();
-  }
-}
-
 /** The only mutation boundary for the reducer and its rendered message array. */
 export function publishChatSessionProjection(
   owner: ChatSessionProjectionOwner,
@@ -559,40 +341,9 @@ export function publishChatSessionProjection(
   }
   const retainedRunId =
     runId && Object.hasOwn(projection.runs, runId) && !scopeChanged ? runId : undefined;
-  const displayLinks = current?.displayLinks;
-  const displayLinkIndex = current?.displayLinkIndex;
-  if (displayLinks && previous?.messages !== projection.messages) {
-    const messages = new Set(projection.messages.map(transcriptMessageSourceKey));
-    for (const id of displayLinks.keys()) {
-      if (!messages.has(id)) {
-        if (displayLinkIndex) {
-          for (const key of Object.keys(displayLinks.get(id)?.links ?? {})) {
-            indexChatSessionLink(displayLinkIndex, key, id, undefined);
-          }
-        }
-        displayLinks.delete(id);
-      }
-    }
-  }
-  if (
-    previous &&
-    chatProjectionScopeChanged(previous.scope, projection.scope, [
-      "sessionKey",
-      "sessionId",
-      "agentId",
-      "lifecycleRevision",
-    ])
-  ) {
-    displayLinks?.clear();
-    clearChatSessionLinkIndex(displayLinkIndex);
-  }
   chatSessionProjections.set(owner, {
     projection,
     runId: retainedRunId,
-    displayLinks,
-    displayLinkIndex,
-    displayMessages:
-      previous?.messages === projection.messages ? current?.displayMessages : undefined,
   });
   reconcileChatReasoning(owner, projection, current?.projection?.messages);
   // Run-only transitions share the transcript array. Preserve their ownership
@@ -610,7 +361,6 @@ export function publishChatSessionProjection(
 
 /** A retired connection cannot lend private command text or pairing credentials to its replacement's history. */
 export function retireChatPrivateDisplay(owner: ChatSessionProjectionOwner): void {
-  clearChatSessionLinkDisplay(owner);
   const projection = getChatSessionProjection(owner);
   const retireEntry = (entry: SessionProjectionEntry): SessionProjectionEntry => {
     const message = removePrivateChatDisplay(entry.message);

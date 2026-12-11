@@ -15,7 +15,6 @@ import {
   boundChatThumbnails,
   CHAT_ROW_DISPLAY_WINDOW,
   projectChatRowDisplay,
-  projectChatRowDisplayLinks,
   MAX_CHAT_THUMBNAILS,
   MAX_CHAT_THUMBNAIL_BYTES,
   type ChatDisplayFacts,
@@ -35,13 +34,7 @@ import {
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import type { ChatHistoryState, ChatTranscriptMetadata } from "./chat-transcript-metadata.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
-import {
-  readChatSessionLinkDisplay,
-  readChatSessionProjectionScope,
-  reduceChatSessionProjection,
-  writeChatSessionLinkDisplay,
-  confirmChatSessionLinks,
-} from "./history-merge.ts";
+import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 import type { ChatDetailsSnapshot } from "./session-details-snapshot-schema.ts";
 import type { SessionSnapshotInvalidationReason } from "./session-snapshot-invalidation-events.ts";
@@ -57,10 +50,6 @@ export const MAX_CACHED_CHAT_WEIGHT = 24 * 1024 * 1024;
 // objects, so serialization weight can follow the same immutable identity.
 const cachedMessageWeights = new WeakMap<object, number>();
 const appendedEventClaims = new WeakMap<ChatMessageCache, WeakSet<object>>();
-const mergedRowDisplayFacts = new WeakMap<
-  ChatRowDisplayFacts,
-  WeakMap<ChatRowDisplayFacts, ChatRowDisplayFacts>
->();
 
 const transcriptMetadata = new WeakMap<GatewaySessionRow, ChatTranscriptMetadata>();
 const avatarMaps = new WeakMap<Record<string, string | null>, ReadonlyMap<string, string | null>>();
@@ -172,32 +161,6 @@ export function cacheChatAvatarSource(
   });
 }
 
-function mergeRowDisplayFacts(
-  live: ChatRowDisplayFacts | undefined,
-  saved: ChatRowDisplayFacts | undefined,
-): ChatRowDisplayFacts | undefined {
-  if (!live || !saved) {
-    return live ?? saved;
-  }
-  let snapshots = mergedRowDisplayFacts.get(live);
-  if (!snapshots) {
-    snapshots = new WeakMap();
-    mergedRowDisplayFacts.set(live, snapshots);
-  }
-  let facts = snapshots.get(saved);
-  if (!facts) {
-    facts = {
-      ...saved,
-      links: {
-        ...saved.links,
-        ...live.links,
-      },
-    };
-    snapshots.set(saved, facts);
-  }
-  return facts;
-}
-
 export function createChatDisplayFacts(
   cache: ChatMessageCache,
   host: ChatMessageCacheHost,
@@ -215,85 +178,28 @@ export function createChatDisplayFacts(
       : undefined;
   };
   return {
-    forRow(messageId, sourceKey) {
-      const liveKey = sourceKey ?? (messageId ? `id:${messageId}` : null);
-      if (!liveKey) {
+    forRow(messageId) {
+      if (!messageId) {
         return undefined;
       }
-      const initialScope = readChatSessionLinkDisplay(host, liveKey)?.scope;
-      if (sessionId === undefined && initialScope) {
-        sessionId = initialScope.sessionId ?? null;
-      }
-      const live = () => {
-        const row = readChatSessionLinkDisplay(host, liveKey);
-        return row?.loaded &&
-          (!initialScope || row.scope.lifecycleRevision === initialScope.lifecycleRevision) &&
-          resolveChatSnapshotKey(host, {
-            sessionKey: row.scope.sessionKey ?? target.sessionKey,
-            agentId: row.scope.agentId,
-          }) === key &&
-          (sessionId === undefined || (row.scope.sessionId ?? null) === sessionId)
-          ? row
-          : undefined;
-      };
       return {
-        confirmSessionLinks(confirmation, confirm) {
-          if (live()) {
-            confirmChatSessionLinks(host, confirmation, confirm);
-          }
-        },
         read: () => {
-          const row = live();
           const snapshot = current();
-          return (!initialScope || row) && (snapshot || row)
-            ? {
-                scope: JSON.stringify([
-                  key,
-                  snapshot?.sessionId ?? row?.scope.sessionId ?? null,
-                  liveKey,
-                ]),
-                facts: mergeRowDisplayFacts(
-                  row?.facts,
-                  messageId ? snapshot?.rowDisplay?.[messageId] : undefined,
-                ),
-              }
-            : undefined;
+          return (
+            snapshot && {
+              scope: JSON.stringify([key, snapshot.sessionId, messageId]),
+              facts: snapshot.rowDisplay?.[messageId],
+            }
+          );
         },
         write(update) {
-          const liveRow = live();
-          if (initialScope && !liveRow) {
-            return;
-          }
-          if (liveRow && update.links) {
-            writeChatSessionLinkDisplay(host, liveKey, update.links);
-          }
           const snapshot = current();
-          if (!snapshot || !messageId) {
+          if (!snapshot) {
             return;
           }
           const previous = snapshot.rowDisplay?.[messageId];
-          const links = update.links && projectChatRowDisplayLinks(update.links, previous?.links);
-          if (
-            links &&
-            Object.keys(links).length === 0 &&
-            !previous &&
-            Object.keys(update).length === 1
-          ) {
-            return;
-          }
-          const row = parseSnapshot(chatRowDisplaySchema, {
-            ...previous,
-            ...update,
-            ...(links ? { links } : {}),
-          });
+          const row = parseSnapshot(chatRowDisplaySchema, { ...previous, ...update });
           if (!row) {
-            return;
-          }
-          if (
-            links &&
-            Object.keys(update).length === 1 &&
-            JSON.stringify(row.links) === JSON.stringify(previous?.links)
-          ) {
             return;
           }
           // Oversized replies recover live instead of becoming a first-paint payload.

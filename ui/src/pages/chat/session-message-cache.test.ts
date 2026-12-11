@@ -3,12 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { captureChatDetailsSnapshot, projectDetailsSubagents } from "./chat-details-snapshot.ts";
-import { reduceChatSessionProjection } from "./history-merge.ts";
 import {
   appendChatMessageToCache,
   cacheChatSessionSnapshot,
   clearChatMessagesFromCache,
-  createChatDisplayFacts,
   createChatWidgetLayout,
   observeChatCache,
   readChatMessagesFromCache,
@@ -65,121 +63,6 @@ const widgetSnapshot = (
 ): ChatSessionSnapshot => ({ messages, pagination: { hasMore: false }, sessionId, ...extras });
 
 describe("session message cache", () => {
-  it("confirms indexed targets and excludes unloaded rows from alias updates", async () => {
-    const messages = Array.from({ length: 64 }, (_, index) => ({
-      role: "assistant",
-      content: `agent:main:target-${index}`,
-      __openclaw: { id: `row-${index}`, seq: index + 1 },
-    }));
-    const alias = {
-      role: "assistant",
-      content: "https://control.example/chat?session=agent%3Amain%3Atarget-0",
-      __openclaw: { id: "alias", seq: 65 },
-    };
-    const state = {
-      sessionKey: "agent:main:links",
-      assistantAgentId: "main",
-      currentSessionId: "saved",
-      chatMessages: [] as unknown[],
-    };
-    reduceChatSessionProjection(state, {
-      type: "snapshotLoaded",
-      messages: [...messages, alias],
-    });
-    const facts = createChatDisplayFacts(new Map(), state, state);
-    const bindings = messages.map((message, index) => {
-      const display = facts.forRow(message.__openclaw.id)!;
-      const reference = `session:${message.content}`;
-      const value = { title: `Title ${index}` };
-      display.write({ links: { [reference]: value } });
-      return { display, reference, value, sessionKey: message.content };
-    });
-    let visits = 0;
-    for (const binding of bindings) {
-      binding.display.confirmSessionLinks?.(
-        {
-          reference: binding.reference,
-          title: binding.value.title,
-          sessionKey: binding.sessionKey,
-        },
-        (link) => {
-          expect(link).toBe(binding.value);
-          visits++;
-        },
-      );
-    }
-    expect(visits).toBe(bindings.length);
-    await Promise.resolve();
-    const aliased = facts.forRow("alias")!;
-    const aliasReference = `session:${alias.content}`;
-    const aliasValue = { title: "Title 0" };
-    aliased.write({ links: { [aliasReference]: aliasValue } });
-    const confirmation = {
-      reference: aliasReference,
-      title: "Updated title",
-      sessionKey: messages[0]!.content,
-      lookupReference: "target-0-url",
-    };
-    const confirmed: object[] = [];
-    aliased.confirmSessionLinks?.(confirmation, (link) => confirmed.push(link));
-    expect(new Set(confirmed)).toEqual(new Set([bindings[0]!.value, aliasValue]));
-    await Promise.resolve();
-    reduceChatSessionProjection(state, {
-      type: "snapshotLoaded",
-      messages: [...messages.slice(1), alias],
-    });
-    bindings[0]!.display.write({ links: { [bindings[0]!.reference]: bindings[0]!.value } });
-    const remaining: object[] = [];
-    aliased.confirmSessionLinks?.({ ...confirmation, title: "After unload" }, (link) =>
-      remaining.push(link),
-    );
-    expect(remaining).toEqual([aliasValue]);
-  });
-
-  it("updates saved link slots when the live row has more titles than its snapshot", () => {
-    const state = {
-      sessionKey: "agent:main:links",
-      assistantAgentId: "main",
-      currentSessionId: "saved",
-      chatMessages: [] as unknown[],
-    };
-    const sessionLinks = Object.fromEntries(
-      Array.from({ length: 9 }, (_, index) => [
-        `session:agent:main:target-${index}`,
-        { title: `Survey ${index}` },
-      ]),
-    );
-    const pr = "pr:https://github.com/openclaw/openclaw/pull/1";
-    const message = {
-      role: "assistant",
-      content: [
-        ...Object.keys(sessionLinks).map((key) => key.slice("session:".length)),
-        pr.slice("pr:".length),
-      ].join(" "),
-      __openclaw: { id: "links", seq: 1 },
-    };
-    const cache: ChatMessageCache = new Map();
-    reduceChatSessionProjection(state, { type: "snapshotLoaded", messages: [message] });
-    cacheChatSessionSnapshot(cache, state, state, {
-      messages: [message],
-      sessionId: "saved",
-      pagination: { hasMore: false },
-      rowDisplay: { links: { links: { [pr]: { badge: { label: "Before", tone: "neutral" } } } } },
-    });
-    const display = createChatDisplayFacts(cache, state, state).forRow("links")!;
-    display.write({ links: { ...display.read()?.facts?.links, ...sessionLinks } });
-    expect(Object.keys(display.read()?.facts?.links ?? {})).toHaveLength(10);
-    display.write({
-      links: {
-        ...display.read()?.facts?.links,
-        [pr]: { badge: { label: "Updated", tone: "positive" } },
-      },
-    });
-    const saved = readChatSessionSnapshot(cache, state, state)?.rowDisplay?.links?.links;
-    expect(saved?.[pr]?.badge).toEqual({ label: "Updated", tone: "positive" });
-    expect(Object.keys(saved ?? {})).toHaveLength(8);
-  });
-
   it("stores the canonical projection of requester-private command messages", () => {
     const { write, read, append } = createCacheContext();
     const content = [{ type: "text", text: "[login code redacted]" }];

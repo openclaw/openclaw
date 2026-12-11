@@ -14,15 +14,10 @@ import {
   areUiSessionKeysEquivalent,
   buildAgentMainSessionKey,
   parseAgentSessionKey,
-  normalizeSessionKeyForUiComparison,
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
 import { findLocalSessionReference } from "../pages/chat/route-loader-short-cache.ts";
-import {
-  ownsSessionTitleLabel,
-  stampSessionTitleLabel,
-  type SessionLinkTitleConfirmation,
-} from "./markdown-link-display.ts";
+import { stampSessionTitleLabel } from "./markdown-link-display.ts";
 import {
   markdownSessionPublicOrigin,
   parseLocalMarkdownSessionUrl,
@@ -62,7 +57,6 @@ type CacheEntry<T = SessionTitle> = {
   pending?: boolean;
   promise: Promise<T>;
   value?: T;
-  fromCachedRoster?: true;
 };
 
 export class SessionLinkTitler {
@@ -142,15 +136,6 @@ export class SessionLinkTitler {
       this.cancelQueuedLookup(previous);
     }
     const entry: RegisteredTitle = { element, label, display };
-    if (display?.title) {
-      const href = element.dataset.sessionHref ?? element.getAttribute("href") ?? "";
-      this.titledAnchors.set(element, {
-        scope: this.currentScope(),
-        key:
-          element.dataset.sessionKey ?? URL.parse(href, globalThis.location.href)?.pathname ?? "",
-        title: display.title,
-      });
-    }
     this.registered.set(element, entry);
     if (!this.refreshQueued) {
       this.refreshQueued = true;
@@ -187,31 +172,16 @@ export class SessionLinkTitler {
     return Promise.resolve(this.decorateEntry(element));
   }
 
-  readTitle(
-    sessionKey: string,
-    href: string,
-    confirm?: SessionLinkTitleConfirmation,
-  ): string | null | undefined {
+  readTitle(sessionKey: string, href: string): string | undefined {
     this.currentScope();
     const parsed = !href && parseAgentSessionKey(sessionKey);
     const path = !parsed && this.sessionPath(href);
     const target = parsed
       ? { sessionKey, agentId: parsed.agentId, namespace: "chat" as const }
       : path && this.targetForPath(path);
-    const cached = target && "sessionKey" in target ? this.cachedOrSeededEntry(target) : undefined;
-    const record = cached?.value;
-    const reference = path ? this.sessionReference(path.target) : undefined;
-    if (record) {
-      if (!cached?.fromCachedRoster && this.context?.gateway.snapshot.phase === "connected") {
-        confirm?.(record.title || null, record.sessionKey, reference?.cacheKey);
-      }
-      return record.title || null;
-    }
-    if (reference && !target && this.isMissingReference(reference)) {
-      confirm?.(null, undefined, reference.cacheKey);
-      return null;
-    }
-    return undefined;
+    return target && "sessionKey" in target
+      ? this.cachedOrSeededEntry(target)?.value?.title
+      : undefined;
   }
 
   private decorateEntry(
@@ -255,66 +225,15 @@ export class SessionLinkTitler {
       }
       return this.resolveReference(target, scope).then(
         (resolved) => {
-          if (this.currentScope() !== scope) {
-            return;
-          }
-          if (!resolved) {
-            this.clearMissingReference(entry, target);
-          } else if (this.registered.get(anchor) === entry) {
-            return this.decorateTarget(entry, resolved, scope, true, target.cacheKey);
-          } else {
-            const cached = this.cachedOrSeededEntry(resolved);
-            this.confirmTitle(entry, cached?.value, !cached?.fromCachedRoster, target.cacheKey);
+          if (resolved && this.currentScope() === scope && this.registered.get(anchor) === entry) {
+            return this.decorateTarget(entry, resolved, scope, true);
           }
         },
         () => undefined, // Unresolved URLs remain navigable.
       );
     }
-    const path = this.sessionPath(anchor.dataset.sessionHref ?? "");
-    const reference = path && this.sessionReference(path.target);
     if (target) {
-      return this.decorateTarget(entry, target, scope, admitted, reference?.cacheKey);
-    }
-    if (reference && this.isMissingReference(reference)) {
-      this.clearMissingReference(entry, reference);
-    }
-  }
-
-  private isMissingReference(reference: SessionReference): boolean {
-    const cached = this.references.get(reference.cacheKey);
-    return Boolean(
-      cached && !cached.pending && cached.expiresAt > Date.now() && cached.value === null,
-    );
-  }
-
-  private clearMissingReference(entry: RegisteredTitle, reference: SessionReference): void {
-    entry.display?.onConfirmed?.(null, undefined, reference.cacheKey);
-    if (this.registered.get(entry.element) !== entry) {
-      return;
-    }
-    const path = this.sessionPath(entry.element.dataset.sessionHref ?? "");
-    if (!path) {
-      return;
-    }
-    const previous = this.titledAnchors.get(entry.element);
-    const ownedTitle = previous?.title ?? entry.display?.title;
-    entry.element.removeAttribute("data-session-key");
-    if (ownsSessionTitleLabel(entry.element, entry.label, ownedTitle)) {
-      entry.display?.onTitle(undefined);
-      entry.element.classList.remove("markdown-session-link--titled");
-      entry.label.textContent = previous?.key ?? path.url.pathname;
-      this.titledAnchors.delete(entry.element);
-    }
-  }
-
-  private confirmTitle(
-    entry: RegisteredTitle,
-    record: SessionTitle | undefined,
-    fresh: boolean,
-    lookupReference: string | undefined,
-  ): void {
-    if (record && fresh && this.context?.gateway.snapshot.phase === "connected") {
-      entry.display?.onConfirmed?.(record.title || null, record.sessionKey, lookupReference);
+      return this.decorateTarget(entry, target, scope, admitted);
     }
   }
 
@@ -323,10 +242,9 @@ export class SessionLinkTitler {
     target: SessionTitleTarget,
     scope: object,
     admitted: boolean,
-    lookupReference: string | undefined,
   ): Promise<void> | void {
     const cached = this.cachedOrSeededEntry(target);
-    this.stampAnchor(entry, target, cached?.value, !cached?.fromCachedRoster, lookupReference);
+    this.stampAnchor(entry, target, cached?.value);
     if (cached && !cached.pending) {
       return;
     }
@@ -338,27 +256,10 @@ export class SessionLinkTitler {
     }
     return (cached?.promise ?? this.loadTitle(target)).then(
       (title) => {
-        if (this.currentScope() !== scope) {
-          return;
-        }
-        const current =
-          this.cache.get(normalizeSessionKeyForUiComparison(target.sessionKey)) ??
-          this.cachedOrSeededEntry(target);
-        if (this.registered.get(entry.element) === entry) {
-          this.stampAnchor(
-            entry,
-            target,
-            current?.value ?? title,
-            !current?.fromCachedRoster,
-            lookupReference,
-          );
-        } else {
-          this.confirmTitle(
-            entry,
-            current?.value ?? title,
-            !current?.fromCachedRoster,
-            lookupReference,
-          );
+        if (this.currentScope() === scope && this.registered.get(entry.element) === entry) {
+          // A roster refresh can supply a newer title while the preview is in flight.
+          const current = this.cache.get(target.sessionKey) ?? this.cachedOrSeededEntry(target);
+          this.stampAnchor(entry, target, current?.value ?? title);
         }
       },
       () => undefined, // The raw key remains usable when the preview fails.
@@ -549,14 +450,9 @@ export class SessionLinkTitler {
         namespace: reference.namespace,
       };
       const title = readNonBlankString(result.displayName);
-      const cachedTitle = this.cache.get(normalizeSessionKeyForUiComparison(target.sessionKey));
-      if (
-        title &&
-        this.scope === scope &&
-        (!cachedTitle || (!cachedTitle.pending && cachedTitle.expiresAt <= Date.now()))
-      ) {
+      if (title && this.scope === scope && !this.cache.has(target.sessionKey)) {
         const value = { ...target, title };
-        this.remember(this.cache, normalizeSessionKeyForUiComparison(target.sessionKey), {
+        this.remember(this.cache, target.sessionKey, {
           expiresAt: Date.now() + SUCCESS_CACHE_MS,
           promise: Promise.resolve(value),
           value,
@@ -610,23 +506,17 @@ export class SessionLinkTitler {
 
   private cachedOrSeededEntry(target: SessionTitleTarget): CacheEntry | undefined {
     const now = Date.now();
-    const key = normalizeSessionKeyForUiComparison(target.sessionKey);
-    const cached = this.cache.get(key);
-    const displayOnlyRoster =
-      this.context?.sessions.state.resultCached ||
-      this.context?.gateway.snapshot.phase !== "connected";
+    const cached = this.cache.get(target.sessionKey);
     const row = this.context?.sessions.state.result?.sessions.find((candidate) =>
       areUiSessionKeysEquivalent(candidate.key, target.sessionKey),
     );
-    if (!row || displayOnlyRoster) {
+    if (!row) {
       if (cached && (cached.pending || cached.expiresAt > now)) {
-        this.remember(this.cache, key, cached);
+        this.remember(this.cache, target.sessionKey, cached);
         return cached;
       }
-      this.cache.delete(key);
-      if (!row) {
-        return undefined;
-      }
+      this.cache.delete(target.sessionKey);
+      return undefined;
     }
     const value: SessionTitle = {
       ...target,
@@ -634,14 +524,6 @@ export class SessionLinkTitler {
       agentId: row.agentId ?? parseAgentSessionKey(row.key)?.agentId ?? target.agentId,
       title: row.displayName ?? row.derivedTitle,
     };
-    if (displayOnlyRoster) {
-      return {
-        value,
-        promise: Promise.resolve(value),
-        expiresAt: now,
-        fromCachedRoster: true,
-      };
-    }
     if (
       cached?.value &&
       cached.expiresAt > now &&
@@ -649,11 +531,11 @@ export class SessionLinkTitler {
       cached.value.agentId === value.agentId &&
       cached.value.title === value.title
     ) {
-      this.remember(this.cache, key, cached);
+      this.remember(this.cache, target.sessionKey, cached);
       return cached;
     }
     const entry = { expiresAt: now + SUCCESS_CACHE_MS, promise: Promise.resolve(value), value };
-    this.remember(this.cache, key, entry);
+    this.remember(this.cache, target.sessionKey, entry);
     return entry;
   }
 
@@ -663,35 +545,29 @@ export class SessionLinkTitler {
       return Promise.resolve(undefined);
     }
     const scope = this.currentScope();
-    return this.load(
-      this.cache,
-      normalizeSessionKeyForUiComparison(target.sessionKey),
-      async () => {
-        if (!this.canRead("controlUi.sessionPreview", client, scope)) {
-          throw new Error("Session title requires a connected Gateway");
-        }
-        const value = await client.request<ControlUiSessionPreview>("controlUi.sessionPreview", {
-          sessionKey: target.sessionKey,
-        });
-        if (value.status !== "ok") {
-          throw new Error("Session title unavailable");
-        }
-        return {
-          sessionKey: value.sessionKey,
-          agentId: value.agentId,
-          namespace: target.namespace,
-          title: readNonBlankString(value.title) ?? readNonBlankString(value.derivedTitle),
-        };
-      },
-    );
+    return this.load(this.cache, target.sessionKey, async () => {
+      if (!this.canRead("controlUi.sessionPreview", client, scope)) {
+        throw new Error("Session title requires a connected Gateway");
+      }
+      const value = await client.request<ControlUiSessionPreview>("controlUi.sessionPreview", {
+        sessionKey: target.sessionKey,
+      });
+      if (value.status !== "ok") {
+        throw new Error("Session title unavailable");
+      }
+      return {
+        sessionKey: value.sessionKey,
+        agentId: value.agentId,
+        namespace: target.namespace,
+        title: readNonBlankString(value.title) ?? readNonBlankString(value.derivedTitle),
+      };
+    });
   }
 
   private stampAnchor(
     entry: RegisteredTitle,
     target: SessionTitleTarget,
-    titleRecord: SessionTitle | undefined,
-    confirmMetadata: boolean,
-    lookupReference: string | undefined,
+    titleRecord?: SessionTitle,
   ): void {
     const { element: anchor, label } = entry;
     const title = titleRecord?.title;
@@ -713,24 +589,27 @@ export class SessionLinkTitler {
         anchor.setAttribute("href", href);
       }
     }
-    const previous = this.titledAnchors.get(anchor);
-    const ownedTitle = previous?.title ?? entry.display?.title;
-    if (!confirmMetadata && ownedTitle !== undefined) {
+    if (anchor.classList.contains("markdown-session-link--stored")) {
       return;
     }
-    this.confirmTitle(entry, titleRecord, confirmMetadata, lookupReference);
+    const previous = this.titledAnchors.get(anchor);
+    const ownedTitle = previous?.title ?? entry.display?.title;
     if (
-      (previous || anchor.classList.contains("markdown-session-link--titled")) &&
-      !ownsSessionTitleLabel(anchor, label, ownedTitle)
+      anchor.classList.contains("markdown-session-link--titled") &&
+      (ownedTitle === undefined || label.textContent !== ownedTitle)
     ) {
       return;
     }
     if (!title) {
-      if (titleRecord && ownsSessionTitleLabel(anchor, label, ownedTitle)) {
-        entry.display?.onTitle(undefined);
+      if (
+        titleRecord &&
+        ownedTitle !== undefined &&
+        anchor.classList.contains("markdown-session-link--titled")
+      ) {
         anchor.classList.remove("markdown-session-link--titled");
         label.textContent = target.sessionKey;
         this.titledAnchors.delete(anchor);
+        entry.display?.onTitle(undefined);
       }
       return;
     }
