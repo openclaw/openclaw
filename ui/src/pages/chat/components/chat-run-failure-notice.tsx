@@ -150,7 +150,6 @@ export function ChatRunFailureNotice(props: {
           setOpen(next);
         }}
       >
-        {/* The well already displays one-line errors in full. */}
         <Show when={concise() !== detail() && concise()}>
           {(lead) => (
             <p class="chat-run-failure__summary">
