@@ -27,6 +27,7 @@ import {
   resolvePinnedDaemonRuntimePath,
 } from "../../daemon/runtime-paths.js";
 import {
+  matchesRecoveredDaemonRuntimePin,
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
@@ -37,9 +38,8 @@ import {
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
 import {
-  isAppGatewayServiceLayout,
+  resolveAppGatewayServiceRoot,
   resolveServiceEntrypoint,
-  summarizeGatewayServiceLayout,
 } from "../../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
@@ -254,8 +254,8 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
       if (
         (await isManagedReleaseLauncher(launcher, installEnv)) &&
-        (await isAppGatewayServiceLayout(
-          await summarizeGatewayServiceLayout(existingServiceCommand),
+        (await resolveAppGatewayServiceRoot(
+          existingServiceCommand,
           path.dirname(prefix),
           "macos-app",
         ))
@@ -684,6 +684,12 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     installDurableCli: true,
     warn,
   });
+  if (!matchesRecoveredDaemonRuntimePin(pinSnapshot, { programArguments, workingDirectory })) {
+    fail(
+      "Reinstalling would change the saved command. Select the intended runtime with --runtime or --runtime-path.",
+    );
+    return;
+  }
   // The hooks carry the durable-copy swap into the service's own mutation boundary and put
   // the previous copy back before a failed install's native recovery restarts the old service.
   const install =

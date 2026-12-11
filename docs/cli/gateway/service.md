@@ -296,10 +296,11 @@ Back up the plist and private service environment file before repairing a malfor
 definition. If its runtime argument was also changed, select the intended executable
 explicitly with `--runtime-path` as shown above. If the app's service starts its
 packaged Gateway directly, `openclaw gateway install --force` can restore the release
-launcher and keep the pin when that recreates the saved command. Other changes to
-the pinned command or its working directory require an explicit runtime choice. Keep service-only
-environment values available to the reinstall; malformed wrapper arguments can
-prevent OpenClaw from reading the previous environment file.
+launcher and keep the pin when that recreates the saved command. If the reinstall
+would also change the port, working directory, or another argument, select the
+intended runtime explicitly. Keep service-only environment values available to the
+reinstall because malformed wrapper arguments can prevent OpenClaw from reading
+the previous environment file.
 
 ### Install with a wrapper
 

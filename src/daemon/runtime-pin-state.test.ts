@@ -6,6 +6,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   assertDaemonRuntimePinCurrent,
   commitDaemonRuntimePin,
+  matchesRecoveredDaemonRuntimePin,
   readDaemonRuntimePin,
   readDaemonRuntimePinForInstall,
   withDaemonRuntimePinMigration,
@@ -213,7 +214,13 @@ describe("transactional runtime pin state", () => {
         readDaemonRuntimePin(scope, null),
       );
       commitDaemonRuntimePin(scope, { expected, pin }, saved);
-      expect(readDaemonRuntimePinForInstall(scope, command, false, launcher).pin).toEqual(pin);
+      const recovered = readDaemonRuntimePinForInstall(scope, command, false, launcher);
+      expect(recovered.pin).toEqual(pin);
+      expect(
+        matchesRecoveredDaemonRuntimePin(recovered, {
+          programArguments: [...saved.programArguments, "--port", "19999"],
+        }),
+      ).toBe(false);
       expect(() =>
         readDaemonRuntimePinForInstall(
           scope,

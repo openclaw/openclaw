@@ -2,12 +2,16 @@ import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { formatCliCommand } from "../cli/command-format.js";
 import {
-  isAppGatewayServiceLayout,
-  summarizeGatewayServiceLayout,
+  resolveAppGatewayServiceRoot,
+  resolveServiceEntrypointIndex,
 } from "../daemon/service-layout.js";
+import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import { resolveGatewayService } from "../daemon/service.js";
+import { ignoreMissingPath } from "../infra/errno.js";
+import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
@@ -51,22 +55,40 @@ export async function publishAppRelease(
       }
       throw new Error(`Update ${inFlight.runId} is already running.`);
     }
-    const selected = await fs.realpath(path.join(prefix, "openclaw")).catch(() => null);
-    const installed = await summarizeGatewayServiceLayout(
-      await resolveGatewayService().readCommand(env),
-    );
-    const serving = installed?.packageRootReal ?? selected;
+    const selected = await fs.realpath(path.join(prefix, "openclaw")).catch(ignoreMissingPath);
+    const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+    const rootFor = async (command: GatewayServiceCommandConfig | null) => {
+      if (!command) {
+        return undefined;
+      }
+      const entry = resolveServiceEntrypointIndex(command.programArguments);
+      if (entry !== undefined && command.programArguments[entry] === launcher) {
+        return selected;
+      }
+      const packageRoot = await resolveAppGatewayServiceRoot(command, path.dirname(prefix), owner);
+      if (!packageRoot) {
+        throw new Error(
+          `The Gateway service belongs to another OpenClaw installation. Run ${formatCliCommand("openclaw gateway status --deep", env)} in a terminal to find its location.`,
+        );
+      }
+      return packageRoot;
+    };
+    const saved = await resolveGatewayService().readCommand(env);
+    const serviceRoot = await rootFor(saved);
+    let serving = serviceRoot ?? selected;
+    if (process.platform === "darwin") {
+      const { readLoadedLaunchAgentState } = await import("../daemon/launchd-runtime.js");
+      const loaded = await readLoadedLaunchAgentState(env, { plistPath: saved?.sourcePath });
+      if (
+        loaded.running &&
+        (loaded.command?.workingDirectory !== saved?.workingDirectory ||
+          !isDeepStrictEqual(loaded.command?.programArguments, saved?.programArguments))
+      ) {
+        serving = await rootFor(loaded.command);
+      }
+    }
     if (!serving) {
       throw new Error("The serving Gateway release could not be found.");
-    }
-    if (
-      selected &&
-      selected !== serving &&
-      !(await isAppGatewayServiceLayout(installed, path.dirname(prefix), owner))
-    ) {
-      throw new Error(
-        `The Gateway service belongs to another OpenClaw installation. Run ${formatCliCommand("openclaw gateway status --deep", env)} in a terminal to find its location.`,
-      );
     }
     const pending = inFlight?.phase === "pending" && inFlight.target === target ? inFlight : null;
     if (!pending) {
@@ -84,6 +106,7 @@ export async function publishAppRelease(
     const { previous } = await attachLauncher({
       prefix,
       runningRoot: serving,
+      serviceRoot,
       serviceRuntime,
       env,
     });

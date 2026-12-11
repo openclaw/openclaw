@@ -244,11 +244,12 @@ function isGatewayPackageEntrypoint(file: string): boolean {
   );
 }
 
-export async function isAppGatewayServiceLayout(
-  layout: GatewayServiceLayoutSummary | undefined,
+export async function resolveAppGatewayServiceRoot(
+  command: GatewayServiceCommandConfig | null,
   stateDirectory: string,
   owner: "macos-app" | "desktop-app",
-): Promise<boolean> {
+): Promise<string | undefined> {
+  const layout = await summarizeGatewayServiceLayout(command);
   const root = layout?.packageRootReal;
   const entry = layout?.entrypointReal;
   if (
@@ -257,10 +258,10 @@ export async function isAppGatewayServiceLayout(
     !isGatewayPackageEntrypoint(path.relative(root, entry).split(path.sep).join("/")) ||
     !isPathInside(await realpathOrResolve(stateDirectory), root)
   ) {
-    return false;
+    return undefined;
   }
   const { readInstallOwner } = await import("../infra/install-owner.js");
-  return (await readInstallOwner(root))?.owner === owner;
+  return (await readInstallOwner(root))?.owner === owner ? root : undefined;
 }
 
 function tryRealpath(value: string): Promise<string>;

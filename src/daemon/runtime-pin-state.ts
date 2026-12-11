@@ -138,15 +138,22 @@ export function readDaemonRuntimePinForInstall(
     return snapshot;
   }
   const record = recordSchema.parse(value);
-  if (
-    record.definition !== snapshot.definition &&
-    (!restoreLauncher || record.definition !== definition(command, restoreLauncher))
-  ) {
-    throw new Error(
-      "Managed service changed since its runtime pin was saved. Reinstall with an explicit --runtime or --runtime-path to select runtime intent.",
-    );
+  if (record.definition !== snapshot.definition) {
+    if (!restoreLauncher || record.definition !== definition(command, restoreLauncher)) {
+      throw new Error(
+        "Managed service changed since its runtime pin was saved. Reinstall with an explicit --runtime or --runtime-path to select runtime intent.",
+      );
+    }
+    snapshot.recoveredDefinition = record.definition;
   }
   return { ...snapshot, pin: record.pin };
+}
+
+export function matchesRecoveredDaemonRuntimePin(
+  expected: DaemonRuntimePinSnapshot,
+  planned: GatewayServiceCommandConfig,
+): boolean {
+  return !expected.recoveredDefinition || expected.recoveredDefinition === definition(planned);
 }
 
 /** Called while holding the native service operation lock, before any service side effect. */

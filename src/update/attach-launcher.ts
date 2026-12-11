@@ -16,8 +16,7 @@ export async function attachLauncher(params: {
   runningRoot: string;
   /** The slot's current selection, when one already serves. */
   selected?: string;
-  /** Git checkouts keep their service; package and app releases convert it once. */
-  convertService?: boolean;
+  serviceRoot?: string;
   /** Executable the converted service runs; defaults to the one it runs now. */
   serviceRuntime?: string;
   env: NodeJS.ProcessEnv;
@@ -26,15 +25,25 @@ export async function attachLauncher(params: {
   const { prefix, runningRoot, env, warn = console.warn } = params;
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
-  const current = params.selected ?? (await fs.realpath(slot).catch(ignoreMissingPath));
+  const current = params.selected ?? (await fs.readlink(slot).catch(ignoreMissingPath));
   const target = path.relative(prefix, runningRoot);
   if (!current) {
     await switchLink(target, prefix);
   }
-  if (params.convertService !== false) {
-    await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
+  if (params.serviceRoot) {
+    await stageReleaseService({
+      root: params.serviceRoot,
+      launcher,
+      runtime: params.serviceRuntime,
+      env,
+      warn,
+    });
   }
-  if (!params.selected && current && current !== runningRoot) {
+  if (
+    !params.selected &&
+    current &&
+    (await fs.realpath(slot).catch(ignoreMissingPath)) !== runningRoot
+  ) {
     await switchLink(target, prefix);
   }
   await markForwarding(runningRoot, launcher, prefix);

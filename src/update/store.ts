@@ -5,14 +5,11 @@ import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
-import {
-  capturePackageReleaseSlot,
-  switchPackageReleaseLink,
-} from "../infra/package-release-slot.js";
+import { switchPackageReleaseLink } from "../infra/package-release-slot.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
@@ -242,12 +239,7 @@ export async function retireDeadUpdateLock(
 
 export async function switchLink(target: string, prefix = resolvePrefix()): Promise<void> {
   const slot = path.join(prefix, "openclaw");
-  const current = await fs.lstat(slot).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return null;
-  });
+  const current = await fs.lstat(slot, { bigint: true }).catch(ignoreMissingPath);
   if (!current) {
     const temporary = path.join(prefix, `.openclaw.release-link-${process.pid}-${randomUUID()}`);
     await fs.symlink(path.resolve(prefix, target), temporary, "junction");
@@ -255,14 +247,13 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
     await syncDirectoryIfSupported(prefix);
     return;
   }
-  const capture = await capturePackageReleaseSlot(slot);
-  if (capture.kind !== "link") {
+  if (!current.isSymbolicLink()) {
     throw new Error(`${slot} is not a release link.`);
   }
   await switchPackageReleaseLink({
     slot,
     target: process.platform === "win32" ? path.resolve(prefix, target) : target,
-    expected: capture,
+    expected: { identity: `${current.dev}:${current.ino}`, target: await fs.readlink(slot) },
     assertCurrent: () => {},
   });
 }

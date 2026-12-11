@@ -16,7 +16,7 @@ import { createNullWriter } from "../shared/null-writer.js";
 
 /** Rebind the next service start once, without stopping the serving Gateway. */
 export async function stageReleaseService(params: {
-  runningRoot: string;
+  root: string;
   launcher: string;
   /** Replaces the service's Bun executable and its pin, e.g. an app's older per-build Bun. */
   runtime?: string;
@@ -28,7 +28,7 @@ export async function stageReleaseService(params: {
     return;
   }
   const command = await service.readCommand(params.env, { requireEffective: true });
-  if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
+  if (!command || (await gatewayServiceCommandMatchesRoot(params.root, command)) !== true) {
     return;
   }
   // System-owned definitions and Windows login items (no Scheduled Task) keep their existing
@@ -69,7 +69,7 @@ export async function stageReleaseService(params: {
   const expectedCommand = { ...managed, programArguments };
   await reconcileGatewayServiceDefinition({
     env: params.env,
-    root: params.runningRoot,
+    root: params.root,
     command,
     expectedCommand,
     warn: params.warn,
