@@ -203,7 +203,7 @@ export function createModelProviderConfigActions(deps: {
               if (
                 !activate &&
                 profile?.type === "api_key" &&
-                profile.source === "saved" &&
+                (profile.source === "saved" || profile.source === "inherited") &&
                 refreshedProvider?.profileOrder?.includes(receipt.profileId) === false &&
                 refreshedProvider.effectiveProfileOrder?.includes(receipt.profileId) === false
               ) {

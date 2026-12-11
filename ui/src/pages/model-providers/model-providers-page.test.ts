@@ -566,11 +566,12 @@ describe("ModelProvidersPage agent scope", () => {
 
   it.each([
     ["saved", "openai:plan", false],
+    ["inherited", "openai:plan", false],
     ["config", "openai:plan", true],
     ["saved", "openai:key", true],
     ["saved", undefined, true],
   ] as const)(
-    "uses the refreshed account order for a %s key with effective account %s",
+    "uses fresh status after saving a key (source %s, effective account %s)",
     async (source, effectiveId, tested) => {
       const { context, request } = createHarness("main");
       const page = appendPage(context);
