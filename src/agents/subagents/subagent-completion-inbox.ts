@@ -1,3 +1,10 @@
+import { restoreGatewayQueuedOperatorRecovery } from "../../gateway/operator-run-recovery.js";
+import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
+import {
+  getGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import {
   reserveSessionControllerSource,
   retireSessionControllerInput,
@@ -25,7 +32,12 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "./completion/subagent-completion-instructions.js";
-import { listSubagentRunsForRequester } from "./registry/subagent-registry-read.js";
+import { subagentRuns } from "./registry/subagent-registry-memory.js";
+import {
+  getLatestLiveSubagentRunByChildSessionKey,
+  listSubagentRunsForRequester,
+} from "./registry/subagent-registry-read.js";
+import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "./spawn/subagent-depth.js";
 import {
   subagentCompletionInboxTarget,
@@ -137,7 +149,7 @@ export async function deliverSubagentCompletions(
     buildCompletionEvent(payload, requesterIsSubagent, directOrigin),
   );
   const ids = rows.map((row) => row.id);
-  const idempotencyKey = `inbox:${ids.join(",")}`;
+  const idempotencyKey = `announce:inbox:${ids.join(",")}`;
   const controllerInput = reserveSessionControllerSource(requester.canonicalKey, {
     reservationId: idempotencyKey,
     protocolRunId: idempotencyKey,
@@ -156,42 +168,92 @@ export async function deliverSubagentCompletions(
   const markAppended = () => {
     accepted ??= markSessionInboxRows([{ ids, state: "appended" }]);
   };
-  try {
-    const delivery = await deliverSubagentAnnouncement({
-      requesterSessionKey,
-      requesterAgentId,
-      targetRequesterSessionKey: requesterSessionKey,
-      triggerMessage:
-        formatAgentInternalEventsForPrompt(internalEvents) ||
-        "A background task finished. Process the completion update now.",
-      internalEvents,
-      subagentCompletions: payloads.flatMap((payload) => {
-        const completion = subagentCompletionForOutcome(
-          { runId: payload.runId, sessionKey: payload.childSessionKey, label: payload.label },
-          payload.status,
-        );
-        return completion ? [completion] : [];
-      }),
-      requesterSessionOrigin: requesterOrigin,
-      completionDirectOrigin,
-      directOrigin,
-      sourceSessionKey: first.childSessionKey,
-      sourceAgentId: first.childAgentId,
-      sourceTool: "subagent_announce",
-      requesterIsSubagent,
-      expectsCompletionMessage: true,
-      ...(isPrivate ? { completionTarget: "parent" as const } : {}),
-      directIdempotencyKey: idempotencyKey,
-      controllerInput,
-      onAccepted: markAppended,
-      onExecutionStarted: markAppended,
-    });
+  // A requester paused by sessions_yield resumes through the settle source, which re-adopts its run.
+  const yieldedRequester = getLatestLiveSubagentRunByChildSessionKey(
+    requesterSessionKey,
+    (entry) => entry.pauseReason === "sessions_yield",
+    requester.agentId,
+  );
+  const settle = async (delivery: Awaited<ReturnType<typeof deliverSubagentAnnouncement>>) => {
     const wasAccepted = accepted !== undefined;
     await accepted;
     if (delivery.delivered || delivery.path === "steered" || wasAccepted) {
-      return [{ ids, state: "delivered" }];
+      return [{ ids, state: "delivered" as const }];
     }
     throw new Error(delivery.error ?? delivery.reason ?? "subagent completion was not delivered");
+  };
+  try {
+    const deliver = () =>
+      deliverSubagentAnnouncement({
+        requesterSessionKey,
+        requesterAgentId,
+        targetRequesterSessionKey: requesterSessionKey,
+        triggerMessage:
+          formatAgentInternalEventsForPrompt(internalEvents) ||
+          "A background task finished. Process the completion update now.",
+        internalEvents,
+        subagentCompletions: payloads.flatMap((payload) => {
+          const completion = subagentCompletionForOutcome(
+            { runId: payload.runId, sessionKey: payload.childSessionKey, label: payload.label },
+            payload.status,
+          );
+          return completion ? [completion] : [];
+        }),
+        requesterSessionOrigin: requesterOrigin,
+        completionDirectOrigin,
+        directOrigin,
+        sourceSessionKey: first.childSessionKey,
+        sourceAgentId: first.childAgentId,
+        ...(yieldedRequester
+          ? {
+              sourceTool: "subagent_settle" as const,
+              settleWakeSourceSessionKeys: payloads.map((payload) => payload.childSessionKey),
+            }
+          : { sourceTool: "subagent_announce" as const }),
+        requesterIsSubagent,
+        expectsCompletionMessage: true,
+        ...(isPrivate ? { completionTarget: "parent" as const } : {}),
+        directIdempotencyKey: idempotencyKey,
+        controllerInput,
+        onAccepted: markAppended,
+        onExecutionStarted: markAppended,
+      });
+    if (getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority) {
+      return await settle(await deliver());
+    }
+    const child = subagentRuns.get(first.runId);
+    const resolveGatewayContext =
+      (child && getGatewayContextResolver(child)) ??
+      getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext ??
+      getGatewayContextResolver(subagentRuns);
+    const context = resolveGatewayContext?.();
+    if (!context) {
+      throw new Error("Subagent completion has no current Gateway");
+    }
+    const source = first.requesterOperatorSource;
+    if (!source) {
+      return await settle(
+        await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, deliver),
+      );
+    }
+    // Queued work is admitted when it starts: the wake runs as the spawning requester again.
+    const admitted = await restoreGatewayQueuedOperatorRecovery({
+      agentId: requester.agentId,
+      source,
+      context,
+      assertCurrent: () => {},
+    });
+    const delivery = await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+      withOperatorToolGatewayAuthority(
+        {
+          operatorRunAuthority: admitted.authority,
+          operatorRoleActor: { kind: "system" },
+          scopes: admitted.authority.scopes,
+        },
+        deliver,
+      ),
+    ).finally(admitted.release);
+    return await settle(delivery);
   } finally {
     if (!controllerInput.custody.rpcAdopted) {
       retireSessionControllerInput(controllerInput);
@@ -204,6 +266,19 @@ export function drainSubagentCompletionInbox(entry: {
   requesterAgentId?: string;
 }): Promise<void> {
   return drainSessionInbox(subagentCompletionInboxTarget(entry));
+}
+
+/** A finishing child drains under its own Gateway and completion custody while both are live. */
+export function drainSubagentCompletionInboxForChild(entry: SubagentRunRecord): Promise<void> {
+  const drain = () =>
+    withPluginRuntimeGatewayContextResolver(getGatewayContextResolver(entry), () =>
+      drainSubagentCompletionInbox(entry),
+    );
+  return subagentRuns.runWithCompletionBatchAuthority([entry], (authority) =>
+    authority?.requesterOrigin || authority?.runtimePolicySessionKey
+      ? authority.runWithRequester(drain)
+      : drain(),
+  );
 }
 
 registerSessionInboxDeliverer("subagent_completion", deliverSubagentCompletions);

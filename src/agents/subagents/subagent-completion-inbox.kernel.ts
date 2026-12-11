@@ -22,6 +22,7 @@ export type SubagentCompletionInboxPayload = {
   modelRouteChange?: string;
   spawnMode?: SubagentRunRecord["spawnMode"];
   completionTarget?: "parent";
+  requesterOperatorSource?: SubagentRunRecord["requesterOperatorSource"];
 };
 
 export function owesSubagentCompletion(entry: SubagentRunRecord | null | undefined): boolean {
@@ -74,6 +75,7 @@ export function buildSubagentCompletionInboxRow(
       terminalReply?.disposition === "visible" ? terminalReply.modelRouteChange : undefined,
     spawnMode: entry.spawnMode,
     completionTarget: entry.completionTarget,
+    requesterOperatorSource: entry.requesterOperatorSource,
   };
   return {
     targetAgentId: requesterAgentId,

@@ -11,7 +11,7 @@ import {
   acceptsAnnounceDeliveryResult,
   resolveAnnounceCleanupOutcome,
 } from "../announce/subagent-announce-obligation.js";
-import { drainSubagentCompletionInbox } from "../subagent-completion-inbox.js";
+import { drainSubagentCompletionInboxForChild } from "../subagent-completion-inbox.js";
 import {
   matchesSubagentChildSessionOwner,
   resolveRecordedRequester,
@@ -130,7 +130,6 @@ export const startSubagentAnnounceCleanupFlow = (
   observedEntry: SubagentRunRecord,
 ): boolean => {
   const params = context.options;
-  void drainSubagentCompletionInbox(observedEntry);
   const publishedEntry = getCurrentSubagentRunOwner(params.runs, observedEntry);
   if (!publishedEntry || resolveSubagentChildAuthority(publishedEntry).status === "mismatch") {
     return false;
@@ -242,6 +241,9 @@ export const startSubagentAnnounceCleanupFlow = (
       // registration can invalidate it before sessions.delete is submitted.
       await Promise.resolve();
       assertPersistenceCurrent();
+      if (entry.expectsCompletionMessage === true) {
+        await drainSubagentCompletionInboxForChild(entry);
+      }
       if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
         await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
         return;

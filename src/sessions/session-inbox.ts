@@ -1,4 +1,5 @@
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../state/openclaw-state-worker-store.js";
@@ -57,7 +58,7 @@ function scheduleRetry(rows: readonly SessionInboxRow[]): void {
   retry.timer = setTimeout(
     () => {
       retry.at = Number.POSITIVE_INFINITY;
-      void drainAllSessionInboxes();
+      void runInDetachedAsyncContext(drainAllSessionInboxes);
     },
     Math.max(0, next - Date.now()),
   );

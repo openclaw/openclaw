@@ -13,6 +13,7 @@ import { runInDetachedAsyncContext } from "../../../shared/detached-async-contex
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../../state/openclaw-state-worker-store.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
+import { drainSubagentCompletionInboxForChild } from "../subagent-completion-inbox.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
@@ -157,6 +158,7 @@ const subagentLifecycleController = new SubagentLifecycleController({
   runSubagentAnnounceFlow: async (params) =>
     (await loadSubagentAnnounceModule()).runSubagentAnnounceFlow(params),
   maybeWakeRequesterAfterAllChildrenSettled: async (args) => {
+    await drainSubagentCompletionInboxForChild(args.settledEntry);
     await args.completeBatch(
       [args.settledEntry],
       args.settledEntry.requesterSettleWake?.rearmGeneration,

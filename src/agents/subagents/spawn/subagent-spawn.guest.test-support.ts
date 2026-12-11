@@ -19,7 +19,6 @@ import {
   withGatewayToolCallerIdentity,
 } from "../../tools/gateway-caller-context.js";
 import { resolveSessionReadToolContext } from "../../tools/sessions-helpers.js";
-import { runSubagentAnnounceFlow } from "../announce/subagent-announce.js";
 import {
   activateSubagentRegistry,
   settleRequesterAfterSessionSpawns,
@@ -87,15 +86,7 @@ export function registerGuestSpawnCases(
       const { runtime } = await options.createBoundGateway(bound);
       vi.mocked(runtime.lifecycle.waitForAgent).mockRestore();
       await activateSubagentRegistry(bound.resolveGatewayContext);
-      const nativeAnnounce = await vi.importActual<
-        typeof import("../announce/subagent-announce.js")
-      >("../announce/subagent-announce.js");
-      const delivered = createDeferred<Awaited<ReturnType<typeof runSubagentAnnounceFlow>>>();
-      vi.mocked(runSubagentAnnounceFlow).mockImplementation((params) => {
-        const result = nativeAnnounce.runSubagentAnnounceFlow(params);
-        void result.then(delivered.resolve, delivered.reject);
-        return result;
-      });
+      const parentWoken = createDeferred();
       const started = createDeferred();
       const modelResult = createDeferred<EmbeddedAgentRunResult>();
       const parentTurns: { prompt: string; internalEvents?: AgentInternalEvent[] }[] = [];
@@ -113,6 +104,7 @@ export function registerGuestSpawnCases(
         const parentTurn = params.sessionKey === bound.parentSessionKey;
         if (parentTurn) {
           parentTurns.push({ prompt: params.prompt, internalEvents: params.internalEvents });
+          parentWoken.resolve();
         } else {
           // The sandboxed child runs as the person; its read admission decides creator reads.
           childReads = await withPluginRuntimeGatewayRequestScope(
@@ -184,7 +176,7 @@ export function registerGuestSpawnCases(
         bound.parent.cleanup();
         source.closeRequest();
         modelResult.resolve(visibleResult("guest child complete"));
-        expect(await withinTest(delivered.promise, signal)).toBe("delivered");
+        await withinTest(parentWoken.promise, signal);
         expect(parentTurns).toHaveLength(1);
         expect(parentTurns[0]?.prompt).toContain(RUNTIME_EVENT_USER_PROMPT);
         expect(buildAgentInternalEventContext(parentTurns[0]?.internalEvents)).toContainEqual({
