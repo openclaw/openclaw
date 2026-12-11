@@ -92,30 +92,54 @@ function isPlainSearchCommand(command: string): boolean {
   return script !== undefined && PLAIN_SEARCH_SCRIPT.test(script);
 }
 
-export function isConfirmedNoMatchSearchItem(item: CodexThreadItem): boolean {
+function hasReportedOutput(output: unknown): boolean {
+  return typeof output === "string" && output.length > 0;
+}
+
+function reportsNoCommandOutput(
+  item: CodexThreadItem,
+  streamedOutput: string | undefined,
+): boolean {
+  return !hasReportedOutput(item.aggregatedOutput) && !hasReportedOutput(streamedOutput);
+}
+
+export function isConfirmedNoMatchSearchItem(
+  item: CodexThreadItem,
+  streamedOutput?: string,
+): boolean {
   return (
     item.type === "commandExecution" &&
     itemStatus(item) === "failed" &&
     item.exitCode === 1 &&
-    item.aggregatedOutput === "" &&
     typeof item.command === "string" &&
-    isPlainSearchCommand(item.command)
+    isPlainSearchCommand(item.command) &&
+    reportsNoCommandOutput(item, streamedOutput)
   );
 }
 
-export function itemTerminalStatus(item: CodexThreadItem): CodexItemStatus {
+export function itemTerminalStatus(
+  item: CodexThreadItem,
+  streamedOutput?: string,
+): CodexItemStatus {
   const status = itemStatus(item);
-  return status === "failed" && isConfirmedNoMatchSearchItem(item) ? "completed" : status;
+  return status === "failed" && isConfirmedNoMatchSearchItem(item, streamedOutput)
+    ? "completed"
+    : status;
 }
 
-export function auditNativeToolTerminalStatus(item: CodexThreadItem): CodexNativeToolAuditStatus {
+export function auditNativeToolTerminalStatus(
+  item: CodexThreadItem,
+  streamedOutput?: string,
+): CodexNativeToolAuditStatus {
   if (item.type === "imageView" || item.type === "sleep") {
     return "completed";
   }
   const status = itemStatuses.get(readItemString(item, "status") ?? "");
   // A completed notification with a missing, active, or new status does not
   // prove success. Preserve that ambiguity at the durable audit boundary.
-  return status === undefined || status === "running" ? "unknown" : itemTerminalStatus(item);
+  return status === undefined || status === "running"
+    ? "unknown"
+    : itemTerminalStatus(item, streamedOutput);
 }
 
 export function auditNativeToolUnfinishedStatus(

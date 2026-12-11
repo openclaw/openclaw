@@ -186,7 +186,10 @@ it.each([
   },
 );
 
-async function observeNativeCommand(item: Record<string, unknown>) {
+async function observeNativeCommand(
+  item: Record<string, unknown>,
+  options: { streamedOutput?: string } = {},
+) {
   const params = await createParams();
   params.observeToolTerminal = createContractToolTerminalObserver(params.runId);
   const onAgentEvent = vi.fn();
@@ -197,6 +200,14 @@ async function observeNativeCommand(item: Record<string, unknown>) {
     { ...item, status: "inProgress", exitCode: null, aggregatedOutput: null },
     true,
   );
+  if (options.streamedOutput !== undefined) {
+    await projector.handleNotification(
+      forCurrentTurn("item/commandExecution/outputDelta", {
+        itemId: item.id,
+        delta: options.streamedOutput,
+      }),
+    );
+  }
   await notify(projector, item);
   const attempt = projector.buildResult(buildEmptyToolTelemetry());
   const payloads = buildContractReplyPayloads({
@@ -221,13 +232,18 @@ function nativeCommand(script: string, overrides: Record<string, unknown> = {}) 
     command: script,
     status: "failed",
     exitCode: 1,
-    aggregatedOutput: "",
+    aggregatedOutput: null,
     ...overrides,
   };
 }
 
-it("settles a single plain no-match search as a completed search", async () => {
-  const item = nativeCommand(`/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`);
+it.each([
+  ["the pinned app-server's null aggregate", null],
+  ["an empty aggregate", ""],
+])("settles a single plain no-match search with %s as a completed search", async (_label, out) => {
+  const item = nativeCommand(`/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`, {
+    aggregatedOutput: out,
+  });
   const { attempt, payloads, onAgentEvent } = await observeNativeCommand(item);
 
   expect(attempt.lastToolError).toBeUndefined();
@@ -264,6 +280,15 @@ it.each([
 ])("keeps a no-output search with %s failing", async (_label, overrides) => {
   const item = nativeCommand(`/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`, overrides);
   const { attempt } = await observeNativeCommand(item);
+
+  expect(attempt.lastToolError).toMatchObject({ toolName: "bash" });
+});
+
+it("keeps a search that only streamed its output failing", async () => {
+  const item = nativeCommand(`/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`);
+  const { attempt } = await observeNativeCommand(item, {
+    streamedOutput: "JOBS.md:4:silent\n",
+  });
 
   expect(attempt.lastToolError).toMatchObject({ toolName: "bash" });
 });
