@@ -17,12 +17,16 @@ import {
 } from "./bot-handlers.callback-router-controls.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import type { TelegramContext } from "./bot/types.js";
+import type { TelegramInteractiveHandlerContext } from "./interactive-dispatch.js";
 
 const TOKEN = "123456:proof-plugin-callback";
 const CHAT_ID = 1234;
 const SENDER_ID = 111;
 
+let callbackSequence = 0;
+
 type CapturedRequest = { method: string; payload: Record<string, unknown> };
+type CallbackEdit = { text: string; textMode?: "html" | "markdown" };
 
 async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   return JSON.parse((await consumeBuffer(request)).toString("utf8")) as Record<string, unknown>;
@@ -46,7 +50,6 @@ async function withApi(
       method === "sendMessage" ||
       method === "answerCallbackQuery"
     ) {
-      // Telegram accepts the edited message/answer; the captured payload is the proof.
       sendJson(response, method === "answerCallbackQuery" ? true : { message_id: 77, date: 0 });
       return;
     }
@@ -72,7 +75,7 @@ function fixtureMessage(): Message {
   } as Message;
 }
 
-async function pressPluginButton(apiRoot: string, textMode?: "html") {
+async function pressPluginButton(apiRoot: string, edit: CallbackEdit = { text: "<b>Page 2</b>" }) {
   const bot = new Bot(TOKEN, { botInfo: telegramBotInfoForTest, client: { apiRoot } });
   const registry = createEmptyPluginRegistry();
   registry.interactiveHandlers.push({
@@ -80,9 +83,10 @@ async function pressPluginButton(apiRoot: string, textMode?: "html") {
     channel: "telegram",
     namespace: "proof",
     handler: async (context) => {
-      await context.respond.editMessage({
-        text: "<b>Page 2</b>",
-        ...(textMode ? { textMode } : {}),
+      const handlerContext = context as TelegramInteractiveHandlerContext;
+      await handlerContext.respond.editMessage({
+        text: edit.text,
+        ...(edit.textMode ? { textMode: edit.textMode } : {}),
       });
       return { handled: true };
     },
@@ -90,7 +94,7 @@ async function pressPluginButton(apiRoot: string, textMode?: "html") {
   setActivePluginRegistry(registry);
   const message = fixtureMessage();
   const callback = {
-    id: textMode ? "callback-html" : "callback-plain",
+    id: `callback-${++callbackSequence}`,
     from: message.from,
     data: "proof:next",
     chat_instance: "fixture",
@@ -113,19 +117,19 @@ async function pressPluginButton(apiRoot: string, textMode?: "html") {
     isGroup: false,
     isForum: false,
     storeAllowFrom: [],
-    // The edit-only callback never submits text, so the ingress resolver is unused here.
     channelIngress: (async () => {
       throw new Error("unexpected ingress resolution");
     }) as never,
     actions: createTelegramCallbackMessageActions({
       bot,
       callbackMessage: message,
-      threadSpec: { isForum: false },
+      threadSpec: { scope: "none" },
     }),
     messageRuntime: {
       processMessageWithReplyChain: async () => "dropped",
     } as unknown as TelegramCallbackMessageRuntime,
     authorizeCallback: async () => true,
+    tableMode: "code",
   });
   return handled;
 }
@@ -137,9 +141,39 @@ describe("Telegram plugin callback loopback", () => {
 
   it("edits a formatted card through the real Telegram transport when textMode is set", async () => {
     await withApi(async (apiRoot, requests) => {
-      await expect(pressPluginButton(apiRoot, "html")).resolves.toBe(true);
+      await expect(
+        pressPluginButton(apiRoot, { text: "<b>Page 2</b>", textMode: "html" }),
+      ).resolves.toBe(true);
       const edit = requests.find((request) => request.method === "editMessageText");
       expect(edit?.payload).toMatchObject({ text: "<b>Page 2</b>", parse_mode: "HTML" });
+    });
+  });
+
+  it("normalizes caller html before the edit reaches the Bot API", async () => {
+    await withApi(async (apiRoot, requests) => {
+      await expect(
+        pressPluginButton(apiRoot, { text: "<b>Queue</b>: 3 < 5", textMode: "html" }),
+      ).resolves.toBe(true);
+      const edit = requests.find((request) => request.method === "editMessageText");
+      expect(edit?.payload).toMatchObject({
+        text: "<b>Queue</b>: 3 &lt; 5",
+        parse_mode: "HTML",
+      });
+    });
+  });
+
+  it("renders markdown tables with the resolved account table mode", async () => {
+    await withApi(async (apiRoot, requests) => {
+      await expect(
+        pressPluginButton(apiRoot, {
+          text: "**Stats**\n\n| Name | Count |\n|---|---|\n| A | 1 |",
+          textMode: "markdown",
+        }),
+      ).resolves.toBe(true);
+      const edit = requests.find((request) => request.method === "editMessageText");
+      const text = String(edit?.payload.text);
+      expect(text).toContain("<b>Stats</b>");
+      expect(text).toContain("<pre><code>| Name | Count |");
     });
   });
 

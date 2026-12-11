@@ -27,16 +27,55 @@ describe("deliverPluginCallbackText", () => {
     expect(sendPlain).not.toHaveBeenCalled();
   });
 
-  it("sends html text as written", async () => {
+  it("normalizes caller html through the Telegram renderer", async () => {
     const { sendHtml, sendPlain } = actions();
     await deliverPluginCallbackText({
-      text: "<b>Page 2</b>",
+      text: "<b>Queue</b>: 3 < 5",
       textMode: "html",
       sendHtml,
       sendPlain,
     });
-    expect(sendHtml).toHaveBeenCalledWith("<b>Page 2</b>");
+    expect(sendHtml).toHaveBeenCalledWith("<b>Queue</b>: 3 &lt; 5");
     expect(sendPlain).not.toHaveBeenCalled();
+  });
+
+  it("downgrades html tables to monospace", async () => {
+    const { sendHtml, sendPlain } = actions();
+    await deliverPluginCallbackText({
+      text: "<b>Stats</b>\n\n<table><tr><th>Name</th><th>Count</th></tr><tr><td>A</td><td>1</td></tr></table>",
+      textMode: "html",
+      sendHtml,
+      sendPlain,
+    });
+    const [html] = sendHtml.mock.calls[0] as [string];
+    expect(html).toContain("<b>Stats</b>");
+    expect(html).toContain("<pre><code>| Name | Count |");
+    expect(html).not.toContain("<table>");
+  });
+
+  it("renders markdown tables with the account's table mode", async () => {
+    const { sendHtml, sendPlain } = actions();
+    await deliverPluginCallbackText({
+      text: "**Stats**\n\n| Name | Count |\n|---|---|\n| A | 1 |",
+      textMode: "markdown",
+      tableMode: "code",
+      sendHtml,
+      sendPlain,
+    });
+    const [html] = sendHtml.mock.calls[0] as [string];
+    expect(html).toContain("<b>Stats</b>");
+    expect(html).toContain("<pre><code>| Name | Count |");
+  });
+
+  it("leaves markdown tables raw when no table mode is resolved", async () => {
+    const { sendHtml } = actions();
+    await deliverPluginCallbackText({
+      text: "| Name | Count |\n|---|---|\n| A | 1 |",
+      textMode: "markdown",
+      sendHtml,
+      sendPlain: vi.fn(async (_text: string) => {}),
+    });
+    expect(sendHtml).toHaveBeenCalledWith(expect.stringContaining("|---|---|"));
   });
 
   it("falls back to plain text when Telegram rejects the entities", async () => {

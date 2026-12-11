@@ -12,6 +12,7 @@ import {
   resolvePluginConversationBindingApproval,
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { isApprovalNotFoundError } from "openclaw/plugin-sdk/error-runtime";
+import type { MarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramApprovalCallback } from "./approval-callback-data.js";
@@ -360,6 +361,7 @@ export async function handleTelegramInteractiveCallback(params: {
   actions: TelegramCallbackMessageActions;
   messageRuntime: TelegramCallbackMessageRuntime;
   authorizeCallback: () => Promise<boolean>;
+  tableMode?: MarkdownTableMode;
 }): Promise<boolean> {
   const {
     accountId,
@@ -379,6 +381,7 @@ export async function handleTelegramInteractiveCallback(params: {
     actions,
     messageRuntime,
     authorizeCallback,
+    tableMode,
   } = params;
   const { processMessageWithReplyChain } = messageRuntime;
   const {
@@ -473,17 +476,17 @@ export async function handleTelegramInteractiveCallback(params: {
         await deliverPluginCallbackText({
           text,
           ...(textMode ? { textMode } : {}),
+          ...(tableMode ? { tableMode } : {}),
           sendHtml: (html) => replyToCallbackChat(html, { ...markup, parse_mode: "HTML" }),
           sendPlain: (plain) => replyToCallbackChat(plain, markup),
         });
       },
       editMessage: async ({ text, buttons, textMode }) => {
         const markup = buttons ? { reply_markup: buildInlineKeyboard(buttons) } : undefined;
-        // Handler text with a textMode follows the outbound formatter, so a plugin
-        // card that was sent as HTML can be edited in place without literal tags.
         await deliverPluginCallbackText({
           text,
           ...(textMode ? { textMode } : {}),
+          ...(tableMode ? { tableMode } : {}),
           sendHtml: (html) => editCallbackMessage(html, { ...markup, parse_mode: "HTML" }),
           sendPlain: (plain) => editCallbackMessage(plain, markup),
         });
