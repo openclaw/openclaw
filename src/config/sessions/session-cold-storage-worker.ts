@@ -41,7 +41,6 @@ import { detachArchivedSessionInTransaction } from "./session-cold-storage-detac
 import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
 import { retainSessionColdNavigationInTransaction } from "./session-cold-storage-navigation.js";
-import { drainSessionColdPurgeInTransaction } from "./session-cold-storage-purge.worker.js";
 import {
   writeSessionColdRecordsInTransaction,
   type SessionColdWriteRecord,
@@ -77,7 +76,6 @@ import { prepareTranscriptPayloadForReuse } from "./transcript-payload.js";
 
 export type SessionColdMutationPlan = { databaseOptions: SessionColdPlan["databaseOptions"] } & (
   | { kind: "cold-maintain" }
-  | { kind: "cold-purge" }
   | {
       kind: "cold-detach";
       storePath: string;
@@ -297,12 +295,6 @@ export function mutateSessionColdTranscriptInWorker(
       let sourceValidation: SessionSourceValidation | undefined;
       if (plan.kind === "cold-maintain") {
         onCommit(database);
-        return result;
-      }
-      if (plan.kind === "cold-purge") {
-        drainSessionColdPurgeInTransaction(database, plan.databaseOptions.env, () =>
-          onCommit(database),
-        );
         return result;
       }
       if (plan.kind === "cold-detach") {
