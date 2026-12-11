@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveGatewayLifecycleContext } from "../cli/daemon-cli/lifecycle-context.js";
 import type * as ConfigIO from "../config/io.js";
 import type * as GatewayLock from "../infra/gateway-lock.js";
@@ -105,7 +108,7 @@ function environmentPort() {
   native.environment = { OPENCLAW_GATEWAY_PORT: "18789" };
 }
 function processEntry(pid = 42, argv = native.command) {
-  return { ProcessId: pid, CommandLine: argv.join(" ") };
+  return { ProcessId: pid, CommandLine: argv.map((a) => (/\s/u.test(a) ? `"${a}"` : a)).join(" ") };
 }
 function controlRuntime() {
   const installed = { programArguments: native.command, environment: native.environment };
@@ -256,4 +259,39 @@ it.each([
   native.state = 3;
   native.processes = snapshot === null ? null : [...snapshot];
   expect((await expectUnidentified(expected)).state).toBe("Ready");
+});
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const CASES = "slot release rollback forward env resident other old no-slot corrupt bad";
+it.each(CASES.split(" "))("matches launcher child: %s", async (k) => {
+  const root = tempDirs.make("schtasks-launcher-");
+  const at = (r: string) => path.join(root, r);
+  const w = (r: string, s = "") => {
+    fs.mkdirSync(path.dirname(at(r)), { recursive: true });
+    fs.writeFileSync(at(r), s);
+  };
+  ["g/releases/r1", "g/releases/r0", "o", "n"].forEach((d) => w(`${d}/openclaw/dist/index.js`));
+  ["g/openclaw-launcher.mjs", "n/openclaw/release-launcher-forward.mjs"].forEach((f) => w(f));
+  w("n/openclaw/.openclaw-launcher", at("g/openclaw-launcher.mjs"));
+  if (k !== "no-slot") {
+    const dest = at(k === "rollback" ? "o/openclaw" : "g/releases/r1/openclaw");
+    fs.symlinkSync(dest, at("g/openclaw"), "junction");
+  }
+  const p = k === "bad" ? '"trial","target":"releases/r0' : '"committed","target":"releases/r1';
+  const j = k === "rollback" ? '"rolled-back","previous":"../o' : p;
+  w("g/releases/.trial", k === "corrupt" ? "{bad" : `{"v":2,"phase":${j}/openclaw"}`);
+  native.command[1] = at(k === "forward" ? "n/openclaw/dist/index.js" : "g/openclaw-launcher.mjs");
+  if (k === "env") {
+    environmentPort();
+    Object.assign(native, { ownerAlive: true, ownerPid: 43 });
+  }
+  const d = { release: "g/releases/r1", old: "g/releases/r0", rollback: "o", other: "o" }[k];
+  const child = native.command.with(1, at(`${d ?? "g"}/openclaw/dist/index.js`));
+  native.processes = [processEntry(41), ...(k === "resident" ? [] : [processEntry(43, child)])];
+  native.state = k === "resident" ? 3 : 4;
+  const ok = ["slot", "release", "rollback", "forward", "env"].includes(k);
+  const rt = await readRuntime({});
+  expect([rt.status, rt.pid]).toEqual(ok ? ["running", 43] : ["unknown", undefined]);
+  const term = await resolveFallbackRuntime({}, { programArguments: native.command }, "terminate");
+  expect(term.pid).toBe(k === "env" ? undefined : 41);
 });

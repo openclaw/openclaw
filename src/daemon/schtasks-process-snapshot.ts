@@ -4,12 +4,17 @@ import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveVerifiedGitReleaseLauncher } from "../infra/git-release-paths.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
+import { resolveServiceEntrypointIndex } from "./service-layout.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
-import { readWindowsTaskSupervisorRestartExitCode } from "./windows-task-supervisor-contract.js";
+import {
+  readWindowsTaskSupervisorRestartExitCode,
+  WINDOWS_TASK_SUPERVISOR_FLAG,
+} from "./windows-task-supervisor-contract.js";
 
 export type WindowsProcessSnapshotEntry = {
   ProcessId?: number;
@@ -71,14 +76,41 @@ export function findInstalledProcessPid(
   return null;
 }
 
+export function findInstalledGatewayPids(
+  entries: WindowsProcessSnapshotEntry[],
+  port: number,
+  inst: string[],
+) {
+  const i = isNodeHostArgv(inst) ? undefined : resolveServiceEntrypointIndex(inst);
+  const res = i !== undefined && inst[i] ? resolveVerifiedGitReleaseLauncher(inst[i]) : null;
+  const targets = i !== undefined && res ? res.map((t) => inst.with(i, t)) : [];
+  const supArgs = [...inst, WINDOWS_TASK_SUPERVISOR_FLAG];
+  const eq = matchesInstalledProgramArguments;
+  const child = (argv: string[]) =>
+    (readWindowsTaskSupervisorRestartExitCode(argv) !== undefined && eq(argv.slice(0, -1), inst)) ||
+    targets.some((c) => eq(argv, c));
+  const env = (argv: string[]) => child(argv) || (res === null && eq(argv, inst));
+  const sup = (argv: string[]) => eq(argv, supArgs) || (res !== null && eq(argv, inst));
+  const buckets: [number[], number[]] = [[], []];
+  let supervisorPid: number | null = null;
+  for (const e of entries) {
+    const pid = getSnapshotProcessId(e);
+    const argv = pid ? parseWindowsNativeCommandLine(e.CommandLine ?? "") : null;
+    if (pid && argv && parseTcpPortFromArgs(argv) === port) {
+      supervisorPid ??= sup(argv) ? pid : null;
+      (child(argv) ? buckets[0] : env(argv) ? buckets[1] : null)?.push(pid);
+    }
+  }
+  const childPids = [...new Set([...buckets[0], ...buckets[1]])];
+  const ownedPids = [...new Set(supervisorPid ? [supervisorPid, ...childPids] : childPids)];
+  return { child, env, sup, supervisorPid, childPid: childPids[0] ?? null, ownedPids };
+}
+
 export function matchesInstalledGatewayChildArguments(
   actualArguments: string[],
   installedArguments: string[],
 ): boolean {
-  return (
-    readWindowsTaskSupervisorRestartExitCode(actualArguments) !== undefined &&
-    matchesInstalledProgramArguments(actualArguments.slice(0, -1), installedArguments)
-  );
+  return findInstalledGatewayPids([], 0, installedArguments).child(actualArguments);
 }
 
 /** Finds the current supervised child or a legacy directly launched Gateway. */
@@ -87,14 +119,7 @@ export function findInstalledGatewayChildPid(
   port: number,
   installedArguments: string[],
 ): number | null {
-  const supervisedPid = findInstalledProcessPid(
-    entries,
-    port,
-    installedArguments,
-    (argv) => readWindowsTaskSupervisorRestartExitCode(argv) !== undefined,
-    (argv) => argv.slice(0, -1),
-  );
-  return supervisedPid ?? findInstalledProcessPid(entries, port, installedArguments, () => true);
+  return findInstalledGatewayPids(entries, port, installedArguments).childPid;
 }
 
 function nativeImageBasename(value: unknown): string | undefined {
