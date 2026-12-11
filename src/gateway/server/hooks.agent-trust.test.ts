@@ -5,6 +5,7 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest"
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { DeferredHookWake } from "../../cron/service/wake.js";
+import * as gatewayWorkAdmission from "../../process/gateway-work-admission.js";
 import {
   captureGatewayRootWorkReleaseObserver,
   getActiveGatewayRootWorkCount,
@@ -655,6 +656,19 @@ describe("dispatchAgentHook trust handling", () => {
   });
 
   it("does not start queued hook work after the caller disconnects", async () => {
+    const rootReleases: Promise<"settled" | "reset">[] = [];
+    const continueDetached = gatewayWorkAdmission.runWithGatewayDetachedWorkContinuation;
+    vi.spyOn(gatewayWorkAdmission, "runWithGatewayDetachedWorkContinuation").mockImplementation(
+      <T>(run: () => Promise<T>, origin?: string): Promise<T> =>
+        continueDetached(() => {
+          const released = createDeferred<"settled" | "reset">();
+          const observeRelease = captureGatewayRootWorkReleaseObserver();
+          assert(observeRelease, "hook dispatch must own root admission");
+          rootReleases.push(released.promise);
+          observeRelease((reason) => released.resolve(reason));
+          return run();
+        }, origin),
+    );
     const firstRunStarted = createDeferred();
     const releaseFirstRun = createDeferred();
     runCronIsolatedAgentTurnMock.mockImplementationOnce(
@@ -705,7 +719,9 @@ describe("dispatchAgentHook trust handling", () => {
         error: "hook request disconnected before agent run started",
       });
       await firstAdmission;
-      await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+      expect(rootReleases).toHaveLength(2);
+      expect(await Promise.all(rootReleases)).toEqual(["settled", "settled"]);
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(runCronIsolatedAgentTurnMock).toHaveBeenCalledTimes(1);
       expect(disconnectedRunStarted).toBe(false);
     } finally {
@@ -717,8 +733,12 @@ describe("dispatchAgentHook trust handling", () => {
   it("keeps an accepted hook run alive after the caller disconnects", async () => {
     const disconnect = new AbortController();
     const releaseRun = createDeferred();
+    const rootReleased = createDeferred<"settled" | "reset">();
     runCronIsolatedAgentTurnMock.mockImplementationOnce(
       async (params: { abortSignal?: AbortSignal; onExecutionStarted?: () => void }) => {
+        const observeRelease = captureGatewayRootWorkReleaseObserver();
+        assert(observeRelease, "hook execution must own root admission");
+        observeRelease((reason) => rootReleased.resolve(reason));
         params.onExecutionStarted?.();
         disconnect.abort();
         await releaseRun.promise;
@@ -738,7 +758,8 @@ describe("dispatchAgentHook trust handling", () => {
     } finally {
       releaseRun.resolve();
     }
-    await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    expect(await rootReleased.promise).toBe("settled");
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 
   it("prefers cron diagnostics for returned hook errors", async () => {
