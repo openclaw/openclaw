@@ -1,0 +1,197 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { runProcess } from "./upgrade-survivor-shard.test-support.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.skipIf(process.platform === "win32").each([true, false])(
+  "uses the maintained browser-image no-build route with existing image %s",
+  (existing) => {
+    const root = tempDirs.make("cron-requester-image-");
+    const source = readFileSync("scripts/e2e/upgrade-survivor-docker.sh", "utf8");
+    const start = source.indexOf('\n  if [ "$SCENARIO" = "cron-requester-admission" ]; then\n');
+    const end = source.indexOf('\n  if [ "$UPDATE_RESTART_MODE" = auto-auth ]; then\n', start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const result = runProcess(
+      "/bin/bash",
+      [
+        "-c",
+        `set -eu
+source "$ROOT_DIR/scripts/lib/docker-e2e-image.sh"
+SCENARIO=cron-requester-admission
+IMAGE_NAME=fixture-base
+SKIP_BUILD=1
+CRON_REQUESTER_IMAGE=
+docker_e2e_build_or_reuse() { printf '%s %s %s\\n' "$1" "$2" "$6" >>"$UNIT_ROOT/events"; }
+docker_build_run() { echo 'unexpected direct build' >&2; return 90; }
+docker_e2e_docker_cmd() {
+  if [ "$3" = --format ]; then printf '%s\\n' sha256:${"a".repeat(64)}; else test "$UNIT_EXISTING" = true; fi
+}
+${source.slice(start, end)}
+printf '%s\\n' "$CRON_REQUESTER_IMAGE" >"$UNIT_ROOT/owned"
+`,
+      ],
+      {
+        ...process.env,
+        ROOT_DIR: process.cwd(),
+        TMPDIR: root,
+        UNIT_ROOT: root,
+        UNIT_EXISTING: String(existing),
+        OPENCLAW_SKIP_DOCKER_BUILD: "1",
+      },
+      10_000,
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const events = readFileSync(path.join(root, "events"), "utf8").trim().split("\n");
+    expect(events[0]).toBe("fixture-base upgrade-survivor-requester-base 1");
+    expect(events[1]).toMatch(
+      /^openclaw-cron-requester-browser:[a-f0-9]{64} upgrade-survivor-requester-browser 1$/,
+    );
+    expect(readFileSync(path.join(root, "owned"), "utf8").trim()).toBe(
+      existing ? "" : events[1]!.split(" ")[0],
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32").each([true, false])(
+  "validates the selected candidate through the package owner (matching source: %s)",
+  (matching) => {
+    const root = tempDirs.make("cron-requester-archive-");
+    const packageRoot = path.join(root, "package");
+    const archive = path.join(root, "candidate.tgz");
+    const commit = "a".repeat(40);
+    const version = "2026.12.10";
+    mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
+    writeFileSync(
+      path.join(packageRoot, "package.json"),
+      JSON.stringify({ name: "openclaw", version }),
+    );
+    writeFileSync(path.join(packageRoot, "openclaw.mjs"), "export {};\n");
+    writeFileSync(
+      path.join(packageRoot, "dist/build-info.json"),
+      JSON.stringify({ version, commit }),
+    );
+    execFileSync("tar", ["-czf", archive, "-C", root, "package"]);
+    const result = runProcess(
+      process.execPath,
+      [
+        "scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs",
+        "candidate",
+        packageRoot,
+        archive,
+      ],
+      {
+        ...process.env,
+        OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
+        OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
+        OPENCLAW_STATE_DIR: path.join(root, "state"),
+        OPENCLAW_CONFIG_PATH: path.join(root, "state/config.json"),
+        OPENCLAW_DOCKER_E2E_SELECTED_SHA: matching ? commit : "b".repeat(40),
+      },
+      10_000,
+    );
+    if (!matching) {
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("Candidate build commit must equal the selected source SHA");
+      return;
+    }
+    expect(result.status, result.stderr).toBe(0);
+    expect(
+      JSON.parse(readFileSync(path.join(root, "candidate-package-identity.json"), "utf8")),
+    ).toMatchObject({
+      sha256: createHash("sha256").update(readFileSync(archive)).digest("hex"),
+      version,
+      buildInfo: { version, commit },
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  ["2026.11.5", "success", "0"],
+  ["2026.12.7", "success", "0"],
+  ["2026.11.5", "failure", "0"],
+  ["2026.11.5", "success", "1"],
+])(
+  "enforces the published %s updater outcome %s with repair %s before requester proof",
+  (baselineVersion, outcome, repair) => {
+    const root = tempDirs.make("cron-requester-driver-order-");
+    const events = path.join(root, "events");
+    writeFileSync(events, "");
+    const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");
+    const start = source.indexOf('\nif [ "$SCENARIO" = "cron-requester-admission" ]; then\n');
+    const end = source.indexOf('\nif [ "$SCENARIO" = "cron-owner-doctor" ]; then\n', start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const result = runProcess(
+      "/bin/bash",
+      [
+        "-c",
+        `set -eu
+SCENARIO=cron-requester-admission
+baseline_version="$UNIT_VERSION"
+ARTIFACT_ROOT="$UNIT_ROOT"
+BASELINE_DOCTOR_LOG="$UNIT_ROOT/doctor.log"
+COMMAND_TIMEOUT=900s
+CANDIDATE_SPEC="$UNIT_ROOT/candidate.tgz"
+update_outcome="$UNIT_OUTCOME"
+update_repair_required="$UNIT_REPAIR"
+package_root() { printf '%s\\n' "$UNIT_ROOT/package"; }
+node() {
+  case "$2" in
+    serve) printf '{}\\n' >"$UNIT_ROOT/cron-requester-service.json" ;;
+    archive) printf '%s\\n' "$UNIT_ROOT/published-12.7.tgz" ;;
+    *) return 1 ;;
+  esac
+}
+phase() { printf '%s\\n' "$1" >>"$UNIT_ROOT/events"; }
+openclaw_e2e_stop_process() { :; }
+${source.slice(start, end)}`,
+      ],
+      {
+        ...process.env,
+        UNIT_ROOT: root,
+        UNIT_VERSION: baselineVersion,
+        UNIT_OUTCOME: outcome,
+        UNIT_REPAIR: repair,
+      },
+      10_000,
+    );
+    const phases = readFileSync(events, "utf8").trim().split("\n");
+    if (outcome !== "success" || repair !== "0") {
+      expect(result.status).not.toBe(0);
+      expect(phases).toContain("cron-requester-published-update");
+      expect(phases).not.toContain("cron-requester-intermediate-package");
+      expect(phases).not.toContain("cron-requester-candidate-update");
+      return;
+    }
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const ordered = [
+      "cron-requester-published-package",
+      "cron-requester-published-create",
+      "cron-requester-baseline-stop",
+      ...(baselineVersion === "2026.11.5"
+        ? [
+            "cron-requester-published-update",
+            "cron-requester-intermediate-package",
+            "cron-requester-owner-normalized",
+            "cron-requester-intermediate-stop",
+          ]
+        : []),
+      "cron-requester-candidate-package",
+      "cron-requester-candidate-update",
+      "cron-requester-installed-package",
+      "cron-requester-candidate-start",
+      "cron-requester-runtime-proof",
+      "cron-requester-candidate-stop",
+    ];
+    expect(phases.filter((name) => ordered.includes(name))).toEqual(ordered);
+    expect(phases.includes("cron-requester-published-update")).toBe(
+      baselineVersion === "2026.11.5",
+    );
+  },
+);

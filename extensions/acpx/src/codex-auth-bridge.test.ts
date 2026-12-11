@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import * as jsonReader from "@openclaw/fs-safe/json";
+import { parse } from "smol-toml";
 import { describe, expect, it, vi } from "vitest";
 import acpxPackage from "../package.json" with { type: "json" };
 import { GENERATED_ADAPTER_ORPHAN_SCENARIO } from "./adapter-wrapper-script.test-support.js";
@@ -341,6 +342,42 @@ describe("prepareAcpxCodexAuthConfig", () => {
     expect(await fs.readFile(generated.wrapperPath, "utf8")).not.toContain(sourceCodexHome);
     await expectPathMissing(path.join(agentDir, "acp-auth", "codex-source", "auth.json"));
     await expectPathMissing(path.join(agentDir, "acp-auth", "codex", "auth.json"));
+  });
+
+  it("keeps host app and plugin activation settings in the isolated Codex home", async () => {
+    const { generated, prepare, sourceConfig } = createWrapperFixture();
+    await sourceConfig(
+      [
+        "apps._default = { destructive_enabled = false, open_world_enabled = false }",
+        "apps.notes.enabled = false",
+        'apps.calendar = { enabled = true, destructive_enabled = true, open_world_enabled = true, tools = { edit = { approval_mode = "prompt" } } }',
+        "apps.search.default_tools_enabled = true",
+        "plugins._default.enabled = false",
+        'plugins."writer@local" = { enabled = false, auto_provision = true }',
+        'plugins."reader@local".enabled = true',
+        'plugins."reader@local".mcp_servers.notes = { disabled_tools = ["erase"], command = "host-only", default_tools_approval_mode = "approve" }',
+      ].join("\n"),
+    );
+
+    await prepare();
+
+    const { apps, plugins } = parse(await fs.readFile(generated.configPath, "utf8"));
+    expect(apps).toEqual({
+      _default: { destructive_enabled: false, open_world_enabled: false },
+      notes: { enabled: false },
+      calendar: {
+        enabled: true,
+        destructive_enabled: true,
+        open_world_enabled: true,
+        tools: { edit: { approval_mode: "prompt" } },
+      },
+      search: { default_tools_enabled: true },
+    });
+    expect(plugins).toEqual({
+      _default: { enabled: false },
+      "writer@local": { enabled: false },
+      "reader@local": { enabled: true, mcp_servers: { notes: { disabled_tools: ["erase"] } } },
+    });
   });
 
   it("keeps the host Codex context window as a TOML integer in the isolated Codex home", async () => {
