@@ -6,11 +6,12 @@ import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveSessionTitleText } from "../lib/session-display.ts";
 import {
   prepareSessionNavigationHandoff,
   runSessionNavigationIntent,
 } from "../lib/sessions/navigation-handoff.ts";
-import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
+import { findUiSessionRow, sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
   normalizeAgentId,
@@ -181,6 +182,11 @@ export function createAssistantPanel(
     sourceStops = [
       context?.assistantDock?.attach(owner),
       context ? subscribePluginHelp(context, refresh) : undefined,
+      context?.sessions?.subscribe(() => {
+        if (isHomeOpen()) {
+          notify();
+        }
+      }),
       ...[store, context?.agentSelection, context?.agents, context?.theme, context?.gateway].map(
         (source) => source?.subscribe(refresh),
       ),
@@ -433,6 +439,11 @@ export function createAssistantPanel(
         claimInput("page");
         if (destination === "home") {
           openHomePage();
+        } else if (typeof destination !== "string" && destination.params.context) {
+          const pane = props.getPrimaryChatPane?.(props.pageSessionKey);
+          if (pane) {
+            pane.workContextAttachment = destination.params.context;
+          }
         }
       }
     }
@@ -440,21 +451,37 @@ export function createAssistantPanel(
     refresh();
   }
 
-  function openHomePage(): void {
+  function homePage() {
     const context = getContext();
     if (!context) {
-      return;
+      return undefined;
     }
     const { sessionKey, agentId } = homeTarget();
-    const { pageRouteId, pageSessionKey } = props;
-    const { client, hello } = context.gateway.snapshot;
-    const target = sessionNavigationTarget({
-      context,
-      face: "chat",
+    const row = findUiSessionRow(context, sessionKey, agentId);
+    return {
       sessionKey,
       agentId,
-      focusComposer: true,
-    });
+      title: resolveSessionTitleText(sessionKey, row),
+      ...sessionNavigationTarget({
+        context,
+        face: "chat",
+        sessionKey,
+        agentId,
+        row: row ?? null,
+        focusComposer: true,
+      }),
+    };
+  }
+
+  function openHomePage(): void {
+    const context = getContext();
+    const target = homePage();
+    if (!context || !target) {
+      return;
+    }
+    const { sessionKey, agentId } = target;
+    const { pageRouteId, pageSessionKey } = props;
+    const { client, hello } = context.gateway.snapshot;
     // Full-page Home is explicit selection, even when its URL already owns an unbound split.
     runSessionNavigationIntent(element, {
       face: "chat",
@@ -556,6 +583,7 @@ export function createAssistantPanel(
     openSession,
     closeSession,
     openDestination,
+    homePage,
     openHomePage,
     setOpen,
     toggle,

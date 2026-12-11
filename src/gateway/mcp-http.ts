@@ -4,12 +4,15 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { resolveBundleMcpServerInstructions } from "../agents/agent-bundle-mcp-instructions.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
+import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
+import { toolPolicyNames } from "../agents/tool-operation-identity.js";
 import {
   formatToolExecutionGatedMessage,
   isToolExecutionAllowed,
 } from "../agents/tool-policy-shared.js";
+import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -418,6 +421,11 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             stopKeepalive = keepMcpResponseAlive(res, "application/json", "\n");
           }
           const responses: object[] = [];
+          const servedToolNames = new Set(
+            scopedTools.tools
+              .filter(isAgentToolExecutionAvailable)
+              .flatMap((tool) => toolPolicyNames(tool).map(normalizeToolPolicyName)),
+          );
           const serverInstructions = resolveBundleMcpServerInstructions(
             boundClientGrant?.bundledTools,
             new Set(scopedTools.toolSchema.map((entry) => entry.name)),
@@ -514,6 +522,15 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     : undefined,
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
+              if (callerIdentity) {
+                callerIdentity.assertToolAllowed = (toolName: string) => {
+                  if (!servedToolNames.has(normalizeToolPolicyName(toolName))) {
+                    throw new Error(
+                      `${toolName} is not allowed by this conversation's tool policy`,
+                    );
+                  }
+                };
+              }
               // The grant's caller supplies the permission ceiling and live connection check.
               const runRequestScope = boundClientGrant?.requestScope;
               const handleAsCaller = () =>

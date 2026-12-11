@@ -551,16 +551,14 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       mocks.sendCronAnnouncePayloadStrict.mockImplementationOnce(
         ({
           abortSignal,
-          onDeliveryAttempt: reportDeliveryAttempt,
+          onDeliveryState,
         }: {
           abortSignal: AbortSignal;
-          onDeliveryAttempt?: (reachedRecipient: boolean) => void;
+          onDeliveryState?: (status: "delivered" | "not-delivered" | "unknown") => void;
         }) =>
           new Promise<void>(() => {
             deliverySignal = abortSignal;
-            if (recipientReached) {
-              reportDeliveryAttempt?.(true);
-            }
+            onDeliveryState?.(recipientReached ? "unknown" : "not-delivered");
             senderEntered.resolve();
           }),
       );

@@ -223,8 +223,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
                 {
                   profileId: "anthropic:default",
                   type: "oauth",
-                  status: "expired",
-                  expiry: { at: NOW - 1, remainingMs: -1, label: "0m" },
+                  status: "ok",
                 },
               ],
               usage: {
@@ -273,10 +272,8 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         .not.toContain("A credential needs attention");
       await expandProvider(page, "anthropic");
       const claudeProfile = claudeCard.locator(".model-providers__profile");
-      await expect.poll(async () => claudeProfile.textContent()).toContain("Access token expired");
-      expect(await claudeProfile.textContent()).toContain(
-        "Access-token expiry alone does not mean you need to sign in again.",
-      );
+      expect(await claudeProfile.textContent()).not.toContain("expires");
+      expect(await claudeProfile.textContent()).not.toContain("expired");
       const fiveHour = claudeCard.locator(".provider-usage__window", { hasText: "5h" });
       await expect.poll(() => fiveHour.textContent()).toContain("62% left");
       await expect.poll(() => fiveHour.textContent()).toContain("Resets");

@@ -10,6 +10,8 @@ export class ConversationScribeWork {
   private readonly published = new Map<string, number>();
   private readonly completeHistory = new Set<string>();
   private readonly incompleteHistory = new Set<string>();
+  private readonly emptyHistory = new Set<string>();
+  private readonly historyMessages = new Set<string>();
   private readonly previousCursors = new Map<string, number>();
   private readonly nextHistoryOffset = new Map<string, number>();
   private planned = false;
@@ -147,6 +149,8 @@ export class ConversationScribeWork {
           this.completeHistory.delete(key);
           this.readThrough.delete(key);
           this.nextHistoryOffset.delete(key);
+          this.emptyHistory.delete(key);
+          this.historyMessages.delete(key);
         }
         if (data.offset !== (this.nextHistoryOffset.get(key) ?? 0) || data.windowReset === true) {
           return;
@@ -172,8 +176,11 @@ export class ConversationScribeWork {
         } else {
           return;
         }
-        if (data.messages.length === 0 && !data.hasMore && !this.readThrough.has(data.sessionKey)) {
-          this.readThrough.set(data.sessionKey, this.previousCursors.get(key) ?? 0);
+        if (data.messages.length > 0) {
+          this.historyMessages.add(key);
+          this.emptyHistory.delete(key);
+        } else if (!data.hasMore && !this.historyMessages.has(key)) {
+          this.emptyHistory.add(key);
         }
         for (const message of data.messages) {
           const stamp = asOptionalRecord(message)?.timestamp;
@@ -218,6 +225,7 @@ export class ConversationScribeWork {
     if (
       !this.pending.has(key) ||
       this.missing.has(key) ||
+      this.emptyHistory.has(key) ||
       !this.completeHistory.has(key) ||
       this.readThrough.get(key) !== through
     ) {
@@ -249,7 +257,7 @@ export class ConversationScribeWork {
             "The plan has not accounted for every scoped list row. Compare the original settings and checkpoint; submit the unplanned eligible rows with knowledge_plan_conversations. Never read outside the selected scope.";
           break;
         }
-        if (this.incompleteHistory.has(key)) {
+        if (this.incompleteHistory.has(key) || this.emptyHistory.has(key)) {
           continue;
         }
         const through = this.readThrough.get(key);
