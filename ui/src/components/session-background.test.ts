@@ -23,7 +23,7 @@ import {
   createBackgroundLayoutRef,
   SessionBackgroundLayoutScope,
 } from "./session-background-layout-context.tsx";
-import { backgroundImageOpacityLimit } from "./session-background-opacity.ts";
+import { backgroundImageOpacityLimit } from "./session-background-contrast.ts";
 import { SessionBackgroundView } from "./session-background-view.tsx";
 
 const image = (background: HTMLElement) => background.querySelector("img");
