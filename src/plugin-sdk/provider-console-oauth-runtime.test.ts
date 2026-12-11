@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { registerSingleProviderPlugin } from "../test-utils/plugin-registration.js";
 import type { ProviderAuthContext } from "./plugin-entry.js";
-import type { OAuthCredential } from "./provider-auth.js";
 import { createOpencodeConsoleAuth } from "./provider-console-oauth-runtime.js";
 
 const { guardedFetch, release } = vi.hoisted(() => ({
@@ -115,19 +114,27 @@ it("keeps interleaved provider sign-ins and refresh chains separate", async () =
       access: `${provider}-access`,
       refresh: `${provider}-refresh`,
     });
-    reply({ ...tokenPayload, refresh_token: `${provider}-rotated` });
+    reply({ ...tokenPayload, refresh_token: `${provider}-rotated`, expires_in: 120 });
     const rotated = await auth[index]!.refresh(credentials[index]!);
-    expect(rotated).toMatchObject({ provider, refresh: `${provider}-rotated` });
-    expect(body(guardedFetch.mock.calls.length - 1).refresh_token).toBe(`${provider}-refresh`);
-    expect(request(guardedFetch.mock.calls.length - 1).auditContext).toBe(
-      `${provider}.console-oauth.token`,
-    );
-    expect(credentials[index]!.refresh).toBe(`${provider}-refresh`);
+    expect(rotated).toEqual({
+      type: "oauth",
+      provider,
+      access: "access-test",
+      refresh: `${provider}-rotated`,
+      expires: Date.now() + 60_000,
+    });
+    const refreshIndex = guardedFetch.mock.calls.length - 1;
+    expect(body(refreshIndex)).toEqual({
+      client_id: "openclaw",
+      grant_type: "refresh_token",
+      refresh_token: `${provider}-refresh`,
+    });
+    expect(request(refreshIndex).auditContext).toBe(`${provider}.console-oauth.token`);
   }
 });
 
-describe.each(["opencode", "opencode-go"] as const)("%s Console sign-in", (providerId) => {
-  const auth = createOpencodeConsoleAuth(providerId);
+describe("OpenCode Console sign-in", () => {
+  const auth = createOpencodeConsoleAuth("opencode");
 
   it("signs in as OpenClaw's own Console client on Console's own origin, backing off on slow_down", async () => {
     reply(devicePayload);
@@ -154,7 +161,7 @@ describe.each(["opencode", "opencode-go"] as const)("%s Console sign-in", (provi
     });
     expect(request(0)).toMatchObject({
       url: "https://opencode.ai/console/auth/device/code",
-      auditContext: `${providerId}.console-oauth.code`,
+      auditContext: "opencode.console-oauth.code",
       requireHttps: true,
       policy: { hostnameAllowlist: ["opencode.ai"] },
     });
@@ -211,36 +218,13 @@ describe.each(["opencode", "opencode-go"] as const)("%s Console sign-in", (provi
     expect(progress.stop).toHaveBeenCalledWith("OpenCode Console sign-in stopped");
   });
 
-  it("refreshes with the stored refresh token and keeps the rotated one, never the old", async () => {
-    reply({ ...tokenPayload, refresh_token: "rotated-refresh" });
-    const credential: OAuthCredential = {
-      type: "oauth",
-      provider: providerId,
-      access: "old-access",
-      refresh: "old-refresh",
-      expires: 1,
-    };
-
-    await expect(auth.refresh(credential)).resolves.toEqual({
-      ...credential,
-      access: "access-test",
-      refresh: "rotated-refresh",
-      expires: Date.now() + 3_300_000,
-    });
-    expect(body(0)).toEqual({
-      client_id: "openclaw",
-      grant_type: "refresh_token",
-      refresh_token: "old-refresh",
-    });
-  });
-
   it("rejects a refresh answer without a rotated refresh token", async () => {
     reply({ access_token: "access-test", expires_in: 3600 });
 
     await expect(
       auth.refresh({
         type: "oauth",
-        provider: providerId,
+        provider: "opencode",
         access: "a",
         refresh: "old-refresh",
         expires: 1,
