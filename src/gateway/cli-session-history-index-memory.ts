@@ -1,3 +1,4 @@
+import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
   orderCliHistoryRows,
   createCliHistoryRow,
@@ -25,6 +26,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   private readonly imports: HistoryRow[] = [];
   private order: HistoryRow[] = [];
   private readonly messageOrdinals = new Map<string, number>();
+  private readonly turnVisibility = new ChatTurnVisibility();
   private nextLocal = 0;
   count = 0;
 
@@ -39,6 +41,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   }
 
   appendImported(message: unknown): void {
+    this.turnVisibility.observeNative(message);
     this.imports.push(createCliHistoryRow(message, this.imports.length));
   }
 
@@ -112,6 +115,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
       return { any: create("any"), window: create("window"), missing: create("missing") };
     };
     const store: CliHistoryMergeStore = {
+      turnVisibility: this.turnVisibility,
       matchExternal: (identity) => external.get(identity),
       matchMedia: (identity) =>
         media.get(identity)?.find((row) => row.consumed === RESERVED_FOR_MEDIA_MATCH),

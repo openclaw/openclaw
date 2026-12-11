@@ -19,6 +19,52 @@ import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.
 
 const text = (value: string) => ({ type: "text", text: value });
 
+it("removes only settled silent run activity without changing raw tool history", () => {
+  const call = (runId: string) => ({
+    role: "assistant",
+    stopReason: "toolUse",
+    __openclaw: { id: runId + "-tool", runId },
+    content: [{ type: "toolCall", id: runId, name: "exec", arguments: { command: "git status" } }],
+  });
+  const end = (runId: string, content: string) => ({
+    role: "assistant",
+    stopReason: "stop",
+    __openclaw: { id: runId + "-end", runId, runTerminal: true },
+    content,
+  });
+  const question = {
+    role: "user",
+    content: "Please check",
+    __openclaw: { id: "question", runId: "silent" },
+  };
+  const delivered = {
+    ...end("sent", "Here is the result"),
+    provider: "openclaw",
+    model: "delivery-mirror",
+  };
+  const raw = [
+    question,
+    call("silent"),
+    call("shown"),
+    call("sent"),
+    delivered,
+    end("silent", "NO_REPLY"),
+    end("shown", "Visible response"),
+    end("sent", "NO_REPLY"),
+  ];
+  const original = structuredClone(raw);
+  const projected = projectChatDisplayMessagesWithState(raw);
+  expect(projected.messages).toMatchObject([
+    { __openclaw: { id: "question" } },
+    { __openclaw: { id: "shown-tool" } },
+    { __openclaw: { id: "sent-tool" } },
+    { __openclaw: { id: "sent-end" } },
+    { __openclaw: { id: "shown-end" } },
+  ]);
+  expect(projected.activity.map((row) => row.messageId)).not.toContain("silent-tool");
+  expect(raw).toEqual(original);
+});
+
 it("retains the inline view as the last history row when the assistant ends with NO_REPLY", () => {
   const invocation = { toolCallId: "show-card", toolName: "show_connection" };
   const view = {

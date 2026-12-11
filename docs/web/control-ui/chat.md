@@ -95,9 +95,10 @@ or conversation. Consecutive eligible actions share a factual summary such as
 **Read files, ran commands**. Expand the group to inspect individual inputs,
 outputs, and outcomes. Narration and events with their own placement separate
 activity groups.
-When a successful command imported from Claude CLI follows a delivered reply
-without a recorded run link, Chat puts it behind **Ran commands**. Expand the
-group to see the command and its result.
+Activity can appear while a turn is running. If the turn finishes silently
+without delivering a reply, its activity disappears from the conversation.
+The transcript retains the tool calls and results. Turns that deliver a reply
+or end in an error keep their activity.
 
 Recorded actions inside Code Mode follow the same presentation rules. Their
 execution title and source remain available in the call details. An execution

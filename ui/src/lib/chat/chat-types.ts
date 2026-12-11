@@ -401,7 +401,6 @@ export type MessageGroup = {
   compaction?: ChatCompaction;
   /** Keep this activity separate after hidden narration or beside its own inline view. */
   startsActivityGroup?: true;
-  detachedCommandActivity?: true;
   kind: "group";
   key: string;
   role: string;

@@ -245,21 +245,10 @@ function prepareActivityGroup(
   const stepCall = step && unwrapToolCallForDisplay(step.card);
   const stepInput =
     stepCall && resolveToolCallInput(stepCall.name, asNullableRecord(stepCall.args));
-  const foldDetachedCommand =
-    firstGroup.detachedCommandActivity &&
-    !opts.runActive &&
-    !opts.inlineCommands &&
-    !reviewOutcome &&
-    approvalReviews.length === 0 &&
-    cards.length === 1 &&
-    stepInput?.kind === "command" &&
-    summaryActivity.length === 1 &&
-    summaryActivity[0]?.status === "completed";
   const visibleCalls = new Set(visibleActivity.map((item) => item.toolCallId ?? item.itemId));
   const soleStep =
     (visibleActivity.length === 1 && visibleActivity[0]?.compaction && entries.length === 0) ||
-    (!foldDetachedCommand &&
-      !activeGroup &&
+    (!activeGroup &&
       !headline &&
       !reviewOutcome &&
       approvalReviews.length === 0 &&
@@ -292,9 +281,7 @@ function prepareActivityGroup(
         opts.subagents?.recordedStopNames,
       );
     },
-    groupSummaryLabel: foldDetachedCommand
-      ? t("chat.toolCards.activity.commandsSummary")
-      : groupSummaryLabel,
+    groupSummaryLabel,
     visibleActivity,
     reviewOutcome,
     approvalReviews,

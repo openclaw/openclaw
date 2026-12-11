@@ -10,6 +10,7 @@ import {
 } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
   orderCliHistoryRows,
   createCliHistoryRow,
@@ -65,6 +66,7 @@ export class CliSessionHistoryIndex {
   private readonly advanceOrderFloor;
   private readonly pendingImports: HistoryRow[] = [];
   private pendingImportBytes = 0;
+  private readonly turnVisibility = new ChatTurnVisibility();
   private nextLocal = 0;
   private nextImport = 0;
   private expanded = false;
@@ -238,6 +240,7 @@ export class CliSessionHistoryIndex {
   }
 
   appendImported(message: unknown): void {
+    this.turnVisibility.observeNative(message);
     const row = createCliHistoryRow(message, this.nextImport++);
     this.nativeToolResultImports[row.id] = isNativeToolResultMessage(message);
     if (this.pendingImportBytes + row.bytes > INDEX_INSERT_BATCH_BYTES) {
@@ -420,6 +423,7 @@ export class CliSessionHistoryIndex {
           ),
     );
     const store: CliHistoryMergeStore = {
+      turnVisibility: this.turnVisibility,
       matchExternal,
       matchMedia,
       matchers,

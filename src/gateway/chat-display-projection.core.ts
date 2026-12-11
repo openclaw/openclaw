@@ -58,6 +58,7 @@ import {
   shouldDropAssistantHistoryMessage,
 } from "./chat-display-projection.sanitize.js";
 import { stripEnvelopeFromMessages } from "./chat-sanitize.js";
+import { ChatTurnVisibility, isChatTurnActivity } from "./chat-turn-visibility.js";
 import type {
   CurrentUserProfileDisplay,
   CurrentUserProfileDisplayResolver,
@@ -617,7 +618,25 @@ export function projectChatDisplayMessagesWithState(
 ): ChatDisplayProjectionResult {
   options?.subagentCoordination?.assertCurrent?.();
   const recovery = createChatHistoryRecoveryProjection(options);
-  const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
+  const visibility = new ChatTurnVisibility();
+  for (const message of messages) {
+    visibility.observe(
+      readSessionTranscriptRunId(message) ?? readSessionTranscriptFailureRunId(message),
+      message,
+    );
+  }
+  const visibleMessages = messages.filter((message) => {
+    const nativeSilent =
+      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.silentTurnActivity === true;
+    if (
+      (nativeSilent || visibility.isSilent(readSessionTranscriptRunId(message))) &&
+      isChatTurnActivity(message)
+    ) {
+      return false;
+    }
+    return !visibility.isSilent(readNestedToolActivity(message)?.details.runId);
+  });
+  const catalogDisplay = visibleMessages.flatMap(projectPreservedCatalogMessageForDisplay);
   recovery.append(catalogDisplay);
   const recoveredErrors = recovery.result();
   const projectedErrors = projectEmptyAssistantErrorMessages(
@@ -627,7 +646,7 @@ export function projectChatDisplayMessagesWithState(
     options?.activity === false
       ? []
       : projectAgentHistoryActivity(
-          messages.flatMap((message) => {
+          visibleMessages.flatMap((message) => {
             const messageId = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
             return typeof messageId === "string" ? [{ messageId, message }] : [];
           }),

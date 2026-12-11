@@ -4,7 +4,6 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { isTranscriptArtifactProvider } from "../../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { isLegacyCodexProviderId } from "../../../../src/config/legacy-codex-provider.js";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
-import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
@@ -643,21 +642,6 @@ export function coalesceActivityRuns(
     const [first] = groups;
     if (!first) {
       return;
-    }
-    const preceding = result.at(-1);
-    if (
-      preceding?.kind === "group" &&
-      isFinalReplyGroup(preceding) &&
-      preceding.messages.some(({ message }) => isOpenClawDeliveryMirrorAssistantMessage(message)) &&
-      groups.every(
-        (group) =>
-          !group.runId &&
-          group.messages.every(
-            ({ message }) => asRecord(asRecord(message)?.__openclaw)?.importedFrom === "claude-cli",
-          ),
-      )
-    ) {
-      groups[0] = { ...first, detachedCommandActivity: true };
     }
     result.push(activityRun(groups));
     groups = [];

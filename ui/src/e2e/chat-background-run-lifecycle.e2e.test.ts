@@ -2,6 +2,8 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { projectChatDisplayMessages } from "../../../src/gateway/chat-display-projection.ts";
+import { MemoryCliSessionHistoryIndex } from "../../../src/gateway/cli-session-history-index-memory.ts";
+import { mergeImportedChatHistoryMessages } from "../../../src/gateway/cli-session-history.test-support.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -11,7 +13,7 @@ const suite = createControlUiE2eSuite({
   trackBrowserContexts: true,
 });
 suite.define(() => {
-  it("folds a settled CLI command after an already delivered reply without losing its details", async () => {
+  it("removes a settled silent CLI command without leaving an activity row", async () => {
     const sessionKey = "agent:main:main";
     const runId = "completion-check";
     const now = Date.UTC(2026, 11, 11, 18, 17);
@@ -26,30 +28,56 @@ suite.define(() => {
       activeRunIds: [runId],
       updatedAt: now,
     };
-    const messages = projectChatDisplayMessages([
-      {
-        role: "assistant",
-        model: "delivery-mirror",
-        provider: "openclaw",
-        content: [{ type: "text", text: answer }],
-        stopReason: "stop",
-        timestamp: now - 3_000,
-        __openclaw: { id: "delivery", runId: "notification", seq: 1 },
+    const delivered = {
+      role: "assistant",
+      model: "delivery-mirror",
+      provider: "openclaw",
+      content: [{ type: "text", text: answer }],
+      stopReason: "stop",
+      timestamp: now - 3_000,
+      __openclaw: { id: "delivery", runId: "notification", seq: 1 },
+    };
+    const nativeCheck = {
+      role: "assistant",
+      provider: "claude-cli",
+      stopReason: "toolUse",
+      timestamp: now,
+      __openclaw: {
+        id: "native-check",
+        externalId: "native-check",
+        importedFrom: "claude-cli",
+        turnExternalId: "wake",
+        cliSessionId: "native-session",
       },
-      { role: "assistant", content: "NO_REPLY", stopReason: "stop" },
-      {
-        role: "assistant",
-        provider: "claude-cli",
-        stopReason: "toolUse",
-        timestamp: now,
-        __openclaw: { id: "native-check", importedFrom: "claude-cli" },
-        content: [
-          { type: "toolcall", id: "check", name: "exec", arguments: { command } },
-          { type: "tool_result", tool_use_id: "check", name: "exec", content: "Clean" },
-        ],
+      content: [
+        { type: "toolcall", id: "check", name: "exec", arguments: { command } },
+        { type: "tool_result", tool_use_id: "check", name: "exec", content: "Clean" },
+      ],
+    };
+    const terminal = {
+      role: "assistant",
+      content: [{ type: "text", text: "NO_REPLY" }],
+      stopReason: "end_turn",
+      timestamp: now + 1,
+      __openclaw: {
+        id: "native-final",
+        externalId: "native-final",
+        importedFrom: "claude-cli",
+        turnExternalId: "wake",
+        cliSessionId: "native-session",
       },
-      { role: "assistant", content: "NO_REPLY", stopReason: "stop" },
-    ]);
+    };
+    const snapshot = (finished: boolean) =>
+      projectChatDisplayMessages(
+        mergeImportedChatHistoryMessages(
+          {
+            localMessages: [delivered],
+            importedMessages: finished ? [nativeCheck, terminal] : [nativeCheck],
+          },
+          new MemoryCliSessionHistoryIndex(),
+        ),
+      );
+    const messages = snapshot(false);
     const history = { messages, sessionId: session.sessionId, sessionInfo: session };
     await suite.withPage({ viewport: { width: 1100, height: 760 } }, async ({ context, page }) => {
       await page.clock.setFixedTime(now + 5_000);
@@ -69,8 +97,10 @@ suite.define(() => {
       await reply.waitFor();
       const stop = pane.getByRole("button", { name: "Stop", exact: true });
       await stop.waitFor();
+      await pane.locator(".chat-activity-group").first().waitFor();
       const finished = {
         ...history,
+        messages: snapshot(true),
         sessionInfo: {
           ...session,
           status: "done",
@@ -83,27 +113,24 @@ suite.define(() => {
       await gateway.setMethodResponse("chat.history", finished);
       await gateway.emitGatewayEvent("chat", { sessionKey, runId, seq: 2, state: "final" });
       await stop.waitFor({ state: "hidden" });
+      await expect.poll(() => pane.locator(".chat-activity-group").count()).toBe(0);
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         const frame = await takeControlUiScreenshotFrame(page, pane, [reply], {
           animations: "disabled",
         });
         await writeFile(join(suite.artifactDir, "silent-completion.png"), frame.png);
       }
-      const activity = pane.getByRole("button", { name: "Ran commands", exact: true });
-      expect(await pane.locator(".chat-activity-group--step", { hasText: command }).count()).toBe(
-        0,
-      );
       expect(await pane.getByText(command, { exact: true }).count()).toBe(0);
-      await activity.click();
-      await pane.getByText(command, { exact: true }).waitFor();
       const reopened = await context.newPage();
       await installMockGateway(reopened, {
         ...fixture,
+        historyMessages: finished.messages,
         sessions: [finished.sessionInfo],
         methodResponses: { "chat.startup": finished, "chat.history": finished },
       });
       await reopened.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      await reopened.getByRole("button", { name: "Ran commands", exact: true }).waitFor();
+      await reopened.getByText(answer, { exact: true }).waitFor();
+      expect(await reopened.locator(".chat-activity-group").count()).toBe(0);
       expect(await reopened.getByText(command, { exact: true }).count()).toBe(0);
       expect(await reopened.getByRole("button", { name: "Stop", exact: true }).count()).toBe(0);
     });
