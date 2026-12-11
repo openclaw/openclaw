@@ -1321,12 +1321,14 @@ public struct OpenClawChatEditorAttachment: Codable, Sendable {
 public struct OpenClawChatRewindResponse: Codable, Sendable {
     public let editorText: String?
     public let editorAttachments: [OpenClawChatEditorAttachment]?
+    public var editorAttachmentsIncomplete: Bool?
 }
 
 public struct OpenClawChatForkAtMessageResponse: Codable, Sendable {
     public let sessionKey: String
     public let editorText: String?
     public let editorAttachments: [OpenClawChatEditorAttachment]?
+    public var editorAttachmentsIncomplete: Bool?
 }
 
 public struct OpenClawChatSessionBranch: Codable, Sendable, Equatable, Identifiable {
