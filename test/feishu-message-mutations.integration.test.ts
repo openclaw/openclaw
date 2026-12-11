@@ -275,7 +275,7 @@ it.each([
       expect(await result).toBeInstanceOf(Error);
     } else {
       expect(await result).toMatchObject({
-        message: "message action turn capability is no longer active",
+        message: "message action turn capability is no longer active (revoked)",
       });
     }
     expect(paths()).toEqual([
