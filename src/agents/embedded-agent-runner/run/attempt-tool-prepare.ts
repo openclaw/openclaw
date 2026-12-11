@@ -442,6 +442,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         operationalRunInstance: attempt.admittedRunContext.operationalRunInstance,
         computerTransport,
         pairedNodeComputerUse,
+        boundComputerClose: attempt.replyOperation && !attempt.oneShotCliRun ? true : undefined,
         conversationRecall: attempt.conversationRecall,
         memoryAudience: attempt.memoryAudience,
         oneShotCliRun: attempt.oneShotCliRun,

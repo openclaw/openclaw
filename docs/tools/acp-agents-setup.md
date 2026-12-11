@@ -304,6 +304,9 @@ conversation with `message` counts as the turn's reply.
 Agents that do not advertise HTTP MCP servers get no `openclaw` server. Your
 configured `plugins.entries.acpx.config.mcpServers` stay available next to it;
 a configured server named `openclaw` makes the turn fail until you rename it.
+When a tool policy makes OpenClaw run Antigravity with its native tools
+blocked, that turn gets none of your configured servers, only the `openclaw`
+server when OpenClaw offers one.
 
 ## Required config
 
@@ -553,6 +556,17 @@ turn budget expires, the harness finishes, or you cancel it.
 is `agents.defaults.subagents.runTimeoutSeconds`. With the default hybrid reload
 mode, changing `timeoutSeconds` automatically reloads the plugin. See
 [Config hot reload](/gateway/configuration/hot-reload).
+
+### Idle agent processes
+
+A persistent ACP chat keeps its agent process running between messages. On
+macOS and Linux, after 15 minutes without activity, OpenClaw stops that agent
+process and the helper processes it started, such as
+MCP servers. When more than four chats are idle, OpenClaw stops the oldest idle
+one at once. The chat stays open: the next message starts the agent again and
+reattaches the conversation (`session/resume` or `session/load`). OpenClaw
+stops only agents that advertise one of these, and never during a turn. On
+Windows, agent processes keep running until the Gateway stops.
 
 <a id="health-probe-agent-configuration" />
 
