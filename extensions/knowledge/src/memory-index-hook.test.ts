@@ -124,6 +124,23 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   expect(await hint({ ...event, prompt: "Reply READY." })).toBeUndefined();
   expect(await hint(event, "knowledge_grep")).toBeUndefined();
   expect(await hint(event, "knowledge_record")).toBeUndefined();
+  const passage = "Rasa designed the ferry and Ivo built its hull.";
+  f.tool.tool.resolveUserMessageExcerpt = (quote: string) =>
+    quote === passage ? passage : undefined;
+  const batch = await f.service.remember(
+    {
+      attribution: "Owner",
+      excerpt: passage,
+      items: [
+        { kind: "fact", text: "Rasa designed the ferry." },
+        { kind: "fact", text: "Ivo built the ferry hull." },
+      ],
+    },
+    f.tool,
+  );
+  const related = await hint({ ...event, prompt: "Who designed and built the ferry?" });
+  for (const item of batch.items) expect(related).toContain(item.id);
+  expect(related?.match(/"includeEvidence":true/g)).toHaveLength(1);
   const later = new Date(Date.now() + 60_000);
   await utimes(file, later, later);
   expect(await hint()).toBeUndefined();
