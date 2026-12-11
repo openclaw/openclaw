@@ -380,26 +380,38 @@ async function integrate(
         );
       }
       let head = await git(["rev-parse", "HEAD"]);
-      // The Gateway stages host HEAD's entries. A staged entry that differs from them is guest
-      // index-only work, which restaging would lose; an uncommitted edit beside it is not.
-      const hostEntries = new Map<string, string>();
-      if (guest.partiallyStaged.length) {
+      // The Gateway stages the entries of its last integration commit. A staged entry that
+      // differs from them is guest index-only work, which restaging would lose; an uncommitted
+      // edit beside it is not.
+      const unmatched = async (commit: string, staged: typeof guest.partiallyStaged) => {
+        if (!staged.length) {
+          return staged;
+        }
         const listed = await git([
           "ls-tree",
           "-z",
-          head,
+          commit,
           "--",
-          ...guest.partiallyStaged.map(({ path }) => `:(literal)${path}`),
+          ...staged.map(({ path }) => `:(literal)${path}`),
         ]);
+        const entries = new Map<string, string>();
         for (const line of listed.split("\0").filter(Boolean)) {
           const tab = line.indexOf("\t");
           const [mode, , oid] = line.slice(0, tab).split(" ");
-          hostEntries.set(line.slice(tab + 1), `${mode} ${oid}`);
+          entries.set(line.slice(tab + 1), `${mode} ${oid}`);
         }
+        return staged.filter(({ path, entry }) => entries.get(path) !== entry);
+      };
+      let indexOnly = await unmatched(head, guest.partiallyStaged);
+      // A pending HEAD may be the workspace save commit; the guest index holds its parent's entries.
+      if (
+        pending &&
+        indexOnly.length &&
+        (await probe(["rev-parse", "--verify", "--quiet", `${head}^`])).code === 0
+      ) {
+        indexOnly = await unmatched(`${head}^`, indexOnly);
       }
-      const indexOnlyWork = guest.partiallyStaged.some(
-        ({ path, entry }) => hostEntries.get(path) !== entry,
-      );
+      const indexOnlyWork = indexOnly.length > 0;
       if (!pending) {
         if (input.initial) {
           const headTree = await git(["rev-parse", "HEAD^{tree}"]);

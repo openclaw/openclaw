@@ -731,6 +731,26 @@ describe("imported PR source refresh", () => {
     expect(f.writes).toEqual([]);
   });
 
+  it("completes a conflicting newer head over an uncommitted edit to a PR file", async () => {
+    const f = await fixture();
+    await f.invoke();
+    await fs.writeFile(path.join(f.projection, "pr.txt"), "uncommitted guest edit\n");
+    const newHead = await f.advanceHead({ "pr.txt": "remote PR update\n" });
+    expect(await f.invoke()).toMatchObject({
+      status: "conflicts",
+      headCommit: newHead,
+      conflictPaths: ["pr.txt"],
+    });
+    await fs.writeFile(path.join(f.projection, "pr.txt"), "resolved by the guest\n");
+    expect(await f.invoke({ conflictsResolved: true, expectedHeadCommit: newHead })).toMatchObject({
+      status: "prepared",
+      headCommit: newHead,
+    });
+    expect(await f.guestGit("show", ":pr.txt")).toBe("resolved by the guest");
+    await f.git("merge-base", "--is-ancestor", newHead, "HEAD");
+    expect(f.writes).toEqual([]);
+  });
+
   it("restages the workspace when a retry follows a failed review-base install", async () => {
     const f = await fixture();
     const paths = [
