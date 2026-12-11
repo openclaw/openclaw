@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { json } from "node:stream/consumers";
 import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
@@ -127,6 +128,13 @@ export default {
           await closeQaRuntimeStores(fixtureRoot);
           await fs.copyFile(storePath, `${storePath}.restored`);
           await fs.rename(`${storePath}.restored`, storePath);
+          {
+            // A repairable index keeps this seed pending even when unsealed integrity checks finish quickly.
+            using database = new DatabaseSync(storePath);
+            database.exec(
+              "DROP INDEX idx_agent_session_nodes_active; UPDATE schema_meta SET app_version = '2026.9.1';",
+            );
+          }
           const owner = createQaGatewayChild();
           owners.push(owner);
           const starting = owner.start({
