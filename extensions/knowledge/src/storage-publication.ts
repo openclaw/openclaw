@@ -10,8 +10,7 @@ import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
 import { claimDateWrite } from "./claim-date-write.js";
 import { EvidenceInspector, inspectEvidence, settledStamp } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
-import { checkpointOriginal } from "./git-history.js";
-import { retainGitOriginals } from "./git-originals.js";
+import { GroupOriginals } from "./git-originals.js";
 import { hashMatches } from "./hash-fence.js";
 import { lifecycleRecord, lifecycleImpact, assertLifecycleTarget } from "./lifecycle.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
@@ -538,7 +537,7 @@ export class StoragePublication extends StorageJournal {
         }
       }
       // Batches cite the same retained transcript many times; read each file once.
-      const originals: Record<string, string> = {};
+      const originals = prepared.claims ? new GroupOriginals() : undefined;
       const cited = new EvidenceInspector(path.join(this.config.root, scope));
       const records =
         prepared.annotation ||
@@ -553,13 +552,7 @@ export class StoragePublication extends StorageJournal {
         for (const evidence of record.metadata.evidence ?? []) {
           if (!(evidence.path in prepared.artifacts)) {
             const { size } = cited.inspect(evidence);
-            if (
-              prepared.claims &&
-              evidence.path.startsWith("artifacts/") &&
-              checkpointOriginal(evidence, size)
-            ) {
-              originals[evidence.path] = evidence.sha256;
-            }
+            originals?.collect(evidence, size, cited);
           }
         }
       }
@@ -634,7 +627,7 @@ export class StoragePublication extends StorageJournal {
       }
       const receipt = publicationReceipt(requestId, prepared, changed);
       const plan: Plan = {
-        originals: prepared.claims ? originals : undefined,
+        originals: originals?.paths,
         descriptors,
         activity: access.activity,
         rootIdentity: files.identity(),
@@ -689,14 +682,8 @@ export class StoragePublication extends StorageJournal {
             }
           }
           const insert = db.prepare("INSERT INTO mutations VALUES (?,?,?,?,?,?)");
+          originals?.retain(db, scope, this.publicationToken(scope, requestId));
           if (members) {
-            retainGitOriginals(
-              db,
-              scope,
-              this.publicationToken(scope, requestId),
-              originals,
-              cited,
-            );
             const bind = db.prepare("INSERT INTO claim_publications_v1 VALUES(?,?,?,?,?)");
             for (const [i, member] of members.entries()) {
               bind.run(scope, member.request, requestId, i, i === 0 ? storedPlan : null);

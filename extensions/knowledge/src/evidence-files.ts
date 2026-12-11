@@ -173,6 +173,17 @@ type LoadedEvidence = {
   text?: string | null;
   lines?: string[];
 };
+function readBufferedFile(fd: number, size: number): LoadedEvidence {
+  const bytes = Buffer.alloc(size);
+  for (let used = 0; used < size;) {
+    const n = fs.readSync(fd, bytes, used, size - used, used);
+    if (!n) {
+      throw new Error("Evidence truncated");
+    }
+    used += n;
+  }
+  return { size, sha256: createHash("sha256").update(bytes).digest("hex"), bytes };
+}
 const isTextual = (e: Evidence) =>
   e.start_line !== undefined ||
   e.end_line !== undefined ||
@@ -213,14 +224,26 @@ export class EvidenceInspector {
     private readonly root: string,
     private readonly verified?: VerifiedEvidence,
   ) {}
-  copyOriginal(path: string, sha256: string, sink: OriginalSink) {
-    const loaded = this.files.get(path);
-    if (loaded && loaded !== "stream" && !(loaded instanceof Error) && loaded.sha256 === sha256) {
-      sink.start(loaded.size);
-      sink.write(loaded.bytes);
-    } else {
-      inspectEvidence(this.root, { path, sha256 }, 0, sink);
+  originalBytes(evidence: Evidence, size: number): Uint8Array {
+    const loaded = this.files.get(evidence.path);
+    if (
+      loaded &&
+      loaded !== "stream" &&
+      !(loaded instanceof Error) &&
+      loaded.sha256 === evidence.sha256
+    ) {
+      return loaded.bytes;
     }
+    return withEvidenceFile(this.root, evidence.path, (fd, currentSize) => {
+      if (currentSize !== size) {
+        throw new Error("Evidence hash or size does not match");
+      }
+      const file = readBufferedFile(fd, size);
+      if (file.sha256 !== evidence.sha256) {
+        throw new Error("Evidence hash or size does not match");
+      }
+      return file.bytes;
+    });
   }
   inspect(e: Evidence, previewChars = 0): ReturnType<typeof inspectEvidence> {
     // Previews need file text, so only plain verification reuses outcomes.
@@ -371,16 +394,9 @@ export class EvidenceInspector {
           if (this.bufferedBytes + size > BUFFERED_EVIDENCE_BYTES) {
             return "stream";
           }
-          const bytes = Buffer.alloc(size);
-          for (let used = 0; used < size;) {
-            const n = fs.readSync(fd, bytes, used, size - used, used);
-            if (!n) {
-              throw new Error("Evidence truncated");
-            }
-            used += n;
-          }
+          const file = readBufferedFile(fd, size);
           this.bufferedBytes += size;
-          return { size, sha256: createHash("sha256").update(bytes).digest("hex"), bytes };
+          return file;
         },
       );
       this.files.set(relative, loaded);

@@ -99,8 +99,10 @@ export class StorageJournal extends StorageBase {
         if (files.identity() !== plan.rootIdentity) {
           throw new Error("Stale publisher root identity");
         }
-        for (const change of plan.changes) {
-          files.repairStageLink(change);
+        if (!plan.members) {
+          for (const change of plan.changes) {
+            files.repairStageLink(change);
+          }
         }
       }
       const manifestChange = plan.changes.at(-1)!;

@@ -262,21 +262,19 @@ export class PublicationFiles {
     this.sync(path.dirname(this.guard(change.stage)));
   }
   publish(change: FileChange, checkpoint: (stage: string) => void, grouped = false) {
-    this.repairStageLink(change);
+    if (!grouped) {
+      this.repairStageLink(change);
+    }
     let current = this.read(change.path),
       retained = this.read(change.backup, true, publicationRole(change.path));
     const ready = grouped ? this.read(`${change.stage}.ready`) : null;
     if (current === change.after && (change.before === null || retained === change.before)) {
-      // A grouped install consumes its stage, including a replacement installed
-      // after displacement. A private unused stage cannot prove installation.
-      if (
-        grouped &&
-        (ready !== null || retained === null) &&
-        (ready !== "" || this.read(change.stage, true, publicationRole(change.path)) !== null)
-      ) {
-        throw new Error("conflict");
-      }
       if (grouped) {
+        // A grouped install consumes its stage. Matching destination bytes alone
+        // cannot distinguish our install from a racing editor's file.
+        if (ready !== "" || this.read(change.stage, false, publicationRole(change.path)) !== null) {
+          throw new Error("conflict");
+        }
         // The move can be visible after a failed directory sync. Finish the
         // durability fence on resume before any member can report publication.
         this.syncInstall(change);
@@ -284,8 +282,6 @@ export class PublicationFiles {
       return;
     }
     if (retained !== null && retained !== change.before) {
-      // Older plans used the backup slot as a pre-link witness. A missing
-      // destination with that witness has no unambiguous install outcome.
       throw new Error("conflict");
     }
     if (retained === null && change.before !== null) {
@@ -325,7 +321,7 @@ export class PublicationFiles {
       checkpoint("before-install");
       this.exclusive(`${change.stage}.ready`, "");
     } else {
-      const staged = this.read(change.stage, true, publicationRole(change.path));
+      const staged = this.read(change.stage, !grouped, publicationRole(change.path));
       if (staged === null && !grouped) {
         this.exclusive(change.stage, change.after, publicationRole(change.path));
       } else if (staged !== change.after || (grouped && ready !== "")) {

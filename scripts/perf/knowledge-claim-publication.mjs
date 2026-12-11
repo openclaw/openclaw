@@ -2,8 +2,10 @@
 // live outside that checkout so the same workload runs on pre-change revisions.
 // node --import tsx scripts/perf/knowledge-claim-publication.mjs 2048 single
 // node --import tsx scripts/perf/knowledge-claim-publication.mjs 2048 group
+// node --import tsx scripts/perf/knowledge-claim-publication.mjs 4 originals 10
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { loadavg, tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -14,9 +16,11 @@ import { Worker, isMainThread, workerData } from "node:worker_threads";
 if (isMainThread) {
   const count = Number(process.argv[2] ?? 2048);
   const mode = process.argv[3] ?? "single";
-  assert(Number.isSafeInteger(count) && count > 0 && ["single", "group"].includes(mode));
+  assert(
+    Number.isSafeInteger(count) && count > 0 && ["single", "group", "originals"].includes(mode),
+  );
   const worker = new Worker(new URL(import.meta.url), {
-    workerData: { count, mode },
+    workerData: { count, mode, originalMiB: Number(process.argv[4]) },
   });
   worker.on("error", (error) => {
     console.error(error);
@@ -34,7 +38,7 @@ async function measure() {
   const { VaultScanner } = await load("vault-scan");
   const { PublicationFiles } = await load("publication-files");
   const { GitHistory } = await load("git-history");
-  const { count, mode } = workerData;
+  const { count, mode, originalMiB } = workerData;
   const work = {
     catalogs: 0,
     catalogRecords: 0,
@@ -112,8 +116,18 @@ async function measure() {
     } finally {
       registry.close();
     }
-    const storage = new KnowledgeStorage({ ...config, writesEnabled: true });
+    config = { ...config, writesEnabled: true };
     const access = { agentId: "main", scope: { visibility: "private" }, assertCurrent() {} };
+    const acceptLockMs = [];
+    const storage =
+      mode === "originals"
+        ? new KnowledgeStorage(
+            config,
+            undefined,
+            timeAcceptance(acceptLockMs),
+            new GitHistory(config.root, path.join(dir, "missing-git")),
+          )
+        : new KnowledgeStorage(config);
     const inputs = [];
     const loadBefore = loadavg();
     const cpu = process.cpuUsage();
@@ -143,20 +157,37 @@ async function measure() {
               i % 79 === 0 ? 100 : 1 + (i % 6),
             );
       const attribution = "lancedb:" + requestId + " (fact, saved 2026-12-05T00:00:00.000Z)";
-      const original = await storage.attach(
-        {
-          requestId,
-          expectedVaultId: config.vaultId,
-          filename: "memory.txt",
-          mediaType: "text/plain",
-          attribution,
-          offset: 0,
-          data: Buffer.from(body).toString("base64"),
-          final: true,
-        },
-        access,
-      );
-      assert.equal(original.state, "complete");
+      let evidence;
+      if (mode === "originals") {
+        assert(Number.isSafeInteger(originalMiB) && originalMiB > 0 && originalMiB < 100);
+        const bytes = Buffer.alloc(originalMiB * 1024 * 1024);
+        bytes.writeUInt32LE(i);
+        const relative = "artifacts/original-" + i + ".bin";
+        const file = path.join(config.root, "private", relative);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, bytes);
+        evidence = {
+          path: relative,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          size: bytes.length,
+        };
+      } else {
+        const original = await storage.attach(
+          {
+            requestId,
+            expectedVaultId: config.vaultId,
+            filename: "memory.txt",
+            mediaType: "text/plain",
+            attribution,
+            offset: 0,
+            data: Buffer.from(body).toString("base64"),
+            final: true,
+          },
+          access,
+        );
+        assert.equal(original.state, "complete");
+        evidence = original.evidence;
+      }
       fingerprint ??= await storage.run(
         access,
         async (vault) => (await vault.scan()).ontology.fingerprint,
@@ -170,7 +201,7 @@ async function measure() {
         assertion_origin: "source",
         claim_kind: "fact",
         attribution,
-        evidence: [original.evidence],
+        evidence: [evidence],
       };
       inputs.push(input);
       if (mode === "single") {
@@ -179,6 +210,31 @@ async function measure() {
           report(i);
         }
       }
+    }
+    if (mode === "originals") {
+      let rejected = false;
+      try {
+        await storage.createClaims(inputs, access, "agent");
+      } catch (error) {
+        if (!(error instanceof Error) || !/split the group/i.test(error.message)) {
+          throw error;
+        }
+        rejected = true;
+      }
+      const db = new DatabaseSync(config.statePath, { readOnly: true });
+      try {
+        const accepted = db.prepare("SELECT count(*) AS n FROM mutations").get().n;
+        const retained = db
+          .prepare("SELECT coalesce(sum(length(data)),0) AS n FROM claim_git_originals_v1")
+          .get().n;
+        assert.equal(accepted, rejected ? 0 : count);
+        assert.equal(retained, rejected ? 0 : count * originalMiB * 1024 * 1024);
+        assert.equal(acceptLockMs.length, rejected ? 0 : 1);
+        console.log(JSON.stringify({ mode, count, originalMiB, accepted, retained, acceptLockMs }));
+      } finally {
+        db.close();
+      }
+      return;
     }
     if (mode === "group") {
       const receipts = await storage.createClaims(inputs, access, "agent");
@@ -231,4 +287,26 @@ async function measure() {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+function timeAcceptance(holds) {
+  const exec = DatabaseSync.prototype.exec;
+  let next = false,
+    start;
+  DatabaseSync.prototype.exec = function (sql) {
+    const result = exec.call(this, sql);
+    if (next && /^BEGIN\b/i.test(sql)) {
+      start = performance.now();
+      next = false;
+    } else if (start !== undefined && /^(COMMIT|ROLLBACK)\b/i.test(sql)) {
+      holds.push(performance.now() - start);
+      start = undefined;
+    }
+    return result;
+  };
+  return (stage) => {
+    if (stage === "before-accept-commit") {
+      next = true;
+    }
+  };
 }

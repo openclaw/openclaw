@@ -57,6 +57,17 @@ replacement. The writer checks this before accepting the group. A stopped move
 leaves its staged file available for retry. Moving the file consumes it, so a
 later deletion stays deleted.
 
+A group may retain up to 16 MiB of original attachments. Files with the same
+SHA-256 digest count once in that group, even when cited at different paths.
+The writer verifies and prepares their bytes before taking the SQLite write lock.
+Split a group that exceeds this limit and retry with the same request IDs.
+A single claim that exceeds the limit on its own needs smaller evidence inputs.
+
+Across all partitions, one vault can retain 4,096 pending chunks of up to 64 KiB
+each (at most 256 MiB of original bytes). An empty or short original occupies
+one chunk. Checkpoint acknowledgement frees its group's chunks. If the vault is
+full, restore local Git and resume pending checkpoints before retrying.
+
 ## What gets committed
 
 - Each successful publication gets one commit with exactly its records and

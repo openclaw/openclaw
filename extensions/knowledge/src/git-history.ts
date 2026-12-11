@@ -15,7 +15,11 @@ export type GitBatch = {
   actor: string;
   at: string;
 };
-export const ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
+const ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
+/** Bound original bytes prepared for one atomic bulk publication. */
+export const CLAIM_GROUP_ORIGINAL_BYTES = 16 * 1024 * 1024;
+/** Bound both bytes and row count in the physical vault's pending Git outbox. */
+export const PENDING_ORIGINAL_CHUNKS = 4096;
 type ReadOriginal = (hash: string, sink: OriginalSink) => boolean;
 
 /** Match the vault's automatic history policy for retained originals. */
