@@ -50,6 +50,10 @@ const audioTypes = new Map([
 ]);
 
 async function transcribeWithResponses(params: AudioTranscriptionRequest, model: string) {
+  const apiKey = params.auth?.kind === "api-key" ? params.auth.apiKey : params.apiKey;
+  if (params.auth?.kind === "none" || !apiKey.trim()) {
+    throw new Error("Select an OpenAI API-key profile to transcribe audio with Astra.");
+  }
   const mime = normalizeMimeType(params.mime);
   const extension =
     !mime || mime === "application/octet-stream"
@@ -69,7 +73,7 @@ async function transcribeWithResponses(params: AudioTranscriptionRequest, model:
       headers: params.headers,
       request: params.request,
       defaultHeaders: {
-        Authorization: `Bearer ${params.apiKey}`,
+        Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
       provider: "openai",
@@ -111,21 +115,28 @@ async function transcribeWithResponses(params: AudioTranscriptionRequest, model:
     errorOptions: { requestHeaders: headers },
     readOptions: { requestHeaders: headers },
   });
+  const incomplete =
+    "Astra did not return a complete transcript. Try a shorter recording or select openai/gpt-transcribe.";
+  if (payload.status !== "completed" || !Array.isArray(payload.output)) {
+    throw new Error(incomplete);
+  }
   const parts: string[] = [];
-  if (payload.status === "completed" && Array.isArray(payload.output)) {
-    for (const item of payload.output) {
-      if (!isRecord(item) || item.type !== "message" || !Array.isArray(item.content)) {
-        continue;
+  for (const item of payload.output) {
+    if (!isRecord(item) || item.type !== "message") {
+      continue;
+    }
+    if (item.status !== "completed" || !Array.isArray(item.content)) {
+      throw new Error(incomplete);
+    }
+    for (const part of item.content) {
+      if (!isRecord(part) || part.type !== "output_text" || typeof part.text !== "string") {
+        throw new Error(incomplete);
       }
-      for (const part of item.content) {
-        if (isRecord(part) && part.type === "output_text" && typeof part.text === "string") {
-          parts.push(part.text);
-        }
-      }
+      parts.push(part.text);
     }
   }
   if (!parts.length) {
-    throw new Error("Astra did not return a complete transcript");
+    throw new Error(incomplete);
   }
   return { model, text: parts.join("").trim() };
 }

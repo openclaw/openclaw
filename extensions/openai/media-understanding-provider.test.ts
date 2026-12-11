@@ -85,7 +85,11 @@ describe("provider-owned audio transcription", () => {
         status: "completed",
         output: [
           { type: "reasoning" },
-          { type: "message", content: [{ type: "output_text", text: "Hello Acme" }] },
+          {
+            type: "message",
+            status: "completed",
+            content: [{ type: "output_text", text: "Hello Acme" }],
+          },
         ],
       });
     });
@@ -122,18 +126,51 @@ describe("provider-owned audio transcription", () => {
     },
   );
 
-  it("rejects partial Astra output instead of treating it as a transcript", async () => {
+  it("honors explicit Astra auth instead of the legacy key", async () => {
+    const model = "gpt-6.3-astra";
     const fetchFn = vi.fn<typeof fetch>(async () =>
       Response.json({
-        status: "incomplete",
-        output: [{ type: "message", content: [{ type: "output_text", text: "partial" }] }],
+        status: "completed",
+        output: [
+          {
+            type: "message",
+            status: "completed",
+            content: [{ type: "output_text", text: "done" }],
+          },
+        ],
       }),
     );
-    await expect(transcribe({ model: "gpt-6.3-astra", fetchFn })).rejects.toThrow(
-      /complete transcript/,
+    await transcribe({ model, fetchFn, auth: { kind: "api-key", apiKey: "fixture-selected" } });
+    expect(new Headers(fetchFn.mock.calls[0]?.[1]?.headers).get("authorization")).toBe(
+      "Bearer fixture-selected",
     );
+    await expect(
+      transcribe({ model, fetchFn, auth: { kind: "none", source: "fixture" } }),
+    ).rejects.toThrow(/API.key/);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["response", "message"])(
+    "rejects incomplete Astra %s with a recovery action",
+    async (level) => {
+      const fetchFn = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          status: level === "response" ? "incomplete" : "completed",
+          output: [
+            {
+              type: "message",
+              status: level === "message" ? "incomplete" : "completed",
+              content: [{ type: "output_text", text: "partial" }],
+            },
+          ],
+        }),
+      );
+      await expect(transcribe({ model: "gpt-6.3-astra", fetchFn })).rejects.toThrow(
+        /shorter recording/,
+      );
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each(["openai/openai/gpt-transcribe", "gpt-transcribe-2026-11-18"])(
     "transcribes %s through a proxy that otherwise requests verbose JSON",
