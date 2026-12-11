@@ -1,8 +1,12 @@
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import JSON5 from "json5";
+import { applyConfigEnvVars, isConfigRuntimeEnvVarAllowed } from "../config/config-env-vars.js";
 import { normalizeStateDirEnv, resolveConfigPath } from "../config/paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import type { OpenClawConfig } from "../config/types.js";
 import { loadGlobalRuntimeDotEnvFilesAsync } from "../infra/dotenv-global.js";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
@@ -424,6 +428,65 @@ function unwrapLaunchAgentProgramArguments(
   return layout ? args.slice(layout.commandStartIndex) : args;
 }
 
+async function resolveLaunchAgentEffectiveJobEnv(jobEnv: NodeJS.ProcessEnv): Promise<void> {
+  let targetSelectedByConfig = false;
+  const seenSignatures = new Set<string>();
+  for (let hop = 0; hop < 4; hop++) {
+    normalizeStateDirEnv(jobEnv);
+    const stateDir = resolveStateDir(jobEnv);
+    const configPath = resolveConfigPath(jobEnv, stateDir);
+    const signature = `${normalizePathForCompare(stateDir)}\0${normalizePathForCompare(configPath)}`;
+    if (seenSignatures.has(signature)) {
+      break;
+    }
+    seenSignatures.add(signature);
+
+    const stateEnvPath = path.join(stateDir, ".env");
+    const configEnvPath = path.join(path.dirname(configPath), ".env");
+    await loadGlobalRuntimeDotEnvFilesAsync({
+      env: jobEnv,
+      ...(targetSelectedByConfig ? { entryFilter: isConfigRuntimeEnvVarAllowed } : {}),
+      stateEnvPath,
+      ...(path.resolve(stateEnvPath) === path.resolve(configEnvPath)
+        ? {}
+        : { additionalEnvPaths: [configEnvPath] }),
+    }).catch(() => undefined);
+    normalizeStateDirEnv(jobEnv);
+
+    const afterDotEnvStateDir = resolveStateDir(jobEnv);
+    const afterDotEnvConfigPath = resolveConfigPath(jobEnv, afterDotEnvStateDir);
+    const afterDotEnvSignature = `${normalizePathForCompare(afterDotEnvStateDir)}\0${normalizePathForCompare(afterDotEnvConfigPath)}`;
+    if (afterDotEnvSignature !== signature) {
+      continue;
+    }
+
+    const rawConfig = await fsPromises.readFile(afterDotEnvConfigPath, "utf8").catch(() => null);
+    if (!rawConfig) {
+      break;
+    }
+    let parsedConfig: unknown;
+    try {
+      parsedConfig = JSON5.parse(rawConfig);
+    } catch {
+      break;
+    }
+    if (!parsedConfig || typeof parsedConfig !== "object" || Array.isArray(parsedConfig)) {
+      break;
+    }
+    applyConfigEnvVars(parsedConfig as OpenClawConfig, jobEnv);
+    normalizeStateDirEnv(jobEnv);
+
+    const afterConfigStateDir = resolveStateDir(jobEnv);
+    const afterConfigPath = resolveConfigPath(jobEnv, afterConfigStateDir);
+    const afterConfigSignature = `${normalizePathForCompare(afterConfigStateDir)}\0${normalizePathForCompare(afterConfigPath)}`;
+    if (afterConfigSignature !== afterDotEnvSignature) {
+      targetSelectedByConfig = true;
+      continue;
+    }
+    break;
+  }
+}
+
 async function matchesLaunchAgentMaintenanceTarget(params: {
   label: string;
   serviceEnv: GatewayServiceEnv;
@@ -468,21 +531,7 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
   if (!jobEnv.HOME && serviceEnv.HOME) {
     jobEnv.HOME = serviceEnv.HOME;
   }
-  normalizeStateDirEnv(jobEnv);
-  const initialJobStateDir = resolveStateDir(jobEnv);
-  const stateEnvPath = path.join(initialJobStateDir, ".env");
-  const configEnvPath = path.join(
-    path.dirname(resolveConfigPath(jobEnv, initialJobStateDir)),
-    ".env",
-  );
-  await loadGlobalRuntimeDotEnvFilesAsync({
-    env: jobEnv,
-    stateEnvPath,
-    ...(path.resolve(stateEnvPath) === path.resolve(configEnvPath)
-      ? {}
-      : { additionalEnvPaths: [configEnvPath] }),
-  }).catch(() => undefined);
-  normalizeStateDirEnv(jobEnv);
+  await resolveLaunchAgentEffectiveJobEnv(jobEnv);
 
   const currentStateDir = normalizePathForCompare(resolveStateDir(serviceEnv));
   const serviceStateDir = normalizePathForCompare(resolveStateDir(jobEnv));

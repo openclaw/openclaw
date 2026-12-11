@@ -556,6 +556,45 @@ describe("launchd process ancestry guards", () => {
   });
 
   it.each([
+    ["matching config-selected state", "/Users/test/selected-state", true],
+    ["different scratch state", "/tmp/scratch-gateway", false],
+  ] as const)(
+    "resolves config-selected state dir before deciding whether to park (%s)",
+    async (_case, descendantStateDir, shouldPark) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setGatewayPlist(
+        ["/usr/local/bin/node", "/opt/openclaw/dist/index.js", "gateway", "--port", "18789"],
+        { HOME: "/Users/test" },
+      );
+      state.files.set(
+        "/Users/test/.openclaw/openclaw.json",
+        JSON.stringify({
+          env: {
+            vars: {
+              OPENCLAW_STATE_DIR: "/Users/test/selected-state",
+            },
+          },
+        }),
+      );
+
+      const descendantEnv = { ...ENV, OPENCLAW_STATE_DIR: descendantStateDir };
+      using _ = vi.spyOn(process, "env", "get").mockReturnValue(descendantEnv);
+      await expect(parkCurrentLaunchAgentForMaintenance({ port: 18789 })).resolves.toBe(shouldPark);
+
+      if (shouldPark) {
+        expectServiceCalls("print", "disable");
+        expect(park).toHaveBeenCalledWith({
+          env: descendantEnv,
+          waitForPid: process.pid,
+        });
+      } else {
+        expectServiceCalls("print");
+        expect(park).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
     ["matching loaded job state", "/Users/test/prod", true],
     ["matching only the edited saved plist", "/Users/test/next", false],
   ] as const)(
