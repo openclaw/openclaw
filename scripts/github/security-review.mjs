@@ -283,8 +283,6 @@ async function main() {
       console.log("The current CI gate did not pass. Review the CI workflow failures.");
       return;
     }
-    // Authority can be removed while CI metadata and other guards are read.
-    // Revalidate all decisions immediately before publishing their combined result.
     for (const guard of review.guards) {
       if (guard.requiresApproval && !(await findMaintainerApproval(guard))) {
         await publishGuardStatus(

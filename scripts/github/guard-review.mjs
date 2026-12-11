@@ -421,7 +421,6 @@ export async function openGuard(
     if (review.fileSnapshot) {
       await assertGuardUnchanged(review);
     } else {
-      // All guards must evaluate the same complete file list for this attempt.
       review.fileSnapshot = readGuardFileSnapshot(review);
     }
     const { pullRequest, files } = await review.fileSnapshot;

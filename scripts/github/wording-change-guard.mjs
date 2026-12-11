@@ -10,7 +10,6 @@ import { createIssueMutationHelpers, sanitizeGuardDisplayValue } from "./guard-s
 const contract = securityReviewContracts.wording;
 const snapshots = "test/fixtures/agents/prompt-snapshots/";
 
-// Only committed shared output and directly shipped instructions, never the code that builds them.
 function wordingReader(path) {
   if (
     /^(?:skills\/[^/]+\/SKILL|docs\/reference\/templates\/(?:roles\/[^/]+\/workspace\/AGENTS|(?:AGENTS|BOOT|BOOTSTRAP|HEARTBEAT|IDENTITY|SOUL|TOOLS|USER)(?:\.dev)?))\.md$/u.test(
@@ -49,7 +48,6 @@ function wordingReader(path) {
     };
   }
   if (file.endsWith("-message-tool.md")) {
-    // Only rendered instruction blocks, not scenario metadata, estimates or sample user input.
     return (text) =>
       Array.from(
         text.split("### User: Turn Input Text")[0].matchAll(/^(`{3,})text\n([\s\S]*?)^\1$/gmu),
