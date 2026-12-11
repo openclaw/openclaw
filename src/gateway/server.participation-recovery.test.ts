@@ -230,12 +230,6 @@ it("readmits persisted participant work after restart without substituting the c
       expect(JSON.stringify(recoveredHistory.messages)).toContain("PARTICIPANT_QUEUE_RESUMED");
       expect(resumeTools).toHaveLength(2);
       expect(
-        resumeTools.every(
-          (tools) =>
-            JSON.stringify(tools) === JSON.stringify(["automations", "read", "skills_read"]),
-        ),
-      ).toBe(true);
-      expect(
         (await readSessionEntryReadOnlyInWorker(target))?.delegatedOperatorSource,
       ).toBeUndefined();
       providerReplies.reply = undefined;
@@ -248,11 +242,14 @@ it("readmits persisted participant work after restart without substituting the c
       await expect(
         fixture.sender.request("agent.wait", { runId: "creator-control" }, { signal }),
       ).resolves.toMatchObject({ status: "ok" });
-      expect(
-        (JSON.parse(providerRequests[beforeCreator]!) as { tools: { name: string }[] }).tools.map(
-          ({ name }) => name,
-        ),
-      ).toContain("write");
+      const creatorTools = (
+        JSON.parse(providerRequests[beforeCreator]!) as { tools: { name: string }[] }
+      ).tools
+        .map(({ name }) => name)
+        .toSorted();
+      expect(creatorTools).toContain("write");
+      // Recovered participant work lists the creator's tools; its retained ceiling gates calls.
+      expect(resumeTools).toEqual([creatorTools, creatorTools]);
 
       // Public chat ingress, not injected queue rows, owns both persisted sources.
       const held = createDeferred();
