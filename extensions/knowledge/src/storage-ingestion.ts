@@ -749,7 +749,9 @@ export class StorageIngestion extends StorageLifecycle {
               start_line: 1,
               end_line: excerpt.split(/\r?\n/).length,
             };
-            if (!recovered) excerpts[evidence.path] = excerpt;
+            if (!recovered) {
+              excerpts[evidence.path] = excerpt;
+            }
             const claim = claimPayload(input.items[n]!, plan[n]!, evidence, input.attribution);
             if (diary) {
               claim.assertion_origin = "agent_inference";

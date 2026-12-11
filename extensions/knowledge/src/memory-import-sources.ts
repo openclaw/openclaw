@@ -178,7 +178,9 @@ sha256sum < "$1"
   const bytes = createReadStream(absolutePath, { fd: opened.fd, signal });
   if (diary) {
     const chunks: Buffer[] = [];
-    for await (const chunk of bytes) chunks.push(chunk);
+    for await (const chunk of bytes) {
+      chunks.push(chunk);
+    }
     return snapshot(Buffer.concat(chunks), diary);
   }
   const hash = createHash("sha256");
