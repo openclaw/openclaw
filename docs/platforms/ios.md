@@ -52,7 +52,7 @@ Open **Automations** in the sidebar to schedule a task for the selected agent. W
 
 ## Appearance
 
-Open **Settings → Device → Appearance** to choose a built-in theme, **System**,
+Open **Settings → Device Settings** to choose a built-in theme, **System**,
 **Light**, or **Dark**, and an accent color. The default Claw family keeps the
 native iOS surfaces and text colors, even when you change just its accent. The
 other built-in families use Android-derived colors. Navigation, controls,

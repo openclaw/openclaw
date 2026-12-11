@@ -56,7 +56,13 @@ it("keeps native palette authoritative across web edits, Gateway branding, and n
   vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", host);
   vi.stubGlobal("__OPENCLAW_NATIVE_APPEARANCE__", appearance);
   document.documentElement.classList.add("openclaw-native-ios");
+  const applyHostVariables = () => {
+    for (const [name, value] of Object.entries(appearance.variables)) {
+      document.documentElement.style.setProperty(name, value);
+    }
+  };
   try {
+    applyHostVariables();
     theme = createApplicationTheme(loadSettings(), gateway);
     document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
     expect(document.documentElement.dataset.theme).toBe("tide");
@@ -68,13 +74,19 @@ it("keeps native palette authoritative across web edits, Gateway branding, and n
     expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#5ab6d8");
     appearance.theme = "beacon";
     appearance.variables["--primary"] = "#ffc233";
+    applyHostVariables();
     window.dispatchEvent(new Event("openclaw:native-appearance-changed"));
     document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
     expect(document.documentElement.dataset.theme).toBe("beacon");
     expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#ffc233");
     appearance.theme = "tide";
     appearance.themeMode = "light";
-    Object.assign(appearance.variables, { "--bg": "#f7f9fb", "--accent": "#ffc233" });
+    Object.assign(appearance.variables, {
+      "--bg": "#f7f9fb",
+      "--accent": "#ffc233",
+      "--ring": "#000000",
+    });
+    applyHostVariables();
     window.dispatchEvent(new Event("openclaw:native-appearance-changed"));
     document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
     expect(document.documentElement.style.getPropertyValue("--accent")).toBe("#ffc233");

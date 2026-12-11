@@ -21,7 +21,8 @@ final class AppAppearanceModel {
 
     private(set) var preference: AppAppearancePreference
     private(set) var family: AppThemeFamily
-    private(set) var accentHex: String?
+    /// Profile wire value: nil inherits the Gateway default, while “theme” suppresses it.
+    private(set) var accentPreference: String?
     var gatewayAccentHex: String?
     private(set) var editScope: Scope?
     private(set) var pending: [Pending]
@@ -36,7 +37,7 @@ final class AppAppearanceModel {
         self.preference = AppAppearancePreference.launchArgumentPreference ?? savedMode ?? .system
         self.family = userDefaults.string(forKey: "appearance.themeFamily")
             .flatMap(AppThemeFamily.init(rawValue:)) ?? .claw
-        self.accentHex = GatewayUserPreferences.normalizedAccentHex(userDefaults.string(forKey: "appearance.accentHex"))
+        self.accentPreference = Self.normalizedAccentPreference(userDefaults.string(forKey: "appearance.accentHex"))
         self.pending = userDefaults.data(forKey: "appearance.pendingPreferences")
             .flatMap { try? PropertyListDecoder().decode([Pending].self, from: $0) } ?? []
         self
@@ -55,15 +56,19 @@ final class AppAppearanceModel {
 
     var appearance: OpenClawNativeAppearance? {
         // The default uses the current native surface and control colors, not the Android palette.
-        guard self.family != .claw || self.accentHex != nil || self.gatewayAccentHex != nil else { return nil }
+        guard self.family != .claw || self.effectiveAccentHex != nil else { return nil }
         return OpenClawNativeAppearance(
             themeID: self.family.rawValue,
             light: self.palette(dark: false),
             dark: self.palette(dark: true))
     }
 
+    private var effectiveAccentHex: String? {
+        GatewayUserPreferences.gatewayAccentHex(preference: self.accentPreference, seamColor: self.gatewayAccentHex)
+    }
+
     func palette(dark: Bool) -> OpenClawNativePalette {
-        let palette = self.family.palette(dark: dark, accentHex: self.accentHex ?? self.gatewayAccentHex)
+        let palette = self.family.palette(dark: dark, accentHex: self.effectiveAccentHex)
         guard self.family == .claw else { return palette }
         // An accent choice is not a request to change the default canvas, text or surface hierarchy.
         let accents: Set<OpenClawNativePalette.Token> = [.accent, .accentSoft, .accentBorder, .primary, .primaryText]
@@ -78,8 +83,12 @@ final class AppAppearanceModel {
         self.edit(.family, value: family.rawValue)
     }
 
-    func selectAccent(_ hex: String?) {
-        self.edit(.accent, value: GatewayUserPreferences.normalizedAccentHex(hex))
+    func selectAccent(_ preference: String?) {
+        self.edit(.accent, value: Self.normalizedAccentPreference(preference))
+    }
+
+    private static func normalizedAccentPreference(_ value: String?) -> String? {
+        value == "theme" ? value : GatewayUserPreferences.normalizedAccentHex(value)
     }
 
     private func edit(_ key: Key, value: String?, defaults: UserDefaults? = nil) {
@@ -136,8 +145,8 @@ final class AppAppearanceModel {
                 self.family = value.flatMap(AppThemeFamily.init(rawValue:)) ?? .claw
                 defaults.set(self.family.rawValue, forKey: "appearance.themeFamily")
             case .accent:
-                self.accentHex = GatewayUserPreferences.normalizedAccentHex(value)
-                defaults.set(self.accentHex, forKey: "appearance.accentHex")
+                self.accentPreference = Self.normalizedAccentPreference(value)
+                defaults.set(self.accentPreference, forKey: "appearance.accentHex")
             }
         }
     }

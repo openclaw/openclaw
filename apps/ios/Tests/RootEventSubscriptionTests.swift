@@ -141,7 +141,7 @@ struct RootEventSubscriptionTests {
             let readsAppearance = expectedReads >= 2
             #expect(model.appearanceModel.family == (readsAppearance ? .tide : .claw))
             #expect(model.appearanceModel.preference == (readsAppearance ? .dark : .system))
-            #expect(model.appearanceModel.accentHex == (readsAppearance ? "#445566" : nil))
+            #expect(model.appearanceModel.accentPreference == (readsAppearance ? "#445566" : nil))
         }
         #expect(model.personalSidebarPins.orderedKeys == ["agent:main:pinned"])
 
@@ -156,7 +156,7 @@ struct RootEventSubscriptionTests {
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: "config.changed", payload: AnyCodable(["changedPaths": paths])))
             #expect(socket.snapshotSendCount() - before == expectedReads, "Changed paths: \(paths)")
-            #expect(model.appearanceModel.accentHex == (expectedReads == 0 ? "#112233" : "#445566"))
+            #expect(model.appearanceModel.accentPreference == (expectedReads == 0 ? "#112233" : "#445566"))
         }
 
         for event in ["config.changed", "users.prefs.changed"] {
@@ -165,7 +165,7 @@ struct RootEventSubscriptionTests {
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: event, payload: AnyCodable([:] as [String: String])))
             #expect(socket.snapshotSendCount() - before == 2)
-            #expect(model.appearanceModel.accentHex == "#445566")
+            #expect(model.appearanceModel.accentPreference == "#445566")
         }
         await model.operatorSession.disconnect()
     }

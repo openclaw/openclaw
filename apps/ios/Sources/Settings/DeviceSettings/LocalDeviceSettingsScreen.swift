@@ -132,12 +132,13 @@ struct LocalDeviceSettingsScreen: View {
             .settingsMenuPicker()
             .accessibilityIdentifier("LocalDeviceSettings.Appearance")
             Picker(selection: Binding(
-                get: { self.appearanceModel.accentHex ?? "" },
+                get: { self.appearanceModel.accentPreference ?? "" },
                 set: {
                     self.appearanceModel.selectAccent($0.isEmpty ? nil : $0)
                     Task { await self.appModel.syncAppearancePreferences() }
                 })) {
                     Text("Default").font(SettingsType.label).tag("")
+                    Text("Theme").font(SettingsType.label).tag("theme")
                     ForEach(
                         [
                             "#ffc233",

@@ -5,7 +5,7 @@ import {
   prepareThemeLinks,
 } from "../lib/chat/participant-colors.ts";
 import { resolveThemeColor, resolveThemeColors } from "../lib/theme-color.ts";
-import { controlUiAccentFocus, controlUiAccentStates } from "./accent-contrast.ts";
+import { controlUiAccentFocus, controlUiAccentStates, mixControlUiHex } from "./accent-contrast.ts";
 import { controlUiDocumentHead } from "./control-ui-document-head.ts";
 import { controlUiPaletteStyle } from "./control-ui-palette-style.ts";
 import { nativeAppearance } from "./native-web-chrome.ts";
@@ -98,13 +98,7 @@ function behindNavScrim(color: string): string {
   if (!/^#[\da-f]{6}$/iu.test(color)) {
     return color;
   }
-  return `#${[1, 3, 5]
-    .map((index) =>
-      Math.round(Number.parseInt(color.slice(index, index + 2), 16) * (1 - NAV_SCRIM_ALPHA))
-        .toString(16)
-        .padStart(2, "0"),
-    )
-    .join("")}`;
+  return mixControlUiHex(color, 0, NAV_SCRIM_ALPHA);
 }
 
 // Project the independently rendered shell into the static document's chrome and head metadata.
@@ -234,16 +228,7 @@ export function syncControlUiSystemChrome(
 
 export function applyControlUiAccent(userAccent?: string): void {
   const root = document.documentElement;
-  // Native owns the palette, but the web focus outline still needs contrast against it.
   if (nativeAppearance()) {
-    const computed = getComputedStyle(root);
-    const accent = resolveThemeColor(computed, "--accent");
-    if (/^#[0-9a-f]{6}$/i.test(accent)) {
-      const surfaces = ["--primary", ...LINK_SURFACES]
-        .map((surface) => resolveThemeColor(computed, surface))
-        .filter((color) => /^#[0-9a-f]{6}$/i.test(color));
-      root.style.setProperty("--ring", controlUiAccentFocus(accent, surfaces));
-    }
     return;
   }
   userAccentOverride = userAccent;

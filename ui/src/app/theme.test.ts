@@ -71,6 +71,8 @@ it("paints embedded iOS from native appearance without changing web preferences"
   });
   try {
     const root = page.window.document.documentElement;
+    expect(root.style.getPropertyValue("--bg")).toBe("#10151b");
+    expect(root.style.getPropertyValue("--primary")).toBe("#5a9bef");
     expect(root.dataset.theme).toBe("tide");
     expect(root.dataset.themeMode).toBe("dark");
     expect(page.window.localStorage.getItem("openclaw.control.settings.v1")).toBe(saved);

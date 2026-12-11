@@ -2182,7 +2182,7 @@ final class NodeAppModel {
                 [
                     .family: family,
                     .mode: mode,
-                    .accent: GatewayUserPreferences.normalizedAccentHex(entries["ui.accent"] as? String),
+                    .accent: entries["ui.accent"] as? String,
                 ],
                 revisions: revisions,
                 protected: protected)

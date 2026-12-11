@@ -1,5 +1,7 @@
 import Foundation
 import OpenClawChatUI
+import OpenClawKit
+import UIKit
 
 struct AppThemePaletteSeed {
     let canvas: UInt32
@@ -60,11 +62,11 @@ extension AppThemeFamily {
         }
     }
 
-    private static func linear(_ channel: Double) -> Double {
+    fileprivate static func linear(_ channel: Double) -> Double {
         channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
     }
 
-    private static func luminance(_ color: UInt32) -> Double {
+    fileprivate static func luminance(_ color: UInt32) -> Double {
         zip([16, 8, 0], [0.2126, 0.7152, 0.0722]).reduce(0) { sum, pair in
             sum + Self.linear(Double((color >> pair.0) & 255) / 255) * pair.1
         }
@@ -81,7 +83,7 @@ extension AppThemeFamily {
 
 extension OpenClawNativePalette {
     /// The native resolver supplies values, never arbitrary CSS or a second palette.
-    var webVariables: [String: String] {
+    func webVariables(dark: Bool) -> [String: String] {
         let tokens: [String: Token] = [
             "--bg": .canvas, "--bg-content": .canvas, "--panel": .surface,
             "--bg-elevated": .raised, "--card": .surface, "--popover": .raised,
@@ -99,9 +101,38 @@ extension OpenClawNativePalette {
             "--chat-user-bg": .userMessageSurface, "--chat-user-text": .text,
             "--code-bg": .codeBackground,
         ]
-        return tokens.reduce(into: [:]) { result, entry in
+        var variables: [String: String] = tokens.reduce(into: [:]) { result, entry in
             guard let argb = self.colors[entry.value] else { return }
             result[entry.key] = String(format: "#%06x%02x", argb & 0x00FF_FFFF, argb >> 24)
         }
+        let focusSurfaces: [Token] = [.accent, .primary, .canvas, .surface, .raised]
+        var luminances = focusSurfaces.compactMap { self.colors[$0].map { AppThemeFamily.luminance($0) + 0.05 } }
+        if self.colors[.canvas] == nil {
+            // Claw accent-only palettes keep the default native surfaces out of the CSS override.
+            let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+            for surface in [OpenClawIOSBrand.canvas, OpenClawIOSBrand.raisedSurface] {
+                var red: CGFloat = 0
+                var green: CGFloat = 0
+                var blue: CGFloat = 0
+                if surface.resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: nil) {
+                    luminances.append(0.05 + 0.2126 * AppThemeFamily.linear(Double(red))
+                        + 0.7152 * AppThemeFamily.linear(Double(green)) + 0.0722 * AppThemeFamily.linear(Double(blue)))
+                }
+            }
+        }
+        if !luminances.isEmpty {
+            var channel = 0
+            var bestContrast = 0.0
+            // Choose a neutral outline visible against both its control and surrounding surfaces.
+            for gray in 0...255 {
+                let value = AppThemeFamily.linear(Double(gray) / 255) + 0.05
+                if let contrast = luminances.map({ max($0 / value, value / $0) }).min(), contrast > bestContrast {
+                    channel = gray
+                    bestContrast = contrast
+                }
+            }
+            variables["--ring"] = String(format: "#%02x%02x%02x", channel, channel, channel)
+        }
+        return variables
     }
 }

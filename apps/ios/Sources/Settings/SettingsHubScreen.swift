@@ -58,6 +58,8 @@ struct SettingsHubScreen: View {
 
             Section {
                 self.appearance
+                self.link("Device Settings", icon: "iphone", route: .deviceSettings)
+                    .accessibilityIdentifier("SettingsHub.DeviceSettings")
                 NativeNotificationSettingsRow()
                 self.link("Voice & Talk", icon: "mic", route: .voiceAndTalk)
                 self.liveActivitiesRow
@@ -273,16 +275,18 @@ struct SettingsHubScreen: View {
     private var appearance: some View {
         Picker(selection: Binding(
             get: { self.appearanceModel.preference },
-            set: { self.appearanceModel.select($0) }))
-        {
-            Text("System").font(OpenClawType.body).tag(AppAppearancePreference.system)
-            Text("Light").font(OpenClawType.body).tag(AppAppearancePreference.light)
-            Text("Dark").font(OpenClawType.body).tag(AppAppearancePreference.dark)
-        } label: {
-            self.label("Appearance", icon: "sun.max")
-        }
-        .settingsMenuPicker()
-        .accessibilityIdentifier("SettingsHub.Appearance")
+            set: {
+                self.appearanceModel.select($0)
+                Task { await self.appModel.syncAppearancePreferences() }
+            })) {
+                Text("System").font(OpenClawType.body).tag(AppAppearancePreference.system)
+                Text("Light").font(OpenClawType.body).tag(AppAppearancePreference.light)
+                Text("Dark").font(OpenClawType.body).tag(AppAppearancePreference.dark)
+            } label: {
+                self.label("Appearance", icon: "sun.max")
+            }
+            .settingsMenuPicker()
+                .accessibilityIdentifier("SettingsHub.Appearance")
     }
 
     /// Like Notifications, the row stays quiet once the feature is on and says Off until then.

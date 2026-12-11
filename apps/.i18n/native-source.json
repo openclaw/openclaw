@@ -113,6 +113,7 @@
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.4e46dbbbbaa9aca9","source":"Connection"},
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.a2dd1990fdbee714","source":"Conversations, drafts, and messages waiting to send are kept."},
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.fb6e352fcd7f4ae7","source":"Dark"},
+    {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.a89c782545dff289","source":"Device Settings"},
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.99857198466b6898","source":"ESP device setup"},
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.71b8fac9be5df6ca","source":"General"},
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.e47b0640dd730673","source":"Keep screen awake"},

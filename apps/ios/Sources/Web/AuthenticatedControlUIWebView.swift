@@ -1085,11 +1085,12 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         guard self.usesNativeEmbed else { return nil }
         let json: String
         if let nativeAppearance {
-            let palette = self.colorScheme == .dark ? nativeAppearance.dark : nativeAppearance.light
+            let dark = self.colorScheme == .dark
+            let palette = dark ? nativeAppearance.dark : nativeAppearance.light
             let payload: [String: Any] = [
                 "theme": nativeAppearance.themeID,
-                "themeMode": self.colorScheme == .dark ? "dark" : "light",
-                "variables": palette.webVariables,
+                "themeMode": dark ? "dark" : "light",
+                "variables": palette.webVariables(dark: dark),
             ]
             guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
                   let serialized = String(data: data, encoding: .utf8)
