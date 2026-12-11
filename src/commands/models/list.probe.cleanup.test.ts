@@ -204,9 +204,6 @@ it("keeps ephemeral auth-probe databases out of registered discovery and concurr
   expect(concurrentReadSucceeded).toBe(true);
   expect(fs.existsSync(stagedDir!)).toBe(false);
 
-  // Upgrade compatibility: a persisted current-version stale probe registration in agent_databases
-  // is excluded by the discovery worker from both admission and topology, while a valid persistent
-  // custom database remains discovered and enforces its close fence.
   const customAgentDir = path.join(state.workspaceDir, "custom-persistent-agent");
   await fs.promises.mkdir(customAgentDir, { recursive: true });
   const customDbPath = path.join(customAgentDir, "openclaw-agent.sqlite");
@@ -224,8 +221,6 @@ it("keeps ephemeral auth-probe databases out of registered discovery and concurr
         .some((entry) => entry.path === customDbPath),
     ).toBe(true);
 
-    // Seed a current-version stale probe row directly in the persisted state registry to emulate
-    // an existing pre-fix database upgraded to this release.
     const stateDb = openOpenClawStateDatabase({ env: state.env });
     stateDb.db
       .prepare(

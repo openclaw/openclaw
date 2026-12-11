@@ -393,7 +393,6 @@ function isPersistenceScope(
   );
 }
 
-/** Pure lexical temp-root resolution for passing probe-boundary roots to worker threads. */
 export function resolveAuthProbeTempRoots(env: NodeJS.ProcessEnv = process.env): string[] {
   const roots = new Set<string>([path.resolve(os.tmpdir())]);
   for (const key of ["TMPDIR", "TMP", "TEMP"] as const) {
@@ -413,7 +412,6 @@ function isDirectAuthProbeTempDatabasePath(candidate: string, tempRoot: string):
   );
 }
 
-/** Ephemeral auth-probe directories under tmpdir hold transient credentials, not durable agents. */
 export function isAuthProbeAgentDatabasePath(
   pathname: string,
   envOrRoots: NodeJS.ProcessEnv | readonly string[] = process.env,
@@ -431,7 +429,7 @@ export function isAuthProbeAgentDatabasePath(
   );
 }
 
-/** Named import artifacts and ephemeral auth-probe DBs are not durable runtime discovery state. */
+/** Named import artifacts are offline archives, not durable runtime discovery state. */
 export function isPersistentOpenClawAgentDatabasePath(
   pathname: string,
   envOrScope: NodeJS.ProcessEnv | AgentDatabasePersistenceScope = process.env,
