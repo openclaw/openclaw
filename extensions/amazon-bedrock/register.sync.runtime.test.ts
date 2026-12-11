@@ -43,7 +43,7 @@ describe("Amazon Bedrock registration cache policy", () => {
       model,
       streamFn: (_model: unknown, _context: unknown, options: Record<string, unknown>) => options,
     } as never);
-    const result = wrapped?.(
+    const result = (await wrapped?.(
       model,
       {
         messages: [
@@ -59,7 +59,7 @@ describe("Amazon Bedrock registration cache policy", () => {
         ],
       } as never,
       { cacheRetention: "short" },
-    ) as unknown as { onPayload?: (value: typeof payload, model: unknown) => Promise<void> };
+    )) as unknown as { onPayload?: (value: typeof payload, model: unknown) => Promise<void> };
 
     expect(result.onPayload).toBeTypeOf("function");
     await result.onPayload?.(payload, model);
