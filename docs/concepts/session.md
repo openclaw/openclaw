@@ -250,8 +250,8 @@ In a direct message, `/private on` starts a fresh private session. The agent sti
 - `/private` needs a DM routed to its own session. Set `session.dmScope` to `per-channel-peer` (or another non-`main` scope), globally or on the route binding; when the DM shares the main session, `/private` refuses.
 - The transcript is still stored like any session. Your channel keeps its own copy of the messages.
 - Other sessions cannot list, search, read, message or inspect a private session: it is left out of `sessions_list` and `sessions_search`, and `sessions_history`, `sessions_send` and `session_status` refuse it as not visible. Sub-agents it spawns, message-level forks of it, and thread sessions forked from it are private too; the private session and its own sub-agents can still see each other.
-- A private session sends no new-session notice to the main session, gets no activity summary, records no mentions or Inbox items, and keeps the fixed title "Private session" instead of one taken from message text.
-- Memory tools and file edits refuse memory writes from a private session, but a shell command run through `exec` can still write a memory file directly.
+- A private session sends no new-session notice to the main session, gets no activity summary, records no mentions or Inbox items, and never gets a title taken from message text, including its forks.
+- Memory tools and file edits refuse memory writes from a private session, but a shell command run through `exec` can still write a memory file directly. On the Codex runtime, a private session uses OpenClaw's file tools instead of Codex's native file editing, so the same refusal applies, and Codex native memories are off for its threads.
 
 ## Remember across conversations
 
