@@ -863,6 +863,15 @@ it("forks an exact active-path prefix without changing the source", async () => 
   expect(readEntry(scope)?.lifecycleRevision).toBe("source-lifecycle-revision");
 });
 
+it("keeps a private source's fork private", async () => {
+  const { params } = await createSession({ privateSession: true });
+  const targetKey = "agent:main:dashboard:private-message-cut-fork";
+  const result = await fork({ ...params, targetKey });
+  assert(result.status === "created");
+  expect(result.entry.privateSession).toBe(true);
+  expect(readEntry({ ...params, sessionKey: targetKey })?.privateSession).toBe(true);
+});
+
 it("refuses an oversized history row without changing the session or losing the worker", async () => {
   const { scope, params } = await createSession();
   await appendEvent(scope, {

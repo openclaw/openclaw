@@ -40,3 +40,19 @@ it("clears run identities when the parent fork replaces the transcript generatio
     lastRunId: undefined,
   });
 });
+
+it("keeps a thread forked from a private parent private, also when the fork is skipped", async () => {
+  const readEntry = () => ({
+    sessionId: "parent-session",
+    updatedAt: 1,
+    privateSession: true as const,
+  });
+  expect((await prepare({ readEntry })).privateSession).toBe(true);
+  forkMocks.resolveParentForkDecision.mockResolvedValueOnce({
+    status: "skip",
+    parentTokens: 1,
+    maxTokens: 0,
+  } as never);
+  expect((await prepare({ readEntry })).privateSession).toBe(true);
+  expect((await prepare({})).privateSession).toBeUndefined();
+});

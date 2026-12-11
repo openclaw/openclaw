@@ -64,7 +64,9 @@ export function useSessionMessageCutFixtures() {
     return scope;
   }
 
-  async function createSession(options: { activeLeafTarget?: string; incognito?: boolean } = {}) {
+  async function createSession(
+    options: { activeLeafTarget?: string; incognito?: boolean; privateSession?: boolean } = {},
+  ) {
     const stateDir = tempDirs.make("openclaw-message-cut-");
     const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     const sessionId = "message-cut-source";
@@ -104,6 +106,7 @@ export function useSessionMessageCutFixtures() {
       providerOverride: "openai",
       sessionId,
       updatedAt: Date.now(),
+      ...(options.privateSession ? { privateSession: true as const } : {}),
     };
     await upsertSessionEntryCore(scope, entry);
     const startedAt = Date.parse("2026-07-18T00:00:00.000Z");

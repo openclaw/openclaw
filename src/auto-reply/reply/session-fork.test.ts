@@ -252,6 +252,41 @@ describe("forkSessionEntryFromParent", () => {
     );
   });
 
+  it("keeps a child forked from a private parent private", async () => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    await replaceSessionEntry({ agentId: "main", sessionKey: "agent:main:main", storePath }, {
+      sessionId: "private-parent",
+      privateSession: true,
+      updatedAt: 10,
+    } as InternalSessionEntry);
+    await replaceParentTranscript(path.dirname(storePath), storePath, "private-parent", [
+      {
+        type: "message",
+        id: "root",
+        parentId: null,
+        timestamp: "2026-06-27T00:00:01.000Z",
+        message: { role: "user", content: "private prompt" },
+      },
+    ]);
+    const result = await forkSessionEntryFromParent({
+      agentId: "main",
+      config: {} as OpenClawConfig,
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+      parentSessionKey: "agent:main:main",
+      parentStoreKeys: ["agent:main:main"],
+      sessionKey: "agent:main:main:thread:1",
+      sessionStoreKeys: ["agent:main:main:thread:1"],
+      storePath,
+    });
+    expect(result.status).toBe("forked");
+    const stored = loadSessionEntry({
+      agentId: "main",
+      sessionKey: "agent:main:main:thread:1",
+      storePath,
+    }) as InternalSessionEntry | undefined;
+    expect(stored?.privateSession).toBe(true);
+  });
+
   it("leaves the child unmaterialized when the SQLite parent is over the fork limit", async () => {
     const root = sessionDirs.make();
     const storePath = path.join(root, "sessions.json");
