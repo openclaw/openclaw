@@ -382,7 +382,6 @@ describe("killProcessTree", () => {
   it("confirms a denied group exited when procfs lists kernel threads in process group 0", () => {
     denyGroupSignals();
     mockProcTree({
-      // Kernel threads are visible in a host PID namespace and report pgrp 0.
       [grandchildPid]: { pgid: 0, ppid: 2, starttime: "102" },
       [foreignPid]: { pgid: foreignPid, starttime: "103" },
     });

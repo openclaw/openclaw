@@ -546,7 +546,6 @@ function readLinuxProcessGroupMembers(pgid: number): { members: number[]; comple
       complete = false;
     });
     const group = parseProcessGroupId(fields?.[2]);
-    // Kernel threads report pgrp 0: a valid group that never matches, not an unreadable entry.
     if (fields && group === undefined && fields[2] !== "0") {
       complete = false;
     }
