@@ -483,7 +483,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       !params.cachePrewarm &&
       !params.cachedReply &&
       contextTokens &&
-      estimateCompactionHistoryTokens(history) > compactionEstimateLimit(contextTokens)
+      estimateCompactionHistoryTokens(history) > compactionEstimateLimit(contextTokens) &&
+      !full
+        .getBranch()
+        .some((entry) => entry.type === "custom" && entry.customType === "openclaw.cache-ttl")
     ) {
       const bounded = await open({
         maxBytes: contextTokens * CHARS_PER_TOKEN_ESTIMATE,
@@ -503,7 +506,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         bounded &&
         view &&
         turns(view) === turns(history) &&
-        JSON.stringify(view).length < JSON.stringify(history).length
+        estimateCompactionHistoryTokens(view) <= compactionEstimateLimit(contextTokens)
       ) {
         sessionManager = bounded;
       }
