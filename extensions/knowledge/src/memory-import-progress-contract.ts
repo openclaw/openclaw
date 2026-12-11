@@ -293,7 +293,7 @@ export function importClaimDates<
   for (const field of dateFields) {
     const stated = evidence?.body.filter((d) => d.field === field) ?? [];
     const dates = evidence?.quoted.filter((d) => d.field === field) ?? [];
-    const value = item[field] ?? (dates.length === 1 ? dates[0]?.value : undefined);
+    const value = item[field] === undefined && dates.length === 1 ? dates[0]?.value : item[field];
     if (value === undefined) {
       continue;
     }
