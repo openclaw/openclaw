@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { Result } from "@openclaw/normalization-core/result";
 import {
   normalizeBoundedOptionalString,
@@ -365,6 +366,7 @@ export type HookAgentDispatchPayload = Omit<HookAgentPayload, "sessionKey"> & {
    * cache nothing, and turn each redelivery into the same cold burst forever.
    */
   admissionMode?: "bounded" | "background";
+  runSourceKey?: string;
   /**
    * Replay identity from the HTTP handler. A failed admission leaves the item
    * retryable, so each producer redelivery runs again; the failure notice for
@@ -724,4 +726,11 @@ export function normalizeAgentPayload(
       timeoutSeconds,
     },
   };
+}
+
+export function buildHookRunSourceKey(
+  ingress: "http" | "plugin",
+  replayKey: string | undefined,
+): string | undefined {
+  return replayKey ? `hook:v1:${ingress}:${sha256Hex(replayKey)}` : undefined;
 }

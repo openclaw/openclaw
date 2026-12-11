@@ -716,6 +716,7 @@ export function* assembleOpenClawCodingTools(
     sessionKey: executionSessionKey,
     sessionId: options?.sessionId,
     runId: options?.runId,
+    ...(options?.hookRunSource ? { hookRunSource: options.hookRunSource } : {}),
     trigger: options?.trigger,
     approvalReviewerDeviceId: reviewerDeviceId,
     channelId: options?.hookChannelId ?? options?.currentChannelId,

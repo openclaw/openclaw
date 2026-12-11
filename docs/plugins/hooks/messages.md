@@ -107,7 +107,9 @@ has visibility-filtered quoted message data: `replyToId`, `replyToIdFull`,
 first-class fields before reading legacy metadata.
 
 `before_dispatch` receives the assigned inbound `messageId` in both its event
-and context.
+and context. For messages that arrive on a messaging channel, its context also
+carries `ctx.sourceTurnId`, the same id later shown to the run's agent and
+tool hooks; see [run source ids](/plugins/hooks#run-source-ids).
 
 Prefer typed `threadId` and `replyToId` fields before using channel-specific
 metadata.

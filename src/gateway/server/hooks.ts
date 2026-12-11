@@ -37,6 +37,7 @@ import { CommandLane } from "../../process/lanes.js";
 import { isCronSessionKey, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
+  buildHookRunSourceKey,
   type HookAgentDispatchPayload,
   type HooksConfigResolved,
   normalizeHookDispatchSessionKey,
@@ -556,6 +557,7 @@ export function createGatewayHookDispatcher(params: {
                 deps,
                 job,
                 trigger: "event",
+                hookIdempotencyKey: acceptedValue.runSourceKey,
                 deliveryAttemptFence: null,
                 message: acceptedValue.message,
                 sessionKey,
@@ -656,9 +658,10 @@ export function createGatewayHookDispatcher(params: {
     if (value.externalContentSource !== "email") {
       return { ok: false, reason: "externalContentSource must be email" };
     }
-    const run = async (): Promise<PluginHookDispatchResult> => {
+    const run = async (runSourceKey?: string): Promise<PluginHookDispatchResult> => {
       const result = await dispatchAgentHook(
         {
+          ...(runSourceKey ? { runSourceKey } : {}),
           name: value.name,
           agentId,
           effectiveAgentId: agentId,
@@ -707,7 +710,7 @@ export function createGatewayHookDispatcher(params: {
     if (replay) {
       return await replay.result;
     }
-    const result = run().then(
+    const result = run(buildHookRunSourceKey("plugin", replayKey)).then(
       (outcome) => {
         if (!outcome.ok) {
           pluginHookReplays.delete(replayKey);

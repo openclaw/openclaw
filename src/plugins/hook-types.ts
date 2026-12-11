@@ -358,7 +358,7 @@ export type PluginHookBeforeDispatchEvent = {
   timestamp?: number;
 };
 
-export type PluginHookBeforeDispatchContext = {
+export type PluginHookBeforeDispatchContext = Pick<PluginHookAgentContext, "sourceTurnId"> & {
   messageId?: string;
   channelId?: string;
   accountId?: string;

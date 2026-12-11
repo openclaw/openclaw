@@ -68,6 +68,7 @@ import {
   createSessionWriterDeliveryPreparation,
   isDispatchFinalReplySessionWriterAuthorized,
 } from "./session-writer-delivery-authority.js";
+import { readPluginHookRunSource } from "./source-turn-id.js";
 
 export async function chooseDispatchRoute(state: PrepareDispatchOperationReadyState) {
   const {
@@ -603,6 +604,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
                   channelId: hookContext.channelId,
                   accountId: hookContext.accountId,
                   conversationId: state.hookState.inboundClaimContext.conversationId,
+                  sourceTurnId: readPluginHookRunSource(ctx).sourceTurnId,
                 },
                 { prepare: state.assertCurrentBindingRoute },
               ),

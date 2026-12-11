@@ -35,7 +35,11 @@ import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
-import { resolveReplySourceTurnId, setChannelSourceTurnId } from "./source-turn-id.js";
+import {
+  carryChannelIngressSourceTurn,
+  resolveReplySourceTurnId,
+  setChannelSourceTurnId,
+} from "./source-turn-id.js";
 import { isAutomaticTranscriptFollowup } from "./transcript-followup-run.js";
 import { createTypingSignaler, type TypingSignaler } from "./typing-mode.js";
 
@@ -376,6 +380,7 @@ export async function executeFollowupTurn(params: {
     await admitFollowupRunLifecycle(turn.queued);
     turn.operation.abortSignal.throwIfAborted();
     setChannelSourceTurnId(sessionCtx, sourceTurnId);
+    carryChannelIngressSourceTurn(sessionCtx, turn.queued);
     if (turn.preflightFailurePayload && !channelAdmissionFailure) {
       turn.operation.fail("run_failed", turn.preflightError);
       execution = {

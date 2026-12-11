@@ -4,6 +4,7 @@
  * through the barrel that re-exports them.
  */
 import type { WorkerToolAttempt } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import type { PluginHookRunSource } from "../auto-reply/reply/source-turn-id.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { DiagnosticToolTerminalReason } from "../infra/diagnostic-events.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
@@ -37,6 +38,7 @@ export type HookContext = {
   /** Ephemeral session UUID — regenerated on /new and /reset. */
   sessionId?: string;
   runId?: string;
+  hookRunSource?: PluginHookRunSource;
   /** What initiated this run, used to reject approvals on unattended surfaces. */
   trigger?: string;
   /** Device-scoped operator session allowed to review approvals initiated by this run. */
